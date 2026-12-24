@@ -599,6 +599,10 @@ impl Document {
             let Some(s) = src.styles.para(&name) else { continue };
             todo.extend(s.based_on.clone());
             char_todo.extend(para_char_styles(&s.para));
+            if let Some(names) = src.styles.rule_names.get(&name) {
+                char_todo.extend(names.chars.values().chain(names.bullet.values()).cloned());
+                self.styles_mut().rule_names.insert(name.clone(), names.clone());
+            }
             self.styles_mut().paragraph.push(s.clone());
             adopted.0.insert(name);
         }

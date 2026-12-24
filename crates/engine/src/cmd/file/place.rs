@@ -909,6 +909,11 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
         let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
         if !missing_p.is_empty() || !missing_c.is_empty() {
             let st = d.styles_mut();
+            for p in &missing_p {
+                if let Some(names) = src.styles.rule_names.get(&p.name) {
+                    st.rule_names.insert(p.name.clone(), names.clone());
+                }
+            }
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
         }

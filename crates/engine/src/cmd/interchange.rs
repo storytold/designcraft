@@ -649,27 +649,14 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         *rule_style = candidate;
     };
 
-    // The rules each style had before any was rewritten, its own over the inherited ones.
-    let original_rules: Vec<_> = styles
-        .paragraph
-        .iter()
-        .map(|s| {
-            let parent = s.based_on.as_deref();
-            let find = |n: &str| para_idx.get(n).and_then(|&i| styles.paragraph.get(i));
-            let mut rules = designcraft_doc::Styles::inherited_rules(parent, find);
-            rules.merge(&s.para);
-            rules
-        })
-        .collect();
-
     // Each paragraph style compensates the rules in effect for it, its own or inherited, for its
-    // own fonts. Parents go first, so a child is compared with what it now inherits.
+    // own fonts. Parents go first, so they name the dedicated styles a family shares.
     for &idx in &para_order {
-        let s = &styles.paragraph[idx];
-        let name = s.name.clone();
-        let parent = s.based_on.as_deref();
-        let inherited = designcraft_doc::Styles::inherited_rules(parent, |n| para_idx.get(n).and_then(|&i| styles.paragraph.get(i)));
-        let original = original_rules[idx].clone();
+        let name = styles.paragraph[idx].name.clone();
+        let mut rules = designcraft_doc::ParaAttrs::default();
+        for p in designcraft_doc::Styles::para_chain_by(&name, |n| para_idx.get(n).and_then(|&i| styles.paragraph.get(i))) {
+            rules.merge(&p.para);
+        }
         let orig_p = chain_fonts(&orig_para, &name, STYLE_CHAIN_DEPTH);
         let new_p = chain_fonts(&rew_para, &name, STYLE_CHAIN_DEPTH);
         let orig_pk = chain_fonts(&orig_kenten_para, &name, STYLE_CHAIN_DEPTH);
@@ -677,48 +664,23 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         let orig_pr = chain_fonts(&orig_ruby_para, &name, STYLE_CHAIN_DEPTH);
         let new_pr = chain_fonts(&rew_ruby_para, &name, STYLE_CHAIN_DEPTH);
         let bullet = (bullet_override(&orig_bullet, &name), bullet_override(&rew_bullet, &name));
-        let mut compensate = |rule: &mut String, bullet: Option<(FontPair<'_>, FontPair<'_>)>| {
-            compensate_rule(rule, &name, bullet, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
+        let mut names = designcraft_doc::RuleNames::default();
+        let mut compensate = |rule: &String, bullet: Option<(FontPair<'_>, FontPair<'_>)>| {
+            let mut to = rule.clone();
+            compensate_rule(&mut to, &name, bullet, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
+            (rule.clone(), to)
         };
-        let Some(s) = styles.paragraph.get_mut(idx) else { continue };
-        let mut copy = designcraft_doc::RuleCopy::default();
-        compensate_in_context(&mut s.para.drop_cap_style, original.drop_cap_style, &inherited.drop_cap_style, &mut copy.copy.drop_cap_style, |r| {
-            compensate(r, None)
-        });
-        compensate_in_context(&mut s.para.nested_styles, original.nested_styles, &inherited.nested_styles, &mut copy.copy.nested_styles, |rules| {
-            rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
-        });
-        compensate_in_context(&mut s.para.grep_styles, original.grep_styles, &inherited.grep_styles, &mut copy.copy.grep_styles, |rules| {
-            rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
-        });
-        compensate_in_context(
-            &mut s.para.nested_line_styles,
-            original.nested_line_styles,
-            &inherited.nested_line_styles,
-            &mut copy.copy.nested_line_styles,
-            |rules| {
-                rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
-            },
-        );
-        compensate_in_context(
-            &mut s.para.bullet_char_style,
-            original.bullet_char_style,
-            &inherited.bullet_char_style,
-            &mut copy.copy.bullet_char_style,
-            |r| compensate(r, Some(bullet)),
-        );
-        compensate_in_context(
-            &mut s.para.number_char_style,
-            original.number_char_style,
-            &inherited.number_char_style,
-            &mut copy.copy.number_char_style,
-            |r| compensate(r, None),
-        );
-        if copy.copy != designcraft_doc::ParaAttrs::default() {
-            copy.from = inherited;
-            styles.rule_copies.insert(name.clone(), copy);
+        let chars = rules.drop_cap_style.iter().chain(&rules.number_char_style);
+        let chars = chars.chain(rules.nested_styles.iter().flatten().map(|r| &r.style));
+        let chars = chars.chain(rules.grep_styles.iter().flatten().map(|r| &r.style));
+        let chars = chars.chain(rules.nested_line_styles.iter().flatten().map(|r| &r.style));
+        names.chars.extend(chars.map(|r| compensate(r, None)));
+        names.bullet.extend(rules.bullet_char_style.iter().map(|r| compensate(r, Some(bullet))));
+        if names != designcraft_doc::RuleNames::default() {
+            styles.rule_names.insert(name.clone(), names);
         }
     }
+    styles.prune_rule_names();
 
     // The chains as they are now: what a run inherits is read from them, not predicted.
     let new_para = rew_para;
@@ -856,34 +818,6 @@ fn bullet_override<'a>(fonts: &'a std::collections::HashMap<String, (String, Str
         Some((family, style)) if !family.is_empty() => (Some(family), Some(style.as_str()).filter(|s| !s.is_empty())),
         _ => (None, None),
     }
-}
-
-/// Run `compensate` on the rule `original`ly in effect for a style and set it on the style where
-/// it is its own or no longer what it inherits now, noting in `copy` a rule the style did not have.
-/// A style that had no rule but would now inherit one gets an empty rule.
-fn compensate_in_context<T: Clone + PartialEq + Default>(
-    own: &mut Option<T>,
-    original: Option<T>,
-    inherited: &Option<T>,
-    copy: &mut Option<T>,
-    compensate: impl FnOnce(&mut T),
-) {
-    let rule = match original {
-        Some(mut rule) => {
-            compensate(&mut rule);
-            rule
-        }
-        // Past the chain limit before: an ancestor's copy brought the rule into reach.
-        None if inherited.is_some() => T::default(),
-        None => return,
-    };
-    if own.is_none() {
-        if inherited.as_ref() == Some(&rule) {
-            return;
-        }
-        *copy = Some(rule.clone());
-    }
-    *own = Some(rule);
 }
 
 /// The font family and style the Based On chain from style `start` gives, the nearest style that
@@ -3360,8 +3294,8 @@ mod nested_layer_tests {
 
         resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
 
-        let lead_after = doc.styles.paragraph.iter().find(|p| p.name == "ChainLead").unwrap();
-        let comp_name = &lead_after.para.grep_styles.as_ref().unwrap()[0].style;
+        let lead_after = doc.styles.resolve_para_style("ChainLead").0;
+        let comp_name = &lead_after.grep_styles[0].style;
         assert_ne!(comp_name, "Chain31", "compensation style should be generated for remapped paragraph family");
 
         let comp_cs = doc.styles.character.iter().find(|c| &c.name == comp_name).unwrap();
@@ -3422,11 +3356,11 @@ mod nested_layer_tests {
         let mut doc = font_doc(vec![para], vec![bold], "abc", &["RulePara"], vec![run(3, "", None)]);
         resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
 
-        let para_after = doc.styles.paragraph.iter().find(|p| p.name == "RulePara").unwrap();
+        let para_after = doc.styles.resolve_para_style("RulePara").0;
         for (label, name) in [
-            ("nested_line_styles", para_after.para.nested_line_styles.as_ref().unwrap()[0].style.as_str()),
-            ("bullet_char_style", para_after.para.bullet_char_style.as_deref().unwrap()),
-            ("number_char_style", para_after.para.number_char_style.as_deref().unwrap()),
+            ("nested_line_styles", para_after.nested_line_styles[0].style.as_str()),
+            ("bullet_char_style", para_after.bullet_char_style.as_str()),
+            ("number_char_style", para_after.number_char_style.as_str()),
         ] {
             assert_ne!(name, "RuleBold", "{label} must be compensated");
             let attrs = doc.styles.char_style_attrs(name);
@@ -3577,7 +3511,8 @@ mod nested_layer_tests {
             (pp.drop_cap_style, pp.nested_styles, pp.grep_styles, pp.nested_line_styles, pp.bullet_char_style, pp.number_char_style)
         };
         // A rule the child is given itself stays, and renaming a character style keeps the link.
-        edit(&mut s, "LinkOwn", serde_json::json!({"dropCapStyle": "LinkBold"}));
+        // Sending back what it already shows gives it nothing (see the resend test).
+        edit(&mut s, "LinkOwn", serde_json::json!({"grepStyles": [{"style": "LinkBold", "pattern": "z"}]}));
         s.execute("style.character.edit", &serde_json::json!({"name": "LinkBold", "rename": "LinkStrong"})).unwrap();
         let grandchild_rules = rules(&s, "LinkGrandchild");
         assert!(!grandchild_rules.2.is_empty());
@@ -3593,8 +3528,150 @@ mod nested_layer_tests {
         for name in ["LinkChild", "LinkGrandchild"] {
             assert_eq!(rules(&s, name), rules(&s, "LinkParent"), "{name}");
         }
-        assert_eq!(rules(&s, "LinkOwn").0, "LinkStrong");
-        assert!(rules(&s, "LinkOwn").2.is_empty(), "its copied rules go all the same");
+        assert_eq!((rules(&s, "LinkOwn").2[0].style.as_str(), rules(&s, "LinkOwn").2[0].pattern.as_str()), ("LinkStrong", "z"));
+        assert_eq!(rules(&s, "LinkOwn").0, "", "the rules it only inherits go all the same");
+    }
+
+    /// Paragraph style R3P (remapped to another family) with a GREP rule in bold, its child R3Q in
+    /// a family of its own, and the styles of a PostScript-name import of them in a session.
+    fn r3_session() -> Session {
+        add_font(&[(1, "DC R3A"), (2, "Bold"), (6, "DCR3A-Bold")]);
+        add_font(&[(1, "DC R3A Book"), (2, "Regular"), (6, "DCR3ABook-Regular")]);
+        add_font(&[(1, "DC R3C"), (2, "Regular"), (6, "DCR3C-Regular")]);
+        add_font(&[(1, "DC R3C"), (2, "Bold"), (6, "DCR3C-Bold")]);
+        let fonts = fonts_xml(&[("DC R3A", "Book", "DCR3ABook-Regular"), ("DC R3A", "Bold", "DCR3A-Bold")]);
+        let mut parent = para_style("R3P", None, Some("DC R3A"), Some("Book"));
+        parent.para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "R3Bold".into(), pattern: "b".into() }]);
+        let child = para_style("R3Q", Some("R3P"), Some("DC R3C"), Some("Regular"));
+        let bold = char_style("R3Bold", None, Some("Bold"));
+        let other = char_style("R3Other", None, None);
+        let mut doc = font_doc(vec![parent, child], vec![bold, other], "abc", &["R3Q"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+        let mut s = Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        s.edit(|d, _| {
+            d.styles = doc.styles.clone();
+            Ok(())
+        })
+        .unwrap();
+        s
+    }
+
+    fn grep_of(s: &Session, name: &str) -> (String, String) {
+        let pp = s.doc().unwrap().doc.styles.resolve_para_style(name).0;
+        (pp.grep_styles[0].style.clone(), pp.grep_styles[0].pattern.clone())
+    }
+
+    #[test]
+    fn idml_compensated_rule_keeps_its_fonts_through_a_parent_pattern_edit() {
+        let mut s = r3_session();
+        let (parent_style, _) = grep_of(&s, "R3P");
+        let (child_style, _) = grep_of(&s, "R3Q");
+        assert_ne!(parent_style, child_style);
+        // The panel shows the stand-in, so an edit sends it back.
+        let grep = serde_json::json!([{"style": parent_style, "pattern": "x"}]);
+        s.execute("style.paragraph.edit", &serde_json::json!({"name": "R3P", "para": {"grepStyles": grep}})).unwrap();
+        assert_eq!(grep_of(&s, "R3P"), (parent_style, "x".into()));
+        assert_eq!(grep_of(&s, "R3Q"), (child_style.clone(), "x".into()));
+        assert_eq!(rule_face(&s.doc().unwrap().doc, "R3Q", &child_style, false), pair("DC R3C", "Bold"));
+        // A rule that needs nothing of the child's own is inherited again.
+        let grep = serde_json::json!([{"style": "R3Other", "pattern": "x"}]);
+        s.execute("style.paragraph.edit", &serde_json::json!({"name": "R3P", "para": {"grepStyles": grep}})).unwrap();
+        assert_eq!(grep_of(&s, "R3Q"), ("R3Other".into(), "x".into()));
+        assert_eq!(s.doc().unwrap().doc.styles.para("R3Q").unwrap().para.grep_styles, None);
+    }
+
+    #[test]
+    fn idml_compensated_rule_follows_a_deleted_character_style_replacement() {
+        let mut s = r3_session();
+        // Deleting a dedicated style leaves the authored rule.
+        let (parent_style, _) = grep_of(&s, "R3P");
+        s.execute("style.character.delete", &serde_json::json!({"name": parent_style, "replaceWith": "R3Other"})).unwrap();
+        assert_eq!(grep_of(&s, "R3P").0, "R3Bold");
+        let mut s = r3_session();
+        s.execute("style.character.delete", &serde_json::json!({"name": "R3Bold", "replaceWith": "R3Other"})).unwrap();
+        assert_eq!(grep_of(&s, "R3P").0, "R3Other");
+        assert_eq!(grep_of(&s, "R3Q").0, "R3Other");
+    }
+
+    #[test]
+    fn idml_compensated_rules_keep_their_link_through_place() {
+        let s = r3_session();
+        let child_style = grep_of(&s, "R3Q").0;
+        let mut from = Session::new();
+        from.execute("file.new", &serde_json::json!({})).unwrap();
+        from.execute("frame.create", &serde_json::json!({"rect": [72, 72, 400, 200], "content": "text", "text": "abc"})).unwrap();
+        let mut src = (*from.doc().unwrap().doc).clone();
+        src.styles = s.doc().unwrap().doc.styles.clone();
+        let bytes = crate::cmd::file::to_bytes(&src).unwrap();
+        let mut to = Session::new();
+        to.execute("file.new", &serde_json::json!({})).unwrap();
+        to.execute("file.place", &serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "name": "r3.designcraft"})).unwrap();
+        assert_eq!(grep_of(&to, "R3Q").0, child_style);
+        to.execute("style.paragraph.edit", &serde_json::json!({"name": "R3P", "para": {"grepStyles": []}})).unwrap();
+        assert!(to.doc().unwrap().doc.styles.resolve_para_style("R3Q").0.grep_styles.is_empty());
+    }
+
+    #[test]
+    fn idml_compensated_rule_resent_by_the_child_still_follows_its_parent() {
+        let mut s = r3_session();
+        let grep = serde_json::json!([{"style": grep_of(&s, "R3Q").0, "pattern": "b"}]);
+        s.execute("style.paragraph.edit", &serde_json::json!({"name": "R3Q", "para": {"grepStyles": grep}})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.styles.para("R3Q").unwrap().para.grep_styles, None);
+        s.execute("style.paragraph.edit", &serde_json::json!({"name": "R3P", "para": {"grepStyles": []}})).unwrap();
+        assert!(s.doc().unwrap().doc.styles.resolve_para_style("R3Q").0.grep_styles.is_empty());
+    }
+
+    #[test]
+    fn idml_compensated_child_follows_its_parent_after_export_and_reimport() {
+        let s = r3_session();
+        let bytes = designcraft_idml::export_idml(&s.doc().unwrap().doc);
+        let back = import_idml_linking(&bytes, None).unwrap();
+        let name = back.styles.resolve_para_style("R3Q").0.grep_styles[0].style.clone();
+        assert_eq!(rule_face(&back, "R3Q", &name, false), pair("DC R3C", "Bold"));
+        assert_eq!(back.styles.para("R3Q").unwrap().para.grep_styles, None);
+    }
+
+    #[test]
+    fn idml_rule_names_come_along_with_adopted_styles() {
+        let s = r3_session();
+        let src = (*s.doc().unwrap().doc).clone();
+        let mut to = Session::new();
+        to.execute("file.new", &serde_json::json!({})).unwrap();
+        let mut doc = (*to.doc().unwrap().doc).clone();
+        let mut story = designcraft_doc::Story::with_text(designcraft_doc::StoryId(99), "abc", Default::default());
+        story.paras[0].style = "R3Q".into();
+        doc.adopt_text_styles_and_swatches(&src, &mut story);
+        let name = grep_of(&s, "R3P").0;
+        let adopted = doc.styles.resolve_para_style("R3P").0.grep_styles[0].style.clone();
+        assert_eq!(adopted, name);
+        assert!(doc.styles.char_style(&name).is_some(), "the dedicated style came along");
+    }
+
+    #[test]
+    fn idml_compensated_rule_in_a_based_on_cycle_survives_a_later_edit() {
+        add_font(&[(1, "DC CycA"), (2, "Bold"), (6, "DCCycA-Bold")]);
+        add_font(&[(1, "DC CycA Book"), (2, "Regular"), (6, "DCCycABook-Regular")]);
+        add_font(&[(1, "DC CycC"), (2, "Regular"), (6, "DCCycC-Regular")]);
+        add_font(&[(1, "DC CycC"), (2, "Bold"), (6, "DCCycC-Bold")]);
+        let fonts = fonts_xml(&[("DC CycA", "Book", "DCCycABook-Regular"), ("DC CycA", "Bold", "DCCycA-Bold")]);
+        let mut first = para_style("CycFirst", Some("CycSecond"), Some("DC CycA"), Some("Book"));
+        first.para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "CycBold".into(), pattern: "b".into() }]);
+        let second = para_style("CycSecond", Some("CycFirst"), Some("DC CycC"), Some("Regular"));
+        let bold = char_style("CycBold", None, Some("Bold"));
+        let mut doc = font_doc(vec![first, second], vec![bold], "abc", &["CycSecond"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+        let mut s = Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        s.edit(|d, _| {
+            d.styles = doc.styles.clone();
+            Ok(())
+        })
+        .unwrap();
+        let before = grep_of(&s, "CycSecond");
+        s.execute("style.paragraph.edit", &serde_json::json!({"name": "CycFirst", "para": {"leftIndent": 3}})).unwrap();
+        assert_eq!(grep_of(&s, "CycSecond"), before);
+        assert_eq!(rule_face(&s.doc().unwrap().doc, "CycSecond", &before.0, false), pair("DC CycC", "Bold"));
     }
 
     #[test]

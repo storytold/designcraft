@@ -180,10 +180,11 @@ pub struct Styles {
     /// Export Tagging per style (`p:Name` or `c:Name`): the HTML tag and class for EPUB/HTML.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub export_tags: std::collections::BTreeMap<String, ExportTag>,
-    /// The paragraph style rules that are copies of inherited ones, by style name
-    /// ([`Self::drop_stale_rule_copies`]).
+    /// Per paragraph style, the character styles that stand in for those its rules name (IDML
+    /// import: a rule's character style would pick the wrong face there). Rules keep their
+    /// authored names; [`Self::resolve_para`] maps them through the nearest entry in the Based On chain.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub rule_copies: std::collections::BTreeMap<String, RuleCopy>,
+    pub rule_names: std::collections::BTreeMap<String, RuleNames>,
     pub paragraph: Vec<ParagraphStyle>,
     pub character: Vec<CharacterStyle>,
     pub object: Vec<ObjectStyle>,
@@ -204,16 +205,37 @@ pub struct Styles {
     pub graphic_frame_stroke_current: bool,
 }
 
-/// Character style rules a paragraph style holds only to restate inherited ones: IDML import
-/// gives a style its own copy when the inherited character style would pick the wrong face there.
-/// Only the rule fields are set.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// One paragraph style's stand-ins: character style named by a rule to the one applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct RuleCopy {
-    /// What the style was given.
-    pub copy: ParaAttrs,
-    /// What it inherited then.
-    pub from: ParaAttrs,
+pub struct RuleNames {
+    /// For drop cap, nested, line, GREP and numbering rules.
+    pub chars: std::collections::BTreeMap<String, String>,
+    /// For the bullet's character style: the bullet font can need another stand-in.
+    pub bullet: std::collections::BTreeMap<String, String>,
+}
+
+impl RuleNames {
+    /// Pass every name, rule names and stand-ins, through `follow` (styles renamed).
+    pub fn follow(&mut self, follow: impl Fn(&mut String)) {
+        for map in [&mut self.chars, &mut self.bullet] {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(mut name, mut to)| {
+                    follow(&mut name);
+                    follow(&mut to);
+                    (name, to)
+                })
+                .collect();
+        }
+    }
+
+    /// Forget the entries that name character style `name` (deleted).
+    pub fn forget(&mut self, name: &str) {
+        for map in [&mut self.chars, &mut self.bullet] {
+            map.retain(|k, v| k != name && v != name);
+        }
+    }
 }
 
 /// A style's Export Tagging.
@@ -250,7 +272,7 @@ impl Default for Styles {
             composite_fonts: Vec::new(),
             mojikumi_tables: Vec::new(),
             export_tags: Default::default(),
-            rule_copies: Default::default(),
+            rule_names: Default::default(),
             paragraph: vec![
                 ParagraphStyle {
                     name: NO_PARA_STYLE.into(),
@@ -892,70 +914,85 @@ impl Styles {
         Self::para_chain_by(name, |n| self.para(n))
     }
 
-    /// The character style rules a paragraph style based on `parent` inherits, the other
-    /// attributes unset. `find` as in [`Self::para_chain_by`].
-    pub fn inherited_rules<'a>(parent: Option<&str>, find: impl Fn(&str) -> Option<&'a ParagraphStyle>) -> ParaAttrs {
-        let mut rules = ParaAttrs::default();
-        let chain = parent.map(|p| Self::para_chain_by(p, find)).unwrap_or_default();
-        // The style itself takes one of the chain's places.
-        for p in chain.iter().skip(chain.len().saturating_sub(MAX_DEPTH - 1)) {
-            rules.drop_cap_style = p.para.drop_cap_style.clone().or(rules.drop_cap_style);
-            rules.nested_styles = p.para.nested_styles.clone().or(rules.nested_styles);
-            rules.grep_styles = p.para.grep_styles.clone().or(rules.grep_styles);
-            rules.nested_line_styles = p.para.nested_line_styles.clone().or(rules.nested_line_styles);
-            rules.bullet_char_style = p.para.bullet_char_style.clone().or(rules.bullet_char_style);
-            rules.number_char_style = p.para.number_char_style.clone().or(rules.number_char_style);
-        }
-        rules
+    /// The stand-in for character style `name` in a rule of the style ending `chain`
+    /// ([`Self::para_chain`] order): the nearest entry wins.
+    fn stand_in<'a>(&'a self, chain: &[&ParagraphStyle], name: &str, bullet: bool) -> Option<&'a String> {
+        chain.iter().rev().find_map(|s| {
+            let names = self.rule_names.get(&s.name)?;
+            if bullet { &names.bullet } else { &names.chars }.get(name)
+        })
     }
 
-    /// The rules set in `set` were given to paragraph style `name` by hand: they are no longer
-    /// copies, even where the value is the same.
-    pub fn keep_rules(&mut self, name: &str, set: &ParaAttrs) {
-        let Some(c) = self.rule_copies.get_mut(name) else { return };
-        macro_rules! keep {
-            ($($field:ident),*) => {$(
-                if set.$field.is_some() {
-                    c.copy.$field = None;
-                }
-            )*};
-        }
-        keep!(drop_cap_style, nested_styles, grep_styles, nested_line_styles, bullet_char_style, number_char_style);
+    /// Map the character styles `p`'s rules name through [`Self::rule_names`].
+    fn map_rule_names(&self, chain: &[&ParagraphStyle], p: &mut ParaProps) {
+        let map = |name: &mut String, bullet: bool| {
+            if let Some(to) = self.stand_in(chain, name, bullet) {
+                name.clone_from(to);
+            }
+        };
+        map(&mut p.drop_cap_style, false);
+        p.nested_styles.iter_mut().for_each(|r| map(&mut r.style, false));
+        p.grep_styles.iter_mut().for_each(|r| map(&mut r.style, false));
+        p.nested_line_styles.iter_mut().for_each(|r| map(&mut r.style, false));
+        map(&mut p.number_char_style, false);
+        map(&mut p.bullet_char_style, true);
     }
 
-    /// Remove the copied rules ([`Self::rule_copies`]) whose inherited rule has changed, so their
-    /// styles inherit again. A rule changed on the style itself is its own from then on.
-    pub fn drop_stale_rule_copies(&mut self) {
-        let mut copies = std::mem::take(&mut self.rule_copies);
-        // Again after a removal: it changes what the styles further down inherit.
-        loop {
-            let mut removed = false;
-            copies.retain(|name, c| {
-                let Some(i) = self.paragraph.iter().position(|s| &s.name == name) else { return false };
-                let parent = self.paragraph[i].based_on.as_deref();
-                let now = Self::inherited_rules(parent, |n| self.para(n));
-                let own = &mut self.paragraph[i].para;
-                macro_rules! check {
-                    ($($field:ident),*) => {$(
-                        if c.copy.$field.is_some() {
-                            if own.$field != c.copy.$field {
-                                c.copy.$field = None;
-                            } else if now.$field != c.from.$field {
-                                own.$field = None;
-                                c.copy.$field = None;
-                                removed = true;
-                            }
-                        }
-                    )*};
-                }
-                check!(drop_cap_style, nested_styles, grep_styles, nested_line_styles, bullet_char_style, number_char_style);
-                c.copy != ParaAttrs::default()
+    /// An edit of paragraph style `name` may send back a stand-in the style shows: put the
+    /// authored name back in `set`, and leave out a rule that then only echoes what is inherited.
+    pub fn authored_rules(&self, name: &str, set: &mut ParaAttrs) {
+        let chain = self.para_chain(name);
+        let Some(own) = chain.last() else { return };
+        let mut inherited = ParaAttrs::default();
+        chain.iter().for_each(|s| inherited.merge(&s.para));
+        // True when `to` is what an entry shows (itself included); it then names the authored style.
+        let back = |to: &mut String, bullet: bool| {
+            let authored = chain.iter().rev().find_map(|s| {
+                let names = self.rule_names.get(&s.name)?;
+                let map = if bullet { &names.bullet } else { &names.chars };
+                map.iter().find(|(k, v)| *v == to && self.stand_in(&chain, k, bullet) == Some(to))
             });
-            if !removed {
-                break;
+            authored.map(|(k, _)| to.clone_from(k)).is_some()
+        };
+        macro_rules! restore {
+            ($field:ident, $bullet:expr, $value:ident => $names:expr) => {
+                if let Some($value) = &mut set.$field {
+                    let mut was_stand_in = false;
+                    for n in $names {
+                        was_stand_in |= back(n, $bullet);
+                    }
+                    if was_stand_in && own.para.$field.is_none() && set.$field == inherited.$field {
+                        set.$field = None;
+                    }
+                }
+            };
+        }
+        restore!(drop_cap_style, false, v => [v]);
+        restore!(number_char_style, false, v => [v]);
+        restore!(bullet_char_style, true, v => [v]);
+        restore!(nested_styles, false, v => v.iter_mut().map(|r| &mut r.style));
+        restore!(grep_styles, false, v => v.iter_mut().map(|r| &mut r.style));
+        restore!(nested_line_styles, false, v => v.iter_mut().map(|r| &mut r.style));
+    }
+
+    /// Drop the [`Self::rule_names`] entries that change nothing: a name mapped to itself where
+    /// no style further up the chain maps it elsewhere.
+    pub fn prune_rule_names(&mut self) {
+        let styles: Vec<String> = self.rule_names.keys().cloned().collect();
+        for style in styles {
+            let chain = self.para_chain(&style);
+            let above = chain.split_last().map_or(&[][..], |(_, above)| above);
+            let Some(names) = self.rule_names.get(&style) else { continue };
+            let useful = |k: &String, v: &String, bullet: bool| k != v || self.stand_in(above, k, bullet).is_some_and(|to| to != k);
+            let mut kept = names.clone();
+            kept.chars.retain(|k, v| useful(k, v, false));
+            kept.bullet.retain(|k, v| useful(k, v, true));
+            if kept == RuleNames::default() {
+                self.rule_names.remove(&style);
+            } else {
+                self.rule_names.insert(style, kept);
             }
         }
-        self.rule_copies = copies;
     }
 
     /// The paragraph styles by name, the first of each name (as [`Self::para`] finds it), for
@@ -1000,10 +1037,12 @@ impl Styles {
     /// Resolved paragraph attributes and the paragraph's base character attributes.
     pub fn resolve_para(&self, p: &ParaFormat) -> (ParaProps, CharProps) {
         let (mut pp, mut cp) = (ParaProps::default(), CharProps::default());
-        for s in self.para_chain(&p.style) {
+        let chain = self.para_chain(&p.style);
+        for s in &chain {
             pp.apply(&s.para);
             cp.apply(&s.chars);
         }
+        self.map_rule_names(&chain, &mut pp);
         pp.apply(&p.para);
         cp.apply(&p.chars);
         (pp, cp)

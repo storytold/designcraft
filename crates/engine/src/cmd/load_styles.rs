@@ -182,7 +182,10 @@ fn plan(doc: &Document, src: &Document, paragraph: Option<&[String]>, character:
         // Is the document's style of that name the same, and which styles does the file's name?
         let (same, refs) = if is_para {
             let Some(s) = theirs.para(name).filter(|s| s.name != NO_PARA_STYLE) else { continue };
-            (mine.para(name).map(|m| same_para(m, s)), para_refs(s))
+            let stand_ins = theirs.rule_names.get(name).into_iter().flat_map(|n| n.chars.values().chain(n.bullet.values()));
+            let mut refs = para_refs(s);
+            refs.extend(stand_ins.map(|n| (false, n.clone())));
+            (mine.para(name).map(|m| same_para(m, s)), refs)
         } else {
             let Some(s) = theirs.char_style(name).filter(|s| s.name != NO_CHAR_STYLE) else { continue };
             (mine.char_style(name).map(|m| same_char(m, s)), s.based_on.iter().map(|b| (false, b.clone())).collect())
@@ -351,9 +354,16 @@ fn merge(
         lists.extend(style.para.list_name.iter().cloned());
         carry_export_tag(&src.styles, &mut styles, 'p', &theirs.name, &style.name);
         loaded.push((true, style.name.clone()));
-        // What comes in is the style's own.
-        if action == Action::Replace {
-            styles.rule_copies.remove(&style.name);
+        // The stand-ins for its rules come with it.
+        match src.styles.rule_names.get(&theirs.name) {
+            Some(names) => {
+                let mut names = names.clone();
+                names.follow(|n| chars.follow(n));
+                styles.rule_names.insert(style.name.clone(), names);
+            }
+            None => {
+                styles.rule_names.remove(&style.name);
+            }
         }
         match styles.para_mut(&style.name) {
             Some(m) if action == Action::Replace => {
@@ -402,8 +412,6 @@ fn merge(
             }
         }
     }
-    // A replaced parent's rules may have changed under a copy of them.
-    styles.drop_stale_rule_copies();
     let looped = based_on_loop(&styles, &loaded);
     // A loaded style keeps its shortcut only while it is a chord a style may hold and no other style holds it.
     let dropped = super::style::drop_taken_shortcuts(&mut styles, &claiming);
