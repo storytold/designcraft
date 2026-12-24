@@ -323,7 +323,8 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
         let page = |s: &Session, i: usize| s.doc().unwrap().doc.page_loc(i).unwrap().0;
-        let head = s.execute("frame.create", &json!({"spread": page(&s, 2), "rect": [72, 72, 400, 200], "content": "text", "text": "Results"})).unwrap();
+        let head =
+            s.execute("frame.create", &json!({"spread": page(&s, 2), "rect": [72, 72, 400, 200], "content": "text", "text": "Results"})).unwrap();
         // The source holds one line on page 1 and goes on in a frame on page 2.
         let r = s.execute("frame.create", &json!({"rect": [72, 72, 372, 92], "content": "text", "text": "See . End"})).unwrap();
         let src = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
