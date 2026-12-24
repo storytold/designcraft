@@ -2162,7 +2162,7 @@ fn fill_story(st: &mut Story, paras: &[XPara], tables: &[XTable], fx: &mut Fill)
         let stripped;
         let new = if new.contains(anchor) {
             for _ in new.matches(anchor) {
-                next_table.next();
+                fx.lost_cells += next_table.next().map_or(0, cell_count);
             }
             stripped = new.replace(anchor, "");
             &stripped
@@ -2987,6 +2987,9 @@ mod tests {
         let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
         assert_eq!(st.tables[&tid].cells[0].text.text, "RIGHT");
         assert!(st.text.starts_with("Intro"), "{:?}", st.text);
+        // The table left out is reported.
+        let r = s.execute("file.importXml", &json!({"text": xml})).unwrap();
+        assert_eq!(r["lostCells"].as_u64(), Some(1), "{r}");
     }
 
     /// Beside mapped paragraphs export writes the unmapped ones and the tables as the element's
