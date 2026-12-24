@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use designcraft_color::{Swatch, SwatchValue};
-use designcraft_doc::{CharAttrs, CharacterStyle, Document, NO_CHAR_STYLE, NO_PARA_STYLE, NumberedList, ParaAttrs, ParagraphStyle, Styles};
+use designcraft_doc::{
+    CharAttrs, CharacterStyle, Document, NO_CHAR_STYLE, NO_PARA_STYLE, NumberedList, ParaAttrs, ParagraphStyle, RuleNames, Styles,
+};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
@@ -339,6 +341,8 @@ fn merge(
     let mut claiming: Vec<(bool, String)> = Vec::new();
     // What the import warned about the paragraph styles that come in, and not about the others.
     let mut warnings: Vec<String> = Vec::new();
+    // The stand-ins for the rules of the paragraph styles that come in, under their names here.
+    let mut rule_names = Vec::new();
     for theirs in &src.styles.paragraph {
         let Some(action) = para.actions.remove(&theirs.name).filter(|a| *a != Action::Skip) else { continue };
         for w in style_warnings.get(&theirs.name).into_iter().flatten() {
@@ -359,16 +363,9 @@ fn merge(
         carry_export_tag(&src.styles, &mut styles, 'p', &theirs.name, &style.name);
         loaded.push((true, style.name.clone()));
         // The stand-ins for its rules come with it.
-        match src.styles.rule_names.get(&theirs.name) {
-            Some(names) => {
-                let mut names = names.clone();
-                names.follow(|n| chars.follow(n));
-                styles.rule_names.insert(style.name.clone(), names);
-            }
-            None => {
-                styles.rule_names.remove(&style.name);
-            }
-        }
+        let mut names = src.styles.rule_names.get(&theirs.name).cloned().unwrap_or_default();
+        names.follow(|n| chars.follow(n));
+        rule_names.push((style.name.clone(), names));
         match styles.para_mut(&style.name) {
             Some(m) if action == Action::Replace => {
                 // A copy without a shortcut leaves the document's own.
@@ -419,6 +416,20 @@ fn merge(
                 claiming.push((false, style.name.clone()));
                 styles.character.push(style);
             }
+        }
+    }
+    let theirs = src.styles.stand_ins.iter().map(|n| {
+        let mut n = n.clone();
+        chars.follow(&mut n);
+        n
+    });
+    let theirs = theirs.collect();
+    for (name, mut names) in rule_names {
+        names.retain_held(&theirs, &styles.stand_ins);
+        if names == RuleNames::default() {
+            styles.rule_names.remove(&name);
+        } else {
+            styles.rule_names.insert(name, names);
         }
     }
     let looped = based_on_loop(&styles, &loaded);

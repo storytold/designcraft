@@ -527,3 +527,35 @@ fn a_difference_in_stand_ins_alone_is_a_conflict() {
     assert!(st.stand_ins.contains("Bold (Body)"));
     assert!(st.rule_names.contains_key("Body"));
 }
+
+#[test]
+fn a_load_maps_no_rule_to_an_ordinary_namesake_of_a_stand_in() {
+    let mut file = new_doc();
+    file.edit(|d, _| {
+        let st = d.styles_mut();
+        st.character.push(chars("Bold", None, 9.0));
+        st.character.push(chars("Bold (Body)", None, 9.0));
+        st.stand_ins.insert("Bold (Body)".into());
+        st.paragraph.push(para("Body", None, 10.0));
+        let entry: std::collections::BTreeMap<String, String> = [("Bold".to_string(), "Bold (Body)".to_string())].into();
+        st.rule_names.insert("Body".into(), designcraft_doc::RuleNames { chars: entry.clone(), bullet: entry });
+        Ok(())
+    })
+    .unwrap();
+    for conflicts in ["useExisting", "autoRename"] {
+        let mut s = new_doc();
+        s.edit(|d, _| {
+            d.styles_mut().character.push(chars("Bold (Body)", None, 7.0));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("style.load", &json!({"base64": file_of(&file), "conflicts": conflicts})).unwrap();
+        let st = styles(&s);
+        let mapped = st.rule_names.get("Body").and_then(|n| n.chars.get("Bold"));
+        if conflicts == "useExisting" {
+            assert_eq!(st.rule_names.get("Body"), None, "the name is an ordinary style here");
+        } else {
+            assert!(mapped.is_some_and(|to| to != "Bold (Body)" && st.stand_ins.contains(to)), "{mapped:?}");
+        }
+    }
+}

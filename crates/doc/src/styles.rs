@@ -234,6 +234,15 @@ impl RuleNames {
         }
     }
 
+    /// For entries copied to another document: drop a mapping to a stand-in of the copy's source
+    /// (`theirs`) that the document doesn't hold as one (`ours`), the name being an ordinary style
+    /// there or no style.
+    pub fn retain_held(&mut self, theirs: &std::collections::BTreeSet<String>, ours: &std::collections::BTreeSet<String>) {
+        for map in [&mut self.chars, &mut self.bullet] {
+            map.retain(|_, to| !theirs.contains(to) || ours.contains(to));
+        }
+    }
+
     /// Character style `name` is deleted: its own entries go, and a stand-in of that name gives
     /// way to `replacement`.
     pub fn forget(&mut self, name: &str, replacement: &str) {

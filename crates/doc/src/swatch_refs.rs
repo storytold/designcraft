@@ -592,6 +592,7 @@ impl Document {
         let mut adopted = (BTreeSet::new(), BTreeSet::new());
         let mut todo: Vec<String> = paras.into_iter().collect();
         let mut char_todo: Vec<String> = chars.into_iter().collect();
+        let mut rule_names = Vec::new();
         while let Some(name) = todo.pop() {
             if self.styles.para(&name).is_some() || adopted.0.contains(&name) {
                 continue;
@@ -601,7 +602,7 @@ impl Document {
             char_todo.extend(para_char_styles(&s.para));
             if let Some(names) = src.styles.rule_names.get(&name) {
                 char_todo.extend(names.chars.values().chain(names.bullet.values()).cloned());
-                self.styles_mut().rule_names.insert(name.clone(), names.clone());
+                rule_names.push((name.clone(), names.clone()));
             }
             self.styles_mut().paragraph.push(s.clone());
             adopted.0.insert(name);
@@ -617,6 +618,13 @@ impl Document {
             }
             self.styles_mut().character.push(s.clone());
             adopted.1.insert(name);
+        }
+        // Once the styles are in: which of their stand-ins this document holds.
+        for (name, mut names) in rule_names {
+            names.retain_held(&src.styles.stand_ins, &self.styles.stand_ins);
+            if names != crate::RuleNames::default() {
+                self.styles_mut().rule_names.insert(name, names);
+            }
         }
         adopted
     }
@@ -669,5 +677,32 @@ mod tests {
         assert_eq!(d.settings.new_object.fill, "Renamed Gap");
         assert_eq!(d.settings.new_object.stroke, "Keep");
         assert_eq!(d.settings.new_object.gap_swatch, "Renamed Gap");
+    }
+
+    #[test]
+    fn adopting_maps_no_rule_to_an_ordinary_namesake_of_a_stand_in() {
+        let new = || Document::new(&crate::build::NewDocument::default());
+        let style = |name: &str| crate::CharacterStyle { name: name.into(), based_on: None, chars: Default::default(), shortcut: String::new() };
+        let mut src = new();
+        let st = src.styles_mut();
+        st.character.extend([style("Bold"), style("Bold (Body)"), style("Italic (Body)")]);
+        st.stand_ins.extend(["Bold (Body)".to_string(), "Italic (Body)".to_string()]);
+        st.paragraph.push(crate::ParagraphStyle {
+            name: "Body".into(),
+            based_on: None,
+            next_style: None,
+            para: Default::default(),
+            chars: Default::default(),
+            shortcut: String::new(),
+        });
+        let chars = [("Bold", "Bold (Body)"), ("Italic", "Italic (Body)")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let bullet = [("Bold".to_string(), "Bold (Body)".to_string())].into();
+        st.rule_names.insert("Body".into(), crate::RuleNames { chars, bullet });
+        let mut d = new();
+        d.styles_mut().character.push(style("Bold (Body)"));
+        d.adopt_styles(&src, ["Body".to_string()].into(), BTreeSet::new());
+        let names = d.styles.rule_names.get("Body").expect("the other stand-in is still mapped");
+        assert_eq!(names.chars.keys().collect::<Vec<_>>(), ["Italic"]);
+        assert!(names.bullet.is_empty(), "{:?}", names.bullet);
     }
 }

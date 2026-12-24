@@ -913,10 +913,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
             for p in &missing_p {
                 if let Some(names) = src.styles.rule_names.get(&p.name) {
                     let mut names = names.clone();
-                    // A stand-in whose name the document gives an ordinary style is not mapped to.
-                    let usable = |to: &String| !src.styles.stand_ins.contains(to) || st.stand_ins.contains(to);
-                    names.chars.retain(|_, to| usable(to));
-                    names.bullet.retain(|_, to| usable(to));
+                    names.retain_held(&src.styles.stand_ins, &st.stand_ins);
                     if names != designcraft_doc::RuleNames::default() {
                         st.rule_names.insert(p.name.clone(), names);
                     }
