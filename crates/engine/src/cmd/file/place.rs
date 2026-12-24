@@ -914,6 +914,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
                     st.rule_names.insert(p.name.clone(), names.clone());
                 }
             }
+            st.stand_ins.extend(missing_c.iter().filter(|c| src.styles.stand_ins.contains(&c.name)).map(|c| c.name.clone()));
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
         }

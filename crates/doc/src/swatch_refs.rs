@@ -612,6 +612,9 @@ impl Document {
             }
             let Some(s) = src.styles.char_style(&name) else { continue };
             char_todo.extend(s.based_on.clone());
+            if src.styles.stand_ins.contains(&name) {
+                self.styles_mut().stand_ins.insert(name.clone());
+            }
             self.styles_mut().character.push(s.clone());
             adopted.1.insert(name);
         }

@@ -577,73 +577,35 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
             candidate = format!("{base_name} ({context_label} {n})");
             n += 1;
         }
-        let char_chain_at_limit = |name: &str| -> Option<designcraft_doc::CharacterStyle> {
-            let mut seen = std::collections::HashSet::new();
-            let mut cur = name;
-            let mut first = None;
-            while let Some(s) = styles.character.iter().find(|s| s.name == cur) {
-                if seen.len() >= STYLE_CHAIN_DEPTH || !seen.insert(cur) {
-                    break;
-                }
-                if first.is_none() {
-                    first = Some(s);
-                }
-                let Some(parent) = s.based_on.as_deref() else { break };
-                cur = parent;
-            }
-            (seen.len() >= STYLE_CHAIN_DEPTH).then(|| first.cloned()).flatten()
+        // The stand-in's own entries hold what its whole chain gives: a walk from it would stop
+        // one short of the root when the source style is at the chain limit.
+        let flat = |fonts: &StyleFonts, over: (Option<&String>, Option<&String>)| {
+            let (family, style) = chain_fonts(fonts, &base_name, STYLE_CHAIN_DEPTH);
+            (None, over.0.map(String::as_str).or(family).map(str::to_string), over.1.map(String::as_str).or(style).map(str::to_string))
         };
-        let (based_on, chars, orig_c_entry, orig_kc_entry, orig_rc_entry) = if let Some(mut base) = char_chain_at_limit(&base_name) {
-            if let Some(v) = ff {
-                base.chars.font_family = Some(v);
-            }
-            if let Some(v) = fs {
-                base.chars.font_style = Some(v);
-            }
-            if let Some(v) = kf {
-                base.chars.kenten_font = Some(v);
-            }
-            if let Some(v) = ks {
-                base.chars.kenten_font_style = Some(v);
-            }
-            if let Some(v) = rf {
-                base.chars.ruby_font = Some(v);
-            }
-            if let Some(v) = rs {
-                base.chars.ruby_font_style = Some(v);
-            }
-            (
-                base.based_on,
-                base.chars,
-                orig_char.get(&base_name).cloned().unwrap_or_else(|| (Some(base_name.clone()), None, None)),
-                orig_kenten_char.get(&base_name).cloned().unwrap_or_else(|| (Some(base_name.clone()), None, None)),
-                orig_ruby_char.get(&base_name).cloned().unwrap_or_else(|| (Some(base_name.clone()), None, None)),
-            )
-        } else {
-            let chars = designcraft_doc::CharAttrs {
-                font_family: ff,
-                font_style: fs,
-                kenten_font: kf,
-                kenten_font_style: ks,
-                ruby_font: rf,
-                ruby_font_style: rs,
-                ..Default::default()
-            };
-            (
-                Some(base_name.clone()),
-                chars,
-                (Some(base_name.clone()), None, None),
-                (Some(base_name.clone()), None, None),
-                (Some(base_name.clone()), None, None),
-            )
-        };
+        let (orig_c_entry, orig_kc_entry, orig_rc_entry) =
+            (flat(&orig_char, (None, None)), flat(&orig_kenten_char, (None, None)), flat(&orig_ruby_char, (None, None)));
+        let rew_c_entry = flat(&rew_char, (ff.as_ref(), fs.as_ref()));
+        let rew_kc_entry = flat(&rew_kenten_char, (kf.as_ref(), ks.as_ref()));
+        let rew_rc_entry = flat(&rew_ruby_char, (rf.as_ref(), rs.as_ref()));
         orig_char.insert(candidate.clone(), orig_c_entry);
         orig_kenten_char.insert(candidate.clone(), orig_kc_entry);
         orig_ruby_char.insert(candidate.clone(), orig_rc_entry);
-        rew_char.insert(candidate.clone(), (based_on.clone(), chars.font_family.clone(), chars.font_style.clone()));
-        rew_kenten_char.insert(candidate.clone(), (based_on.clone(), chars.kenten_font.clone(), chars.kenten_font_style.clone()));
-        rew_ruby_char.insert(candidate.clone(), (based_on.clone(), chars.ruby_font.clone(), chars.ruby_font_style.clone()));
+        rew_char.insert(candidate.clone(), rew_c_entry);
+        rew_kenten_char.insert(candidate.clone(), rew_kc_entry);
+        rew_ruby_char.insert(candidate.clone(), rew_rc_entry);
+        let chars = designcraft_doc::CharAttrs {
+            font_family: ff,
+            font_style: fs,
+            kenten_font: kf,
+            kenten_font_style: ks,
+            ruby_font: rf,
+            ruby_font_style: rs,
+            ..Default::default()
+        };
+        let based_on = Some(base_name.clone());
         styles.character.push(designcraft_doc::CharacterStyle { name: candidate.clone(), based_on, chars, shortcut: String::new() });
+        styles.stand_ins.insert(candidate.clone());
         dedicated_cache.insert(key, candidate.clone());
         dedicated_origin.insert(candidate.clone(), base_name);
         *rule_style = candidate;
@@ -3299,8 +3261,27 @@ mod nested_layer_tests {
         assert_ne!(comp_name, "Chain31", "compensation style should be generated for remapped paragraph family");
 
         let comp_cs = doc.styles.character.iter().find(|c| &c.name == comp_name).unwrap();
-        assert_eq!(comp_cs.based_on.as_deref(), Some("Chain30"), "compensation must not add a 33rd hop");
+        assert_eq!(comp_cs.based_on.as_deref(), Some("Chain31"), "compensation must follow its source style");
         assert_eq!(doc.styles.char_style_attrs(comp_name).tracking, Some(25.0), "oldest ancestor tracking must remain effective");
+        let mut edited = doc.clone();
+        Arc::make_mut(&mut edited.styles).character.iter_mut().find(|c| c.name == "Chain31").unwrap().chars.size = Some(17.0);
+        assert_eq!(edited.styles.char_style_attrs(comp_name).size, Some(17.0), "a later edit of the source style must reach the rule");
+
+        // The extra step goes where the style goes: a rename, and a copy into another document.
+        let mut s = Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let mut adopted = (*s.doc().unwrap().doc).clone();
+        let mut story = designcraft_doc::Story::with_text(designcraft_doc::StoryId(99), "abc", Default::default());
+        story.paras[0].style = "ChainLead".into();
+        adopted.adopt_text_styles_and_swatches(&doc, &mut story);
+        assert_eq!(adopted.styles.char_style_attrs(comp_name).tracking, Some(25.0));
+        s.edit(|d, _| {
+            d.styles = doc.styles.clone();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("style.character.edit", &serde_json::json!({"name": comp_name, "rename": "Renamed"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.styles.char_style_attrs("Renamed").tracking, Some(25.0));
 
         let cs = designcraft_compose::compose_story(&doc, sid, &Default::default());
         let g = cs.frames[0].lines.iter().flat_map(|l| &l.glyphs).find(|g| g.byte == 3).unwrap();

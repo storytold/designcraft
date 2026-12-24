@@ -837,6 +837,9 @@ fn rename_style(d: &mut designcraft_doc::Document, para: bool, from: &str, to: &
             }
         };
         st.rule_names.values_mut().for_each(|names| names.follow(follow));
+        if st.stand_ins.remove(from) {
+            st.stand_ins.insert(to.to_string());
+        }
     }
     redirect_style_refs(d, para, from, to);
 }
@@ -1076,6 +1079,7 @@ fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
             st.rule_names.remove(&name);
         } else {
             st.rule_names.values_mut().for_each(|names| names.forget(&name));
+            st.stand_ins.remove(&name);
         }
         ok()
     })?;

@@ -392,6 +392,11 @@ fn merge(
         style.based_on.iter_mut().for_each(|n| chars.follow(n));
         swatches.extend(char_swatches(&style.chars).cloned());
         carry_export_tag(&src.styles, &mut styles, 'c', &theirs.name, &style.name);
+        if src.styles.stand_ins.contains(&theirs.name) {
+            styles.stand_ins.insert(style.name.clone());
+        } else {
+            styles.stand_ins.remove(&style.name);
+        }
         loaded.push((false, style.name.clone()));
         match styles.char_style_mut(&style.name) {
             Some(m) if action == Action::Replace => {

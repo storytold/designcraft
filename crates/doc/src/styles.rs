@@ -185,6 +185,10 @@ pub struct Styles {
     /// authored names; [`Self::resolve_para`] maps them through the nearest entry in the Based On chain.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub rule_names: std::collections::BTreeMap<String, RuleNames>,
+    /// Character styles made as stand-ins ([`Self::rule_names`], IDML import). Each resolves one
+    /// style further up its Based On chain, so a source style at the limit keeps its whole chain.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub stand_ins: std::collections::BTreeSet<String>,
     pub paragraph: Vec<ParagraphStyle>,
     pub character: Vec<CharacterStyle>,
     pub object: Vec<ObjectStyle>,
@@ -273,6 +277,7 @@ impl Default for Styles {
             mojikumi_tables: Vec::new(),
             export_tags: Default::default(),
             rule_names: Default::default(),
+            stand_ins: Default::default(),
             paragraph: vec![
                 ParagraphStyle {
                     name: NO_PARA_STYLE.into(),
@@ -1022,9 +1027,10 @@ impl Styles {
 
     fn char_chain(&self, name: &str) -> Vec<&CharacterStyle> {
         let mut chain = Vec::new();
+        let max = MAX_DEPTH + usize::from(self.stand_ins.contains(name));
         let mut cur = self.char_style(name);
         while let Some(s) = cur {
-            if chain.len() >= MAX_DEPTH || chain.iter().any(|c: &&CharacterStyle| c.name == s.name) {
+            if chain.len() >= max || chain.iter().any(|c: &&CharacterStyle| c.name == s.name) {
                 break;
             }
             chain.push(s);
