@@ -80,7 +80,7 @@ fn missing_glyphs(
         let owner = owner.unwrap_or(f.frame);
         for g in f.lines.iter().flat_map(|l| &l.glyphs).filter(|g| g.visible && (g.gid == 0 || g.face.is_placeholder())) {
             let c = g.rendered_char;
-            if c.is_control() || c.is_whitespace() || ('\u{E000}'..='\u{E1FF}').contains(&c) {
+            if c.is_control() || c.is_whitespace() || designcraft_doc::is_story_marker(c) {
                 continue;
             }
             match out.iter_mut().find(|(face, _, item)| *face == g.face && *item == owner) {
@@ -607,7 +607,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             pending.extend(it.children().iter().rev().map(|child| (child.as_ref(), xf)));
             let page = page_of(d, SpreadRef::Doc(si), it, parent);
             if let Content::Graphic(g) = &it.content
-                && g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+                && g.layer_options.as_deref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
             {
                 out.push(Issue {
                     severity: "warning",
@@ -621,7 +621,8 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             match &it.content {
                 Content::Graphic(g) => match d.assets.get(&g.asset) {
                     None => out.push(Issue { severity: "error", kind: "missingLink", message: "Missing graphic".into(), item: Some(it.id.0), page }),
-                    Some(a) if a.data.is_empty() || super::links::link_missing(a, document) => out.push(Issue {
+                    // An auto-embedded graphic outputs its copy whether or not its file is there.
+                    Some(a) if a.data.is_empty() || (!a.auto_embedded && super::links::link_missing(a, document)) => out.push(Issue {
                         severity: "error",
                         kind: "missingLink",
                         message: match a.link.as_deref().and_then(|l| super::links::refused(l, document)) {

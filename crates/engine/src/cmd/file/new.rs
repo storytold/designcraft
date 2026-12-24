@@ -2,28 +2,88 @@
 use super::bytes::base64_encode;
 use super::{Arc, DocState, Document, NewDocument, Result, Session, Value, bad, f64_or, json, str_param};
 
-/// The longest saved preset name, and how many presets are kept.
-const MAX_PRESET_NAME: usize = 100;
-
+/// How many saved document presets are kept.
 const MAX_PRESETS: usize = 500;
 
-/// A built-in document preset or a saved one, by name (case ignored).
-fn find_preset(s: &Session, name: &str) -> Option<NewDocument> {
-    NewDocument::from_preset(name).or_else(|| s.prefs.document_presets.iter().find(|p| p.title.eq_ignore_ascii_case(name.trim())).cloned())
+/// Document presets: `file.savePreset`'s settings, named by the preset (`title`).
+impl crate::presets::PresetKind for NewDocument {
+    const ID: &'static str = "document";
+    const LABEL: &'static str = "Document Presets";
+    const MAX_USER: usize = MAX_PRESETS;
+
+    fn builtins() -> Vec<(String, Self)> {
+        designcraft_doc::build::PRESETS
+            .iter()
+            .filter_map(|p| {
+                let mut nd = NewDocument::from_preset(p.name)?;
+                nd.title = p.name.to_owned();
+                Some((p.name.to_owned(), nd))
+            })
+            .collect()
+    }
+
+    /// The ranges `file.new` clamps its parameters to, and its page size check.
+    fn check(&mut self) -> std::result::Result<(), String> {
+        let edge = |v: f64| if v.is_finite() { v.clamp(0.0, 1296.0) } else { 0.0 };
+        self.pages = self.pages.clamp(1, 9999);
+        self.start_page = self.start_page.clamp(1, 99_999);
+        self.columns = self.columns.clamp(1, 216);
+        self.gutter = if self.gutter.is_finite() { self.gutter.max(0.0) } else { 0.0 };
+        self.bleed = self.bleed.map(edge);
+        self.slug = self.slug.map(edge);
+        match size_fault(self) {
+            Some(why) => Err(why.into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Older builds read the preset's name from `title`.
+    fn set_name(&mut self, name: &str) {
+        self.title = name.to_owned();
+    }
+
+    fn from_legacy(v: &Value) -> Option<(String, Self)> {
+        let name = v.get("title")?.as_str()?.to_owned();
+        Some((name, serde_json::from_value(v.clone()).ok()?))
+    }
+
+    fn summary(&self) -> Vec<(&'static str, String)> {
+        let pt = |v: f64| format!("{}", (v * 100.0).round() / 100.0);
+        let units = serde_json::to_value(self.units).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        vec![
+            ("Page Size", format!("{} × {} pt", pt(self.width), pt(self.height))),
+            ("Pages", self.pages.to_string()),
+            ("Facing Pages", if self.facing_pages { "Yes" } else { "No" }.to_owned()),
+            ("Columns", self.columns.to_string()),
+            ("Units", units),
+        ]
+    }
 }
 
-/// The settings `file.new` makes a document with for `p`: its preset, then the settings over it.
-/// Without a preset or `units`, it is in the default units (Preferences with no document).
-fn new_document_settings(s: &Session, p: &Value) -> Result<NewDocument> {
-    let mut nd = match str_param(p, "preset") {
-        Some(name) => find_preset(s, name).ok_or_else(|| bad("file.new", format!("unknown preset `{name}`")))?,
-        None => s.default_new_document(),
+/// A document preset by name (case ignored): the user's, or a built-in; also the preset saved or
+/// migrated under a name older builds allowed that a file name can't hold.
+fn find_preset(s: &Session, name: &str) -> Option<NewDocument> {
+    crate::presets::get_legacy::<NewDocument>(s, name)
+}
+
+/// The settings `file.new` makes a document with for `p`: its preset (without one, the default
+/// document preset when one is set), then the settings over it, and whether the document's units
+/// are a preset's own. Without a preset or `units`, it is in the default units (Preferences with no
+/// document).
+fn new_document_settings(s: &Session, p: &Value) -> Result<(NewDocument, bool)> {
+    let given = p.get("units").is_some_and(|v| !v.is_null());
+    let (mut nd, own_units) = match str_param(p, "preset") {
+        Some(name) => (find_preset(s, name).ok_or_else(|| bad("file.new", format!("unknown preset `{name}`")))?, true),
+        None => match crate::presets::default::<NewDocument>(s) {
+            Some((_, nd)) => (nd, !given),
+            None => (s.default_new_document(), false),
+        },
     };
     check_binding("file.new", p)?;
     check_units("file.new", p)?;
     apply_settings(&mut nd, p);
     check_size("file.new", &nd)?;
-    Ok(nd)
+    Ok((nd, own_units))
 }
 
 /// A document as `file.new` makes it. Its Basic Paragraph doesn't hyphenate capitalized words, a
@@ -40,11 +100,11 @@ fn new_document(nd: &NewDocument) -> Document {
 }
 
 pub(super) fn file_new(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut nd = new_document_settings(s, p)?;
+    let (mut nd, own_units) = new_document_settings(s, p)?;
     s.untitled += 1;
     nd.title = str_param(p, "title").map(str::to_string).unwrap_or_else(|| format!("Untitled-{}", s.untitled));
     let mut d = new_document(&nd);
-    s.prefs.default_units.apply(&mut d.settings, p.get("preset").is_some_and(|v| !v.is_null()));
+    s.prefs.apply_new_document(&mut d.settings, own_units);
     let i = s.add_document(DocState::new(d, None));
     Ok(json!({"index": i}))
 }
@@ -61,7 +121,7 @@ impl Session {
     /// takes no Untitled number, no undo step and no recovery entry. Settings `file.new` refuses
     /// leave the previous preview as it was. Returns the preview document's uid.
     pub fn preview_new_document(&mut self, p: &Value) -> Result<u64> {
-        let mut nd = new_document_settings(self, p)?;
+        let (mut nd, own_units) = new_document_settings(self, p)?;
         let previous = match self.new_document_preview {
             Some((_, previous)) => previous,
             None => self.active().map(|d| d.uid),
@@ -75,7 +135,8 @@ impl Session {
         }
         nd.title = str_param(p, "title").map(str::to_string).unwrap_or_else(|| self.next_untitled_title());
         let mut d = new_document(&nd);
-        self.prefs.default_units.apply(&mut d.settings, p.get("preset").is_some_and(|v| !v.is_null()));
+        self.prefs.apply_new_document(&mut d.settings, own_units);
+        d.dictionaries = self.user_dictionaries.clone();
         let st = DocState::new(d, None);
         let uid = st.uid;
         match replace.and_then(|i| self.docs.get_mut(i).map(|d| (i, d))) {
@@ -90,6 +151,7 @@ impl Session {
             }
         }
         self.sync_tool_doc();
+        self.sync_color();
         self.new_document_preview = Some((uid, previous));
         Ok(uid)
     }
@@ -125,6 +187,7 @@ impl Session {
             self.refresh_pasteboards_of(a);
         }
         self.sync_tool_doc();
+        self.sync_color();
         Some(uid)
     }
 
@@ -146,38 +209,32 @@ impl Session {
             self.refresh_pasteboards_of(i);
         }
         self.sync_tool_doc();
+        self.sync_color();
         Some(i)
     }
 }
 
 pub(super) fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("file.savePreset", "missing `name`"))?.to_string();
-    if name.chars().count() > MAX_PRESET_NAME {
-        return Err(bad("file.savePreset", format!("a preset name has at most {MAX_PRESET_NAME} characters")));
-    }
-    if NewDocument::from_preset(&name).is_some() {
-        return Err(bad("file.savePreset", format!("`{name}` is a built-in preset")));
-    }
-    check_binding("file.savePreset", p)?;
-    check_units("file.savePreset", p)?;
+    const CMD: &str = "file.savePreset";
+    let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing `name`"))?.to_string();
+    check_binding(CMD, p)?;
+    check_units(CMD, p)?;
     let mut nd = NewDocument::default();
     apply_settings(&mut nd, p);
-    check_size("file.savePreset", &nd)?;
-    nd.title = name.clone();
-    let presets = &mut s.prefs.document_presets;
-    presets.retain(|x| !x.title.eq_ignore_ascii_case(&name));
-    if presets.len() >= MAX_PRESETS {
-        return Err(bad("file.savePreset", format!("at most {MAX_PRESETS} saved presets")));
-    }
-    presets.push(nd);
+    check_size(CMD, &nd)?;
+    let name = crate::presets::save_legacy(s, &name, nd).map_err(|e| bad(CMD, e))?;
     Ok(json!({"name": name}))
 }
 
+fn size_fault(nd: &NewDocument) -> Option<&'static str> {
+    (!(nd.width > 0.0 && nd.height > 0.0 && nd.width <= 15552.0 && nd.height <= 15552.0)).then_some("page size out of range (0 < size ≤ 216 in)")
+}
+
 fn check_size(cmd: &str, nd: &NewDocument) -> Result<()> {
-    if !(nd.width > 0.0 && nd.height > 0.0 && nd.width <= 15552.0 && nd.height <= 15552.0) {
-        return Err(bad(cmd, "page size out of range (0 < size ≤ 216 in)"));
+    match size_fault(nd) {
+        Some(why) => Err(bad(cmd, why)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The document settings in `p` (as file.new takes them) over `nd`.
@@ -286,7 +343,7 @@ mod new_document_tests {
             assert!(s.execute("file.savePreset", &json!({"name": "Bad", "binding": bad})).is_err(), "{bad}");
         }
         assert_eq!(s.documents().len(), docs);
-        assert!(s.prefs.document_presets.is_empty());
+        assert!(crate::presets::saved::<designcraft_doc::build::NewDocument>(&s).is_empty());
         // A saved preset keeps its binding, and the presets list shows it.
         s.execute("file.savePreset", &json!({"name": "Hebrew Book", "binding": "rightToLeft"})).unwrap();
         let listed = s.execute("file.presets", &json!({})).unwrap();
@@ -310,7 +367,7 @@ mod new_document_tests {
         }
         assert_eq!(s.documents().len(), docs);
         assert_eq!(s.new_document_preview(), Some(preview), "a refused unit keeps the preview");
-        assert!(s.prefs.document_presets.is_empty());
+        assert!(crate::presets::saved::<designcraft_doc::build::NewDocument>(&s).is_empty());
         assert_eq!(s.end_new_document_preview(), Some(preview));
 
         // Explicit `null` keeps the preset or default units.
@@ -350,7 +407,7 @@ mod new_document_tests {
         assert!(d.title.starts_with("Untitled-"), "the preset's name isn't the document's");
         // The same name replaces it.
         s.execute("file.savePreset", &json!({"name": "NEWSLETTER", "pages": 2})).unwrap();
-        assert_eq!(s.prefs.document_presets.len(), 1);
+        assert_eq!(crate::presets::saved::<designcraft_doc::build::NewDocument>(&s).len(), 1);
         s.execute("file.new", &json!({"preset": "Newsletter"})).unwrap();
         assert_eq!(s.doc().unwrap().doc.page_count(), 2);
         // Built-in names, empty and overlong names and impossible sizes are refused.
@@ -404,7 +461,7 @@ mod new_document_tests {
         let d = &s.doc().unwrap().doc;
         assert_eq!(d.page(0).unwrap().columns.gutter, 0.0);
         s.execute("file.savePreset", &json!({"name": "Tight", "gutter": -50, "columns": 2})).unwrap();
-        assert_eq!(s.prefs.document_presets[0].gutter, 0.0);
+        assert_eq!(crate::presets::saved::<designcraft_doc::build::NewDocument>(&s)[0].1.gutter, 0.0);
     }
 
     #[test]

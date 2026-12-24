@@ -18,7 +18,7 @@ pub(super) fn layout(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, ID)?;
     let st = s.doc()?;
     let doc = &st.doc;
-    let t = doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let (nr, nc) = (t.nrows(), t.ncols());
     let (h, f) = (t.header_rows(), t.footer_rows());
     let kind = |r: usize| match r {
@@ -30,18 +30,21 @@ pub(super) fn layout(s: &mut Session, p: &Value) -> Result<Value> {
     let mut placed = vec![false; nr];
     let (mut rows, mut cells) = (Vec::new(), Vec::new());
     for ft in &cs.frames {
-        let frags: Vec<&TableFrag> = ft.tables.iter().filter(|x| x.table == g.table).collect();
+        // A nested table's fragments sit in its container cell's text; `place` maps them into
+        // the frame.
+        let frags = designcraft_compose::placed_table_frags_repeat(ft, g.table);
         if frags.is_empty() {
             continue;
         }
         let on = frame_on_spread(doc, &s.cache, g.story, ft.frame).map(|(spread, xf)| OnPage { doc, spread, xf });
-        let at = |r: Rect| on.as_ref().map_or((None, Value::Null), |o| o.place(r));
-        for frag in frags {
+        for (frag, place, _, in_repeat) in frags {
+            let at = |r: Rect| on.as_ref().map_or((None, Value::Null), |o| o.place(place.transform_rect_bbox(r)));
             // Story order within the fragment: from top to bottom, repeated copies included.
             let mut fr: Vec<(usize, f64, f64, bool)> =
                 frag.rows.iter().map(|&(r, a, b)| (r, a, b, false)).chain(frag.repeated_rows.iter().map(|&(r, a, b)| (r, a, b, true))).collect();
             fr.sort_by(|a, b| a.1.total_cmp(&b.1));
             for (r, top, bottom, repeated) in fr {
+                let repeated = repeated || in_repeat;
                 if let Some(slot) = placed.get_mut(r).filter(|_| !repeated) {
                     *slot = true;
                 }
@@ -57,7 +60,7 @@ pub(super) fn layout(s: &mut Session, p: &Value) -> Result<Value> {
                     .map_or((1, 1), |x| ((x.row_span.max(1) as usize).min(nr - c.row), (x.col_span.max(1) as usize).min(nc - c.col)));
                 let (page, rect) = at(c.rect);
                 cells.push(json!({
-                    "row": c.row, "col": c.col, "rowSpan": row_span, "colSpan": col_span, "repeated": c.repeated,
+                    "row": c.row, "col": c.col, "rowSpan": row_span, "colSpan": col_span, "repeated": c.repeated || in_repeat,
                     "frame": ft.frame.0, "page": page, "rect": rect, "overset": c.overset, "clipped": graphic_clipped(c),
                     "fill": c.fill.as_ref().map(|(color, tint)| json!({"color": color, "tint": tint})),
                     "edges": {

@@ -303,6 +303,8 @@ fn begin_guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respons
             return Some(GuideDrag { orientation, from: None, at: Some(o), mods: egui::Modifiers::NONE });
         }
     } else if rect.contains(o)
+        // Ruler guides are drawn only in the normal view; the preview modes hide them (#4263).
+        && app.ui.screen_mode == crate::ScreenMode::Normal
         && matches!(app.session.tool_id(), "selection" | "directSelection")
         && !over_handle(app, xf, o)
         && let Some((r, pi, gi, orientation)) = guide_at(app, xf, o)

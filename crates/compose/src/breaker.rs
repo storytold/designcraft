@@ -311,6 +311,17 @@ fn glyph_fit_eps(g: Option<&Glyph>) -> f64 {
 /// takes no more of them than it must, but below [`INF`] so they are legal.
 const EMERGENCY_PENALTY: f64 = 5000.0;
 
+/// The penalty of a hyphenation point of `rank` (1 best, 3 poorest): `base` doubled per rank
+/// below the best, and kept under [`EMERGENCY_PENALTY`] so even a poor point beats an emergency
+/// break.
+fn ranked_hyphen_penalty(base: f64, rank: u8) -> f64 {
+    match rank {
+        0 | 1 => base,
+        2 => (base * 2.0).min(EMERGENCY_PENALTY - 1.0).max(base),
+        _ => (base * 4.0).min(EMERGENCY_PENALTY - 1.0).max(base),
+    }
+}
+
 /// Does the glyph force a line end after it?
 /// A line may break between `a` and `b` in CJK text (any break next to an ideograph, kana or
 /// hangul), except where kinsoku forbids it: no line starts with closing punctuation, small
@@ -513,7 +524,7 @@ fn push_inword(it: &mut Vec<Item>, ig: &mut Vec<usize>, p: Item, g: usize, sp: &
 
 /// Build Knuth items. `item_glyph[k]` = glyph index of item k (penalties: the glyph *before* which the break happens).
 /// `emergency_after[i]` allows an emergency break after glyph `i` (see [`overlong_words`]).
-fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &Spacing) -> (Vec<Item>, Vec<usize>) {
+fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[bool], sp: &Spacing) -> (Vec<Item>, Vec<usize>) {
     let mut it: Vec<Item> = Vec::with_capacity(glyphs.len() * 2 + 2);
     let mut ig = Vec::with_capacity(glyphs.len() * 2 + 2);
     let n = glyphs.len();
@@ -632,9 +643,9 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
                 p.hang = right_hang(g, track, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
-            } else if hyph_after[i] {
+            } else if hyph_after[i] > 0 {
                 let hw = hyphen_width(g, &mut hy_cache);
-                let mut p = Item::penalty(hw, sp.hyphen_penalty, true);
+                let mut p = Item::penalty(hw, ranked_hyphen_penalty(sp.hyphen_penalty, hyph_after[i]), true);
                 p.auto = true;
                 p.zone_from = last_space;
                 p.hang = hyphen_hang(g, hw, sp);
@@ -678,6 +689,8 @@ struct Node {
     ty: [f64; 3],
     tz: [f64; 3],
     to: f64,
+    /// What the first box of the line starting here can close up of the gap before it.
+    start_shrink: f64,
     demerits: f64,
     prev: Option<usize>,
     hyphens: u32,
@@ -685,7 +698,7 @@ struct Node {
 }
 
 /// Knuth–Plass total-fit line breaking. `width(line)` gives each line's measure.
-pub fn knuth_plass(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
+pub fn knuth_plass(text: &str, glyphs: &[Glyph], hyph_after: &[u8], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
     if glyphs.is_empty() {
         return vec![Break { start: 0, end: 0, next: 0, hyphen: false, forced: true }];
     }
@@ -709,7 +722,7 @@ pub fn knuth_plass(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spaci
 
 /// Width of the first word of `glyphs` after any leading spaces, fully shrunk (the boxes up to
 /// the first break opportunity, emergency breaks aside, and the hyphen a break there adds).
-pub fn first_word_width(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing) -> f64 {
+pub fn first_word_width(text: &str, glyphs: &[Glyph], hyph_after: &[u8], sp: &Spacing) -> f64 {
     // A word this long is wider than any line; the rest of the paragraph doesn't matter.
     let n = glyphs.len().min(256);
     let (items, _) = items(text, glyphs.get(..n).unwrap_or(glyphs), hyph_after.get(..n).unwrap_or(hyph_after), &[], sp);
@@ -1013,6 +1026,42 @@ impl CjkLineSums {
     }
 }
 
+/// The mojikumi shrink up to each glyph, of the glyphs the line counts as boxes. A word space is glue and a space
+/// hanging at the paragraph end is no item at all: the shrink of a gap on one isn't in the line's shrink, so it
+/// isn't free either.
+fn mojikumi_shrink_sums(glyphs: &[Glyph], items: &[Item], item_glyphs: &[usize]) -> Vec<f64> {
+    let mut own = vec![0.0; glyphs.len()];
+    for (it, &i) in items.iter().zip(item_glyphs) {
+        if it.kind == Kind::Box
+            && let Some(g) = glyphs.get(i).filter(|g| !g.locked_advance)
+        {
+            own[i] = g.moji.shrink;
+        }
+    }
+    let mut sums = vec![0.0; glyphs.len() + 1];
+    for (i, shrink) in own.iter().enumerate() {
+        sums[i + 1] = sums[i] + shrink;
+    }
+    sums
+}
+
+/// An overfull line (`dz` = what it overruns by, the shrink it has) takes the mojikumi squeeze between glyphs `span`
+/// (plus `edge`, what the line's two edges close up) at no cost, as in InDesign: a line that fits by squeezing within
+/// the table isn't a tight line. Not under push out first or only: InDesign ends the line before the character even
+/// where the line could close up to take it in. Not in a paragraph without CJK text either, whose breaks the kinsoku
+/// type leaves alone. Returns the new overrun and shrink. A line left overrunning by a rounding error fits exactly.
+fn free_squeeze_of_line(sp: &Spacing, dz: (f64, f64), sqp: &[f64], span: (usize, usize), edge: f64, fit_eps: f64) -> (f64, f64) {
+    let (d, z0) = dz;
+    if d >= 0.0 || !sp.kinsoku_cjk || sp.kinsoku_priority >= 2 {
+        return (d, z0);
+    }
+    let last = sqp.len().saturating_sub(1);
+    let (from, to) = (span.0.min(last), span.1.min(last));
+    let free = (sqp[to] - sqp[from] + edge).clamp(0.0, z0).min(-d);
+    let d = d + free;
+    (if d < 0.0 && d > -fit_eps { 0.0 } else { d }, z0 - free)
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
@@ -1020,6 +1069,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let sums = GlyphSums::new(glyphs);
     let cjk_sums = CjkLineSums::new(glyphs, sp.justify);
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
+    let sqp = mojikumi_shrink_sums(glyphs, items, item_glyphs);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
     let first_elastic = first_box.map_or([0.0; 2], |b| b.start_elastic);
@@ -1031,6 +1081,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         ty: [-first_elastic[0], 0.0, 0.0],
         tz: [-first_elastic[1], 0.0, 0.0],
         to: 0.0,
+        start_shrink: first_elastic[1],
         demerits: 0.0,
         prev: None,
         hyphens: 0,
@@ -1072,6 +1123,14 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // trailing word on a ragged line) fits exactly.
             let d = target - l;
             let d = if d < 0.0 && d > -fit_eps { 0.0 } else { d };
+            // All the spacing the mojikumi table allows to be closed up (between characters, at the
+            // line start and at the line end) is taken first, at no cost: as in InDesign, a line
+            // that fits by squeezing within the table isn't a tight line. Not under push out first
+            // or only: InDesign ends the line before the character even where the line could close
+            // up to take it in.
+            let (d, z0) =
+                free_squeeze_of_line(sp, (d, z[0]), &sqp, (item_glyphs[n.pos], item_glyphs[b]), it.edge_elastic[1] + n.start_shrink, fit_eps);
+            z[0] = z0;
             // Word spaces take the stretch past every tier; a line without one opens its CJK
             // characters (every box after the break at `n.pos` is on this line). A no-break
             // space is a word space set as a box: its line rates as it did.
@@ -1126,6 +1185,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         }
         // Totals after the break: skip glue and penalties up to the next box.
         let (mut tw, mut ty, mut tz, mut to) = (sw[b], sy[b], sz[b], so[b]);
+        let mut start_shrink = 0.0;
         let mut i = b;
         while i < m {
             let x = items[i];
@@ -1134,6 +1194,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                     tw += x.hang;
                     ty[0] -= x.start_elastic[0];
                     tz[0] -= x.start_elastic[1];
+                    start_shrink = x.start_elastic[1];
                     break;
                 }
                 Kind::Glue => {
@@ -1164,6 +1225,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                     ty,
                     tz,
                     to,
+                    start_shrink,
                     demerits: d,
                     prev: Some(a),
                     hyphens: if flagged { prev.hyphens + 1 } else { 0 },
@@ -1258,7 +1320,7 @@ fn word_break_after(last: Option<(usize, f64)>, a: &Glyph, b: &Glyph, pos: usize
 pub fn greedy(
     text: &str,
     glyphs: &[Glyph],
-    hyph_after: &[bool],
+    hyph_after: &[u8],
     sp: &Spacing,
     width: &dyn Fn(usize) -> f64,
     tab: &dyn Fn(usize, f64, usize) -> f64,
@@ -1282,6 +1344,9 @@ pub fn greedy(
         let mut shrink = crate::mojikumi::start_elastic(&glyphs[start], sp.justify, !sp.push_out_only())[1];
         let mut last_natural: Option<(usize, bool)> = None;
         let mut last_ok: Option<(usize, bool)> = None; // (break position = end glyph, hyphen)
+        // The rank of `last_ok` while it is a hyphenation point after the last word break: a
+        // later fitting point replaces it only when it ranks as well or better.
+        let mut last_rank: Option<u8> = None;
         let mut last_space: Option<(usize, f64)> = None; // (break position, line width there)
         // The last non-space word break (a CJK character boundary), as (break position, line
         // width there): the trailing word starts there, not at an earlier space.
@@ -1305,6 +1370,7 @@ pub fn greedy(
                     shrink += sp.space_elastic(g).1;
                 }
                 last_ok = Some((i, false));
+                last_rank = None;
                 // The tracking after the glyph before the space hangs, as at a hyphen below.
                 let hang_before = i
                     .checked_sub(1)
@@ -1367,8 +1433,10 @@ pub fn greedy(
                         let indic = before.is_some_and(|b| crate::shape::breaks_without_hyphen(&glyphs[b]));
                         let hw = if indic { 0.0 } else { hyphen_width(g, &mut hy_cache) };
                         let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
+                        // A soft hyphen ranks best.
                         if x + hy <= w + shrink + FIT_EPS {
                             last_ok = Some((i + 1, true));
+                            last_rank = Some(1);
                         }
                     }
                 } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
@@ -1377,14 +1445,17 @@ pub fn greedy(
                 {
                     last_word_break = word_break_after(last_word_break, g, &glyphs[i + 1], i + 1, x, sp);
                     last_ok = Some((i + 1, false));
+                    last_rank = None;
                     if x - hang_r <= w + eps {
                         last_natural = last_ok;
                     }
-                } else if hyph_after[i] && may_hyphenate(hyphens) {
+                } else if hyph_after[i] > 0 && may_hyphenate(hyphens) {
                     let hw = hyphen_width(g, &mut hy_cache);
                     let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
-                    if x + hy <= w + shrink + FIT_EPS {
+                    let rank = hyph_after[i];
+                    if x + hy <= w + shrink + FIT_EPS && last_rank.is_none_or(|r| rank <= r) {
                         last_ok = Some((i + 1, true));
+                        last_rank = Some(rank);
                     }
                 }
             }
@@ -1426,7 +1497,7 @@ pub fn line_width(glyphs: &[Glyph], b: &Break) -> f64 {
 
 /// Balance Ragged Lines: keep the composer's line count but make the lines as even as possible,
 /// by composing against the narrowest measure that still yields that many lines.
-pub fn balanced(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
+pub fn balanced(text: &str, glyphs: &[Glyph], hyph_after: &[u8], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
     let base = knuth_plass(text, glyphs, hyph_after, sp, width);
     let n = base.len();
     if n < 2 || glyphs.len() > 3000 || base[..n - 1].iter().any(|b| b.forced) {

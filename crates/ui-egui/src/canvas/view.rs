@@ -62,9 +62,14 @@ pub fn show_spread(app: &mut DesignApp, r: SpreadRef) {
     }
 }
 
-/// Index of the slot nearest the view centre.
+/// Index of the slot nearest the view centre; the first one while the view has never been placed.
 pub fn current_slot(app: &DesignApp, layout: &CanvasLayout) -> Option<usize> {
-    slot_near_centre(app.view()?, app.canvas_rect?, layout)
+    let (view, rect) = (app.view()?, app.canvas_rect?);
+    if *view == View::default() {
+        // A new document's view points nowhere in particular yet: it opens on the first spread.
+        return Some(0);
+    }
+    slot_near_centre(view, rect, layout)
 }
 
 /// Index of the slot nearest the centre of `view` shown in a canvas of size `r`.

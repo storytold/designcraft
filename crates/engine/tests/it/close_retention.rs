@@ -82,7 +82,7 @@ fn closing_another_document_keeps_open_history_and_cache() {
 fn closing_last_document_preserves_explicit_clipboard_ownership() {
     let mut s = Session::new();
     let sid = text_document(&mut s, "A");
-    s.clipboard = Some(designcraft_engine::clipboard::ClipSnapshot { doc: s.doc().unwrap().doc.clone(), origin: 0.0 });
+    s.clipboard = Some(designcraft_engine::clipboard::ClipSnapshot { doc: s.doc().unwrap().doc.clone(), origin: 0.0, source: None, copy: None });
     let story = Arc::downgrade(&s.doc().unwrap().doc.stories[&sid]);
     s.execute("file.close", &json!({})).unwrap();
     assert_eq!(s.clipboard.as_ref().unwrap().doc.story(sid).unwrap().text, "A retained story.");
