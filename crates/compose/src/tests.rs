@@ -17748,3 +17748,20 @@ fn path_candidate_page_number_in_drop_cap_is_measured_with_the_candidate_name() 
         assert_eq!(shown, names[want], "{names:?}");
     }
 }
+
+#[test]
+fn path_overflow_counts_glyphs_before_the_span_start() {
+    let overset = |path: designcraft_geom::path::PathData, start: f64| {
+        let (mut d, sid, fid) = doc_with("HI", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs { left_indent: Some(-10.0), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.shape = designcraft_doc::Shape::Path;
+        it.path = path;
+        it.text_frame_mut().unwrap().options.path =
+            Some(designcraft_doc::PathType { start, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+        compose_story(&d, sid, &ComposeOptions::default()).overset_at
+    };
+    // A closed path draws nothing before its start bracket.
+    assert_eq!(overset(designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 200.0, 100.0)), 20.0), Some(0));
+    // Nor does an open path before the path itself begins.
+    assert_eq!(overset(designcraft_geom::shapes::line(Point::ZERO, Point::new(200.0, 0.0)), 0.0), Some(0));
+}

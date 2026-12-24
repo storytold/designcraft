@@ -1417,6 +1417,8 @@ pub struct FrameSpec {
     /// Text area (inner space, after inset).
     pub area: Rect,
     pub opts: TextFrameOptions,
+    /// Type on a path only: a glyph centred left of this x is off the path and isn't drawn.
+    pub path_min_center: f64,
     /// Lines run top to bottom and follow each other right to left (the story is vertical); the
     /// area is the turned box.
     pub vertical: bool,
@@ -1584,7 +1586,7 @@ fn frame_wrap_exclusions(doc: &Document, sp: &designcraft_doc::Spread, item: &It
 
 /// The text area and options a frame composes into. On a path, one line as long as the path (from
 /// the start offset).
-fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc::TextFrame) -> (Rect, TextFrameOptions) {
+fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc::TextFrame) -> (Rect, TextFrameOptions, f64) {
     match &tf.options.path {
         Some(pt) => {
             let warp = designcraft_geom::warp::PathWarp::new(&item.path.to_bezpath(), false);
@@ -1601,10 +1603,12 @@ fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc
                 // Keep the path identity: its synthetic area uses full line extents.
                 ..tf.options.clone()
             };
-            let (_, span) = path_span(pt, warp.length(), warp.is_closed());
-            (Rect::new(0.0, 0.0, span, size * 1.6), opts)
+            let (start, span) = path_span(pt, warp.length(), warp.is_closed());
+            // A closed path draws nothing before its start; an open one, back to where it begins.
+            let min_center = if warp.is_closed() { 0.0 } else { -start };
+            (Rect::new(0.0, 0.0, span, size * 1.6), opts, min_center)
         }
-        None => (item.text_area(), tf.options.clone()),
+        None => (item.text_area(), tf.options.clone(), 0.0),
     }
 }
 
@@ -1695,7 +1699,7 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
             }
         };
         // Type on a path: one line as long as the path (from the start offset).
-        let (area, opts) = frame_text_area(doc, st, item, tf);
+        let (area, opts, path_min_center) = frame_text_area(doc, st, item, tf);
         // A frame grid's rows start at the top of the text area and replace the baseline grid, in
         // every frame of the story: type on a path has no rows and follows neither grid.
         let frame_grid = st.frame_grid.filter(|_| tf.options.path.is_none()).map(|g| {
@@ -1729,6 +1733,7 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
             id: fid,
             area,
             opts,
+            path_min_center,
             vertical,
             exclusions: if tf.options.path.is_some() { vec![] } else { exclusions },
             outline: outline.map(Arc::new),
@@ -3196,7 +3201,8 @@ fn path_line_overflow_byte(f: &FrameSpec, col: Rect, placed: &[PlacedGlyph], db:
     placed
         .iter()
         .filter(|g| g.visible && !db.outline(&g.face, g.gid).elements().is_empty())
-        .filter(|g| col.x1 <= col.x0 || g.x + g.adv / 2.0 > col.x1)
+        // What `path_glyphs` leaves out at either end.
+        .filter(|g| col.x1 <= col.x0 || g.x + g.adv / 2.0 > col.x1 || g.x + g.adv / 2.0 < f.path_min_center)
         .map(|g| g.byte)
         .min()
 }
@@ -9352,6 +9358,7 @@ mod column_allocation_safety_tests {
             id: ItemId(1),
             area: Rect::new(0., 0., 300., 100.),
             opts: TextFrameOptions { columns: 217, columns_kind: kind, column_width: 20., gutter: 12., ..Default::default() },
+            path_min_center: 0.0,
             vertical: false,
             exclusions: vec![],
             page_name: None,
