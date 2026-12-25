@@ -1181,8 +1181,8 @@ fn caret_edges(galley: &egui::Galley, text: &str, caret: usize) -> (bool, bool) 
 ///
 /// A return typed before a return, or a letter beside the same one, gives the same text at each of these places. The
 /// caret (in bytes, `before` the edit and `after` it) tells which one it was, and with it which paragraph or format the
-/// story copies.
-fn minimal_edit(old: &str, new: &str, before: Option<usize>, after: Option<usize>) -> Option<(usize, usize, String)> {
+/// story copies. `moved` says that the caret went elsewhere between the two, before the edit.
+fn minimal_edit(old: &str, new: &str, before: Option<usize>, after: Option<usize>, moved: bool) -> Option<(usize, usize, String)> {
     if old == new {
         return None;
     }
@@ -1191,9 +1191,13 @@ fn minimal_edit(old: &str, new: &str, before: Option<usize>, after: Option<usize
     let suf = old.bytes().rev().zip(new.bytes().rev()).take_while(|(a, b)| a == b).count();
     if pre + suf > shorter {
         let by = old.len().abs_diff(new.len());
-        // Undo puts back a caret that can be from an earlier place, so where the caret was comes first.
-        let starts = if new.len() > old.len() {
-            [before, after.and_then(|c| c.checked_sub(by)), after]
+        let behind = if new.len() > old.len() { after.and_then(|c| c.checked_sub(by)) } else { after };
+        // An edit leaves the caret right after what it put in, or where it took text out. Undo puts back one that can be
+        // from an earlier place, so where the caret was comes first unless it moved.
+        let starts = if moved {
+            [behind, before, after]
+        } else if new.len() > old.len() {
+            [before, behind, after]
         } else {
             // A forward delete leaves the caret where it was; a backspace, or an undone insert, had it at the end.
             [before.filter(|_| before == after), before.and_then(|c| c.checked_sub(by)), after]
@@ -1470,6 +1474,20 @@ mod framework {
         first: bool,
         last: bool,
         caret: Option<usize>,
+    }
+
+    /// Whether this pass moved the caret, by a key or a press of the pointer, before it typed or deleted anything. Read
+    /// from the raw input, since a field takes the keys it acts on out of the events.
+    fn moved_before_an_edit(ctx: &egui::Context) -> bool {
+        use egui::{Event, Key};
+        let moves = |e: &Event| match e {
+            Event::PointerButton { pressed: true, .. } => Some(true),
+            Event::Key { key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown, pressed: true, .. } => Some(true),
+            Event::Key { key: Key::Home | Key::End | Key::PageUp | Key::PageDown, pressed: true, .. } => Some(true),
+            Event::Key { key: Key::Enter | Key::Backspace | Key::Delete, pressed: true, .. } | Event::Text(_) => Some(false),
+            _ => None,
+        };
+        ctx.input(|i| i.raw.events.iter().find_map(moves)) == Some(true)
     }
 
     /// What a field reports: the text's edit, the column width the bar was dragged to in this pass, whether Up (`false`)
@@ -2113,7 +2131,10 @@ mod framework {
         }
         if changes.edit.is_none()
             && !field.read_only
-            && let Some(edit) = output.edit.value().and_then(|text| minimal_edit(&field.text, text, output.caret_before, output.edit.caret))
+            && let Some(edit) = output
+                .edit
+                .value()
+                .and_then(|text| minimal_edit(&field.text, text, output.caret_before, output.edit.caret, moved_before_an_edit(ui.ctx())))
         {
             changes.edit = Some(FieldEdit { cell: field.cell, range: field.range.clone(), edit });
         }
@@ -2346,28 +2367,40 @@ mod tests {
 
     #[test]
     fn an_edit_that_fits_several_places_is_the_one_at_the_caret() {
-        let edit = |old: &str, new: &str, before: usize, after: usize| super::minimal_edit(old, new, Some(before), Some(after)).unwrap();
+        let edit =
+            |moved: bool, old: &str, new: &str, before: usize, after: usize| super::minimal_edit(old, new, Some(before), Some(after), moved).unwrap();
         // A return at the end of the first line, and one at the start of the second.
-        assert_eq!(edit("One\nTwo", "One\n\nTwo", 3, 4), (3, 3, "\n".into()));
-        assert_eq!(edit("One\nTwo", "One\n\nTwo", 4, 5), (4, 4, "\n".into()));
+        assert_eq!(edit(false, "One\nTwo", "One\n\nTwo", 3, 4), (3, 3, "\n".into()));
+        assert_eq!(edit(false, "One\nTwo", "One\n\nTwo", 4, 5), (4, 4, "\n".into()));
+        // The second again, and then the caret moved left.
+        assert_eq!(edit(false, "One\nTwo", "One\n\nTwo", 4, 4), (4, 4, "\n".into()));
+        // The first and the second l: backspace, then forward delete.
+        assert_eq!(edit(false, "all", "al", 2, 1), (1, 2, String::new()));
+        assert_eq!(edit(false, "all", "al", 3, 2), (2, 3, String::new()));
+        assert_eq!(edit(false, "all", "al", 1, 1), (1, 2, String::new()));
+        assert_eq!(edit(false, "all", "al", 2, 2), (2, 3, String::new()));
+        // After a move, wherever the caret was a pass ago.
+        for before in [0, 3, 4, 7] {
+            assert_eq!(edit(true, "One\nTwo", "One\n\nTwo", before, 4), (3, 3, "\n".into()), "from {before}");
+            assert_eq!(edit(true, "One\nTwo", "One\n\nTwo", before, 5), (4, 4, "\n".into()), "from {before}");
+            assert_eq!(edit(true, "all", "al", before, 1), (1, 2, String::new()), "from {before}");
+            assert_eq!(edit(true, "all", "al", before, 2), (2, 3, String::new()), "from {before}");
+        }
         // Undone, also when the caret goes back to an earlier place.
         for after in [3, 0, 7] {
-            assert_eq!(edit("One\n\nTwo", "One\nTwo", 4, after), (3, 4, String::new()), "caret {after}");
+            assert_eq!(edit(false, "One\n\nTwo", "One\nTwo", 4, after), (3, 4, String::new()), "caret {after}");
         }
-        // The first and the second l: backspace, then forward delete.
-        assert_eq!(edit("all", "al", 2, 1), (1, 2, String::new()));
-        assert_eq!(edit("all", "al", 3, 2), (2, 3, String::new()));
-        assert_eq!(edit("all", "al", 1, 1), (1, 2, String::new()));
-        assert_eq!(edit("all", "al", 2, 2), (2, 3, String::new()));
         // The forward delete undone.
-        assert_eq!(edit("al", "all", 2, 2), (2, 2, "l".into()));
-        // é and è share their first byte.
-        assert_eq!(edit("né", "nè", 3, 3), (1, 3, "è".into()));
-        // A caret away from the change, or none, does not widen the edit.
-        assert_eq!(edit("one two", "One two", 7, 7), (0, 1, "O".into()));
-        assert_eq!(edit("é", "é©", 0, 2), (2, 2, "©".into()));
-        assert_eq!(super::minimal_edit("One\nTwo", "One\n\nTwo", None, None), Some((4, 4, "\n".into())));
-        assert_eq!(super::minimal_edit("same", "same", Some(1), Some(1)), None);
+        assert_eq!(edit(false, "al", "all", 2, 2), (2, 2, "l".into()));
+        for moved in [true, false] {
+            // é and è share their first byte.
+            assert_eq!(edit(moved, "né", "nè", 3, 3), (1, 3, "è".into()));
+            // A caret away from the change, or none, does not widen the edit.
+            assert_eq!(edit(moved, "one two", "One two", 7, 7), (0, 1, "O".into()));
+            assert_eq!(edit(moved, "é", "é©", 0, 2), (2, 2, "©".into()));
+            assert_eq!(super::minimal_edit("One\nTwo", "One\n\nTwo", None, None, moved), Some((4, 4, "\n".into())));
+            assert_eq!(super::minimal_edit("same", "same", Some(1), Some(1), moved), None);
+        }
     }
 
     /// A wrapped paragraph takes several rows; the next paragraph's label goes to the row after them.
@@ -2995,20 +3028,53 @@ mod framework_tests {
         assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Heading", "Body"]);
     }
 
+    /// The caret moved and a return pasted in one pass, and a return typed and the caret moved: the return is a copy of the
+    /// paragraph it went into.
+    #[test]
+    fn a_return_and_a_caret_move_in_one_pass_copy_the_right_paragraph() {
+        let press = |key: Key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        for (from, first, then, styles) in [
+            (Key::ArrowDown, press(Key::ArrowLeft), Event::Paste("\n".into()), ["Heading", "Heading", "Body"]),
+            (Key::ArrowDown, press(Key::Enter), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
+        ] {
+            let mut h = open_two_styles();
+            key(&mut h, from);
+            steps(&mut h, 2);
+            h.input_mut().events.push(first);
+            event(&mut h, then.clone());
+            steps(&mut h, 3);
+            let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+            assert_eq!(st.text, "Call\n\nlast", "{then:?}");
+            assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), styles, "{then:?}");
+        }
+    }
+
     /// A letter typed between two of the same letter looks like the one before the caret.
     #[test]
     fn a_doubled_letter_looks_like_the_one_before_the_caret() {
-        let mut h = open_two_styles();
-        for _ in 0..3 {
-            key(&mut h, Key::ArrowRight);
+        // Also when the last move of the caret and the letter come in one pass.
+        for together in [false, true] {
+            let mut h = open_two_styles();
+            for _ in 0..2 {
+                key(&mut h, Key::ArrowRight);
+            }
+            steps(&mut h, 2);
+            let press = |key: Key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            if together {
+                h.input_mut().events.push(press(Key::ArrowRight));
+            } else {
+                key(&mut h, Key::ArrowRight);
+                steps(&mut h, 2);
+            }
+            // A text belongs to the press before it, so the letter's own comes first, as from a keyboard.
+            h.input_mut().events.push(press(Key::L));
+            event(&mut h, Event::Text("l".into()));
+            steps(&mut h, 3);
+            let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+            assert_eq!(st.text, "Calll\nlast");
+            let bold: Vec<bool> = (0..5).map(|i| st.format_after(i).over.font_style.as_deref() == Some("Bold")).collect();
+            assert_eq!(bold, [false, false, true, true, false], "in one pass: {together}");
         }
-        steps(&mut h, 2);
-        event(&mut h, Event::Text("l".into()));
-        steps(&mut h, 3);
-        let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
-        assert_eq!(st.text, "Calll\nlast");
-        let bold: Vec<bool> = (0..5).map(|i| st.format_after(i).over.font_style.as_deref() == Some("Bold")).collect();
-        assert_eq!(bold, [false, false, true, true, false]);
     }
 
     /// Each style name sits at the row its paragraph starts on: a paragraph that wraps over several rows puts the next
