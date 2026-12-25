@@ -581,22 +581,38 @@ impl Story {
     /// start of a paragraph that shows no text, where it is the one chosen for that line: its own mark's, or
     /// [`ParaFormat::mark`] in the last paragraph.
     pub fn insert_format_at(&self, pos: usize) -> &CharFormat {
-        if pos > 0
-            && self.text.as_bytes().get(pos - 1) == Some(&b'\n')
-            && let Some(rest) = self.text.get(pos..)
-        {
-            let end = rest.find('\n').map(|i| pos + i);
-            if self.all_deleted(pos..end.unwrap_or(self.text.len())) {
-                let mark = match end {
-                    Some(end) => Some(self.format_after(end)).filter(|f| end == pos || !is_deleted(f)),
-                    None => self.end_mark(),
-                };
-                if let Some(mark) = mark {
-                    return mark;
-                }
-            }
+        match self.empty_line_mark(pos) {
+            Some((_, mark)) => mark,
+            None => self.char_format_at(pos),
         }
-        self.char_format_at(pos)
+    }
+
+    /// The run whose format [`Story::insert_format_at`] gives at `pos`; None when that is [`ParaFormat::mark`].
+    pub fn insert_format_run(&self, pos: usize) -> Option<std::ops::Range<usize>> {
+        let mut runs = self.runs().map(|(r, _)| r).filter(|r| !r.is_empty());
+        let run = match self.empty_line_mark(pos) {
+            Some((None, _)) => return None,
+            Some((Some(at), _)) => runs.find(|r| r.contains(&at)),
+            None => runs.find(|r| pos <= r.end),
+        };
+        Some(run.unwrap_or(pos..pos))
+    }
+
+    /// At the start `pos` of a paragraph after the first that shows no text: where its return is (None in the last
+    /// paragraph) and the format of its mark, unless that return is deleted.
+    fn empty_line_mark(&self, pos: usize) -> Option<(Option<usize>, &CharFormat)> {
+        if self.text.as_bytes().get(pos.checked_sub(1)?) != Some(&b'\n') {
+            return None;
+        }
+        let end = self.text.get(pos..)?.find('\n').map(|i| pos + i);
+        if !self.all_deleted(pos..end.unwrap_or(self.text.len())) {
+            return None;
+        }
+        let mark = match end {
+            Some(end) => Some(self.format_after(end)).filter(|f| end == pos || !is_deleted(f)),
+            None => self.end_mark(),
+        };
+        Some((end, mark?))
     }
 
     /// The format of the paragraph mark at `pos`, the end of a paragraph, which sets the height of an empty line. The
@@ -812,12 +828,17 @@ impl Story {
         if a >= b {
             return;
         }
-        // Formatting text up to the end of the story takes its empty last paragraph along (its return alone is the mark of
-        // the paragraph before).
-        if b == self.text.len() && b - a > 1 {
+        if self.takes_end_mark(&range) {
             self.format_end_mark(&mut f);
         }
         self.format_runs(a..b, f);
+    }
+
+    /// Whether formatting the text `range` formats the last paragraph's [`ParaFormat::mark`] too: text up to the end of the
+    /// story takes its empty last paragraph along, but the last return alone is the mark of the paragraph before.
+    pub fn takes_end_mark(&self, range: &std::ops::Range<usize>) -> bool {
+        let a = floor_char_boundary(&self.text, range.start);
+        range.end >= self.text.len() && self.text.len().saturating_sub(a) > 1
     }
 
     /// [`Story::format_chars`] for the part `range` of paragraph `pi` (its return is part of it), where `f` depends on the
@@ -860,11 +881,10 @@ impl Story {
         self.chars.iter_mut().map(|r| &mut r.format).chain(self.paras.last_mut().and_then(|p| p.mark.as_deref_mut()))
     }
 
-    /// Apply `f` to the last paragraph's [`ParaFormat::mark`], if that counts.
+    /// Apply `f` to the last paragraph's [`ParaFormat::mark`], also while the paragraph shows text: a tracked deletion of
+    /// that text can bring the mark back.
     pub fn format_end_mark(&mut self, f: impl FnOnce(&mut CharFormat)) {
-        if self.end_mark().is_some()
-            && let Some(mark) = self.paras.last_mut().and_then(|p| p.mark.as_deref_mut())
-        {
+        if let Some(mark) = self.paras.last_mut().and_then(|p| p.mark.as_deref_mut()) {
             f(mark);
             mark.over.change = None;
         }

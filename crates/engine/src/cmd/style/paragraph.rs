@@ -363,23 +363,33 @@ pub(super) fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Va
             style.chars.merge(&char_changes);
         }
         let styles = d.styles.clone();
+        // What a format still changes over the redefined style.
+        let normalize = |base: &designcraft_doc::CharProps, format: &mut designcraft_doc::CharFormat| {
+            if !paragraph && format.style != name {
+                return;
+            }
+            let mut inherited = base.clone();
+            inherited.apply(&styles.char_style_attrs(&format.style));
+            let resolved = styles.resolve_char(base, format);
+            format.over = inherited.delta(&resolved);
+        };
         for target in &targets {
             let Some(story) = d.text_story_mut(target.story, target.cell) else { continue };
-            // At a character-style caret, the sampled format belongs to the containing run
-            // (the preceding run at a boundary). Normalize that source run too, otherwise its
-            // old local values would mask the next edit of the redefined style.
+            // At a character-style caret, the sampled format belongs to a run or to the mark of an
+            // empty last paragraph. Normalize that source too, otherwise its old local values
+            // would mask the next edit of the redefined style.
             let mut selected_range = target.range.clone();
+            let mut takes_mark = !paragraph && story.takes_end_mark(&selected_range);
             if !paragraph && selected_range.is_empty() {
-                let caret = selected_range.start;
-                let mut start = 0usize;
-                for run in &story.chars {
-                    let end = start.saturating_add(run.len).min(story.len());
-                    if caret < end || (caret == end && caret > start) {
-                        selected_range = start..end;
-                        break;
-                    }
-                    start = end;
+                match story.insert_format_run(selected_range.start) {
+                    Some(run) => selected_range = run,
+                    None => takes_mark = true,
                 }
+            }
+            if takes_mark && let Some(pf) = story.paras.last() {
+                let (_, base) = styles.resolve_para(pf);
+                story.format_end_mark(|format| normalize(&base, format));
+                story.rev = story.rev.wrapping_add(1);
             }
             let end = if selected_range.is_empty() { selected_range.start } else { selected_range.end.saturating_sub(1) };
             let (first, last) = (story.para_at(selected_range.start), story.para_at(end));
@@ -397,15 +407,7 @@ pub(super) fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Va
                 let (_, base) = styles.resolve_para(pf);
                 let end = range.end.saturating_add(1).min(story.len());
                 let range = if paragraph { range.start..end } else { range.start.max(selected_range.start)..end.min(selected_range.end) };
-                story.format_para_chars(index, range, |format| {
-                    if !paragraph && format.style != name {
-                        return;
-                    }
-                    let mut inherited = base.clone();
-                    inherited.apply(&styles.char_style_attrs(&format.style));
-                    let resolved = styles.resolve_char(&base, format);
-                    format.over = inherited.delta(&resolved);
-                });
+                story.format_para_chars(index, range, |format| normalize(&base, format));
             }
         }
         Ok(json!({"name":name}))

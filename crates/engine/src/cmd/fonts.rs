@@ -143,14 +143,12 @@ pub(super) type FontTally = BTreeMap<(String, String), (usize, std::collections:
 /// Count the characters of every run of one story against the font each resolves to.
 fn tally_story(d: &Document, st: &Story, used: &mut FontTally) {
     tally_range(d, st, 0..st.text.len(), used);
+    tally_end_mark(d, st, used);
 }
 
-/// Count the characters in the byte range `within` of a story against the font each resolves to;
-/// a composite font counts each character under the font of its entry. An empty paragraph counts
-/// the font of its mark, which still sets its line.
-pub(super) fn tally_range(d: &Document, st: &Story, within: std::ops::Range<usize>, used: &mut FontTally) {
-    let to_end = within.end >= st.text.len();
-    if let Some(mark) = st.end_mark().filter(|_| to_end)
+/// Count the font of an empty last paragraph's own mark, which sets its line.
+pub(super) fn tally_end_mark(d: &Document, st: &Story, used: &mut FontTally) {
+    if let Some(mark) = st.end_mark()
         && let Some(para) = st.paras.last()
     {
         let p = d.styles.resolve_char(&d.styles.resolve_para(para).1, mark);
@@ -158,6 +156,13 @@ pub(super) fn tally_range(d: &Document, st: &Story, within: std::ops::Range<usiz
             used.entry((p.font_family, p.font_style)).or_default();
         }
     }
+}
+
+/// Count the characters in the byte range `within` of a story against the font each resolves to;
+/// a composite font counts each character under the font of its entry. An empty paragraph counts
+/// the font of its return, which still sets its line.
+pub(super) fn tally_range(d: &Document, st: &Story, within: std::ops::Range<usize>, used: &mut FontTally) {
+    let to_end = within.end >= st.text.len();
     for (pi, r) in st.para_ranges().iter().enumerate() {
         let Some(para) = st.paras.get(pi) else { continue };
         let (_, base) = d.styles.resolve_para(para);
@@ -313,9 +318,9 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                     }
                 }
-                let mark = st.end_mark().zip(st.paras.last()).map(|(mark, para)| {
+                let mark = st.paras.last().and_then(|para| {
                     let (_, base) = original_styles.resolve_para(para);
-                    original_styles.resolve_char(&base, mark)
+                    Some(original_styles.resolve_char(&base, para.mark.as_deref()?))
                 });
                 if let Some(effective) = mark
                     && effective.font_family.eq_ignore_ascii_case(&family)

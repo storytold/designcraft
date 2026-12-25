@@ -2495,7 +2495,7 @@ fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bo
         }
         // An empty last paragraph has a format of its own.
         if i + 1 == st.paras.len() {
-            mark = st.end_mark().map(|f| d.styles.resolve_char(&base, f));
+            mark = pf.mark.as_deref().map(|f| d.styles.resolve_char(&base, f));
         }
         paras.push((i, pp));
     }

@@ -408,6 +408,9 @@ fn font_warnings(s: &Session, targets: &[Target]) -> Result<Value> {
         let Some(story) = d.text_story(t.story, t.cell) else { continue };
         if !t.range.is_empty() {
             crate::cmd::fonts::tally_range(d, story, t.range.clone(), &mut used);
+            if story.takes_end_mark(&t.range) {
+                crate::cmd::fonts::tally_end_mark(d, story, &mut used);
+            }
             continue;
         }
         let Some(para) = story.paras.get(story.para_at(t.range.start)) else { continue };

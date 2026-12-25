@@ -479,7 +479,7 @@ fn the_empty_last_line_is_measured_by_its_own_paragraph() {
 #[test]
 fn a_pasted_frame_brings_what_only_its_empty_last_line_uses() {
     let over = CharAttrs { fill: Some("Brand".into()), ..CharAttrs::default() };
-    let (mut s, id) = with_mark(CharFormat { style: "Strong".into(), over });
+    let (mut s, id) = with_mark(CharFormat { style: "Strong".into(), over: over.clone() });
     run(&mut s, "style.character.create", json!({"name": "Strong", "chars": {"size": 24}}));
     s.edit(|d, _| {
         d.swatches.push(designcraft_color::Swatch::color("Brand", designcraft_color::Color::cmyk(0.9, 0.0, 0.4, 0.2)));
@@ -506,4 +506,79 @@ fn a_font_of_the_empty_last_line_is_found_and_replaced() {
     let to = s.doc().unwrap().doc.styles.resolve_para_style("Body").1.font_family;
     run(&mut s, "font.replace", json!({"family": "Gone Sans", "toFamily": to}));
     assert_eq!(story(&s, &id).mark_format(6).over.font_family.as_deref(), Some(to.as_str()));
+}
+
+/// Formatting warns about the empty last line's missing font only when it formats that line.
+#[test]
+fn a_missing_font_of_the_empty_last_line_is_named_only_when_it_is_formatted() {
+    let over = CharAttrs { font_family: Some("Gone Sans".into()), ..CharAttrs::default() };
+    let (mut s, id) = with_mark(CharFormat { over, ..CharFormat::default() });
+    let mut style = |anchor| {
+        select(&mut s, &id, anchor, 6);
+        run(&mut s, "type.char", json!({"fontStyle": "Bold"})).to_string()
+    };
+    assert!(!style(5).contains("Gone Sans"), "the return of Title is all that was selected");
+    assert!(style(0).contains("Gone Sans"));
+}
+
+/// Redefining a character style from the empty last line, or from text up to it, leaves that line without a value of its
+/// own that would hide the next change of the style.
+#[test]
+fn redefining_a_character_style_reaches_the_empty_last_line() {
+    for (anchor, on_title) in [(6, false), (0, true)] {
+        let strong = || CharFormat { style: "Strong".into(), over: CharAttrs { size: Some(24.0), ..CharAttrs::default() } };
+        let (mut s, id) = with_mark(strong());
+        run(&mut s, "style.character.create", json!({"name": "Strong", "chars": {"tracking": 5}}));
+        if on_title {
+            let story_id = StoryId(id.as_u64().unwrap());
+            s.edit(|d, _| {
+                d.story_mut(story_id).unwrap().format_chars(0..5, |f| *f = strong());
+                Ok(Value::Null)
+            })
+            .unwrap();
+        }
+        select(&mut s, &id, anchor, 6);
+        run(&mut s, "style.character.redefine", json!({}));
+        assert_eq!(s.doc().unwrap().doc.styles.char_style("Strong").unwrap().chars.size, Some(24.0));
+        assert_eq!(story(&s, &id).mark_format(6).over.size, None);
+        assert_eq!(story(&s, &id).format_after(0).over.size, None);
+    }
+}
+
+/// The caret of an empty line in the middle takes the format of that line's return, so that is what a redefinition cleans.
+#[test]
+fn redefining_a_character_style_reaches_an_empty_line_in_the_middle() {
+    let (mut s, id) = setup("a\n\nb");
+    run(&mut s, "style.character.create", json!({"name": "Strong", "chars": {"tracking": 5}}));
+    let story_id = StoryId(id.as_u64().unwrap());
+    s.edit(|d, _| {
+        let over = CharAttrs { size: Some(24.0), ..CharAttrs::default() };
+        d.story_mut(story_id).unwrap().format_chars(2..3, |f| *f = CharFormat { style: "Strong".into(), over: over.clone() });
+        Ok(Value::Null)
+    })
+    .unwrap();
+    select(&mut s, &id, 2, 2);
+    run(&mut s, "style.character.redefine", json!({}));
+    assert_eq!(story(&s, &id).format_after(2).over.size, None);
+}
+
+/// A tracked deletion of the last line's text brings the line's own format back, so changes reach it meanwhile too.
+#[test]
+fn the_format_of_the_last_line_follows_changes_while_it_shows_text() {
+    let (mut s, id) = setup("Title\nb");
+    let story_id = StoryId(id.as_u64().unwrap());
+    s.edit(|d, _| {
+        let over = CharAttrs { conditions: Some(vec!["EU".into()]), size: Some(20.0), ..CharAttrs::default() };
+        d.story_mut(story_id).unwrap().paras[1].mark = Some(Box::new(CharFormat { over, ..CharFormat::default() }));
+        Ok(Value::Null)
+    })
+    .unwrap();
+    run(&mut s, "condition.new", json!({"name": "EU"}));
+    run(&mut s, "condition.options", json!({"name": "EU", "to": "Europe"}));
+    let mark = |s: &Session| story(s, &id).paras[1].mark.as_deref().unwrap().over.clone();
+    assert_eq!(mark(&s).conditions, Some(vec!["Europe".to_string()]));
+    run(&mut s, "condition.delete", json!({"name": "Europe"}));
+    assert_eq!(mark(&s).conditions, None);
+    run(&mut s, "layout.adjust", json!({"width": 1224, "height": 1584, "adjustFontSize": true}));
+    assert!(mark(&s).size.unwrap() > 20.0);
 }
