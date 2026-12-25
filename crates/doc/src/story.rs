@@ -606,7 +606,7 @@ impl Story {
     }
 
     /// [`ParaFormat::mark`] of the last paragraph, while it shows no text.
-    fn end_mark(&self) -> Option<&CharFormat> {
+    pub fn end_mark(&self) -> Option<&CharFormat> {
         let mark = self.paras.last()?.mark.as_deref()?;
         let start = self.text.rfind('\n')? + 1;
         self.all_deleted(start..self.text.len()).then_some(mark)
@@ -832,7 +832,7 @@ impl Story {
     }
 
     /// Apply `f` to the last paragraph's [`ParaFormat::mark`], if that counts.
-    fn format_end_mark(&mut self, f: impl FnOnce(&mut CharFormat)) {
+    pub fn format_end_mark(&mut self, f: impl FnOnce(&mut CharFormat)) {
         if self.end_mark().is_some()
             && let Some(mark) = self.paras.last_mut().and_then(|p| p.mark.as_deref_mut())
         {
@@ -847,12 +847,6 @@ impl Story {
         // Each piece's ends floor to character boundaries, as in `format_chars`, so no run splits a char.
         let pieces: Vec<(std::ops::Range<usize>, &T)> =
             pieces.iter().map(|(p, v)| (floor_char_boundary(&self.text, p.start)..floor_char_boundary(&self.text, p.end), v)).collect();
-        if let Some((p, v)) = pieces.last()
-            && p.end == self.text.len()
-            && p.len() > 1
-        {
-            self.format_end_mark(|m| f(m, v));
-        }
         let mut out: Vec<CharRun> = Vec::with_capacity(self.chars.len() + pieces.len());
         let (mut j, mut start) = (0, 0);
         for r in std::mem::take(&mut self.chars) {

@@ -2477,6 +2477,7 @@ fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bo
     // paragraph's style). Each paragraph keeps its mark.
     let mut runs = Vec::new();
     let mut paras = Vec::new();
+    let mut mark = None;
     let all: Vec<_> = st.runs().collect();
     for (i, pr) in st.para_ranges().into_iter().enumerate() {
         let Some(pf) = st.paras.get(i) else { break };
@@ -2492,11 +2493,15 @@ fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bo
                 runs.push((a..z, d.styles.resolve_char(&base, f)));
             }
         }
+        // An empty last paragraph has a format of its own.
+        if i + 1 == st.paras.len() {
+            mark = st.end_mark().map(|f| d.styles.resolve_char(&base, f));
+        }
         paras.push((i, pp));
     }
     let h = sx / sy;
     let Some(st) = d.story_mut(story) else { return false };
-    st.format_pieces(&runs, |f, cp| {
+    let scale = |f: &mut designcraft_doc::CharFormat, cp: &designcraft_doc::CharProps| {
         let o = &mut f.over;
         o.size = Some(cp.size * sy);
         if let designcraft_doc::Leading::Points(v) = cp.leading {
@@ -2521,7 +2526,11 @@ fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bo
                 *v = Some(Some(w * sy));
             }
         }
-    });
+    };
+    st.format_pieces(&runs, scale);
+    if let Some(cp) = mark {
+        st.format_end_mark(|f| scale(f, &cp));
+    }
     for (i, pp) in paras {
         st.format_para(i, |p| {
             let a = &mut p.para;

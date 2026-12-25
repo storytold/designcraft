@@ -267,9 +267,13 @@ impl<'a> Ex<'a> {
                 segs.push((a..b, (*f).clone()));
             }
         }
-        if segs.is_empty() {
-            let f = if r.start == s.text.len() { s.mark_format(r.start) } else { s.char_format_at(r.start) }.clone();
-            segs.push((r.start..r.start, f));
+        if r.end == s.text.len()
+            && let Some(mark) = s.end_mark()
+        {
+            // The last paragraph shows no text: an empty range after what is deleted there holds its own format.
+            segs.push((r.end..r.end, mark.clone()));
+        } else if segs.is_empty() {
+            segs.push((r.start..r.start, s.char_format_at(r.start).clone()));
         }
         segs
     }

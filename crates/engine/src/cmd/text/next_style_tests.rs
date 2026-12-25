@@ -271,6 +271,30 @@ fn a_new_paragraph_before_tracked_deletions_stays_plain() {
     }
 }
 
+/// Scaling the frame scales the empty last line from its own size, not from the size of the Return before it.
+#[test]
+fn a_scaled_frame_scales_the_empty_last_line_from_its_own_size() {
+    for title in [0..5, 0..6, 5..6] {
+        let (mut s, id) = setup("Title");
+        select(&mut s, &id, 0, 5);
+        run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+        select(&mut s, &id, 5, 5);
+        type_keys(&mut s, &["\n"]);
+        let story_id = StoryId(id.as_u64().unwrap());
+        s.edit(|d, _| {
+            d.story_mut(story_id).unwrap().format_chars(title.clone(), |f| f.over.size = Some(40.0));
+            d.story_mut(story_id).unwrap().paras[1].mark = Some(Box::default());
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let frame = story(&s, &id).frames[0].0;
+        run(&mut s, "transform.scale", json!({"ids": [frame], "sx": 2.0}));
+        let st = story(&s, &id);
+        assert_eq!(st.format_after(title.start).over.size, Some(80.0), "{title:?}");
+        assert_eq!(st.mark_format(6).over.size, Some(20.0), "Body's 10 pt, doubled: {title:?}");
+    }
+}
+
 /// A table or a footnote started on the plain empty line doesn't take the title's formatting, and nor does what follows it.
 #[test]
 fn a_table_and_a_footnote_on_the_empty_line_are_plain() {
@@ -284,7 +308,7 @@ fn a_table_and_a_footnote_on_the_empty_line_are_plain() {
         run(&mut s, cmd, params);
         let st = story(&s, &id);
         assert!(st.text.len() > 6, "{cmd}: {:?}", st.text);
-        assert!(st.runs().filter(|(r, _)| r.start >= 6).all(|(_, f)| f.over.size.is_none()), "{cmd}: {:?}", st.chars);
+        assert!(st.runs().filter(|(r, _)| r.end > 6).all(|(_, f)| f.over.size.is_none()), "{cmd}: {:?}", st.chars);
     }
 }
 

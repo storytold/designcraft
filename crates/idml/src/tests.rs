@@ -5516,6 +5516,30 @@ fn tracked_story(body: &str) -> String {
 
 const CSR: &str = r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">"#;
 
+/// The empty last paragraph's own format is read back, also with tracked deleted text in that paragraph.
+#[test]
+fn the_empty_last_paragraph_keeps_its_own_format() {
+    let psr = r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">"#;
+    let big = r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" PointSize="40">"#;
+    for (change, text) in [("", "Head\n"), (r#"<Change Self="c1" ChangeType="DeletedText"><Content>old</Content></Change>"#, "Head\nold")] {
+        let saved = tracked_story(&format!(
+            "{psr}{big}<Content>Head</Content><Br/></CharacterStyleRange></ParagraphStyleRange>{psr}{big}{change}</CharacterStyleRange></ParagraphStyleRange>"
+        ));
+        let mut d = import_idml_with(&fixture_with_story(&saved), &|_| None).unwrap();
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        assert_eq!(st.text, text);
+        assert_eq!(st.end_mark(), None, "the same as the Return before it");
+        let mark = designcraft_doc::CharFormat { style: designcraft_doc::NO_CHAR_STYLE.into(), ..designcraft_doc::CharFormat::default() };
+        st.paras.last_mut().unwrap().mark = Some(Box::new(mark));
+        let back = import_idml(&export_idml(&d)).unwrap();
+        let st = back.stories.values().next().unwrap();
+        assert_eq!(st.text, text);
+        assert_eq!(st.mark_format(text.len()).over.size, None, "{text:?}");
+        assert_eq!(st.format_after(0).over.size, Some(40.0), "{text:?}");
+    }
+}
+
 #[test]
 fn tracked_deleted_text_takes_no_room_and_round_trips() {
     let psr = r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">"#;

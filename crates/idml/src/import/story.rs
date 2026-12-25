@@ -19,6 +19,7 @@ impl<'r> Importer<'r> {
             runs: Vec::new(),
             fresh: true,
             last: CharFormat::default(),
+            empty: None,
             tables: Vec::new(),
             after_table: None,
             notes: Vec::new(),
@@ -30,7 +31,22 @@ impl<'r> Importer<'r> {
             literal_marks: 0,
         };
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, literal_marks, .. } = b;
+        let StoryBuilder {
+            text,
+            mut paras,
+            runs,
+            last,
+            empty,
+            tables: tbls,
+            notes,
+            anchors,
+            xrefs,
+            index_refs,
+            objects,
+            link_srcs,
+            literal_marks,
+            ..
+        } = b;
         if literal_marks > 0 {
             self.warnings.push(format!("{literal_marks} private-use character(s) that DesignCraft uses as text markers were left out of a story"));
         }
@@ -117,6 +133,18 @@ impl<'r> Importer<'r> {
             file_link: None,
         };
         st.fix_points();
+        // An empty range after the last Return is the empty last paragraph's own format.
+        if let Some(mark) = empty
+            && let Some(p) = st.paras.last_mut()
+        {
+            p.mark = Some(Box::new(mark));
+            let end = st.text.rfind('\n').unwrap_or(0);
+            if st.end_mark().is_none_or(|mark| mark == st.format_after(end))
+                && let Some(p) = st.paras.last_mut()
+            {
+                p.mark = None;
+            }
+        }
         // Drop anything inconsistent (e.g. a table sharing a paragraph with another).
         if st.check().is_err() {
             st.tables.retain(|_, _| false);
@@ -218,7 +246,13 @@ impl<'r> Importer<'r> {
         let ncf = self.range_format(range.character_style(), &c, pchars, cf);
         let bt = range.paragraph_break_type();
         b.last = ncf.clone();
+        let start = b.text.len();
         self.walk_story_nodes(&range.children, b, pf, pchars, &ncf, bt);
+        if b.text.len() == start {
+            let mut mark = ncf;
+            mark.over.change = None;
+            b.empty = Some(mark);
+        }
     }
 
     fn table_node(&mut self, node: &craft_idml::model::TextNode, b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat) {
@@ -588,6 +622,8 @@ struct StoryBuilder {
     /// The current paragraph has no content yet (its format can still be set by a range).
     fresh: bool,
     last: CharFormat,
+    /// The format of an empty character range after all the text so far.
+    empty: Option<CharFormat>,
     /// Tables by anchor paragraph index, with the caption paragraph count each claims.
     tables: Vec<(usize, Table, usize)>,
     /// Content after a table anchor starts a new paragraph (with this format).
@@ -641,6 +677,7 @@ impl StoryBuilder {
         if s.is_empty() {
             return;
         }
+        self.empty = None;
         if let Some(pf) = self.after_table.take()
             && !s.starts_with('\n')
         {
