@@ -291,22 +291,29 @@ impl ToolContext<'_> {
     }
 
     /// The visible parent item a selection click picks (see [`designcraft_doc::edit_pick`]),
-    /// returning its owning absolute page and item id, even when the click is across the spine.
+    /// returning its owning absolute page and item id, even across the spine when the copy
+    /// will remain on its owning page.
     pub fn hit_parent_on_page(&self, p: Point) -> Option<(usize, ItemId)> {
         let (sr @ SpreadRef::Doc(si), sp) = self.layout.spread_at(p)? else { return None };
         let first = self.doc.first_page_of_spread(si);
+        let spread = self.doc.spreads.get(si)?;
+        let clicked = spread.page_at_x(sp.x)?;
         let mut shown = self.doc.shown_parent_artwork(sr);
         shown.sort_by_key(|(_, s)| self.doc.layer_rank(s.item.layer));
-        shown
-            .into_iter()
-            .rev()
-            .find(|(_, s)| {
-                let it = s.item;
-                let layer = self.doc.layer(it.layer);
-                let at = sp - designcraft_geom::Vec2::new(s.dx, 0.0);
-                !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && designcraft_doc::edit_pick(it, at, self.tol(4.0))
-            })
-            .map(|(page, s)| (first + page, s.item.id))
+        let (page, s) = shown.into_iter().rev().find(|(_, s)| {
+            let it = s.item;
+            let layer = self.doc.layer(it.layer);
+            let at = sp - designcraft_geom::Vec2::new(s.dx, 0.0);
+            !it.locked && !it.hidden && !layer.is_some_and(|l| !l.visible || l.locked) && designcraft_doc::edit_pick(it, at, self.tol(4.0))
+        })?;
+        // Remove Overrides and Detach currently find copies by their centers. A narrower
+        // destination page can move the center to another page; don't newly expose this
+        // ownership mismatch through a cross-page click. Keep the old owner-page path, and
+        // never pick artwork underneath the visible item as a fallback.
+        if page != clicked && spread.page_at_x(s.item.bounds().center().x + s.dx) != Some(page) {
+            return None;
+        }
+        Some((first + page, s.item.id))
     }
 
     /// Spread-space → canvas transform of the spread holding item `id`.
