@@ -1779,6 +1779,10 @@ impl Session {
                     break;
                 }
             }
+            // No page could go: no new revision or undo step for it.
+            if d.page_count() == st.doc.page_count() {
+                return;
+            }
         }
         if let Some(st) = self.active_mut() {
             let prev_doc = st.doc.clone();

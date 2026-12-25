@@ -963,6 +963,35 @@ mod reflow_tests {
         assert_eq!(s.doc().unwrap().doc.page_count(), 1);
     }
 
+    /// An empty last frame that shares its page with the rest of the story stays, so the pass changes nothing: a command
+    /// that changed nothing either adds no undo step, keeps the redo history and leaves the document unmodified.
+    #[test]
+    fn smart_text_reflow_that_removes_no_page_is_no_change() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "primaryTextFrame": true})).unwrap();
+        let sid = s.doc().unwrap().doc.settings.primary_story.expect("primary story");
+        let first = s.doc().unwrap().doc.story(sid).unwrap().frames[0].0;
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let second = s.execute("frame.create", &json!({"rect": [40, 700, 200, 740], "content": "text", "caret": false})).unwrap()["id"].clone();
+        s.execute("text.thread", &json!({"from": first, "to": second})).unwrap();
+        s.execute("frame.create", &json!({"rect": [300, 700, 340, 740], "caret": false})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        let table = s.doc().unwrap().doc.story(sid).unwrap().tables.values().next().unwrap().id;
+        s.execute("table.select", &json!({"story": sid.0, "table": table, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+        let st = s.doc_mut().unwrap();
+        st.saved_doc = st.doc.clone();
+        let (doc, undo) = (st.doc.clone(), st.history.undo.len());
+        assert!(!st.history.redo.is_empty());
+
+        s.execute("table.clearCells", &json!({})).unwrap();
+        let st = s.doc().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.doc, &doc), "the document stays the same one");
+        assert_eq!((st.history.undo.len(), st.is_dirty()), (undo, false));
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_ne!(s.doc().unwrap().doc, doc, "redo brings the undone frame back");
+    }
+
     #[test]
     fn smart_text_reflow_adds_primary_frames_with_the_page_columns() {
         let mut s = Session::new();
