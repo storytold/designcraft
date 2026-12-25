@@ -1178,14 +1178,33 @@ fn caret_edges(galley: &egui::Galley, text: &str, caret: usize) -> (bool, bool) 
 
 /// The edit that turns `old` into `new` as one range replacement: the bytes of `old` between their common prefix and
 /// suffix, and what replaces them. `None` when they are equal.
-fn minimal_edit(old: &str, new: &str) -> Option<(usize, usize, String)> {
+///
+/// A return typed before a return, or a letter beside the same one, gives the same text at each of these places. The
+/// caret (in bytes, `before` the edit and `after` it) tells which one it was, and with it which paragraph or format the
+/// story copies.
+fn minimal_edit(old: &str, new: &str, before: Option<usize>, after: Option<usize>) -> Option<(usize, usize, String)> {
     if old == new {
         return None;
     }
+    let shorter = old.len().min(new.len());
     let pre = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    let suf = old.bytes().rev().zip(new.bytes().rev()).take_while(|(a, b)| a == b).count();
+    if pre + suf > shorter {
+        let by = old.len().abs_diff(new.len());
+        // Undo puts back a caret that can be from an earlier place, so where the caret was comes first.
+        let starts = if new.len() > old.len() {
+            [before, after.and_then(|c| c.checked_sub(by)), after]
+        } else {
+            // A forward delete leaves the caret where it was; a backspace, or an undone insert, had it at the end.
+            [before.filter(|_| before == after), before.and_then(|c| c.checked_sub(by)), after]
+        };
+        let fits = |at: &usize| (shorter - suf..=pre).contains(at) && old.is_char_boundary(*at) && new.is_char_boundary(*at);
+        if let Some(at) = starts.into_iter().flatten().find(fits) {
+            return Some(if new.len() > old.len() { (at, at, new[at..at + by].to_owned()) } else { (at, at + by, String::new()) });
+        }
+    }
     let pre = (0..=pre).rev().find(|&i| old.is_char_boundary(i) && new.is_char_boundary(i)).unwrap_or(0);
-    let max_suf = old.len().min(new.len()) - pre;
-    let suf = old.bytes().rev().zip(new.bytes().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
+    let suf = suf.min(shorter - pre);
     let suf = (0..=suf).rev().find(|&k| old.is_char_boundary(old.len() - k) && new.is_char_boundary(new.len() - k)).unwrap_or(0);
     Some((pre, old.len() - suf, new[pre..new.len() - suf].to_string()))
 }
@@ -1445,11 +1464,12 @@ mod framework {
     }
 
     /// Whether the caret was on the text's first row and on its last, as the last pass laid the text out: an Up or
-    /// Down there leaves the field.
+    /// Down there leaves the field. And the byte the caret was at, from which the next pass's edit starts.
     #[derive(Clone, Default)]
     struct Edges {
         first: bool,
         last: bool,
+        caret: Option<usize>,
     }
 
     /// What a field reports: the text's edit, the column width the bar was dragged to in this pass, whether Up (`false`)
@@ -1457,6 +1477,8 @@ mod framework {
     #[derive(Debug)]
     pub(super) struct StoryTextOutput {
         pub(super) edit: EditResponse<String>,
+        /// Where the caret was before this pass, in bytes.
+        pub(super) caret_before: Option<usize>,
         pub(super) width: Option<f32>,
         pub(super) cross: Option<bool>,
         pub(super) focused: bool,
@@ -1556,6 +1578,7 @@ mod framework {
         fill: bool,
         /// The byte the caret is put at in this pass, when a focus move lands here.
         caret: Option<usize>,
+        caret_before: Option<usize>,
         width: Option<f32>,
         cross: Option<bool>,
     }
@@ -1644,6 +1667,7 @@ mod framework {
         /// pointer after the drag passes the narrowest or widest width.
         fn update(&mut self, cx: &mut Cx<'_, Self>) {
             let edges = cx.memory::<Edges>().clone();
+            self.caret_before = edges.caret;
             if cx.is_focused() {
                 let leaves = |mv: NavMove, mods: MoveMods| {
                     mods == MoveMods::PLAIN && ((mv == NavMove::Up && edges.first) || (mv == NavMove::Down && edges.last))
@@ -1654,9 +1678,9 @@ mod framework {
             let now = match (caret, cx.text(&text_key()).and_then(|outcome| outcome.layout.as_ref())) {
                 (Some(caret), Some(layout)) => {
                     let (first, last) = caret_edges(&layout.galley, layout.full(), caret);
-                    Edges { first, last }
+                    Edges { first, last, caret: Some(caret) }
                 }
-                _ => Edges::default(),
+                _ => Edges { caret, ..Edges::default() },
             };
             *cx.memory::<Edges>() = now;
             let Some(width) = self.view.style_width else { return };
@@ -1748,7 +1772,13 @@ mod framework {
         }
 
         fn finish(self, cx: Cx<'_, Self>) -> StoryTextOutput {
-            StoryTextOutput { edit: cx.edit_response(), width: self.width, cross: self.cross, focused: cx.is_focused() }
+            StoryTextOutput {
+                edit: cx.edit_response(),
+                caret_before: self.caret_before,
+                width: self.width,
+                cross: self.cross,
+                focused: cx.is_focused(),
+            }
         }
     }
 
@@ -2049,11 +2079,21 @@ mod framework {
         let FieldSlot { salt, stop, divider, fill, fallback } = slot;
         let asked = pending.filter(|p| p.stop == stop).map(|p| p.caret);
         let caret = asked.flatten().map(|at| caret_byte(&field.text, at));
-        let mut text =
-            StoryText { common: Common::new(), value: Bind::given(field.text.clone()), view, field, divider, fill, caret, width: None, cross: None }
-                .label(field.name.clone())
-                .id_salt(salt)
-                .sizing(if fill { Sizing::Fill } else { Sizing::FillWidth });
+        let mut text = StoryText {
+            common: Common::new(),
+            value: Bind::given(field.text.clone()),
+            view,
+            field,
+            divider,
+            fill,
+            caret,
+            caret_before: None,
+            width: None,
+            cross: None,
+        }
+        .label(field.name.clone())
+        .id_salt(salt)
+        .sizing(if fill { Sizing::Fill } else { Sizing::FillWidth });
         if field.read_only {
             text = text.read_only(true);
         }
@@ -2073,7 +2113,7 @@ mod framework {
         }
         if changes.edit.is_none()
             && !field.read_only
-            && let Some(edit) = output.edit.value().and_then(|text| minimal_edit(&field.text, text))
+            && let Some(edit) = output.edit.value().and_then(|text| minimal_edit(&field.text, text, output.caret_before, output.edit.caret))
         {
             changes.edit = Some(FieldEdit { cell: field.cell, range: field.range.clone(), edit });
         }
@@ -2302,6 +2342,32 @@ mod tests {
     fn story_text(app: &DesignApp, doc: usize) -> String {
         let st = &app.session.documents()[doc];
         st.doc.stories.values().next().unwrap().text.clone()
+    }
+
+    #[test]
+    fn an_edit_that_fits_several_places_is_the_one_at_the_caret() {
+        let edit = |old: &str, new: &str, before: usize, after: usize| super::minimal_edit(old, new, Some(before), Some(after)).unwrap();
+        // A return at the end of the first line, and one at the start of the second.
+        assert_eq!(edit("One\nTwo", "One\n\nTwo", 3, 4), (3, 3, "\n".into()));
+        assert_eq!(edit("One\nTwo", "One\n\nTwo", 4, 5), (4, 4, "\n".into()));
+        // Undone, also when the caret goes back to an earlier place.
+        for after in [3, 0, 7] {
+            assert_eq!(edit("One\n\nTwo", "One\nTwo", 4, after), (3, 4, String::new()), "caret {after}");
+        }
+        // The first and the second l: backspace, then forward delete.
+        assert_eq!(edit("all", "al", 2, 1), (1, 2, String::new()));
+        assert_eq!(edit("all", "al", 3, 2), (2, 3, String::new()));
+        assert_eq!(edit("all", "al", 1, 1), (1, 2, String::new()));
+        assert_eq!(edit("all", "al", 2, 2), (2, 3, String::new()));
+        // The forward delete undone.
+        assert_eq!(edit("al", "all", 2, 2), (2, 2, "l".into()));
+        // é and è share their first byte.
+        assert_eq!(edit("né", "nè", 3, 3), (1, 3, "è".into()));
+        // A caret away from the change, or none, does not widen the edit.
+        assert_eq!(edit("one two", "One two", 7, 7), (0, 1, "O".into()));
+        assert_eq!(edit("é", "é©", 0, 2), (2, 2, "©".into()));
+        assert_eq!(super::minimal_edit("One\nTwo", "One\n\nTwo", None, None), Some((4, 4, "\n".into())));
+        assert_eq!(super::minimal_edit("same", "same", Some(1), Some(1)), None);
     }
 
     /// A wrapped paragraph takes several rows; the next paragraph's label goes to the row after them.
@@ -2875,6 +2941,74 @@ mod framework_tests {
         assert_eq!(after.len(), before.len() + 1, "one key, one replacement: {after:?}");
         let last = after.last().unwrap();
         assert_eq!((&last["start"], &last["end"], &last["text"]), (&json!(11), &json!(11), &json!("!")), "only the insert: {last}");
+    }
+
+    /// The editor open on `Call`, whose first l is bold, in the style Heading, and `last` in the style Body. The caret is
+    /// at the start of the first line.
+    fn open_two_styles() -> Window {
+        let mut h = open("Call\nlast", [72.0, 72.0, 300.0, 200.0], vec2(560.0, 420.0));
+        let app = h.state_mut();
+        let sid = app.session.active().unwrap().doc.stories.keys().next().unwrap().0;
+        for (name, at) in [("Heading", 0), ("Body", 5)] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+            app.run("text.select", json!({"story": sid, "anchor": at, "focus": at})).unwrap();
+            app.run("style.paragraph.apply", json!({"name": name})).unwrap();
+        }
+        app.run("text.select", json!({"story": sid, "anchor": 2, "focus": 3})).unwrap();
+        app.run("type.char", json!({"fontStyle": "Bold"})).unwrap();
+        for k in [Key::Tab, Key::ArrowUp, Key::Home] {
+            key(&mut h, k);
+            steps(&mut h, 2);
+        }
+        h
+    }
+
+    /// A return at the end of a paragraph copies that paragraph, not the one below, though the text is the same as with
+    /// a return at the start of the one below.
+    #[test]
+    fn a_return_at_the_end_of_a_paragraph_copies_that_paragraph() {
+        let mut h = open_two_styles();
+        key(&mut h, Key::End);
+        steps(&mut h, 2);
+        key(&mut h, Key::Enter);
+        steps(&mut h, 3);
+        let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+        assert_eq!(st.text, "Call\n\nlast");
+        assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Heading", "Heading", "Body"]);
+    }
+
+    /// Undo of that return takes out the same one, so the paragraph below keeps its style. The caret rests on the first
+    /// line before it, and undo puts it back there.
+    #[test]
+    fn an_undone_return_leaves_the_paragraph_below_as_it_was() {
+        let mut h = open_two_styles();
+        steps(&mut h, 40);
+        key(&mut h, Key::End);
+        key(&mut h, Key::Enter);
+        assert_eq!(story_text(&h), "Call\n\nlast");
+        for pressed in [true, false] {
+            event(&mut h, Event::Key { key: Key::Z, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
+        }
+        steps(&mut h, 3);
+        let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+        assert_eq!(st.text, "Call\nlast");
+        assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Heading", "Body"]);
+    }
+
+    /// A letter typed between two of the same letter looks like the one before the caret.
+    #[test]
+    fn a_doubled_letter_looks_like_the_one_before_the_caret() {
+        let mut h = open_two_styles();
+        for _ in 0..3 {
+            key(&mut h, Key::ArrowRight);
+        }
+        steps(&mut h, 2);
+        event(&mut h, Event::Text("l".into()));
+        steps(&mut h, 3);
+        let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+        assert_eq!(st.text, "Calll\nlast");
+        let bold: Vec<bool> = (0..5).map(|i| st.format_after(i).over.font_style.as_deref() == Some("Bold")).collect();
+        assert_eq!(bold, [false, false, true, true, false]);
     }
 
     /// Each style name sits at the row its paragraph starts on: a paragraph that wraps over several rows puts the next
