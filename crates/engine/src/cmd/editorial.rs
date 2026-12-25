@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let fmt = story.char_format_at(at).clone();
                     story.insert_with(at, &NOTE_MARK.to_string(), fmt);
                     // A file may hold fewer notes than anchors; give every anchor one.
-                    story.fix_marks();
+                    story.fix_points();
                     let k = story.text[..at].matches(NOTE_MARK).count();
                     let n = story.editorial.get_mut(k).ok_or_else(|| bad("note.new", "the story's notes don't match their anchors"))?;
                     let n = Arc::make_mut(n);
@@ -177,7 +177,7 @@ fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
             let fmt = story.format_after(r.start).clone();
             story.delete(r.clone());
             story.insert_with(r.start, &NOTE_MARK.to_string(), fmt);
-            story.fix_marks();
+            story.fix_points();
             let k = story.text[..r.start].matches(NOTE_MARK).count();
             let n = story.editorial.get_mut(k).ok_or_else(|| bad(ID, "the story's notes don't match their anchors"))?;
             let n = Arc::make_mut(n);
@@ -210,7 +210,7 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
         let ins = pos + NOTE_MARK.len_utf8();
         let fmt = story.char_format_at(pos).clone();
         story.insert_with(ins, &NOTE_MARK.to_string(), fmt);
-        story.fix_marks();
+        story.fix_points();
         let k = story.text[..ins].matches(NOTE_MARK).count();
         let first = story.editorial.get_mut(k - 1).ok_or_else(|| bad(ID, "the story's notes don't match their anchors"))?;
         Arc::make_mut(first).text = head;

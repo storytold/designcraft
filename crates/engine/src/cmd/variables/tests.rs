@@ -566,3 +566,190 @@ fn file_name_variable_updates_on_save_as_including_parent_pages() {
     assert_eq!(reopened.doc().unwrap().doc.title, "RenamedBook");
     assert_eq!(listed(&mut reopened), "RenamedBook");
 }
+
+/// Every instance in the active document's stories, their cells and notes, as `name=value` of the
+/// variable it shows, sorted.
+fn instances(s: &Session) -> Vec<String> {
+    let d = &s.doc().unwrap().doc;
+    let mut out = Vec::new();
+    for st in d.stories.values() {
+        st.as_ref().clone().for_each_text_mut(&mut |t| {
+            for i in t.text.chars().filter_map(designcraft_doc::vars::var_index) {
+                let name = d.text_variables.get(i).map_or("?", |v| v.name.as_str());
+                out.push(format!("{name}={}", d.variable_value(i, None).unwrap_or_default()));
+            }
+        });
+    }
+    out.sort();
+    out
+}
+
+fn define(s: &mut Session, name: &str, text: &str) {
+    s.execute("variables.define", &json!({"name": name, "type": "custom", "text": text})).unwrap();
+}
+
+/// Text that goes into another document shows the variables it showed: the ones of the same name
+/// and type there, else its own, however it gets there. Definition and text are one Undo step.
+#[test]
+fn copied_text_keeps_its_variables_in_another_document() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let names: Vec<String> = s.doc().unwrap().doc.text_variables.iter().map(|v| v.name.clone()).collect();
+    // At different indices in the two documents, and more variables in the source.
+    for name in &names {
+        s.execute("variables.delete", &json!({"name": name})).unwrap();
+    }
+    for (name, text) in [("Own", "from A"), ("Shared", "A's"), ("Clash", "text"), ("Unused", "no")] {
+        define(&mut s, name, text);
+    }
+    let source = s.doc().unwrap().doc.clone();
+    let marker = |name: &str| var_char(source.variable(name).unwrap()).unwrap();
+    let text = format!("{}{}{}{}", marker("Shared"), marker("Own"), marker("Clash"), marker("Own"));
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": text})).unwrap();
+    let (frame, story) = (r["id"].clone(), r["story"].clone());
+    let r = s.execute("frame.create", &json!({"rect": [72, 220, 300, 400], "content": "text"})).unwrap();
+    let grid = r["story"].clone();
+    s.execute("text.select", &json!({"story": grid, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].clone();
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "text": text})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [320, 72, 500, 200], "content": "text", "text": "Host"})).unwrap();
+    let host = r["story"].clone();
+    let r = s.execute("frame.create", &json!({"rect": [320, 220, 500, 300], "content": "text", "text": text})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [r["id"]], "story": host, "pos": 0})).unwrap();
+    let mark = designcraft_doc::OBJECT_MARK.len_utf8();
+    let cell = json!({"table": table, "rows": [0, 0], "cols": [0, 0]});
+    let cases = [
+        ("story text", "text.select", json!({"story": story, "anchor": 0, "focus": text.len()}), "edit.paste", 1),
+        ("story text, no caret", "text.select", json!({"story": story, "anchor": 0, "focus": text.len()}), "edit.paste", 1),
+        ("cells over cells", "table.select", cell.clone(), "edit.paste", 1),
+        ("cells at a caret", "table.select", cell, "edit.paste", 1),
+        ("rows", "table.select", json!({"table": table, "rows": [0, 0], "cols": [0, 1]}), "table.pasteAfter", 1),
+        ("an anchored frame", "text.select", json!({"story": host, "anchor": 0, "focus": mark}), "edit.paste", 1),
+        ("an object", "selection.set", json!({"ids": [frame]}), "edit.paste", 1),
+        ("an object into text", "selection.set", json!({"ids": [frame]}), "edit.paste", 1),
+        ("a page", "edit.deselectAll", json!({}), "layout.pages.copyFromDocument", 3),
+    ];
+    for (case, select, params, paste, times) in cases {
+        s.set_active(0);
+        s.execute(select, &params).unwrap_or_else(|e| panic!("{case}: {e}"));
+        // The system clipboard's text, which pastes the copy with no insertion point.
+        let copied = if times == 1 { s.execute("edit.copy", &json!({})).unwrap()["text"].clone() } else { json!(null) };
+        s.execute("file.new", &json!({})).unwrap();
+        define(&mut s, "Shared", "B's");
+        s.execute("variables.define", &json!({"name": "Clash", "type": "chapterNumber"})).unwrap();
+        if !matches!(case, "story text, no caret" | "an object" | "a page") {
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 400], "content": "text"})).unwrap();
+            s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+            if matches!(case, "cells over cells" | "rows") {
+                s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+                s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+            }
+        }
+        let before = s.doc().unwrap().doc.clone();
+        let p = match (times, copied) {
+            (3, _) => json!({"document": 0, "pages": [0]}),
+            (_, text) if paste == "edit.paste" && text.is_string() => json!({"text": text}),
+            _ => json!({}),
+        };
+        s.execute(paste, &p).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let mut want = ["Clash 2=text", "Own=from A", "Own=from A", "Shared=B's"].repeat(times);
+        want.sort_unstable();
+        assert_eq!(instances(&s), want, "{case}");
+        let count = s.doc().unwrap().doc.text_variables.len();
+        assert_eq!(count, before.text_variables.len() + 2, "{case}: only what the text shows comes along");
+        s.doc().unwrap().doc.check().unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        let undone = &s.doc().unwrap().doc;
+        assert_eq!((&undone.text_variables, &undone.stories), (&before.text_variables, &before.stories), "{case}: undone");
+        s.execute("edit.redo", &json!({})).unwrap();
+        // Again: the definitions that came along are there now.
+        s.execute(paste, &p).unwrap();
+        assert_eq!(s.doc().unwrap().doc.text_variables.len(), count, "{case}: pasted twice");
+        s.execute("file.close", &json!({})).unwrap();
+    }
+}
+
+/// A copy outlives the deletion of its variable, changes nothing where the variable is at home,
+/// and is refused by a document with no room for its variable.
+#[test]
+fn copied_variables_after_a_delete_at_home_and_in_a_full_document() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    define(&mut s, "Own", "from A");
+    let c = var_char(s.doc().unwrap().doc.variable("Own").unwrap()).unwrap().to_string();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": c})).unwrap();
+    s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": c.len()})).unwrap();
+    let copied = json!({"text": s.execute("edit.copy", &json!({})).unwrap()["text"]});
+    s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+    let variables = s.doc().unwrap().doc.text_variables.clone();
+    s.execute("edit.paste", &copied).unwrap();
+    assert_eq!(s.doc().unwrap().doc.text_variables, variables, "the same document");
+    assert_eq!(instances(&s), ["Own=from A", "Own=from A"]);
+    s.execute("variables.delete", &json!({"name": "Own"})).unwrap();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("edit.paste", &copied).unwrap();
+    assert_eq!(instances(&s), ["Own=from A"], "deleted at home since");
+
+    s.execute("file.new", &json!({})).unwrap();
+    let free = designcraft_doc::vars::VAR_MAX - s.doc().unwrap().doc.text_variables.len();
+    for i in 0..free {
+        define(&mut s, &format!("V{i}"), "v");
+    }
+    let before = s.doc().unwrap().doc.clone();
+    let refused = s.execute("edit.paste", &copied).unwrap_err().to_string();
+    assert!(refused.contains("Own"), "{refused}");
+    assert_eq!(*s.doc().unwrap().doc, *before, "nothing was pasted");
+}
+
+/// Variables whose names differ by a number keep their own values where another type has one or
+/// both names, whichever was defined first, and the document pasted into stays as it is.
+#[test]
+fn copied_variables_with_numbered_names_keep_their_values() {
+    let values = [("A", "one"), ("A 2", "two"), ("A 3", "three")];
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        for clash in [vec![], vec!["A"], vec!["A 2"], vec!["A", "A 2"], vec!["A", "A 2", "A 3"]] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            for i in order {
+                define(&mut s, values[i].0, values[i].1);
+            }
+            let d = s.doc().unwrap().doc.clone();
+            let text: String = values.iter().map(|(name, _)| var_char(d.variable(name).unwrap()).unwrap()).collect();
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": text})).unwrap();
+            s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+            let copied = json!({"text": s.execute("edit.copy", &json!({})).unwrap()["text"]});
+            s.execute("file.new", &json!({})).unwrap();
+            for name in &clash {
+                s.execute("variables.define", &json!({"name": name, "type": "chapterNumber"})).unwrap();
+            }
+            let before = s.doc().unwrap().doc.clone();
+            let shown = |s: &Session| {
+                let mut v: Vec<String> = instances(s).iter().map(|x| x.split_once('=').unwrap().1.to_string()).collect();
+                v.sort();
+                v
+            };
+            let case = format!("defined {order:?}, taken {clash:?}");
+            s.execute("edit.paste", &copied).unwrap();
+            assert_eq!(shown(&s), ["one", "three", "two"], "{case}");
+            let after = s.doc().unwrap().doc.text_variables.clone();
+            assert_eq!(after.len(), before.text_variables.len() + 3, "{case}");
+            assert_eq!(after[..before.text_variables.len()], before.text_variables[..], "{case}");
+            let mut names: Vec<&str> = after.iter().map(|v| v.name.as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), after.len(), "{case}: every name once");
+            for (name, value) in values.iter().filter(|(name, _)| !clash.contains(name)) {
+                let v = &after[s.doc().unwrap().doc.variable(name).unwrap()];
+                assert_eq!(v.kind, VarKind::Custom { text: (*value).into() }, "{case}: {name} keeps its name");
+            }
+            s.execute("edit.paste", &copied).unwrap();
+            assert_eq!(s.doc().unwrap().doc.text_variables, after, "{case}: pasted twice");
+            assert_eq!(shown(&s), ["one", "one", "three", "three", "two", "two"], "{case}: pasted twice");
+            s.execute("edit.undo", &json!({})).unwrap();
+            s.execute("edit.undo", &json!({})).unwrap();
+            let undone = &s.doc().unwrap().doc;
+            assert_eq!((&undone.text_variables, &undone.stories), (&before.text_variables, &before.stories), "{case}: undone");
+        }
+    }
+}

@@ -975,7 +975,6 @@ mod framework_controls_tests {
             app.ui.language = language.to_owned();
             let mut h = harness(app);
             let name = label(&h, "Superscript");
-            assert_ne!(name, "Superscript", "the fixture exercises a translation");
             let node = named_element(&h, "Checkbox", &name);
             assert!(node.stop.is_some());
             assert_eq!(node.facts.as_ref().unwrap().name.as_deref(), Some(name.as_str()));

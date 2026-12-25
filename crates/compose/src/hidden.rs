@@ -43,10 +43,12 @@ pub enum MarkKind {
     Index,
     /// Two dots (bookmark, hyperlink or cross-reference destination).
     Destination,
-    /// An hourglass (inline note).
-    Note,
     /// A small square (table anchor).
     TableAnchor,
+    /// A small arrow pointing right (left-to-right mark).
+    LeftToRightMark,
+    /// A small arrow pointing left (right-to-left mark).
+    RightToLeftMark,
     /// A dotted caret (hidden conditional text).
     Hidden,
     /// A tint behind generated text (page numbers, references, variables).
@@ -85,7 +87,18 @@ impl MarkKind {
         use MarkKind::*;
         matches!(
             self,
-            NonJoiner | DiscretionaryHyphen | DottedLine | IndentHere | Break(_) | Anchored | Index | Destination | Note | TableAnchor | Hidden
+            NonJoiner
+                | DiscretionaryHyphen
+                | DottedLine
+                | IndentHere
+                | Break(_)
+                | Anchored
+                | Index
+                | Destination
+                | TableAnchor
+                | Hidden
+                | LeftToRightMark
+                | RightToLeftMark
         )
     }
 }
@@ -96,6 +109,10 @@ const POINT_SPACING: f64 = 0.3;
 /// The width a point mark's ink needs from its start, in ems (the break marks' ink runs to
 /// about 0.36 em).
 const POINT_WIDTH: f64 = 0.4;
+
+/// How far above its baseline the middle of a mark's ink sits, in ems (about half the x-height,
+/// where the space dot is).
+pub const MARK_MIDDLE_EM: f64 = 0.25;
 
 /// One mark in frame inner space.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +126,20 @@ pub struct HiddenMark {
     pub em: f64,
     /// The story byte it marks (the paragraph separator's for a paragraph end).
     pub byte: usize,
+    /// The direction one unit of its advance runs in frame space: [`UPRIGHT`] except for the tint
+    /// of turned text, which runs along that text. Other marks stay upright in turned text.
+    pub along: (f64, f64),
+}
+
+/// [`HiddenMark::along`] of a mark on an upright line.
+pub const UPRIGHT: (f64, f64) = (1.0, 0.0);
+
+impl HiddenMark {
+    /// Where its advance starts and ends.
+    pub fn span(&self) -> (designcraft_geom::Point, designcraft_geom::Point) {
+        let (ax, ay) = self.along;
+        (designcraft_geom::Point::new(self.x, self.baseline), designcraft_geom::Point::new(self.x + self.adv * ax, self.baseline + self.adv * ay))
+    }
 }
 
 /// The mark story character `c` shows, if any. Generated text (a glyph with
@@ -138,6 +169,8 @@ pub fn mark_for(c: char) -> Option<MarkKind> {
         '\u{200B}' => Some(DottedLine),
         shape::SOFT_HYPHEN => Some(DiscretionaryHyphen),
         '\u{200C}' => Some(NonJoiner),
+        '\u{200E}' => Some(LeftToRightMark),
+        '\u{200F}' => Some(RightToLeftMark),
         '\t' => Some(Tab),
         story::RIGHT_INDENT_TAB => Some(RightIndentTab),
         story::INDENT_HERE => Some(IndentHere),
@@ -150,7 +183,6 @@ pub fn mark_for(c: char) -> Option<MarkKind> {
         designcraft_doc::OBJECT_MARK => Some(Anchored),
         designcraft_doc::INDEX_MARK => Some(Index),
         designcraft_doc::ANCHOR_MARK => Some(Destination),
-        designcraft_doc::NOTE_MARK => Some(Note),
         story::TABLE_ANCHOR => Some(TableAnchor),
         // Generated text with nothing to show (an empty or undefined variable, a cross-reference
         // without a target, a section marker without text): a tint a little wider than nothing.
@@ -174,7 +206,7 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
             // One tint across all of a generated text's glyphs.
             match out.last_mut() {
                 Some(last) if last.kind == MarkKind::Tint && last.byte == g.byte => last.adv = (g.x + g.adv - last.x).max(last.adv),
-                _ => out.push(HiddenMark { kind: MarkKind::Tint, x: g.x, adv: g.adv, baseline, em, byte: g.byte }),
+                _ => out.push(HiddenMark { kind: MarkKind::Tint, x: g.x, adv: g.adv, baseline, em, byte: g.byte, along: UPRIGHT }),
             }
             in_hidden = false;
             continue;
@@ -195,7 +227,7 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
             stack = if (stack.0 - g.x).abs() < 1e-6 { (g.x, stack.1 + 1) } else { (g.x, 0) };
             x += f64::from(stack.1) * POINT_SPACING * em;
         }
-        out.push(HiddenMark { kind, x, adv, baseline, em, byte: g.byte });
+        out.push(HiddenMark { kind, x, adv, baseline, em, byte: g.byte, along: UPRIGHT });
     }
     if l.last_in_para {
         // The spaces trimmed off the line's end sit past `end_x`; the paragraph mark follows them.
@@ -206,7 +238,7 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
         // where the paragraph mark would; it starts after the last of them.
         let after_points =
             out.iter().filter(|m| m.kind.is_point() && m.x >= l.end_x - 1e-6).map(|m| m.x + POINT_WIDTH * m.em + 1.0).fold(f64::MIN, f64::max);
-        out.push(HiddenMark { kind, x: (end + 1.0).max(after_points), adv: 0.0, baseline: l.baseline, em, byte: l.range.end });
+        out.push(HiddenMark { kind, x: (end + 1.0).max(after_points), adv: 0.0, baseline: l.baseline, em, byte: l.range.end, along: UPRIGHT });
     }
     out
 }
@@ -221,16 +253,27 @@ pub fn frame_marks(text: &str, ft: &FrameText) -> Vec<HiddenMark> {
     for t in &ft.tables {
         for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
             if let Some(cf) = c.text.frames.first() {
-                out.extend(frame_marks(&c.source, cf).into_iter().map(|m| HiddenMark {
-                    x: m.x + c.origin.x,
-                    baseline: m.baseline + c.origin.y,
-                    ..m
+                // Through the cell's text transform, so turned text keeps its marks. A tint runs along the turned
+                // text. The mark glyphs stay upright, each centred on where the middle of the turned mark lands:
+                // half way along its advance, MARK_MIDDLE_EM up from its baseline.
+                let xf = c.text_xf();
+                out.extend(frame_marks(&c.source, cf).into_iter().map(|m| {
+                    if m.kind == MarkKind::Tint {
+                        let (start, end) = m.span();
+                        let (p, q) = (xf * start, xf * end);
+                        let unit = (xf * designcraft_geom::Point::new(m.along.0, m.along.1)) - (xf * designcraft_geom::Point::ORIGIN);
+                        let along = if m.adv.abs() > 1e-9 { (q - p) / m.adv } else { unit };
+                        return HiddenMark { x: p.x, baseline: p.y, along: (along.x, along.y), ..m };
+                    }
+                    let rise = MARK_MIDDLE_EM * m.em;
+                    let p = xf * designcraft_geom::Point::new(m.x + m.adv / 2.0, m.baseline - rise);
+                    HiddenMark { x: p.x - m.adv / 2.0, baseline: p.y + rise, ..m }
                 }));
             }
         }
         if t.last {
             let byte = text[t.anchor..].find('\n').map_or(text.len(), |i| t.anchor + i);
-            out.push(HiddenMark { kind: MarkKind::Pilcrow, x: t.rect.x1 + 1.0, adv: 0.0, baseline: t.rect.y1, em: 12.0, byte });
+            out.push(HiddenMark { kind: MarkKind::Pilcrow, x: t.rect.x1 + 1.0, adv: 0.0, baseline: t.rect.y1, em: 12.0, byte, along: UPRIGHT });
         }
     }
     out
@@ -271,6 +314,14 @@ mod tests {
         let points: Vec<HiddenMark> = marks(&text).into_iter().filter(|m| m.kind.is_point()).collect();
         assert_eq!(points.len(), 3, "{points:?}");
         assert!(points.windows(2).all(|w| w[1].x > w[0].x + 0.1 * w[0].em), "each marker has its own place: {points:?}");
+    }
+
+    #[test]
+    fn a_note_anchor_has_no_hidden_character_mark() {
+        // The note indicator (render's `note_indicators`) is the anchor's only mark.
+        let text = format!("ab{}cd", designcraft_doc::NOTE_MARK);
+        let all = marks(&text);
+        assert!(all.iter().all(|m| m.byte != 2), "{all:?}");
     }
 
     #[test]
@@ -337,6 +388,8 @@ mod tests {
             '\u{200B}',
             '\u{AD}',
             '\u{200C}',
+            '\u{200E}',
+            '\u{200F}',
             '\t',
             story::RIGHT_INDENT_TAB,
             story::INDENT_HERE,
@@ -344,7 +397,6 @@ mod tests {
             designcraft_doc::OBJECT_MARK,
             designcraft_doc::INDEX_MARK,
             designcraft_doc::ANCHOR_MARK,
-            designcraft_doc::NOTE_MARK,
             story::TABLE_ANCHOR,
             story::PAGE_NUMBER,
             designcraft_doc::FOOTNOTE_REF,

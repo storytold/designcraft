@@ -78,8 +78,7 @@ impl DataMergeControls {
         use craft_ui_widgets::contract::{Props as _, Show as _};
         let id = self.id(ui, "button", key);
         let enabled = self.enabled && ui.is_enabled();
-        let face = crate::panels::tabs::TabGlyph(glyph);
-        craft_ui_widgets::buttons::IconButton::new(craft_ui_widgets::primitives::IconSpec::glyph(&face))
+        craft_ui_widgets::buttons::IconButton::new(craft_ui_widgets::primitives::IconSpec::svg(crate::icons::id(glyph)))
             .label(name.to_owned())
             .tooltip(name.to_owned())
             .id(id)

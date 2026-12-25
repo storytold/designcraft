@@ -255,7 +255,7 @@ fn tab_commits_the_typed_value_and_hands_the_keyboard_to_an_identified_app_contr
 }
 
 #[test]
-fn tab_from_the_chevron_goes_on_to_the_rows_frame_fitting_button() {
+fn tab_from_the_chevron_goes_on_to_the_rows_effects_button() {
     let (app, _id) = app_with_frame();
     let mut h = window_harness(app);
     let field = rect_of(&h, "opacity");
@@ -264,16 +264,15 @@ fn tab_from_the_chevron_goes_on_to_the_rows_frame_fitting_button() {
     let more = rect_of(&h, "more");
     let chevron = keyboard_rect(&h).expect("Tab left the keyboard on the chevron, an identified control");
     assert!((chevron.center() - more.center()).length() < 1.5, "the first Tab landed on the chevron at {more:?}, not {chevron:?}");
-    // The positive control for "the row is one framework Tab order": the next Tab reaches the row's next control, the
-    // Frame Fitting button, not some stop elsewhere in the window and not nothing.
+    // The positive control for "the row is one framework Tab order": the next Tab reaches the next control, the
+    // Effects button, not some stop elsewhere in the window and not nothing.
     press(&mut h, Key::Tab, Modifiers::NONE);
     let rect = keyboard_rect(&h).expect("the stop that took the keyboard is an identified control");
     assert_ne!(rect, chevron, "the keyboard left the chevron");
-    let fitting = h.get_by_role_and_label(egui::accesskit::Role::Button, "Frame Fitting").rect();
-    assert!(
-        (rect.center() - fitting.center()).length() < 1.5_f32,
-        "the keyboard went on to the row's Frame Fitting button at {fitting:?}, not {rect:?}"
-    );
+    let effects = h.get_by_role_and_label(egui::accesskit::Role::Button, "Effects: Drop Shadow").rect();
+    assert!((rect.center() - effects.center()).length() < 1.5_f32, "the keyboard went on to the Effects button at {effects:?}, not {rect:?}");
+    // A frame with no placed graphic has no Frame Fitting Options to open, so no Frame Fitting button.
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Frame Fitting").is_none());
 }
 
 #[test]
@@ -349,4 +348,43 @@ fn properties_fields_do_not_commit_a_previous_objects_draft_to_the_new_selection
         }
         assert_eq!(undo_steps(&h), undo_before + 1, "{field}: a same-target edit still commits once");
     }
+}
+
+fn click_node(h: &mut Harness<'_, DesignApp>, at: egui::Pos2) {
+    event_frame(h, Event::PointerMoved(at));
+    for pressed in [true, false] {
+        event_frame(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    steps(h, 3);
+}
+
+/// Keyboard only in Paragraph Styles: a group row's menu (Shift+F10) opens Rename Group…, and Escape gives the focus
+/// back to the style list (the list or its row), not to the canvas or nowhere.
+#[test]
+fn escape_on_a_dialog_opened_from_a_group_row_menu_returns_focus_to_the_style_list() {
+    use egui::accesskit::Role;
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("style.paragraph.create", json!({"name": "G/Body"})).unwrap();
+    app.run("window.panel", json!({"panel": "paragraphStyles"})).unwrap();
+    let mut h = window_harness(app);
+    let row = h.get_by(|n| n.role() == Role::TreeItem && n.label().is_some_and(|l| l == "G" || l.starts_with("G, "))).rect().center();
+    click_node(&mut h, row);
+    press(&mut h, Key::F10, Modifiers::SHIFT);
+    let item = h.get_by_label("Rename Group…").rect().center();
+    click_node(&mut h, item);
+    assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("styleGroupName"));
+    press(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().ui.dialog.is_none(), "Escape closes the dialog");
+    use egui_kittest::kittest::NodeT as _;
+    let root = h.queryable_node();
+    let focused: Vec<(Role, Option<String>)> = std::iter::once(root)
+        .chain(root.children_recursive())
+        .filter(|n| n.accesskit_node().is_focused())
+        .map(|n| (n.accesskit_node().role(), n.accesskit_node().label()))
+        .collect();
+    assert!(
+        focused.iter().any(|(role, _)| matches!(role, Role::List | Role::ListBox | Role::Tree | Role::TreeItem | Role::ListItem)),
+        "the style list has the focus back: {focused:?}"
+    );
 }
