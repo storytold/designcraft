@@ -157,6 +157,155 @@ fn a_return_before_tracked_deletions_follows() {
     }
 }
 
+/// A deleted return still ends the line on the page, so the text before it is at the end of its paragraph.
+#[test]
+fn a_return_before_a_deleted_return_follows() {
+    let (mut s, id) = setup("Titlex\nLive");
+    select(&mut s, &id, 0, 6);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    run(&mut s, "changes.track", json!({"on": true}));
+    select(&mut s, &id, 5, 7);
+    run(&mut s, "text.delete", json!({}));
+    type_keys(&mut s, &["\n", "a"]);
+    let st = story(&s, &id);
+    assert_eq!(st.text, "Title\nax\nLive");
+    assert_eq!(styles(st), ["Head", "Body", BASIC_PARAGRAPH]);
+}
+
+/// The empty last paragraph has no mark to hold a format. It stays plain through whatever comes before the typing.
+#[test]
+fn an_empty_last_paragraph_stays_plain_until_it_is_typed_in() {
+    type Step = fn(&mut Session, &Value);
+    let undo: Step = |s, _| {
+        type_keys(s, &["a"]);
+        run(s, "edit.undo", json!({}));
+    };
+    let undo_and_redo: Step = |s, _| {
+        run(s, "edit.undo", json!({}));
+        run(s, "edit.redo", json!({}));
+    };
+    let backspace: Step = |s, _| {
+        type_keys(s, &["a"]);
+        run(s, "text.delete", json!({}));
+    };
+    let leave_and_return: Step = |s, id| {
+        select(s, id, 2, 2);
+        select(s, id, 6, 6);
+    };
+    let restyle_the_title: Step = |s, id| {
+        select(s, id, 2, 2);
+        run(s, "style.paragraph.apply", json!({"name": "Head"}));
+        select(s, id, 6, 6);
+    };
+    let accept_all: Step = |s, id| {
+        run(s, "changes.acceptAll", json!({}));
+        select(s, id, 6, 6);
+    };
+    for (name, step) in [
+        ("undo", undo),
+        ("undo and redo", undo_and_redo),
+        ("Backspace", backspace),
+        ("another caret", leave_and_return),
+        ("the title's style again", restyle_the_title),
+        ("Accept All", accept_all),
+    ] {
+        let (mut s, id) = setup("Title");
+        select(&mut s, &id, 0, 5);
+        run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+        run(&mut s, "style.character.create", json!({"name": "Emphasis", "chars": {"underline": true}}));
+        run(&mut s, "style.character.apply", json!({"name": "Emphasis"}));
+        run(&mut s, "type.char", json!({"size": 40}));
+        select(&mut s, &id, 5, 5);
+        type_keys(&mut s, &["\n"]);
+        step(&mut s, &id);
+        assert_eq!(story(&s, &id).text, "Title\n", "{name}");
+        assert_eq!(*story(&s, &id).mark_format(6), CharFormat::default(), "{name}: the empty line's height");
+        type_keys(&mut s, &["b"]);
+        assert_eq!(*story(&s, &id).format_after(6), CharFormat::default(), "{name}");
+        // Formatting the whole text reaches the empty paragraph too.
+        run(&mut s, "text.delete", json!({}));
+        select(&mut s, &id, 0, 6);
+        run(&mut s, "type.char", json!({"size": 20}));
+        let sized = CharFormat { over: CharAttrs { size: Some(20.0), ..CharAttrs::default() }, ..CharFormat::default() };
+        assert_eq!(*story(&s, &id).mark_format(6), sized, "{name}");
+    }
+}
+
+/// The empty last paragraph keeps the format of the text that was deleted from it, not that of the paragraph before.
+#[test]
+fn an_empty_last_paragraph_keeps_the_format_chosen_for_it() {
+    let (mut s, id) = setup("Title");
+    select(&mut s, &id, 0, 5);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    run(&mut s, "type.char", json!({"size": 40}));
+    select(&mut s, &id, 5, 5);
+    type_keys(&mut s, &["\n"]);
+    run(&mut s, "type.char", json!({"underline": true}));
+    type_keys(&mut s, &["a"]);
+    let chosen = story(&s, &id).format_after(6).clone();
+    assert_eq!((chosen.over.underline, chosen.over.size), (Some(true), None));
+    run(&mut s, "text.delete", json!({}));
+    select(&mut s, &id, 2, 2);
+    select(&mut s, &id, 6, 6);
+    type_keys(&mut s, &["b"]);
+    assert_eq!(*story(&s, &id).format_after(6), chosen);
+}
+
+/// A new paragraph with nothing but tracked deletions in it is as empty as one without them.
+#[test]
+fn a_new_paragraph_before_tracked_deletions_stays_plain() {
+    for text in ["Title more", "Title more\nNext"] {
+        let (mut s, id) = setup(text);
+        select(&mut s, &id, 0, 10);
+        run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+        run(&mut s, "type.char", json!({"size": 40}));
+        run(&mut s, "changes.track", json!({"on": true}));
+        select(&mut s, &id, 5, 10);
+        run(&mut s, "text.delete", json!({}));
+        select(&mut s, &id, 5, 5);
+        type_keys(&mut s, &["\n"]);
+        select(&mut s, &id, 2, 2);
+        select(&mut s, &id, 6, 6);
+        type_keys(&mut s, &["b"]);
+        assert_eq!(story(&s, &id).format_after(6).over.size, None, "{text:?}");
+    }
+}
+
+/// A table or a footnote started on the plain empty line doesn't take the title's formatting, and nor does what follows it.
+#[test]
+fn a_table_and_a_footnote_on_the_empty_line_are_plain() {
+    for (cmd, params) in [("table.insert", json!({"rows": 1, "cols": 1})), ("footnote.insert", json!({}))] {
+        let (mut s, id) = setup("Title");
+        select(&mut s, &id, 0, 5);
+        run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+        run(&mut s, "type.char", json!({"size": 40}));
+        select(&mut s, &id, 5, 5);
+        type_keys(&mut s, &["\n"]);
+        run(&mut s, cmd, params);
+        let st = story(&s, &id);
+        assert!(st.text.len() > 6, "{cmd}: {:?}", st.text);
+        assert!(st.runs().filter(|(r, _)| r.start >= 6).all(|(_, f)| f.over.size.is_none()), "{cmd}: {:?}", st.chars);
+    }
+}
+
+/// Accepting the deletion of a whole paragraph gives the text after it back as it was: that paragraph's Return typed
+/// no line of its own to follow.
+#[test]
+fn a_return_before_a_deleted_paragraph_leaves_the_next_one_alone() {
+    let (mut s, id) = setup("Old\nLive");
+    select(&mut s, &id, 0, 8);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    run(&mut s, "changes.track", json!({"on": true}));
+    select(&mut s, &id, 0, 4);
+    run(&mut s, "text.delete", json!({}));
+    select(&mut s, &id, 0, 0);
+    type_keys(&mut s, &["\n"]);
+    run(&mut s, "changes.acceptAll", json!({}));
+    let st = story(&s, &id);
+    assert_eq!(st.text, "\nLive");
+    assert_eq!(styles(st), ["Head", "Head"]);
+}
+
 /// Conditions and XML tags say what the text is, so the new paragraph keeps them, as it does without a Next Style.
 #[test]
 fn the_new_paragraph_keeps_the_conditions_and_the_xml_tag() {

@@ -311,7 +311,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(v) => v,
                     None => !format_targets(s).first().is_some_and(|t| {
                         s.doc().ok().and_then(|d| d.doc.text_story(t.story, t.cell)).is_some_and(|st| {
-                            st.char_format_at(if t.range.is_empty() { t.range.start } else { t.range.start + 1 }).over.tate_chu_yoko == Some(true)
+                            (if t.range.is_empty() { st.insert_format_at(t.range.start) } else { st.char_format_at(t.range.start + 1) })
+                                .over
+                                .tate_chu_yoko
+                                == Some(true)
                         })
                     }),
                 };

@@ -8189,6 +8189,21 @@ fn empty_paragraph_uses_its_own_mark_not_the_previous_one() {
     assert!((lines[1].baseline - lines[0].baseline - 8.0).abs() < 1e-6, "{} {}", lines[0].baseline, lines[1].baseline);
 }
 
+/// The last paragraph has no return. Empty, it takes the format of the one before it, unless it has a format of its own.
+#[test]
+fn an_empty_last_paragraph_takes_the_previous_mark_or_its_own() {
+    let advance = |own: bool| {
+        let (mut d, sid, _) = doc_with("One\n", Rect::new(0.0, 0.0, 200.0, 200.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..4, |f| f.over.size = Some(40.0));
+        st.paras[1].mark = own.then(Box::default);
+        let lines: Vec<f64> = all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.baseline).collect();
+        assert_eq!(lines.len(), 2);
+        lines[1] - lines[0]
+    };
+    assert!(advance(true) < advance(false), "{} {}", advance(true), advance(false));
+}
+
 /// Under a leading model an empty paragraph keeps the leading like any other line: its line
 /// measures from its paragraph mark's em box, as in InDesign. It used to measure from its
 /// baseline, so the empty line moved by the em box's offset and the line after it back by as

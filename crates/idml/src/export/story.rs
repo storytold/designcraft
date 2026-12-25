@@ -268,7 +268,7 @@ impl<'a> Ex<'a> {
             }
         }
         if segs.is_empty() {
-            let f = s.char_format_at(r.start).clone();
+            let f = if r.start == s.text.len() { s.mark_format(r.start) } else { s.char_format_at(r.start) }.clone();
             segs.push((r.start..r.start, f));
         }
         segs

@@ -377,7 +377,7 @@ fn smart_quotes(s: &Session, text: &str) -> String {
             let pos = t.range().start.min(story.len());
             let pi = story.para_at(pos).min(story.paras.len().saturating_sub(1));
             let base = st.doc.styles.resolve_para(story.paras.get(pi)?).1;
-            Some(st.doc.styles.resolve_char(&base, story.char_format_at(pos)).language)
+            Some(st.doc.styles.resolve_char(&base, story.insert_format_at(pos)).language)
         })
         .unwrap_or_default();
     curl_quotes(text, prev, quote_marks(&language))

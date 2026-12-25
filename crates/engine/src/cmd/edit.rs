@@ -407,7 +407,7 @@ fn paste_slice(
                 // and the caption's first paragraph keeps its own.
                 let first = st.para_at(at);
                 if let Some(p) = st.paras.get_mut(first) {
-                    *p = designcraft_doc::ParaFormat { table: p.table, caption_of: None, ..caret.clone() };
+                    *p = designcraft_doc::ParaFormat { table: p.table, caption_of: None, mark: None, ..caret.clone() };
                 }
                 let rest = st.para_at(end);
                 if let Some(p) = st.paras.get_mut(rest) {
@@ -658,7 +658,7 @@ fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::P
     let some = !slice.text.is_empty();
     let pad_first = slice.paras.first().is_some_and(own) || (open && some && !slice.text.starts_with('\n'));
     let pad_last = slice.paras.last().is_some_and(own) || (close && some && !slice.text.ends_with('\n'));
-    let plain = designcraft_doc::ParaFormat { table: None, caption_of: None, ..caret.clone() };
+    let plain = designcraft_doc::ParaFormat { table: None, caption_of: None, mark: None, ..caret.clone() };
     if pad_first {
         slice.text.insert(0, '\n');
         slice.paras.insert(0, plain.clone());
@@ -726,7 +726,7 @@ fn paste_text_frame(
         let rect = |h: f64| Rect::new(c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0);
         // The first paragraph's caption link names a table of the copied story; it is set below.
         let para = match slice.as_ref().and_then(|(sl, _)| sl.paras.first()) {
-            Some(pf) => designcraft_doc::ParaFormat { table: None, caption_of: None, ..pf.clone() },
+            Some(pf) => designcraft_doc::ParaFormat { table: None, caption_of: None, mark: None, ..pf.clone() },
             None => designcraft_doc::ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() },
         };
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;

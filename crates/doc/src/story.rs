@@ -109,12 +109,29 @@ pub struct ParaFormat {
     /// in the contiguous run beside that table's anchor paragraph; `fix_tables` clears it otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption_of: Option<u64>,
+    /// The character format of the story's last paragraph while it shows no text, as it has no return to hold one.
+    /// `None` is that of the return before it. Anywhere else it means nothing ([`Story::insert_format_at`] and
+    /// [`Story::mark_format`] read it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Box<CharFormat>>,
 }
 
 impl Default for ParaFormat {
     fn default() -> Self {
-        ParaFormat { style: BASIC_PARAGRAPH.into(), para: ParaAttrs::default(), chars: CharAttrs::default(), table: None, caption_of: None }
+        ParaFormat {
+            style: BASIC_PARAGRAPH.into(),
+            para: ParaAttrs::default(),
+            chars: CharAttrs::default(),
+            table: None,
+            caption_of: None,
+            mark: None,
+        }
     }
+}
+
+/// Whether a tracked change deletes text of this format.
+fn is_deleted(f: &CharFormat) -> bool {
+    f.over.change == Some(crate::ChangeMark::Deleted)
 }
 
 /// The format a story without runs reports (a valid story always has one run).
@@ -560,13 +577,44 @@ impl Story {
         })
     }
 
-    /// The format text inserted at byte `pos` takes: the run before `pos`
-    /// ([`Story::char_format_at`]), except on an empty paragraph, where it is that paragraph's own
-    /// mark (the line's only character, so its format is the one chosen for that line).
+    /// The format text inserted at byte `pos` takes: the run before `pos` ([`Story::char_format_at`]), except at the
+    /// start of a paragraph that shows no text, where it is the one chosen for that line: its own mark's, or
+    /// [`ParaFormat::mark`] in the last paragraph.
     pub fn insert_format_at(&self, pos: usize) -> &CharFormat {
-        let b = self.text.as_bytes();
-        let empty_para = b.get(pos) == Some(&b'\n') && pos.checked_sub(1).and_then(|p| b.get(p)) == Some(&b'\n');
-        if empty_para { self.format_after(pos) } else { self.char_format_at(pos) }
+        if pos > 0
+            && self.text.as_bytes().get(pos - 1) == Some(&b'\n')
+            && let Some(rest) = self.text.get(pos..)
+        {
+            let end = rest.find('\n').map(|i| pos + i);
+            if self.all_deleted(pos..end.unwrap_or(self.text.len())) {
+                let mark = match end {
+                    Some(end) => Some(self.format_after(end)).filter(|f| end == pos || !is_deleted(f)),
+                    None => self.end_mark(),
+                };
+                if let Some(mark) = mark {
+                    return mark;
+                }
+            }
+        }
+        self.char_format_at(pos)
+    }
+
+    /// The format of the paragraph mark at `pos`, the end of a paragraph, which sets the height of an empty line. The
+    /// last paragraph has no mark in the text: [`ParaFormat::mark`], or the last character's format.
+    pub fn mark_format(&self, pos: usize) -> &CharFormat {
+        Some(pos).filter(|p| *p >= self.text.len()).and_then(|_| self.end_mark()).unwrap_or_else(|| self.char_format_of(pos))
+    }
+
+    /// [`ParaFormat::mark`] of the last paragraph, while it shows no text.
+    fn end_mark(&self) -> Option<&CharFormat> {
+        let mark = self.paras.last()?.mark.as_deref()?;
+        let start = self.text.rfind('\n')? + 1;
+        self.all_deleted(start..self.text.len()).then_some(mark)
+    }
+
+    /// Whether tracked changes delete all of `r` (an empty range too).
+    fn all_deleted(&self, r: std::ops::Range<usize>) -> bool {
+        r.is_empty() || self.runs().filter(|(run, _)| run.start < r.end && run.end > r.start).all(|(_, f)| is_deleted(f))
     }
 
     /// Insert `text` at byte `pos` using the format at that position ([`Story::insert_format_at`]).
@@ -583,7 +631,7 @@ impl Story {
 
     /// Insert without the table fix-up (callers fix up themselves).
     pub(crate) fn insert_raw(&mut self, pos: usize, text: &str) {
-        let fmt = self.char_format_at(pos).clone();
+        let fmt = self.insert_format_at(pos).clone();
         self.insert_with_raw(pos, text, fmt);
     }
 
@@ -599,6 +647,9 @@ impl Story {
         let at_end = pos == self.text.len();
         let pi = if at_end { self.paras.len().saturating_sub(1) } else { self.para_at(pos) };
         let newlines = text.bytes().filter(|b| *b == b'\n').count();
+        if let Some(p) = self.paras.get_mut(pi) {
+            p.mark = None;
+        }
         if newlines > 0
             && let Some(f) = self.paras.get(pi).cloned()
         {
@@ -652,6 +703,11 @@ impl Story {
         self.points_deleted(a, b);
         let pi = self.para_at(a);
         let removed = self.text[a..b].bytes().filter(|c| *c == b'\n').count();
+        // The last paragraph goes on in the format of its text when none of it is left.
+        let mark = (pi + removed + 1 == self.paras.len()).then(|| {
+            let kept = self.end_mark().filter(|_| removed == 0).unwrap_or_else(|| self.format_after(a));
+            CharFormat { over: CharAttrs { change: None, ..kept.over.clone() }, style: kept.style.clone() }
+        });
         // Merged paragraphs keep the tables whose anchors survive the deletion (the fix-up gives
         // each its own paragraph again).
         let mut claims = Vec::new();
@@ -678,6 +734,14 @@ impl Story {
         self.text.replace_range(a..b, "");
         self.remove_run_bytes(a, b - a);
         self.normalize();
+        if let Some(mark) = mark
+            && let Some(start) = self.text.rfind('\n').map(|i| i + 1)
+        {
+            let mark = Some(mark).filter(|m| self.all_deleted(start..self.text.len()) && m != self.format_after(start - 1));
+            if let Some(p) = self.paras.last_mut() {
+                p.mark = mark.map(Box::new);
+            }
+        }
         let returns = self.fix_tables_with(&claims);
         self.rev = self.rev.wrapping_add(1);
         returns
@@ -685,7 +749,7 @@ impl Story {
 
     /// Replace a range with text (delete + insert using the format at the start of the range).
     pub fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
-        let fmt = if range.start < range.end { self.format_after(range.start).clone() } else { self.insert_format_at(range.start).clone() };
+        let fmt = if range.start < range.end { self.format_after(range.start) } else { self.insert_format_at(range.start) }.clone();
         self.delete(range.clone());
         self.insert_with(range.start, text, fmt);
     }
@@ -693,7 +757,16 @@ impl Story {
     /// Whether `pos` is at the end of its paragraph. Tracked deletions after it don't count, since they don't show.
     pub fn at_para_end(&self, pos: usize) -> bool {
         let next = self.runs().find(|(r, f)| r.end > pos && f.over.change != Some(crate::ChangeMark::Deleted));
-        next.is_none_or(|(r, _)| self.text.as_bytes().get(r.start.max(pos)) == Some(&b'\n'))
+        next.is_none_or(|(r, _)| {
+            let start = r.start.max(pos);
+            if self.text.as_bytes().get(start) == Some(&b'\n') {
+                return true;
+            }
+            // A deleted return between the two still ends the line, unless the whole paragraph is deleted: that one adds
+            // no line ([`Story::deleted_paras`]).
+            let line = self.text.get(..pos).and_then(|t| t.rfind('\n')).map_or(0, |i| i + 1);
+            self.text.get(pos..start).is_some_and(|t| t.contains('\n')) && !self.all_deleted(line..pos)
+        })
     }
 
     /// The paragraph a Return just started at `pos`, empty but for tracked deletions, takes the Next Style of the
@@ -703,17 +776,20 @@ impl Story {
     pub fn follow_next_style(&mut self, styles: &crate::Styles, typed_at: usize, pos: usize) -> Option<CharAttrs> {
         let next = self.paras.get(self.para_at(typed_at)).and_then(|p| styles.next_para_style(&p.style))?;
         let pi = self.para_at(pos);
+        let typed = pos.checked_sub(1).map(|at| self.format_after(at).over.not_formatting()).unwrap_or_default();
+        let typed = CharAttrs { change: None, ..typed };
+        let mark = self.text.get(pos..).and_then(|t| t.find('\n')).map(|i| pos + i);
         let p = self.paras.get_mut(pi)?;
         p.style = next.to_owned();
+        p.mark = mark.is_none().then(|| Box::new(CharFormat { over: typed.clone(), ..CharFormat::default() }));
         p.para = ParaAttrs::default();
         p.chars = CharAttrs::default();
         // The paragraph's mark, which sets the height of the empty line.
-        if let Some(mark) = self.text.get(pos..).and_then(|t| t.find('\n')).map(|i| pos + i) {
+        if let Some(mark) = mark {
             self.format_chars(mark..mark + 1, |f| *f = CharFormat { over: f.over.not_formatting(), ..CharFormat::default() });
         }
         self.rev = self.rev.wrapping_add(1);
-        let typed = pos.checked_sub(1).map(|at| self.format_after(at).over.not_formatting()).unwrap_or_default();
-        Some(CharAttrs { change: None, ..typed })
+        Some(typed)
     }
 
     /// Format of the character *starting* at `pos`.
@@ -736,6 +812,11 @@ impl Story {
         if a >= b {
             return;
         }
+        // Formatting text up to the end of the story takes its empty last paragraph along (its return alone is the mark of
+        // the paragraph before).
+        if b == self.text.len() && b - a > 1 {
+            self.format_end_mark(&mut f);
+        }
         self.split_at(a);
         self.split_at(b);
         let mut start = 0;
@@ -750,12 +831,28 @@ impl Story {
         self.rev = self.rev.wrapping_add(1);
     }
 
+    /// Apply `f` to the last paragraph's [`ParaFormat::mark`], if that counts.
+    fn format_end_mark(&mut self, f: impl FnOnce(&mut CharFormat)) {
+        if self.end_mark().is_some()
+            && let Some(mark) = self.paras.last_mut().and_then(|p| p.mark.as_deref_mut())
+        {
+            f(mark);
+            mark.over.change = None;
+        }
+    }
+
     /// [`Story::format_chars`] over many ranges in one pass: `pieces` ascend and don't overlap, and
     /// `f` gets each piece's own value. Splitting and merging the runs happens once, not per range.
     pub fn format_pieces<T>(&mut self, pieces: &[(std::ops::Range<usize>, T)], mut f: impl FnMut(&mut CharFormat, &T)) {
         // Each piece's ends floor to character boundaries, as in `format_chars`, so no run splits a char.
         let pieces: Vec<(std::ops::Range<usize>, &T)> =
             pieces.iter().map(|(p, v)| (floor_char_boundary(&self.text, p.start)..floor_char_boundary(&self.text, p.end), v)).collect();
+        if let Some((p, v)) = pieces.last()
+            && p.end == self.text.len()
+            && p.len() > 1
+        {
+            self.format_end_mark(|m| f(m, v));
+        }
         let mut out: Vec<CharRun> = Vec::with_capacity(self.chars.len() + pieces.len());
         let (mut j, mut start) = (0, 0);
         for r in std::mem::take(&mut self.chars) {

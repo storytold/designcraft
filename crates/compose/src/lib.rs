@@ -4091,7 +4091,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     // it holds: an empty paragraph's line, the line left once a drop cap that is the whole
     // paragraph is split off, and the line a trailing forced line break leaves.
     let mark_chars = if glyphs.is_empty() || glyphs.last().is_some_and(|g| g.ch == designcraft_doc::story::FORCED_LINE_BREAK) {
-        doc.styles.resolve_char(base_chars, story.char_format_of(prange.end))
+        doc.styles.resolve_char(base_chars, story.mark_format(prange.end))
     } else {
         base_chars.clone()
     };

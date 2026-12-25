@@ -668,6 +668,7 @@ fn r7a_nullable_document(local_clear: bool, style_clear: bool) -> Document {
         chars: if local_clear { clear_chars } else { CharAttrs::default() },
         table: None,
         caption_of: None,
+        mark: None,
     };
     // Pin legacy paragraph defaults so both formats isolate nullable overrides.
     for style in &mut d.styles_mut().paragraph {

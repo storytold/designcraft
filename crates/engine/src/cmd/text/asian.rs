@@ -7,9 +7,10 @@ pub(super) fn warichu_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v,
         None if has_opts => true,
         None => !format_targets(s).first().is_some_and(|t| {
-            s.active()
-                .and_then(|d| d.doc.text_story(t.story, t.cell))
-                .is_some_and(|st| st.char_format_at(if t.range.is_empty() { t.range.start } else { t.range.start + 1 }).over.warichu == Some(true))
+            s.active().and_then(|d| d.doc.text_story(t.story, t.cell)).is_some_and(|st| {
+                (if t.range.is_empty() { st.insert_format_at(t.range.start) } else { st.char_format_at(t.range.start + 1) }).over.warichu
+                    == Some(true)
+            })
         }),
     };
     let mut body = serde_json::Map::new();
