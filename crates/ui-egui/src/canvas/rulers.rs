@@ -137,27 +137,38 @@ fn ruler_rects(full: Rect, rect: Rect) -> (Rect, Rect) {
 /// Right-clicking a ruler opens its menu, as InDesign's: units for that ruler, Hide Rulers and
 /// (the horizontal ruler) Delete All Guides on Spread. Right-clicking the corner where they meet
 /// opens Lock Zero Point and the units for both rulers at once.
-pub(super) fn ruler_units_menus(app: &mut DesignApp, resp: &egui::Response, full: Rect, rect: Rect, doc: &Document) {
-    let (top, left) = ruler_rects(full, rect);
-    let corner = Rect::from_min_max(full.min, rect.min);
-    let at = resp.interact_pointer_pos();
-    let (h, v) = (doc.settings.horizontal_units, doc.settings.vertical_units);
-    let locked = doc.settings.zero_point_locked;
-    let cjk = crate::cjk_features(app);
-    // (where, which units it sets, the unit checked)
-    let menus = [(top, RulerMenu::Horizontal, Some(h)), (left, RulerMenu::Vertical, Some(v)), (corner, RulerMenu::Both, (h == v).then_some(h))];
-    for (area, which, cur) in menus {
-        let open = if resp.secondary_clicked() {
-            Some(egui::SetOpenCommand::Bool(at.is_some_and(|p| area.contains(p))))
-        } else if resp.clicked() {
-            Some(egui::SetOpenCommand::Bool(false))
-        } else {
-            None
+pub(super) fn ruler_units_menus(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, full: Rect, rect: Rect, doc: &Document) {
+    use craft_ui_widgets::contract::{Props as _, ShowContainer as _};
+    use craft_ui_widgets::menu::Menu;
+
+    // Both rulers and the canvas share a response. Keep the target picked at the
+    // secondary click while the pointer moves from the ruler into its menu.
+    let target = resp.id.with("ruler_units");
+    if resp.secondary_clicked() {
+        let (top, left) = ruler_rects(full, rect);
+        let corner = Rect::from_min_max(full.min, rect.min);
+        let areas = [(top, RulerMenu::Horizontal), (left, RulerMenu::Vertical), (corner, RulerMenu::Both)];
+        let at = resp.interact_pointer_pos();
+        let Some((_, which)) = areas.into_iter().find(|(area, _)| at.is_some_and(|p| area.contains(p))) else {
+            ui.data_mut(|d| d.remove::<RulerMenu>(target));
+            return;
         };
-        egui::Popup::context_menu(resp)
-            .id(resp.id.with(("ruler_units", which as u8)))
-            .open_memory(open)
-            .show(|ui| ruler_units_menu(app, ui, which, cur, locked, cjk));
+        ui.data_mut(|d| d.insert_temp(target, which));
+    }
+    let Some(which) = ui.data(|d| d.get_temp::<RulerMenu>(target)) else { return };
+    let (h, v) = (doc.settings.horizontal_units, doc.settings.vertical_units);
+    let current = match which {
+        RulerMenu::Horizontal => Some(h),
+        RulerMenu::Vertical => Some(v),
+        RulerMenu::Both => (h == v).then_some(h),
+    };
+    let title = crate::i18n::tr(&app.ui.language, "Rulers");
+    let cjk = crate::cjk_features(app);
+    let menu = Menu::context(title, resp).id(target.with(which as u8)).show(ui, |ui, _| {
+        ruler_units_menu(app, ui, which, current, doc.settings.zero_point_locked, cjk);
+    });
+    if menu.output.closed.is_some() {
+        ui.data_mut(|d| d.remove::<RulerMenu>(target));
     }
 }
 
@@ -194,41 +205,39 @@ pub(crate) fn ruler_units(cjk: bool, current: Option<designcraft_geom::Unit>) ->
 /// (`locked` = the zero point is locked). Picking a unit sets `horizontalUnits`,
 /// `verticalUnits` or both through `document.preferences`.
 fn ruler_units_menu(app: &mut DesignApp, ui: &mut egui::Ui, which: RulerMenu, cur: Option<designcraft_geom::Unit>, locked: bool, cjk: bool) {
+    use craft_ui_widgets::contract::Show as _;
+    use craft_ui_widgets::display::Divider;
+    use craft_ui_widgets::menu::MenuItem;
+
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     if which == RulerMenu::Both {
         let label = tr(if locked { "Unlock Zero Point" } else { "Lock Zero Point" });
-        if ui.button(crate::rtl::widget(ui, format!("   {label}"))).clicked() {
+        if MenuItem::new(label).show(ui).ran {
             let _ = app.run("view.lockZeroPoint", json!({"on": !locked}));
-            ui.close();
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
     }
     for u in ruler_units(cjk, cur) {
-        let label = tr(u.label());
-        let text = if Some(u) == cur { format!("✓ {label}") } else { format!("   {label}") };
-        if ui.button(crate::rtl::widget(ui, text)).clicked() {
+        if MenuItem::new(tr(u.label())).check(Some(u) == cur).show(ui).ran {
             let p = match which {
                 RulerMenu::Horizontal => json!({"horizontalUnits": u}),
                 RulerMenu::Vertical => json!({"verticalUnits": u}),
                 RulerMenu::Both => json!({"horizontalUnits": u, "verticalUnits": u}),
             };
             let _ = app.run("document.preferences", p);
-            ui.close();
         }
     }
-    ui.separator();
-    let hide = format!("   {}", tr("Hide Rulers"));
-    if ui
-        .add(egui::Button::new(crate::rtl::widget(ui, hide)).shortcut_text(crate::menus::shortcut_of(app, "view.rulers").unwrap_or_default()))
-        .clicked()
-    {
-        let _ = app.run("view.rulers", json!({}));
-        ui.close();
+    Divider::horizontal().show(ui);
+    let mut hide = MenuItem::new(tr("Hide Rulers"));
+    if let Some(shortcut) = crate::menus::shortcut_of(app, "view.rulers") {
+        hide = hide.shortcut(shortcut);
     }
-    if which == RulerMenu::Horizontal && ui.button(crate::rtl::widget(ui, format!("   {}", tr("Delete All Guides on Spread")))).clicked() {
+    if hide.show(ui).ran {
+        let _ = app.run("view.rulers", json!({}));
+    }
+    if which == RulerMenu::Horizontal && MenuItem::new(tr("Delete All Guides on Spread")).show(ui).ran {
         crate::menus::activate(app, "app.deleteAllGuides", &Value::Null);
-        ui.close();
     }
 }
 
