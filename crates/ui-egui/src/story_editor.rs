@@ -1477,10 +1477,10 @@ mod framework {
     }
 
     /// Whether this pass moved the caret, by a key or a press of the pointer, before it typed or deleted something. Read
-    /// from the raw input, since a field takes the keys it acts on out of the events. A paste or a cut isn't in there: the
-    /// field does those before it reads any key, so the caret has not moved for them.
+    /// from the raw input, since a field takes the keys it acts on out of the events. A paste, a cut and an input method's
+    /// commit don't count: the field does those before it reads any key, so the caret has not moved for them.
     fn moved_before_typing(ctx: &egui::Context) -> bool {
-        use egui::{Event, ImeEvent, Key};
+        use egui::{Event, Key};
         let mut moved = false;
         ctx.input(|i| {
             i.raw.events.iter().any(|event| {
@@ -1489,7 +1489,7 @@ mod framework {
                     Event::Key { key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown, pressed: true, .. } => moved = true,
                     Event::Key { key: Key::Home | Key::End | Key::PageUp | Key::PageDown, pressed: true, .. } => moved = true,
                     Event::Key { key: Key::Enter | Key::Backspace | Key::Delete, pressed: true, .. } => return true,
-                    Event::Text(_) | Event::Ime(ImeEvent::Commit(_)) => return true,
+                    Event::Text(_) => return true,
                     _ => {}
                 }
                 false
@@ -3035,17 +3035,20 @@ mod framework_tests {
         assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Heading", "Body"]);
     }
 
-    /// The caret moved and a return typed or pasted in one pass, in both orders: the return is a copy of the paragraph it
-    /// went into. A paste goes in before the caret moves, whichever came first.
+    /// The caret moved and a return typed, pasted or committed by an input method in one pass, in both orders: the return
+    /// is a copy of the paragraph it went into. A paste or a commit goes in before the caret moves, whichever came first.
     #[test]
     fn a_return_and_a_caret_move_in_one_pass_copy_the_right_paragraph() {
         let press = |key: Key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let paste = || Event::Paste("\n".into());
+        let commit = || Event::Ime(egui::ImeEvent::Commit("\n".into()));
         for (first, then, styles) in [
             (press(Key::ArrowLeft), press(Key::Enter), ["Heading", "Heading", "Body"]),
             (press(Key::Enter), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
             (press(Key::ArrowLeft), paste(), ["Heading", "Body", "Body"]),
             (paste(), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
+            (press(Key::ArrowLeft), commit(), ["Heading", "Body", "Body"]),
+            (commit(), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
         ] {
             let mut h = open_two_styles();
             key(&mut h, Key::ArrowDown);
