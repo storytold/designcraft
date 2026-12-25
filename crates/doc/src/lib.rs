@@ -29,16 +29,21 @@ pub mod ids;
 pub mod index;
 pub mod item;
 pub mod items;
+pub mod marks;
 pub mod mojikumi;
 pub mod notes;
 pub mod numbering;
 pub mod otf;
+pub mod output;
 pub mod page;
+pub mod page_range;
+pub mod presets;
 pub mod ruby;
 pub mod selection;
 mod slice;
 pub mod stories;
 pub mod story;
+pub mod structure;
 pub mod styles;
 mod swatch_refs;
 pub mod table;
@@ -68,15 +73,23 @@ pub use ids::*;
 pub use index::{INDEX_MARK, IndexRef};
 pub use item::*;
 pub use items::{ItemFlags, ItemList};
+pub use marks::{
+    AttrSpan, POINT_MARKS, PointAt, PointKind, PointPath, TextMove, is_bound_marker, is_standalone_marker, is_story_marker, without_markers,
+};
 pub use notes::{
     CustomMarks, FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions, MAX_CUSTOM_MARKS, MAX_MARK_CHARS, MAX_MARK_STYLE_CHARS, MarksAfter,
     NoteMark,
 };
+pub use output::{DocOutput, OutputKind, OutputParams, PdfExportOutput, PrintOutput};
 pub use page::*;
 pub use selection::*;
 pub use stories::StoryMap;
 pub use story::*;
+pub use structure::{
+    MAX_STRUCTURE_DEPTH, PRESET_TAGS, ParaRole, PresetTag, StructNode, StructRole, XmlContent, XmlElement, pdf_para_role, preset, struct_role,
+};
 pub use styles::*;
+pub use swatch_refs::AdoptedStyles;
 pub use table::*;
 pub use xref::{ANCHOR_MARK, CrossRef, TextAnchor, XREF_MARK, XrefFormat};
 
@@ -103,6 +116,34 @@ pub type Result<T> = std::result::Result<T, DocError>;
 /// Largest `next_id` a valid document has (ids count up from it; 2^53 also stays exact in JSON
 /// readers that use doubles).
 pub const MAX_NEXT_ID: u64 = 1 << 53;
+
+/// The highest id a replaced state of a document handed out: undo, redo or a rollback put back an
+/// earlier state, whose `next_id` is below ids that copies, button actions or cross-references may
+/// still name. Allocation counts up from above it ([`Document::id_base`]), so no id is handed out
+/// twice in a session.
+///
+/// Clones share one floor, so every snapshot of a document (its undo history, a rollback copy)
+/// sees it rise without being changed. Not part of the document's value: equality ignores it,
+/// files don't store it, and a document read from a file starts with its own.
+#[derive(Clone, Debug, Default)]
+pub struct IdFloor(Arc<std::sync::atomic::AtomicU64>);
+
+impl IdFloor {
+    pub fn get(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Raise the floor to `id` (never lowers it).
+    pub fn raise(&self, id: u64) {
+        self.0.fetch_max(id, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for IdFloor {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 /// Edit › Transparency Blend Space: the colour space transparency is flattened in (CMYK for
 /// print documents, RGB for screen ones, as InDesign defaults).
@@ -215,6 +256,167 @@ pub struct LayoutRange {
     pub end: usize,
 }
 
+/// Reads one hyphenation exception entry: the lowercase word and its breaks, each a char
+/// position in that word with a rank from 1 (best) to 3 (poorest).
+///
+/// A run of k tildes inside the word is a break of rank `min(k, 3)`; `\~` is a tilde that belongs
+/// to the word. A tilde before the first letter means never hyphenate (`Some(vec![])`), and
+/// tildes after the last letter are ignored. An entry with no tilde at all means never hyphenate
+/// when `no_tilde_never` is set (the document's exception list), else `None`: a plain word that
+/// hyphenates by the usual rules (a user dictionary's added words).
+///
+/// One pass over the entry, so a long entry full of breaks reads in time linear in its length.
+pub fn parse_hyphenation_exception(entry: &str, no_tilde_never: bool) -> (String, Option<Vec<(usize, u8)>>) {
+    let mut word = String::new();
+    // The word's length in chars, kept as it grows.
+    let mut len = 0;
+    let mut breaks = Vec::new();
+    let mut tildes = 0u8;
+    let (mut any_tilde, mut never) = (false, false);
+    let mut chars = entry.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '~' {
+            tildes = tildes.saturating_add(1);
+            any_tilde = true;
+            continue;
+        }
+        let c = if c == '\\' && chars.peek() == Some(&'~') {
+            chars.next();
+            '~'
+        } else {
+            c
+        };
+        if tildes > 0 {
+            if len == 0 {
+                never = true;
+            } else {
+                breaks.push((len, tildes.min(3)));
+            }
+            tildes = 0;
+        }
+        for l in c.to_lowercase() {
+            word.push(l);
+            len += 1;
+        }
+    }
+    let breaks = if never || (!any_tilde && no_tilde_never) {
+        Some(Vec::new())
+    } else if any_tilde {
+        Some(breaks)
+    } else {
+        None
+    };
+    (word, breaks)
+}
+
+/// A hyphenation exception map: each lowercase word with its breaks (see
+/// [`parse_hyphenation_exception`]). An empty list means never hyphenate.
+pub type ExceptionMap = std::collections::HashMap<String, Vec<(usize, u8)>>;
+
+/// The key of a per-language word list for a run's language (a document language name, a BCP-47
+/// tag, or `*`): the lower-case tag that `spelling.status` reports, `en-us` for English with no
+/// tag, `*` for All Languages. None for No Language and languages without a tag.
+pub fn language_key(language: &str) -> Option<String> {
+    let name = language.trim();
+    if name == "*" {
+        return Some("*".to_owned());
+    }
+    match language_tag(name) {
+        Some(tag) => Some(tag.to_lowercase()),
+        None if name.starts_with("English") => Some("en-us".to_owned()),
+        None => None,
+    }
+}
+
+/// The keys whose lists apply to a run with language key `key`, most specific first: `fr-ca`,
+/// then its primary subtag `fr`, then `*`.
+pub fn key_chain(key: &str) -> Vec<String> {
+    let mut chain = vec![key.to_owned()];
+    if let Some((primary, _)) = key.split_once('-') {
+        chain.push(primary.to_owned());
+    }
+    if key != "*" {
+        chain.push("*".to_owned());
+    }
+    chain
+}
+
+/// Which hyphenation exception lists compose a document (Preferences › Dictionary › Compose
+/// Using). See [`Document::hyphenation_exceptions_for`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ComposeUsing {
+    /// The user dictionaries' exceptions only.
+    UserDictionary,
+    /// The document's exceptions only.
+    Document,
+    /// The document's entry for a word, else the user dictionaries'.
+    #[default]
+    Both,
+}
+
+impl ComposeUsing {
+    pub fn is_both(&self) -> bool {
+        *self == ComposeUsing::Both
+    }
+}
+
+/// One user dictionary's words, as the session read them from its file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DictionaryWords {
+    /// The language key the dictionary applies to ([`language_key`]); `*` for every language.
+    pub language: String,
+    /// Added words, as written.
+    pub added: Vec<String>,
+    /// Removed words: misspelled even when a language's dictionary knows them.
+    pub removed: Vec<String>,
+    /// Hyphenation exceptions: added entries with tildes (`ex~am~ple`). Their words also count as
+    /// added words. An entry without a tilde is a plain word that hyphenates by the usual rules.
+    pub exceptions: Vec<String>,
+}
+
+/// The user dictionaries every open document uses beside its own word lists, and the session's
+/// ignored words. The engine gives every open document the session's value
+/// ([`Document::dictionaries`]); it is never saved with a document.
+#[derive(Clone, Debug, Default)]
+pub struct UserDictionaries {
+    /// In check order: within a language key, the order of the user's list.
+    pub dictionaries: Vec<DictionaryWords>,
+    /// Ignored words per language key, for this session only.
+    pub ignored: BTreeMap<String, Vec<String>>,
+    /// Changes whenever anything above changes; 0 for none. Composition caches and equality
+    /// compare it instead of the lists.
+    pub generation: u64,
+}
+
+impl PartialEq for UserDictionaries {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+    }
+}
+
+impl UserDictionaries {
+    /// Whether any user dictionary holds a hyphenation exception.
+    pub fn has_exceptions(&self) -> bool {
+        self.dictionaries.iter().any(|d| !d.exceptions.is_empty())
+    }
+
+    /// The user dictionaries' exceptions for text with language key `key`: the dictionaries of
+    /// each key of its [`key_chain`] in turn, each key's in list order. The first that has a word
+    /// decides its breaks.
+    pub fn exceptions_for(&self, key: &str) -> ExceptionMap {
+        let mut map = ExceptionMap::new();
+        for k in key_chain(key) {
+            for entry in self.dictionaries.iter().filter(|d| d.language == k).flat_map(|d| &d.exceptions) {
+                if let (word, Some(breaks)) = parse_hyphenation_exception(entry, false) {
+                    map.entry(word).or_insert(breaks);
+                }
+            }
+        }
+        map
+    }
+}
+
 impl Document {
     /// A stroke type with named styles resolved (unknown names draw solid).
     pub fn stroke_kind(&self, t: &StrokeType) -> StrokeType {
@@ -230,33 +432,32 @@ impl Document {
         }
     }
 
-    /// Hyphenation exceptions by lowercase word: the break positions (char indices; empty = never
-    /// hyphenate).
-    pub fn hyphenation_exception_map(&self) -> std::collections::HashMap<String, Vec<usize>> {
+    /// Hyphenation exceptions by lowercase word: each break position (a char index) with its rank,
+    /// 1 best to 3 poorest. Empty = never hyphenate. See [`parse_hyphenation_exception`].
+    pub fn hyphenation_exception_map(&self) -> ExceptionMap {
         self.hyphenation_exceptions
             .iter()
-            .map(|e| {
-                let mut word = String::new();
-                // The word's length in chars, kept as it grows (counting it again at every `~`
-                // was quadratic in the exception's length).
-                let mut len = 0;
-                let mut breaks = Vec::new();
-                for c in e.trim().chars() {
-                    if c == '~' {
-                        if breaks.last() != Some(&len) && len > 0 {
-                            breaks.push(len);
-                        }
-                    } else {
-                        for l in c.to_lowercase() {
-                            word.push(l);
-                            len += 1;
-                        }
-                    }
-                }
-                breaks.retain(|b| *b < len);
-                (word, breaks)
+            .filter_map(|e| {
+                let (word, breaks) = parse_hyphenation_exception(e, true);
+                breaks.map(|b| (word, b))
             })
             .collect()
+    }
+
+    /// The hyphenation exceptions that compose text with language key `key` ([`language_key`];
+    /// `*` for a language without one), by [`DocSettings::compose_using`]: the document's list,
+    /// the user dictionaries' for the key's chain ([`UserDictionaries::exceptions_for`]), or both,
+    /// where the document's entry for a word wins, so the file breaks the same wherever it opens.
+    pub fn hyphenation_exceptions_for(&self, key: &str) -> ExceptionMap {
+        match self.settings.compose_using {
+            ComposeUsing::Document => self.hyphenation_exception_map(),
+            ComposeUsing::UserDictionary => self.dictionaries.exceptions_for(key),
+            ComposeUsing::Both => {
+                let mut map = self.dictionaries.exceptions_for(key);
+                map.extend(self.hyphenation_exception_map());
+                map
+            }
+        }
     }
 
     /// Is text with these conditions hidden? (Conditioned text shows while any of its conditions
@@ -323,11 +524,91 @@ pub struct InkManager {
     pub to_process: Vec<String>,
     /// Ink Alias: (spot ink, the ink it prints on).
     pub aliases: Vec<(String, String)>,
+    /// Per-ink settings that differ from the defaults, in the order they were first set.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inks: Vec<InkSettings>,
+}
+
+/// One ink's output and trapping settings. Entries equal to the defaults are not kept.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InkSettings {
+    /// The ink: `Cyan`, `Magenta`, `Yellow`, `Black`, or a spot ink's name as its swatch (or a
+    /// placed graphic) names it.
+    pub name: String,
+    /// Output makes a plate for this ink.
+    pub print: bool,
+    /// Neutral density typed by the user; `None` uses the ink's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neutral_density: Option<f32>,
+}
+
+impl Default for InkSettings {
+    fn default() -> Self {
+        InkSettings { name: String::new(), print: true, neutral_density: None }
+    }
+}
+
+impl InkSettings {
+    fn is_default(&self) -> bool {
+        self.print && self.neutral_density.is_none()
+    }
+}
+
+/// The four process ink names, in plate order.
+pub const PROCESS_INKS: [&str; 4] = ["Cyan", "Magenta", "Yellow", "Black"];
+
+/// `name` as a process ink name in title case, when it is one in any ASCII case. Commands
+/// accept process names in any case; the document stores and matches them in title case only,
+/// as output does: a spot ink named `cyan` has a plate of its own.
+pub fn process_ink_name(name: &str) -> Option<&'static str> {
+    PROCESS_INKS.into_iter().find(|p| p.eq_ignore_ascii_case(name))
+}
+
+/// Whether `name` is one of the four process ink names, exactly.
+pub fn is_process_ink(name: &str) -> bool {
+    PROCESS_INKS.contains(&name)
 }
 
 impl InkManager {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        self.inks.iter().position(|s| s.name == name)
+    }
+
+    /// The settings stored for ink `name`, matched exactly.
+    pub fn settings(&self, name: &str) -> Option<&InkSettings> {
+        self.position(name).map(|i| &self.inks[i])
+    }
+
+    /// Changes `name`'s settings with `f`, adding an entry when there is none. An entry left equal to the defaults is removed, so a document whose
+    /// inks were changed back saves as one that never changed them.
+    pub fn set(&mut self, name: &str, f: impl FnOnce(&mut InkSettings)) {
+        let i = match self.position(name) {
+            Some(i) => i,
+            None => {
+                self.inks.push(InkSettings { name: name.to_string(), ..InkSettings::default() });
+                self.inks.len() - 1
+            }
+        };
+        f(&mut self.inks[i]);
+        if self.inks[i].is_default() {
+            self.inks.remove(i);
+        }
+    }
+
+    /// Whether output makes a plate for `name`.
+    pub fn prints(&self, name: &str) -> bool {
+        self.settings(name).is_none_or(|s| s.print)
+    }
+
+    /// Whether `self` and `other` print the same colours: they differ at most in per-ink print
+    /// and density settings, which change neither rendering nor composite output.
+    pub fn same_output_colors(&self, other: &InkManager) -> bool {
+        self.all_to_process == other.all_to_process && self.to_process == other.to_process && self.aliases == other.aliases
     }
 }
 
@@ -342,11 +623,17 @@ pub struct XmlSettings {
     /// The loaded Document Type Definition (its text), for validation.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dtd: String,
+    /// Structure elements by id (ids start at 1; 0 means the root).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub elements: BTreeMap<u64, XmlElement>,
+    /// The root element's children, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub root_children: Vec<u64>,
 }
 
 impl XmlSettings {
     pub fn is_empty(&self) -> bool {
-        self.tags.is_empty() && self.style_map.is_empty() && self.root.is_empty() && self.dtd.is_empty()
+        self.tags.is_empty() && self.style_map.is_empty() && self.root.is_empty() && self.dtd.is_empty() && self.elements.is_empty()
     }
 }
 
@@ -503,6 +790,13 @@ pub struct DocSettings {
     /// EPUB Export Options › Split Document.
     #[serde(skip_serializing_if = "EpubSplit::is_off")]
     pub epub_split: EpubSplit,
+    /// Output settings kept with the document (`document.outputSettings`); empty in documents that never set them.
+    #[serde(skip_serializing_if = "DocOutput::is_empty")]
+    pub output: DocOutput,
+    /// Preferences › Dictionary › Compose Using: which hyphenation exception lists compose the
+    /// document.
+    #[serde(skip_serializing_if = "ComposeUsing::is_both")]
+    pub compose_using: ComposeUsing,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -683,6 +977,8 @@ impl Default for DocSettings {
             column_guides_locked: true,
             new_object: NewObjectColors::default(),
             epub_split: EpubSplit::Off,
+            output: DocOutput::default(),
+            compose_using: ComposeUsing::Both,
         }
     }
 }
@@ -768,6 +1064,12 @@ pub struct Asset {
     /// Whether a save writes the bytes into the document or only the link to them.
     #[serde(default, skip_serializing_if = "Storage::is_embedded")]
     pub storage: Storage,
+    /// A small bitmap placed from a file that the document keeps a copy of ([`Storage::Embedded`])
+    /// while still following its file: the link record stays, its status is the file's (OK,
+    /// Modified, Missing), and Update reads the file again. Drawing and output use the copy.
+    /// Readers that don't know the field see a plain embedded graphic.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_embedded: bool,
     /// A small preview drawn while the full file can't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
@@ -1045,7 +1347,30 @@ impl PartialEq for AlphaOutline {
     }
 }
 
+/// MIME type of an asset holding the ICC bytes of a document profile
+/// ([`Document::color_profiles`]): kept with the document, never a link.
+pub const ICC_PROFILE_MIME: &str = "application/vnd.iccprofile";
+
 impl Asset {
+    /// The ICC bytes of a document profile, which the Links panel, link checks and Package leave out.
+    pub fn is_icc_profile(&self) -> bool {
+        self.mime == ICC_PROFILE_MIME
+    }
+
+    /// An embedded asset holding the ICC bytes of the document profile `name`.
+    pub fn icc_profile(id: AssetId, name: &str, bytes: Vec<u8>) -> Asset {
+        Asset { id, name: name.into(), mime: ICC_PROFILE_MIME.into(), data: AssetData::embedded(bytes), ..Default::default() }
+    }
+
+    /// Forget the file the asset's bytes came from: its path, size and time, and content hash.
+    /// The caller makes the bytes the document's own.
+    pub fn clear_link(&mut self) {
+        self.set_link(None, None);
+        self.link_relative = None;
+        self.link_hash = None;
+        self.auto_embedded = false;
+    }
+
     /// A raster image (PNG, JPEG, GIF, WebP, TIFF, BMP, PSD), as opposed to a PDF, EPS or SVG.
     pub fn is_raster(&self) -> bool {
         matches!(
@@ -1087,9 +1412,16 @@ pub struct Document {
     /// Custom stroke styles (Object › Stroke Styles).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stroke_styles: Vec<StrokeStyleDef>,
+    /// Named presets kept with the document, by preset kind (kinds that travel).
+    #[serde(default, skip_serializing_if = "presets::DocPresets::is_empty")]
+    pub presets: presets::DocPresets,
     /// Ink Manager: spot inks printed as process, and spot inks aliased to others.
     #[serde(default, skip_serializing_if = "InkManager::is_default")]
     pub inks: InkManager,
+    /// Edit › Assign Profiles: the document's own RGB and CMYK profiles and intents. Empty: the
+    /// working settings apply.
+    #[serde(default, skip_serializing_if = "designcraft_color::cms::DocProfiles::is_empty")]
+    pub color_profiles: designcraft_color::cms::DocProfiles,
     /// Document Endnote Options, and the story shown in the endnote frame (generated).
     #[serde(default)]
     pub endnote_options: EndnoteOptions,
@@ -1117,10 +1449,21 @@ pub struct Document {
     /// Words added to the document's user dictionary (spelling).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_words: Vec<String>,
-    /// User dictionary hyphenation exceptions: `ex~am~ple` (breaks only at `~`), or a word with
-    /// no `~` that never hyphenates.
+    /// Words removed from the document's dictionary: flagged as misspelled even when a language's
+    /// dictionary knows them, and never suggested. Lower-case; a word is never in both this list
+    /// and `user_words`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_words: Vec<String>,
+    /// Hyphenation exceptions: `ex~am~ple` breaks only at its tildes, `~` best, `~~` second
+    /// choice, `~~~` poor but acceptable. A leading `~` or no `~` at all means never hyphenate.
+    /// `\~` is a literal tilde in the word. See [`parse_hyphenation_exception`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hyphenation_exceptions: Vec<String>,
+    /// The session's user dictionaries and ignored words (spelling and, by
+    /// [`DocSettings::compose_using`], hyphenation). Not saved: the engine sets it on every open
+    /// document, outside the undo history.
+    #[serde(skip)]
+    pub dictionaries: Arc<UserDictionaries>,
     /// The generated tables of contents (Layout → Table of Contents), kept for Update. Files
     /// written before a document could hold several have one `toc` object.
     #[serde(default, alias = "toc", deserialize_with = "one_or_many_tocs", skip_serializing_if = "Vec::is_empty")]
@@ -1146,6 +1489,14 @@ pub struct Document {
     #[serde(default)]
     pub modified: i64,
     pub next_id: u64,
+    /// Ids an undone or rolled-back state of this document handed out; see [`IdFloor`]. Not saved.
+    #[serde(skip)]
+    pub id_floor: IdFloor,
+    /// Every cell says in [`Cell::style_direct`] whether its style is direct. False only in a
+    /// document deserialized from a file written before cells did, until
+    /// [`Document::settle_read_cell_styles`] infers it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cell_style_direct: bool,
     /// While the document is open, the font scope of the fonts it brought (its `Document Fonts`
     /// folder): composition, export and the font menus look its fonts up there. 0: none. Not
     /// saved.
@@ -1182,6 +1533,52 @@ pub fn is_safe_link_url(url: &str) -> bool {
     !rest.is_empty()
         && !url.chars().any(|c| c.is_control() || c.is_whitespace())
         && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto")
+}
+
+/// Whether a file path a button action stores (Open File, a destination in another document) may
+/// be kept: a relative path with no root, a drive-absolute one (`C:\a`, `C:/a`), or a
+/// root-absolute one (`/a`, `\a`), local on the system that wrote it. Everything else could make
+/// a recipient's viewer, or the app, reach another host or a system device, as
+/// [`is_safe_link_url`] guards against for links: a URL scheme (anything before `:` but a single
+/// drive letter), a network share (`\\host`, `//host`), a device or namespace prefix (`?` or `.`
+/// as the first component after a root: `\\?\`, `\\.\`, `\??\`, `\.\` and their `/` forms) and a
+/// drive letter without a root (`C:a`, relative to a folder the path doesn't name). Leading or
+/// trailing whitespace is refused too: a viewer may trim it and then read a scheme
+/// (" javascript:x").
+pub fn is_safe_file_path(path: &str) -> bool {
+    let separator = |c: char| c == '/' || c == '\\';
+    let mut chars = path.chars();
+    let (first, second, third) = (chars.next(), chars.next(), chars.next());
+    let rooted = first.is_some_and(separator);
+    let share = rooted && second.is_some_and(separator);
+    let device = rooted && path.get(1..).and_then(|rest| rest.split(separator).next()).is_some_and(|c| c == "." || c.contains('?'));
+    let drive = first.is_some_and(|c| c.is_ascii_alphabetic()) && second == Some(':');
+    let drive_relative = drive && !third.is_some_and(separator);
+    let scheme = path.split_once(':').is_some_and(|(head, _)| {
+        let mut h = head.chars();
+        let looks_like_scheme =
+            h.next().is_some_and(|c| c.is_ascii_alphabetic()) && h.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        looks_like_scheme && head.len() != 1
+    });
+    let padded = path.trim() != path;
+    !path.is_empty() && !padded && !path.chars().any(char::is_control) && !share && !device && !drive_relative && !scheme
+}
+
+/// `path` as a PDF file specification string (ISO 32000-1 7.11.2): `/` separators, and a drive
+/// letter as the first component (`C:\a.pdf` is `/C/a.pdf`). `None` when [`is_safe_file_path`]
+/// refuses it, or when it has a root but no drive letter: in a file specification the first
+/// component of `/a/b` names a volume, which a viewer may read as a network host, and the PDF
+/// has no form for "the root of this system".
+pub fn pdf_file_path(path: &str) -> Option<String> {
+    if !is_safe_file_path(path) {
+        return None;
+    }
+    let p = path.replace('\\', "/");
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return Some(format!("/{}/{}", &p[..1], p[2..].trim_start_matches('/')));
+    }
+    (!p.starts_with('/')).then_some(p)
 }
 
 impl HyperlinkDest {
@@ -1397,15 +1794,26 @@ impl Document {
     /// one of its frames. Tables whose story was deleted are never found.
     pub fn toc_at(&self, sel: &Selection) -> Option<usize> {
         let frames = sel.items.iter().filter_map(|id| self.item(*id).and_then(|i| i.text_frame()).map(|t| t.story));
-        let anchored = sel.anchored.and_then(|a| self.story(a.story)?.objects.get(a.index)).and_then(|o| o.item.text_frame()).map(|t| t.story);
+        let anchored = sel.anchored.and_then(|a| a.object(self)).and_then(|o| o.item.text_frame()).map(|t| t.story);
         let mut stories = sel.text.as_ref().map(|t| t.story).into_iter().chain(frames).chain(anchored);
         stories.find_map(|sid| self.tocs.iter().position(|t| t.story == sid && self.story(sid).is_some()))
     }
 
     /// Allocate a fresh id.
     pub fn alloc(&mut self) -> u64 {
-        self.next_id += 1;
+        self.next_id = self.id_base() + 1;
         self.next_id
+    }
+
+    /// Where allocation counts up from: `next_id`, or the [`IdFloor`] when that is higher.
+    pub fn id_base(&self) -> u64 {
+        self.next_id.max(self.id_floor.get())
+    }
+
+    /// Before another state of this document replaces this one: the ids it handed out stay taken
+    /// in every state that shares its [`IdFloor`].
+    pub fn keep_ids_taken(&self) {
+        self.id_floor.raise(self.next_id);
     }
 
     pub fn page_count(&self) -> usize {
@@ -1664,7 +2072,7 @@ impl Document {
         }
         let mut seen = std::collections::HashSet::new();
         let mut dups = std::collections::HashSet::new();
-        let mut next = self.next_id;
+        let mut next = self.id_base();
         let mut note = |id: ItemId| {
             next = next.max(id.0);
             if !seen.insert(id) {

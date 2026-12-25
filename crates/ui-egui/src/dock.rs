@@ -17,11 +17,11 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("stroke", "Stroke", "panel-stroke"),
     ("swatches", "Swatches", "panel-swatches"),
     ("color", "Color", "panel-color"),
-    ("gradient", "Gradient", "tool-gradient"),
+    ("gradient", "Gradient", "panel-gradient"),
     ("effects", "Effects", "panel-effects"),
     ("paragraphStyles", "Paragraph Styles", "panel-pstyles"),
     ("characterStyles", "Character Styles", "panel-cstyles"),
-    ("objectStyles", "Object Styles", "frame-dashed"),
+    ("objectStyles", "Object Styles", "panel-object-styles"),
     ("character", "Character", "panel-character"),
     ("typography", "Typography", "panel-typography"),
     ("glyphs", "Glyphs", "panel-glyphs"),
@@ -30,8 +30,10 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("story", "Story", "panel-text-frame"),
     ("textWrap", "Text Wrap", "panel-wrap"),
     ("table", "Table", "panel-table"),
+    ("tableStyles", "Table Styles", "table-style"),
+    ("cellStyles", "Cell Styles", "cell-style"),
     ("align", "Align", "panel-align"),
-    ("pathfinder", "Pathfinder", "tool-scissors"),
+    ("pathfinder", "Pathfinder", "panel-pathfinder"),
     ("flexLayout", "Flex Layout", "panel-flex"),
     ("history", "History", "panel-history"),
     ("info", "Info", "panel-info"),
@@ -86,10 +88,21 @@ pub fn panel_titles(app: &DesignApp) -> Vec<(String, String)> {
     all_panels().filter_map(|(id, _, _)| panel_title(app, id).map(|title| ((*id).to_owned(), title))).collect()
 }
 
-/// Panels that lay out their own scrolling parts (the Pages and History panels: their rows over a footer; the Special Characters panel:
-/// the characters over a footer; the Story Editor, whose text scrolls inside it).
+/// Panels that lay out their own scrolling parts (the Pages and History panels and the style panels: their rows over a
+/// footer; the Special Characters panel: the characters over a footer; the Story Editor, whose text scrolls inside it).
 pub fn scrolls_itself(id: &str) -> bool {
-    matches!(id, "pages" | "history" | "specialCharacters" | crate::story_editor::PANEL)
+    matches!(
+        id,
+        "pages"
+            | "history"
+            | "specialCharacters"
+            | "paragraphStyles"
+            | "characterStyles"
+            | "objectStyles"
+            | "tableStyles"
+            | "cellStyles"
+            | crate::story_editor::PANEL
+    )
 }
 
 /// The contents of an icon-column panel.
@@ -104,6 +117,8 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         "paragraphStyles" => panels::styles::paragraph(app, ui),
         "characterStyles" => panels::styles::character(app, ui),
         "objectStyles" => panels::styles::object(app, ui),
+        "tableStyles" => panels::table_styles::table(app, ui),
+        "cellStyles" => panels::table_styles::cell(app, ui),
         "stroke" => panels::properties::stroke_panel(app, ui),
         "character" => panels::properties::character_panel(app, ui),
         "typography" => panels::typography::show(app, ui),
