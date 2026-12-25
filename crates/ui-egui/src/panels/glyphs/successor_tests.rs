@@ -31,9 +31,8 @@ fn the_framework_grid_leaves_room_for_the_scroll_bar() {
                 });
             });
             out.textures_delta.clear();
-            // The grid is the one textured mesh that isn't text.
             grid = out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.calc_bounds()),
+                egui::Shape::Mesh(m) if super::is_glyph_grid(&ctx, m.texture_id) => Some(m.calc_bounds()),
                 _ => None,
             });
         }
