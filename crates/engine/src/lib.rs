@@ -1584,8 +1584,8 @@ impl Session {
             let named = if cmd::selection_reason(&e) { cmd::named_targets(spec, params) } else { None };
             let Some(ids) = named else { return Err(EngineError::Disabled(id.into(), e)) };
             let st = self.doc()?;
-            // Button commands also act on objects anchored in text; other handlers look up spreads only.
-            let anchored = id.starts_with("button.");
+            // Button and form commands also act on objects anchored in text; other handlers look up spreads only.
+            let anchored = id.starts_with("button.") || id.starts_with("form.");
             if let Some(gone) = ids.iter().find(|i| st.doc.item(**i).is_none() && !(anchored && st.doc.anchored_item(**i).is_some())) {
                 return Err(EngineError::Disabled(id.into(), format!("no object with id {}", gone.0)));
             }

@@ -851,6 +851,73 @@ fn the_button_list_holds_buttons_on_parent_pages() {
     assert_eq!(kinds(&events(&mut s, on_parent), "releaseOrTap"), ["goToNextPage"]);
 }
 
+/// Frames on the page, on a parent page, anchored in text and anchored in a table cell. `before_anchoring` sees them
+/// while all four are still on spreads.
+fn frames_in_every_place(s: &mut Session, before_anchoring: impl Fn(&mut Session, [u64; 4])) -> [u64; 4] {
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let story = s.execute("frame.create", &json!({"rect": [72, 200, 400, 600], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Before after"})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].clone();
+    let [page, text, cell] = [72.0, 140.0, 210.0].map(|x| frame(s, x));
+    let parent = json!({"spread": {"kind": "parent", "index": 0}, "rect": [72, 72, 100, 100]});
+    let parent = s.execute("frame.create", &parent).unwrap()["id"].as_u64().unwrap();
+    let ids = [page, parent, text, cell];
+    before_anchoring(s, ids);
+    s.execute("anchored.insert", &json!({"ids": [text], "story": story, "pos": 0})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [cell], "story": story, "table": table, "row": 1, "col": 0, "pos": 0})).unwrap();
+    ids
+}
+
+/// The form fields the document holds on `ids`, in that order.
+fn form_fields(s: &Session, ids: &[u64]) -> Vec<designcraft_doc::FormField> {
+    let items = s.doc().unwrap().doc.placed_items();
+    ids.iter().filter_map(|id| items.iter().find(|it| it.id.0 == *id)?.form_field.clone()).collect()
+}
+
+/// Form fields on parent pages and in text are listed with the others.
+#[test]
+fn the_form_field_list_holds_fields_on_parent_pages_and_in_text() {
+    let mut s = Session::new();
+    let mut ids = frames_in_every_place(&mut s, |s, ids| {
+        s.execute("form.set", &json!({"ids": ids, "kind": "textField", "name": "Email"})).unwrap();
+    });
+    let list = s.execute("form.list", &json!({})).unwrap();
+    let mut listed: Vec<u64> = list.as_array().unwrap().iter().map(|f| f["id"].as_u64().unwrap()).collect();
+    listed.sort_unstable();
+    ids.sort_unstable();
+    assert_eq!(listed, ids, "each field once: {list}");
+}
+
+/// `form.set` makes and changes fields wherever `form.list` finds them, and `form.clear` takes them away.
+#[test]
+fn form_fields_on_parent_pages_and_in_text_are_set_and_cleared() {
+    let mut s = Session::new();
+    let ids = frames_in_every_place(&mut s, |_, _| {});
+    s.execute("form.set", &json!({"ids": ids, "kind": "textField", "name": "Email"})).unwrap();
+    let made = form_fields(&s, &ids);
+    assert_eq!(made.len(), ids.len(), "each frame becomes a field: {made:?}");
+    s.execute("form.set", &json!({"ids": ids, "kind": "textField", "value": "Ada"})).unwrap();
+    for (before, after) in made.iter().zip(form_fields(&s, &ids)) {
+        assert_eq!((after.name.as_str(), after.value.as_str()), (before.name.as_str(), "Ada"));
+    }
+    s.execute("form.clear", &json!({"ids": ids})).unwrap();
+    assert!(form_fields(&s, &ids).is_empty());
+}
+
+/// Fields of one name are one field in a PDF, so a default name is one that no other field has, wherever that field is.
+#[test]
+fn a_default_field_name_is_free_on_parent_pages_and_in_text_too() {
+    let mut s = Session::new();
+    let [page, elsewhere @ ..] = frames_in_every_place(&mut s, |_, _| {});
+    for other in elsewhere {
+        s.execute("form.set", &json!({"ids": [other], "kind": "textField"})).unwrap();
+        s.execute("form.set", &json!({"ids": [page], "kind": "textField"})).unwrap();
+        let named = form_fields(&s, &[page, other]);
+        assert!(matches!(&named[..], [a, b] if a.name != b.name), "{named:?}");
+        s.execute("form.clear", &json!({"ids": [page, other]})).unwrap();
+    }
+}
+
 /// A document made from a history state counts its own ids: raising its floor leaves the source's alone.
 #[test]
 fn a_document_made_from_history_has_its_own_id_floor() {
