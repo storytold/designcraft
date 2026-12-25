@@ -967,7 +967,15 @@ mod tests {
         for entry in &out[1..] {
             assert!(Arc::ptr_eq(&first, &def(&entry[0])), "one definition for every path");
         }
-        assert_eq!(defs.by_hash.values().map(Vec::len).sum::<usize>(), 1);
+        // Through the command the shared gradient is one swatch, however many paths use it.
+        let mut s = session();
+        let gradient_swatches = |s: &Session| {
+            s.doc().unwrap().doc.swatches.iter().filter(|w| matches!(w.value, designcraft_color::swatch::SwatchValue::Gradient { .. })).count()
+        };
+        let before = gradient_swatches(&s);
+        let r = s.execute("edit.pasteSvg", &json!({"svg": svg})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert_eq!(gradient_swatches(&s), before + 1, "one swatch shared by all three paths");
     }
 
     #[test]

@@ -851,6 +851,12 @@ mod radial_gradient_tests {
             f.radial_aspect = Some(bad);
             assert_eq!(f.radial_ellipse(box_), (designcraft_geom::Point::new(100.0, 50.0), 30.0, 15.0), "{bad}");
         }
+        // The range's own ends are usable: they keep their proportions rather than the box's.
+        for edge in [*designcraft_doc::Fill::RADIAL_ASPECT_RANGE.start(), *designcraft_doc::Fill::RADIAL_ASPECT_RANGE.end()] {
+            f.radial_aspect = Some(edge);
+            let (_, rx, ry) = f.radial_ellipse(box_);
+            assert!((rx - 30.0).abs() < 1e-9 && (ry - 30.0 * edge).abs() <= 1e-9 * (30.0 * edge), "{edge}: {rx} {ry}");
+        }
     }
 }
 
