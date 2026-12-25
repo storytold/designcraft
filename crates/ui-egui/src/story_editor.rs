@@ -1476,18 +1476,25 @@ mod framework {
         caret: Option<usize>,
     }
 
-    /// Whether this pass moved the caret, by a key or a press of the pointer, before it typed or deleted anything. Read
-    /// from the raw input, since a field takes the keys it acts on out of the events.
-    fn moved_before_an_edit(ctx: &egui::Context) -> bool {
-        use egui::{Event, Key};
-        let moves = |e: &Event| match e {
-            Event::PointerButton { pressed: true, .. } => Some(true),
-            Event::Key { key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown, pressed: true, .. } => Some(true),
-            Event::Key { key: Key::Home | Key::End | Key::PageUp | Key::PageDown, pressed: true, .. } => Some(true),
-            Event::Key { key: Key::Enter | Key::Backspace | Key::Delete, pressed: true, .. } | Event::Text(_) => Some(false),
-            _ => None,
-        };
-        ctx.input(|i| i.raw.events.iter().find_map(moves)) == Some(true)
+    /// Whether this pass moved the caret, by a key or a press of the pointer, before it typed or deleted something. Read
+    /// from the raw input, since a field takes the keys it acts on out of the events. A paste or a cut isn't in there: the
+    /// field does those before it reads any key, so the caret has not moved for them.
+    fn moved_before_typing(ctx: &egui::Context) -> bool {
+        use egui::{Event, ImeEvent, Key};
+        let mut moved = false;
+        ctx.input(|i| {
+            i.raw.events.iter().any(|event| {
+                match event {
+                    Event::PointerButton { pressed: true, .. } => moved = true,
+                    Event::Key { key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown, pressed: true, .. } => moved = true,
+                    Event::Key { key: Key::Home | Key::End | Key::PageUp | Key::PageDown, pressed: true, .. } => moved = true,
+                    Event::Key { key: Key::Enter | Key::Backspace | Key::Delete, pressed: true, .. } => return true,
+                    Event::Text(_) | Event::Ime(ImeEvent::Commit(_)) => return true,
+                    _ => {}
+                }
+                false
+            })
+        }) && moved
     }
 
     /// What a field reports: the text's edit, the column width the bar was dragged to in this pass, whether Up (`false`)
@@ -2134,7 +2141,7 @@ mod framework {
             && let Some(edit) = output
                 .edit
                 .value()
-                .and_then(|text| minimal_edit(&field.text, text, output.caret_before, output.edit.caret, moved_before_an_edit(ui.ctx())))
+                .and_then(|text| minimal_edit(&field.text, text, output.caret_before, output.edit.caret, moved_before_typing(ui.ctx())))
         {
             changes.edit = Some(FieldEdit { cell: field.cell, range: field.range.clone(), edit });
         }
@@ -3028,17 +3035,20 @@ mod framework_tests {
         assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Heading", "Body"]);
     }
 
-    /// The caret moved and a return pasted in one pass, and a return typed and the caret moved: the return is a copy of the
-    /// paragraph it went into.
+    /// The caret moved and a return typed or pasted in one pass, in both orders: the return is a copy of the paragraph it
+    /// went into. A paste goes in before the caret moves, whichever came first.
     #[test]
     fn a_return_and_a_caret_move_in_one_pass_copy_the_right_paragraph() {
         let press = |key: Key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-        for (from, first, then, styles) in [
-            (Key::ArrowDown, press(Key::ArrowLeft), Event::Paste("\n".into()), ["Heading", "Heading", "Body"]),
-            (Key::ArrowDown, press(Key::Enter), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
+        let paste = || Event::Paste("\n".into());
+        for (first, then, styles) in [
+            (press(Key::ArrowLeft), press(Key::Enter), ["Heading", "Heading", "Body"]),
+            (press(Key::Enter), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
+            (press(Key::ArrowLeft), paste(), ["Heading", "Body", "Body"]),
+            (paste(), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
         ] {
             let mut h = open_two_styles();
-            key(&mut h, from);
+            key(&mut h, Key::ArrowDown);
             steps(&mut h, 2);
             h.input_mut().events.push(first);
             event(&mut h, then.clone());
