@@ -512,7 +512,8 @@ pub fn decode_bytes_per_pixel(bytes: &[u8]) -> usize {
     (stored + converted + split).max(2 * stored).max(coefficients + stored).max(8)
 }
 
-fn decode_options() -> craft_image_codecs::DecodeOptions {
+/// The decoder options that hold a full decode to [`decode_rgba`]'s budget.
+pub fn decode_options() -> craft_image_codecs::DecodeOptions {
     craft_image_codecs::DecodeOptions { limits: craft_image_codecs::Limits { max_alloc: MAX_RGBA_BYTES, ..Default::default() }, ..Default::default() }
 }
 

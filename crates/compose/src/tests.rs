@@ -3282,6 +3282,8 @@ fn a_table_in_the_next_column_keeps_the_space_after_of_the_paragraph_above() {
     st.insert_table(end, second);
     // Paragraphs: the heading, the two tables, and the empty one after them.
     st.paras[2].para.start_paragraph = Some(StartParagraph::NextColumn);
+    // The tables are set in the columns: their paragraphs do not take the heading's span along.
+    st.paras[1..].iter_mut().for_each(|p| p.para.span_columns = None);
     d.check().unwrap();
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let ft = &cs.frames[0];
@@ -16785,6 +16787,128 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
 }
 
+#[test]
+fn spacing_the_mojikumi_table_closes_up_costs_nothing_when_a_line_fits_by_squeezing() {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    // Every gap between two ideographs is half an em that may close up. A measure that holds the
+    // text only with the gaps most of the way closed is still one line: squeezing within the table
+    // is free, so the composer doesn't give the line up for two looser ones.
+    let text = "漢漢漢漢漢";
+    let (mut d, sid, fid) =
+        doc_with(text, Rect::new(0.0, 0.0, 600.0, 100.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..Default::default() });
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: 12,
+            side_class: 12,
+            after: true,
+            minimum: 0.0,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    let width = |d: &Document| compose_story(d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.adv).sum::<f64>();
+    let natural = width(&d);
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = None;
+    let gaps = natural - width(&d);
+    assert!(gaps > 1.0, "the four gaps are in the advances: {gaps}");
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/Gaps".into());
+    // The measure leaves room for a hundredth of the gaps.
+    let measure = natural - 0.99 * gaps;
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, measure, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1, "{:?}", all_lines(&cs).iter().map(|l| l.end_x).collect::<Vec<_>>());
+    // Squeezed to the last drop and a hair beyond (a rounding error): still one line.
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, natural - gaps - 0.01, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1, "a line that overruns by a rounding error once squeezed fits");
+}
+
+/// A document of ideographs under a mojikumi table whose only change is one half-em gap
+/// (between `target_class` and `side_class`), with the squeeze free to close it. Returns the story, the
+/// frame, the natural width of the text with the table, and how much of it the table added.
+fn gap_table_doc(target_class: i16, side_class: i16, kinsoku: Option<&str>) -> (Document, StoryId, ItemId, f64, f64) {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let (mut d, sid, fid) = doc_with(
+        "漢漢漢漢漢",
+        Rect::new(0.0, 0.0, 600.0, 100.0),
+        ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), kinsoku_type: kinsoku.map(Into::into), ..Default::default() },
+    );
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class,
+            side_class,
+            after: true,
+            minimum: 0.0,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    let width = |d: &Document| compose_story(d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.adv).sum::<f64>();
+    let natural = width(&d);
+    let para = &mut d.story_mut(sid).unwrap().paras[0].para;
+    let table = para.mojikumi.take();
+    let bare = width(&d);
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = table;
+    (d, sid, fid, natural, natural - bare)
+}
+
+fn lines_at(d: &mut Document, sid: StoryId, fid: ItemId, measure: f64) -> usize {
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, measure, 100.0));
+    all_lines(&compose_story(d, sid, &ComposeOptions::default())).len()
+}
+
+#[test]
+fn the_free_squeeze_includes_the_gap_at_the_start_of_the_line() {
+    // A half-em gap opens the paragraph and may close up. A measure that holds the text only with
+    // that gap closed is one line, not two.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(23, 12, None);
+    assert!(gap > 1.0, "the start gap is in the advances: {gap}");
+    assert_eq!(lines_at(&mut d, sid, fid, natural - 0.99 * gap), 1);
+}
+
+#[test]
+fn the_free_squeeze_includes_the_gap_at_the_end_of_the_line() {
+    // A half-em gap closes the line, and may close up.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 22, None);
+    assert!(gap > 1.0, "the end gap is in the advances: {gap}");
+    assert_eq!(lines_at(&mut d, sid, fid, natural - 0.99 * gap), 1);
+}
+
+#[test]
+fn a_line_still_too_wide_after_the_free_squeeze_breaks() {
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, None);
+    // A whole character's width beyond what squeezing can give back.
+    let em = (natural - gap) / 5.0;
+    assert!(lines_at(&mut d, sid, fid, natural - gap - em) > 1);
+}
+
+#[test]
+fn push_out_first_gets_no_free_squeeze() {
+    // InDesign (20.4.1) ends the line before the character under "push out first" even where the
+    // line's punctuation could close up to take it in: squeezing within the table is free only
+    // for push in first (the default) and prioritize adjustment amount.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, Some("KinsokuPushOutFirst"));
+    assert!(gap > 1.0);
+    assert!(lines_at(&mut d, sid, fid, natural - 0.99 * gap) > 1);
+}
+
+#[test]
+fn push_out_only_gets_no_free_squeeze() {
+    // Under "push out only" the gaps aren't squeezed at all, so the same measure that holds the
+    // text squeezed doesn't hold it here.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, Some("KinsokuPushOutOnly"));
+    assert!(gap > 1.0);
+    assert!(lines_at(&mut d, sid, fid, natural - 0.99 * gap) > 1);
+}
+
 /// Colouring combining marks (a GREP style on each haraka, say) only paints: every glyph keeps the
 /// place it has in one style, with tracking, kashida justification and a mojikumi gap, while each
 /// mark takes its own colour.
@@ -18162,4 +18286,356 @@ fn a_tracked_deleted_paragraph_does_not_pull_the_heading_forward() {
     st.paras[i - 2].para.keep_with_next = Some(1);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset());
+}
+
+/// The glyphs on each line of `text` in a frame `measure` wide, under a mojikumi table whose only change is a half-em
+/// gap after `pair.0` before `pair.1` that may close up to `minimum` of an em.
+fn lines_under_a_gap(text: &str, pair: (i16, i16), minimum: f64, attrs: ParaAttrs, measure: f64) -> Vec<usize> {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 800.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..attrs });
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: pair.0,
+            side_class: pair.1,
+            after: true,
+            minimum,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.glyphs.len()).collect()
+}
+
+#[test]
+fn a_paragraph_without_cjk_text_breaks_the_same_under_every_kinsoku_type() {
+    // The gap between two Latin letters may close up. The kinsoku type is a setting for CJK text: whatever it is, a
+    // Latin paragraph breaks at the same places, at every measure.
+    for align in [Align::Left, Align::LeftJustified] {
+        for step in 0..40 {
+            let measure = 30.0 + 5.0 * f64::from(step);
+            let lines = |kinsoku: Option<&str>| {
+                let attrs = ParaAttrs { kinsoku_type: kinsoku.map(Into::into), align: Some(align), ..Default::default() };
+                lines_under_a_gap("AA AA AA AA AA AA", (18, 18), 0.0, attrs, measure)
+            };
+            let push_in_first = lines(None);
+            for kinsoku in ["KinsokuPushOutFirst", "KinsokuPushOutOnly", "KinsokuPrioritizeAdjustmentAmount"] {
+                assert_eq!(lines(Some(kinsoku)), push_in_first, "{kinsoku}, {align:?}, measure {measure}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gap_on_a_word_space_gives_no_free_squeeze() {
+    // The ideographic space is a word space here, and the gap after it may close up. A word space is glue, not a
+    // character of the line: the shrink of its gap isn't in the line's shrink, so it must not make the word spaces'
+    // own compression free. The paragraph breaks as it does where that gap can't close up at all.
+    let text = "漢 漢漢漢 漢漢\u{3000}漢漢漢漢 漢 漢漢\u{3000}漢漢漢 漢 漢漢漢漢\u{3000}漢漢 漢 漢漢漢 漢漢\u{3000}漢 漢漢漢漢";
+    for step in 0..300 {
+        let measure = 60.0 + 0.5 * f64::from(step);
+        let lines = |minimum: f64| {
+            let attrs = ParaAttrs { align: Some(Align::LeftJustified), treat_ideographic_space_as_space: Some(true), ..Default::default() };
+            lines_under_a_gap(text, (10, 12), minimum, attrs, measure)
+        };
+        assert_eq!(lines(0.0), lines(0.5), "measure {measure}");
+    }
+}
+
+#[test]
+fn a_table_in_a_spanning_paragraph_spans_the_columns() {
+    // A heading table set across a two-column frame (as InDesign documents anchor section bars),
+    // with text before it (`intro`) or not.
+    for intro in [false, true] {
+        let body = [LOREM; 4].join("\n");
+        let text = if intro { format!("Intro\n{body}") } else { body };
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        let st = d.story_mut(sid).unwrap();
+        let at = if intro { "Intro\n".len() } else { 0 };
+        st.insert_table(at, filled(2, 1, 0, 380.0));
+        let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+        st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let tf = &ft.tables[0];
+        // The table keeps its width, wider than one column.
+        assert!((tf.rect.width() - 380.0).abs() < 1e-6, "{}", tf.rect.width());
+        assert!((tf.rect.x0 - ft.columns[0].x0).abs() < 1e-6);
+        // The text after it starts below it, in both columns.
+        let after: Vec<&Line> = ft.lines.iter().filter(|l| l.para > tp).collect();
+        assert!(after.iter().all(|l| line_box(l).0 >= tf.rect.y1 - 0.5), "intro {intro}");
+        assert!((0..2).all(|c| after.iter().any(|l| l.column == c)), "intro {intro}");
+        if intro {
+            let first = ft.lines.iter().find(|l| l.para == 0).unwrap();
+            assert!(tf.rect.y0 >= first.baseline, "the table goes below the text above it");
+        }
+    }
+}
+
+#[test]
+fn a_spanning_table_balances_the_columns_above_it_as_spanning_text_does() {
+    // Two paragraphs of text, then a spanning paragraph: a table or a line of text.
+    let deepest = |table: bool| {
+        let text = format!("{LOREM}\n{LOREM}\n");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        let st = d.story_mut(sid).unwrap();
+        let at = st.len();
+        if table {
+            st.insert_table(at, filled(1, 1, 0, 380.0));
+        } else {
+            st.insert(at, "Heading");
+        }
+        let tp = if table { (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap() } else { st.paras.len() - 1 };
+        st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        let counts: Vec<usize> = (0..2).map(|c| ft.lines.iter().filter(|l| l.para < tp && l.column == c).count()).collect();
+        (counts, ft.tables.first().map(|t| t.rect.y0))
+    };
+    let (text, _) = deepest(false);
+    let (table, y0) = deepest(true);
+    assert!(text.iter().all(|&n| n > 0), "{text:?}");
+    assert_eq!(table, text, "the columns above a spanning table are balanced");
+    assert!(y0.is_some());
+}
+
+#[test]
+fn a_spanning_table_spaces_and_column_starts_as_spanning_text() {
+    // Intro text, then a table across two columns with space before/after, then text.
+    let body = [LOREM; 4].join(
+        "
+",
+    );
+    let (mut d, sid, fid) = doc_with(
+        &format!(
+            "Intro
+{body}"
+        ),
+        Rect::new(0.0, 0.0, 400.0, 450.0),
+        ParaAttrs::default(),
+    );
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.space_after = Some(3.0);
+    let mut t = filled(1, 1, 0, 380.0);
+    t.options.space_before = 0.0;
+    t.options.space_after = 0.0;
+    st.insert_table(
+        "Intro
+"
+        .len(),
+        t,
+    );
+    let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+    let p = &mut st.paras[tp].para;
+    p.span_columns = Some(SpanColumns::Span(0));
+    p.span_space_before = Some(6.0);
+    p.space_after = Some(4.0);
+    p.span_space_after = Some(10.0);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let intro = ft.lines.iter().find(|l| l.para == 0).unwrap();
+    let tf = &ft.tables[0];
+    // Space before the span adds to the intro's space after (from its baseline, as for any table).
+    assert!((tf.rect.y0 - (intro.baseline + 3.0 + 6.0)).abs() < 1e-6, "{} after {}", tf.rect.y0, intro.baseline);
+    // The larger of the space before and the span space before, as for spanning text.
+    let below = |d: &Document| {
+        let cs = compose_story(d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        ft.tables[0].rect.y0 - ft.lines.iter().find(|l| l.para == 0).map(|l| l.baseline).unwrap()
+    };
+    d.story_mut(sid).unwrap().paras[tp].para.space_before = Some(8.0);
+    assert!((below(&d) - (3.0 + 8.0)).abs() < 1e-6, "{}", below(&d));
+    d.story_mut(sid).unwrap().paras[tp].para.space_before = None;
+    // Both columns below start the larger space after (10 pt) under the table, on one baseline.
+    let firsts: Vec<f64> = (0..2).map(|c| ft.lines.iter().find(|l| l.para > tp && l.column == c).unwrap().baseline).collect();
+    assert!((firsts[0] - firsts[1]).abs() < 1e-6, "{firsts:?}");
+    let gap = |b: f64| b - tf.rect.y1;
+    let alone = {
+        let st = d.story_mut(sid).unwrap();
+        st.paras[tp].para.span_space_after = Some(0.0);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        ft.lines.iter().find(|l| l.para > tp && l.column == 0).unwrap().baseline - ft.tables[0].rect.y1
+    };
+    assert!((gap(firsts[0]) - alone - 6.0).abs() < 1e-6, "span space after replaces the 4 pt space after: {} vs {alone}", gap(firsts[0]));
+
+    // Start in Next Column moves a spanning table on to the next frame, as for spanning text.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 400.0, 300.0), lid, "Intro", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 400.0, 400.0, 700.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    for f in [f1, f2] {
+        d.item_mut(f).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, filled(1, 1, 0, 380.0));
+    let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+    st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[tp].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs.frames[0].tables.is_empty() && cs.frames[1].tables.len() == 1);
+}
+
+#[test]
+fn a_spanning_table_right_below_another_keeps_its_space_before() {
+    let (mut d, sid, fid) = doc_with(LOREM, Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let st = d.story_mut(sid).unwrap();
+    let table = |id: u64| {
+        let mut t = filled(1, 1, 0, 380.0);
+        t.options.space_before = 0.0;
+        t.options.space_after = 0.0;
+        t.id = id;
+        t
+    };
+    st.insert_table(0, table(77));
+    let after = st.para_ranges()[(0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap()].end + 1;
+    st.insert_table(after, table(78));
+    let tables: Vec<usize> = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).collect();
+    for &p in &tables {
+        st.paras[p].para.span_columns = Some(SpanColumns::Span(0));
+    }
+    st.paras[tables[1]].para.space_before = Some(8.0);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let (a, b) = (&ft.tables[0], &ft.tables[1]);
+    assert!((b.rect.y0 - a.rect.y1 - 8.0).abs() < 1e-6, "{} below {}", b.rect.y0, a.rect.y1);
+}
+
+#[test]
+fn a_spanning_table_clears_a_table_in_a_column_above() {
+    // A line in the first column, and in the second a table ending between that line's baseline
+    // and the bottom of its descenders. The spanning table below them must not overlap it.
+    let (mut d, sid, fid) = doc_with("Intro", Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let intro = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].clone();
+    let st = d.story_mut(sid).unwrap();
+    for (id, width) in [(77, 150.0), (78, 380.0)] {
+        let mut t = filled(1, 1, 0, width);
+        t.id = id;
+        t.options.space_before = 0.0;
+        t.options.space_after = 0.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.rows[0].height = intro.baseline + intro.descent / 2.0;
+        let end = st.len();
+        st.insert_table(end, t);
+    }
+    let tables: Vec<usize> = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).collect();
+    st.paras[tables[0]].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+    st.paras[tables[1]].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let (above, spanning) = (&ft.tables[0], &ft.tables[1]);
+    assert_eq!(above.column, 1);
+    assert!(spanning.rect.y0 >= above.rect.y1 - 1e-6, "{} overlaps a table ending at {}", spanning.rect.y0, above.rect.y1);
+}
+
+#[test]
+fn a_table_after_split_columns_starts_below_every_baseline() {
+    // A large line in the first sub-column, two small ones in the second. At some leadings the
+    // last small line's baseline is the lower one while the large line's descenders reach lower.
+    for leading in 10..=30 {
+        let (mut d, sid, _) = doc_with("Big\na\nb", Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..3, |f| f.over.size = Some(30.0));
+        st.format_chars(6..7, |f| f.over.leading = Some(designcraft_doc::Leading::Points(f64::from(leading))));
+        for p in &mut st.paras {
+            p.para.span_columns = Some(SpanColumns::Split(2));
+        }
+        st.paras[1].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+        let end = st.len();
+        st.insert_table(end, filled(1, 1, 0, 300.0));
+        let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+        st.paras[tp].para.span_columns = None;
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        let top = ft.tables[0].rect.y0;
+        for l in ft.lines.iter().filter(|l| l.para < tp) {
+            assert!(top >= l.baseline - 1e-6, "leading {leading}: the table at {top} overlaps para {} at {}", l.para, l.baseline);
+        }
+    }
+}
+
+/// Two threaded two-column frames (300 x 100 and 300 x 200) holding `table`, set across the columns.
+fn spanning_table_in_two_frames(table: designcraft_doc::Table) -> ComposedStory {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 610.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    for f in [f1, f2] {
+        d.item_mut(f).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.insert_table(0, table);
+    let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+    st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    compose_story(&d, sid, &ComposeOptions::default())
+}
+
+#[test]
+fn a_row_starting_in_the_next_column_of_a_spanning_table_starts_in_the_next_frame() {
+    use designcraft_doc::{RowHeightMode, StartParagraph};
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 0, 0, 100.0);
+    for row in &mut t.rows {
+        row.height = 30.0;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.rows[1].start = StartParagraph::NextColumn;
+    let cs = spanning_table_in_two_frames(t);
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frames: Vec<usize> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |_| fi)).collect();
+    assert_eq!(frames, [0, 1], "the second row goes to the second frame, not the second column of the first");
+}
+
+#[test]
+fn a_spanning_table_that_goes_on_in_the_next_frame_shows_its_footer_in_each_fragment() {
+    use designcraft_doc::{Break, RowHeightMode};
+    // Three body rows and a footer row, 30 pt each: the first frame (100 pt) holds two body rows and
+    // the footer, the third row goes on in the second frame.
+    let mut t = designcraft_doc::Table::new(77, 3, 1, 0, 1, 100.0);
+    for row in &mut t.rows {
+        row.height = 30.0;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.footer_break = Break::OncePerFrame;
+    let cs = spanning_table_in_two_frames(t);
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the table goes on in the second frame");
+    assert!(frags.iter().all(|f| f.1.cell(3, 0).is_some()), "every fragment ends with the footer");
+}
+
+#[test]
+fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_below_it() {
+    let frames = [Rect::new(0.0, 0.0, 400.0, 140.0), Rect::new(0.0, 200.0, 400.0, 340.0)];
+    let (mut d, sid, ids, i) = kept_table_story(&frames, 11, true, 2, 200.0);
+    for id in &ids {
+        d.item_mut(*id).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    d.story_mut(sid).unwrap().paras[i].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert!(cs.frames[0].lines.iter().any(|l| l.para == i - 1 && l.column == 1), "the heading ends in the second column");
+    assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
+    assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
+    assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
 }

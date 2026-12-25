@@ -2258,19 +2258,55 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         restores,
         paragraph_count,
     } = input;
+    // A table set across the columns moves on to the next frame where others move on to the next
+    // column, as spanning text does.
+    let spanning = spans_columns(props);
+    let start = if spanning && start == StartParagraph::NextColumn { StartParagraph::NextFrame } else { start };
     let step = |cursor: &mut Cursor| {
-        if cursor.can_next_sub() { cursor.next_sub() } else { cursor.next_column(columns) }
+        if spanning {
+            cursor.next_frame()
+        } else if cursor.can_next_sub() {
+            cursor.next_sub()
+        } else {
+            cursor.next_column(columns)
+        }
     };
     // A keep that couldn't be met where the table was first placed moves it to the next column.
     if force_col.get(paragraph).copied().unwrap_or(false) {
         step(cursor);
     }
     // A table that leads a Keep with Next chain starts where the chain is forced to.
-    advance_to(cursor, force_to.get(paragraph).copied().flatten(), false, frames.len(), &step);
+    advance_to(cursor, force_to.get(paragraph).copied().flatten(), spanning, frames.len(), &step);
     if cursor.last_baseline.is_some() {
         cursor.start(start, columns, frames, doc);
     } else {
         cursor.start_at_top(start, frames, doc);
+    }
+    // Before a spanning table, the columns above it are balanced as before a spanning paragraph of
+    // text: the band is closed and re-laid at trial bottoms until they end at about the same depth.
+    if spanning && cursor.fi < frames.len() && columns.get(cursor.fi).is_some_and(|c| c.len() > 1) {
+        let key = cursor.band_key();
+        let bottom = out.frames[cursor.fi].lines.get(cursor.band.line0..).unwrap_or_default().iter().map(|l| l.baseline + l.descent).reduce(f64::max);
+        if let Some(bottom) = bottom {
+            let active = trial.as_ref().is_some_and(|t| t.key == key && t.span == paragraph);
+            if !active && let Some(t) = trial.take() {
+                set_limit(limits, t.key, None);
+            }
+            if active || limit_of(limits, key).is_none() && *balance_runs < balance_budget {
+                let top = cursor.clip(columns[cursor.fi][0]).y0;
+                let mut t = trial.take().unwrap_or(Trial { key, span: paragraph, lo: top, hi: bottom, tries: 0, done: false });
+                // This layout fits: its bottom is the best so far.
+                t.hi = t.hi.min(bottom);
+                let next = if t.done { t.hi } else { t.next() };
+                set_limit(limits, key, Some(next));
+                if !t.done {
+                    *trial = Some(t);
+                    *balance_runs += 1;
+                    rewind(key.1, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
+                    return TableParagraphResult::Restart(key.1);
+                }
+            }
+        }
     }
     let at_top = cursor.last_baseline.is_none();
     let start_at = (cursor.fi, cursor.col);
@@ -2317,8 +2353,8 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let dest = (cursor.fi, cursor.col);
     let whole = out.frames.get(cursor.fi).and_then(|f| f.tables.last()).is_some_and(|t| t.first && t.last);
     let first_at = first_fragment_at(out, anchor, start_at.0);
-    if dest != start_at && props.keep_all_lines && head < paragraph && budget && first_row_replay.is_none() && !state.is_some_and(ForceTo::first_row)
-    {
+    let moved = table_moved_on(spanning, start_at, dest);
+    if moved && props.keep_all_lines && head < paragraph && budget && first_row_replay.is_none() && !state.is_some_and(ForceTo::first_row) {
         // A head that started in an earlier column and only ends where the table was is not moved
         // whole (that would leave the columns it started in empty): as in the text keep options,
         // only its last lines go on, when it can be capped before them.
@@ -4514,6 +4550,7 @@ fn compose_run(
         // Deleted paragraphs in between don't count, nor does a deleted or hidden break.
         let after_break = previous_visible_break(doc, story, &para_ranges, &deleted, pi);
         if let Some(t) = story.para_table(pi).filter(|_| opts.table_depth < designcraft_doc::TABLE_LOOKUP_DEPTH) {
+            span_paras[pi] = spans_columns(&pp);
             let start = after_break.unwrap_or(pp.start_paragraph);
             let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
             match place_table_paragraph(TableParagraphInput {
@@ -4627,7 +4664,7 @@ fn compose_run(
         let bidi_info = unicode_bidi::BidiInfo::new(&bidi_text, Some(bidi_level(&pp)));
         // A paragraph set across the columns moves on to the next frame where others move on to
         // the next column.
-        let spanning = matches!(pp.span_columns, SpanColumns::Span(n) if n != 1);
+        let spanning = spans_columns(&pp);
         span_paras[pi] = spanning;
         // Consecutive paragraphs with the same Split Columns settings share a split block; within
         // it, a paragraph moves on to the next sub-column.
@@ -5015,6 +5052,11 @@ fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
     std::mem::take(out)
 }
 
+/// Whether a paragraph is set across columns (Span Columns over more than one).
+fn spans_columns(pp: &ParaProps) -> bool {
+    matches!(pp.span_columns, SpanColumns::Span(n) if n != 1)
+}
+
 /// The column a paragraph that starts at `cur` is first set in, across the columns it spans or in
 /// its first split column.
 fn paragraph_column(cols: &[Vec<Rect>], cur: &Cursor, pp: &ParaProps) -> Option<Rect> {
@@ -5062,6 +5104,12 @@ fn mark_keep_violations(doc: &Document, story: &Story, out: &mut ComposedStory) 
         }
     }
     let deleted = deleted_paras(story, &story.para_ranges());
+    // A table set across the columns sits in column 0 of its frame, below the columns above it: a
+    // paragraph kept with it is apart from it only when they are in different frames.
+    let apart = |n: usize, next: (usize, u32), end: (usize, u32)| {
+        let spans = story.para_table(n).is_some() && story.paras.get(n).is_some_and(|p| spans_columns(&doc.styles.resolve_para(p).0));
+        if spans { next.0 != end.0 } else { next != end }
+    };
     let mut bad: Vec<usize> = Vec::new();
     for (&pi, v) in &cols {
         let Some(pf) = story.paras.get(pi) else { continue };
@@ -5078,9 +5126,9 @@ fn mark_keep_violations(doc: &Document, story: &Story, out: &mut ComposedStory) 
         if pp.keep_with_next > 0
             && let Some(n) = next_visible_paragraph(story, &deleted, pi)
             && let (Some(end), Some(next)) = (v.last(), cols.get(&n))
-            && next
-                .first()
-                .is_some_and(|(c, lines)| *c != end.0 || (*lines < pp.keep_with_next as usize && next.len() > 1 && story.para_table(n).is_none()))
+            && next.first().is_some_and(|(c, lines)| {
+                apart(n, *c, end.0) || (*lines < pp.keep_with_next as usize && next.len() > 1 && story.para_table(n).is_none())
+            })
         {
             bad.push(pi);
         }
@@ -5398,6 +5446,13 @@ struct ParaInfo {
     keep_all: bool,
     keep_first: usize,
     keep_last: usize,
+}
+
+/// Whether a table placed from `start` (frame, column) ended at `dest` has moved on. A table set
+/// across the columns goes below them, in column 0 of its frame: it has moved on only when the
+/// frame changed.
+fn table_moved_on(spanning: bool, start: (usize, usize), dest: (usize, usize)) -> bool {
+    if spanning { dest.0 != start.0 } else { dest != start }
 }
 
 /// Whether the first body row of `table` has a start option.

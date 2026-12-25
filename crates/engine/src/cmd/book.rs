@@ -253,6 +253,19 @@ fn identity(path: &str) -> Result<std::path::PathBuf> {
     crate::io::canonicalize(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
+/// The open tab holding the file at `path`, the active one first.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_tab(s: &Session, path: &str) -> Option<usize> {
+    let target = identity(path).ok();
+    let holds = |i: &usize| {
+        s.documents()
+            .get(*i)
+            .and_then(|d| d.path.as_deref())
+            .is_some_and(|open| open == path || target.as_ref().is_some_and(|t| identity(open).is_ok_and(|open| &open == t)))
+    };
+    s.active_index().into_iter().chain(0..s.documents().len()).find(holds)
+}
+
 /// Membership of the active document in the open Book is independent of other chapters' availability.
 /// Inaccessible entries cannot establish membership; full collection still validates every entry.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1644,12 +1657,18 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"documents": n}))
         }),
         cmd!(noundo "book.openDocument", "Open Book Document", [], None,
-        "{index, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert|discard}} — open the chapter at this zero-based Book index, resolving its path relative to the Book file; the colour profile params as file.open takes them", has_book, |s, p| {
+        "{index, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert|discard}} — open the chapter at this zero-based Book index, resolving its path relative to the Book file; the colour profile params as file.open takes them. A chapter that is already open is switched to instead → {index}", has_book, |s, p| {
             let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
                 .ok_or_else(|| bad("book.openDocument", "`index` required"))?;
             let b = s.book.as_ref().ok_or_else(no_book)?;
             let stored = b.documents.get(index).ok_or_else(|| bad("book.openDocument", format!("no document {index}")))?;
             let path = chapter(b, stored)?;
+            // A second tab of the same file would be edited apart from the first.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(i) = open_tab(s, &path) {
+                s.set_active(i);
+                return Ok(json!({"index": i}));
+            }
             s.execute("file.open", &json!({"path": path, "askProfiles": p.get("askProfiles"), "profiles": p.get("profiles")}))
         }),
         cmd!(noundo "book.close", "Close Book", [], None, "{discard?: bool} — refused while the book has unsaved changes, unless discard closes it without saving them", has_book, |s, p| {
@@ -1979,6 +1998,31 @@ mod tests {
         assert_eq!(b.documents[b.style_source], "B");
         assert!(b.numbering_needs_update && b.modified);
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn opening_an_open_chapter_switches_to_its_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n).to_string_lossy().to_string();
+        let mut s = Session::new();
+        s.execute("book.new", &json!({"path": p("book.dcbook")})).unwrap();
+        for name in ["a.designcraft", "b.designcraft"] {
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("file.saveAs", &json!({"path": p(name)})).unwrap();
+            s.execute("book.add", &json!({"path": p(name)})).unwrap();
+            s.execute("file.close", &json!({})).unwrap();
+        }
+        s.execute("book.openDocument", &json!({"index": 0})).unwrap();
+        let first = s.doc().unwrap().uid;
+        s.execute("book.openDocument", &json!({"index": 0})).unwrap();
+        assert_eq!(s.documents().len(), 1);
+        s.execute("book.openDocument", &json!({"index": 1})).unwrap();
+        assert_eq!(s.documents().len(), 2);
+        // From another tab, the open chapter comes forward.
+        let r = s.execute("book.openDocument", &json!({"index": 0})).unwrap();
+        assert_eq!(r["index"], 0);
+        assert_eq!(s.documents().len(), 2);
+        assert_eq!(s.doc().unwrap().uid, first);
     }
 
     #[test]

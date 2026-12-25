@@ -27,6 +27,8 @@ pub(crate) struct PasteSwatches {
     names: HashSet<String>,
     /// Gradient swatches by definition (existing ones and those this paste made).
     gradients: Vec<(Gradient, String)>,
+    /// The number to try next after "Gradient": every name below it is taken.
+    gradient_next: usize,
 }
 
 impl PasteSwatches {
@@ -43,7 +45,7 @@ impl PasteSwatches {
                 _ => {}
             }
         }
-        Self { by_color, names: d.swatches.iter().map(|w| w.name.clone()).collect(), gradients }
+        Self { by_color, names: d.swatches.iter().map(|w| w.name.clone()).collect(), gradients, gradient_next: 1 }
     }
 
     fn push_hidden(&mut self, d: &mut Document, base: &str, value: SwatchValue) -> String {
@@ -73,12 +75,28 @@ impl PasteSwatches {
         name
     }
 
+    /// A free "Gradient" name. The search resumes where the last one was given out, so a paste of
+    /// many gradients doesn't rescan them all for each one.
+    fn gradient_name(&mut self) -> String {
+        let first = self.gradient_next.max(1);
+        // Of any `names.len() + 1` names, at most `names.len()` are taken: one in this range is free.
+        for i in first..=first.saturating_add(self.names.len()) {
+            let name = if i == 1 { "Gradient".to_string() } else { format!("Gradient {i}") };
+            if !self.names.contains(&name) {
+                self.gradient_next = i.saturating_add(1);
+                return name;
+            }
+        }
+        "Gradient".to_string()
+    }
+
     /// The gradient swatch holding `gradient`: an existing one, else a new unnamed one.
     pub(crate) fn gradient(&mut self, d: &mut Document, gradient: &Gradient) -> String {
         if let Some((_, name)) = self.gradients.iter().find(|(g, _)| g == gradient) {
             return name.clone();
         }
-        let name = self.push_hidden(d, "Gradient", SwatchValue::Gradient { gradient: gradient.clone() });
+        let base = self.gradient_name();
+        let name = self.push_hidden(d, &base, SwatchValue::Gradient { gradient: gradient.clone() });
         self.gradients.push((gradient.clone(), name.clone()));
         name
     }
