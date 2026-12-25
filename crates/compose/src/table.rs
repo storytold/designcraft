@@ -15,7 +15,7 @@ use designcraft_doc::{
 };
 use designcraft_geom::{Affine, Point, Rect};
 
-use crate::{ComposeOptions, ComposedStory, Cursor, Deco, DecoRole, FrameSpec, Line};
+use crate::{Above, Band, ComposeOptions, ComposedStory, Cursor, Deco, DecoRole, FrameSpec, Line};
 
 /// A cell placed in a frame (frame inner space).
 #[derive(Clone, Debug)]
@@ -702,7 +702,8 @@ fn unrepeat_at(out: &mut ComposedStory, at: Option<(usize, usize)>, rows: std::o
 /// rows. Its neighbour is where the table continues: the next column, or where the Start Row
 /// option `to` of the row after the fragment moves it (with the document, for page parity), past
 /// columns too short for the next fragment: `body` high, plus `header` where the header rows
-/// show there.
+/// show there. A table set across the columns (`spans`) goes on in the next frame, not the next
+/// column of a frame with several.
 fn footer_shows(
     o: &designcraft_doc::TableOptions,
     frames: &[FrameSpec],
@@ -710,13 +711,18 @@ fn footer_shows(
     cur: &Cursor,
     to: Option<(StartParagraph, &Document)>,
     (header, body): (f64, f64),
+    spans: bool,
 ) -> bool {
+    let spans_in = |c: &Cursor| spans && cols[c.fi].len() > 1;
     o.repeat_footer
         && (o.footer_break == Break::EveryColumn || {
             let mut next = cur.clone();
             match to {
                 Some((start, doc)) => next.start(start, cols, frames, doc),
-                None => next.next_column(cols),
+                None => {
+                    let spans = spans_in(&next);
+                    next_place(&mut next, cols, spans)
+                }
             }
             // A column too short for the next rows takes no fragment: the table goes on past it.
             let short = |c: &Cursor| {
@@ -724,7 +730,8 @@ fn footer_shows(
                 cols[c.fi].get(c.col.min(cols[c.fi].len().saturating_sub(1))).is_none_or(|&r| c.clip(r).height() + 0.01 < need)
             };
             while skip_path_frames(&mut next, frames) && !parted(frames, o.footer_break, cur.fi, Some(next.fi)) && short(&next) {
-                next.next_column(cols);
+                let spans = spans_in(&next);
+                next_place(&mut next, cols, spans);
             }
             parted(frames, o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
         })
@@ -792,7 +799,18 @@ pub(crate) fn place_table(
     if cur.fi >= frames.len() || table.nrows() == 0 || table.ncols() == 0 || !skip_path_frames(cur, frames) {
         return false;
     }
-    let col_rect = |cur: &Cursor| cur.clip(cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)]);
+    // A table in a paragraph set across the columns spans them, as text does: it goes below the
+    // deepest of the columns above it, moves on to the next frame, and the columns below start
+    // under it.
+    let spanning = crate::spans_columns(pp);
+    let spans_in = |cur: &Cursor| spanning && cols[cur.fi].len() > 1;
+    let col_rect = |cur: &Cursor| {
+        let base = cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)];
+        let col = cur.clip(base);
+        // A spanning table isn't held to the balanced bottom of the columns above it.
+        if spans_in(cur) { crate::span_rect(&cols[cur.fi], Rect::new(col.x0, col.y0, col.x1, base.y1), pp.span_columns) } else { col }
+    };
+    go_below_band(cur, out, pp, spans_in(cur));
     let mut col = col_rect(cur);
     // Column widths as set: a table wider than the measure overflows it, as in InDesign, instead
     // of being scaled down to fit, which wrapped text that fits its column, and in a row of fixed
@@ -903,7 +921,12 @@ pub(crate) fn place_table(
     let header = table.header_rows();
     let footer = table.footer_rows();
     let body_end = nr - footer;
-    let starts = row_starts(table, opts.table_depth);
+    // A row set to start in the next column starts in the next frame in a table set across the
+    // columns, as the table's paragraph does: its columns are the frame's.
+    let starts: Vec<StartParagraph> = row_starts(table, opts.table_depth)
+        .into_iter()
+        .map(|s| if spanning && s == StartParagraph::NextColumn { StartParagraph::NextFrame } else { s })
+        .collect();
     let keep_end = keep_groups(table, &starts, &group_end, body_end);
     let sum = |a: usize, b: usize| heights[a..b].iter().sum::<f64>();
     let footer_h = sum(body_end, nr);
@@ -912,8 +935,9 @@ pub(crate) fn place_table(
     // into it), as it measures text after the table from the table's bottom.
     let mut y = match cur.last_baseline {
         // A table's space after does not carry into a table directly below it (only the next table's
-        // space before counts).
-        Some(b) => b + if cur.after_table { 0.0 } else { cur.pending } + o.space_before,
+        // space before counts). Sub-columns above the table may end on different baselines: it
+        // starts at the lowest.
+        Some(b) => lowest_baseline(out, cur, b) + if cur.after_table { 0.0 } else { cur.pending } + o.space_before,
         None => col.y0,
     };
     // Table rows do not add story footnotes; cell-local notes are composed separately.
@@ -931,7 +955,7 @@ pub(crate) fn place_table(
         let here = cur.clone();
         let mut found = None;
         while found.is_none() {
-            cur.next_column(cols);
+            next_place(cur, cols, spans_in(cur));
             if !skip_path_frames(cur, frames) {
                 break;
             }
@@ -981,7 +1005,7 @@ pub(crate) fn place_table(
             *y += heights[r];
         }
     };
-    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None, (0.0, 0.0));
+    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None, (0.0, 0.0), spanning);
     // The fragment that ends the body shows the footer rows unless Skip Last hides them.
     let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
     // The footer rows of a fragment that ends before body row `next` (else the column's own
@@ -995,7 +1019,7 @@ pub(crate) fn place_table(
     let footer_before = |cur: &Cursor, next: usize, here: bool| {
         starts.get(next).filter(|_| next < body_end).map_or(here, |&start| {
             let to = (start != StartParagraph::Anywhere).then_some((start, doc));
-            footer_shows(o, frames, cols, cur, to, need(next))
+            footer_shows(o, frames, cols, cur, to, need(next), spanning)
         })
     };
     // The footer depth a fragment ending before row `end` keeps room for.
@@ -1085,7 +1109,7 @@ pub(crate) fn place_table(
             prev_fi = Some(cur.fi);
             first_frag = false;
         }
-        if move_on(cur, forced.take(), met_here.then(|| starts[r]), (cols, frames, doc)) {
+        if move_on(cur, forced.take(), met_here.then(|| starts[r]), spans_in(cur), (cols, frames, doc)) {
             started = Some(r);
         }
         if !land(cur, started.filter(|&s| s == r).map(|_| starts[r]), frames, doc) {
@@ -1136,7 +1160,77 @@ pub(crate) fn place_table(
     cur.last_descent = 0.0;
     cur.after_table = true;
     cur.pending = o.space_after;
+    start_band_below(cur, out, pp, pi, y, spans_in(cur));
     true
+}
+
+/// The lowest baseline above a table that follows baseline `b` in the cursor's column: sub-columns
+/// (Split Columns) above it end on baselines of their own, and the last one set need not be the
+/// lowest.
+fn lowest_baseline(out: &ComposedStory, cur: &Cursor, b: f64) -> f64 {
+    let above = out.frames[cur.fi].lines.get(cur.band.line0..).unwrap_or_default();
+    above.iter().filter(|l| l.column as usize == cur.col).map(|l| l.baseline).fold(b, f64::max)
+}
+
+/// A spanning table (`spans`) goes below the deepest of the columns above it, in the first column.
+fn go_below_band(cur: &mut Cursor, out: &ComposedStory, pp: &ParaProps, spans: bool) {
+    if !spans {
+        return;
+    }
+    // A table's space after does not carry into a table directly below it; the spanning
+    // paragraph's own space before, added here, does.
+    if std::mem::take(&mut cur.after_table) {
+        cur.pending = 0.0;
+    }
+    // The table starts at the lowest baseline in the columns, as any table after text does. A
+    // table's line has its baseline at its bottom, so this clears a table above too, even where
+    // text in another column reaches lower with its descenders.
+    let lowest = out.frames[cur.fi].lines.get(cur.band.line0..).unwrap_or_default().iter().map(|l| l.baseline).reduce(f64::max);
+    match lowest {
+        Some(baseline) => {
+            cur.col = 0;
+            cur.last_baseline = Some(baseline);
+            cur.last_descent = 0.0;
+            // As for spanning text: the space before a span adds to the space after the text above.
+            cur.pending += pp.space_before.max(pp.span_space_before);
+        }
+        // Right below another span (its band still empty): the paragraph's own space before.
+        None if cur.last_baseline.is_some() => cur.pending += pp.space_before,
+        None => {}
+    }
+}
+
+/// The columns below a spanning table (`spans`; paragraph `pi`, ending at `y`) start under it. As
+/// for spanning text, they all start the larger of the paragraph's space after and its span space
+/// after below it (plus the table's own space after); the paragraph's space after is added to
+/// this column's pending space once the table is placed.
+fn start_band_below(cur: &mut Cursor, out: &ComposedStory, pp: &ParaProps, pi: usize, y: f64, spans: bool) {
+    if !spans {
+        return;
+    }
+    let after = pp.space_after.max(pp.span_space_after);
+    cur.pending += after - pp.space_after;
+    let above = Above {
+        top: y,
+        baseline: y,
+        descent: 0.0,
+        reference: cur.last_reference,
+        aki_below: None,
+        ruby_below: None,
+        pending: cur.pending + pp.space_after,
+        grid_next: None,
+    };
+    cur.band = Band { para: pi + 1, line0: out.frames[cur.fi].lines.len(), above: Some(above), tail: None };
+}
+
+/// Moves a table on from a column that doesn't hold it: to the next column, or to the next frame
+/// for a table set across the columns (`spans`).
+fn next_place(cur: &mut Cursor, cols: &[Vec<Rect>], spans: bool) {
+    if spans {
+        cur.next_frame();
+    } else {
+        cur.next_column(cols);
+    }
 }
 
 /// Type on a path sets one line along the path, so a table never goes there: the cursor moves on
@@ -1165,20 +1259,22 @@ fn land(cur: &mut Cursor, met: Option<StartParagraph>, frames: &[FrameSpec], doc
 }
 
 /// Moves on from a column the next row didn't fit: as its start option asks (`forced`), else to
-/// the next column. A row whose start was already met (`met`, that option) still has to start on
-/// a page of the asked parity there, not on whatever frame comes next; past that, its start stays
-/// met. Returns whether the row's start is met where the cursor lands.
+/// the next column, or the next frame for a table set across the columns (`spans`). A row whose
+/// start was already met (`met`, that option) still has to start on a page of the asked parity
+/// there, not on whatever frame comes next; past that, its start stays met. Returns whether the
+/// row's start is met where the cursor lands.
 fn move_on(
     cur: &mut Cursor,
     forced: Option<StartParagraph>,
     met: Option<StartParagraph>,
+    spans: bool,
     (cols, frames, doc): (&[Vec<Rect>], &[FrameSpec], &Document),
 ) -> bool {
     if let Some(start) = forced {
         cur.start(start, cols, frames, doc);
         return true;
     }
-    cur.next_column(cols);
+    next_place(cur, cols, spans);
     if let Some(start) = met {
         cur.start_at_top(start, frames, doc);
     }
