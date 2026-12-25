@@ -4,6 +4,7 @@ use super::cell::{RowHeightMode, RowKind};
 use super::grid::CellRange;
 use super::story::append_story;
 use super::{Story, Table};
+use crate::StartParagraph;
 
 /// Most merged-cell owners one `split_cells` call splits.
 const MAX_SPLIT_OWNERS: usize = 1024;
@@ -172,8 +173,9 @@ impl Table {
             let row = self.rows[or].clone();
             self.insert_rows(or + 1, 1);
             self.rows[or].height = row.height / 2.0;
-            // Both halves keep the split row's height mode and header/body/footer role.
-            self.rows[or + 1] = Row { height: row.height / 2.0, ..row };
+            // Both halves keep the split row's height mode and header/body/footer role. Only the
+            // upper half keeps its Start Row option: the lower half follows it.
+            self.rows[or + 1] = Row { height: row.height / 2.0, start: StartParagraph::Anywhere, ..row };
             // insert_rows doesn't grow regions that end at the split row; everything else on it
             // spans the new row now.
             let mut regions: Vec<_> = self.regions();

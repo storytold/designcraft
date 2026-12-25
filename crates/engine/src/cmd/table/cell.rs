@@ -1,8 +1,15 @@
 use super::target::{clamp_selection, target};
 use super::{
-    CellRange, CellStroke, DiagonalLines, Document, Result, Session, StrokeType, Table, Value, VerticalJustification, bad, compose, json, ok,
-    str_param,
+    CellRange, CellStroke, DiagonalLines, Document, Result, RowHeightMode, Session, StrokeType, Table, Value, VerticalJustification, bad, compose,
+    json, ok, str_param,
 };
+use designcraft_doc::StartParagraph;
+
+/// Refuses an `edges` parameter that `table.setCell` would refuse (unknown names, none chosen),
+/// so a caller can check it before changing anything else.
+pub(crate) fn check_stroke_edges(v: Option<&Value>, cmd: &str) -> Result<()> {
+    EdgeSel::parse(v, cmd).map(|_| ())
+}
 
 /// Cell edges chosen for a stroke edit: the target range's four outer sides (physical left and
 /// right) and the lines between its rows and columns.
@@ -73,6 +80,141 @@ fn num_in(v: &Value, key: &str, lo: f64, hi: f64, cmd: &str) -> Result<Option<f6
     }
 }
 
+/// `true` or `false`, or an error naming `key`.
+fn bool_in(v: &Value, key: &str, cmd: &str) -> Result<Option<bool>> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(bad(cmd, format!("{key} must be true or false"))),
+    }
+}
+
+/// The largest cell inset, as in Cell Options.
+const MAX_INSET: f64 = 8640.0;
+
+/// An inset edit: the sides it sets (top, left, bottom, right). A number sets all four, `[t,l,b,r]` each, and
+/// `{top?,left?,bottom?,right?}` only the sides it names, so one side can be set on cells whose other sides differ.
+/// `None` when `key` is absent; `Some(None)` when it is null.
+fn insets_in(p: &Value, key: &str, cmd: &str) -> Result<Option<Option<[Option<f64>; 4]>>> {
+    let side = |x: &Value| match x.as_f64() {
+        Some(n) if n.is_finite() => Ok(n.clamp(0.0, MAX_INSET)),
+        _ => Err(bad(cmd, format!("{key} must be numbers"))),
+    };
+    let sides = match p.get(key) {
+        None => return Ok(None),
+        Some(Value::Null) => return Ok(Some(None)),
+        Some(n @ Value::Number(_)) => [Some(side(n)?); 4],
+        Some(Value::Array(a)) if a.len() == 4 => [Some(side(&a[0])?), Some(side(&a[1])?), Some(side(&a[2])?), Some(side(&a[3])?)],
+        Some(Value::Object(o)) => {
+            if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "top" | "left" | "bottom" | "right")) {
+                return Err(bad(cmd, format!("{key}: unknown side `{k}`; use top, left, bottom or right")));
+            }
+            let mut out = [None; 4];
+            for (i, name) in ["top", "left", "bottom", "right"].into_iter().enumerate() {
+                out[i] = match o.get(name) {
+                    None | Some(Value::Null) => None,
+                    Some(x) => Some(side(x)?),
+                };
+            }
+            out
+        }
+        Some(_) => return Err(bad(cmd, format!("{key} must be a number, [top, left, bottom, right] or {{top?, left?, bottom?, right?}}"))),
+    };
+    Ok(Some(Some(sides)))
+}
+
+/// `base` with the sides `edit` sets.
+fn edit_insets(mut base: [f64; 4], edit: &[Option<f64>; 4]) -> [f64; 4] {
+    for (b, e) in base.iter_mut().zip(edit) {
+        if let Some(v) = e {
+            *b = *v;
+        }
+    }
+    base
+}
+
+/// `rowOptions` of `table.setCell`: Cell Options › Rows and Columns for the target rows.
+struct RowEdit {
+    height: Option<f64>,
+    mode: Option<RowHeightMode>,
+    max_height: Option<f64>,
+    keep_with_next: Option<bool>,
+    start: Option<StartParagraph>,
+}
+
+impl RowEdit {
+    fn parse(v: &Value, cmd: &str) -> Result<RowEdit> {
+        if !v.is_object() {
+            return Err(bad(cmd, "rowOptions must be an object"));
+        }
+        let height = match v.get("height") {
+            None | Some(Value::Null) => None,
+            Some(h) => Some(h.as_f64().filter(|h| h.is_finite()).ok_or_else(|| bad(cmd, "rowOptions.height must be a number"))?.clamp(0.0, 10000.0)),
+        };
+        let mode = match v.get("mode") {
+            None | Some(Value::Null) => None,
+            Some(m) => Some(match m.as_str() {
+                Some("atLeast") => RowHeightMode::AtLeast,
+                Some("exactly") => RowHeightMode::Exactly,
+                _ => return Err(bad(cmd, format!("unknown mode `{}`", m.as_str().map_or_else(|| m.to_string(), str::to_owned)))),
+            }),
+        };
+        let max_height = match v.get("maxHeight") {
+            None | Some(Value::Null) => None,
+            Some(m) => match m.as_f64() {
+                Some(n) if n.is_finite() && (0.0..=10000.0).contains(&n) => Some(n),
+                _ => return Err(bad(cmd, "rowOptions.maxHeight must be a number from 0 to 10000")),
+            },
+        };
+        let start = match v.get("start") {
+            None | Some(Value::Null) => None,
+            Some(x) => Some(match x.as_str() {
+                Some("anywhere") => StartParagraph::Anywhere,
+                Some("nextColumn") => StartParagraph::NextColumn,
+                Some("nextFrame") => StartParagraph::NextFrame,
+                Some("nextPage") => StartParagraph::NextPage,
+                Some("nextOddPage") => StartParagraph::NextOddPage,
+                Some("nextEvenPage") => StartParagraph::NextEvenPage,
+                _ => return Err(bad(cmd, format!("unknown start `{}`", x.as_str().map_or_else(|| x.to_string(), str::to_owned)))),
+            }),
+        };
+        Ok(RowEdit { height, mode, max_height, keep_with_next: bool_in(v, "keepWithNext", cmd)?, start })
+    }
+
+    fn apply(&self, row: &mut designcraft_doc::Row) {
+        if let Some(h) = self.height {
+            row.height = h;
+        }
+        if let Some(m) = self.mode {
+            row.mode = m;
+        }
+        if let Some(m) = self.max_height {
+            row.max_height = m;
+        }
+        if let Some(k) = self.keep_with_next {
+            row.keep_with_next = k;
+        }
+        if let Some(s) = self.start {
+            row.start = s;
+        }
+    }
+}
+
+/// `columnOptions` of `table.setCell`: the target columns' width.
+fn column_width_in(p: &Value, cmd: &str) -> Result<Option<f64>> {
+    let Some(v) = p.get("columnOptions").filter(|v| !v.is_null()) else { return Ok(None) };
+    if !v.is_object() {
+        return Err(bad(cmd, "columnOptions must be an object"));
+    }
+    match v.get("width") {
+        None | Some(Value::Null) => Ok(None),
+        Some(w) => {
+            let w = w.as_f64().filter(|w| w.is_finite()).ok_or_else(|| bad(cmd, "columnOptions.width must be a number"))?;
+            Ok(Some(w.clamp(3.0, 10000.0)))
+        }
+    }
+}
+
 /// A swatch of the document (or [None]), or an error naming `key`.
 fn swatch_in(doc: &Document, v: &Value, keys: &[&str], cmd: &str) -> Result<Option<String>> {
     let Some((key, x)) = keys.iter().find_map(|k| v.get(*k).filter(|x| !x.is_null()).map(|x| (*k, x))) else { return Ok(None) };
@@ -106,6 +248,8 @@ impl StrokeEdit {
             gap_color: swatch_in(doc, v, &["gapColor", "gapSwatch"], cmd)?,
             gap_tint: num_in(v, "gapTint", 0.0, 1.0, cmd)?.map(|t| t as f32),
             kind: None,
+            overprint: bool_in(v, "overprint", cmd)?,
+            gap_overprint: bool_in(v, "gapOverprint", cmd)?,
         };
         let mut scaled_dashes = false;
         match v.get("type") {
@@ -261,14 +405,23 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.doc()?.doc;
     let fill = swatch_in(doc, p, &["fill"], ID)?;
     let tint = num_in(p, "tint", 0.0, 1.0, ID)?.map(|t| t as f32);
-    let insets: Option<[f64; 4]> = match p.get("insets") {
-        Some(Value::Number(n)) => n.as_f64().map(|v| [v.max(0.0); 4]),
-        Some(Value::Array(a)) if a.len() == 4 => {
-            let v: Vec<f64> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).max(0.0)).collect();
-            Some([v[0], v[1], v[2], v[3]])
-        }
-        _ => None,
+    let fill_overprint = bool_in(p, "fillOverprint", ID)?;
+    let clip_text = bool_in(p, "clipText", ID)?;
+    let clip_graphic = bool_in(p, "clipGraphic", ID)?;
+    // Null insets change nothing; null graphic insets follow the text insets again.
+    let insets = insets_in(p, "insets", ID)?.flatten();
+    let graphic_insets = insets_in(p, "graphicInsets", ID)?;
+    let paragraph_spacing_limit = num_in(p, "paragraphSpacingLimit", 0.0, MAX_INSET, ID)?;
+    let rows = match p.get("rowOptions").filter(|v| !v.is_null()) {
+        Some(v) => Some(RowEdit::parse(v, ID)?),
+        None => None,
     };
+    if rows.as_ref().is_some_and(|r| r.start.is_some_and(|v| v != StartParagraph::Anywhere))
+        && !doc.story(g.story).is_some_and(|st| st.takes_row_start(g.table))
+    {
+        return Err(bad(ID, super::sizing::NESTED_START_ROW));
+    }
+    let column_width = column_width_in(p, ID)?;
     let vj = match str_param(p, "vj").or_else(|| str_param(p, "verticalJustification")) {
         Some("top") => Some(VerticalJustification::Top),
         Some("center") => Some(VerticalJustification::Center),
@@ -278,8 +431,7 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let (first_baseline, first_baseline_min) = first_baseline_params(p, ID)?;
-    // Cell Options › Text › Rotation. The value is kept and written back to IDML; only 0 is
-    // composed so far, which the IDML import reports (#1468).
+    // Cell Options › Text › Rotation.
     let rotation = match p.get("rotation").filter(|v| !v.is_null()) {
         Some(v) => match v.as_f64().map(|d| d.rem_euclid(360.0)) {
             Some(d) if d == 0.0 || d == 90.0 || d == 180.0 || d == 270.0 => Some(d),
@@ -349,8 +501,26 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(ti) = tint {
                 cell.fill_tint = ti;
             }
-            if let Some(i) = insets {
-                cell.insets = i;
+            if let Some(o) = fill_overprint {
+                cell.fill_overprint = o;
+            }
+            if let Some(i) = &insets {
+                cell.insets = edit_insets(cell.insets, i);
+            }
+            // An edit that names no side leaves a cell that follows its text insets following them.
+            match &graphic_insets {
+                Some(Some(i)) if i.iter().any(Option::is_some) => cell.graphic_insets = Some(edit_insets(cell.graphic_box_insets(), i)),
+                Some(None) => cell.graphic_insets = None,
+                _ => {}
+            }
+            if let Some(c) = clip_text {
+                cell.clip_text = c;
+            }
+            if let Some(c) = clip_graphic {
+                cell.clip_graphic = c;
+            }
+            if let Some(l) = paragraph_spacing_limit {
+                cell.paragraph_spacing_limit = l;
             }
             if let Some(v) = vj {
                 cell.vj = v;
@@ -389,21 +559,27 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Keep both copies of unmerged shared boundaries consistent, including in RTL tables.
         mirror_edited_cell_edges(t, rg, (nr, nc, rtl), stroke.as_ref(), &edited, &owners);
+        // Row and column options apply to the grid rows and columns of the target range.
+        if let Some(edit) = &rows {
+            t.rows.iter_mut().take(rg.r1.saturating_add(1)).skip(rg.r0).for_each(|row| edit.apply(row));
+        }
+        if let Some(w) = column_width {
+            t.columns.iter_mut().take(rg.c1.saturating_add(1)).skip(rg.c0).for_each(|col| col.width = w);
+        }
     };
     // When every value already matches the target cells, the document is left as it is and no
     // undo step is recorded.
-    let current = s.doc()?.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let current = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let mut edited_table = Table::clone(current);
     apply(&mut edited_table);
-    if edited_table == **current {
+    if edited_table == *current {
         return ok();
     }
     // The edited copy takes the table's place, so the table is not copied a second time.
     s.edit(|d, sel| {
-        let st = d.story_mut(g.story).ok_or_else(|| bad(ID, "no story"))?;
+        let st = d.story_mut(g.story).and_then(|st| st.table_host_mut(g.table)).ok_or_else(|| bad(ID, "no table"))?;
         let t = st.tables.get_mut(&g.table).ok_or_else(|| bad(ID, "no table"))?;
         *t = std::sync::Arc::new(edited_table);
-        st.rev = st.rev.wrapping_add(1);
         clamp_selection(d, sel);
         ok()
     })
@@ -416,7 +592,7 @@ pub(super) fn get_cell_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, ID)?;
     let edges = EdgeSel::parse(p.get("edges"), ID)?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let owners = t.owners();
     let outline = t.expand_range(g.range);
     let rtl = t.options.direction == designcraft_doc::TextDirection::RightToLeft;
@@ -428,8 +604,8 @@ pub(super) fn get_cell_stroke(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    let keys = ["weight", "color", "tint", "type", "gapColor", "gapTint"];
-    let mut stroke: [Option<Value>; 6] = Default::default();
+    let keys = ["weight", "color", "tint", "type", "gapColor", "gapTint", "overprint", "gapOverprint"];
+    let mut stroke: [Option<Value>; 8] = Default::default();
     let (mut fill, mut fill_tint) = (None, None);
     // Each drawn edge once: a shared edge is a side of both its cells.
     let mut seen = std::collections::HashSet::new();
@@ -447,7 +623,16 @@ pub(super) fn get_cell_stroke(s: &mut Session, p: &Value) -> Result<Value> {
                     continue;
                 }
                 let e = side.stroke;
-                let values = [json!(e.weight), json!(e.color), json!(e.tint), json!(e.kind), json!(e.gap_color), json!(e.gap_tint)];
+                let values = [
+                    json!(e.weight),
+                    json!(e.color),
+                    json!(e.tint),
+                    json!(e.kind),
+                    json!(e.gap_color),
+                    json!(e.gap_tint),
+                    json!(e.overprint),
+                    json!(e.gap_overprint),
+                ];
                 for (slot, v) in stroke.iter_mut().zip(values) {
                     merge(slot, v);
                 }
@@ -470,15 +655,25 @@ pub(super) fn get_cell_diagonal(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.getCellDiagonal";
     let g = target(s, p, ID)?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
-    let keys = ["lines", "weight", "color", "tint", "type", "gapColor", "gapTint", "inFront"];
-    let mut slots: [Option<Value>; 8] = Default::default();
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let keys = ["lines", "weight", "color", "tint", "type", "gapColor", "gapTint", "overprint", "gapOverprint", "inFront"];
+    let mut slots: [Option<Value>; 10] = Default::default();
     for (r, c) in t.selected_owners(g.range) {
         let Some(cell) = t.cell(r, c) else { continue };
         let d = &cell.diagonal;
         let e = &d.stroke;
-        let values =
-            [json!(d.lines), json!(e.weight), json!(e.color), json!(e.tint), json!(e.kind), json!(e.gap_color), json!(e.gap_tint), json!(d.in_front)];
+        let values = [
+            json!(d.lines),
+            json!(e.weight),
+            json!(e.color),
+            json!(e.tint),
+            json!(e.kind),
+            json!(e.gap_color),
+            json!(e.gap_tint),
+            json!(e.overprint),
+            json!(e.gap_overprint),
+            json!(d.in_front),
+        ];
         for (slot, v) in slots.iter_mut().zip(values) {
             match slot {
                 None => *slot = Some(v),
@@ -495,6 +690,100 @@ pub(super) fn get_cell_diagonal(s: &mut Session, p: &Value) -> Result<Value> {
     out.insert("table".into(), json!(g.table));
     out.insert("rows".into(), json!([g.range.r0, g.range.r1]));
     out.insert("cols".into(), json!([g.range.c0, g.range.c1]));
+    Ok(Value::Object(out))
+}
+
+/// One value per key, or null once two cells, rows or columns disagree.
+#[derive(Default)]
+struct Merged(serde_json::Map<String, Value>);
+
+impl Merged {
+    fn add(&mut self, k: &str, v: Value) {
+        match self.0.get_mut(k) {
+            None => {
+                self.0.insert(k.into(), v);
+            }
+            Some(cur) if *cur != v => *cur = Value::Null,
+            _ => {}
+        }
+    }
+
+    fn take(&mut self, k: &str) -> Value {
+        self.0.remove(k).unwrap_or(Value::Null)
+    }
+}
+
+/// Cell Options for the target cells, their rows and their columns; values that differ are null, each inset side on its
+/// own. `graphicInsets` are the insets of a graphic cell's content box (the text insets where none are set), `overset`
+/// counts the target cells the composed story marks overset, and `graphicCells` the target graphic cells. The result
+/// also names the target cells (`story`, `table`, `rows`, `cols`).
+pub(super) fn get_cell_options(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "table.getCellOptions";
+    let g = target(s, p, ID)?;
+    let st = s.doc()?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let rg = g.range;
+    let owners = t.selected_owners(rg);
+    let mut m = Merged::default();
+    let sides = ["top", "left", "bottom", "right"];
+    let mut graphic_cells = 0;
+    for &(r, c) in &owners {
+        let Some(cell) = t.cell(r, c) else { continue };
+        graphic_cells += usize::from(cell.graphic.is_some());
+        for (i, side) in sides.iter().enumerate() {
+            m.add(&format!("inset.{side}"), json!(cell.insets[i]));
+            m.add(&format!("graphicInset.{side}"), json!(cell.graphic_box_insets()[i]));
+        }
+        m.add("vj", json!(cell.vj));
+        m.add("paragraphSpacingLimit", json!(cell.paragraph_spacing_limit));
+        m.add("firstBaseline", json!(cell.first_baseline));
+        m.add("firstBaselineMin", json!(cell.first_baseline_min));
+        m.add("rotation", json!(cell.rotation));
+        m.add("clipText", json!(cell.clip_text));
+        m.add("clipGraphic", json!(cell.clip_graphic));
+        m.add("fill", json!(cell.fill));
+        m.add("fillTint", json!(cell.fill_tint));
+        m.add("fillOverprint", json!(cell.fill_overprint));
+    }
+    for row in t.rows.iter().take(rg.r1.saturating_add(1)).skip(rg.r0) {
+        m.add("rowHeight", json!(row.height));
+        m.add("rowMode", json!(row.mode));
+        m.add("maxHeight", json!(row.max_height));
+        m.add("keepWithNext", json!(row.keep_with_next));
+        m.add("start", json!(row.start));
+    }
+    for col in t.columns.iter().take(rg.c1.saturating_add(1)).skip(rg.c0) {
+        m.add("columnWidth", json!(col.width));
+    }
+    let cs = s.cache.get(&st.doc, g.story, None);
+    let overset = super::options::overset_owners(&cs, t).iter().filter(|cell| owners.contains(cell)).count();
+    let insets: Vec<Value> = sides.iter().map(|side| m.take(&format!("inset.{side}"))).collect();
+    let graphic_insets: Vec<Value> = sides.iter().map(|side| m.take(&format!("graphicInset.{side}"))).collect();
+    let mut out = m.0;
+    out.insert("insets".into(), json!(insets));
+    out.insert("graphicInsets".into(), json!(graphic_insets));
+    // Every cell key is named, also where no target cell was read.
+    let cell_keys = [
+        "vj",
+        "paragraphSpacingLimit",
+        "firstBaseline",
+        "firstBaselineMin",
+        "rotation",
+        "clipText",
+        "clipGraphic",
+        "fill",
+        "fillTint",
+        "fillOverprint",
+    ];
+    for k in cell_keys {
+        out.entry(k).or_insert(Value::Null);
+    }
+    out.insert("graphicCells".into(), json!(graphic_cells));
+    out.insert("overset".into(), json!(overset));
+    out.insert("story".into(), json!(g.story.0));
+    out.insert("table".into(), json!(g.table));
+    out.insert("rows".into(), json!([rg.r0, rg.r1]));
+    out.insert("cols".into(), json!([rg.c0, rg.c1]));
     Ok(Value::Object(out))
 }
 

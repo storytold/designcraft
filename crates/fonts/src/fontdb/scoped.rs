@@ -113,12 +113,20 @@ impl ScopedFonts<'_> {
             // back to their open-source counterparts: Source Han / Noto CJK are Adobe-Google's,
             // Source Serif / Sans are Adobe's own answers to Minion and Myriad. 明朝 (Japanese
             // serif) is matched here, before the Chinese 宋 arm below, which therefore no longer
-            // needs it.
-            _ if family.contains("明朝") || (lower.starts_with("koz") && lower.contains("min")) || lower.starts_with("ryumin") => {
-                &["Source Han Serif JP", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "BIZ UDMincho", "MS Mincho"]
-            }
+            // needs it. After the open-source faces come the system's own Japanese ones, the Mac's
+            // as the Japanese fallback chain lists them, so a missing 小塚 face stays Japanese.
+            _ if family.contains("明朝") || (lower.starts_with("koz") && lower.contains("min")) || lower.starts_with("ryumin") => &[
+                "Source Han Serif JP",
+                "Noto Serif JP",
+                "Noto Serif CJK JP",
+                "Hiragino Mincho ProN",
+                "YuMincho",
+                "Yu Mincho",
+                "BIZ UDMincho",
+                "MS Mincho",
+            ],
             _ if family.contains("ゴシック") || lower.starts_with("koz") || lower.starts_with("gothicbbb") => {
-                &["Source Han Sans JP", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "BIZ UDPGothic", "MS Gothic"]
+                &["Source Han Sans JP", "Noto Sans JP", "Noto Sans CJK JP", "Hiragino Sans", "Yu Gothic", "BIZ UDPGothic", "MS Gothic"]
             }
             _ if lower.starts_with("minion") => &["Source Serif 4", "Source Serif Pro", "Liberation Serif"],
             _ if lower.starts_with("myriad") => &["Source Sans 3", "Source Sans Pro", "Liberation Sans"],
