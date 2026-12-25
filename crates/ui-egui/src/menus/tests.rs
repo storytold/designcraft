@@ -2861,7 +2861,16 @@ fn the_text_menu_goes_back_to_a_notes_reference_only_from_the_note() {
 #[test]
 fn context_menus_hold_commands_and_menu_bar_submenus() {
     let tree = menu_tree();
-    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_GRAPHIC, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_NOTE_REFERENCES, CONTEXT_CANVAS] {
+    for entries in [
+        CONTEXT_OBJECT,
+        CONTEXT_FITTING,
+        CONTEXT_GRAPHIC,
+        CONTEXT_OBJECT_TAIL,
+        CONTEXT_TEXT_FRAME,
+        CONTEXT_TEXT,
+        CONTEXT_NOTE_REFERENCES,
+        CONTEXT_CANVAS,
+    ] {
         for path in entries.iter().filter_map(|e| e.strip_prefix("menu:")) {
             assert!(menu_bar_submenu(&tree, path).is_some(), "no menu bar submenu {path}");
         }
