@@ -5540,6 +5540,29 @@ fn the_empty_last_paragraph_keeps_its_own_format() {
     }
 }
 
+/// The Return before it and the deleted text in it have different sizes: the empty last paragraph keeps the one it was saved
+/// with, whichever of the two that is.
+#[test]
+fn the_empty_last_paragraph_keeps_its_format_next_to_deleted_text_of_another_size() {
+    let psr = r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">"#;
+    let range = |size: u32| format!(r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" PointSize="{size}">"#);
+    let deleted = r#"<Change Self="c1" ChangeType="DeletedText"><Content>old</Content></Change>"#;
+    for own in [40_u32, 60, 20] {
+        let saved = tracked_story(&format!(
+            "{psr}{}<Content>Head</Content><Br/></CharacterStyleRange></ParagraphStyleRange>{psr}{}{deleted}</CharacterStyleRange>{}</CharacterStyleRange></ParagraphStyleRange>",
+            range(40),
+            range(60),
+            range(own)
+        ));
+        let d = import_idml_with(&fixture_with_story(&saved), &|_| None).unwrap();
+        let back = import_idml(&export_idml(&d)).unwrap();
+        for st in [d.stories.values().next().unwrap(), back.stories.values().next().unwrap()] {
+            assert_eq!(st.text, "Head\nold");
+            assert_eq!(st.mark_format(st.text.len()).over.size, Some(f64::from(own)), "saved with {own} pt");
+        }
+    }
+}
+
 #[test]
 fn tracked_deleted_text_takes_no_room_and_round_trips() {
     let psr = r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">"#;
