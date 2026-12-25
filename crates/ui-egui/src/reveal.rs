@@ -4,7 +4,7 @@
 //!
 //! The engine says what to show ([`designcraft_engine::cmd::link_reveal_target`]); showing it is
 //! the host's job, through [`crate::Services::reveal`] (the desktop app installs
-//! [`system_reveal`]; the browser build has none, so the command is disabled there and tests
+//! [`system_reveal`], which hands a later failure back to the host for its status line; the browser build has none, so the command is disabled there and tests
 //! never start a process). [`reveal_commands`] builds the processes for each platform without
 //! starting them.
 
@@ -163,9 +163,11 @@ pub fn reveal_commands(os: Os, path: &Path, select: bool) -> Result<Vec<Process>
 
 /// Shows `path` in the file manager: the desktop host's [`crate::Services::reveal`]. The
 /// processes are started and waited for on their own thread, so the frame never waits. The
-/// errors are the detail the caller puts after "couldn't show …".
+/// errors it returns are the detail the caller puts after "couldn't show …". When every process
+/// fails later, on that thread, `on_failure` gets the detail instead (the host puts it on the
+/// status line), and it is logged.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn system_reveal(path: &Path, select: bool) -> Result<(), String> {
+pub fn system_reveal(path: &Path, select: bool, on_failure: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
     use std::process::{Command, Stdio};
     let commands = reveal_commands(Os::current(), path, select)?;
     let shown = path.display().to_string();
@@ -182,6 +184,7 @@ pub fn system_reveal(path: &Path, select: bool) -> Result<(), String> {
                 }
             }
             log::warn!("couldn't show {shown} in the file manager");
+            on_failure("no file manager showed it".into());
         })
         .map(|_| ())
         .map_err(|e| e.to_string())

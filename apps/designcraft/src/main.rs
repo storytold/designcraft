@@ -304,7 +304,17 @@ fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
         #[cfg(target_os = "macos")]
         applications: Some(Box::new(open_with::applications)),
         // Links › Reveal in Finder (Explorer, the file manager).
-        reveal: Some(Box::new(designcraft_ui_egui::reveal::system_reveal)),
+        // A failure after the command returned goes to the status line, as `open_path`'s does.
+        reveal: Some(Box::new({
+            let (ctx, failures) = (ctx.clone(), failures.clone());
+            move |path: &std::path::Path, select: bool| {
+                let (ctx, failures, shown) = (ctx.clone(), failures.clone(), path.display().to_string());
+                designcraft_ui_egui::reveal::system_reveal(path, select, move |detail| {
+                    failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!("couldn't show {shown}: {detail}"));
+                    ctx.request_repaint();
+                })
+            }
+        })),
         open_path: Some(Box::new(move |path: &std::path::Path, reveal: bool| open_path(path, reveal, &failures, &ctx))),
         #[cfg(target_os = "macos")]
         pointer: Some(Box::new(pointer::screen_position)),

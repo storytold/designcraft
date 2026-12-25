@@ -1,7 +1,9 @@
 //! Link badges: a small mark at the top-left corner of a graphic frame whose linked file changed
 //! (an amber triangle with `!`) or is missing (a red octagon with `?`), as the reference app marks
 //! them. Clicking a modified badge updates the graphic (one undo step); clicking a missing one
-//! asks for the file to relink to. The badge stays the same size on screen at any zoom.
+//! asks for the file to relink to, as the Links panel's Relink… does (its start folder, and the
+//! other missing graphics beside the new file with Search for Missing Links in the Chosen Folder
+//! on). The badge stays the same size on screen at any zoom.
 //!
 //! They show with the frame edges and View › Extras › Show Link Badge (hiding either hides them)
 //! and not in the preview screen modes, exports or prints: they are drawn over the canvas, never rendered into
@@ -160,7 +162,8 @@ pub(crate) fn activate(app: &mut DesignApp, b: Badge) {
         LinkState::Modified => {
             crate::link_watch::update_one(app, b.asset);
         }
-        LinkState::Missing => crate::panels::properties::relink(app, serde_json::json!({ "asset": b.asset, "path": null })),
+        // As the Links panel's Relink…: the start folder, the remembered pick and the search beside the new file.
+        LinkState::Missing => crate::panels::properties::relink_link(app, b.asset, false),
         _ => {}
     }
 }

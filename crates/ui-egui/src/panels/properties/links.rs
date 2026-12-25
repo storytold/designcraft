@@ -188,25 +188,6 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
     });
 }
 
-/// Relink…: asks for the file, then relinks `target` (`{asset}` or `{story}`) to it. A browser hands
-/// over the chosen file's bytes, not a path: they arrive through the inbox.
-pub fn relink(app: &mut DesignApp, target: Value) {
-    if app.services.open_async.is_some() {
-        match target["asset"].as_u64() {
-            Some(aid) => app.request_files(&format!("relink:{aid}")),
-            None => app.status(crate::i18n::tr(&app.ui.language, "A linked text file can't be relinked in the browser")),
-        }
-        return;
-    }
-    let asked = app.ask_open("relink", Bound::Document, move |app, path| {
-        let _ = app.run("links.relink", crate::app::file_dialogs::with_path(&target, "path", path));
-        Ok(Value::Null)
-    });
-    if let Err(e) = asked {
-        app.status_error("Relink", e);
-    }
-}
-
 /// What a Link Options row asked for.
 enum LinkOption {
     /// Relink File Extension… for the graphic.
@@ -311,8 +292,8 @@ fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
 /// `is_text`), starting where Preferences › File Handling › Default Relink Folder says. With Link
 /// Options › Search for Missing Links in the Chosen Folder on, a graphic's relink also relinks the
 /// other missing graphics found beside the new file (`findOthers`), and the status line says how
-/// many.
-pub(super) fn relink_link(app: &mut DesignApp, aid: u64, is_text: bool) {
+/// many. The Links panel's Relink… and a missing graphic's badge on the canvas both come here.
+pub(crate) fn relink_link(app: &mut DesignApp, aid: u64, is_text: bool) {
     let mut target = if is_text { json!({"story": aid}) } else { json!({"asset": aid}) };
     if !is_text && app.ui.relink_search_folder {
         target["findOthers"] = json!(true);
