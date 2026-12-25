@@ -95,8 +95,7 @@ fn qr_code(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     let id = ItemId(d.alloc());
                     let code = qr_item(id, it.layer, &text, it.inner_bounds(), &color).map_err(|e| bad(ID, e))?;
-                    let f = d.item_mut(t).ok_or(designcraft_doc::DocError::NoItem(t))?;
-                    f.content = Content::Group { items: vec![std::sync::Arc::new(code)] };
+                    d.replace_content(t, Content::Group { items: vec![std::sync::Arc::new(code)] })?;
                     t
                 }
             }

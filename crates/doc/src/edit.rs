@@ -282,6 +282,23 @@ impl Document {
     /// stories that lose their last frame are deleted.
     pub fn remove_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
         let removed = self.take_item(id)?;
+        self.leave_threads(&removed)?;
+        Ok(removed)
+    }
+
+    /// Put `content` into item `id` in place of what the item holds, which goes as
+    /// [`Document::remove_item`] removes items: text frames (the item itself, or ones pasted into
+    /// it) leave their threads, and stories that lose their last frame are deleted.
+    pub fn replace_content(&mut self, id: ItemId, content: Content) -> Result<()> {
+        let it = self.item_mut(id).ok_or(DocError::NoItem(id))?;
+        let before = it.clone();
+        it.content = content;
+        self.leave_threads(&before)
+    }
+
+    /// Take the text frames of `removed` (the item and its descendants) out of their stories'
+    /// threads, and delete the stories left without a frame.
+    fn leave_threads(&mut self, removed: &Item) -> Result<()> {
         let mut frames = Vec::new();
         removed.walk(&mut |i| {
             if let Some(t) = i.text_frame() {
@@ -298,7 +315,7 @@ impl Document {
                 self.stories.remove(&sid);
             }
         }
-        Ok(removed)
+        Ok(())
     }
 
     /// The column direction a new story starts with: right to left in a document whose binding is

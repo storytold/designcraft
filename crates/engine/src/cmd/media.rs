@@ -30,9 +30,8 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
         let aid = d.add_asset(Asset { id: fresh, ..asset });
         let id = match target {
             Some(fid) => {
-                let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
-                let r = it.inner_bounds();
-                it.content = Content::Graphic(Graphic {
+                let r = d.item(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?.inner_bounds();
+                let content = Content::Graphic(Graphic {
                     transparency: Default::default(),
                     layer_options: None,
                     asset: aid,
@@ -46,6 +45,8 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                     fill: Default::default(),
                     color: None,
                 });
+                d.replace_content(fid, content)?;
+                let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
                 it.media = Some(MediaOptions { controls: true, ..Default::default() });
                 fid
             }
