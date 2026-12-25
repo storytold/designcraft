@@ -5,7 +5,7 @@ use flo_curves::bezier::path::{GraphPath, PathLabel, SimpleBezierPath, path_add,
 use flo_curves::geo::Coord2;
 
 use crate::path::{Anchor, AnchorKind, PathData, SubPath};
-use crate::{BezPath, ParamCurve, Point};
+use crate::{BezPath, CubicBez, ParamCurve, Point, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -92,14 +92,129 @@ fn from_flo(paths: &[SimpleBezierPath]) -> PathData {
     PathData::new(subpaths)
 }
 
+/// Why [`combine`] made no path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CombineError {
+    /// The operation leaves no area.
+    #[error("the shapes don't overlap: nothing is left")]
+    NothingLeft,
+    /// Two outlines cross more than [`COMBINE_MAX_CROSSINGS`] times, or have so many points that
+    /// counting them takes more than `COMBINE_MAX_TESTS`.
+    #[error("the shapes are too dense to combine: their outlines have too many crossings or points. Simplify them first")]
+    TooDense,
+    /// A point or handle is infinite or not a number, on which flo_curves can loop forever.
+    #[error("a shape has a point that is not a finite number")]
+    NotFinite,
+}
+
+/// The most times two outlines may cross for [`combine`] to combine them. Denser ones take
+/// flo_curves seconds to minutes, and it can panic on them: of pairs of many-pointed stars, the
+/// first to do so crossed 4892 times. A grid of 31 by 31 bars (3844 crossings) still combines.
+pub const COMBINE_MAX_CROSSINGS: usize = 4000;
+
+/// The most pairs of curves, and of the ends of their chords, [`combine`] tests to count the crossings
+/// of two outlines (about a second in a release build). flo_curves compares the same pairs of
+/// curves, and takes many times as long on them.
+const COMBINE_MAX_TESTS: usize = 100_000_000;
+
+/// What [`combine`] refuses to go past in one boolean of two outlines.
+#[derive(Clone, Copy)]
+struct Limits {
+    crossings: usize,
+    tests: usize,
+}
+
+impl Limits {
+    /// An error when the outlines `a` and `b` are past the limits. Only crossings of one with the
+    /// other count, as flo_curves' booleans look for no others. The work stops at either limit.
+    fn check(self, a: &[SimpleBezierPath], b: &[SimpleBezierPath]) -> Result<(), CombineError> {
+        let (a, b) = (pieces(a), pieces(b));
+        let widest = b.iter().map(|p| p.bounds.width()).fold(0.0, f64::max);
+        let (mut crossings, mut tests) = (0, 0);
+        for pa in &a {
+            // `b` is sorted by its least x: skip what ends before `pa`, stop at what starts after it.
+            let from = b.partition_point(|pb| pb.bounds.x0 < pa.bounds.x0 - widest);
+            for pb in b[from..].iter().take_while(|pb| pb.bounds.x0 <= pa.bounds.x1) {
+                let near = pa.bounds.y0 <= pb.bounds.y1 && pb.bounds.y0 <= pa.bounds.y1;
+                tests += if near { pa.points.len() * pb.points.len() } else { 1 };
+                if near {
+                    crossings += pa.crossings(pb);
+                }
+                if tests > self.tests || crossings > self.crossings {
+                    return Err(CombineError::TooDense);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How many chords stand for a curve when its crossings are counted: a fixed number, so that a huge
+/// curve takes no more than a small one.
+const CHORDS_PER_CURVE: u32 = 16;
+
+/// One curve of an outline as the ends of its chords, with the box around its control points.
+struct Piece {
+    bounds: Rect,
+    points: Vec<Point>,
+}
+
+impl Piece {
+    fn new(curve: CubicBez) -> Piece {
+        let straight = curve.p1 == curve.p0 && curve.p2 == curve.p3;
+        let chords = if straight { 1 } else { CHORDS_PER_CURVE };
+        Piece {
+            bounds: Rect::from_points(curve.p0, curve.p3).union_pt(curve.p1).union_pt(curve.p2),
+            points: (0..=chords).map(|i| curve.eval(f64::from(i) / f64::from(chords))).collect(),
+        }
+    }
+
+    /// How many times the chords of the two pieces cross.
+    fn crossings(&self, other: &Piece) -> usize {
+        self.points.windows(2).map(|a| other.points.windows(2).filter(|b| edges_cross(edge_sides(a[0], a[1], b[0], b[1]))).count()).sum()
+    }
+}
+
+/// Every curve of `paths`, sorted by its least x.
+fn pieces(paths: &[SimpleBezierPath]) -> Vec<Piece> {
+    let p = |c: &Coord2| Point::new(c.0, c.1);
+    let mut out = Vec::new();
+    for (start, curves) in paths {
+        let mut from = p(start);
+        for (c1, c2, end) in curves {
+            out.push(Piece::new(CubicBez::new(from, p(c1), p(c2), p(end))));
+            from = p(end);
+        }
+    }
+    out.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+    out
+}
+
 /// Unions of more shapes than this combine in pairs; up to it each is added in turn (as always).
 const BALANCED_UNION_FROM: usize = 16;
 
-/// Combine `shapes` (back to front, all in one coordinate space). `None` when nothing is left.
-pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
+/// Combine `shapes` (back to front, all in one coordinate space).
+///
+/// The limit on crossings keeps the densest art from flo_curves, not everything it can panic on. It
+/// sorts the edges a ray hits by an order that isn't total among those within 0.001 pt of each
+/// other, and a sort of more than 20 may panic on that: 20 nearly coincident outlines in one shape
+/// are enough, however seldom the shapes cross. Fixing that takes a change to flo_curves.
+pub fn combine(op: Op, shapes: &[PathData]) -> Result<PathData, CombineError> {
+    combine_within(op, shapes, Limits { crossings: COMBINE_MAX_CROSSINGS, tests: COMBINE_MAX_TESTS })
+}
+
+fn combine_within(op: Op, shapes: &[PathData], limits: Limits) -> Result<PathData, CombineError> {
+    let finite = |p: Point| p.x.is_finite() && p.y.is_finite();
+    if !shapes.iter().flat_map(PathData::anchors).all(|(_, _, a)| finite(a.p) && finite(a.h_in) && finite(a.h_out)) {
+        return Err(CombineError::NotFinite);
+    }
     let flo: Vec<Vec<SimpleBezierPath>> = shapes.iter().map(to_flo).filter(|p| !p.is_empty()).collect();
-    let (first, rest) = flo.split_first()?;
-    let union = |v: &[Vec<SimpleBezierPath>]| -> Vec<SimpleBezierPath> {
+    let (first, rest) = flo.split_first().ok_or(CombineError::NothingLeft)?;
+    let add = |a: &Vec<SimpleBezierPath>, b: &Vec<SimpleBezierPath>| -> Result<Vec<SimpleBezierPath>, CombineError> {
+        limits.check(a, b)?;
+        Ok(path_add(a, b, ACCURACY))
+    };
+    let union = |v: &[Vec<SimpleBezierPath>]| -> Result<Vec<SimpleBezierPath>, CombineError> {
         if v.len() > BALANCED_UNION_FROM {
             // Pairs, then pairs of pairs: adding each shape to everything so far reprocesses the
             // growing result every time (quadratic for many shapes).
@@ -108,35 +223,38 @@ pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
                 level = level
                     .chunks(2)
                     .map(|c| match c {
-                        [a, b] if a.is_empty() => b.clone(),
-                        [a, b] if b.is_empty() => a.clone(),
-                        [a, b] => path_add(a, b, ACCURACY),
-                        _ => c.first().cloned().unwrap_or_default(),
+                        [a, b] if a.is_empty() => Ok(b.clone()),
+                        [a, b] if b.is_empty() => Ok(a.clone()),
+                        [a, b] => add(a, b),
+                        _ => Ok(c.first().cloned().unwrap_or_default()),
                     })
-                    .collect();
+                    .collect::<Result<_, _>>()?;
             }
-            return level.pop().unwrap_or_default();
+            return Ok(level.pop().unwrap_or_default());
         }
         let mut acc: Vec<SimpleBezierPath> = Vec::new();
         for p in v {
-            acc = if acc.is_empty() { p.clone() } else { path_add(&acc, p, ACCURACY) };
+            acc = if acc.is_empty() { p.clone() } else { add(&acc, p)? };
         }
-        acc
+        Ok(acc)
     };
     let out: Vec<SimpleBezierPath> = match op {
-        Op::Add => union(&flo),
+        Op::Add => union(&flo)?,
         Op::Subtract => {
-            let cut = union(rest);
+            let cut = union(rest)?;
+            limits.check(first, &cut)?;
             if cut.is_empty() { first.clone() } else { path_sub(first, &cut, ACCURACY) }
         }
         Op::MinusBack => {
-            let (front, backs) = flo.split_last()?;
-            let cut = union(backs);
+            let (front, backs) = flo.split_last().ok_or(CombineError::NothingLeft)?;
+            let cut = union(backs)?;
+            limits.check(front, &cut)?;
             if cut.is_empty() { front.clone() } else { path_sub(front, &cut, ACCURACY) }
         }
         Op::Intersect => {
             let mut acc = first.clone();
             for p in rest {
+                limits.check(&acc, p)?;
                 acc = path_intersect(&acc, p, ACCURACY);
                 if acc.is_empty() {
                     break;
@@ -147,6 +265,7 @@ pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
         Op::Exclude => {
             let mut acc = first.clone();
             for p in rest {
+                limits.check(&acc, p)?;
                 let a: Vec<SimpleBezierPath> = path_sub(&acc, p, ACCURACY);
                 let b: Vec<SimpleBezierPath> = path_sub(p, &acc, ACCURACY);
                 acc = a.into_iter().chain(b).collect();
@@ -156,7 +275,7 @@ pub fn combine(op: Op, shapes: &[PathData]) -> Option<PathData> {
     };
     let mut r = from_flo(&out);
     orient_for_nonzero(&mut r);
-    if r.subpaths.is_empty() { None } else { Some(r) }
+    if r.subpaths.is_empty() { Err(CombineError::NothingLeft) } else { Ok(r) }
 }
 
 /// The most times the subpaths of an even-odd path may cross for [`even_odd_to_nonzero`] to
@@ -269,8 +388,9 @@ fn crossing_subpaths(path: &PathData, limit: usize) -> Option<Vec<bool>> {
     Some(crossing)
 }
 
-/// Whether two line segments cross or touch.
-fn edges_meet(a0: Point, a1: Point, b0: Point, b1: Point) -> bool {
+/// On which side (1, -1, or 0 for on it) of the line through `b0` and `b1` the points `a0` and `a1`
+/// lie, then of the line through `a0` and `a1` the points `b0` and `b1`.
+fn edge_sides(a0: Point, a1: Point, b0: Point, b1: Point) -> [f64; 4] {
     let side = |p: Point, q: Point, r: Point| {
         let c = (q - p).cross(r - p);
         if c > 0.0 {
@@ -281,10 +401,21 @@ fn edges_meet(a0: Point, a1: Point, b0: Point, b1: Point) -> bool {
             0.0
         }
     };
-    let (d1, d2, d3, d4) = (side(b0, b1, a0), side(b0, b1, a1), side(a0, a1, b0), side(a0, a1, b1));
-    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+    [side(b0, b1, a0), side(b0, b1, a1), side(a0, a1, b0), side(a0, a1, b1)]
+}
+
+/// Whether two line segments with these [`edge_sides`] cross, not only touch.
+fn edges_cross([d1, d2, d3, d4]: [f64; 4]) -> bool {
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+/// Whether two line segments cross or touch.
+fn edges_meet(a0: Point, a1: Point, b0: Point, b1: Point) -> bool {
+    let sides = edge_sides(a0, a1, b0, b1);
+    if edges_cross(sides) {
         return true;
     }
+    let [d1, d2, d3, d4] = sides;
     let within = |p: Point, q: Point, r: Point| r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y);
     (d1 == 0.0 && within(b0, b1, a0)) || (d2 == 0.0 && within(b0, b1, a1)) || (d3 == 0.0 && within(a0, a1, b0)) || (d4 == 0.0 && within(a0, a1, b1))
 }
@@ -371,7 +502,104 @@ mod tests {
         let ex = combine(Op::Exclude, &[a.clone(), b]).unwrap();
         assert_eq!(ex.subpaths.len(), 2);
         let far = shapes::rectangle(Rect::new(500.0, 500.0, 510.0, 510.0));
-        assert!(combine(Op::Intersect, &[a, far]).is_none());
+        assert_eq!(combine(Op::Intersect, &[a, far]), Err(CombineError::NothingLeft));
+    }
+
+    const OPS: [Op; 5] = [Op::Add, Op::Subtract, Op::Intersect, Op::Exclude, Op::MinusBack];
+
+    fn polygon(points: &[(f64, f64)]) -> PathData {
+        PathData::single(SubPath::polyline(&points.iter().map(|&p| Point::from(p)).collect::<Vec<_>>(), true))
+    }
+
+    /// A star of `n` points whose one outline runs from each to the one opposite, crossing itself
+    /// about n² / 2 times.
+    fn star(n: usize, cx: f64, radius: f64) -> PathData {
+        let angle = |k: usize| std::f64::consts::TAU * ((k * (n / 2)) % n) as f64 / n as f64;
+        polygon(&(0..n).map(|k| (cx + radius * angle(k).sin(), radius * angle(k).cos())).collect::<Vec<_>>())
+    }
+
+    /// `n` bars across `n` others, as two compound paths: their outlines cross 4 n² times.
+    fn bars(n: u32) -> [PathData; 2] {
+        let across = |i: u32| (f64::from(i) * 10.0, f64::from(i) * 10.0 + 5.0);
+        let end = f64::from(n) * 10.0;
+        let compound = |rect: &dyn Fn(f64, f64) -> Rect| {
+            PathData::new((0..n).flat_map(|i| shapes::rectangle(rect(across(i).0, across(i).1)).subpaths).collect())
+        };
+        [compound(&|a, b| Rect::new(-10.0, a, end, b)), compound(&|a, b| Rect::new(a, -10.0, b, end))]
+    }
+
+    /// Outlines that cross this often made flo_curves panic in every operation (the first pair,
+    /// #4565) or run for minutes (the second).
+    #[test]
+    fn shapes_that_cross_too_often_are_refused() {
+        for (what, shapes) in [
+            ("two stars of 101 points, almost one over the other", [star(101, 0.0, 50.0), star(101, 0.7, 55.0)]),
+            ("two stars of 201 points", [star(201, 0.0, 50.0), star(201, 30.0, 50.0)]),
+        ] {
+            for op in OPS {
+                assert_eq!(combine(op, &shapes), Err(CombineError::TooDense), "{what}: {op:?}");
+            }
+        }
+        // However often one shape crosses itself, that doesn't count: flo_curves looks for no such crossings.
+        assert!(combine(Op::Subtract, &[star(101, 0.0, 50.0), shapes::rectangle(Rect::new(40.0, -5.0, 60.0, 5.0))]).is_ok());
+    }
+
+    #[test]
+    fn shapes_combine_up_to_the_limits_and_are_refused_past_them() {
+        let n = 4;
+        let crossings = 4 * n as usize * n as usize;
+        let within = |crossings: usize, tests: usize| combine_within(Op::Intersect, &bars(n), Limits { crossings, tests });
+        let squares = within(crossings, COMBINE_MAX_TESTS).unwrap();
+        assert_eq!(squares.subpaths.len(), n as usize * n as usize);
+        assert_eq!(within(crossings - 1, COMBINE_MAX_TESTS), Err(CombineError::TooDense));
+        assert_eq!(within(crossings, crossings), Err(CombineError::TooDense), "too many pairs to test");
+        // Each step of an operation has the limits to itself.
+        let [across, down] = bars(n);
+        let moved = down.transformed(kurbo::Affine::translate((2.5, 0.0)));
+        assert!(combine_within(Op::Exclude, &[across, down, moved], Limits { crossings, tests: COMBINE_MAX_TESTS }).is_ok());
+        // Curves count too.
+        let circles = [0.0, 60.0].map(|x| shapes::ellipse(Rect::new(x, 0.0, x + 100.0, 100.0)));
+        for (crossings, combines) in [(2, true), (1, false)] {
+            let limits = Limits { crossings, tests: COMBINE_MAX_TESTS };
+            assert_eq!(combine_within(Op::Add, &circles, limits).is_ok(), combines, "{crossings}");
+        }
+    }
+
+    /// Each combines or is refused, without a panic and in time. More hostile shapes go in this list.
+    #[test]
+    fn hostile_shapes_combine_or_are_refused_without_panicking() {
+        let square = shapes::rectangle(Rect::new(50.0, 50.0, 150.0, 150.0));
+        for p in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let point = polygon(&[(60.0, 60.0), (p, 60.0), (160.0, 160.0)]);
+            let mut handle = square.clone();
+            handle.subpaths[0].anchors[0].h_out.y = p;
+            for bad in [point, handle] {
+                for op in OPS {
+                    assert_eq!(combine(op, &[bad.clone(), bad.clone()]), Err(CombineError::NotFinite), "{op:?} {p}");
+                    assert_eq!(combine(op, &[square.clone(), bad.clone()]), Err(CombineError::NotFinite), "{op:?} {p}");
+                }
+            }
+        }
+        let there_and_back: Vec<(f64, f64)> = (0..60).map(|i| (f64::from(i % 2) * 200.0, 100.0)).collect();
+        let mut hostile = vec![[star(101, 0.0, 50.0), star(101, 0.7, 55.0)]];
+        for h in [
+            PathData::default(),
+            polygon(&[(60.0, 60.0)]),
+            polygon(&[(60.0, 60.0); 30]),
+            polygon(&[(60.0, 60.0), (60.0 + 1e-9, 60.0), (60.0, 60.0 + 1e-9)]),
+            polygon(&there_and_back),
+            polygon(&[(60.0, 60.0), (1e200, 60.0), (160.0, 1e200)]),
+            shapes::ellipse(Rect::new(0.0, 0.0, 1e200, 1e200)),
+        ] {
+            hostile.extend([[h.clone(), square.clone()], [square.clone(), h.clone()], [h.clone(), h]]);
+        }
+        for shapes in &hostile {
+            for op in OPS {
+                if let Ok(p) = combine(op, shapes) {
+                    assert!(!p.subpaths.is_empty(), "{op:?}");
+                }
+            }
+        }
     }
 
     /// A shape cut out of the middle of another leaves a hole the non-zero rule keeps empty.
