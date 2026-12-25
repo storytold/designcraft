@@ -148,7 +148,8 @@ impl Renderer {
         // (`opts.spread_clips`), or halfway to its neighbours when it has no explicit clip.
         let placed_bounds: Vec<Option<Rect>> =
             spreads.iter().map(|pl| doc.spread(pl.spread).map(|sp| pl.xf.transform_rect_bbox(sp.bounds()))).collect();
-        let spread_clips: HashMap<SpreadRef, Rect> = opts.spread_clips.iter().copied().collect();
+        // Reversed so that the first clip wins when a spread is listed twice.
+        let spread_clips: HashMap<SpreadRef, Rect> = opts.spread_clips.iter().rev().copied().collect();
         let frames: Vec<(Frame, SpreadRef, Option<Rect>)> = spreads
             .iter()
             .enumerate()
