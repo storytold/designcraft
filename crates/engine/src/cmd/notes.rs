@@ -85,15 +85,16 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let t = sel.text.ok_or_else(|| bad("footnote.insert", "no insertion point"))?;
         let para = ParaFormat { style: d.footnote_options.para_style.clone(), ..Default::default() };
         let top = d.story(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
-        // In footnote text a nested footnote, with an id no note of the story has.
-        let fresh = t.cell.and_then(|c| c.footnote_id()).map(|_| top.next_note_id_deep());
+        // An id no note of the story has, nested ones included, whether the new note is in the story's text or in a
+        // footnote's: the story's own next id can be one a nested note already has.
+        let fresh = top.next_note_id_deep();
         let st = d.text_story_mut(t.story, t.cell).ok_or_else(|| bad("footnote.insert", "no such footnote"))?;
         let r = t.range();
         let r = r.start.min(st.len())..r.end.min(st.len());
         st.delete(r.clone());
         let mut id =
             st.insert_note(r.start, &text, para).ok_or_else(|| bad("footnote.insert", "the story's footnotes don't match their references"))?;
-        if let Some(fresh) = fresh
+        if id != fresh
             && let Some(n) = st.notes.iter_mut().find(|n| n.id == id)
         {
             std::sync::Arc::make_mut(n).id = fresh;
@@ -399,6 +400,32 @@ mod tests {
             deepest = &deepest.notes[0].text;
         }
         assert!(deepest.text.contains("level 6") && deepest.text.contains("level 7"), "{:?}", deepest.text);
+    }
+
+    /// A footnote inserted in the story's text gets an id no note of the story has, nested ones included: inserting
+    /// outer A, B nested in A, then outer C gives C its own id, and typing goes into C.
+    #[test]
+    fn a_new_footnote_takes_an_id_no_nested_note_has() {
+        let (mut s, sid) = session_with_text();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+        let a = s.execute("footnote.insert", &json!({"text": "A"})).unwrap()["id"].as_u64().unwrap();
+        // B, nested in A: the caret is in A's text after inserting it.
+        let b = s.execute("footnote.insert", &json!({"text": "B"})).unwrap()["id"].as_u64().unwrap();
+        let end = s.doc().unwrap().doc.story(sid).unwrap().len();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": end, "focus": end})).unwrap();
+        let c = s.execute("footnote.insert", &json!({"text": "C"})).unwrap()["id"].as_u64().unwrap();
+        assert!(a != b && b != c && a != c, "three ids: {a}, {b}, {c}");
+        s.execute("text.insert", &json!({"text": " typed"})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        let text_of = |id: u64| -> String {
+            fn find(st: &designcraft_doc::Story, id: u64) -> Option<String> {
+                st.notes.iter().find_map(|n| if n.id == id { Some(n.text.text.clone()) } else { find(&n.text, id) })
+            }
+            find(&st, id).unwrap_or_default()
+        };
+        assert_eq!(text_of(c), "C typed", "typing goes into C");
+        assert_eq!(text_of(b), "B", "B unchanged");
+        assert!(text_of(a).starts_with('A') && !text_of(a).contains("typed"), "A unchanged: {:?}", text_of(a));
     }
 
     #[test]

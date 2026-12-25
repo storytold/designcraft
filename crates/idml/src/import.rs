@@ -998,8 +998,11 @@ impl<'r> Importer<'r> {
 /// as it was written (not edited in InDesign) gets its nested notes back. The label names each by
 /// its place among its story's footnotes; a footnote added or removed before it in InDesign moves
 /// it, so one no longer at its place is found by its written-out text, when exactly one footnote
-/// of the story reads so and no other entry wants that text. Edited footnotes, and ones that can't
-/// be told apart, stay written out. Ids are made unique again afterwards.
+/// of the story reads so and no other entry wants that text. A footnote counts as unedited only if
+/// its formatting is as written too, and it holds as many objects: a footnote InDesign reformatted
+/// keeps its formatting, written out. Edited footnotes, and ones that can't be told apart, stay
+/// written out. A restored footnote's objects are the ones the import read (with its ids and
+/// assets), in the order they were written; note ids are made unique again afterwards.
 fn restore_nested_footnotes(d: &mut Document, root: &craft_idml::model::Values, story_ids: &HashMap<String, StoryId>) {
     let Some(value) = root
         .properties
@@ -1012,8 +1015,8 @@ fn restore_nested_footnotes(d: &mut Document, root: &craft_idml::model::Values, 
         return;
     };
     let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(value) else { return };
-    // (story, saved place, written-out text, the note's text with its nested notes)
-    let mut wanted: Vec<(StoryId, usize, String, designcraft_doc::Story)> = Vec::new();
+    // (story, saved place, written-out text, the note's text with its nested notes, the note as written out)
+    let mut wanted: Vec<(StoryId, usize, String, designcraft_doc::Story, designcraft_doc::Story)> = Vec::new();
     for e in entries {
         let (Some(sid), Some(k), Some(flat)) = (
             e.get("story").and_then(serde_json::Value::as_str).and_then(|s| story_ids.get(s)).copied(),
@@ -1023,35 +1026,72 @@ fn restore_nested_footnotes(d: &mut Document, root: &craft_idml::model::Values, 
             continue;
         };
         let Some(Ok(text)) = e.get("text").cloned().map(serde_json::from_value::<designcraft_doc::Story>) else { continue };
-        if text.check().is_ok() {
-            wanted.push((sid, k, flat.to_owned(), text));
+        // Without the written-out formatting an edit to it can't be told, so the footnote stays written out.
+        let Some(Ok(written)) = e.get("written").cloned().map(serde_json::from_value::<designcraft_doc::Story>) else { continue };
+        // The saved note writes out as many objects as were written, so each restored object has one the import read.
+        if text.check().is_ok() && written.text == flat && objects_written_out(&mut text.clone()) == written.objects.len() {
+            wanted.push((sid, k, flat.to_owned(), text, written));
         }
     }
-    let reads = |d: &Document, sid: StoryId, k: usize, flat: &str| d.story(sid).and_then(|st| st.notes.get(k)).is_some_and(|n| n.text.text == flat);
+    // Reads, and looks, as written out: the same text, character and paragraph formatting, and number of objects.
+    let as_written = |n: &designcraft_doc::Story, written: &designcraft_doc::Story| {
+        n.text == written.text && n.paras == written.paras && n.runs().eq(written.runs()) && n.objects.len() == written.objects.len()
+    };
+    let reads = |d: &Document, sid: StoryId, k: usize, written: &designcraft_doc::Story| {
+        d.story(sid).and_then(|st| st.notes.get(k)).is_some_and(|n| as_written(&n.text, written))
+    };
     // Each footnote still at its saved place first, then the moved ones by their text.
     let mut taken: Vec<(StoryId, usize)> = Vec::new();
-    let mut placed: Vec<Option<usize>> = wanted.iter().map(|(sid, k, flat, _)| reads(d, *sid, *k, flat).then_some(*k)).collect();
+    let mut placed: Vec<Option<usize>> = wanted.iter().map(|(sid, k, _, _, written)| reads(d, *sid, *k, written).then_some(*k)).collect();
     taken.extend(wanted.iter().zip(&placed).filter_map(|((sid, ..), at)| at.map(|k| (*sid, k))));
     for i in 0..wanted.len() {
         if placed[i].is_some() {
             continue;
         }
-        let (sid, _, flat, _) = &wanted[i];
+        let (sid, _, flat, _, written) = &wanted[i];
         // Another entry still looking for the same text could be either footnote.
-        let rivals = wanted.iter().zip(&placed).enumerate().any(|(j, ((s, _, f, _), at))| j != i && at.is_none() && s == sid && f == flat);
+        let rivals = wanted.iter().zip(&placed).enumerate().any(|(j, ((s, _, f, ..), at))| j != i && at.is_none() && s == sid && f == flat);
         let count = d.story(*sid).map_or(0, |st| st.notes.len());
-        let mut found = (0..count).filter(|&k| !taken.contains(&(*sid, k)) && reads(d, *sid, k, flat));
+        let mut found = (0..count).filter(|&k| !taken.contains(&(*sid, k)) && reads(d, *sid, k, written));
         if let (Some(k), None, false) = (found.next(), found.next(), rivals) {
             placed[i] = Some(k);
             taken.push((*sid, k));
         }
     }
-    for ((sid, _, _, text), at) in wanted.into_iter().zip(placed) {
+    for ((sid, _, _, mut text, _), at) in wanted.into_iter().zip(placed) {
         if let Some(note) = at.and_then(|k| d.story_mut(sid).and_then(|st| st.notes.get_mut(k))) {
+            // The objects as the import read them, which carry its own item and asset ids, in place of the saved ones.
+            let mut read = note.text.objects.iter().cloned();
+            each_object_written_out(&mut text, 1, &mut |o| {
+                if let Some(r) = read.next() {
+                    *o = r;
+                }
+            });
             Arc::make_mut(note).text = text;
         }
     }
     d.fix_note_ids();
+}
+
+/// Calls `f` on each object of `st` and its nested notes in the order `Footnote::flattened` writes them out: the
+/// text's own, then each note's (its text's, then its own nested notes'), to `MAX_NOTE_DEPTH`. `depth` is `st`'s.
+fn each_object_written_out(st: &mut designcraft_doc::Story, depth: usize, f: &mut dyn FnMut(&mut Arc<designcraft_doc::AnchoredObject>)) {
+    for o in &mut st.objects {
+        f(o);
+    }
+    if depth >= designcraft_doc::MAX_NOTE_DEPTH {
+        return;
+    }
+    for n in &mut st.notes {
+        each_object_written_out(&mut Arc::make_mut(n).text, depth + 1, f);
+    }
+}
+
+/// How many objects `st` and its nested notes write out ([`each_object_written_out`]).
+fn objects_written_out(st: &mut designcraft_doc::Story) -> usize {
+    let mut n = 0;
+    each_object_written_out(st, 1, &mut |_| n += 1);
+    n
 }
 
 /// `xsd:boolean` writes true as `true` or `1`, with whitespace around it collapsed.

@@ -508,19 +508,33 @@ impl Story {
     /// A story whose ids are all different is left untouched, its notes not copied (only a
     /// repair copies them).
     pub fn fix_note_ids(&mut self) -> bool {
-        /// Give each note under `st` whose id was `seen` already a new one from `next` → whether
+        /// Ids handed out by the repair: from `next` on, each one no note has and none handed out before.
+        struct Fresh {
+            taken: std::collections::HashSet<u64>,
+            next: u64,
+        }
+        impl Fresh {
+            fn take(&mut self) -> u64 {
+                // 0 is no note's id. Not every id can be taken, so this ends.
+                while self.next == 0 || self.taken.contains(&self.next) {
+                    self.next = self.next.wrapping_add(1);
+                }
+                self.taken.insert(self.next);
+                self.next
+            }
+        }
+        /// Give each note under `st` whose id was `seen` already a new one from `fresh` → whether
         /// any changed.
-        fn walk(st: &mut Story, depth: usize, seen: &mut std::collections::HashSet<u64>, next: &mut u64) -> bool {
+        fn walk(st: &mut Story, depth: usize, seen: &mut std::collections::HashSet<u64>, fresh: &mut Fresh) -> bool {
             let mut changed = false;
             for n in &mut st.notes {
                 if !seen.insert(n.id) {
                     let n = Arc::make_mut(n);
-                    n.id = *next;
-                    *next = next.saturating_add(1);
+                    n.id = fresh.take();
                     seen.insert(n.id);
                     changed = true;
                 }
-                if depth < MAX_NOTE_DEPTH && !n.text.notes.is_empty() && walk(&mut Arc::make_mut(n).text, depth + 1, seen, next) {
+                if depth < MAX_NOTE_DEPTH && !n.text.notes.is_empty() && walk(&mut Arc::make_mut(n).text, depth + 1, seen, fresh) {
                     changed = true;
                 }
             }
@@ -532,8 +546,9 @@ impl Story {
         if !self.has_duplicate_note_ids() {
             return false;
         }
-        let mut next = self.next_note_id_deep();
-        walk(self, 1, &mut std::collections::HashSet::new(), &mut next)
+        // Every id a note has, so no new one repeats one a later (or earlier) note keeps.
+        let mut fresh = Fresh { taken: self.note_ids_deep().into_iter().collect(), next: self.next_note_id_deep() };
+        walk(self, 1, &mut std::collections::HashSet::new(), &mut fresh)
     }
 
     /// Byte offset of a footnote's reference character.
@@ -745,6 +760,27 @@ mod tests {
         assert_eq!(unique.len(), 5, "{ids:?}");
         assert_eq!(s.note(a).unwrap().text.text, "c\u{E00A} text", "the earlier note keeps its id");
         assert!(!s.fix_note_ids(), "nothing more to repair");
+    }
+
+    /// The repair's new ids are ones no note has: with an id at the top of the range, the first free one is a gap
+    /// below others, and the next duplicate's new id skips the ids notes already have rather than counting on into
+    /// them.
+    #[test]
+    fn repaired_ids_skip_ids_notes_have() {
+        let mut s = st("a b c d e");
+        for at in [8, 6, 4, 2, 0] {
+            s.insert_note(at, "n", ParaFormat::default()).unwrap();
+        }
+        // Ids 1, the maximum, 3, then two more 1s: the first free id after the maximum is 2, and the next is 3, taken.
+        for (n, id) in s.notes.iter_mut().zip([1, u64::MAX, 3, 1, 1]) {
+            Arc::make_mut(n).id = id;
+        }
+        assert!(s.fix_note_ids());
+        let ids: Vec<u64> = s.notes.iter().map(|n| n.id).collect();
+        let unique: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
+        assert_eq!(&ids[..3], &[1, u64::MAX, 3], "the earlier notes keep theirs");
+        assert!(!s.has_duplicate_note_ids());
     }
 
     /// A story whose footnote ids are all different isn't copied by the id repair (nor its

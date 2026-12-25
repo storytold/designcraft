@@ -8014,3 +8014,68 @@ fn export_warns_about_next_and_previous_page_number_markers() {
     let warnings = export(&format!("Page {}", st::PAGE_NUMBER));
     assert!(!warnings.iter().any(|w| w.contains("page number marker")), "{warnings:?}");
 }
+
+/// A document whose one footnote holds a nested note: "Outer" then the nested "Inner".
+fn doc_with_nested_footnote() -> (Document, designcraft_doc::StoryId) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Body text.", ParaFormat::default()).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    let a = st.insert_note(4, "Outer", ParaFormat::default()).unwrap();
+    let c = st.next_note_id_deep();
+    let n = st.note_mut(a).unwrap();
+    let local = n.text.insert_note(5, "Inner", ParaFormat::default()).unwrap();
+    std::sync::Arc::make_mut(n.text.notes.iter_mut().find(|x| x.id == local).unwrap()).id = c;
+    (d, sid)
+}
+
+/// A footnote whose formatting alone was changed in InDesign isn't put back as it was saved: it reads as it does
+/// there, written out, with the new formatting.
+#[test]
+fn a_nested_footnote_reformatted_in_indesign_keeps_its_new_formatting() {
+    let (d, _) = doc_with_nested_footnote();
+    let bytes = export_idml(&d);
+    let stories = zip_text(&bytes, "Stories/");
+    let at = stories.find("<Footnote>").unwrap();
+    let csr = at + stories[at..].find("<CharacterStyleRange ").unwrap() + "<CharacterStyleRange ".len();
+    // The footnote's first range set in bold, its text unchanged.
+    let tag = &stories[csr..csr + stories[csr..].find('>').unwrap()];
+    let bold =
+        rewrite_parts(&bytes, "Stories/", &format!("<CharacterStyleRange {tag}>"), &format!(r#"<CharacterStyleRange {tag} FontStyle="Bold">"#));
+    assert_ne!(bold, bytes, "the formatting changed");
+    let back = import_idml(&bold).unwrap();
+    back.check().unwrap();
+    let s = back.stories.values().find(|s| !s.notes.is_empty()).unwrap();
+    assert!(s.notes[0].text.notes.is_empty(), "stays written out: {:?}", s.notes[0].text.text);
+    assert_eq!(s.notes[0].text.char_format_at(1).over.font_style.as_deref(), Some("Bold"), "with InDesign's formatting");
+}
+
+/// Objects in a nested footnote's text come back as the import read them: with the ids it gave them, not the ones
+/// the saved note had (which another item of the import may have).
+#[test]
+fn objects_in_restored_nested_footnotes_take_the_imports_ids() {
+    let (mut d, sid) = doc_with_nested_footnote();
+    let lid = d.default_layer();
+    // Ids no import gives so early, so the saved ones show if they come back.
+    let item = |id: u64| {
+        let it = designcraft_doc::Item::new(designcraft_doc::ItemId(id), lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 10.0)));
+        designcraft_doc::AnchoredObject::new(it, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 })
+    };
+    let (outer, inner) = (item(900_001), item(900_002));
+    // The document has given ids that high.
+    while d.alloc() < 900_002 {}
+    let st = d.story_mut(sid).unwrap();
+    let n = std::sync::Arc::make_mut(&mut st.notes[0]);
+    // Inside the text, not first: a footnote starting with an object reads back with its separator after it.
+    n.text.insert_object(2, outer);
+    std::sync::Arc::make_mut(&mut n.text.notes[0]).text.insert_object(2, inner);
+    d.check().unwrap();
+    let bytes = export_idml(&d);
+    let back = import_idml(&bytes).unwrap();
+    back.check().unwrap();
+    let s = back.stories.values().find(|s| !s.notes.is_empty()).unwrap();
+    assert_eq!(s.notes[0].text.notes.len(), 1, "restored nested");
+    let ids: Vec<u64> = s.notes[0].text.objects.iter().chain(&s.notes[0].text.notes[0].text.objects).map(|o| o.item.id.0).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.iter().all(|id| *id < 900_000), "the import's ids, not the saved ones: {ids:?}");
+}

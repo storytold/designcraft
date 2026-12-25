@@ -319,7 +319,8 @@ fn nested_footnotes_label(d: &Document) -> Option<String> {
         let mark = |id: u64| numbers.get(&id).map_or_else(String::new, |&k| o.label(k, false));
         for (k, n) in st.notes.iter().enumerate().filter(|(_, n)| !n.text.notes.is_empty()) {
             let flat = n.flattened(&mark, &o.separator);
-            entries.push(serde_json::json!({"story": uid(st.id.0), "index": k, "flat": flat.text, "text": n.text}));
+            // `written` is the footnote as written out, formatting and all, so import can tell one InDesign reformatted.
+            entries.push(serde_json::json!({"story": uid(st.id.0), "index": k, "flat": flat.text, "written": flat, "text": n.text}));
         }
     }
     (!entries.is_empty()).then(|| serde_json::Value::Array(entries).to_string())
