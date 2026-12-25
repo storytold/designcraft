@@ -93,10 +93,12 @@ pub(super) struct ScreenMark {
 impl ScreenMark {
     /// Place `mark` with `to`, which takes a point in its frame (x, y) to the screen.
     pub fn new(mark: HiddenMark, color: Color32, to: impl Fn(f64, f64) -> Pos2) -> Self {
+        // Along and up from the mark's baseline in its frame: a turned tint's own axes, upright otherwise.
+        let (ax, ay) = mark.along;
         let start = to(mark.x, mark.baseline);
-        let end = to(mark.x + mark.adv, mark.baseline);
-        let up = to(mark.x, mark.baseline - mark.em) - start;
-        let along = to(mark.x + mark.em, mark.baseline) - start;
+        let end = to(mark.x + mark.adv * ax, mark.baseline + mark.adv * ay);
+        let up = to(mark.x + mark.em * ay, mark.baseline - mark.em * ax) - start;
+        let along = to(mark.x + mark.em * ax, mark.baseline + mark.em * ay) - start;
         let em = up.length();
         let unit = |v: Vec2, or: Vec2| if v.length() > 1e-6 { v.normalized() } else { or };
         Self { kind: mark.kind, color, start, end, along: unit(along, Vec2::X), up: unit(up, -Vec2::Y), em: if em.is_finite() { em } else { 0.0 } }
@@ -212,7 +214,15 @@ pub(crate) fn paint_sample(painter: &egui::Painter, cell: egui::Rect, kind: &Mar
     };
     let x = cell.center().x - if adv > 0.0 { adv * em / 2.0 } else { 0.15 * em };
     let baseline = cell.center().y + 0.3 * em;
-    let mark = HiddenMark { kind: kind.clone(), x: 0.0, adv: f64::from(adv * em), baseline: 0.0, em: f64::from(em), byte: 0 };
+    let mark = HiddenMark {
+        kind: kind.clone(),
+        x: 0.0,
+        adv: f64::from(adv * em),
+        baseline: 0.0,
+        em: f64::from(em),
+        byte: 0,
+        along: compose::hidden::UPRIGHT,
+    };
     let screen = ScreenMark::new(mark, color, |u, v| Pos2::new(x + u as f32, baseline + v as f32));
     paint(painter, &screen);
 }

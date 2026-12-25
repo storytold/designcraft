@@ -45,8 +45,8 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     let mut story = Story::new(StoryId(0));
     for (index, paragraph) in parsed.paragraphs.iter().enumerate() {
         if index > 0 {
-            let at = story.len();
-            story.insert(at, "\n");
+            let format = story.insert_format_at(story.len()).clone();
+            story.append_import_text("\n", format);
         }
         for run in &paragraph.runs {
             let format = CharFormat {
@@ -58,8 +58,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
                     ..Default::default()
                 },
             };
-            let at = story.len();
-            story.insert_with(at, &run.text, format);
+            story.append_import_text(&run.text, format);
         }
         if let Some(p) = story.paras.last_mut() {
             p.style = paragraph.style.clone();
@@ -67,7 +66,15 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     }
     let styles = |names: Vec<String>| names.into_iter().map(|name| ImportedStyle { name, ..Default::default() }).collect();
     let warnings = (parsed.skipped_tags > 0).then(|| format!("{} formatting tag(s) not kept", parsed.skipped_tags)).into_iter().collect();
-    Ok(Imported { story, para_styles: styles(parsed.para_styles), char_styles: styles(parsed.char_styles), default_para: None, warnings })
+    Ok(Imported {
+        story,
+        para_styles: styles(parsed.para_styles),
+        char_styles: styles(parsed.char_styles),
+        default_para: None,
+        warnings,
+        pictures: vec![],
+        colors: vec![],
+    })
 }
 
 #[cfg(test)]

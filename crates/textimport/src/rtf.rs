@@ -26,8 +26,7 @@ fn char_format(fmt: &craft_rtf::CharFmt) -> CharFormat {
 
 fn append_para(story: &mut Story, para: &craft_rtf::Para, separate: bool) {
     if separate {
-        let at = story.len();
-        story.insert_with(at, "\n", CharFormat::default());
+        story.append_import_text("\n", CharFormat::default());
     }
     if let Some(attrs) = story.paras.last_mut().map(|format| &mut format.para) {
         attrs.left_indent = Some(f64::from(para.left_indent) / 20.0);
@@ -56,8 +55,7 @@ fn append_para(story: &mut Story, para: &craft_rtf::Para, separate: bool) {
             });
         }
         if !text.is_empty() {
-            let at = story.len();
-            story.insert_with(at, &text, char_format(&run.fmt));
+            story.append_import_text(&text, char_format(&run.fmt));
         }
     }
 }
@@ -78,7 +76,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     }
     story.end_paragraphs_at_breaks();
     let warnings = if doc.pictures_left_out > 0 { vec!["Pictures in the RTF file were not imported.".into()] } else { vec![] };
-    Ok(Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings })
+    Ok(Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings, pictures: vec![], colors: vec![] })
 }
 
 #[cfg(test)]
