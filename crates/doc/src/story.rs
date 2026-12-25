@@ -817,6 +817,24 @@ impl Story {
         if b == self.text.len() && b - a > 1 {
             self.format_end_mark(&mut f);
         }
+        self.format_runs(a..b, f);
+    }
+
+    /// [`Story::format_chars`] for the part `range` of paragraph `pi` (its return is part of it), where `f` depends on the
+    /// paragraph: the last paragraph's [`ParaFormat::mark`] changes with that paragraph and never with the one before.
+    pub fn format_para_chars(&mut self, pi: usize, range: std::ops::Range<usize>, mut f: impl FnMut(&mut CharFormat)) {
+        if pi + 1 == self.paras.len() && range.end >= self.text.len() {
+            self.format_end_mark(&mut f);
+        }
+        let a = floor_char_boundary(&self.text, range.start);
+        let b = floor_char_boundary(&self.text, range.end);
+        if a < b {
+            self.format_runs(a..b, f);
+        }
+    }
+
+    fn format_runs(&mut self, range: std::ops::Range<usize>, mut f: impl FnMut(&mut CharFormat)) {
+        let (a, b) = (range.start, range.end);
         self.split_at(a);
         self.split_at(b);
         let mut start = 0;
@@ -829,6 +847,17 @@ impl Story {
         }
         self.normalize();
         self.rev = self.rev.wrapping_add(1);
+    }
+
+    /// Every character format the story holds: its runs' and the last paragraph's [`ParaFormat::mark`]. What looks for the
+    /// styles, swatches or conditions that text uses goes through this, so it can't miss one.
+    pub fn formats(&self) -> impl Iterator<Item = &CharFormat> {
+        self.chars.iter().map(|r| &r.format).chain(self.paras.last().and_then(|p| p.mark.as_deref()))
+    }
+
+    /// [`Story::formats`], to change names in them. Runs that become alike stay apart.
+    pub fn formats_mut(&mut self) -> impl Iterator<Item = &mut CharFormat> {
+        self.chars.iter_mut().map(|r| &mut r.format).chain(self.paras.last_mut().and_then(|p| p.mark.as_deref_mut()))
     }
 
     /// Apply `f` to the last paragraph's [`ParaFormat::mark`], if that counts.

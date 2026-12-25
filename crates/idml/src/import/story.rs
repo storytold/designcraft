@@ -639,11 +639,12 @@ struct XrefSource {
     page: Option<String>,
 }
 
-/// Gives the story's empty last paragraph the format `mark` of an empty range after the last Return, unless it has that
-/// format without it. Apart from `story_from_model`, which nested tables and notes recurse through, to keep its frame small.
+/// Gives the story's empty last paragraph the format `mark` of an empty range after the last Return, unless its height and
+/// what is typed there have that format without it. Apart from `story_from_model`, which nested tables and notes recurse through, to keep its frame small.
 fn set_end_mark(st: &mut Story, mark: Box<CharFormat>) {
-    let end = st.char_format_of(st.text.len());
-    if end.style == mark.style && (CharAttrs { change: None, ..end.over.clone() }) == mark.over {
+    let same = |f: &CharFormat| f.style == mark.style && (CharAttrs { change: None, ..f.over.clone() }) == mark.over;
+    let start = st.text.rfind('\n').map_or(0, |i| i + 1);
+    if same(st.mark_format(st.text.len())) && same(st.insert_format_at(start)) {
         return;
     }
     if let Some(p) = st.paras.last_mut() {

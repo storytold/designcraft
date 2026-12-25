@@ -702,11 +702,13 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
                 let end = if pr.end < t.range.end && pr.end < text_len { pr.end + 1 } else { pr.end };
                 let r = pr.start.max(t.range.start)..end.min(t.range.end);
                 let Some(para) = st.paras.get(i).cloned() else { break };
-                if r.is_empty() {
+                // Text selected up to the end takes the empty last paragraph along, as in `Story::format_chars`.
+                let end_mark = pr.is_empty() && i + 1 == st.paras.len() && t.range.end >= text_len && t.range.len() > 1;
+                if r.is_empty() && !end_mark {
                     continue;
                 }
                 let (pp, pc) = styles.resolve_para(&para);
-                st.format_chars(r, |f| step(f, &pc, pp.auto_leading, &mut out));
+                st.format_para_chars(i, r, |f| step(f, &pc, pp.auto_leading, &mut out));
             }
         }
         Ok(out)

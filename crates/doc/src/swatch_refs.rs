@@ -307,8 +307,8 @@ impl Names<'_> {
             self.para(&mut f.para);
             self.chars(&mut f.chars);
         }
-        for r in &mut st.chars {
-            self.chars(&mut r.format.over);
+        for f in st.formats_mut() {
+            self.chars(&mut f.over);
         }
         for o in &mut st.objects {
             self.item(&mut Arc::make_mut(o).item, 0);
@@ -786,7 +786,7 @@ fn style_names(st: &Story, depth: u32, paras: &mut BTreeSet<String>, chars: &mut
         paras.insert(p.style.clone());
         chars.extend(para_char_styles(&p.para));
     }
-    chars.extend(st.chars.iter().map(|r| r.format.style.clone()));
+    chars.extend(st.formats().map(|f| f.style.clone()));
     for t in st.tables.values() {
         for c in &t.cells {
             style_names(&c.text, depth + 1, paras, chars);

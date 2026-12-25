@@ -397,7 +397,7 @@ pub(super) fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Va
                 let (_, base) = styles.resolve_para(pf);
                 let end = range.end.saturating_add(1).min(story.len());
                 let range = if paragraph { range.start..end } else { range.start.max(selected_range.start)..end.min(selected_range.end) };
-                story.format_chars(range, |format| {
+                story.format_para_chars(index, range, |format| {
                     if !paragraph && format.style != name {
                         return;
                     }
@@ -446,7 +446,7 @@ fn apply_para_in_story(
         let (_, base) = styles.resolve_para(pf);
         let end = range.end.saturating_add(1).min(st.len());
         let range = if clear && !r.is_empty() { range.start.max(r.start)..end.min(r.end) } else { range.start..end };
-        st.format_chars(range, |f| {
+        st.format_para_chars(pi, range, |f| {
             if clear {
                 f.over = CharAttrs::default();
             } else {
@@ -554,15 +554,18 @@ pub(crate) fn apply_char_style(st: &mut designcraft_doc::Story, styles: &Styles,
         }
         return;
     }
-    for (pi, range) in st.paras_touching(r.clone()) {
+    // As in `Story::format_chars`, text selected up to the end takes the empty last paragraph along.
+    let last = st.paras.len().saturating_sub(1);
+    let end_mark = (r.end >= st.len() && r.len() > 1 && st.para_ranges().last().is_some_and(|p| p.is_empty())).then(|| (last, st.len()..st.len()));
+    for (pi, range) in st.paras_touching(r.clone()).into_iter().chain(end_mark) {
         let range = range.start.max(r.start)..range.end.saturating_add(1).min(st.len()).min(r.end);
-        if range.is_empty() {
+        if range.is_empty() && pi != last {
             continue;
         }
         let Some(pf) = st.paras.get(pi) else { continue };
         let (_, mut inherited) = styles.resolve_para(pf);
         inherited.apply(&styles.char_style_attrs(name));
-        st.format_chars(range, |f| {
+        st.format_para_chars(pi, range, |f| {
             f.style = name.to_string();
             f.over.retain_differences(&inherited);
         });

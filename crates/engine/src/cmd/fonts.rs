@@ -150,6 +150,14 @@ fn tally_story(d: &Document, st: &Story, used: &mut FontTally) {
 /// the font of its mark, which still sets its line.
 pub(super) fn tally_range(d: &Document, st: &Story, within: std::ops::Range<usize>, used: &mut FontTally) {
     let to_end = within.end >= st.text.len();
+    if let Some(mark) = st.end_mark().filter(|_| to_end)
+        && let Some(para) = st.paras.last()
+    {
+        let p = d.styles.resolve_char(&d.styles.resolve_para(para).1, mark);
+        if d.styles.composite_font(&p.font_family).is_none() {
+            used.entry((p.font_family, p.font_style)).or_default();
+        }
+    }
     for (pi, r) in st.para_ranges().iter().enumerate() {
         let Some(para) = st.paras.get(pi) else { continue };
         let (_, base) = d.styles.resolve_para(para);
@@ -304,6 +312,21 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
                             ranges.push((start..end, db.face(&to_family, to_style.as_deref().unwrap_or(&effective.font_style)).style.clone()));
                         }
                     }
+                }
+                let mark = st.end_mark().zip(st.paras.last()).map(|(mark, para)| {
+                    let (_, base) = original_styles.resolve_para(para);
+                    original_styles.resolve_char(&base, mark)
+                });
+                if let Some(effective) = mark
+                    && effective.font_family.eq_ignore_ascii_case(&family)
+                    && style.as_ref().is_none_or(|s| effective.font_style.eq_ignore_ascii_case(s))
+                {
+                    let face = db.face(&to_family, to_style.as_deref().unwrap_or(&effective.font_style)).style.clone();
+                    st.format_end_mark(|format| {
+                        format.over.font_family = Some(to_family.clone());
+                        format.over.font_style = Some(face);
+                    });
+                    changed += 1;
                 }
                 for (range, replacement_style) in ranges {
                     st.format_chars(range, |format| {

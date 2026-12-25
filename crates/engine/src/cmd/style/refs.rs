@@ -399,7 +399,7 @@ pub(crate) fn change_texts(st: &mut Story, holds: &impl Fn(&Story) -> bool, chan
 
 /// Whether `st` or a text inside it uses paragraph (`para`) or character style `name` for its text.
 pub(crate) fn text_uses(st: &Story, para: bool, name: &str) -> bool {
-    if para { st.paras.iter().any(|f| f.style == name) } else { st.chars.iter().any(|r| r.format.style == name) }
+    if para { st.paras.iter().any(|f| f.style == name) } else { st.formats().any(|f| f.style == name) }
 }
 
 /// The stories with text or tables in style `name` of `kind`.
@@ -442,8 +442,8 @@ fn text(d: &mut Document, para: bool, v: &mut Visit) {
                     v.name(|| Site::Text, &mut f.style);
                 }
             } else {
-                for r in &mut st.chars {
-                    v.name(|| Site::Text, &mut r.format.style);
+                for f in st.formats_mut() {
+                    v.name(|| Site::Text, &mut f.style);
                 }
                 for f in &mut st.paras {
                     for n in char_refs(&mut f.para) {

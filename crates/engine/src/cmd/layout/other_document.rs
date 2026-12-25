@@ -599,8 +599,8 @@ impl UsedStyles {
     /// The text of `st`, its tables and notes, and its anchored objects.
     fn story(&mut self, st: &Story, stories: &mut Vec<StoryId>, depth: usize) {
         self.paragraph.extend(st.paras.iter().map(|p| p.style.clone()));
-        self.character.extend(st.chars.iter().map(|c| c.format.style.clone()));
-        self.conditions.extend(st.chars.iter().flat_map(|c| c.format.over.conditions.iter().flatten().cloned()));
+        self.character.extend(st.formats().map(|f| f.style.clone()));
+        self.conditions.extend(st.formats().flat_map(|f| f.over.conditions.iter().flatten().cloned()));
         self.conditions.extend(st.paras.iter().flat_map(|p| p.chars.conditions.iter().flatten().cloned()));
         // The character styles a paragraph's own settings name.
         self.character.extend(st.paras.iter().flat_map(|p| crate::cmd::style::refs::char_refs_in(&p.para)).cloned());

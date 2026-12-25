@@ -415,3 +415,95 @@ fn apply_then_next_style_follows_the_chain_over_the_selection() {
     assert_eq!(styles(story(&s, &id)), ["Head", "Body", "Note", "Note", "Note"]);
     assert!(story(&s, &id).chars.iter().all(|r| r.format.over == CharAttrs::default()));
 }
+
+/// A story of the paragraphs Title (Head) and an empty one (Body), whose own format is `mark`.
+fn with_mark(mark: CharFormat) -> (Session, Value) {
+    let (mut s, id) = setup("Title");
+    select(&mut s, &id, 0, 5);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    select(&mut s, &id, 5, 5);
+    type_keys(&mut s, &["\n"]);
+    let story_id = StoryId(id.as_u64().unwrap());
+    s.edit(|d, _| {
+        d.story_mut(story_id).unwrap().paras[1].mark = Some(Box::new(mark));
+        Ok(Value::Null)
+    })
+    .unwrap();
+    (s, id)
+}
+
+/// The names in the empty last line's own format follow the styles and conditions they name.
+#[test]
+fn the_empty_last_line_follows_its_character_style_and_condition() {
+    let strong = || CharFormat { style: "Strong".into(), over: CharAttrs { conditions: Some(vec!["EU".into()]), ..CharAttrs::default() } };
+    let (mut s, id) = with_mark(strong());
+    run(&mut s, "style.character.create", json!({"name": "Strong", "chars": {"size": 24}}));
+    run(&mut s, "condition.new", json!({"name": "EU"}));
+    run(&mut s, "condition.options", json!({"name": "EU", "to": "Europe"}));
+    assert_eq!(story(&s, &id).mark_format(6).over.conditions, Some(vec!["Europe".to_string()]));
+    run(&mut s, "condition.delete", json!({"name": "Europe"}));
+    assert_eq!(story(&s, &id).mark_format(6).over.conditions, None);
+
+    run(&mut s, "style.character.delete", json!({"name": "Strong"}));
+    let mark = story(&s, &id).mark_format(6).clone();
+    assert_eq!((mark.style.as_str(), mark.over.size), (designcraft_doc::NO_CHAR_STYLE, Some(24.0)), "it keeps its look");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "style.character.create", json!({"name": "Loud", "chars": {"size": 50}}));
+    run(&mut s, "style.character.delete", json!({"name": "Strong", "replaceWith": "Loud"}));
+    assert_eq!(story(&s, &id).mark_format(6).style, "Loud");
+}
+
+/// What depends on the paragraph goes by the empty line's own paragraph, not by the one before it.
+#[test]
+fn the_empty_last_line_is_measured_by_its_own_paragraph() {
+    let sized = |size| CharFormat { over: CharAttrs { size: Some(size), ..CharAttrs::default() }, ..CharFormat::default() };
+    // Head is 30 pt and Body is 10 pt.
+    let (mut s, id) = with_mark(sized(30.0));
+    select(&mut s, &id, 0, 6);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    assert_eq!(story(&s, &id).mark_format(6).over.size, Some(30.0), "only Title took the style again");
+    run(&mut s, "style.character.create", json!({"name": "Red", "chars": {"tracking": 5}}));
+    run(&mut s, "style.character.apply", json!({"name": "Red"}));
+    let mark = story(&s, &id).mark_format(6).clone();
+    assert_eq!((mark.style.as_str(), mark.over.size), ("Red", Some(30.0)));
+
+    let (mut s, id) = with_mark(CharFormat::default());
+    let story_id = StoryId(id.as_u64().unwrap());
+    run(&mut s, "layout.adjust", json!({"width": 1224, "height": 1584, "adjustFontSize": true}));
+    let st = s.doc().unwrap().doc.story(story_id).unwrap();
+    let (title, line) = (st.format_after(0).over.size.unwrap(), st.mark_format(6).over.size.unwrap());
+    assert!(title > 30.0 && (title / 30.0 - line / 10.0).abs() < 0.01, "{title} {line}");
+}
+
+/// A frame pasted into another document brings the character style and the swatch that only its empty last line uses.
+#[test]
+fn a_pasted_frame_brings_what_only_its_empty_last_line_uses() {
+    let over = CharAttrs { fill: Some("Brand".into()), ..CharAttrs::default() };
+    let (mut s, id) = with_mark(CharFormat { style: "Strong".into(), over });
+    run(&mut s, "style.character.create", json!({"name": "Strong", "chars": {"size": 24}}));
+    s.edit(|d, _| {
+        d.swatches.push(designcraft_color::Swatch::color("Brand", designcraft_color::Color::cmyk(0.9, 0.0, 0.4, 0.2)));
+        Ok(Value::Null)
+    })
+    .unwrap();
+    let frame = story(&s, &id).frames[0].0;
+    run(&mut s, "selection.set", json!({"ids": [frame]}));
+    run(&mut s, "edit.copy", json!({}));
+    run(&mut s, "file.new", json!({}));
+    run(&mut s, "edit.paste", json!({}));
+    let d = &s.doc().unwrap().doc;
+    let st = d.stories.values().find(|st| st.text == "Title\n").unwrap();
+    assert_eq!(st.mark_format(6).style, "Strong");
+    assert!(d.styles.char_style("Strong").is_some());
+    assert!(d.swatches.iter().any(|w| w.name == "Brand"));
+}
+
+/// Find Font sees the font that only the empty last line uses, and replaces it there.
+#[test]
+fn a_font_of_the_empty_last_line_is_found_and_replaced() {
+    let over = CharAttrs { font_family: Some("Gone Sans".into()), ..CharAttrs::default() };
+    let (mut s, id) = with_mark(CharFormat { over, ..CharFormat::default() });
+    let to = s.doc().unwrap().doc.styles.resolve_para_style("Body").1.font_family;
+    run(&mut s, "font.replace", json!({"family": "Gone Sans", "toFamily": to}));
+    assert_eq!(story(&s, &id).mark_format(6).over.font_family.as_deref(), Some(to.as_str()));
+}

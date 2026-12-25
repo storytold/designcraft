@@ -5559,6 +5559,7 @@ fn the_empty_last_paragraph_keeps_its_format_next_to_deleted_text_of_another_siz
         for st in [d.stories.values().next().unwrap(), back.stories.values().next().unwrap()] {
             assert_eq!(st.text, "Head\nold");
             assert_eq!(st.mark_format(st.text.len()).over.size, Some(f64::from(own)), "saved with {own} pt");
+            assert_eq!(st.insert_format_at(5).over.size, Some(f64::from(own)), "typed there, saved with {own} pt");
         }
     }
 }
