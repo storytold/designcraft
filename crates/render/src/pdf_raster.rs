@@ -108,7 +108,18 @@ pub fn pdf_page_png_options_checked(
     } else {
         std::borrow::Cow::Borrowed(bytes)
     };
-    let raster = render_pdf_raster(&data, page, max_side)?;
+    let pm = render_pdf_page_checked(&data, page, max_side)?;
+    let pm = match shown {
+        Some(frac) => crop_pixmap(&pm, frac).ok_or(PdfRasterError::InvalidPage)?,
+        None => pm,
+    };
+    let pixels = pm.data().iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+    Ok(Rendered { width: u32::from(pm.width()), height: u32::from(pm.height()), pixels }.to_png())
+}
+
+/// Rasterize a PDF page and fail if the renderer reports lost page content.
+pub fn render_pdf_page_checked(bytes: &[u8], page: usize, max_side: u32) -> Result<Pixmap, PdfRasterError> {
+    let raster = render_pdf_raster(bytes, page, max_side)?;
     if raster.diagnostics.image_decode_failed {
         return Err(PdfRasterError::ImageDecode);
     }
@@ -118,17 +129,11 @@ pub fn pdf_page_png_options_checked(
     if raster.diagnostics.content_truncated {
         return Err(PdfRasterError::ContentTruncated);
     }
-    let pm = raster_pixmap(&raster);
-    let pm = match shown {
-        Some(frac) => crop_pixmap(&pm, frac).ok_or(PdfRasterError::InvalidPage)?,
-        None => pm,
-    };
-    let pixels = pm.data().iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
-    Ok(Rendered { width: u32::from(pm.width()), height: u32::from(pm.height()), pixels }.to_png())
+    Ok(raster_pixmap(&raster))
 }
 
 /// Rasterize PDF page `page` so its longer side is about `max_side` pixels (screen display).
-/// Export callers that need failure diagnostics use [`pdf_page_png_checked`].
+/// Export callers that need failure diagnostics use [`render_pdf_page_checked`].
 pub fn render_pdf_page(bytes: &[u8], page: usize, max_side: u32) -> Option<Pixmap> {
     #[cfg(test)]
     PDF_RENDERS.with(|n| n.set(n.get() + 1));
@@ -277,7 +282,7 @@ fn recorded_crop(media: Rect, to_page: Affine, (w, h): (f64, f64), b: [f64; 4], 
     let r = to_page.transform_rect_bbox(user);
     let [l, t, right, bottom] = measured;
     let holds = r.x0 <= l * w + SLACK && r.y0 <= t * h + SLACK && r.x1 >= right * w - SLACK && r.y1 >= bottom * h - SLACK;
-    (on_page && holds && r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then(|| [r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h])
+    (on_page && holds && r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then_some([r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h])
 }
 
 /// `frac`, a box as fractions of PDF page `page` as rendered ([`pdf_crop_box`]), in the page's
