@@ -390,7 +390,8 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .drag_bounds(craft_ui::contract::overlay::DragBounds::TitleVisible)
             .closable(false)
             .outer_gesture(false)
-            .close_on_enter(enabled)
+            // Find/Change's Enter is Find Next (as in InDesign): its OK changes all.
+            .close_on_enter(enabled && dialog_id != "findChange")
             .button_place(form.button_place)
             .buttons(buttons);
         let dialog = in_own_window(dialog, own, !form.fixed_size);

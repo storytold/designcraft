@@ -615,6 +615,9 @@ pub(crate) struct FindContext {
     target: usize,
     offset: usize,
     last_match_end: Option<usize>,
+    /// A Document search that starts at a caret inside a story comes back to that story last,
+    /// for the matches that start before this byte.
+    wrap: Option<usize>,
     /// Where the pattern found the selected match from ([`next_match`]); `None` when the selection isn't Find Next's.
     found_from: Option<usize>,
     /// All Documents: the uids of the documents Find Next has still to search after this one.
@@ -626,7 +629,7 @@ impl FindContext {
         self.uid == st.uid && Weak::ptr_eq(&self.document, &Arc::downgrade(&st.doc)) && self.revision == st.revision && self.selection == st.selection
     }
 
-    fn acknowledge(&mut self, st: &DocState) {
+    pub(crate) fn acknowledge(&mut self, st: &DocState) {
         self.revision = st.revision;
         self.selection = st.selection.clone();
     }
@@ -644,12 +647,22 @@ impl FindContext {
         self.refresh(&st.doc, removed);
         self.offset = old.start + new_len;
         self.last_match_end = Some(self.offset);
+        // The boundary is a byte of the story the search started in: only a change there moves it,
+        // and a change across it ends it after the new text, which the first pass searched.
+        let in_wrap_story = self.order.first().and_then(|i| self.targets.get(*i)).is_some_and(|(tid, tcell, _)| *tid == sid && *tcell == cell);
+        if let Some(w) = self.wrap.as_mut().filter(|_| in_wrap_story) {
+            if *w >= old.end {
+                *w = moved(*w);
+            } else if *w > old.start {
+                *w = old.start + new_len;
+            }
+        }
         self.found_from = None;
         let at = self.offset;
-        if let Some(i) = self
-            .order
-            .iter()
-            .position(|i| self.targets.get(*i).is_some_and(|(tid, tcell, r)| *tid == sid && *tcell == cell && r.start <= at && at <= r.end))
+        let holds = |i: &usize| self.targets.get(*i).is_some_and(|(tid, tcell, r)| *tid == sid && *tcell == cell && r.start <= at && at <= r.end);
+        // The story the search came back to keeps its place at the end.
+        if !self.order.get(self.target).is_some_and(holds)
+            && let Some(i) = self.order.iter().position(holds)
         {
             self.target = i;
         }
@@ -670,12 +683,17 @@ impl FindContext {
             live.push((sid, cell, r));
         }
         self.targets = live;
+        // With the story the search started in gone, there is no text before the caret to come back to.
+        if self.order.first().is_some_and(|i| index.get(*i).copied().flatten().is_none()) {
+            self.wrap = None;
+        }
         self.order = self.order.iter().filter_map(|i| index.get(*i).copied().flatten()).collect();
     }
 
     fn restart(&mut self, st: &DocState) -> Result<()> {
         self.target = 0;
         self.last_match_end = None;
+        self.wrap = None;
         self.found_from = None;
         self.order = (0..self.targets.len()).collect();
         let caret = st.selection.text.filter(|_| st.selection.cells.is_none());
@@ -700,6 +718,11 @@ impl FindContext {
             if text.get(self.offset.saturating_sub(r.start)..).is_none() {
                 return Err(bad("find", "invalid UTF-8 search cursor"));
             }
+            // The text before the caret is searched after every other story, as InDesign does.
+            if self.domain == Domain::Document && self.offset > r.start {
+                self.wrap = Some(self.offset);
+                self.order.extend(self.order.first().copied());
+            }
         }
         Ok(())
     }
@@ -716,6 +739,7 @@ impl FindContext {
         self.order = (0..self.targets.len()).collect();
         self.target = 0;
         self.last_match_end = None;
+        self.wrap = None;
         self.found_from = None;
         self.offset = self.targets.first().map_or(0, |(_, _, r)| r.start);
     }
@@ -782,6 +806,7 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
         target: 0,
         offset: 0,
         last_match_end: None,
+        wrap: None,
         found_from: None,
         docs_left,
     };
@@ -1538,7 +1563,16 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
         if text.get(from..).is_none() {
             return Err(bad("find", "invalid UTF-8 search cursor"));
         }
-        if let Some((began, m)) = re.find_at(&st.doc, sid, cell, &r, text, from)? {
+        let back = context.wrap.filter(|_| context.target > 0 && context.target + 1 == context.order.len());
+        let found = re.find_at(&st.doc, sid, cell, &r, text, from)?.filter(|(_, m)| back.is_none_or(|w| r.start + m.start < w));
+        // A Find Format stretch the search started inside was selected from the caret on: on the way
+        // back it ends at the caret, so no text is selected, or changed, twice. A pattern's match
+        // that begins before the caret was never found on the first pass, and stays whole.
+        let found = match back {
+            Some(w) if re.re.is_none() => found.map(|(began, m)| (began, m.start..m.end.min(w.saturating_sub(r.start)))),
+            _ => found,
+        };
+        if let Some((began, m)) = found {
             let (a, b) = (r.start + m.start, r.start + m.end);
             // Match find_iter/captures_iter: suppress an empty match adjacent to the
             // previous match's end, but keep adjacent nonempty matches.
@@ -1567,7 +1601,7 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
         s.find_context = Some(context);
         return Ok(Value::Null);
     };
-    let frame = st.doc.story(sid).and_then(|x| x.frames.first().copied());
+    let frame = hit_frame(&s.cache, &st.doc, sid, cell, a);
     let cell_json = cell.map(|c| json!({"table": c.table, "row": c.row, "col": c.col}));
     let stm = s.doc_mut()?;
     stm.selection = Selection::text(TextSel { story: sid, anchor: a, focus: b, frame, cell });
@@ -1589,6 +1623,22 @@ mod edits;
 mod glyph;
 #[cfg(test)]
 mod tests;
+
+/// The frame that shows byte `at` of story `sid`, or of its table cell: for a story threaded
+/// through several frames, its composition as displayed tells (a footnote's text, its first frame).
+fn hit_frame(cache: &designcraft_compose::Cache, d: &Document, sid: StoryId, cell: Option<CellAddr>, at: usize) -> Option<designcraft_doc::ItemId> {
+    let first = d.story(sid).and_then(|x| x.frames.first().copied());
+    if d.story(sid).is_none_or(|x| x.frames.len() < 2) {
+        return first;
+    }
+    let cs = cache.get(d, sid, None);
+    let fi = match cell {
+        Some(c) if c.footnote_id().is_some() => None,
+        Some(c) => designcraft_compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, ..)| fi),
+        None => designcraft_compose::caret(&cs, at).map(|(fi, ..)| fi),
+    };
+    fi.and_then(|fi| cs.frames.get(fi)).map(|f| f.frame).or(first)
+}
 
 mod objects;
 mod paragraphs;

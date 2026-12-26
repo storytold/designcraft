@@ -62,6 +62,44 @@ pub fn show_spread(app: &mut DesignApp, r: SpreadRef) {
     }
 }
 
+/// Shows object `id` when it is on the other kind of page than the view: a parent page while the
+/// document pages show, or a document page while the parent pages do. Parent editing switches,
+/// with the selection and the search's place kept ([`designcraft_engine::Session::edit_parents_keeping_find`]),
+/// and the object is centred, zoomed out only when it doesn't fit. On its own kind of page nothing
+/// is done: there the view follows the caret ([`follow_caret`]), which a switch of parent editing
+/// does not move.
+pub fn show_item_across_parents(app: &mut DesignApp, id: designcraft_doc::ItemId) {
+    let Some(st) = app.session.active() else { return };
+    let Some(loc) = st.doc.find(id) else { return };
+    let on_parent = matches!(loc.spread, SpreadRef::Parent(_));
+    if st.editing_parents == on_parent {
+        return;
+    }
+    if let Err(e) = app.session.edit_parents_keeping_find(on_parent) {
+        app.status(e.to_string());
+        return;
+    }
+    app.after_engine();
+    let b = {
+        let Some(st) = app.session.active() else { return };
+        let layout = st.canvas_layout();
+        let (Some(slot), Some(it)) = (layout.slot(loc.spread), st.doc.item_at(&loc)) else { return };
+        slot.xf.transform_rect_bbox(st.doc.parent_xf(&loc).transform_rect_bbox(it.bounds()))
+    };
+    let Some(rect) = app.canvas_rect else { return };
+    // No leave point for Go Back: the view left behind is a place in the other pages' layout, and
+    // read against this one it would name a page the view never showed.
+    let fits = app.view().is_some_and(|v| b.width() * v.zoom <= rect.width() as f64 - 80.0 && b.height() * v.zoom <= rect.height() as f64 - 80.0);
+    if fits {
+        if let Some(v) = app.view_mut() {
+            v.origin = Point::new(b.center().x - rect.width() as f64 / 2.0 / v.zoom, b.center().y - rect.height() as f64 / 2.0 / v.zoom);
+        }
+    } else {
+        fit_bounds(app, rect, b);
+    }
+    note_jump(app, true);
+}
+
 /// Index of the slot nearest the view centre; the first one while the view has never been placed.
 pub fn current_slot(app: &DesignApp, layout: &CanvasLayout) -> Option<usize> {
     let (view, rect) = (app.view()?, app.canvas_rect?);
