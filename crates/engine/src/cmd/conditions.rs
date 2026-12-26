@@ -124,16 +124,14 @@ fn color_param(p: &Value) -> Option<[u8; 3]> {
 }
 
 /// Rename (or with `None`, remove) a condition in every story's text, table cells, footnotes and
-/// endnotes included, and in the paragraph and character styles.
+/// endnotes included, and in the paragraph and character styles. A style left without conditions
+/// keeps its empty list, which overrides the conditions of the style it is based on.
 fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
     let fix = |conditions: &mut Option<Vec<String>>| {
         if let Some(v) = conditions {
             match to {
                 Some(t) => v.iter_mut().filter(|x| *x == from).for_each(|x| *x = t.to_string()),
                 None => v.retain(|x| x != from),
-            }
-            if v.is_empty() {
-                *conditions = None;
             }
         }
     };
@@ -142,7 +140,14 @@ fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
         let mut any = false;
         st.for_each_text(&mut |t| any = any || holds(t));
         if any {
-            super::style::refs::change_texts(Arc::make_mut(st), &holds, &mut |t| t.format_chars(0..t.text.len(), |f| fix(&mut f.over.conditions)));
+            super::style::refs::change_texts(Arc::make_mut(st), &holds, &mut |t| {
+                t.format_chars(0..t.text.len(), |f| {
+                    fix(&mut f.over.conditions);
+                    if f.over.conditions.as_ref().is_some_and(Vec::is_empty) {
+                        f.over.conditions = None;
+                    }
+                });
+            });
         }
     }
     let styles = d.styles_mut();
@@ -230,7 +235,29 @@ mod tests {
         s.execute("condition.delete", &json!({"name": "Draft"})).unwrap();
         // A new condition that takes the old name must not pick up the text or the styles.
         s.execute("condition.new", &json!({"name": "Draft"})).unwrap();
-        assert_eq!(tags(&s, sid), [None, None, None, names(&["Other"]), None]);
+        assert_eq!(tags(&s, sid), [None, None, None, names(&["Other"]), names(&[])]);
+    }
+
+    /// A style's empty list means "no conditions" and hides those of the style it is based on:
+    /// renaming or deleting a condition leaves it, and a style whose last condition is deleted
+    /// does not fall back to its base's.
+    #[test]
+    fn a_style_without_conditions_does_not_take_its_bases_after_a_rename_or_delete() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for name in ["Draft", "Other"] {
+            s.execute("condition.new", &json!({"name": name})).unwrap();
+        }
+        s.execute("style.character.create", &json!({"name": "Base", "chars": {"conditions": ["Other"]}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Clear", "basedOn": "Base", "chars": {"conditions": []}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Last", "basedOn": "Base", "chars": {"conditions": ["Review"]}})).unwrap();
+        let own = |s: &Session, n: &str| s.doc().unwrap().doc.styles.character.iter().find(|c| c.name == n).unwrap().chars.conditions.clone();
+        assert_eq!(own(&s, "Clear"), names(&[]));
+        s.execute("condition.options", &json!({"name": "Draft", "to": "Review"})).unwrap();
+        assert_eq!(own(&s, "Clear"), names(&[]), "after a rename");
+        s.execute("condition.delete", &json!({"name": "Review"})).unwrap();
+        assert_eq!((own(&s, "Clear"), own(&s, "Last")), (names(&[]), names(&[])), "after a delete");
+        assert_eq!(own(&s, "Base"), names(&["Other"]));
     }
 
     #[test]
