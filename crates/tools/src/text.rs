@@ -19,8 +19,9 @@ use designcraft_geom::{Affine, Point, Rect, Vec2};
 use serde_json::json;
 
 use crate::{
-    Action, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, frame::snapped_drag_rect, rect_json,
-    spread_json,
+    Action, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, Tool, ToolContext, ToolKey,
+    frame::{measure_overlay, snapped_drag_rect},
+    rect_json, spread_json,
 };
 
 /// IME marked text shown at the caret through a preview of `text.insert`, not yet typed.
@@ -36,11 +37,23 @@ pub struct TypeTool {
     /// Vertical Type Tool: frames it draws set text vertically.
     pub vertical: bool,
     start: Option<Point>,
+    /// Snapped press anchor while drawing a new text frame, captured once before the preview frame
+    /// enters the document so later drag events never re-snap against it.
+    draw_anchor: Option<(SpreadRef, Point)>,
+    /// Current canvas pointer position while drawing a new text frame (for the size readout).
+    cur: Point,
+    /// Latest preview rectangle while drawing a new text frame (spread space).
+    draw_rect: Option<Rect>,
+    /// Caret frame before `Begin`, so a refused or failed preview never excludes the user's old frame.
+    pre_drag_frame: Option<ItemId>,
     selecting: Option<u64>,
     drawing: bool,
     /// A press on an empty frame: (frame, press point in spread space). A click turns it into a
     /// text frame with the caret in it; a drag draws a new text frame over it, as in InDesign.
     convert: Option<(u64, Point)>,
+    /// A press near the top-left corner of a margin or column: a click creates a text frame of
+    /// that column/margin size; a drag draws a custom text frame instead.
+    corner_frame: Option<(SpreadRef, Rect)>,
     /// A press on a table whose whole rows or columns are selected: (frame, press point in
     /// spread space) — a drag moves them (copies them with Alt held at the release), a click
     /// places the caret.
@@ -618,9 +631,59 @@ fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<TextSeg> {
     out
 }
 
+/// The frontmost item under canvas point `p` that a Type tool click places a caret into:
+/// any text frame (locked ones too, as in InDesign) or an unlocked empty frame that becomes one.
+fn text_target_at(cx: &ToolContext, p: Point) -> Option<(ItemId, bool)> {
+    let (_, id) = cx.hit(p)?;
+    let it = cx.doc.item(id)?;
+    if matches!(it.content, designcraft_doc::Content::Graphic(_) | designcraft_doc::Content::Group { .. }) {
+        return None;
+    }
+    (it.is_text_frame() || !it.locked).then_some((id, it.is_text_frame()))
+}
+
+/// The column (or margin box, for a single column) whose top-left corner lies within the guide
+/// snap zone of canvas point `pos`.
+fn column_corner_at(cx: &ToolContext, pos: Point) -> Option<(SpreadRef, Rect)> {
+    if !cx.snap.snap_to_guides || !cx.snap.show_guides {
+        return None;
+    }
+    let zone = cx.snap.zone_px;
+    if !zone.is_finite() || zone <= 0.0 {
+        return None;
+    }
+    let tol = cx.tol(zone);
+    if !tol.is_finite() || tol <= 0.0 {
+        return None;
+    }
+    let (sr, sp) = cx.layout.spread_at(pos)?;
+    let spread = cx.doc.spread(sr)?;
+    let mut best: Option<(f64, Rect)> = None;
+    for page in &spread.pages {
+        for col in page.column_rects() {
+            if !(col.x0.is_finite() && col.y0.is_finite() && col.x1.is_finite() && col.y1.is_finite()) || col.width() <= 0.0 || col.height() <= 0.0 {
+                continue;
+            }
+            let dx = (sp.x - col.x0).abs();
+            let dy = (sp.y - col.y0).abs();
+            if dx <= tol && dy <= tol {
+                let d = dx.hypot(dy);
+                if d.is_finite() && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, col));
+                }
+            }
+        }
+    }
+    best.map(|(_, r)| (sr, r))
+}
+
 impl TypeTool {
     fn pointer_down(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         self.start = Some(ev.pos);
+        self.draw_anchor = None;
+        self.cur = ev.pos;
+        self.draw_rect = None;
+        self.pre_drag_frame = None;
         self.drawing = false;
         self.selecting = None;
         self.cell_drag = None;
@@ -629,6 +692,7 @@ impl TypeTool {
         self.corner = None;
         self.edge = None;
         self.convert = None;
+        self.corner_frame = None;
         self.deselect = false;
         if ev.kind == PointerKind::Down
             && let Some(c) = corner_at(cx, ev.pos)
@@ -683,11 +747,7 @@ impl TypeTool {
         }
         // Text frames take the caret (locked ones too, as in InDesign); an empty frame
         // becomes one, unless it's locked: then the press draws a new text frame over it.
-        if let Some((_, id)) = cx.hit(ev.pos)
-            && let Some(it) = cx.doc.item(id)
-            && !matches!(it.content, designcraft_doc::Content::Graphic(_) | designcraft_doc::Content::Group { .. })
-            && (it.is_text_frame() || !it.locked)
-        {
+        if let Some((id, is_text_frame)) = text_target_at(cx, ev.pos) {
             let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
             let clicks = ev.click_count();
             // Whole rows/columns selected: wait to see whether this is a drag.
@@ -696,7 +756,7 @@ impl TypeTool {
                 return vec![];
             }
             // An empty frame: wait to see whether this is a click or a drag.
-            if clicks == 1 && !ev.mods.shift && !it.is_text_frame() {
+            if clicks == 1 && !ev.mods.shift && !is_text_frame {
                 self.convert = Some((id.0, sp));
                 return vec![];
             }
@@ -716,8 +776,14 @@ impl TypeTool {
             let cmd = if ev.mods.shift { "text.extendTo" } else { "text.placeCaret" };
             return vec![Action::Exec(cmd.into(), json!({"frame": id.0, "point": [sp.x, sp.y]}))];
         }
+        let empty_hit = cx.hit(ev.pos).is_none();
+        // Top-left corner of a margin or column on empty space: a click creates a text frame
+        // filling that column/margin box; a drag draws a custom frame instead.
+        if ev.click_count() == 1 && !ev.mods.shift && empty_hit {
+            self.corner_frame = column_corner_at(cx, ev.pos);
+        }
         // Nothing under the press: wait to see whether this is a click or a drag.
-        self.deselect = cx.hit(ev.pos).is_none();
+        self.deselect = self.corner_frame.is_none() && empty_hit;
         vec![]
     }
 
@@ -830,15 +896,29 @@ impl TypeTool {
         if (ev.pos - a).hypot() < cx.tol(3.0) && !self.drawing {
             return vec![];
         }
-        let Some((sr, sa)) = cx.layout.spread_at(a) else { return vec![] };
-        // Drawn like the frame tools: the press point and the moving edges snap.
-        let sa = if cx.snap.any() { crate::snap::snap_point(cx, sr, sa).0 } else { sa };
-        let (r, guides) = snapped_drag_rect(cx, sr, sa, cx.layout.to_spread(sr, ev.pos), ev.mods);
+        let (sr, sa) = match self.draw_anchor {
+            Some(anchor) => anchor,
+            None => {
+                let Some((sr, sa)) = cx.layout.spread_at(a) else { return vec![] };
+                // Drawn like the frame tools: the press point snaps once before the preview exists.
+                let sa = if cx.snap.any() { crate::snap::snap_point(cx, sr, sa).0 } else { sa };
+                self.draw_anchor = Some((sr, sa));
+                (sr, sa)
+            }
+        };
+        let preview_id = if self.drawing { cx.selection.text.and_then(|t| t.frame).filter(|&id| Some(id) != self.pre_drag_frame) } else { None };
+        let (r, guides) = snapped_drag_rect(cx, sr, sa, cx.layout.to_spread(sr, ev.pos), ev.mods, preview_id.as_slice());
+        // Match `frame.create`'s 0.5 pt minimum size so the readout reflects the displayed frame.
+        let r = Rect::new(r.x0, r.y0, r.x1.max(r.x0 + 0.5), r.y1.max(r.y0 + 0.5));
+        self.cur = ev.pos;
+        self.draw_rect = Some(r);
         self.guides = guides;
         let mut out = vec![];
         if !self.drawing {
             self.drawing = true;
+            self.pre_drag_frame = cx.selection.text.and_then(|t| t.frame);
             self.convert = None;
+            self.corner_frame = None;
             self.deselect = false;
             out.push(Action::Begin("Create Text Frame".into()));
         }
@@ -851,7 +931,11 @@ impl TypeTool {
 
     fn pointer_up(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         self.guides.clear();
+        self.draw_anchor = None;
+        self.draw_rect = None;
+        self.pre_drag_frame = None;
         let start = self.start.take();
+        let corner = self.corner_frame.take();
         // A modifier pressed or released since the last drag event changes what the release commits: preview again with
         // the release's modifiers first.
         if let Some(mut c) = self.corner.take() {
@@ -883,6 +967,16 @@ impl TypeTool {
                 return vec![];
             }
             return vec![Action::Exec("text.placeCaret".into(), json!({"frame": fid, "point": [at.x, at.y]}))];
+        }
+        // A click near the top-left corner of a margin or column creates a text frame of that size.
+        if let Some((sr, r)) = corner {
+            if start.is_some_and(|a| (ev.pos - a).hypot() >= cx.tol(3.0)) {
+                return vec![];
+            }
+            return vec![Action::Exec(
+                "frame.create".into(),
+                json!({"spread": spread_json(sr), "shape": "rectangle", "content": "text", "rect": rect_json(r), "caret": true, "vertical": self.vertical}),
+            )];
         }
         // A click on empty page or pasteboard drops the caret and the selected frame. Deselecting
         // changes no content, so it's no undo step (`edit.deselectAll` keeps none).
@@ -930,6 +1024,18 @@ impl Tool for TypeTool {
         if key == ToolKey::Escape && self.edge.take().is_some() {
             self.start = None;
             return vec![Action::Cancel];
+        }
+        if key == ToolKey::Escape && std::mem::take(&mut self.drawing) {
+            self.start = None;
+            self.draw_anchor = None;
+            self.draw_rect = None;
+            self.pre_drag_frame = None;
+            self.guides.clear();
+            return vec![Action::Cancel];
+        }
+        if key == ToolKey::Escape && (self.corner_frame.take().is_some() || self.convert.take().is_some()) {
+            self.start = None;
+            return vec![Action::Handled];
         }
         // The IME owns the keys while it composes (the UI holds them back; this is a guard).
         if cx.selection.text.is_none() || self.preedit.is_some() {
@@ -989,7 +1095,11 @@ impl Tool for TypeTool {
 
     fn overlays(&self, cx: &ToolContext) -> Vec<Overlay> {
         if self.drawing {
-            return self.guides.clone();
+            let mut v = self.guides.clone();
+            if let Some(r) = self.draw_rect {
+                v.push(measure_overlay(cx, self.cur, r));
+            }
+            return v;
         }
         let (Some(p), Some(ts)) = (&self.preedit, cx.selection.text) else { return vec![] };
         // Marked text: a thin underline, a thick one under the clause being converted.
@@ -1015,6 +1125,12 @@ impl Tool for TypeTool {
     }
 
     fn cursor(&self, cx: &ToolContext, p: Point, m: Mods) -> Cursor {
+        if self.drawing {
+            return Cursor::Crosshair;
+        }
+        if self.selecting.is_some() {
+            return Cursor::Text;
+        }
         if self.cell_drag.is_some() {
             return if m.alt { Cursor::Copy } else { Cursor::Move };
         }
@@ -1030,7 +1146,7 @@ impl Tool for TypeTool {
         if self.start.is_none() && !m.shift && over_selected_tracks(cx, p) {
             return Cursor::Move;
         }
-        Cursor::Text
+        if text_target_at(cx, p).is_some() { Cursor::Text } else { Cursor::Crosshair }
     }
 
     fn busy(&self) -> bool {
@@ -1043,6 +1159,7 @@ impl Tool for TypeTool {
         self.cell_drag = None;
         self.unit = None;
         self.convert = None;
+        self.corner_frame = None;
         self.deselect = false;
         if self.border.as_ref().is_some_and(|b| !b.begun) {
             self.border = None;
@@ -1052,6 +1169,9 @@ impl Tool for TypeTool {
         }
         if !self.drawing && self.border.is_none() && self.corner.is_none() {
             self.start = None;
+            self.draw_anchor = None;
+            self.draw_rect = None;
+            self.pre_drag_frame = None;
         }
         had_edge
     }

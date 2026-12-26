@@ -3237,14 +3237,19 @@ fn tools_show_their_own_cursors_over_the_page() {
     app.run("file.new", json!({})).unwrap();
     let mut h = harness(app);
     let p = h.state().canvas_rect.unwrap().center();
-    let mut shown = |tool: &str| {
+    let shown = |h: &mut egui_kittest::Harness<'_, DesignApp>, tool: &str| {
         h.state_mut().run("tool.select", json!({"tool": tool})).unwrap();
         h.hover_at(p);
         h.run_steps(2);
         let out = &h.output().platform_output;
         (out.cursor_icon, out.cursor_image.clone())
     };
-    let (pen, direct, text, selection) = (shown("pen"), shown("directSelection"), shown("type"), shown("selection"));
+    let (pen, direct, text_empty, selection) =
+        (shown(&mut h, "pen"), shown(&mut h, "directSelection"), shown(&mut h, "type"), shown(&mut h, "selection"));
+    // Place a text frame covering the page center to verify the I-beam stays a system cursor over text.
+    let page = h.state().session.doc().unwrap().doc.spreads[0].pages[0].bounds();
+    h.state_mut().run("frame.create", json!({"rect": [page.x0, page.y0, page.x1, page.y1], "content": "text"})).unwrap();
+    let text_over = shown(&mut h, "type");
     let ppp = h.ctx.pixels_per_point();
     let images = &mut h.state_mut().cursors;
     match crate::cursors::mode() {
@@ -3252,12 +3257,19 @@ fn tools_show_their_own_cursors_over_the_page() {
             assert_eq!(pen.1, images.get(Cursor::Pen, ppp), "Pen");
             assert_eq!(direct.1, images.get(Cursor::ArrowHollow, ppp), "Direct Selection");
             assert_eq!(selection.1, images.get(Cursor::Arrow, ppp), "Selection");
-            assert_eq!(text, (egui::CursorIcon::Text, None), "the I-beam stays a system cursor");
+            assert_eq!(text_empty, (egui::CursorIcon::Crosshair, None), "empty page uses the precise crosshair");
+            assert_eq!(text_over, (egui::CursorIcon::Text, None), "the I-beam stays a system cursor over text");
         }
         crate::cursors::Mode::Painted => {
             assert_eq!((pen.0, direct.0, selection.0), (egui::CursorIcon::None, egui::CursorIcon::None, egui::CursorIcon::None));
+            assert_eq!(text_empty.0, egui::CursorIcon::Crosshair);
+            assert_eq!(text_over.0, egui::CursorIcon::Text);
         }
-        crate::cursors::Mode::System => assert_eq!(pen, (egui::CursorIcon::Crosshair, None)),
+        crate::cursors::Mode::System => {
+            assert_eq!(pen, (egui::CursorIcon::Crosshair, None));
+            assert_eq!(text_empty, (egui::CursorIcon::Crosshair, None));
+            assert_eq!(text_over, (egui::CursorIcon::Text, None));
+        }
     }
 }
 
