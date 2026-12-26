@@ -322,7 +322,16 @@ impl DesignApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn system_pointer(&self, ctx: &egui::Context, raw: &egui::RawInput) -> Option<egui::Pos2> {
         let at = (self.services.pointer.as_ref()?)()?;
-        let inner = raw.viewports.get(&raw.viewport_id).and_then(|v| v.inner_rect).or_else(|| ctx.input(|i| i.viewport().inner_rect))?;
+        let info = raw.viewports.get(&raw.viewport_id);
+        // Windows reports physical pixels: unscaled points are those over the display's scale,
+        // the same scale winit divides the window's own place by.
+        let at = if self.services.pointer_in_pixels {
+            let native = info.and_then(|v| v.native_pixels_per_point).or_else(|| ctx.input(|i| i.viewport().native_pixels_per_point))?;
+            pixels_to_points(at, native)?
+        } else {
+            at
+        };
+        let inner = info.and_then(|v| v.inner_rect).or_else(|| ctx.input(|i| i.viewport().inner_rect))?;
         screen_to_window(at, ctx.zoom_factor(), inner)
     }
 
@@ -372,6 +381,13 @@ impl DesignApp {
         self.injected_private = false;
         self.control_input_frame.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// A point in physical pixels in unscaled points at the display scale `native` (pixels per point).
+/// `None` for a scale that isn't a finite positive number.
+#[cfg(not(target_arch = "wasm32"))]
+fn pixels_to_points(at: egui::Pos2, native: f32) -> Option<egui::Pos2> {
+    (native.is_finite() && native > 0.0).then(|| (at.to_vec2() / native).to_pos2())
 }
 
 /// A point on the screen in the system's unscaled points, in the window whose content is `inner`

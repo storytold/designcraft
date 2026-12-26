@@ -132,10 +132,14 @@ pub struct Services {
     pub window_frame: Option<WindowFrameFn>,
     /// The pointer's place on the screen, asked when a file is dropped: a file dragged in from
     /// another application brings no pointer events with it (winit reports none during a drag on
-    /// macOS), so without it a drop can't tell which frame it landed on. `None`: a drop without
-    /// pointer events fills no frame. A single image dropped on the main window loads the place
-    /// cursor instead; other graphics use the middle of the view (`canvas::drop_point`).
+    /// macOS, nor during a drag from File Explorer on Windows), so without it a drop can't tell which
+    /// frame it landed on. `None`: a drop without pointer events fills no frame. A single image
+    /// dropped on the main window loads the place cursor instead; other graphics use the middle of
+    /// the view (`canvas::drop_point`).
     pub pointer: Option<PointerFn>,
+    /// [`Self::pointer`] gives physical pixels (Windows' `GetCursorPos`) rather than unscaled
+    /// points (macOS): the drop divides them by the display scale first.
+    pub pointer_in_pixels: bool,
     /// Documents the person opens (File › Open, Open Recent, a drop, the operating system) are
     /// read on a worker thread while the UI keeps running, with "Opening …" in the status line.
     /// Off: they open within the command, as scripts' opens always do.
