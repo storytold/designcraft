@@ -131,7 +131,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let c = union_bounds(d, &ids).center();
                 let m = Affine::translate(c.to_vec2()) * Affine::scale_non_uniform(sx, sy) * Affine::translate(-c.to_vec2());
                 for id in &ids {
-                    scale_object(d, *id, m, (sx * sy).abs().sqrt(), strokes);
+                    scale_object(d, *id, in_container(d, *id, m), (sx * sy).abs().sqrt(), strokes);
                 }
                 ok()
             })
@@ -2320,6 +2320,17 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
     let strokes = s.prefs.scale_strokes;
     s.edit(|d, _| {
         for id in &ids {
+            // `from` and `to` are on the spread; a group member takes the change in its group's space.
+            let page_map = if own {
+                rect_map
+            } else if distribute {
+                // A turned group's transform need not take an asymmetric outline's box centre
+                // to its page box centre. Map the latter, then convert only the displacement.
+                let c = spread_bounds(d, *id, false).ok_or(designcraft_doc::DocError::NoItem(*id))?.center();
+                Affine::translate(in_container_vec(d, *id, rect_map * c - c))
+            } else {
+                in_container(d, *id, rect_map)
+            };
             let it = d.item_mut(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
             if it.locked {
                 continue;
@@ -2332,9 +2343,11 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 it.xf * rect_map * it.xf.inverse()
             } else {
-                rect_map
+                page_map
             };
-            if distribute {
+            if distribute && !own {
+                it.xf = m * it.xf;
+            } else if distribute {
                 let c = it.bounds().center();
                 it.xf = Affine::translate(m * c - c) * it.xf;
             } else if scale_content {
@@ -2385,8 +2398,34 @@ fn resize_container(it: &mut Item, m: Affine) {
     }
 }
 
+/// The union of the objects' spread-space bounds (a group member's, through its groups).
 fn union_bounds(d: &Document, ids: &[ItemId]) -> Rect {
-    ids.iter().filter_map(|i| d.item(*i)).map(Item::bounds).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
+    ids.iter().filter_map(|i| spread_bounds(d, *i, false)).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
+}
+
+/// An object's bounds on the spread (with `stroke`, including its stroke weight).
+fn spread_bounds(d: &Document, id: ItemId, stroke: bool) -> Option<Rect> {
+    let loc = d.find(id)?;
+    let outer = d.parent_xf(&loc);
+    let it = d.item_at(&loc)?;
+    Some(if stroke { it.visible_bounds_under(outer) } else { it.bounds_under(outer).unwrap_or(Rect::ZERO) })
+}
+
+/// The spread-space displacement `v` in the space `id` lives in (as `transform.move` does).
+fn in_container_vec(d: &Document, id: ItemId, v: Vec2) -> Vec2 {
+    d.find(id).map_or(v, |l| linear_inverse(d.parent_xf(&l), v))
+}
+
+/// The spread-space transform `m` as the same change in the space `id` lives in (its group's;
+/// `m` itself at the top level), so a group member that is offset, rotated or scaled lands where
+/// `m` puts it on the page.
+fn in_container(d: &Document, id: ItemId, m: Affine) -> Affine {
+    let Some(parent) = d.find(id).map(|l| d.parent_xf(&l)) else { return m };
+    if parent == Affine::IDENTITY || parent.determinant().abs() < 1e-12 {
+        return m;
+    }
+    let local = parent.inverse() * m * parent;
+    if local.as_coeffs().iter().all(|v| v.is_finite()) { local } else { m }
 }
 
 /// Transform an item's geometry in its own space: the path and the gradient vectors (fill and
@@ -2612,12 +2651,13 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
     let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
     s.edit(|d, _| {
         let single = ids.first().copied().filter(|first| ids.iter().all(|id| id == first));
-        let c = match (rf, single.and_then(|id| d.item(id))) {
-            (4, Some(it)) => it.xf * it.local_bounds().center(),
+        let c = match (rf, single.and_then(|id| d.find(id).zip(d.item(id)))) {
+            (4, Some((loc, it))) => d.parent_xf(&loc) * it.xf * it.local_bounds().center(),
             _ => designcraft_geom::reference_point(union_bounds(d, &ids), rf),
         };
         let m = Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
         for id in &ids {
+            let m = in_container(d, *id, m);
             if let Some(it) = d.item_mut(*id) {
                 it.xf = m * it.xf;
             }
@@ -2758,11 +2798,7 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
         // The measured box (with Dimensions Include Stroke Weight, the stroke's outer edge) and
         // the geometry it pads.
         let geom = union_bounds(d, &ids);
-        let from = if with_stroke {
-            ids.iter().filter_map(|i| d.item(*i)).map(Item::visible_bounds).reduce(|a, b| a.union(b)).unwrap_or(geom)
-        } else {
-            geom
-        };
+        let from = if with_stroke { ids.iter().filter_map(|i| spread_bounds(d, *i, true)).reduce(|a, b| a.union(b)).unwrap_or(geom) } else { geom };
         let pad = (geom.x0 - from.x0, geom.y0 - from.y0, from.x1 - geom.x1, from.y1 - geom.y1);
         let w = f64_or(p, "width", from.width()).max(0.01);
         let h = f64_or(p, "height", from.height()).max(0.01);
@@ -2784,6 +2820,7 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
             * Affine::scale_non_uniform(to.width() / geom.width().max(1e-9), to.height() / geom.height().max(1e-9))
             * Affine::translate((-geom.x0, -geom.y0));
         for id in &ids {
+            let m = in_container(d, *id, m);
             if let Some(it) = d.item_mut(*id) {
                 if it.flex.is_some() {
                     resize_container(it, m);
@@ -5304,13 +5341,13 @@ impl RemoveKeep for Document {
 
 /// Bounds of each target item (spread space) and the alignment reference rect.
 fn align_reference(d: &Document, ids: &[ItemId], to: &str, key: Option<ItemId>) -> Option<Rect> {
-    let bounds: Vec<Rect> = ids.iter().filter_map(|i| d.item(*i).map(Item::bounds)).collect();
+    let bounds: Vec<Rect> = ids.iter().filter_map(|i| spread_bounds(d, *i, false)).collect();
     let union = bounds.iter().copied().reduce(|a, b| a.union(b))?;
     let first = ids.first().and_then(|i| d.find(*i))?;
     let sp = d.spread(first.spread)?;
     let page = sp.page_at_x(union.center().x).and_then(|pi| sp.pages.get(pi));
     Some(match to {
-        "keyObject" => key.and_then(|k| d.item(k)).map(Item::bounds).unwrap_or(union),
+        "keyObject" => key.and_then(|k| spread_bounds(d, k, false)).unwrap_or(union),
         "margins" => page.map(|p| p.margin_rect()).unwrap_or(union),
         "page" => page.map(|p| p.bounds()).unwrap_or(union),
         "spread" => sp.bounds(),
@@ -5339,11 +5376,7 @@ fn align(s: &mut Session, p: &Value) -> Result<Value> {
             if Some(*id) == key && to == "keyObject" {
                 continue;
             }
-            let Some(it) = d.item_mut(*id) else { continue };
-            if it.locked {
-                continue;
-            }
-            let b = it.bounds();
+            let Some(b) = spread_bounds(d, *id, false) else { continue };
             let (dx, dy) = match edge.as_str() {
                 "left" => (r.x0 - b.x0, 0.0),
                 "hcenter" => (r.center().x - b.center().x, 0.0),
@@ -5353,7 +5386,12 @@ fn align(s: &mut Session, p: &Value) -> Result<Value> {
                 "bottom" => (0.0, r.y1 - b.y1),
                 other => return Err(bad("object.align", format!("unknown edge `{other}`"))),
             };
-            it.xf = Affine::translate((dx, dy)) * it.xf;
+            let v = in_container_vec(d, *id, Vec2::new(dx, dy));
+            let Some(it) = d.item_mut(*id) else { continue };
+            if it.locked {
+                continue;
+            }
+            it.xf = Affine::translate(v) * it.xf;
         }
         ok()
     })
@@ -10898,6 +10936,251 @@ mod anchored_copy_tests {
             assert_eq!(d.find_anchor(target).map(|(at, _)| at), Some(dest));
         }
         assert_reopens(&d);
+    }
+}
+
+#[cfg(test)]
+mod nested_page_space_tests {
+    use super::*;
+
+    /// A frame at [10,20,110,80] inside a group that has been moved (and optionally rotated and
+    /// scaled) so the group's space differs from the page's.
+    fn nested(rotated_scaled: bool) -> (Session, ItemId) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [10, 20, 110, 80]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [200, 200, 260, 260]})).unwrap()["id"].as_u64().unwrap();
+        let g = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        if rotated_scaled {
+            s.execute("transform.rotate", &json!({"ids": [g], "angle": 30})).unwrap();
+            s.execute("transform.scale", &json!({"ids": [g], "sx": 1.5, "sy": 0.75})).unwrap();
+        }
+        s.execute("transform.move", &json!({"ids": [g], "dx": 5.67, "dy": -3.25})).unwrap();
+        (s, ItemId(a))
+    }
+
+    /// The item's outline bounds on the page (through its group chain).
+    fn page(s: &Session, id: ItemId) -> Rect {
+        let d = &s.doc().unwrap().doc;
+        d.item(id).unwrap().bounds_under(d.parent_xf(&d.find(id).unwrap())).unwrap()
+    }
+
+    fn near(a: Rect, b: Rect) -> bool {
+        [(a.x0, b.x0), (a.y0, b.y0), (a.x1, b.x1), (a.y1, b.y1)].iter().all(|(x, y)| (x - y).abs() < 1e-6)
+    }
+
+    fn rect_json(r: Rect) -> Value {
+        json!([r.x0, r.y0, r.x1, r.y1])
+    }
+
+    #[test]
+    fn live_distribute_moves_a_grouped_triangle_by_its_page_centre() {
+        let (mut s, a) = nested(true);
+        s.edit(|d, _| {
+            d.item_mut(a).unwrap().path = polygon_in(Rect::new(10.0, 20.0, 110.0, 80.0), 3, 0.0);
+            Ok(())
+        })
+        .unwrap();
+        let from = page(&s, a);
+        let to = Rect::new(from.x0, from.y0, from.x1 + from.width(), from.y1 + from.height());
+        s.execute("transform.resize", &json!({"ids": [a.0], "from": rect_json(from), "to": rect_json(to), "distribute": true})).unwrap();
+        let expected = from + (to.center() - from.center());
+        let got = page(&s, a);
+        assert!(near(got, expected), "{got:?} != {expected:?}");
+    }
+
+    #[test]
+    fn resizing_a_group_member_lands_on_the_requested_page_rect() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            let from = page(&s, a);
+            let to = Rect::new(from.x0 + 30.0, from.y0 - 12.0, from.x1 + 80.0, from.y1 + 25.0);
+            s.execute("transform.resize", &json!({"ids": [a.0], "from": rect_json(from), "to": rect_json(to)})).unwrap();
+            let got = page(&s, a);
+            assert!(near(got, to), "rotated_scaled={rotated_scaled}: {got:?} != {to:?}");
+        }
+    }
+
+    #[test]
+    fn resizing_a_top_level_frame_is_unchanged() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = ItemId(s.execute("frame.create", &json!({"rect": [10, 20, 110, 80]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("transform.resize", &json!({"ids": [a.0], "from": [10, 20, 110, 80], "to": [40, 5, 240, 105]})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let it = d.item(a).unwrap();
+        assert_eq!(it.xf, Affine::IDENTITY);
+        assert!(near(it.bounds(), Rect::new(40.0, 5.0, 240.0, 105.0)));
+    }
+
+    #[test]
+    fn scaling_a_group_member_scales_its_page_box_about_the_page_centre() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            let before = page(&s, a);
+            s.execute("transform.scale", &json!({"ids": [a.0], "sx": 2.0, "sy": 0.5})).unwrap();
+            let c = before.center();
+            let want = Rect::new(c.x - before.width(), c.y - before.height() / 4.0, c.x + before.width(), c.y + before.height() / 4.0);
+            let got = page(&s, a);
+            assert!(near(got, want), "rotated_scaled={rotated_scaled}: {got:?} != {want:?}");
+        }
+    }
+
+    #[test]
+    fn rotating_a_group_member_turns_its_page_box_about_its_page_centre() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            let before = page(&s, a);
+            s.execute("transform.rotate", &json!({"ids": [a.0], "angle": 90})).unwrap();
+            let c = before.center();
+            let want = Rect::new(c.x - before.height() / 2.0, c.y - before.width() / 2.0, c.x + before.height() / 2.0, c.y + before.width() / 2.0);
+            let got = page(&s, a);
+            assert!(near(got, want), "rotated_scaled={rotated_scaled}: {got:?} != {want:?}");
+        }
+    }
+
+    /// The item's whole transform to the page.
+    fn page_xf(s: &Session, id: ItemId) -> Affine {
+        let d = &s.doc().unwrap().doc;
+        d.parent_xf(&d.find(id).unwrap()) * d.item(id).unwrap().xf
+    }
+
+    #[test]
+    fn flipping_a_group_member_mirrors_it_in_page_space_about_its_page_centre() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            let (before, c) = (page_xf(&s, a), page(&s, a).center());
+            s.execute("transform.flip", &json!({"ids": [a.0], "axis": "horizontal"})).unwrap();
+            let want = Affine::translate(c.to_vec2()) * Affine::scale_non_uniform(-1.0, 1.0) * Affine::translate(-c.to_vec2()) * before;
+            let (got, want) = (page_xf(&s, a).as_coeffs(), want.as_coeffs());
+            assert!(got.iter().zip(want).all(|(x, y)| (x - y).abs() < 1e-6), "rotated_scaled={rotated_scaled}: {got:?} != {want:?}");
+        }
+    }
+
+    #[test]
+    fn setting_position_and_size_of_a_group_member_matches_a_free_frame() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            let free = ItemId(s.execute("frame.create", &json!({"rect": [300, 300, 340, 330]})).unwrap()["id"].as_u64().unwrap());
+            for id in [free, a] {
+                s.execute("transform.set", &json!({"ids": [id.0], "x": 30, "y": 40, "width": 50, "height": 60, "ref": 0})).unwrap();
+            }
+            let (got, want) = (page(&s, a), page(&s, free));
+            assert!(near(got, want), "rotated_scaled={rotated_scaled}: {got:?} != {want:?}");
+        }
+    }
+
+    #[test]
+    fn aligning_a_group_member_to_the_page_uses_page_space() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            s.execute("object.align", &json!({"ids": [a.0], "edge": "left", "to": "page"})).unwrap();
+            s.execute("object.align", &json!({"ids": [a.0], "edge": "vcenter", "to": "page"})).unwrap();
+            let page_rect = s.doc().unwrap().doc.spreads[0].pages[0].bounds();
+            let got = page(&s, a);
+            assert!((got.x0 - page_rect.x0).abs() < 1e-6, "rotated_scaled={rotated_scaled}: {got:?} vs {page_rect:?}");
+            assert!((got.center().y - page_rect.center().y).abs() < 1e-6, "rotated_scaled={rotated_scaled}: {got:?} vs {page_rect:?}");
+        }
+    }
+
+    #[test]
+    fn distributing_a_group_member_spaces_it_evenly_on_the_page() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            let mut ids = vec![a];
+            for rect in [[0, 300, 20, 320], [400, 300, 420, 320]] {
+                ids.push(ItemId(s.execute("frame.create", &json!({"rect": rect})).unwrap()["id"].as_u64().unwrap()));
+            }
+            s.execute("object.distribute", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "axis": "horizontal"})).unwrap();
+            let mut centres: Vec<f64> = ids.iter().map(|i| page(&s, *i).center().x).collect();
+            centres.sort_by(f64::total_cmp);
+            assert!(((centres[1] - centres[0]) - (centres[2] - centres[1])).abs() < 1e-6, "rotated_scaled={rotated_scaled}: {centres:?}");
+        }
+    }
+
+    #[test]
+    fn distributing_group_members_matches_distributing_them_after_ungrouping() {
+        // Two members of one rotated and scaled group plus two free frames, spread along each axis, evenly or by a fixed gap.
+        let cases = [("horizontal", None), ("vertical", None), ("horizontal", Some(30.0)), ("vertical", Some(30.0))];
+        for rotated_scaled in [false, true] {
+            for (axis, spacing) in cases {
+                let build = || {
+                    let (mut s, a) = nested(rotated_scaled);
+                    let g = s.doc().unwrap().doc.spreads[0].items[0].id.0;
+                    let mut ids = vec![a];
+                    ids.push(s.doc().unwrap().doc.item(ItemId(g)).and_then(|g| g.children().get(1).map(|c| c.id)).unwrap());
+                    for rect in [[-80, -90, -60, -70], [500, 420, 520, 440]] {
+                        ids.push(ItemId(s.execute("frame.create", &json!({"rect": rect})).unwrap()["id"].as_u64().unwrap()));
+                    }
+                    (s, g, ids)
+                };
+                let mut params = json!({"axis": axis});
+                if let Some(gap) = spacing {
+                    params["spacing"] = json!(gap);
+                }
+                let (mut grouped, _, ids) = build();
+                params["ids"] = json!(ids.iter().map(|i| i.0).collect::<Vec<_>>());
+                grouped.execute("object.distribute", &params).unwrap();
+                let (mut flat, g, _) = build();
+                flat.execute("object.ungroup", &json!({"ids": [g]})).unwrap();
+                flat.execute("object.distribute", &params).unwrap();
+                for id in &ids {
+                    let (got, want) = (page(&grouped, *id), page(&flat, *id));
+                    assert!(near(got, want), "rotated_scaled={rotated_scaled} {axis} {spacing:?}: {got:?} != {want:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sizing_a_stroked_member_of_a_scaled_group_counts_the_scaled_stroke() {
+        for angle in [0.0, 30.0] {
+            let (mut s, a) = nested(false);
+            let g = s.doc().unwrap().doc.spreads[0].items[0].id.0;
+            s.execute("transform.scale", &json!({"ids": [g], "sx": 2.0, "sy": 2.0})).unwrap();
+            s.execute("transform.rotate", &json!({"ids": [g], "angle": angle})).unwrap();
+            let free = ItemId(s.execute("frame.create", &json!({"rect": [300, 300, 340, 330]})).unwrap()["id"].as_u64().unwrap());
+            // The group draws the member's 10 pt stroke 20 pt wide: it sizes like a free frame with that stroke.
+            for (id, weight) in [(a, 10), (free, 20)] {
+                s.execute("object.stroke", &json!({"ids": [id.0], "weight": weight, "swatch": "[Black]"})).unwrap();
+                s.execute("transform.set", &json!({"ids": [id.0], "x": 30, "y": 40, "width": 300, "height": 120, "ref": 0})).unwrap();
+            }
+            let (got, want) = (page(&s, a), page(&s, free));
+            assert!(near(got, want), "angle={angle}: {got:?} != {want:?}");
+        }
+    }
+
+    #[test]
+    fn the_size_typed_for_a_stroked_group_member_is_the_size_drawn() {
+        // (group rotation, member rotation): each leaves the member square to the page.
+        for (group, member) in [(0.0, 0.0), (0.0, 90.0), (30.0, -30.0), (30.0, 60.0)] {
+            let (mut s, a) = nested(false);
+            let g = s.doc().unwrap().doc.spreads[0].items[0].id.0;
+            s.execute("transform.scale", &json!({"ids": [g], "sx": 2.0, "sy": 1.0})).unwrap();
+            s.execute("transform.rotate", &json!({"ids": [g], "angle": group})).unwrap();
+            s.execute("transform.rotate", &json!({"ids": [a.0], "angle": member})).unwrap();
+            s.execute("object.stroke", &json!({"ids": [a.0], "weight": 10, "swatch": "[Black]"})).unwrap();
+            s.execute("transform.set", &json!({"ids": [a.0], "width": 300, "height": 120, "ref": 0})).unwrap();
+            let d = &s.doc().unwrap().doc;
+            let it = d.item(a).unwrap();
+            // The renderer strokes the path in the item's space (mitred corners) and draws that through its groups.
+            let drawn = (d.parent_xf(&d.find(a).unwrap()) * it.xf).transform_rect_bbox(it.path.bounds().unwrap().inflate(5.0, 5.0));
+            assert!((drawn.width() - 300.0).abs() < 1e-6 && (drawn.height() - 120.0).abs() < 1e-6, "group={group} member={member}: {drawn:?}");
+        }
+    }
+
+    #[test]
+    fn inspect_reports_a_group_member_where_it_was_put() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            let to = Rect::new(40.0, 50.0, 190.0, 110.0);
+            s.execute("transform.resize", &json!({"ids": [a.0], "from": rect_json(page(&s, a)), "to": rect_json(to)})).unwrap();
+            let v = s.execute("document.inspect", &json!({})).unwrap();
+            let b = &v["spreads"][0]["items"][0]["children"][0]["bounds"];
+            let n = |i: usize| b[i].as_f64().unwrap();
+            let got = Rect::new(n(0), n(1), n(2), n(3));
+            assert!(near(got, to), "rotated_scaled={rotated_scaled}: {got:?} != {to:?}");
+        }
     }
 }
 

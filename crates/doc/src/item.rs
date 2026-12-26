@@ -468,12 +468,32 @@ impl Item {
 
     /// Visible bounds including stroke weight (approximate for inside/outside alignment).
     pub fn visible_bounds(&self) -> Rect {
+        self.visible_bounds_under(Affine::IDENTITY)
+    }
+
+    /// [`Self::visible_bounds`] with the item's container transform `outer` applied, to the
+    /// stroke too: a scaled group draws its members' strokes scaled.
+    ///
+    /// The stroke is padded by a circle-like offset (the weight times the row norms of the
+    /// transform), not measured from the drawn outline, whatever the join. This is approximate
+    /// where a mitre extends beyond the padding or a bevel falls short of it. For a 10 pt centred
+    /// stroke on a square turned 45 degrees in a group scaled 2x, each edge gets 10 pt of padding.
+    /// A mitre projects about 14.14 pt and a bevel about 7.07 pt.
+    pub fn visible_bounds_under(&self, outer: Affine) -> Rect {
+        let b = self.bounds_under(outer).unwrap_or(Rect::ZERO);
+        if self.stroke.is_none() {
+            return b;
+        }
         let mut w = self.stroke_outset();
         // Arrowheads on open paths.
-        if !self.stroke.is_none() && !self.path.is_closed() {
+        if !self.path.is_closed() {
             w = w.max(self.stroke.extent() - self.stroke.weight);
         }
-        self.bounds().inflate(w, w)
+        // The renderer strokes in item space, so a member's own scale (undoing its group's) counts too.
+        // Not under an unscaled, unturned container, where items keep the plain weight.
+        let m = if outer.as_coeffs()[..4] == [1.0, 0.0, 0.0, 1.0] { outer } else { outer * self.xf };
+        let [xx, yx, xy, yy, _, _] = m.as_coeffs();
+        b.inflate(w * xx.hypot(xy), w * yx.hypot(yy))
     }
 
     /// How far a visible stroke's line reaches outside the path: half its weight centred, all of

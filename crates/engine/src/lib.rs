@@ -554,7 +554,7 @@ pub struct Prefs {
     pub star_inset: f64,
     /// Scaling objects scales their stroke weights (Preferences › General › When Scaling).
     pub scale_strokes: bool,
-    /// X/Y/W/H in the Control and Properties panels measure the stroke's outer edge.
+    /// X/Y/W/H in the Control and Properties panels include padding for the stroke weight.
     pub dimensions_include_stroke: bool,
     /// Preferences › General › Transformations are Totals: rotation, shear and scale of nested
     /// objects (a graphic in a frame, objects in groups) are measured on the pasteboard rather
