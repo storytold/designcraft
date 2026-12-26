@@ -13854,6 +13854,28 @@ fn no_line_is_left_empty_at_the_spaces_after_a_forced_line_break() {
     assert!(breaks.iter().all(|b| b.end > b.start), "{breaks:?}");
 }
 
+/// Justified text that needs the last pass (a word must stand alone, with nothing to stretch)
+/// still keeps the first word on the indented line after a forced line break when it fits there.
+#[test]
+fn justified_text_keeps_a_word_that_fits_after_the_spaces_that_follow_a_forced_line_break() {
+    let text = "x\u{2028}    mmmmmm nnnnnn oooooooooooo";
+    let glyphs = shape_for_script_test(text);
+    let adv = |s: &str| {
+        let at = text.find(s).unwrap();
+        glyphs.iter().filter(|g| (at..at + s.len()).contains(&g.byte)).map(|g| g.adv).sum::<f64>()
+    };
+    let width = adv("mmmmmm nnnnnn") + 0.5;
+    // The first two words fit a line, but not after the spaces; the last word fits only alone, so
+    // keeping the first word on the indented line leaves the second alone on its line too.
+    let shrunk = |s: &str| adv(s) - 0.2 * adv(" ") * s.matches(' ').count() as f64;
+    assert!(shrunk("    mmmmmm nnnnnn") > width + 1.0 && shrunk("nnnnnn oooooooooooo") > width + 1.0 && adv("oooooooooooo") < width);
+    let sp = Spacing { justify: true, ..Spacing::default() };
+    let breaks = breaker::knuth_plass(text, &glyphs, &vec![false; glyphs.len()], &sp, &|_| width);
+    assert!(breaks.iter().all(|b| b.end > b.start), "{breaks:?}");
+    let byte = |i: usize| glyphs.get(i).map_or(text.len(), |g| g.byte);
+    assert!(breaks.iter().any(|b| text[byte(b.start)..byte(b.end)].trim_end() == "    mmmmmm"), "{breaks:?}");
+}
+
 /// A story that ends with a return isn't overset when only its empty last paragraph doesn't fit,
 /// as in InDesign (Montilla Design's file: a caption fitted to its three lines, "No errors"). Text
 /// that doesn't fit still is.

@@ -1024,6 +1024,31 @@ fn break_at(items: &[Item], b: usize, indent: bool) -> Option<(f64, f64, bool)> 
     }
 }
 
+/// The item of the first break opportunity after the first box from item `from` on (or the next
+/// forced break, where no box comes first).
+fn first_word_end(items: &[Item], from: usize) -> usize {
+    let mut started = false;
+    for (k, it) in items.iter().enumerate().skip(from) {
+        match it.kind {
+            Kind::Box => started = true,
+            Kind::Penalty if it.p >= INF => {}
+            Kind::Penalty if started || it.p <= -INF => return k,
+            Kind::Glue if started => return k,
+            Kind::Glue | Kind::Penalty => {}
+        }
+    }
+    items.len().saturating_sub(1)
+}
+
+/// The line from node `n` through the first word after the spaces typed after a forced break
+/// (ending at item `word_end`) fits `target` when fully shrunk.
+fn indent_word_fits(items: &[Item], (sw, sz): (&[f64], &[[f64; 3]]), n: Node, word_end: usize, target: f64) -> bool {
+    let Some(e) = items.get(word_end) else { return false };
+    let pw = if e.kind == Kind::Penalty { e.w } else { 0.0 };
+    let shrink = (0..3).map(|t| sz[word_end][t] - n.tz[t]).sum::<f64>().max(0.0);
+    sw[word_end] - n.tw + pw - e.hang - shrink <= target + FIT_EPS
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
@@ -1054,6 +1079,8 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let mut keep = Vec::new();
     // Among the spaces typed after a forced break, before the first box of the line they start.
     let mut indent = false;
+    // Where the first word after those spaces ends (the item of the first break opportunity).
+    let mut word_end = 0;
     for b in 0..m {
         let it = items[b];
         indent &= it.kind != Kind::Box;
@@ -1063,6 +1090,9 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         // fit after them.
         if indent && !forced && !emergency {
             continue;
+        }
+        if forced {
+            word_end = first_word_end(items, b + 1);
         }
         indent |= forced;
         best.iter_mut().for_each(|x| *x = None);
@@ -1113,6 +1143,9 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                 continue;
             }
             if flagged && !hyphen_allowed(it, n, sp, &sw, items, target) {
+                continue;
+            }
+            if indent && !forced && indent_word_fits(items, (&sw, &sz), n, word_end, target) {
                 continue;
             }
             let (fit, total) = break_demerits(n, r, pp, flagged, sp.kinsoku_priority, sp.kinsoku_cjk);
