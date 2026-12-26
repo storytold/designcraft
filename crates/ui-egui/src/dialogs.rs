@@ -160,6 +160,19 @@ impl Dialog {
             }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0, "headerColumns": 0, "headerColumnsSide": "left"}),
+            "anchoredOptions" => json!({
+                "position": "custom",
+                "refPoint": 4,
+                "xRelative": "anchor",
+                "yRelative": "anchor",
+                "xOffset": 0.0,
+                "yOffset": 0.0,
+                "keepWithinColumn": true,
+                "spineRelative": false,
+                "align": "left",
+                "spaceBefore": 0.0,
+                "spaceAfter": 0.0
+            }),
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
             "convertTableToText" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph"}),
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
@@ -3717,6 +3730,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         // Without a text caret the same dialog makes the table's frame too.
         "insertTable" if d.b("create") => crate::i18n::tr(&app.ui.language, "Create Table"),
         "insertTable" => crate::i18n::tr(&app.ui.language, "Insert Table…").trim_end_matches('…').trim_end(),
+        "anchoredOptions" => crate::i18n::tr(&app.ui.language, "Anchored Object Options"),
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
@@ -3892,6 +3906,10 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     }
     if app.ui.dialog.as_ref().is_some_and(|d| d.id == crate::ink_manager::ID) {
         crate::ink_manager::show(app, ctx, enabled);
+        return;
+    }
+    if app.ui.dialog.as_ref().is_some_and(|d| d.id == "anchoredOptions") {
+        show_anchored_options_window(app, ctx, enabled);
         return;
     }
     if let Some(form) = app.ui.dialog.as_ref().and_then(|d| framework::form(&d.id)) {
@@ -4434,7 +4452,7 @@ pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
     ) {
         d = refuse_ok_during_interaction(app, d)?;
     }
-    if matches!(d.id.as_str(), "paragraphStyleOptions" | "characterStyleOptions") && d.fields.contains_key(PREVIEWED) {
+    if matches!(d.id.as_str(), "paragraphStyleOptions" | "characterStyleOptions" | "anchoredOptions") && d.fields.contains_key(PREVIEWED) {
         // Restore the original before the ordinary command commits one undoable edit. The dialog
         // keeps the document the preview was shown in, so a refused value does not move it.
         take_off_dialog_preview(app, &mut d);
@@ -4580,6 +4598,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "insertTable" => table_forms::confirm_insert_table(app, d),
+        "anchoredOptions" => confirm_anchored_options(app, d),
         "numberingSection" => {
             // On an error the dialog stays open to be corrected.
             let r = crate::section_options::confirm(app, &d);
@@ -7486,4 +7505,659 @@ fn store_picked(d: &mut Dialog, p: &Picked) {
     d.fields.insert("hex".into(), json!(p.hex()));
     d.fields.insert("_hsb".into(), json!(p.hsb));
     d.fields.insert("_lab".into(), json!(p.lab));
+}
+
+fn anchored_rel_to_str(r: designcraft_doc::anchored::AnchorRelative) -> &'static str {
+    use designcraft_doc::anchored::AnchorRelative as R;
+    match r {
+        R::Anchor => "anchor",
+        R::TextFrame => "textFrame",
+        R::ColumnEdge => "columnEdge",
+        R::PageMargin => "pageMargin",
+        R::PageEdge => "pageEdge",
+    }
+}
+
+fn anchored_align_to_str(a: designcraft_doc::anchored::AnchorAlign) -> &'static str {
+    use designcraft_doc::anchored::AnchorAlign as A;
+    match a {
+        A::Left => "left",
+        A::Center => "center",
+        A::Right => "right",
+    }
+}
+
+fn anchored_target_json(sel: designcraft_doc::AnchoredSel) -> Value {
+    let mut v = json!({
+        "story": sel.story.0,
+        "index": sel.index,
+    });
+    if let Some(c) = sel.cell {
+        v["table"] = json!(c.table);
+        v["row"] = json!(c.row);
+        v["col"] = json!(c.col);
+    }
+    v
+}
+
+fn populate_anchored_options_fields(d: &mut Dialog, sel: Option<designcraft_doc::AnchoredSel>, doc: &designcraft_doc::Document) {
+    for k in ["_target", "_noTarget", "_originalParams", "status"] {
+        d.fields.remove(k);
+    }
+    let Some(sel) = sel else {
+        d.fields.insert("_noTarget".into(), json!(true));
+        return;
+    };
+    let Some(obj) = sel.object(doc) else {
+        d.fields.insert("_noTarget".into(), json!(true));
+        return;
+    };
+    d.fields.insert("_target".into(), anchored_target_json(sel));
+    d.fields.insert("_noTarget".into(), json!(false));
+    match &obj.position {
+        designcraft_doc::AnchorPosition::Inline { y_offset } => {
+            d.fields.insert("position".into(), json!("inline"));
+            d.fields.insert("yOffset".into(), json!(*y_offset));
+        }
+        designcraft_doc::AnchorPosition::AboveLine { align, space_before, space_after } => {
+            d.fields.insert("position".into(), json!("aboveLine"));
+            d.fields.insert("align".into(), json!(anchored_align_to_str(*align)));
+            d.fields.insert("spaceBefore".into(), json!(*space_before));
+            d.fields.insert("spaceAfter".into(), json!(*space_after));
+        }
+        designcraft_doc::AnchorPosition::Custom {
+            x_relative,
+            y_relative,
+            x_offset,
+            y_offset,
+            object_point,
+            ref_point,
+            keep_within_column,
+            spine_relative,
+        } => {
+            d.fields.insert("position".into(), json!("custom"));
+            d.fields.insert("refPoint".into(), json!(*ref_point));
+            d.fields.insert("objectPoint".into(), json!(*object_point));
+            d.fields.insert("xRelative".into(), json!(anchored_rel_to_str(*x_relative)));
+            d.fields.insert("yRelative".into(), json!(anchored_rel_to_str(*y_relative)));
+            d.fields.insert("xOffset".into(), json!(*x_offset));
+            d.fields.insert("yOffset".into(), json!(*y_offset));
+            d.fields.insert("keepWithinColumn".into(), json!(*keep_within_column));
+            d.fields.insert("spineRelative".into(), json!(*spine_relative));
+        }
+    }
+    d.fields.insert("_originalParams".into(), anchored_options_params(d).unwrap_or(Value::Null));
+}
+
+fn current_anchored_target(app: &DesignApp) -> Option<designcraft_doc::AnchoredSel> {
+    let st = app.session.active()?;
+    if let Some(sel) = st.selection.anchored {
+        return Some(sel);
+    }
+    None
+}
+
+pub fn open_anchored_options(app: &mut DesignApp) {
+    let mut d = Dialog::new("anchoredOptions", Value::Null);
+    d.fields.insert("preview".into(), json!(false));
+    let sel = current_anchored_target(app);
+    if let Some(st) = app.session.active() {
+        populate_anchored_options_fields(&mut d, sel, &st.doc);
+    } else {
+        d.fields.insert("_noTarget".into(), json!(true));
+    }
+    app.ui.dialog = Some(d);
+}
+
+fn anchored_options_params(d: &Dialog) -> Result<Value, String> {
+    if d.b("_noTarget") {
+        return Err("No anchored object selected".into());
+    }
+    let Some(Value::Object(target)) = d.fields.get("_target") else {
+        return Err("No anchored object selected".into());
+    };
+    let mut params = target.clone();
+    let pos = d.s("position");
+    params.insert("position".into(), json!(pos));
+    match pos.as_str() {
+        "inline" => {
+            params.insert("yOffset".into(), json!(d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0)));
+        }
+        "aboveLine" => {
+            params.insert("align".into(), json!(d.s("align")));
+            params.insert("spaceBefore".into(), json!(d.fields.get("spaceBefore").and_then(Value::as_f64).unwrap_or(0.0)));
+            params.insert("spaceAfter".into(), json!(d.fields.get("spaceAfter").and_then(Value::as_f64).unwrap_or(0.0)));
+        }
+        _ => {
+            params.insert("refPoint".into(), json!(d.fields.get("refPoint").and_then(Value::as_u64).unwrap_or(4)));
+            if let Some(op) = d.fields.get("objectPoint").and_then(Value::as_u64) {
+                params.insert("objectPoint".into(), json!(op));
+            }
+            params.insert("xRelative".into(), json!(d.s("xRelative")));
+            params.insert("yRelative".into(), json!(d.s("yRelative")));
+            params.insert("xOffset".into(), json!(d.fields.get("xOffset").and_then(Value::as_f64).unwrap_or(0.0)));
+            params.insert("yOffset".into(), json!(d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0)));
+            params.insert("keepWithinColumn".into(), json!(d.b("keepWithinColumn")));
+            params.insert("spineRelative".into(), json!(d.b("spineRelative")));
+        }
+    }
+    Ok(Value::Object(params))
+}
+
+fn confirm_anchored_options(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let params = match anchored_options_params(&d) {
+        Ok(p) => p,
+        Err(e) => {
+            app.status(e.clone());
+            app.ui.dialog = Some(d);
+            return Err(e);
+        }
+    };
+    let r = app.run("anchored.options", params);
+    if let Err(e) = &r {
+        app.status(e.clone());
+        app.ui.dialog = Some(d);
+    }
+    r
+}
+
+pub(crate) fn sync_anchored_options_selection(app: &mut DesignApp, d: &mut Dialog) {
+    let sel = current_anchored_target(app);
+    let sel_json = sel.map(anchored_target_json);
+    let cur_json = d.fields.get("_target").cloned();
+    let changed = match (&sel_json, &cur_json, d.b("_noTarget")) {
+        (Some(new), Some(old), false) => new != old,
+        (None, _, true) => false,
+        _ => true,
+    };
+    if !changed {
+        return;
+    }
+    // Revert any un-OK'd preview on the previous object before switching.
+    let had_preview = d.fields.contains_key(PREVIEWED);
+    let was_ours = had_preview
+        && d.fields
+            .get(PREVIEW_DOC)
+            .and_then(Value::as_u64)
+            .is_some_and(|uid| app.session.documents().iter().any(|st| st.uid == uid && is_preview_interaction(st, d)));
+    if had_preview || d.fields.contains_key(PREVIEW_DOC) {
+        end_dialog_preview(app, d);
+    }
+    if had_preview && !was_ours
+        && let Some(orig) = d.fields.get("_originalParams").cloned()
+        && orig.is_object()
+    {
+        let _ = app.run("anchored.options", orig);
+    }
+    if let Some(st) = app.session.active() {
+        populate_anchored_options_fields(d, sel, &st.doc);
+    } else {
+        d.fields.remove("_target");
+        d.fields.insert("_noTarget".into(), json!(true));
+    }
+}
+
+pub(crate) fn anchored_options_preview(app: &mut DesignApp, d: &mut Dialog) {
+    let shown = d.fields.get(PREVIEWED).cloned();
+    if !d.b("preview") || d.b("_noTarget") {
+        if shown.is_some() || d.fields.contains_key(PREVIEW_DOC) {
+            end_dialog_preview(app, d);
+            d.fields.remove("status");
+        }
+        clear_preview_replaced(d);
+        return;
+    }
+    if preview_in_other_document(app, d) {
+        return;
+    }
+    let params = match anchored_options_params(d) {
+        Ok(p) => p,
+        Err(e) => {
+            if shown.is_some() {
+                take_off_dialog_preview(app, d);
+            }
+            d.fields.insert("status".into(), json!(e));
+            return;
+        }
+    };
+    if shown.as_ref() == Some(&params) {
+        return;
+    }
+    // Unchanged from original: no preview interaction or recompose needed.
+    if d.fields.get("_originalParams") == Some(&params) {
+        if shown.is_some() {
+            take_off_dialog_preview(app, d);
+        }
+        return;
+    }
+    if shown.is_none() {
+        if let Err(e) = app.session.begin_interaction("Anchored Object Options") {
+            d.fields.insert("status".into(), json!(e.to_string()));
+            return;
+        }
+        record_preview_owner(app, d);
+    }
+    match app.session.preview("anchored.options", params.clone()) {
+        Ok(()) => {
+            d.fields.remove("status");
+        }
+        Err(e) => {
+            d.fields.insert("status".into(), json!(e.to_string()));
+        }
+    }
+    d.fields.insert(PREVIEWED.into(), params);
+}
+
+fn reset_anchored_options_fields(d: &mut Dialog) {
+    if let Some(Value::Object(orig)) = d.fields.get("_originalParams").cloned() {
+        for (k, v) in orig {
+            if !matches!(k.as_str(), "story" | "index" | "table" | "row" | "col") {
+                d.fields.insert(k, v);
+            }
+        }
+        d.fields.remove("status");
+    }
+}
+
+fn apply_anchored_options(app: &mut DesignApp, d: &mut Dialog) {
+    let params = match anchored_options_params(d) {
+        Ok(p) => p,
+        Err(e) => {
+            d.fields.insert("status".into(), json!(e));
+            return;
+        }
+    };
+    if d.fields.contains_key(PREVIEWED) || d.fields.contains_key(PREVIEW_DOC) {
+        take_off_dialog_preview(app, d);
+    }
+    match app.run("anchored.options", params.clone()) {
+        Ok(_) => {
+            d.fields.insert("_originalParams".into(), params);
+            d.fields.remove("status");
+        }
+        Err(e) => {
+            d.fields.insert("status".into(), json!(e));
+        }
+    }
+}
+
+fn show_anchored_options_window(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
+    let Some(mut d) = app.ui.dialog.take() else { return };
+    sync_anchored_options_selection(app, &mut d);
+
+    let mut open = true;
+    let mut action: Option<bool> = None;
+    let title = crate::i18n::tr(&app.ui.language, "Anchored Object Options").to_owned();
+
+    if enabled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        action = Some(false);
+    }
+
+    egui::Window::new(title)
+        .id(egui::Id::unique("anchored_options_nonmodal"))
+        .open(&mut open)
+        .resizable(false)
+        .collapsible(false)
+        .default_width(430.0)
+        .show(ctx, |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                if d.b("_noTarget") {
+                    ui.colored_label(egui::Color32::from_rgb(0xB4, 0x53, 0x09), "No anchored object selected");
+                    ui.add_space(6.0);
+                }
+                ui.add_enabled_ui(!d.b("_noTarget"), |ui| {
+                    let _ = draw_anchored_options(app, ui, &mut d);
+                });
+                let st = d.s("status");
+                if !st.is_empty() {
+                    ui.add_space(4.0);
+                    ui.colored_label(egui::Color32::RED, st);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let mut preview = d.b("preview");
+                    ui.add_enabled_ui(!d.b("_noTarget"), |ui| {
+                        ui.checkbox(&mut preview, "Preview");
+                    });
+                    d.fields.insert("preview".into(), json!(preview));
+
+                    if ui.add_enabled(!d.b("_noTarget"), egui::Button::new("Reset")).clicked() {
+                        reset_anchored_options_fields(&mut d);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Cancel").clicked() {
+                            action = Some(false);
+                        }
+                        if ui.add_enabled(!d.b("_noTarget"), egui::Button::new("OK")).clicked() {
+                            action = Some(true);
+                        }
+                        if ui.add_enabled(!d.b("_noTarget"), egui::Button::new("Apply")).clicked() {
+                            apply_anchored_options(app, &mut d);
+                        }
+                    });
+                });
+            });
+        });
+
+    anchored_options_preview(app, &mut d);
+    app.ui.dialog = Some(d);
+
+    if !open {
+        action = Some(false);
+    }
+    match action {
+        Some(true) => {
+            let _ = confirm(app);
+        }
+        Some(false) => cancel(app),
+        None => {}
+    }
+}
+
+pub(crate) fn draw_anchored_options(_app: &DesignApp, ui: &mut egui::Ui, d: &mut Dialog) -> Option<bool> {
+    ui.horizontal(|ui| {
+        ui.label("Book Presets:");
+        if ui.button("Side Margin").clicked() {
+            d.fields.insert("position".into(), json!("custom"));
+            d.fields.insert("refPoint".into(), json!(3));
+            d.fields.insert("objectPoint".into(), json!(5));
+            d.fields.insert("xRelative".into(), json!("pageMargin"));
+            d.fields.insert("yRelative".into(), json!("anchor"));
+            d.fields.insert("xOffset".into(), json!(-12.0));
+            d.fields.insert("yOffset".into(), json!(0.0));
+            d.fields.insert("keepWithinColumn".into(), json!(true));
+        }
+        if ui.button("Inline with Text").clicked() {
+            d.fields.insert("position".into(), json!("inline"));
+            d.fields.insert("yOffset".into(), json!(0.0));
+        }
+        if ui.button("Above Paragraph").clicked() {
+            d.fields.insert("position".into(), json!("aboveLine"));
+            d.fields.insert("align".into(), json!("center"));
+            d.fields.insert("spaceBefore".into(), json!(4.0));
+            d.fields.insert("spaceAfter".into(), json!(4.0));
+        }
+    });
+    ui.separator();
+
+    let mut pos = d.s("position");
+    ui.horizontal(|ui| {
+        ui.label("Position:");
+        egui::ComboBox::from_id_salt("anchored_pos")
+            .selected_text(match pos.as_str() {
+                "inline" => "Inline",
+                "aboveLine" => "Above Line",
+                _ => "Custom",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pos, "inline".into(), "Inline");
+                ui.selectable_value(&mut pos, "aboveLine".into(), "Above Line");
+                ui.selectable_value(&mut pos, "custom".into(), "Custom");
+            });
+    });
+    d.fields.insert("position".into(), json!(pos));
+
+    match pos.as_str() {
+        "inline" => {
+            let mut y = d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.label("Y Offset (pt):");
+                ui.add(egui::DragValue::new(&mut y).speed(0.5));
+            });
+            d.fields.insert("yOffset".into(), json!(y));
+        }
+        "aboveLine" => {
+            let mut align = d.s("align");
+            ui.horizontal(|ui| {
+                ui.label("Alignment:");
+                egui::ComboBox::from_id_salt("anchored_align")
+                    .selected_text(align.as_str())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut align, "left".into(), "Left");
+                        ui.selectable_value(&mut align, "center".into(), "Center");
+                        ui.selectable_value(&mut align, "right".into(), "Right");
+                    });
+            });
+            d.fields.insert("align".into(), json!(align));
+            let mut sb = d.fields.get("spaceBefore").and_then(Value::as_f64).unwrap_or(0.0);
+            let mut sa = d.fields.get("spaceAfter").and_then(Value::as_f64).unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.label("Space Before (pt):");
+                ui.add(egui::DragValue::new(&mut sb).speed(0.5));
+                ui.label("Space After (pt):");
+                ui.add(egui::DragValue::new(&mut sa).speed(0.5));
+            });
+            d.fields.insert("spaceBefore".into(), json!(sb));
+            d.fields.insert("spaceAfter".into(), json!(sa));
+        }
+        _ => {
+            let mut rp = d.fields.get("refPoint").and_then(Value::as_u64).unwrap_or(4) as usize;
+            let mut op = d.fields.get("objectPoint").and_then(Value::as_u64).unwrap_or(rp as u64) as usize;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label("Reference Point:");
+                    egui::Grid::new("anchored_ref_grid").spacing([2.0, 2.0]).show(ui, |ui| {
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                let idx = row * 3 + col;
+                                if ui.add_sized([18.0, 18.0], egui::Button::selectable(rp == idx, "■")).clicked() {
+                                    rp = idx;
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.add_space(24.0);
+                ui.vertical(|ui| {
+                    ui.label("Object Point:");
+                    egui::Grid::new("anchored_obj_grid").spacing([2.0, 2.0]).show(ui, |ui| {
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                let idx = row * 3 + col;
+                                if ui.add_sized([18.0, 18.0], egui::Button::selectable(op == idx, "■")).clicked() {
+                                    op = idx;
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+            d.fields.insert("refPoint".into(), json!(rp));
+            d.fields.insert("objectPoint".into(), json!(op));
+
+            let mut xr = d.s("xRelative");
+            let mut yr = d.s("yRelative");
+            ui.horizontal(|ui| {
+                ui.label("X Relative To:");
+                egui::ComboBox::from_id_salt("anchored_xr")
+                    .selected_text(xr.as_str())
+                    .show_ui(ui, |ui| {
+                        for v in ["anchor", "textFrame", "columnEdge", "pageMargin", "pageEdge"] {
+                            ui.selectable_value(&mut xr, v.into(), v);
+                        }
+                    });
+                ui.label("Y Relative To:");
+                egui::ComboBox::from_id_salt("anchored_yr")
+                    .selected_text(yr.as_str())
+                    .show_ui(ui, |ui| {
+                        for v in ["anchor", "textFrame", "columnEdge", "pageMargin", "pageEdge"] {
+                            ui.selectable_value(&mut yr, v.into(), v);
+                        }
+                    });
+            });
+            d.fields.insert("xRelative".into(), json!(xr));
+            d.fields.insert("yRelative".into(), json!(yr));
+
+            let mut xo = d.fields.get("xOffset").and_then(Value::as_f64).unwrap_or(0.0);
+            let mut yo = d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.label("X Offset (pt):");
+                ui.add(egui::DragValue::new(&mut xo).speed(0.5).suffix(" pt"));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if ui.add_sized([16.0, 11.0], egui::Button::new(egui::RichText::new("▲").size(7.0))).clicked() {
+                        xo += 1.0;
+                    }
+                    if ui.add_sized([16.0, 11.0], egui::Button::new(egui::RichText::new("▼").size(7.0))).clicked() {
+                        xo -= 1.0;
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label("Y Offset (pt):");
+                ui.add(egui::DragValue::new(&mut yo).speed(0.5).suffix(" pt"));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if ui.add_sized([16.0, 11.0], egui::Button::new(egui::RichText::new("▲").size(7.0))).clicked() {
+                        yo += 1.0;
+                    }
+                    if ui.add_sized([16.0, 11.0], egui::Button::new(egui::RichText::new("▼").size(7.0))).clicked() {
+                        yo -= 1.0;
+                    }
+                });
+            });
+            d.fields.insert("xOffset".into(), json!(xo));
+            d.fields.insert("yOffset".into(), json!(yo));
+
+            let mut keep = d.b("keepWithinColumn");
+            let mut spine = d.b("spineRelative");
+            ui.checkbox(&mut keep, "Keep within Top/Bottom Column Boundaries");
+            ui.checkbox(&mut spine, "Relative to Spine");
+            d.fields.insert("keepWithinColumn".into(), json!(keep));
+            d.fields.insert("spineRelative".into(), json!(spine));
+        }
+    }
+    None
+}
+#[cfg(test)]
+mod anchored_options_tests {
+    use super::*;
+
+    fn setup_two_anchored() -> (DesignApp, designcraft_doc::StoryId, designcraft_doc::ItemId, designcraft_doc::ItemId) {
+        let mut app = DesignApp::new(designcraft_engine::Session::default(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 400, "pages": 1})).unwrap();
+        let frame = designcraft_doc::ItemId(
+            app.run("frame.create", json!({"rect": [20, 20, 380, 380], "content": "text"})).unwrap()["id"].as_u64().unwrap(),
+        );
+        let st = app.session.active().unwrap();
+        let sid = st.doc.item(frame).unwrap().text_frame().unwrap().story;
+        app.run("story.replaceRange", json!({"story": sid.0, "start": 0, "end": 0, "text": "Hello world anchored test"})).unwrap();
+
+        let a = designcraft_doc::ItemId(
+            app.run("frame.create", json!({"rect": [50, 50, 90, 90]})).unwrap()["id"].as_u64().unwrap(),
+        );
+        let b = designcraft_doc::ItemId(
+            app.run("frame.create", json!({"rect": [120, 50, 160, 90]})).unwrap()["id"].as_u64().unwrap(),
+        );
+        app.run(
+            "anchored.insert",
+            json!({
+                "ids": [a.0], "story": sid.0, "pos": 5, "position": "custom",
+                "xRelative": "anchor", "yRelative": "anchor", "xOffset": 14.5, "yOffset": -8.25,
+                "refPoint": 2, "objectPoint": 0, "keepWithinColumn": true, "spineRelative": false
+            }),
+        )
+        .unwrap();
+        app.run(
+            "anchored.insert",
+            json!({
+                "ids": [b.0], "story": sid.0, "pos": 15, "position": "aboveLine",
+                "align": "right", "spaceBefore": 6.0, "spaceAfter": 3.0
+            }),
+        )
+        .unwrap();
+        (app, sid, a, b)
+    }
+
+    fn custom_offsets(app: &DesignApp, sid: designcraft_doc::StoryId, index: usize) -> (f64, f64) {
+        let st = app.session.active().unwrap();
+        match &st.doc.story(sid).unwrap().objects[index].position {
+            designcraft_doc::AnchorPosition::Custom { x_offset, y_offset, .. } => (*x_offset, *y_offset),
+            other => panic!("expected Custom, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_anchored_options_prefills_camel_case_and_preview_lifecycle() {
+        let (mut app, sid, _a, _b) = setup_two_anchored();
+        app.run("anchored.select", json!({"story": sid.0, "index": 0})).unwrap();
+        open_anchored_options(&mut app);
+
+        let mut d = app.ui.dialog.take().unwrap();
+        assert_eq!(d.s("position"), "custom");
+        assert_eq!(d.fields.get("xOffset").and_then(Value::as_f64), Some(14.5));
+        assert_eq!(d.fields.get("yOffset").and_then(Value::as_f64), Some(-8.25));
+        assert_eq!(d.fields.get("refPoint").and_then(Value::as_u64), Some(2));
+        assert_eq!(d.fields.get("objectPoint").and_then(Value::as_u64), Some(0));
+        assert!(!d.b("preview"), "Preview must default to off");
+
+        let undo_before = app.session.active().unwrap().history.undo.len();
+
+        // Preview on + change offset: updates page, zero undo entries.
+        d.fields.insert("preview".into(), json!(true));
+        d.fields.insert("xOffset".into(), json!(30.0));
+        anchored_options_preview(&mut app, &mut d);
+        assert_eq!(custom_offsets(&app, sid, 0), (30.0, -8.25));
+        assert_eq!(app.session.active().unwrap().history.undo.len(), undo_before, "preview must not create undo entries");
+
+        // Lag check: calling preview again with unchanged params does not touch revision.
+        let rev_after_first = app.session.active().unwrap().revision;
+        anchored_options_preview(&mut app, &mut d);
+        assert_eq!(app.session.active().unwrap().revision, rev_after_first);
+
+        // Preview off: reverts document, keeps dialog values.
+        d.fields.insert("preview".into(), json!(false));
+        anchored_options_preview(&mut app, &mut d);
+        assert_eq!(custom_offsets(&app, sid, 0), (14.5, -8.25));
+        assert_eq!(d.fields.get("xOffset").and_then(Value::as_f64), Some(30.0));
+
+        // Preview on + Cancel: reverts completely, no undo entry.
+        d.fields.insert("preview".into(), json!(true));
+        anchored_options_preview(&mut app, &mut d);
+        assert_eq!(custom_offsets(&app, sid, 0), (30.0, -8.25));
+        app.ui.dialog = Some(d);
+        cancel(&mut app);
+        assert_eq!(custom_offsets(&app, sid, 0), (14.5, -8.25));
+        assert_eq!(app.session.active().unwrap().history.undo.len(), undo_before);
+
+        // Preview on + OK: exactly one undo step.
+        open_anchored_options(&mut app);
+        let mut d = app.ui.dialog.take().unwrap();
+        d.fields.insert("preview".into(), json!(true));
+        d.fields.insert("xOffset".into(), json!(42.0));
+        anchored_options_preview(&mut app, &mut d);
+        app.ui.dialog = Some(d);
+        confirm(&mut app).unwrap();
+        assert_eq!(custom_offsets(&app, sid, 0), (42.0, -8.25));
+        assert_eq!(app.session.active().unwrap().history.undo.len(), undo_before + 1);
+    }
+
+    #[test]
+    fn selection_sync_reverts_previous_and_loads_new_or_disables() {
+        let (mut app, sid, _a, _b) = setup_two_anchored();
+        app.run("anchored.select", json!({"story": sid.0, "index": 0})).unwrap();
+        open_anchored_options(&mut app);
+
+        let mut d = app.ui.dialog.take().unwrap();
+        d.fields.insert("preview".into(), json!(true));
+        d.fields.insert("xOffset".into(), json!(99.0));
+        anchored_options_preview(&mut app, &mut d);
+        assert_eq!(custom_offsets(&app, sid, 0), (99.0, -8.25));
+
+        // Click object B while dialog is open: A reverts, B's AboveLine settings load.
+        app.run("anchored.select", json!({"story": sid.0, "index": 1})).unwrap();
+        sync_anchored_options_selection(&mut app, &mut d);
+        assert_eq!(custom_offsets(&app, sid, 0), (14.5, -8.25), "A must revert to original");
+        assert_eq!(d.s("position"), "aboveLine");
+        assert_eq!(d.s("align"), "right");
+        assert_eq!(d.fields.get("spaceBefore").and_then(Value::as_f64), Some(6.0));
+        assert_eq!(d.fields.get("spaceAfter").and_then(Value::as_f64), Some(3.0));
+        assert!(!d.b("_noTarget"));
+
+        // Click empty canvas: disables controls.
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        sync_anchored_options_selection(&mut app, &mut d);
+        assert!(d.b("_noTarget"));
+    }
 }
