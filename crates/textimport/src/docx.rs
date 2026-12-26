@@ -338,7 +338,18 @@ fn style_records(styles: &StyleSheet) -> (Vec<ImportedStyle>, Vec<ImportedStyle>
     (paras, chars, names)
 }
 
-fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
+/// `text` without the private-use story markers a file can hold, setting `dropped` when one is
+/// removed so the import can report the loss once (#4247).
+fn without_markers<'a>(text: &'a str, dropped: &mut bool) -> std::borrow::Cow<'a, str> {
+    if text.chars().any(crate::is_story_marker) {
+        *dropped = true;
+        std::borrow::Cow::Owned(crate::drop_story_markers(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+fn plain_blocks(blocks: &[std::sync::Arc<Block>], dropped: &mut bool) -> String {
     let mut out = String::new();
     let mut first = true;
     for block in blocks {
@@ -349,8 +360,11 @@ fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
                 }
                 first = false;
                 // The importer accepts tracked changes: deletions are left out, inline objects expanded.
-                let text = p.final_text();
-                let is_break = |c: char| matches!(c, designcraft_doc::PAGE_BREAK | designcraft_doc::COLUMN_BREAK);
+                // Private-use characters from the file are not markers (#4247); the Word model's
+                // own page and column break characters become line breaks in the cell.
+                let raw = p.final_text();
+                let text = without_markers(&raw, dropped);
+                let is_break = |c: char| matches!(c, craft_wordmodel::para::PAGE_BREAK | craft_wordmodel::para::COLUMN_BREAK);
                 out.push_str(&text.chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>());
             }
             Block::Table(t) => {
@@ -359,7 +373,7 @@ fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
                         out.push('\n');
                     }
                     first = false;
-                    out.push_str(&row.cells.iter().map(|c| plain_blocks(&c.blocks)).collect::<Vec<_>>().join("\t"));
+                    out.push_str(&row.cells.iter().map(|c| plain_blocks(&c.blocks, dropped)).collect::<Vec<_>>().join("\t"));
                 }
             }
         }
@@ -387,7 +401,7 @@ fn push_separator(out: &mut CellPieces, text: &str) {
 }
 
 /// [`plain_blocks`], with the character format of each run kept.
-fn plain_pieces(blocks: &[std::sync::Arc<Block>], names: &HashMap<String, String>, out: &mut CellPieces) {
+fn plain_pieces(blocks: &[std::sync::Arc<Block>], names: &HashMap<String, String>, out: &mut CellPieces, dropped: &mut bool) {
     let mut first = true;
     for block in blocks {
         match block.as_ref() {
@@ -396,7 +410,7 @@ fn plain_pieces(blocks: &[std::sync::Arc<Block>], names: &HashMap<String, String
                     push_separator(out, "\n");
                 }
                 first = false;
-                para_pieces(p, names, out);
+                para_pieces(p, names, out, dropped);
             }
             Block::Table(t) => {
                 for row in &t.rows {
@@ -408,7 +422,7 @@ fn plain_pieces(blocks: &[std::sync::Arc<Block>], names: &HashMap<String, String
                         if i > 0 {
                             push_separator(out, "\t");
                         }
-                        plain_pieces(&cell.blocks, names, out);
+                        plain_pieces(&cell.blocks, names, out, dropped);
                     }
                 }
             }
@@ -418,10 +432,10 @@ fn plain_pieces(blocks: &[std::sync::Arc<Block>], names: &HashMap<String, String
 
 /// The text of `p` as [`Paragraph::final_text`] reads it (deletions left out, inline objects
 /// expanded, page and column breaks ending the line), in pieces of one character format each.
-fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPieces) {
+fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPieces, dropped: &mut bool) {
     let runs: Vec<(std::ops::Range<usize>, &WordCharProps)> = p.run_ranges().collect();
     let formats: Vec<CharFormat> = runs.iter().map(|(_, props)| char_format(props, names)).collect();
-    let is_break = |c: char| matches!(c, designcraft_doc::PAGE_BREAK | designcraft_doc::COLUMN_BREAK);
+    let is_break = |c: char| matches!(c, craft_wordmodel::para::PAGE_BREAK | craft_wordmodel::para::COLUMN_BREAK);
     let mut run = 0usize;
     let mut object_i = 0usize;
     let mut buf = [0u8; 4];
@@ -435,11 +449,16 @@ fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPie
         let format = current.map_or(&default, |(_, f)| f);
         if c == craft_wordmodel::para::OBJ {
             if !deleted && let Some(object) = p.objects.get(object_i) {
-                push_piece(out, &object.plain_text().chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>(), format);
+                let text = without_markers(object.plain_text(), dropped);
+                push_piece(out, &text.chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>(), format);
             }
             object_i = object_i.saturating_add(1);
         } else if !deleted {
-            push_piece(out, if is_break(c) { "\n" } else { c.encode_utf8(&mut buf) }, format);
+            if crate::is_story_marker(c) {
+                *dropped = true;
+            } else {
+                push_piece(out, if is_break(c) { "\n" } else { c.encode_utf8(&mut buf) }, format);
+            }
         }
     }
 }
@@ -482,6 +501,8 @@ struct ImportContext<'a> {
     names: &'a HashMap<String, String>,
     default_para: String,
     warned_objects: bool,
+    /// Whether a private-use story marker was removed from the file's text (#4247).
+    dropped_markers: bool,
     /// A link's address was left out.
     lost_links: bool,
     source: Source,
@@ -508,7 +529,7 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     let Some(part) = ctx.doc.parts.get(&id) else { return Story::with_text(StoryId(0), "", ParaFormat::default()) };
     if part.blocks.iter().any(|b| matches!(b.as_ref(), Block::Table(_))) {
         note_cell_links(ctx, &part.blocks);
-        return Story::with_text(StoryId(0), &plain_blocks(&part.blocks), ParaFormat::default());
+        return Story::with_text(StoryId(0), &plain_blocks(&part.blocks, &mut ctx.dropped_markers), ParaFormat::default());
     }
     let mut note = Story::new(StoryId(0));
     let outer = ctx.note.replace(id);
@@ -594,6 +615,12 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             }
             continue;
         }
+        // A private-use character from the file is not a marker the importer inserted (#4247).
+        // Recorded only for kept text: a tracked deletion is not the filter's loss.
+        if crate::is_story_marker(c) {
+            ctx.dropped_markers = true;
+            continue;
+        }
 
         let fmt = run.map(|r| char_format(&r.props, ctx.names)).unwrap_or_default();
         if last_format.as_ref().is_some_and(|prev| prev != &fmt) {
@@ -627,12 +654,13 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                             let before = (
                                 ctx.note_numbering.clone(),
                                 ctx.note_mark_styles.clone(),
-                                (ctx.warned_objects, ctx.lost_links),
+                                (ctx.warned_objects, ctx.lost_links, ctx.dropped_markers),
                                 ctx.warnings.clone(),
                             );
                             let note = note_story(ctx, *id);
                             if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
-                                (ctx.note_numbering, ctx.note_mark_styles, (ctx.warned_objects, ctx.lost_links), ctx.warnings) = before;
+                                (ctx.note_numbering, ctx.note_mark_styles, (ctx.warned_objects, ctx.lost_links, ctx.dropped_markers), ctx.warnings) =
+                                    before;
                                 add_warning(
                                     &mut ctx.warnings,
                                     format!(
@@ -668,14 +696,31 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                         }
                     }
                     other => {
-                        let text = other.plain_text();
+                        let raw = other.plain_text();
+                        let text = without_markers(raw, &mut ctx.dropped_markers);
                         if text.is_empty() {
-                            // Bookmarks and other zero-width markers lose nothing.
-                            if !other.is_marker() {
+                            // Bookmarks and other zero-width markers lose nothing. Text that held
+                            // only private-use markers is also not a missing object; the filter
+                            // removed it and warned about the markers.
+                            if raw.is_empty() && !other.is_marker() {
                                 ctx.warned_objects = true;
                             }
                         } else {
-                            st.insert_with(st.len(), text, last_format.clone().unwrap_or_default());
+                            // Field-result page and column breaks are body text: map them after the
+                            // marker filter, since converter breaks are private-use characters. In a
+                            // footnote a page or column break is a forced line break, as in the
+                            // footnote's ordinary text.
+                            let text: String = text
+                                .chars()
+                                .map(|c| {
+                                    if ctx.note.is_some() && matches!(c, craft_wordmodel::para::PAGE_BREAK | craft_wordmodel::para::COLUMN_BREAK) {
+                                        designcraft_doc::FORCED_LINE_BREAK
+                                    } else {
+                                        word_text(c)
+                                    }
+                                })
+                                .collect();
+                            st.insert_with(st.len(), &text, last_format.clone().unwrap_or_default());
                         }
                     }
                 }
@@ -789,7 +834,7 @@ pub(crate) fn body_table_cells(body: &[std::sync::Arc<Block>]) -> usize {
 /// A Word-model table as a document table: each cell sits at its grid column (after the columns
 /// the cells before it in its row span), and horizontal spans and vertical merges become merged
 /// cells. The size is clamped as [`Table::new`] clamps it.
-fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -> Table {
+fn doc_table(ctx: &mut ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -> Table {
     let (nrows, ncols) = table_size(table);
     // For each kept row and grid column, the source cell that starts there.
     let starts: Vec<Vec<Option<&craft_wordmodel::Cell>>> = table
@@ -810,20 +855,24 @@ fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -
         .collect();
     // The cell a vertical merge continues holds no text of its own.
     let owns = |c: &craft_wordmodel::Cell| c.props.vmerge != VMerge::Continue;
-    let grid: Vec<Vec<String>> =
-        starts.iter().map(|row| row.iter().map(|c| c.filter(|&c| owns(c)).map(|c| plain_blocks(&c.blocks)).unwrap_or_default()).collect()).collect();
+    let mut dropped = false;
+    let grid: Vec<Vec<String>> = starts
+        .iter()
+        .map(|row| row.iter().map(|c| c.filter(|&c| owns(c)).map(|c| plain_blocks(&c.blocks, &mut dropped)).unwrap_or_default()).collect())
+        .collect();
     let mut t = Table::from_strings(id, &grid, 300.0, &ParaFormat::default(), &CharFormat::default());
     // The same cells' runs, to put their character formats back.
     for (r, row) in starts.iter().enumerate() {
         for (g, cell) in row.iter().enumerate() {
             let Some(cell) = cell.filter(|&c| owns(c)) else { continue };
             let mut pieces = CellPieces::new();
-            plain_pieces(&cell.blocks, ctx.names, &mut pieces);
+            plain_pieces(&cell.blocks, ctx.names, &mut pieces, &mut dropped);
             if let Some(target) = t.cell_mut(r, g) {
                 format_cell(&mut target.text, &pieces);
             }
         }
     }
+    ctx.dropped_markers |= dropped;
     // Merged cells, set in one pass (one `Table::merge` per region rescans the whole grid). A
     // region stops at a position an earlier one took, so merges from a malformed file can't overlap.
     let (nrows, ncols) = (starts.len().min(t.nrows()), ncols.min(t.ncols()));
@@ -898,6 +947,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         names: &names,
         default_para,
         warned_objects: false,
+        dropped_markers: false,
         lost_links: false,
         source,
         notes_done: HashSet::new(),
@@ -921,6 +971,21 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
     // Markdown reports its links itself (`markdown::import`).
     if ctx.lost_links && ctx.source != Source::Markdown {
         add_warning(&mut ctx.warnings, "Links came in as their text: their addresses were not imported.".into());
+    }
+    if ctx.dropped_markers {
+        let file = match ctx.source {
+            Source::Word => "Word",
+            Source::Markdown => "Markdown",
+            Source::Html => "HTML",
+        };
+        let message = format!(
+            "Private-use characters (U+E000–U+E1FF) from the {file} file were removed: stories use them as markers, but a font can also use them for visible symbols."
+        );
+        // Appended outside the ordinary cap: unlike the capped warnings, this one reports lost
+        // visible content, so it stays even when other diagnostics filled the list.
+        if !ctx.warnings.contains(&message) {
+            ctx.warnings.push(message);
+        }
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.
     let stories = || std::iter::once(&story).chain(story.notes.iter().map(|n| &n.text));
