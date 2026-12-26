@@ -33,16 +33,19 @@ fn anchor(r: Reference) -> Anchor {
     }
 }
 
-/// The line's grid reference point below its baseline (negative = above), from its largest
-/// character's em box ([`crate::cjk_em_box`], as the leading model measures it) or ICF box
-/// ([`crate::cjk_icf_box`]).
+/// The line's grid reference point below its baseline (negative = above), from the em box of its
+/// largest character or inline object ([`crate::cjk_em_box`], as the leading model measures it) or
+/// a character's ICF box ([`crate::cjk_icf_box`]).
 pub(crate) fn reference_offset(line: &[Glyph], r: Reference) -> f64 {
     if r == Reference::Baseline {
         return 0.0;
     }
-    let Some(g) = line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| a.size.total_cmp(&b.size)) else { return 0.0 };
+    let Some(g) = line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| crate::line_measure(a).total_cmp(&crate::line_measure(b))) else {
+        return 0.0;
+    };
     let (top, bottom) = crate::cjk_em_box(g);
-    let (icf_top, icf_bottom) = crate::cjk_icf_box(g);
+    // An inline object has no character face: its box is its ICF box too.
+    let (icf_top, icf_bottom) = crate::inline_object_box(g).unwrap_or_else(|| crate::cjk_icf_box(g));
     match r {
         Reference::Baseline => 0.0,
         Reference::EmTop => top,
@@ -73,7 +76,9 @@ impl crate::FrameRows {
     /// bottom, as fractions of the em box from its top. A character typed there then stays where
     /// the empty line was.
     pub(crate) fn grid_for(&self, line: &[Glyph], r: Reference, empty: Option<(f64, f64, f64)>) -> (f64, f64) {
-        let face = line.iter().filter(|g| g.adv > 0.0).max_by(|a, b| a.size.total_cmp(&b.size)).map(|g| {
+        // An inline object has no face of its own: the cell is its line's text's, or the default.
+        let text = line.iter().filter(|g| g.adv > 0.0 && crate::inline_object_box(g).is_none());
+        let face = text.max_by(|a, b| a.size.total_cmp(&b.size)).map(|g| {
             let (top, bottom) = crate::cjk_em_box(g);
             let (icf_top, icf_bottom) = crate::cjk_icf_box(g);
             let em = (bottom - top).max(1e-9);
@@ -154,6 +159,27 @@ pub(crate) fn place(grid: (f64, f64), r: Reference, band: Band) -> (f64, f64) {
     };
     let first = start + k * inc;
     (first + offset, first + lines * inc)
+}
+
+/// [`place`] for a line that takes the rows it needs (auto gyoudori in a frame grid), `band.lines`
+/// at most: the band that puts the line's reference point highest, and of those the one of the most
+/// rows.
+///
+/// InDesign reserves no rows: it puts the line on the first position at or below where its leading
+/// has it, which for a line larger than a cell and aligned by its centre is a row's centre or
+/// midway between two (observed black-box). A band of fewer rows than the em box needs reaches
+/// those positions: a 24 pt line after a 12 pt one of 12 pt leading goes on one 12 pt row, 18 pt
+/// below it, where the two rows its em box needs put it half a row lower.
+pub(crate) fn place_auto(grid: (f64, f64), r: Reference, band: Band) -> (f64, f64) {
+    let most = band.lines.clamp(1, MAX_GYOUDORI);
+    let mut best = place(grid, r, band);
+    for lines in (1..most).rev() {
+        let fewer = place(grid, r, Band { lines, ..band });
+        if fewer.0 < best.0 - 1e-6 {
+            best = fewer;
+        }
+    }
+    best
 }
 
 #[cfg(test)]
