@@ -8,7 +8,8 @@
 //! loads every installed Vulkan driver into the process, of which a faulty one (Intel's
 //! `igvk64.dll`, VectorCraft #806) crashed before the window appeared. So each start creates the
 //! instance with one backend, chosen before the window exists: on Windows DirectX 12 first, then
-//! OpenGL, then Vulkan, each on its own; on Linux Vulkan, with OpenGL beside it as the in-process
+//! OpenGL, each on its own (Vulkan is only used when `WGPU_BACKEND` asks for it); on Linux Vulkan,
+//! with OpenGL beside it as the in-process
 //! fallback, then OpenGL alone; on macOS Metal. `WGPU_BACKEND` — wgpu's own variable: `dx12`,
 //! `vulkan`, `gl`, `metal`, or a comma-separated list — overrides the choice and turns the
 //! fallback off.
@@ -95,12 +96,18 @@ impl Backend {
     }
 }
 
-/// The backends to try on this platform, best first. Windows reaches Vulkan last: creating its
-/// instance loads every installed Vulkan driver (VectorCraft #806).
+/// The backends to try on this platform, best first.
 pub fn candidates() -> &'static [Backend] {
-    if cfg!(windows) {
-        &[Backend::Dx12, Backend::Gl, Backend::Vulkan]
-    } else if cfg!(target_os = "macos") {
+    platform_candidates(cfg!(windows), cfg!(target_os = "macos"))
+}
+
+/// Windows leaves out Vulkan: creating its instance loads every installed Vulkan driver
+/// (VectorCraft #806), and Intel's `igvk64.dll` crashed the app after the fallback chose it
+/// (#2117). `WGPU_BACKEND=vulkan` still selects it.
+fn platform_candidates(windows: bool, macos: bool) -> &'static [Backend] {
+    if windows {
+        &[Backend::Dx12, Backend::Gl]
+    } else if macos {
         &[Backend::Metal]
     } else {
         &[Backend::Vulkan, Backend::Gl]
@@ -409,11 +416,32 @@ mod tests {
             assert!(!c[..i].contains(b), "{b:?} twice in {c:?}");
         }
         if cfg!(windows) {
-            assert_eq!(c, WIN, "DirectX 12 first (AMD's Vulkan driver faulted at the first present), Vulkan last (#806)");
+            assert_eq!(c, &[Backend::Dx12, Backend::Gl], "DirectX 12 first (AMD's Vulkan driver faulted at the first present), never Vulkan (#2117)");
         }
         if cfg!(target_os = "macos") {
             assert_eq!(c, &[Backend::Metal]);
         }
+    }
+
+    #[test]
+    fn windows_never_picks_vulkan_by_itself() {
+        let win = platform_candidates(true, false);
+        assert_eq!(win, &[Backend::Dx12, Backend::Gl]);
+        let c = choose(win, &Record::default(), V, &[]).unwrap();
+        assert_eq!(c.backend, Backend::Dx12);
+        let c = choose(win, &record(Some(Backend::Dx12), &[]), V, &[]).unwrap();
+        assert_eq!(c.backend, Backend::Gl);
+        // Both failed: start over on DirectX 12, never Vulkan.
+        let c = choose(win, &record(Some(Backend::Gl), &[Backend::Dx12]), V, &[]).unwrap();
+        assert_eq!(c.backend, Backend::Dx12);
+        assert_eq!(c.record.failed, &[]);
+        // A record that names Vulkan is moved away from and does not bring it back.
+        let c = choose(win, &record(Some(Backend::Vulkan), &[]), V, &[]).unwrap();
+        assert_eq!(c.backend, Backend::Dx12);
+        assert_eq!(c.switched_from, Some(Backend::Vulkan));
+        // The other platforms keep their order.
+        assert_eq!(platform_candidates(false, true), &[Backend::Metal]);
+        assert_eq!(platform_candidates(false, false), &[Backend::Vulkan, Backend::Gl]);
     }
 
     #[test]
@@ -533,8 +561,7 @@ mod tests {
         let next = s.next_after(&[]);
         if cfg!(windows) {
             assert_eq!(next, Some(Backend::Gl));
-            assert_eq!(s.next_after(&[Backend::Gl]), Some(Backend::Vulkan));
-            assert_eq!(s.next_after(&[Backend::Gl, Backend::Vulkan]), None);
+            assert_eq!(s.next_after(&[Backend::Gl]), None, "Windows does not fall back to Vulkan (#2117)");
         } else {
             assert_eq!(next, None, "the first start already has OpenGL beside its backend");
         }

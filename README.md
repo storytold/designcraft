@@ -151,7 +151,7 @@ The file stops growing at 16 MiB. `--version` writes no file.
 | Variable | Effect |
 |---|---|
 | `RUST_LOG` | Log levels for standard error and the log file. Default: `info` for DesignCraft's own crates, `warn` for everything else. env_logger-style directives replace that, e.g. `RUST_LOG=debug`, `RUST_LOG=warn,designcraft_render=trace` or `RUST_LOG=info,wgpu_core=warn`; a directive ending in `*` covers every target starting with it (`designcraft*=debug`). |
-| `WGPU_BACKEND` | The graphics backend that composites the window: `dx12`, `vulkan`, `gl` or `metal` (a comma-separated list lets wgpu choose among them). Default: DirectX 12 on Windows, Vulkan on Linux, Metal on macOS, with OpenGL as the fallback. Setting it also turns off the start-up fallback described below. |
+| `WGPU_BACKEND` | The graphics backend that composites the window: `dx12`, `vulkan`, `gl` or `metal` (a comma-separated list lets wgpu choose among them). Default: DirectX 12 on Windows, Vulkan on Linux, Metal on macOS, with OpenGL as the fallback. On Windows Vulkan is not tried automatically (#2117); set `vulkan` to use it. Setting it also turns off the start-up fallback described below. |
 | `WGPU_POWER_PREF` | The kind of GPU that draws the window: `low` (integrated), `high` (discrete) or `none` (the system's order). Default: the GPU that drives the primary display, then `low` on Windows and macOS and `none` elsewhere. |
 | `WGPU_ADAPTER_NAME` | The graphics adapter by (part of) its name, any case (`nvidia`, `radv`, `intel`); the log lists the names. |
 | `WGPU_VALIDATION_INDIRECT_CALL` | `1` turns wgpu's check of indirect draw arguments back on. DesignCraft draws nothing indirectly and turns it off: the compute shader it needs failed to compile on an Intel Mac and lost the graphics device (#334). |
@@ -175,9 +175,10 @@ and `apps/designcraft/src/gpu/backend.rs` (the backend).
 
 - **Backend.** A graphics driver that faults takes the process down before any Rust code can
   catch it, so each start creates its wgpu instance with one backend, chosen before the window
-  exists: on Windows DirectX 12, then OpenGL, then Vulkan, each on its own (creating an OpenGL
-  instance crashed inside AMD's `atio6axx.dll`, #167, and creating a Vulkan instance loads every
-  installed Vulkan driver, of which a faulty one can crash the app); on Linux Vulkan with OpenGL
+  exists: on Windows DirectX 12, then OpenGL, each on its own (creating an OpenGL instance
+  crashed inside AMD's `atio6axx.dll`, #167; Vulkan is not tried automatically because creating
+  its instance loads every installed Vulkan driver, and Intel's `igvk64.dll` crashed after the
+  fallback chose it, #2117 — set `WGPU_BACKEND=vulkan` to use it); on Linux Vulkan with OpenGL
   beside it, then OpenGL alone; on macOS Metal. Seen in the wild: on an AMD hybrid-graphics laptop
   (a Radeon RX 6800M beside an integrated Radeon) the AMD Vulkan driver faulted at the first
   present, which is why DirectX 12 is the Windows default.
