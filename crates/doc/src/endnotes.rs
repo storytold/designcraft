@@ -107,6 +107,9 @@ impl Story {
 pub struct TextEdit {
     pub old: std::ops::Range<usize>,
     pub new_len: usize,
+    /// The edit takes out the endnote text in `old` as it is stored, returns included (rejecting a tracked insertion),
+    /// rather than text as the frame shows it (Find/Change), where a space may stand for a return.
+    pub as_stored: bool,
 }
 
 /// Whether `edits` (in order, not overlapping, at character boundaries of `old`) turn `old` into `new`, and nothing
@@ -193,6 +196,50 @@ fn keep_returns(new: &mut [(String, CharFormat)], stored: &str) {
     }
 }
 
+/// `text` with each of `replacements` (in order, not overlapping) made, built once: the text between them keeps its runs
+/// and paragraphs, a return taken out joins its paragraph to the one before (which keeps its format), and a return
+/// brought in starts a paragraph like the stored one it is made in, as [`replace_with`] makes them one at a time (last
+/// first). Many replacements
+/// in a long endnote cost one pass, not one pass each. An endnote's text holds no marks or tables to carry.
+fn rebuild_with(text: &Story, replacements: Vec<(std::ops::Range<usize>, Vec<(String, CharFormat)>)>) -> Story {
+    let mut out = Story { text: String::with_capacity(text.len()), chars: Vec::new(), paras: Vec::new(), ..text.clone() };
+    let mut paras = vec![text.paras.first().cloned().unwrap_or_default()];
+    // The next stored paragraph a kept return starts.
+    let mut next = 1;
+    let append = |out: &mut Story, paras: &mut Vec<ParaFormat>, t: &str, f: CharFormat, starts: &mut dyn FnMut() -> ParaFormat| {
+        for _ in t.matches('\n') {
+            paras.push(starts());
+        }
+        let at = out.text.len();
+        out.insert_with_raw(at, t, f);
+    };
+    let mut at = 0;
+    for (was, new) in replacements {
+        for (t, f) in pieces(text, at..was.start) {
+            append(&mut out, &mut paras, &t, f, &mut || {
+                next += 1;
+                text.paras.get(next - 1).cloned().unwrap_or_default()
+            });
+        }
+        // A return brought in starts a paragraph like the stored one it is made in.
+        let here = text.paras.get(next - 1).cloned().unwrap_or_default();
+        next += text.text.get(was.clone()).map_or(0, |t| t.matches('\n').count());
+        for (t, f) in new {
+            append(&mut out, &mut paras, &t, f, &mut || here.clone());
+        }
+        at = was.end;
+    }
+    for (t, f) in pieces(text, at..text.len()) {
+        append(&mut out, &mut paras, &t, f, &mut || {
+            next += 1;
+            text.paras.get(next - 1).cloned().unwrap_or_default()
+        });
+    }
+    out.paras = paras;
+    out.rev = text.rev.wrapping_add(1);
+    out
+}
+
 /// Replaces `was` in `text` with `new`, run by run.
 fn replace_with(text: &mut Story, was: std::ops::Range<usize>, new: Vec<(String, CharFormat)>) {
     text.delete(was.clone());
@@ -268,7 +315,7 @@ impl crate::Document {
     /// `edits`, the replacements the command made in the frame's text (Find/Change), place each change exactly. Without
     /// them the one changed stretch is found by comparing the texts, which can leave its place open where text repeats:
     /// deleting a generated "1\t" just before an endnote that starts with "1\t" reads the same as deleting the endnote's
-    /// own. `caret`, the caret in the frame after the edit (it ends the new text), says which; without it the edit is kept
+    /// own. `caret`, the caret in the frame after typing (it ends the new text), says which; without it the edit is kept
     /// only when every place it could have been (at most [`MOST_PLACES`]) leaves the endnote the same. Formats changed on
     /// the endnote's text around the edit (a deletion marked by Track Changes, while the typing replacing it is inserted)
     /// go into the endnote with the edit.
@@ -346,16 +393,21 @@ impl crate::Document {
             if now.is_none_or(|n| n.text.text != stored.text.text) {
                 continue;
             }
-            if stored.text.text.get(was.clone()).is_none_or(|t| t.contains('\n')) {
+            if stored.text.text.get(was.clone()).is_none_or(|t| t.contains('\n') && !e.as_stored) {
                 return Err(TAKES_RETURN.into());
             }
             kept[k] = true;
             plan.push((*owner, *id, was, pieces(cur, new)));
         }
-        // Last first, so the earlier ones' positions hold.
-        for (owner, id, was, new) in plan.into_iter().rev() {
+        // Each endnote is built once from all its replacements (they come in order, an endnote's together).
+        let mut plan = plan.into_iter().peekable();
+        while let Some((owner, id, was, new)) = plan.next() {
+            let mut replacements = vec![(was, new)];
+            while let Some((_, _, was, new)) = plan.next_if(|(o, n, _, _)| (*o, *n) == (owner, id)) {
+                replacements.push((was, new));
+            }
             if let Some(note) = self.story_mut(owner).and_then(|st| st.endnote_mut(id)) {
-                replace_with(&mut note.text, was, new);
+                note.text = rebuild_with(&note.text, replacements);
             }
         }
         Ok(kept)
@@ -530,5 +582,43 @@ impl crate::Document {
         let st = Arc::make_mut(st);
         let (frames, rev) = (std::mem::take(&mut st.frames), st.rev);
         *st = Story { frames, rev: rev.wrapping_add(1), ..fresh };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Building an endnote once from many replacements leaves it as making them one at a time does: runs, paragraph
+    /// formats, a return taken out and a return brought in alike.
+    #[test]
+    fn rebuilding_once_matches_replacing_one_at_a_time() {
+        let para = |style: &str| ParaFormat { style: style.into(), ..Default::default() };
+        let cf = |style: &str| CharFormat { style: style.into(), ..Default::default() };
+        let mut text = Story::with_text(StoryId(0), "aXbold aXa\nsecond aXa\nthird", para("P1"));
+        text.paras[1] = para("P2");
+        text.paras[2] = para("P3");
+        text.format_chars(2..6, |f| *f = cf("B"));
+        let x = |at: usize| (at..at + 1, vec![("YY".to_owned(), cf("N"))]);
+        let replacements = vec![
+            x(1),
+            (3..5, vec![("o".to_owned(), cf("N"))]),
+            x(8),
+            // The first paragraph's return, taken out (rejecting a typed return).
+            (10..11, vec![]),
+            // A return brought in (a change to "^p"), in the paragraph after the joined one.
+            (13..14, vec![("\n".to_owned(), cf("N"))]),
+            x(18),
+            // A return changed for one.
+            (21..22, vec![("\n".to_owned(), cf("N"))]),
+        ];
+        let mut one_by_one = text.clone();
+        for (was, new) in replacements.iter().rev().cloned() {
+            replace_with(&mut one_by_one, was, new);
+        }
+        let once = rebuild_with(&text, replacements);
+        assert_eq!(once.text, one_by_one.text);
+        assert_eq!(once.paras, one_by_one.paras);
+        assert_eq!(once.runs().map(|(r, f)| (r, f.clone())).collect::<Vec<_>>(), one_by_one.runs().map(|(r, f)| (r, f.clone())).collect::<Vec<_>>());
     }
 }

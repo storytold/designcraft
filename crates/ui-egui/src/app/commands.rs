@@ -15,12 +15,13 @@ impl DesignApp {
                 self.status(format!("{file}: {warning}"));
             }
         }
-        // Insert Endnote with no room in the endnote frame for the new endnote: the caret stayed in the body.
+        // Insert Endnote with no room in the endnote frame for the new endnote: the caret stayed in the body, so the
+        // live region says why as well.
         if id == "endnote.insert"
             && let Ok(v) = r
             && let Some(warning) = v.get("warning").and_then(Value::as_str)
         {
-            self.status(crate::i18n::tr(&self.ui.language, warning).to_string());
+            self.status_announced(crate::i18n::tr(&self.ui.language, warning).to_string());
         }
     }
 

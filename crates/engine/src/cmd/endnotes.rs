@@ -603,6 +603,74 @@ mod tests {
         assert_eq!(out["count"], 0, "{out}");
     }
 
+    /// One endnote "cat" in body text "ab", in a frame whose heading is `heading`.
+    fn one_cat_endnote(heading: &str) -> (Session, StoryId, u64, StoryId) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "ab"})).unwrap();
+        let body = StoryId(a["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": body.0, "anchor": 1, "focus": 1})).unwrap();
+        let id = s.execute("endnote.insert", &json!({"text": "cat"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("endnote.options", &json!({"heading": heading})).unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        (s, body, id, esid)
+    }
+
+    /// A format-only Change All in the endnote frame counts only formatting an endnote keeps: the generated heading's
+    /// formatting goes with the frame's rebuild.
+    #[test]
+    fn format_only_change_all_counts_only_formatting_the_endnotes_keep() {
+        let italic = json!({"find": "cat", "attrs": {"fontStyle": "Italic"}, "scope": "story"});
+        let style = |s: &Session, body: StoryId, id: u64| {
+            s.doc().unwrap().doc.stories[&body].endnote(id).unwrap().text.runs().map(|(_, f)| f.over.font_style.clone()).collect::<Vec<_>>()
+        };
+        // The heading alone.
+        let (mut s, body, id, esid) = one_cat_endnote("cat");
+        s.execute("endnote.edit", &json!({"story": body.0, "id": id, "text": "dog"})).unwrap();
+        let mut p = italic.clone();
+        p["story"] = json!(esid.0);
+        let out = s.execute("find.change", &p).unwrap();
+        assert_eq!(out["count"], 0, "{out}");
+        assert_eq!(style(&s, body, id), [None], "the endnote untouched");
+        // The heading and the endnote.
+        let (mut s, body, id, esid) = one_cat_endnote("cat");
+        p["story"] = json!(esid.0);
+        let out = s.execute("find.change", &p).unwrap();
+        assert_eq!(out["count"], 1, "the endnote, not the heading: {out}");
+        assert_eq!(style(&s, body, id), [Some("Italic".to_owned())]);
+    }
+
+    /// Change with `first` in the endnote frame changes the first match an endnote keeps: a match in the generated heading
+    /// before it doesn't end the search having changed nothing.
+    #[test]
+    fn change_first_in_the_endnote_frame_goes_past_the_heading() {
+        for grep in [false, true] {
+            let (mut s, body, id, esid) = one_cat_endnote("cat");
+            let p = json!({"find": "cat", "change": "dog", "first": true, "grep": grep, "scope": "story", "story": esid.0});
+            let out = s.execute("find.change", &p).unwrap();
+            assert_eq!(out["count"], 1, "grep {grep}: {out}");
+            assert_eq!(s.doc().unwrap().doc.stories[&body].endnote(id).unwrap().text.text, "dog", "grep {grep}");
+        }
+    }
+
+    /// A whole-document Change All whose matches include one across an endnote's return (the frame shows it as a space)
+    /// is refused as a whole, as that match alone is: the body text it also matched stays as it was, rather than a
+    /// partial Change All report changes the endnote couldn't take.
+    #[test]
+    fn change_all_with_a_match_across_an_endnotes_return_changes_nothing() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "One  Two."})).unwrap();
+        let body = StoryId(a["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": body.0, "anchor": 9, "focus": 9})).unwrap();
+        let id = s.execute("endnote.insert", &json!({"text": "One \nTwo"})).unwrap()["id"].as_u64().unwrap();
+        let out = s.execute("find.change", &json!({"find": "One  ", "change": "One ", "scope": "document"}));
+        assert!(out.is_err(), "refused: {out:?}");
+        let d = &s.doc().unwrap().doc;
+        assert!(d.stories[&body].text.starts_with("One  Two."), "the body unchanged: {:?}", d.stories[&body].text);
+        assert_eq!(d.stories[&body].endnote(id).unwrap().text.text, "One \nTwo", "the endnote unchanged");
+    }
+
     /// An empty endnote has no text to cross into: changing the generated tab before it and the return after it is
     /// put back by the rebuild, not refused, whether by Find/Change or by deleting the selection.
     #[test]
@@ -705,5 +773,50 @@ mod tests {
         let t = s.doc().unwrap().selection.text.unwrap();
         assert_eq!((t.anchor, t.focus), (6, 10));
         assert_eq!(&s.doc().unwrap().doc.stories[&sid].text[t.anchor..t.focus], "beta");
+    }
+
+    /// Rejecting a typed space just before an endnote's return takes out the space, not the return, with the caret
+    /// after both: a caret the reject moved doesn't place the deletion.
+    #[test]
+    fn rejecting_a_space_before_an_endnotes_return_keeps_the_return() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "\nX"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let note = |s: &Session| s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        assert_eq!(note(&s), "\nX");
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let start = s.doc().unwrap().doc.endnote_frame_span(sid, id).unwrap().start;
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": start, "focus": start})).unwrap();
+        s.execute("text.insert", &json!({"text": " "})).unwrap();
+        s.execute("changes.track", &json!({"on": false})).unwrap();
+        assert_eq!(note(&s), " \nX", "the space is in the endnote, tracked");
+        s.execute("text.select", &json!({"story": esid.0, "anchor": start + 2, "focus": start + 2})).unwrap();
+        s.execute("changes.reject", &json!({"story": esid.0, "start": start})).unwrap();
+        assert_eq!(note(&s), "\nX", "the space goes and the return stays");
+    }
+
+    /// Rejecting a tracked return typed in the endnote frame (where it shows as a space) takes the return out.
+    #[test]
+    fn rejecting_a_tracked_return_in_the_endnote_frame_takes_it_out() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "ab"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let note = |s: &Session| s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let start = s.doc().unwrap().doc.endnote_frame_span(sid, id).unwrap().start;
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": start + 1, "focus": start + 1})).unwrap();
+        s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+        s.execute("changes.track", &json!({"on": false})).unwrap();
+        assert_eq!(note(&s), "a\nb");
+        s.execute("changes.reject", &json!({"story": esid.0, "start": start + 1})).unwrap();
+        assert_eq!(note(&s), "ab");
     }
 }
