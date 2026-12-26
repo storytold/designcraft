@@ -8,6 +8,11 @@ fn sections(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
     craft_eps::sections(bytes).map_or((&[][..], None), |parts| (parts.postscript, parts.tiff))
 }
 
+/// The PostScript section of a plain or DOS EPS file.
+pub fn postscript_section(bytes: &[u8]) -> &[u8] {
+    craft_ps::read::postscript_section(bytes)
+}
+
 /// The bounding box in points: (x0, y0, x1, y1), the high-resolution one when given.
 pub fn bounding_box(bytes: &[u8]) -> Option<[f64; 4]> {
     craft_ps::read::bounding_box(craft_ps::read::postscript_section(bytes))

@@ -2203,6 +2203,7 @@ pub(crate) mod tests {
             Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),

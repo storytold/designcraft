@@ -831,6 +831,7 @@ mod tests {
             t
         };
         let image = || Graphic {
+            source_asset: None,
             transparency: Default::default(),
             layer_options: None,
             asset: AssetId(1),

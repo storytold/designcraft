@@ -3192,6 +3192,7 @@ mod height_tests {
         for (fit, overset) in [(designcraft_doc::Fitting::FitProportionally, true), (designcraft_doc::Fitting::FillProportionally, false)] {
             let mut cell = text_cell("", 4.0);
             cell.graphic = Some(designcraft_doc::Graphic {
+                source_asset: None,
                 layer_options: None,
                 asset: designcraft_doc::AssetId(1),
                 size: (80.0, 60.0),

@@ -52,6 +52,12 @@ pub(crate) fn has_optional_content(pdf: &Pdf) -> bool {
     nonempty(&ocp, b"OCGs") || ocp.get::<Dict<'_>>(b"D").is_some_and(|cfg| nonempty(&cfg, b"ON") || nonempty(&cfg, b"OFF"))
 }
 
+/// Whether the PDF may draw only part of what it holds: it has optional content, or it cannot be
+/// opened to tell.
+pub fn pdf_may_hide_content(bytes: &[u8]) -> bool {
+    craft_pdf::open_slice(bytes, None).map_or(true, |pdf| has_optional_content(&pdf))
+}
+
 /// The layers of a placed PDF: (name, visible by default).
 pub fn pdf_layers(bytes: &[u8]) -> Vec<(String, bool)> {
     craft_pdf::open_slice(bytes, None).map(|p| ocgs(&p).into_iter().map(|(_, n, v)| (n, v)).collect()).unwrap_or_default()

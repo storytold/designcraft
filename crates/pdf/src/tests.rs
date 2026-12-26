@@ -410,6 +410,7 @@ fn place_at(d: &mut Document, data: Vec<u8>, px: (u32, u32), xf: designcraft_geo
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 272.0, 172.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset,
         size: (px.0 as f64, px.1 as f64),

@@ -691,6 +691,7 @@ mod second_pass_tests {
         let mid = ItemId(d.alloc());
         let mut media = Item::new(mid, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(36.0, 300.0, 200.0, 380.0)));
         media.content = Content::Graphic(Graphic {
+            source_asset: None,
             transparency: Default::default(),
             layer_options: None,
             asset: aid,

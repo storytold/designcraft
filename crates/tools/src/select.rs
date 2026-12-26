@@ -2348,6 +2348,7 @@ mod anchored_content_tests {
         let mut item = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 40.0)));
         item.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: AssetId(1),
             size: (60.0, 40.0),

@@ -106,6 +106,7 @@ fn objects_survive_a_round_trip_through_the_payload() {
     let mut picture = item(&mut d, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)), Affine::translate((400.0, 300.0)));
     picture.content = Content::Graphic(designcraft_doc::Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset,
         size: (48.0, 48.0),
