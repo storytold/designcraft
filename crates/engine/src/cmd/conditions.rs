@@ -124,8 +124,10 @@ fn color_param(p: &Value) -> Option<[u8; 3]> {
 }
 
 /// Rename (or with `None`, remove) a condition in every story's text, table cells, footnotes and
-/// endnotes included, and in the paragraph and character styles. A style left without conditions
-/// keeps its empty list, which overrides the conditions of the style it is based on.
+/// endnotes included, and in the paragraph and character styles. Text whose last condition is
+/// removed drops its override. A style left without conditions keeps its empty list, which
+/// overrides the conditions of the style it is based on. A list that was empty already stays, on
+/// text too.
 fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
     let fix = |conditions: &mut Option<Vec<String>>| {
         if let Some(v) = conditions {
@@ -142,9 +144,11 @@ fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
         if any {
             super::style::refs::change_texts(Arc::make_mut(st), &holds, &mut |t| {
                 t.format_chars(0..t.text.len(), |f| {
-                    fix(&mut f.over.conditions);
-                    if f.over.conditions.as_ref().is_some_and(Vec::is_empty) {
-                        f.over.conditions = None;
+                    if f.over.conditions.as_ref().is_some_and(|v| v.iter().any(|x| x == from)) {
+                        fix(&mut f.over.conditions);
+                        if f.over.conditions.as_ref().is_some_and(Vec::is_empty) {
+                            f.over.conditions = None;
+                        }
                     }
                 });
             });
@@ -258,6 +262,22 @@ mod tests {
         s.execute("condition.delete", &json!({"name": "Review"})).unwrap();
         assert_eq!((own(&s, "Clear"), own(&s, "Last")), (names(&[]), names(&[])), "after a delete");
         assert_eq!(own(&s, "Base"), names(&["Other"]));
+    }
+
+    #[test]
+    fn a_rename_or_delete_keeps_the_empty_list_of_other_text_in_the_same_note() {
+        let (mut s, sid) = draft_everywhere();
+        s.edit(|d, _| {
+            let note = &mut Arc::make_mut(&mut d.story_mut(sid).unwrap().notes[0]).text;
+            note.format_chars(0..1, |f| f.over.conditions = Some(vec![]));
+            Ok(())
+        })
+        .unwrap();
+        let first = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().notes[0].text.char_format_at(0).over.conditions.clone();
+        s.execute("condition.options", &json!({"name": "Draft", "to": "Review"})).unwrap();
+        assert_eq!(first(&s), names(&[]), "after a rename");
+        s.execute("condition.delete", &json!({"name": "Review"})).unwrap();
+        assert_eq!(first(&s), names(&[]), "after a delete");
     }
 
     #[test]
