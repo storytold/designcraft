@@ -123,39 +123,124 @@ fn color_param(p: &Value) -> Option<[u8; 3]> {
     Some([c(0)?, c(1)?, c(2)?])
 }
 
-/// Rename (or with `None`, remove) a condition in every story's text, table cells included.
+/// Rename (or with `None`, remove) a condition in every story's text, table cells, footnotes and
+/// endnotes included, and in the paragraph and character styles.
 fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
-    fn fix(st: &mut Story, from: &str, to: Option<&str>) {
-        let len = st.text.len();
-        if st.chars.iter().any(|r| r.format.over.conditions.as_ref().is_some_and(|v| v.iter().any(|x| x == from))) {
-            st.format_chars(0..len, |f| {
-                if let Some(v) = &mut f.over.conditions {
-                    match to {
-                        Some(t) => v.iter_mut().filter(|x| *x == from).for_each(|x| *x = t.to_string()),
-                        None => v.retain(|x| x != from),
-                    }
-                    if v.is_empty() {
-                        f.over.conditions = None;
-                    }
-                }
-            });
-        }
-        for t in st.tables.values_mut() {
-            for c in &mut Arc::make_mut(t).cells {
-                fix(&mut c.text, from, to);
+    let fix = |conditions: &mut Option<Vec<String>>| {
+        if let Some(v) = conditions {
+            match to {
+                Some(t) => v.iter_mut().filter(|x| *x == from).for_each(|x| *x = t.to_string()),
+                None => v.retain(|x| x != from),
+            }
+            if v.is_empty() {
+                *conditions = None;
             }
         }
-    }
+    };
+    let holds = |st: &Story| st.chars.iter().any(|r| r.format.over.conditions.as_ref().is_some_and(|v| v.iter().any(|x| x == from)));
     for st in d.stories.values_mut() {
-        fix(Arc::make_mut(st), from, to);
+        let mut any = false;
+        st.for_each_text(&mut |t| any = any || holds(t));
+        if any {
+            super::style::refs::change_texts(Arc::make_mut(st), &holds, &mut |t| t.format_chars(0..t.text.len(), |f| fix(&mut f.over.conditions)));
+        }
     }
+    let styles = d.styles_mut();
+    styles.paragraph.iter_mut().for_each(|s| fix(&mut s.chars.conditions));
+    styles.character.iter_mut().for_each(|s| fix(&mut s.chars.conditions));
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use designcraft_doc::{Footnote, Story, StoryId};
     use serde_json::json;
 
     use crate::Session;
+
+    /// Condition `Draft` (with `Other` beside it) on the text of a footnote, an endnote and a
+    /// footnote in a table cell, and in a paragraph and a character style.
+    fn draft_everywhere() -> (Session, StoryId) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Body text."})).unwrap();
+        let sid = StoryId(frame["story"].as_u64().unwrap());
+        for name in ["Draft", "Other"] {
+            s.execute("condition.new", &json!({"name": name})).unwrap();
+        }
+        s.execute("style.paragraph.create", &json!({"name": "P", "chars": {"conditions": ["Draft", "Other"]}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "C", "chars": {"conditions": ["Draft"]}})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+        s.execute("footnote.insert", &json!({"text": "Footnote."})).unwrap();
+        assert!(s.doc().unwrap().selection.text.unwrap().cell.is_some_and(|c| c.footnote_id().is_some()), "the caret is in the footnote");
+        s.execute("text.move", &json!({"dir": "storyStart", "extend": true})).unwrap();
+        s.execute("condition.apply", &json!({"name": "Draft"})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("endnote.insert", &json!({"text": "Endnote."})).unwrap();
+        let len = s.doc().unwrap().doc.story(sid).unwrap().len();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": len, "focus": len})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        s.edit(|d, _| {
+            let st = d.story_mut(sid).unwrap();
+            let draft = |t: &mut Story| t.format_chars(0..t.len(), |f| f.over.conditions = Some(vec!["Draft".into()]));
+            draft(&mut Arc::make_mut(&mut st.endnotes[0]).text);
+            let cell = &mut Arc::make_mut(st.tables.values_mut().next().unwrap()).cells[0].text;
+            let mut note = Story::new(cell.id);
+            note.insert(0, "Cell note.");
+            draft(&mut note);
+            cell.notes.push(Arc::new(Footnote { id: 1, text: note }));
+            Ok(())
+        })
+        .unwrap();
+        (s, sid)
+    }
+
+    /// The conditions on the footnote, endnote and cell footnote text, then those of styles P and C.
+    fn tags(s: &Session, sid: StoryId) -> Vec<Option<Vec<String>>> {
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(sid).unwrap();
+        let cell = &st.tables.values().next().unwrap().cells[0].text;
+        let mut out: Vec<_> =
+            [&st.notes[0].text, &st.endnotes[0].text, &cell.notes[0].text].map(|t| t.char_format_at(0).over.conditions.clone()).into();
+        out.push(d.styles.paragraph.iter().find(|p| p.name == "P").unwrap().chars.conditions.clone());
+        out.push(d.styles.character.iter().find(|c| c.name == "C").unwrap().chars.conditions.clone());
+        out
+    }
+
+    fn names(v: &[&str]) -> Option<Vec<String>> {
+        Some(v.iter().map(|n| n.to_string()).collect())
+    }
+
+    #[test]
+    fn renaming_a_condition_reaches_notes_cells_and_styles_and_undoes() {
+        let (mut s, sid) = draft_everywhere();
+        let before = tags(&s, sid);
+        assert_eq!(before, [names(&["Draft"]), names(&["Draft"]), names(&["Draft"]), names(&["Draft", "Other"]), names(&["Draft"])]);
+        s.execute("condition.options", &json!({"name": "Draft", "to": "Review"})).unwrap();
+        let after = tags(&s, sid);
+        assert_eq!(after, [names(&["Review"]), names(&["Review"]), names(&["Review"]), names(&["Review", "Other"]), names(&["Review"])]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(tags(&s, sid), before, "undo brings the old name back everywhere");
+    }
+
+    #[test]
+    fn deleting_a_condition_removes_it_from_notes_cells_and_styles() {
+        let (mut s, sid) = draft_everywhere();
+        s.execute("condition.delete", &json!({"name": "Draft"})).unwrap();
+        // A new condition that takes the old name must not pick up the text or the styles.
+        s.execute("condition.new", &json!({"name": "Draft"})).unwrap();
+        assert_eq!(tags(&s, sid), [None, None, None, names(&["Other"]), None]);
+    }
+
+    #[test]
+    fn renaming_a_condition_to_a_name_in_use_changes_nothing() {
+        let (mut s, sid) = draft_everywhere();
+        let before = tags(&s, sid);
+        assert!(s.execute("condition.options", &json!({"name": "Draft", "to": "Other"})).is_err());
+        assert_eq!(tags(&s, sid), before);
+        assert!(s.doc().unwrap().doc.conditions.iter().any(|c| c.name == "Draft"));
+    }
 
     #[test]
     fn hidden_condition_removes_text_from_the_layout() {
