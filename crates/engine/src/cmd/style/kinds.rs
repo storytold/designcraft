@@ -99,6 +99,27 @@ pub(crate) fn rename_style_of(doc: &mut Document, kind: StyleKind, from: &str, t
     if let Some(tag) = st.export_tags.remove(&key(from)) {
         st.export_tags.insert(key(to), tag);
     }
+    // The rule stand-ins are a side table the walk below doesn't cover.
+    match kind {
+        StyleKind::Paragraph => {
+            st.rule_names.remove(to);
+            if let Some(names) = st.rule_names.remove(from) {
+                st.rule_names.insert(to.to_string(), names);
+            }
+        }
+        StyleKind::Character => {
+            let follow = |n: &mut String| {
+                if n == from {
+                    *n = to.to_string();
+                }
+            };
+            st.rule_names.values_mut().for_each(|names| names.follow(follow));
+            if st.stand_ins.remove(from) {
+                st.stand_ins.insert(to.to_string());
+            }
+        }
+        StyleKind::Object | StyleKind::Cell | StyleKind::Table => {}
+    }
     super::refs::one_entry_each(doc, kind, &std::iter::once((from, to)).collect(), false);
     super::refs::walk(doc, kind, from, &mut |_, r| *r = Some(to.to_string()));
     Ok(())

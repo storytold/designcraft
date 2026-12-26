@@ -1944,7 +1944,7 @@ fn digit_mode(p: &designcraft_doc::CharProps, arabic_context: Option<bool>) -> d
 /// start: a stretch runs to the next one's start, and its overlays are in application order
 /// (each applies on top of the ones before, #3761). One sweep over the boundaries; scanning every
 /// overlay for each stretch was quadratic when a GREP style matched every character.
-fn overlay_bands(overlays: &[(std::ops::Range<usize>, String)]) -> Vec<(usize, Vec<usize>)> {
+pub fn overlay_bands(overlays: &[(std::ops::Range<usize>, String)]) -> Vec<(usize, Vec<usize>)> {
     let mut starts: Vec<(usize, usize)> = Vec::new();
     let mut ends: Vec<(usize, usize)> = Vec::new();
     for (i, (r, _)) in overlays.iter().enumerate().filter(|(_, (r, _))| r.start < r.end) {

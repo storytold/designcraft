@@ -425,9 +425,6 @@ impl Document {
         for sid in self.stories.keys().copied().collect::<Vec<_>>() {
             if let Some(story) = self.story_mut(sid) {
                 story.for_each_text_mut(&mut |st| n.story(st));
-                for e in &mut story.endnotes {
-                    Arc::make_mut(e).text.for_each_text_mut(&mut |st| n.story(st));
-                }
             }
         }
     }
@@ -550,16 +547,10 @@ impl Document {
             }
             if let Some(st) = slice {
                 st.for_each_text_mut(&mut |t| r.story(t));
-                for e in &mut st.endnotes {
-                    Arc::make_mut(e).text.for_each_text_mut(&mut |t| r.story(t));
-                }
             }
             for sid in &seen {
                 if let Some(story) = self.story_mut(*sid) {
                     story.for_each_text_mut(&mut |t| r.story(t));
-                    for e in &mut story.endnotes {
-                        Arc::make_mut(e).text.for_each_text_mut(&mut |t| r.story(t));
-                    }
                 }
             }
             let styles = self.styles_mut();
@@ -743,6 +734,7 @@ impl Document {
         let mut adopted = (BTreeSet::new(), BTreeSet::new());
         let mut todo: Vec<String> = paras.into_iter().collect();
         let mut char_todo: Vec<String> = chars.into_iter().collect();
+        let mut rule_names = Vec::new();
         while let Some(name) = todo.pop() {
             if self.styles.para(&name).is_some() || adopted.0.contains(&name) {
                 continue;
@@ -750,6 +742,10 @@ impl Document {
             let Some(s) = src.styles.para(&name) else { continue };
             todo.extend(s.based_on.clone());
             char_todo.extend(para_char_styles(&s.para));
+            if let Some(names) = src.styles.rule_names.get(&name) {
+                char_todo.extend(names.chars.values().chain(names.bullet.values()).cloned());
+                rule_names.push((name.clone(), names.clone()));
+            }
             self.styles_mut().paragraph.push(s.clone());
             adopted.0.insert(name);
         }
@@ -759,8 +755,22 @@ impl Document {
             }
             let Some(s) = src.styles.char_style(&name) else { continue };
             char_todo.extend(s.based_on.clone());
+            if src.styles.stand_ins.contains(&name) {
+                self.styles_mut().stand_ins.insert(name.clone());
+            }
             self.styles_mut().character.push(s.clone());
             adopted.1.insert(name);
+        }
+        // Once the styles are in: which of their stand-ins this document holds.
+        let mapped = !rule_names.is_empty();
+        for (name, mut names) in rule_names {
+            names.retain_held(&src.styles.stand_ins, &self.styles.stand_ins);
+            if names != crate::RuleNames::default() {
+                self.styles_mut().rule_names.insert(name, names);
+            }
+        }
+        if mapped {
+            self.styles_mut().prune_rule_names();
         }
         adopted
     }
@@ -813,6 +823,62 @@ mod tests {
         assert_eq!(d.settings.new_object.fill, "Renamed Gap");
         assert_eq!(d.settings.new_object.stroke, "Keep");
         assert_eq!(d.settings.new_object.gap_swatch, "Renamed Gap");
+    }
+
+    #[test]
+    fn adopting_maps_no_rule_to_an_ordinary_namesake_of_a_stand_in() {
+        let new = || Document::new(&crate::build::NewDocument::default());
+        let style = |name: &str| crate::CharacterStyle { name: name.into(), based_on: None, chars: Default::default(), shortcut: String::new() };
+        let mut src = new();
+        let st = src.styles_mut();
+        st.character.extend([style("Bold"), style("Bold (Body)"), style("Italic (Body)")]);
+        st.stand_ins.extend(["Bold (Body)".to_string(), "Italic (Body)".to_string()]);
+        st.paragraph.push(crate::ParagraphStyle {
+            name: "Body".into(),
+            based_on: None,
+            next_style: None,
+            para: Default::default(),
+            chars: Default::default(),
+            shortcut: String::new(),
+        });
+        let chars = [("Bold", "Bold (Body)"), ("Italic", "Italic (Body)")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let bullet = [("Bold".to_string(), "Bold (Body)".to_string())].into();
+        st.rule_names.insert("Body".into(), crate::RuleNames { chars, bullet });
+        let mut d = new();
+        d.styles_mut().character.push(style("Bold (Body)"));
+        d.adopt_styles(&src, ["Body".to_string()].into(), BTreeSet::new());
+        let names = d.styles.rule_names.get("Body").expect("the other stand-in is still mapped");
+        assert_eq!(names.chars.keys().collect::<Vec<_>>(), ["Italic"]);
+        assert!(names.bullet.is_empty(), "{:?}", names.bullet);
+    }
+
+    #[test]
+    fn adopting_lets_no_parent_mapping_through_a_rejected_child_entry() {
+        let new = || Document::new(&crate::build::NewDocument::default());
+        let style = |name: &str| crate::CharacterStyle { name: name.into(), based_on: None, chars: Default::default(), shortcut: String::new() };
+        let mut src = new();
+        let st = src.styles_mut();
+        st.character.extend([style("Bold"), style("Bold (P)"), style("Bold (Q)")]);
+        st.stand_ins.extend(["Bold (P)".to_string(), "Bold (Q)".to_string()]);
+        for (name, based_on) in [("P", None), ("Q", Some("P"))] {
+            let para =
+                crate::ParaAttrs { grep_styles: Some(vec![crate::GrepStyle { style: "Bold".into(), pattern: "b".into() }]), ..Default::default() };
+            st.paragraph.push(crate::ParagraphStyle {
+                name: name.into(),
+                based_on: based_on.map(str::to_string),
+                next_style: None,
+                para,
+                chars: Default::default(),
+                shortcut: String::new(),
+            });
+            let chars = [("Bold".to_string(), format!("Bold ({name})"))].into();
+            st.rule_names.insert(name.into(), crate::RuleNames { chars, ..Default::default() });
+        }
+        let mut d = new();
+        d.styles_mut().character.push(style("Bold (Q)"));
+        d.adopt_styles(&src, ["Q".to_string()].into(), BTreeSet::new());
+        assert_eq!(d.styles.resolve_para_style("Q").0.grep_styles[0].style, "Bold");
+        assert_eq!(d.styles.resolve_para_style("P").0.grep_styles[0].style, "Bold (P)");
     }
 
     /// An effect names its swatch on the object, fill, stroke, text or graphic level, and on the

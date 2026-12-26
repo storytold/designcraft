@@ -64,6 +64,7 @@ impl<'a> Ex<'a> {
                 Some(b) if ps.name != designcraft_doc::NO_PARA_STYLE => styles.resolve_para_style(b).0,
                 _ => designcraft_doc::ParaProps::default(),
             };
+            let pa = with_mapped_rules(pa, &styles, &ps.name, parent);
             let pa = with_list_tab(pa, || (styles.resolve_para_style(&ps.name).0, parent_props));
             self.para_attrs(&mut el, &mut props, &pa, parent);
             self.char_attrs(&mut el, &mut props, &ca);
@@ -480,6 +481,31 @@ impl<'a> Ex<'a> {
         el.set("OverprintStroke", bool_s(s.overprint));
         el.set("OverprintGap", bool_s(s.gap_overprint));
     }
+}
+
+/// `own` with the rule fields naming the character styles in effect for paragraph style `name`
+/// ([`designcraft_doc::Styles::rule_names`]): IDML has no place for that side table. A field is
+/// written where the style sets it, or where its stand-ins differ from what it inherits.
+fn with_mapped_rules(
+    mut own: designcraft_doc::ParaAttrs,
+    styles: &designcraft_doc::Styles,
+    name: &str,
+    parent: Option<&str>,
+) -> designcraft_doc::ParaAttrs {
+    if styles.rule_names.is_empty() {
+        return own;
+    }
+    let here = styles.resolve_para_style(name).0;
+    let inherited = parent.map(|p| styles.resolve_para_style(p).0).unwrap_or_default();
+    macro_rules! mapped {
+        ($($field:ident),*) => {$(
+            if own.$field.is_some() || here.$field != inherited.$field {
+                own.$field = Some(here.$field);
+            }
+        )*};
+    }
+    mapped!(drop_cap_style, nested_styles, grep_styles, nested_line_styles, number_char_style, bullet_char_style);
+    own
 }
 
 /// craft-idml's kind for ours.

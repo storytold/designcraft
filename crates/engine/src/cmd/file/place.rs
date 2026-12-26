@@ -1082,8 +1082,19 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
         let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
         if !missing_p.is_empty() || !missing_c.is_empty() {
             let st = d.styles_mut();
+            st.stand_ins.extend(missing_c.iter().filter(|c| src.styles.stand_ins.contains(&c.name)).map(|c| c.name.clone()));
+            for p in &missing_p {
+                if let Some(names) = src.styles.rule_names.get(&p.name) {
+                    let mut names = names.clone();
+                    names.retain_held(&src.styles.stand_ins, &st.stand_ins);
+                    if names != designcraft_doc::RuleNames::default() {
+                        st.rule_names.insert(p.name.clone(), names);
+                    }
+                }
+            }
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
+            st.prune_rule_names();
         }
         let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
         let copied = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, crate::cmd::object::CopyFrom::OtherDocument)?;

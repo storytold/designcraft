@@ -5912,12 +5912,7 @@ fn style_over(
     based: &str,
     style: &designcraft_doc::ParagraphStyle,
 ) -> (designcraft_doc::ParaProps, designcraft_doc::CharProps) {
-    styles.resolve_para(&designcraft_doc::ParaFormat {
-        style: based.into(),
-        para: style.para.clone(),
-        chars: style.chars.clone(),
-        ..Default::default()
-    })
+    styles.resolve_para_over(based, style)
 }
 
 /// The Justification spacing check of Paragraph Style Options, against what the section showed:
