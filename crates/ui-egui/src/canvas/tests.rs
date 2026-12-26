@@ -289,6 +289,28 @@ fn the_spine_line_remains_visible_in_preview_modes() {
     }
 }
 
+/// Below a page that is shorter than the other of its spread is the pasteboard, not the black of the paper's shadow.
+#[test]
+fn a_shorter_page_has_no_black_below_it() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", serde_json::json!({"pages": 3, "facingPages": true})).unwrap();
+    // Whether black is painted under the middle of page 3, and at the bottom of its spread below that.
+    let black = |app: &mut DesignApp| {
+        let shapes = canvas_shapes(app);
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, false);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        let (tall, page) = (xf.rect(layout.page_rect(&st.doc, 1).unwrap()), xf.rect(layout.page_rect(&st.doc, 2).unwrap()));
+        [page.center(), pos2(page.center().x, tall.max.y - 4.0)]
+            .map(|p| shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Rect(s) if s.fill == Color32::BLACK && s.rect.contains(p))))
+    };
+    assert_eq!(black(&mut app), [true, true], "pages of one height hide the shadow of the whole spread");
+    let settings = &app.session.active().unwrap().doc.settings;
+    let (w, h) = (settings.page_width, settings.page_height);
+    app.run("layout.pageSize", serde_json::json!({"pages": [3], "width": w, "height": h * 0.6})).unwrap();
+    assert_eq!(black(&mut app), [true, false], "nothing hides it below the shorter page");
+}
+
 /// While a page's render is on its way the page shows paper, not the black of its shadow.
 #[test]
 fn pages_show_paper_under_their_render() {

@@ -372,10 +372,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // The spreads whose pages, shadow or edge reach into the view: the others paint none of them.
     let clip = painter.clip_rect();
     let in_sight: Vec<&SpreadSlot> = layout.slots.iter().filter(|slot| in_view(&xf, clip, slot.bounds, 2.0)).collect();
-    // Page shadow: a hard 1.5 pt black offset on the right and bottom (InDesign 2026).
     for slot in &in_sight {
-        let r = xf.rect(slot.bounds);
-        painter.rect_filled(r.translate(vec2(1.5, 1.5)), 0.0, Color32::BLACK);
+        page_decor::draw_paper_shadow(&painter, &xf, &doc, slot);
     }
     // Paper under the rendered content: a page scrolled or jumped to shows its paper colour,
     // not the shadow's black, until its render arrives.
@@ -390,16 +388,12 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     render_texture(app, ui.ctx(), rect, &xf, &layout, preview);
     paint_render(app, &painter, &xf, &doc, &layout, screen, preview);
     crate::separations::paint(app, ui.ctx(), &painter, &xf, &layout, screen);
-    let hair = 1.0 / ui.ctx().pixels_per_point();
     for slot in &in_sight {
-        painter.rect_stroke(xf.rect(slot.bounds), 0.0, Stroke::new(hair, marks::PAGE_EDGE), StrokeKind::Outside);
-        if let Some(spread) = doc.spread(slot.spread) {
-            page_decor::draw_spine(&painter, &xf, slot, spread);
-        }
+        page_decor::draw_paper_edges(&painter, &xf, &doc, slot);
     }
     if !preview {
         // Each spread (page or parent) is bounded by its own pasteboard, drawn as a line set apart from it.
-        let pb_stroke = Stroke::new(hair, t.pasteboard_border);
+        let pb_stroke = Stroke::new(1.0 / ui.ctx().pixels_per_point(), t.pasteboard_border);
         for slot in layout.slots.iter().filter(|slot| in_view(&xf, clip, slot.pasteboard, 2.0)) {
             painter.rect_stroke(xf.rect(slot.pasteboard), 0.0, pb_stroke, StrokeKind::Middle);
         }
