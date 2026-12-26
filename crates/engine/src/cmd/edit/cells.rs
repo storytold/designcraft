@@ -343,7 +343,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
 /// comes from the other document for what is left out: a copied cell landing on a position a merge
 /// of `into` covers, and the text of a cell that a merge of `copy` covers. A copied merge's owner
 /// that is left out while cells it covers land keeps its formatting, which those take. Spans stay,
-/// and the table style goes: only the cells land, and `into` keeps its own.
+/// and the table style and options go: only the cells land, and `into` keeps its own.
 fn landing_cells(copy: &Table, into: &Table, r0: usize, c0: usize) -> Table {
     /// What of a copied cell lands.
     #[derive(Clone, Copy, PartialEq)]
@@ -372,6 +372,7 @@ fn landing_cells(copy: &Table, into: &Table, r0: usize, c0: usize) -> Table {
     }
     let mut out = copy.clone();
     out.style.clear();
+    out.options = Default::default();
     for (cell, lands) in out.cells.iter_mut().zip(lands) {
         let left = match lands {
             Lands::Whole => continue,

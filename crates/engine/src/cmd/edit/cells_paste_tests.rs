@@ -863,3 +863,36 @@ fn copied_cells_left_out_under_a_merge_bring_no_conditions() {
         s.doc().unwrap().doc.check().unwrap();
     }
 }
+
+/// Pasted cells leave the copied table's own options behind, so the swatch only its border names
+/// doesn't come into the other document; the one a cell is filled with does.
+#[test]
+fn copied_cells_bring_no_swatch_of_their_tables_options() {
+    use designcraft_color::Color;
+    use designcraft_color::swatch::{Swatch, SwatchValue};
+    let (mut s, _, _) = table(1, 2);
+    s.edit(|d, _| {
+        for name in ["Edge", "Shade"] {
+            d.swatches.push(Swatch {
+                name: name.into(),
+                value: SwatchValue::Color { color: Color::rgb(1.0, 0.0, 0.0), color_type: designcraft_color::ColorType::Process },
+                locked: false,
+                named: true,
+                hidden: false,
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("table.options", &json!({"border": {"weight": 2, "color": "Edge"}})).unwrap();
+    s.execute("table.setCell", &json!({"rows": [0, 0], "cols": [0, 0], "fill": "Shade"})).unwrap();
+    select(&mut s, 0, 0);
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": text})).unwrap();
+    let has = |name: &str| s.doc().unwrap().doc.swatches.iter().any(|w| w.name == name);
+    assert_eq!((has("Edge"), has("Shade")), (false, true));
+}
