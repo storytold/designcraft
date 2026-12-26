@@ -689,8 +689,8 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
     sig.extend([g.start, g.increment].into_iter().flat_map(bits));
     let mut keep = Vec::new();
     let mut spreads = Vec::new();
-    for f in &story.frames {
-        let Some(loc) = doc.find(*f) else {
+    for (f, loc) in story.frames.iter().zip(doc.find_each(&story.frames)) {
+        let Some(loc) = loc else {
             // Embedded frames live in another story (possibly in a note/cell),
             // so changing their geometry does not change this story's pointer.
             use std::hash::{Hash, Hasher};

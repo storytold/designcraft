@@ -4481,11 +4481,12 @@ fn compose_run(
     // Composing again after an edit starts at the paragraph above it ([`reuse`]). The entries
     // for the paragraphs before that one are never read: going back over a paragraph abandons the
     // pass.
-    let plain = traced && reuse::plain(story, frames, opts, &named_labels, &deleted);
-    let (mut pass, start) = reuse::Pass::new(before, story, plain, reuse::Start { pi, cur, list_counter, info }, &mut out, &mut styles_tab);
+    let plain = traced && reuse::plain(story, frames, opts, &doc.footnote_options, &named_labels, &deleted);
+    let (mut pass, start) =
+        reuse::Pass::new(before, story, plain, reuse::Start { pi, cur, list_counter, info }, &mut out, &mut styles_tab, &mut notes);
     (pi, cur, list_counter, info) = (start.pi, start.cur, start.list_counter, start.info);
     snaps.extend((0..pi).map(|_| Snapshot::take(&out, &cur, &list_counter)));
-    note_snaps.resize(pi, (notes.num, notes.key, 0));
+    note_snaps.resize(pi, notes.mark());
     let mut reached = 0usize;
     'paras: while pi <= np {
         drop_trial_after(&mut trial, &mut limits, pi);
@@ -4497,13 +4498,13 @@ fn compose_run(
         snaps.truncate(pi);
         snaps.push(snap);
         note_snaps.truncate(pi);
-        note_snaps.push((notes.num, notes.key, notes.placed.len()));
+        note_snaps.push(notes.mark());
         info.truncate(pi);
         // Going back to a paragraph gives the kept tables after it fresh decisions.
         forget_forced_after(&mut force_to, pi, &mut reached);
         // Whether nothing is left to lay: the rest of the story is in place, copied from its
         // composition before an edit, or that composition turned out not to hold for this one.
-        let done = pass.step((pi, np), snaps.last(), &mut out, &mut styles_tab, &mut info);
+        let done = pass.step((pi, np), snaps.last(), &mut out, &mut styles_tab, &mut info, &mut notes);
         // A balancing trial whose band ran past its frame: re-lay the band with more room.
         if !done
             && trial.as_ref().is_some_and(|t| cur.fi > t.key.0)
@@ -4909,7 +4910,7 @@ fn compose_run(
         cur.pending += if spans_in_current_frame || ends_split { pp.space_after.max(pp.span_space_after) } else { pp.space_after };
         pi += 1;
     }
-    pass.trace(reuse::plain_end(&span_paras, &split_paras, &boxes), &snaps, info).map(|trace| {
+    pass.trace(reuse::plain_end(&span_paras, &split_paras, &boxes), &snaps, &note_snaps, info, &out, &notes).map(|trace| {
         let out = finish_composition(FinishInput {
             doc,
             story,

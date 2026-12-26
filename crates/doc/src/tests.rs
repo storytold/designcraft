@@ -892,6 +892,53 @@ fn move_pages_preserves_entire_moved_numbered_sections() {
     assert_eq!(d.sections[0].start, 0);
 }
 
+/// Finding many items at once answers for each what finding it alone does: frames on several
+/// spreads and in nested groups, an id on two spreads (the first one counts), an id that is on
+/// no spread, and the same id asked for twice.
+#[test]
+fn find_each_answers_as_find_does() {
+    let mut d = Document::new(&NewDocument { pages: 7, ..Default::default() });
+    let lid = d.default_layer();
+    let rect = |k: usize| Rect::new(10.0 * k as f64, 10.0, 10.0 * k as f64 + 8.0, 100.0);
+    let mut ids = Vec::new();
+    for spread in 0..d.spreads.len() {
+        for k in 0..3 {
+            let (id, _) = d.add_text_frame(SpreadRef::Doc(spread), rect(k), lid, "x", ParaFormat::default()).unwrap();
+            ids.push(id);
+        }
+    }
+    // A group holding a frame and another group, on the second spread.
+    let leaf = |d: &mut Document| Arc::new(Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(rect(5))));
+    let (inner_leaf, outer_leaf) = (leaf(&mut d), leaf(&mut d));
+    let mut inner = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, Default::default());
+    inner.content = Content::Group { items: vec![inner_leaf.clone()] };
+    let mut outer = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, Default::default());
+    outer.content = Content::Group { items: vec![outer_leaf.clone(), Arc::new(inner.clone())] };
+    ids.extend([inner_leaf.id, outer_leaf.id, inner.id, outer.id]);
+    d.insert_item(SpreadRef::Doc(1), outer, None).unwrap();
+    // The first of two items with one id is the one found.
+    let twin = Item::new(ids[0], lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(rect(6)));
+    d.insert_item(SpreadRef::Doc(d.spreads.len() - 1), twin, None).unwrap();
+    // On a parent spread.
+    if !d.parents.is_empty() {
+        let id = ItemId(d.alloc());
+        d.insert_item(SpreadRef::Parent(0), Item::new(id, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(rect(7))), None).unwrap();
+        ids.push(id);
+    }
+    ids.push(ItemId(d.alloc()));
+    ids.extend([ids[3], ids[0]]);
+    ids.reverse();
+
+    let each = d.find_each(&ids);
+    assert_eq!(each.len(), ids.len());
+    for (id, loc) in ids.iter().zip(&each) {
+        assert_eq!(loc, &d.find(*id), "item {id:?}");
+    }
+    assert!(each.iter().any(Option::is_none), "the unplaced id is not found");
+    assert!(each.iter().flatten().any(|l| l.path.len() == 3), "an item two groups down is found");
+    assert_eq!(d.find_each(&[]), Vec::new());
+}
+
 /// Every page's guides as offsets from the page: (vertical, spread, offset), by page.
 fn guide_offsets(d: &Document) -> std::collections::BTreeMap<PageId, Vec<(bool, bool, f64)>> {
     d.spreads
