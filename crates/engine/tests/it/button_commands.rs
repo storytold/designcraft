@@ -1233,7 +1233,17 @@ fn a_button_that_comes_in_stores_paths_as_the_document_does() {
             _ => at("a").join(file).to_string_lossy().into_owned(),
         };
         let relative = |file: &str| if saved { named(file) } else { file.to_string() };
-        assert_eq!(stored, [relative("docs/t.designcraft"), relative("docs/x.pdf"), named("full.pdf")], "{label}");
+        let expected = [relative("docs/t.designcraft"), relative("docs/x.pdf"), named("full.pdf")];
+        assert_eq!(stored.len(), expected.len(), "{label}");
+        for (actual, expected) in stored.iter().zip(&expected) {
+            let path = std::path::Path::new(expected);
+            if path.is_absolute() {
+                // Native absolute paths can mix separators on Windows.
+                assert_eq!(std::path::Path::new(actual), path, "{label}");
+            } else {
+                assert_eq!(actual, expected, "{label}");
+            }
+        }
 
         if matches!(entry, "snippet.place" | "library.place") {
             let pdf = s.execute("file.exportPdf", &json!({"media": true})).unwrap();
