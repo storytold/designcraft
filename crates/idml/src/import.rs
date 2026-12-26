@@ -38,6 +38,8 @@ use frame::margins_of_el;
 use package::Package;
 #[cfg(test)]
 pub(crate) use package::{percent_decode, uri_to_path};
+#[cfg(test)]
+pub(crate) use story::MAX_GRID_FONT_BYTES;
 use text_attrs::mojikumi_row;
 use values::{nums, xmp_date};
 
@@ -236,6 +238,10 @@ struct Importer<'r> {
     table_warnings: usize,
     /// Whether the file has already been told its tables ran out of cells between them.
     table_budget_spent: bool,
+    /// Bytes of composite font names the grids of this import hold. The name is written once and
+    /// each grid that refers to it holds a copy, so a file chooses how much that comes to (noted
+    /// in review).
+    grid_font_bytes: usize,
     settings: DocSettings,
     default_margins: Option<(Margins, Columns)>,
     swatches: Vec<Swatch>,
@@ -374,6 +380,7 @@ impl<'r> Importer<'r> {
             table_cells: 0,
             table_warnings: 0,
             table_budget_spent: false,
+            grid_font_bytes: 0,
             settings: DocSettings::default(),
             default_margins: None,
             swatches: specials,
@@ -517,6 +524,13 @@ impl<'r> Importer<'r> {
         }
     }
 
+    /// The document's grid, after the composite fonts its font may be one of.
+    fn read_document_grid(&mut self, top: &[TopLevelNode]) {
+        if let Some(e) = top_els_of(top, TopKind::Other).find(|e| e.local() == "StoryGridDataInformation") {
+            *self.settings.frame_grid = self.grid_data_in(Some(&e));
+        }
+    }
+
     fn read_composite_fonts(&mut self, top: &[TopLevelNode]) {
         for e in top_els_of(top, TopKind::CompositeFont) {
             let name =
@@ -628,6 +642,7 @@ impl<'r> Importer<'r> {
     fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
         self.read_preferences(top);
         self.read_composite_fonts(top);
+        self.read_document_grid(top);
         self.read_cjk_tables(top)?;
         self.graphics(top);
         self.styles(top);

@@ -232,8 +232,9 @@ impl<'a> Ex<'a> {
             spreads.push((name, document(&pkg_root("Spread").child(el))));
         }
         let graphic = self.graphic_part();
-        let fonts = self.fonts_part();
+        // The preferences before the fonts: the document's grid registers its font.
         let prefs = self.prefs_part();
+        let fonts = self.fonts_part();
         let designmap = self.designmap(&masters, &spreads, &story_parts);
 
         parts.push(("META-INF/container.xml".to_string(), CONTAINER.as_bytes().to_vec()));

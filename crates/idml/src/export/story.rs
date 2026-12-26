@@ -1,5 +1,5 @@
-use super::common::{change_type, color_percent, uid, with_props, xref_format_self};
-use super::{CHAR_BUILTINS, CharFormat, El, Ex, ListType, NO_CHAR_ID, Node, PARA_BUILTINS, ParaAttrs, ParaFormat, Story, names, st};
+use super::common::{change_type, color_percent, p, uid, with_props, xref_format_self};
+use super::{CHAR_BUILTINS, CharFormat, El, Ex, ListType, NO_CHAR_ID, Node, PARA_BUILTINS, ParaAttrs, ParaFormat, Story, escape_id, names, st};
 
 impl<'a> Ex<'a> {
     /// `<GraphicLayerOption>` of a placed graphic: its layer attributes and nested layer tree.
@@ -105,7 +105,7 @@ impl<'a> Ex<'a> {
     pub(super) fn story_el(&mut self, s: &Story) -> El {
         let toc = self.toc_styles.iter().find(|t| t.stories.contains(&s.id)).map_or("n", |t| t.self_id.as_str());
         let mut el = El::new("Story").attr("Self", uid(s.id.0)).attr("AppliedTOCStyle", toc).attr("TrackChanges", "false").attr("StoryTitle", "$ID/");
-        el.push(crate::xml::from_craft(
+        let mut preference = crate::xml::from_craft(
             craft_idml::model::StoryPreference {
                 optical_margin_alignment: s.optical_margin.on,
                 optical_margin_size: designcraft_doc::OpticalMargin::clamp_size(s.optical_margin.size)
@@ -114,7 +114,14 @@ impl<'a> Ex<'a> {
                 right_to_left: s.direction == designcraft_doc::TextDirection::RightToLeft,
             }
             .to_el(),
-        ));
+        );
+        if s.frame_grid.is_some() {
+            preference.set("FrameType", "FrameGridType");
+        }
+        el.push(preference);
+        if let Some(g) = &s.frame_grid {
+            el.push(self.grid_data_el("GridDataInformation", g));
+        }
         for psr in self.story_paras(s) {
             el.push(psr);
         }
@@ -645,5 +652,36 @@ impl Marks {
             index: at(designcraft_doc::INDEX_MARK),
             xref: at(designcraft_doc::XREF_MARK),
         }
+    }
+}
+
+impl<'a> Ex<'a> {
+    /// A frame grid's `GridDataInformation` (after a story's `StoryPreference`) or the document's
+    /// `StoryGridDataInformation`, as InDesign writes them: scales in percent, the font in
+    /// properties. The font goes out as the text's does: a composite font as a reference to it,
+    /// any other by name and into the package's fonts.
+    pub(super) fn grid_data_el(&mut self, name: &str, g: &designcraft_doc::FrameGrid) -> El {
+        let g = g.sanitized();
+        let mut el = El::new(name);
+        if let Some(style) = &g.format.font_style {
+            el = el.attr("FontStyle", style.as_str());
+        }
+        el = el
+            .attr("PointSize", names::num(g.size))
+            .attr("CharacterAki", names::num(g.char_aki))
+            .attr("LineAki", names::num(g.line_aki))
+            .attr("HorizontalScale", names::num(g.h_scale * 100.0))
+            .attr("VerticalScale", names::num(g.v_scale * 100.0))
+            .attr("LineAlignment", crate::cjk::grid_line_alignment_out(g.format.line_alignment))
+            .attr("GridAlignment", g.format.grid_alignment.map_or("None", crate::cjk::grid_reference_out))
+            .attr("CharacterAlignment", crate::cjk::grid_reference_out(g.format.character_alignment));
+        let font = g.format.font.as_ref().map(|f| match self.d.styles.composite_font(f) {
+            Some(composite) => p("AppliedFont", "object", format!("CompositeFont/{}", escape_id(&composite.name))),
+            None => {
+                self.note_font(f, g.format.font_style.as_deref().unwrap_or("Regular"));
+                p("AppliedFont", "string", f.as_str())
+            }
+        });
+        with_props(el, font.into_iter().collect())
     }
 }
