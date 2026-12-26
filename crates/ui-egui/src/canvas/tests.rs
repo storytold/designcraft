@@ -4842,6 +4842,249 @@ fn an_automation_space_is_plain_in_a_japanese_input_mode() {
     assert_eq!(story_text(&mut app, &sid), " \u{3000}");
 }
 
+/// The framework holds what follows a press for the next frame. An automation space that arrives
+/// with the user's click is typed a frame later, and is still the space the script sent.
+#[test]
+fn an_automation_space_held_behind_a_click_is_still_plain() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx, "");
+    app.install_framework(&ctx);
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let at = on_screen(&app, Point::new(100.0, 100.0));
+    let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, vec![button(true)]);
+    assert_eq!(story_text(&mut app, &sid), "", "the space waits behind the press");
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![button(false)]);
+    assert_eq!(story_text(&mut app, &sid), " ");
+    // Once typed, it is forgotten: the user's next Space is the input method's.
+    frame(&mut app, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
+/// The user's own Space ahead of the click is not the script's: it follows the input source, and
+/// the automation space held behind the click is still plain when it is typed.
+#[test]
+fn a_space_typed_ahead_of_the_click_is_not_taken_for_the_automation_space() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx, "");
+    app.install_framework(&ctx);
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let at = on_screen(&app, Point::new(100.0, 100.0));
+    let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, vec![egui::Event::Text(" ".into()), button(true)]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}", "the user's Space, typed in the pass of the press");
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![button(false)]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000} ");
+}
+
+/// A frame's text reaches only its first pass. When that pass is discarded, the automation space
+/// it typed is still delivered: the user's next Space is the input method's.
+#[test]
+fn an_automation_space_typed_in_a_discarded_pass_is_forgotten() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    let mut passes = 0;
+    let mut output = ctx.run_ui(raw, |ui| {
+        passes += 1;
+        if passes == 1 {
+            ui.ctx().request_discard("the pass that typed the space is discarded");
+        }
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+    output.textures_delta.clear();
+    assert!(passes > 1, "the first pass was discarded");
+    ime_frame(&mut app, &ctx, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
+/// The user's Space that an earlier click held back arrives in the frame an automation space
+/// joins behind a second click. It is the user's; the automation space comes a frame later.
+#[test]
+fn a_space_held_from_an_earlier_frame_is_not_taken_for_the_automation_space() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx, "");
+    app.install_framework(&ctx);
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let at = on_screen(&app, Point::new(100.0, 100.0));
+    let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+    };
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut app, vec![button(true), egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), "", "the user's Space waits behind the first press");
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    frame(&mut app, vec![button(false), button(true)]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}", "the user's Space, typed in the frame the automation space joined");
+    frame(&mut app, vec![button(false)]);
+    frame(&mut app, vec![]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000} ");
+}
+
+/// The user's Space and automation spaces in one pass: a batch joins the end of the input, so the
+/// user's comes first and follows the input source, and the batch's stay plain.
+#[test]
+fn the_users_space_in_the_pass_of_automation_spaces_follows_the_input_source() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let space = egui::Event::Text(" ".into());
+    app.synthetic.extend([space.clone(), space.clone()]);
+    let mut raw =
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events: vec![space.clone()], ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    assert_eq!(raw.events.len(), 3, "the batch joined the user's Space");
+    ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .textures_delta
+    .clear();
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}  ");
+    // Nothing is left waiting: the user's next Space is the input method's.
+    ime_frame(&mut app, &ctx, vec![space]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}  \u{3000}");
+}
+
+/// An automation space a click held back leads the next frame, ahead of the Space the user types
+/// in that frame: the first is plain, the second the input method's.
+#[test]
+fn an_automation_space_held_behind_a_click_comes_before_the_users_next_space() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx, "");
+    app.install_framework(&ctx);
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let at = on_screen(&app, Point::new(100.0, 100.0));
+    let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+    };
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    frame(&mut app, vec![button(true)]);
+    frame(&mut app, vec![button(false), egui::Event::Text(" ".into())]);
+    frame(&mut app, vec![]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
+/// Two presses in one input split it over three frames: the user's Space between them comes a
+/// frame before the automation space behind the second. Each is typed as its own, and nothing is
+/// left waiting.
+#[test]
+fn an_automation_space_behind_two_presses_follows_the_users_space_between_them() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx, "");
+    app.install_framework(&ctx);
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let at = on_screen(&app, Point::new(100.0, 100.0));
+    let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+    };
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let space = egui::Event::Text(" ".into());
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    app.control_synthetic.push(space.clone());
+    frame(&mut app, vec![button(true), space.clone(), button(false), button(true)]);
+    frame(&mut app, vec![]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}", "the user's Space, a frame ahead of the automation space");
+    frame(&mut app, vec![button(false)]);
+    frame(&mut app, vec![]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000} ");
+    frame(&mut app, vec![space.clone(), space]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000} \u{3000}\u{3000}");
+}
+
+/// A held text the framework dropped (under another window's modal, say) never comes. The frame
+/// after the press shows that, and the user's next Space is the input method's.
+#[test]
+fn an_automation_space_that_never_arrives_is_forgotten() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let at = on_screen(&app, Point::new(100.0, 100.0));
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    let mut raw =
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events: vec![press.clone()], ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    // As the framework leaves the input when it drops what the press held back.
+    raw.events = vec![press];
+    ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .textures_delta
+    .clear();
+    ime_frame(&mut app, &ctx, vec![]);
+    ime_frame(&mut app, &ctx, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}");
+}
+
 /// Typing in one story must not re-proof the others; a language or dictionary change must.
 #[test]
 fn dynamic_spelling_reproofs_only_after_a_relevant_change() {

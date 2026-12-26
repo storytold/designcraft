@@ -171,6 +171,8 @@ impl DesignApp {
             synthetic_injected: false,
             injected_events: Vec::new(),
             injected_private: false,
+            injected_text: Vec::new(),
+            injected_text_now: Vec::new(),
             injected_generation: InputGeneration::default(),
             injected_pending: Default::default(),
             injected_settled: Default::default(),
@@ -360,6 +362,11 @@ impl DesignApp {
             self.requeue_injected_batch();
             ctx.request_repaint();
             return;
+        }
+        // A frame's events reach only its first pass, so what that pass has of the injected text
+        // is delivered then, whether or not the pass is discarded.
+        if ctx.current_pass_index() == 0 {
+            (self.injected_text_now, self.injected_text) = ctx.input(|i| self.injected_text_in(&i.events));
         }
         crate::control::object_style_witness::begin(&ctx, self.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == crate::object_style_dialog::ID));
         self.settle_live_preview();

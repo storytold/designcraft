@@ -161,6 +161,7 @@ impl DesignApp {
             self.injected_events.clear();
             self.injected_pending.store(false, std::sync::atomic::Ordering::Relaxed);
             self.injected_private = false;
+            self.injected_text.clear();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -223,6 +224,18 @@ impl DesignApp {
         self.injected_generation = self.input_generation();
         self.injected_private = private;
         self.injected_events = batch.clone();
+        // What follows a press waits for the next frame, with the equal texts between them.
+        let press = raw.events.iter().position(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        for event in &batch {
+            let egui::Event::Text(text) = event else { continue };
+            let arrival = match press {
+                Some(at) => crate::InjectedArrival::BehindPress(
+                    raw.events[at..].iter().filter(|other| matches!(other, egui::Event::Text(other) if other == text)).count(),
+                ),
+                None => crate::InjectedArrival::Last,
+            };
+            self.injected_text.push(crate::InjectedText { text: text.clone(), arrival });
+        }
         self.injected_pending.store(true, std::sync::atomic::Ordering::Relaxed);
         raw.events.extend(batch);
         // Held until a settled UI pass runs with the fonts installed; a hidden logic tick, a
@@ -335,6 +348,77 @@ impl DesignApp {
         }
     }
 
+    /// Is `text`, typed now, what an injected batch sent? Asked once for each text the pass
+    /// types, in order.
+    pub(crate) fn take_injected_text(&mut self, text: &str) -> bool {
+        self.injected_text_now.iter_mut().find(|(sent, _)| sent == text).and_then(|(_, injected)| injected.pop_front()).unwrap_or(false)
+    }
+
+    /// Which of the texts of a frame's first pass injected batches sent, and the injected text
+    /// still on its way after it. Of the occurrences of one text, a held one stands where it was
+    /// held: after the equal texts held ahead of it and the injected ones before it. One that
+    /// joined this frame with no press ahead of it is among the last. One behind a press is not
+    /// here: it is held from now on.
+    ///
+    /// Held events lead the next frame up to its first press. A held text that is not in a pass
+    /// is behind that press, less the equal texts the pass had; in a pass with no press it was
+    /// dropped on the way, and is forgotten.
+    pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<(String, std::collections::VecDeque<bool>)>, Vec<crate::InjectedText>) {
+        use crate::InjectedArrival::{BehindPress, Held, Last};
+        let mut now: Vec<(String, std::collections::VecDeque<bool>)> = Vec::new();
+        for event in events {
+            if let egui::Event::Text(text) = event {
+                match now.iter_mut().find(|(seen, _)| seen == text) {
+                    Some((_, injected)) => injected.push_back(false),
+                    None => now.push((text.clone(), std::iter::once(false).collect())),
+                }
+            }
+        }
+        let press = events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        let mut waiting = Vec::new();
+        for sent in &self.injected_text {
+            let occurrences = now.iter_mut().find(|(seen, _)| *seen == sent.text).map(|(_, injected)| injected);
+            match sent.arrival {
+                Held(ahead) => {
+                    // The injected ones placed before it stand between the texts ahead of it and it.
+                    let before = occurrences.as_ref().map_or(0, |injected| injected.iter().filter(|taken| **taken).count());
+                    let users = occurrences.as_ref().map_or(0, |injected| injected.len() - before);
+                    match occurrences.and_then(|injected| injected.get_mut(ahead + before)) {
+                        Some(place) => *place = true,
+                        None if press => waiting.push(crate::InjectedText { text: sent.text.clone(), arrival: Held(ahead.saturating_sub(users)) }),
+                        None => {}
+                    }
+                }
+                BehindPress(ahead) => waiting.push(crate::InjectedText { text: sent.text.clone(), arrival: Held(ahead) }),
+                Last => waiting.push(sent.clone()),
+            }
+        }
+        // Those that joined this frame end it: the last occurrences no held one stands at.
+        for (text, injected) in &mut now {
+            let joined = waiting.iter().filter(|sent| sent.arrival == Last && sent.text == *text).count();
+            let free = injected.iter().rev().take_while(|taken| !**taken).count();
+            for _ in 0..joined.min(free) {
+                if let Some(at) = waiting.iter().position(|sent| sent.arrival == Last && sent.text == *text) {
+                    waiting.remove(at);
+                }
+            }
+            let from = injected.len() - joined.min(free);
+            injected.iter_mut().skip(from).for_each(|taken| *taken = true);
+        }
+        (now, waiting)
+    }
+
+    /// The text in `events` is no longer on its way: its batch was taken back.
+    fn forget_injected_text(&mut self, events: &[egui::Event]) {
+        for event in events {
+            if let egui::Event::Text(text) = event
+                && let Some(at) = self.injected_text.iter().rposition(|sent| sent.text == *text)
+            {
+                self.injected_text.remove(at);
+            }
+        }
+    }
+
     /// Drop a batch whose document, dialog or focus changed before a UI pass could take it.
     /// The batch is still in the host's pending raw input; remove exactly the events we appended
     /// (contiguously, in order) so a subsequent forced paint cannot replay stale input.
@@ -343,6 +427,7 @@ impl DesignApp {
             return;
         }
         let events = std::mem::take(&mut self.injected_events);
+        self.forget_injected_text(&events);
         if !events.is_empty()
             && let Some(start) = raw.events.windows(events.len()).rposition(|window| window == events.as_slice())
         {
@@ -361,6 +446,7 @@ impl DesignApp {
             return;
         }
         let events = std::mem::take(&mut self.injected_events);
+        self.forget_injected_text(&events);
         if !events.is_empty() {
             if self.injected_private {
                 self.control_synthetic.splice(0..0, events);
