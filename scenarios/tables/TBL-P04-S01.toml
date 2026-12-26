@@ -1,0 +1,43 @@
+id = "TBL-P04-S01"
+title = "Alternating Row Strokes, Alternating Column Strokes and Alternating Fills open Table Options on its Row Strokes, Column Strokes and Fills pages"
+features = ["TBL-079"]
+observed_by = ["ui", "a11y"]
+setup = "p04-table"
+
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "tableOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/section", equals = "rowStrokes" }
+# The six pages.
+[[step]]
+expect = { query = "a11y", find = { name = "Table Setup" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Row Strokes" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Column Strokes" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Fills" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Headers and Footers" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Caption" }, exists = true }
+[[step]]
+dialog_cancel = true
+[[step]]
+menu = "Table › Table Options › Alternating Column Strokes…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "tableOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/section", equals = "columnStrokes" }
+[[step]]
+dialog_cancel = true
+[[step]]
+menu = "Table › Table Options › Alternating Fills…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "tableOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/section", equals = "fills" }
+[[step]]
+dialog_cancel = true

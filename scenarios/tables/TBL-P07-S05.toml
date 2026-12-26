@@ -1,0 +1,45 @@
+id = "TBL-P07-S05"
+title = "Unformatted Tabbed Text places no table: one paragraph per row, tabs between cells"
+features = ["TBL-138"]
+observed_by = ["document", "a11y"]
+setup = "p07-frame"
+
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+note = "stands in for choosing Prices in the Sheet picker. ui.dialog.set writes the field only: the picker's side effect (Cell Range takes the sheet's used range) is done by the next step."
+[[step]]
+dialog_set = { field = "range", value = "" }
+note = "an empty Cell Range means the sheet's used range"
+[[step]]
+dialog_set = { field = "table", value = "tabbedText" }
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Cell Alignment" }, path = "/enabled", equals = false }
+note = "Cell Alignment is disabled with Unformatted Tabbed Text"
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[step]]
+expect = { query = "table.get", error = "not in a table" }
+note = "no table in the story"
+[[step]]
+expect = { query = "story.get", params = { story = "$frame/story" }, path = "/text", contains = "Item\tDate\tPrice\tRatio\tID" }
+[[step]]
+expect = { query = "story.get", params = { story = "$frame/story" }, path = "/text", contains = "Apple\t2026-01-15\t€1.50\t3.142\t00123" }
+note = "one paragraph per row, tabs between cells"
+[[step]]
+expect = { query = "story.get", params = { story = "$frame/story" }, path = "/text", not_contains = "Plum" }
+[[step]]
+expect = { query = "story.get", params = { story = "$frame/story" }, path = "/paragraphs", greater = 4 }
+note = "verify: paragraphs is a count; if it is a list use length"
+[[step]]
+screenshot = "tabbed text"

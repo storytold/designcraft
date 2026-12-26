@@ -1,0 +1,48 @@
+id = "TBL-P12-S07"
+title = "Arrange By Columns from the header row's menu lists the cells column by column, and Shift+F10 opens the same menu with the choice checked"
+features = ["TBL-137"]
+observed_by = ["a11y"]
+setup = "p12-table"
+note = "Order is read from the fields' top edges: arranged by rows, row 2 column 1 is below row 1 column 2; arranged by columns, it is above."
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+snapshot = { name = "r1c2", query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 2" } }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 2, Column 1" }, path = "/bounds/1", greater = "r1c2", note = "by rows (the default): Row 1 Column 2 comes before Row 2 Column 1" }
+[[step]]
+click_label = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }
+button = "right"
+[[step]]
+expect = { query = "a11y", find = { name = "Arrange By Rows" }, path = "/checked", equals = true, note = "the context menu: rows is the current choice" }
+[[step]]
+expect = { query = "a11y", find = { name = "Arrange By Columns" }, path = "/checked", equals = false }
+[[step]]
+click_label = { name = "Arrange By Columns" }
+[[step]]
+expect = { query = "announcements", contains = "Cells arranged by columns", note = "the live region says it" }
+[[step]]
+snapshot = { name = "r1c2b", query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 2" } }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 2, Column 1" }, path = "/bounds/1", less = "r1c2b", note = "by columns: Row 2 Column 1 comes before Row 1 Column 2" }
+[[step]]
+snapshot = { name = "r1c1", query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" } }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 2, Column 1" }, path = "/bounds/1", greater = "r1c1" }
+[[step]]
+snapshot = { name = "r2c1", query = "a11y", find = { role = "MultilineTextInput", name = "Row 2, Column 1" } }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 3, Column 1" }, path = "/bounds/1", greater = "r2c1", note = "Row 1, 2, 3 of Column 1 in a row" }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, path = "/focused", equals = true, note = "the focus goes back to the header row after a menu choice (spec, Keyboard)" }
+[[step]]
+key = "Shift+F10"
+[[step]]
+expect = { query = "a11y", find = { name = "Arrange By Columns" }, path = "/checked", equals = true, note = "Shift+F10 opens the menu with the current choice checked" }
+[[step]]
+expect = { query = "a11y", find = { name = "Arrange By Rows" }, path = "/checked", equals = false }
+[[step]]
+key = "Escape"
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, path = "/focused", equals = true }

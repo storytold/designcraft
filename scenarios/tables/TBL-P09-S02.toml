@@ -1,0 +1,40 @@
+id = "TBL-P09-S02"
+title = "Clicking a table style or cell style row applies it to the table or the selected cells"
+features = ["TBL-104"]
+observed_by = ["document", "a11y"]
+setup = "p09-tables"
+
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/style", not_equals = "Grid" }
+[[step]]
+click_label = { role = "Button", name = "Grid" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/style", equals = "Grid" }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Grid" }, path = "/checked", equals = true }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Grid" }, path = "/description", contains = "Current style" }
+note = "the caption (a Text node above the rows) also names the style; its role is not known, so the current row's selected state and description stand in"
+[[step]]
+screenshot = "Table Styles: Grid is the current style"
+# Cell styles: only the selected cells take the style.
+[[step]]
+select = { rows = [2, 3], cols = [0, 1] }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+click_label = { role = "Button", name = "Shaded" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/6/style", equals = "Shaded" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/10/style", equals = "Shaded" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Shaded" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/style", not_equals = "Shaded" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/8/style", not_equals = "Shaded" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [0, 0] }, path = "/fillTint", equals = 0.25 }

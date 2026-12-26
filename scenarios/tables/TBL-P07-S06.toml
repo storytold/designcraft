@@ -1,0 +1,61 @@
+id = "TBL-P07-S06"
+title = "Range Names picks Table1 and places only that range; a bad range A1: is refused in the status line with the dialog open"
+features = ["TBL-138"]
+observed_by = ["document", "a11y"]
+setup = "p07-frame"
+
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+click_label = "Range Names"
+note = "the picker button beside Cell Range (verify: its accessible name is 'Range Names')"
+[[step]]
+click_label = { name_contains = "Table1" }
+note = "the entry reads 'Table1 (Prices!A2:D4)' or similar"
+[[step]]
+expect = { query = "a11y", find = { role = "TextInput", name = "Cell Range" }, path = "/value", equals = "Table1" }
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+note = "the caret at the table's anchor (the story holds only the table), so table.get needs no ids"
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 0, col = 0, text = "Item" } }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 0, text = "Pear" } }
+[[step]]
+expect = { query = "table.get", path = "/cells", not_contains = { row = 3 }, note = "Table1 is A2:D4: header, Apple, Pear" }
+[[step]]
+expect = { query = "table.get", path = "/cells", not_contains = { col = 4 }, note = "four columns, not the whole sheet" }
+[[step]]
+expect = { query = "table.get", path = "/cells", not_contains = { text = "Fig" } }
+[[step]]
+snapshot = { name = "placed", query = "story.get", params = { story = "$frame/story" } }
+# A refused range keeps the dialog open.
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+[[step]]
+dialog_set = { field = "range", value = "A1:" }
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Cell Range must be like A1:G15 or a range name" }, exists = true }
+note = "the dialog's status line"
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+note = "the dialog stays open"
+[[step]]
+expect = { query = "announcements", contains = "Cell Range must be like" }
+note = "the refusal is announced through the dialog's live region"
+[[step]]
+expect = { query = "story.get", params = { story = "$frame/story" }, path = "/text", same = "placed" }
+note = "nothing was placed"

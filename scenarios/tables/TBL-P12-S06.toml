@@ -1,0 +1,23 @@
+id = "TBL-P12-S06"
+title = "Down on the last line of the text before the table moves the focus to the header row, and Down again into the first cell field"
+features = ["TBL-135", "TBL-136"]
+observed_by = ["a11y"]
+setup = "p12-table"
+differs_live = "the focus is given with a screen reader's Focus action in place of Tab"
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+focus_label = { role = "MultilineTextInput", name = "Story Editor", value = "Before" }
+[[step]]
+key = "ArrowDown"
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, path = "/focused", equals = true }
+[[step]]
+key = "ArrowDown"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, path = "/focused", equals = true }
+[[step]]
+key = "ArrowUp"
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, path = "/focused", equals = true, note = "Up on the first row of a field goes back to the header (spec, Keyboard)" }

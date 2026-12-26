@@ -1,0 +1,41 @@
+id = "TBL-P01-S02"
+title = "A click makes a default-size table that is not overset; Esc while armed makes nothing"
+features = ["TBL-001"]
+observed_by = ["document", "a11y"]
+setup = "p01-blank"
+
+[[step]]
+menu = "Table › Create Table…"
+[[step]]
+dialog_confirm = true
+[[step]]
+click = { x = 100, y = 200, space = "canvas" }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/bodyRows", greater = 0 }
+[[step]]
+expect = { query = "document.inspect", path = "/stories/0/overset", equals = false }
+[[step]]
+screenshot = "click-made table: no red overset mark"
+
+# Arm again. Create Table is only enabled without a text caret, and the new table holds one.
+[[step]]
+cmd = "edit.deselectAll"
+[[step]]
+snapshot = { name = "before", query = "document.inspect" }
+[[step]]
+menu = "Table › Create Table…"
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Drag to draw the table" }, exists = true }
+[[step]]
+key = "Escape"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Create Table canceled" }, exists = true, note = "the status bar" }
+# A click after Esc must not make a table either.
+[[step]]
+click = { x = 100, y = 500, space = "canvas" }
+[[step]]
+expect = { query = "document.inspect", path = "/spreads/0/items", same = "before" }
+[[step]]
+expect = { query = "document.inspect", path = "/stories", same = "before" }

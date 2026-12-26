@@ -1,0 +1,20 @@
+id = "TBL-P06-S07"
+title = "Copied cells pasted at a caret in a cell become a nested table in that cell"
+features = ["TBL-032", "TBL-010"]
+observed_by = ["document", "a11y"]
+setup = "p06-3x3"
+differs_live = "the copy is taken through the in-process test clipboard, not the OS clipboard"
+
+# A caret in a cell plus an own cell copy pastes as a nested table in that cell (P08A).
+[[step]]
+select = { rows = [0, 1], cols = [0, 1] }
+[[step]]
+menu = "Edit › Copy"
+[[step]]
+caret = { row = 2, col = 2, at = "end" }
+[[step]]
+snapshot = { name = "before", query = "table.get", params = { story = "$t/story", table = "$t/table" } }
+[[step]]
+menu = "Edit › Paste"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/8/tables/0", exists = true }

@@ -1,0 +1,39 @@
+id = "TBL-P06-S01"
+title = "Tab-separated text pastes over cells from the caret cell and keeps their fill"
+features = ["TBL-008", "TBL-009"]
+observed_by = ["document"]
+setup = "p06-3x3"
+differs_live = "simulated clipboard; real spreadsheet/editor copy not exercised"
+
+# Every cell gets a fill first, so "keeps the fill" can be checked on the pasted cells.
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", rows = [0, 2], cols = [0, 2], fill = "[Black]" }
+note = "paragraph style is not asserted: table.get does not report it; verify by eye in the report screenshot if wanted"
+[[step]]
+caret = { row = 0, col = 0, at = "start" }
+[[step]]
+paste = "a\tb\nc\td"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "a" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/1/text", equals = "b" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "c" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/4/text", equals = "d" }
+# Outside the 2 x 2 grid nothing changes.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/2/text", equals = "old" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/8/text", equals = "old" }
+# The pasted cells keep their fill.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/4/fill", equals = "[Black]" }
+# The four pasted cells show selected.
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 0, c0 = 0, r1 = 1, c1 = 1 } }
+[[step]]
+screenshot = "four cells filled and selected"

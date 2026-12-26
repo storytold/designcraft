@@ -1,0 +1,56 @@
+# Setups for the TBL-P07 scenarios (place spreadsheets). Same format as _setups.toml.
+
+# A new document with one empty text frame, selected: File > Place puts the file into it (a selected
+# empty or text frame is the placement target; no click on the page is needed). Saved: $frame (id, story).
+[[p07-frame]]
+cmd = "file.new"
+[[p07-frame]]
+cmd = "frame.create"
+params = { rect = [36, 36, 576, 420], content = "text" }
+save = "frame"
+[[p07-frame]]
+cmd = "selection.set"
+params = { ids = ["$frame/id"] }
+[[p07-frame]]
+tool = "type"
+
+# A new document, a text frame with "Intro" and a 2 x 2 table of a, b / c, d. Saved: $frame, $t (story,
+# table). The caret is not placed: each scenario places it.
+[[p07-cell]]
+cmd = "file.new"
+[[p07-cell]]
+cmd = "frame.create"
+params = { rect = [36, 36, 576, 420], content = "text" }
+save = "frame"
+[[p07-cell]]
+tool = "type"
+[[p07-cell]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[p07-cell]]
+cmd = "text.insert"
+params = { text = "Intro" }
+[[p07-cell]]
+cmd = "table.insert"
+params = { rows = 2, cols = 2 }
+save = "t"
+[[p07-cell]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "a" }
+[[p07-cell]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 1, text = "b" }
+[[p07-cell]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "c" }
+[[p07-cell]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, text = "d" }
+
+# p07-cell, with an 8 x 8 blue PNG (the same picture the spreadsheet fixture uses, as base64) as a
+# graphic cell at (1, 1).
+[[p07-graphic]]
+use = "p07-cell"
+[[p07-graphic]]
+cmd = "table.placeGraphic"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, name = "blue.png", embed = true, base64 = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGPQqDiBFTEMLQkAAtVaAcSRe60AAAAASUVORK5CYII=" }

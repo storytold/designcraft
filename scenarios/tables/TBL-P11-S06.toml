@@ -1,0 +1,23 @@
+id = "TBL-P11-S06"
+title = "In Next Column on a vertically merged pair moves both rows together"
+features = ["TBL-144"]
+observed_by = ["document", "ui"]
+setup = "p11-columns"
+
+[[step]]
+cmd = "table.merge"
+params = { story = "$t/story", table = "$t/table", rows = [2, 3], cols = [0, 0] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 0, rowSpan = 2 } }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 0, at = "end" }
+[[step]]
+menu = "Table › Start Row › In Next Column"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 2, column = 1 } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 3, column = 1 }, note = "the second row of the pair goes with the first" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 1, column = 0 } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", not_contains = { row = 3, column = 0 }, note = "the pair is never split across the columns" }

@@ -1,0 +1,5 @@
+id = "TBL-P03-S10"
+title = "D on two drag-selected cells gives the cells' text the default colours"
+features = ["TBL-079"]
+observed_by = ["document"]
+not_scriptable = "No control method reads a table cell's character colours: type.char writes the text fill, but table.get lists cell text, spans and the cell fill only, and story.get gives text, frames, paragraphs and line counts. A cell-text format query (or the characters' fill in table.get) would make it scriptable. Steps if it did: table-5x3, select two body cells, type.char {attrs: {fill: [Paper]}}, key D, read both cells' text fill: [Black] with no stroke. The behaviour has a unit test (default_fill_stroke_key_colours_selected_cells_text)."

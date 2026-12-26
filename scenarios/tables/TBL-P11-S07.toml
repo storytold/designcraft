@@ -1,0 +1,25 @@
+id = "TBL-P11-S07"
+title = "A heading with Keep with Next goes on with the first row of a table that splits when that row does not fit under it"
+features = ["TBL-065"]
+observed_by = ["document"]
+setup = "p11-keep"
+note = "No query reports which frame a text line is in. The paragraph under a point of a frame (text.selectAt, paragraph unit) stands in: in frame 2, 7 pt below its top is the first line, in frame 1, 48 pt below its top is below the last line (the nearest line is taken). 'Intro' is bytes 0-5, 'Heading' bytes 6-12."
+
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 0, frame = "$f2/id" }, note = "the first row does not fit under the heading in frame 1" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 5, frame = "$f3/id" }, note = "the table splits" }
+[[step]]
+cmd = "text.selectAt"
+params = { frame = "$f2/id", point = [100, 207], unit = "paragraph" }
+save = "top2"
+[[step]]
+expect = { saved = "top2", path = "/anchor", equals = 6, note = "the first line of frame 2 is the heading" }
+[[step]]
+cmd = "text.selectAt"
+params = { frame = "$f1/id", point = [100, 120], unit = "paragraph" }
+save = "end1"
+[[step]]
+expect = { saved = "end1", path = "/anchor", equals = 0, note = "the last line of frame 1 is Intro, not the heading" }
+[[step]]
+expect = { query = "story.get", params = { story = "$th/story" }, path = "/overset", exists = false, note = "nothing is overset" }

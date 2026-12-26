@@ -1,0 +1,41 @@
+id = "TBL-P05-S07"
+title = "Backspace and Edit › Clear empty a 2 × 2 block of cells; one Undo brings the text back"
+features = ["TBL-034"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+[[step]]
+select = { rows = [1, 2], cols = [0, 1] }
+[[step]]
+key = "Backspace"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, text = "" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, text = "" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 0, text = "" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, text = "" } }
+# The rows stay, and so does the text around the block.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/rows", length = 5 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 2, text = "red" } }
+
+[[step]]
+menu = "Edit › Undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, text = "Apple" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, text = "5" } }
+
+[[step]]
+select = { rows = [1, 2], cols = [0, 1] }
+[[step]]
+menu = "Edit › Clear"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, text = "" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, text = "" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/rows", length = 5 }

@@ -1,0 +1,67 @@
+id = "TBL-P02-S02"
+title = "Insert Columns dialog: one column right of the caret's column, formatted like it; 0 and 1001 are refused in the dialog"
+features = ["TBL-036"]
+observed_by = ["document", "ui", "a11y"]
+setup = "p02-table"
+
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 1, at = "end" }
+[[step]]
+menu = "Table › Insert › Columns…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertColumns" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/where", equals = "right" }
+[[step]]
+dialog_set = { field = "count", value = 0 }
+[[step]]
+dialog_confirm = true
+expect_error = "whole number from 1 to 1000"
+note = "verify: dialog_set may clamp 0 to 1 (then the confirm succeeds and this step fails), and dialog_confirm must return the command's refusal. Spec text: `count: a whole number from 1 to 1000`."
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertColumns", note = "the error stays in the dialog" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/status", contains = "whole number" }
+[[step]]
+expect = { query = "announcements", contains = "whole number" }
+note = "verify: the refusal is announced (announce_status)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns", length = 3 }
+[[step]]
+dialog_set = { field = "count", value = 1001 }
+[[step]]
+dialog_confirm = true
+expect_error = "whole number from 1 to 1000"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertColumns" }
+[[step]]
+dialog_set = { field = "count", value = 1 }
+[[step]]
+dialog_set = { field = "where", value = "right" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns", length = 4 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns/2/width", equals = 80 }
+note = "the new column is formatted like column 1 (80 pt wide), not like its right neighbour (100 pt)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/10/fill", equals = "[Black]" }
+note = "row 2, col 2 (4 columns): filled like column 1's cell in that row"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/10/text", equals = "" }
+[[step]]
+expect = { query = "document.history", path = "/undo", contains = "Insert Column" }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/columns", length = 3 }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 1, at = "end" }
+[[step]]
+key = "Cmd+Alt+9"
+note = "egui names the digit key `9`"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertColumns" }
+[[step]]
+dialog_cancel = true

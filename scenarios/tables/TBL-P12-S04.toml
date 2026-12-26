@@ -1,0 +1,42 @@
+id = "TBL-P12-S04"
+title = "A click on the header row's label collapses the block, and a second click expands it"
+features = ["TBL-136"]
+observed_by = ["a11y", "ui"]
+setup = "p12-table"
+differs_live = "the click is a real pointer click on the middle of the header row"
+note = "The expanded state is not in the accessibility dump. The cell fields appearing and disappearing, and app.storyEditorTable's report (no params but the table: it only reports), tell it. The click lands on the middle of the header node: if that is outside the triangle-to-label span (the row is as wide as the panel), the first click does nothing; then click_in with a smaller fx is the fix."
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+cmd = "app.storyEditorTable"
+params = { table = "$t/table" }
+save = "view"
+[[step]]
+expect = { saved = "view", path = "/expanded", equals = true, note = "a 9-cell table starts expanded" }
+[[step]]
+click_label = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }
+[[step]]
+cmd = "app.storyEditorTable"
+params = { table = "$t/table" }
+save = "view"
+[[step]]
+expect = { saved = "view", path = "/expanded", equals = false }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = false, note = "no cell fields while collapsed" }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, exists = true, note = "the header row stays" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Story Editor, after table 1" }, exists = true, note = "the text after is still there" }
+[[step]]
+screenshot = "The collapsed table block (the triangle points sideways)"
+[[step]]
+click_label = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }
+[[step]]
+cmd = "app.storyEditorTable"
+params = { table = "$t/table" }
+save = "view"
+[[step]]
+expect = { saved = "view", path = "/expanded", equals = true }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = true }

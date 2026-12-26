@@ -1,0 +1,85 @@
+# Setups for the TBL-P01 scenarios. Same format as _setups.toml. Saved values as in table-5x3:
+# $frame (frame.create result: id, story) and $t (table.insert result: story, table).
+
+# A new document and nothing selected (Create Table needs no text caret).
+[[p01-blank]]
+cmd = "file.new"
+
+# Two empty text frames on page 1, one above the other, the same width. $a and $b are their
+# frame.create results. The Type tool is active; no caret yet (a new frame does not take it).
+[[p01-two-frames]]
+cmd = "file.new"
+[[p01-two-frames]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 220], content = "text" }
+save = "a"
+[[p01-two-frames]]
+cmd = "frame.create"
+params = { rect = [72, 300, 432, 448], content = "text" }
+save = "b"
+[[p01-two-frames]]
+tool = "type"
+
+# A 2 x 2 table (no header rows) alone in an otherwise empty story, caret in cell (0, 0).
+# Used by the caption scenario: the caption is then the first or last paragraph of the story.
+[[table-2x2-empty]]
+cmd = "file.new"
+[[table-2x2-empty]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 400], content = "text" }
+save = "frame"
+[[table-2x2-empty]]
+tool = "type"
+[[table-2x2-empty]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[table-2x2-empty]]
+cmd = "table.insert"
+params = { rows = 2, cols = 2, headerRows = 0 }
+save = "t"
+[[table-2x2-empty]]
+caret = { story = "$t/story", table = "$t/table", row = 0, col = 0, at = "start" }
+
+# A table split over two threaded frames, the first with two text columns: the layout the
+# Repeat Header / Footer scenarios read with table.layout. Frame 1 is 360 x 200 pt (72..432,
+# 72..272), 2 columns; frame 2 is 360 x 400 pt (72..432, 300..700), 1 column; both on page 1.
+# The table has 1 header row, 17 body rows and 1 footer row, every row exactly 30 pt high: column 1
+# of frame 1 holds 6 rows, column 2 six, and frame 2 up to 13 (the rest is checked by the scenario
+# with table.layout). The Type tool is active; no caret is placed. Saved values: $f1, $f2
+# (frame.create results: id, story), $th (text.thread result: story) and $t (table.insert
+# result: story, table).
+[[p01-threaded-table]]
+cmd = "file.new"
+[[p01-threaded-table]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 272], content = "text" }
+save = "f1"
+[[p01-threaded-table]]
+cmd = "frame.create"
+params = { rect = [72, 300, 432, 700], content = "text" }
+save = "f2"
+[[p01-threaded-table]]
+cmd = "object.textFrameOptions"
+params = { ids = ["$f1/id"], columns = 2, inset = 0 }
+[[p01-threaded-table]]
+cmd = "text.thread"
+params = { from = "$f1/id", to = "$f2/id" }
+save = "th"
+[[p01-threaded-table]]
+tool = "type"
+[[p01-threaded-table]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 0, focus = 0 }
+[[p01-threaded-table]]
+cmd = "table.insert"
+params = { rows = 18, cols = 2, headerRows = 1, footerRows = 1 }
+save = "t"
+[[p01-threaded-table]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 19], height = 30, mode = "exactly" }
+[[p01-threaded-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "Head" }
+[[p01-threaded-table]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 19, col = 0, text = "Foot" }

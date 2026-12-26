@@ -1,0 +1,48 @@
+id = "TBL-P08A-S05"
+title = "Cutting the pasted inner table removes it from cell (1,1); one Undo brings it back"
+features = ["TBL-012"]
+observed_by = ["document"]
+setup = "p08a-nested"
+differs_live = "copy, cut and paste go through the in-process test clipboard"
+
+# The pasted copy, as in S04.
+[[step]]
+caret = { story = "$i/story", table = "$i/table", row = 0, col = 0, at = "end" }
+[[step]]
+menu = "Table › Select › Select Table"
+[[step]]
+menu = "Edit › Copy"
+[[step]]
+caret = { story = "$o/story", table = "$o/table", row = 1, col = 1, at = "end" }
+[[step]]
+menu = "Edit › Paste"
+[[step]]
+cmd = "table.get"
+params = { story = "$o/story", table = "$o/table" }
+save = "outer"
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/3/tables", length = 1 }
+# Cut it.
+[[step]]
+caret = { story = "$o/story", table = "$outer/cells/3/tables/0", row = 0, col = 0, at = "end" }
+[[step]]
+menu = "Table › Select › Select Table"
+[[step]]
+expect = { query = "selection", path = "/cells/table", equals = "$outer/cells/3/tables/0" }
+[[step]]
+menu = "Edit › Cut"
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/3/tables", length = 0 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/3/tables/0" }, error = "no table" }
+# The first inner table is untouched.
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/0/tables", length = 1 }
+# One Undo.
+[[step]]
+menu = "Edit › Undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/3/tables", length = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/3/tables/0" }, path = "/cells/0/text", equals = "orig" }
+note = "verify: Undo restores the same table id; if cut and undo renumber it, read the id again from the outer table"

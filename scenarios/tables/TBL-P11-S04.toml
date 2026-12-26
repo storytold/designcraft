@@ -1,0 +1,19 @@
+id = "TBL-P11-S04"
+title = "A Frame Break chosen at a header cell is typed into the cell: no Start Row, no error"
+features = ["TBL-144", "TBL-145"]
+observed_by = ["document"]
+setup = "p11-columns"
+note = "The spec (Break characters at a cell caret) says the command fails with 'Start Row applies to body rows' at a header row. The code (sizing.rs start_caret_row) returns None for a header or footer row, so the character is typed into the cell as in ordinary text. This scenario follows the checklist and the code."
+
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 0, col = 0, at = "end" }
+[[step]]
+menu = "Type › Insert Break Character › Frame Break"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", contains = "\uE003", note = "the character is in the header cell" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", contains = "Head" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/0/start", not_equals = "nextFrame", note = "the header row took no Start Row" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 1, column = 0 }, note = "the body rows are where they were" }

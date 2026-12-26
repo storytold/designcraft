@@ -1,0 +1,29 @@
+id = "TBL-P06-S08"
+title = "An HTML table with a merged heading pastes as a formatted table with the merge"
+features = ["TBL-008", "TBL-007"]
+observed_by = ["document"]
+setup = "p06-3x3"
+differs_live = "the clipboard is the control clipboard (ui.paste html), not the OS clipboard a browser fills"
+note = "ui.paste {text, html}: the copy of a browser or office application, its HTML beside the tab text it puts there (the HTML is read only when the text has a TAB and a line break). The Type tool is selected by the setup and the caret goes in the Intro text, outside every table."
+
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = 5, focus = 5 }
+note = "offset 5 is the end of 'Intro' in the frame's story; the first table's anchor follows it"
+[[step]]
+snapshot = { name = "story_before", query = "story.get", params = { story = "$t/story" } }
+[[step]]
+paste = { text = "Menu\t\nTea\t4.50\nCake\t6.00\n", html = "<table><tr><th colspan=\"2\">Menu</th></tr><tr><td>Tea</td><td>4.50</td></tr><tr><td>Cake</td><td>6.00</td></tr></table>" }
+# The insertion point is in the new table, so table.get without ids reads it.
+[[step]]
+expect = { query = "table.get", path = "/rows", length = 3 }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 0, col = 0, colSpan = 2, text = "Menu" }, note = "the merged heading" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 1, col = 0, text = "Tea" } }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 1, text = "6.00" } }
+[[step]]
+expect = { query = "story.get", params = { story = "$t/story" }, path = "/text", changed = "story_before", note = "the story gained the new table's anchor" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "old", note = "the first table is untouched" }

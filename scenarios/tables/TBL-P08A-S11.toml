@@ -1,0 +1,33 @@
+id = "TBL-P08A-S11"
+title = "Find/Change with scope Document finds text typed in an inner cell"
+features = ["TBL-013"]
+observed_by = ["document"]
+setup = "p08a-nested"
+
+[[step]]
+caret = { story = "$i/story", table = "$i/table", row = 1, col = 1, at = "end" }
+[[step]]
+text = "zebrafish"
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table" }, path = "/cells/3/text", equals = "zebrafish" }
+[[step]]
+expect = { query = "find.find", params = { find = "zebrafish", scope = "document" }, length = 1 }
+[[step]]
+expect = { query = "find.find", params = { find = "zebrafish", scope = "document" }, contains = { cell = { table = "$i/table", row = 1, col = 1 } } }
+note = "verify: a hit in a cell carries cell {table, row, col}, here the inner table's id"
+# The same text in the outer table is found too, as a second hit.
+[[step]]
+cmd = "table.setCell"
+params = { story = "$o/story", table = "$o/table", row = 1, col = 0, text = "zebrafish" }
+[[step]]
+expect = { query = "find.find", params = { find = "zebrafish", scope = "document" }, length = 2 }
+# Change reaches the inner cell.
+[[step]]
+cmd = "find.change"
+params = { find = "zebrafish", change = "salmon", scope = "document" }
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table" }, path = "/cells/3/text", equals = "salmon" }
+[[step]]
+expect = { query = "find.find", params = { find = "zebrafish", scope = "document" }, length = 0 }
+[[step]]
+person = "Edit > Find/Change, scope Document: Find Next goes to the text in the inner cell and the caret shows there."

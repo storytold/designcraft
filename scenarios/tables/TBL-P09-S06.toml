@@ -1,0 +1,55 @@
+id = "TBL-P09-S06"
+title = "New Cell Style: (Ignore) fields and a Based On style show inherited values muted; an empty name keeps the dialog open with a message"
+features = ["TBL-105"]
+observed_by = ["document", "a11y", "ui"]
+setup = "p09-cells"
+
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+click_label = "Cell Styles Menu"
+[[step]]
+click_label = "New Cell Style…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "cellStyleOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/new", equals = true }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rename", equals = "Cell Style 1" }
+# Fill and tint on (Ignore), based on Shaded: the form shows Shaded's values as inherited.
+[[step]]
+request = { method = "ui.dialog.set", params = { field = "fill" } }
+note = "TOML has no null: ui.dialog.set without `value` reads it as null, the form's (Ignore). Verify; else tick the fill select's '(Ignore)' entry with click_label"
+[[step]]
+request = { method = "ui.dialog.set", params = { field = "tint" } }
+[[step]]
+dialog_set = { field = "basedOn", value = "Shaded" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Inherited from Shaded" }, exists = true }
+[[step]]
+person = "the inherited fill and tint are muted, with 'Inherited from Shaded' under them"
+# An empty name keeps the dialog open with a message.
+[[step]]
+dialog_set = { field = "rename", value = "" }
+[[step]]
+dialog_confirm = true
+expect_error = "can't name a style"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "cellStyleOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/status", exists = true }
+[[step]]
+expect = { query = "style.list", path = "/cell", length = 3 }
+note = "[None], Shaded and Light only: the refused OK created nothing"
+# A good name creates the style; it takes Shaded's fill through Based On.
+[[step]]
+dialog_set = { field = "rename", value = "Child" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "style.list", path = "/cell", contains = "Child" }
+[[step]]
+cmd = "style.cell.apply"
+params = { name = "Child", story = "$t/story", table = "$t/table", row = 2, col = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "[Black]" }

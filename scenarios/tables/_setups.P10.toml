@@ -1,0 +1,59 @@
+# Setups for the TBL-P10 scenarios (style overrides). Same format as _setups.toml.
+# They build on `table-5x3` (a header row 0 and body rows 1-4, three columns). Tints are 0.25,
+# 0.5 and 0.75.
+# Cell (r, c) is entry r * 3 + c of table.get's `cells`.
+
+# Cell style "Body" (Black, tint 0.25, insets 6) applied directly to every body cell (rows 1-4).
+[[p10-body]]
+use = "table-5x3"
+[[p10-body]]
+cmd = "style.cell.create"
+params = { name = "Body", fill = "[Black]", tint = 0.25, insets = 6 }
+[[p10-body]]
+cmd = "style.cell.apply"
+params = { name = "Body", story = "$t/story", table = "$t/table", rows = [1, 4], cols = [0, 2] }
+
+# Cell styles "Body" and "Head" and table style "Data" (body Body, header Head), none applied.
+[[p10-styles]]
+use = "table-5x3"
+[[p10-styles]]
+cmd = "style.cell.create"
+params = { name = "Body", fill = "[Black]", tint = 0.25, insets = 6 }
+[[p10-styles]]
+cmd = "style.cell.create"
+params = { name = "Head", fill = "[Black]", tint = 0.75 }
+[[p10-styles]]
+cmd = "style.table.create"
+params = { name = "Data", spaceBefore = 6, body = "Body", header = "Head" }
+
+# p10-body, plus cell style "Head" (Black, tint 0.75) and table style "Data" (body Body, header
+# Head), not yet applied.
+[[p10-data]]
+use = "p10-body"
+[[p10-data]]
+cmd = "style.cell.create"
+params = { name = "Head", fill = "[Black]", tint = 0.75 }
+[[p10-data]]
+cmd = "style.table.create"
+params = { name = "Data", spaceBefore = 6, body = "Body", header = "Head" }
+
+# p10-data with Data applied to the whole table.
+[[p10-applied]]
+use = "p10-data"
+[[p10-applied]]
+cmd = "style.table.apply"
+params = { name = "Data", story = "$t/story", table = "$t/table" }
+
+# p10-applied, then cell style "Note" (Paper) applied directly to cell (2, 1), then Data's body
+# region changed to Head: the state after step 6 of the hand test.
+[[p10-note]]
+use = "p10-applied"
+[[p10-note]]
+cmd = "style.cell.create"
+params = { name = "Note", fill = "[Paper]" }
+[[p10-note]]
+cmd = "style.cell.apply"
+params = { name = "Note", story = "$t/story", table = "$t/table", row = 2, col = 1 }
+[[p10-note]]
+cmd = "style.table.edit"
+params = { name = "Data", body = "Head" }

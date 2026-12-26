@@ -1,0 +1,49 @@
+id = "TBL-P07-S10"
+title = ".ods: the dialog notes what is not available, and Formatted Table places an unformatted table with a warning"
+features = ["TBL-138"]
+observed_by = ["document", "a11y"]
+setup = "p07-frame"
+
+[[step]]
+fixture = "prices.ods"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Cell formatting is not read from .ods files; the table is placed unformatted." }, exists = true }
+note = "the note under the Table picker"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Not available for .ods files" }, exists = true }
+note = "notes under Include Hidden Rows and Columns and Include Pictures in Cells"
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Include Hidden Rows and Columns" }, path = "/enabled", equals = false }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Include Pictures in Cells" }, path = "/enabled", equals = false }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+note = "stands in for choosing Prices in the Sheet picker. ui.dialog.set writes the field only: the picker's side effect (Cell Range takes the sheet's used range) is done by the next step."
+[[step]]
+dialog_set = { field = "range", value = "" }
+note = "an empty Cell Range means the sheet's used range"
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = ".ods cell formatting is not read; the table was placed unformatted" }, exists = true }
+note = "verify: the Import Warnings alert (or status line) carries this warning"
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+note = "the caret at the table's anchor (the story holds only the table), so table.get needs no ids"
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 2 }, note = "a table was placed" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 0, col = 0, colSpan = 2 }, note = ".ods keeps merges" }
+[[step]]
+expect = { query = "table.get", path = "/cells", not_contains = { fill = "R=255 G=255 B=0" }, note = "unformatted: no yellow fill" }
+[[step]]
+expect = { query = "document", path = "/swatches", not_contains = "R=255 G=255 B=0" }
+[[step]]
+screenshot = "the .ods table and its warning"

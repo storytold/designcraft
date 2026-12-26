@@ -1,0 +1,44 @@
+id = "TBL-P01-S03"
+title = "Cmd+Alt+Shift+T opens Insert Table at a caret; the new table is narrower than the column by the paragraph's indent"
+features = ["TBL-016", "TBL-001"]
+observed_by = ["document", "ui", "a11y"]
+setup = "p01-two-frames"
+
+# Reference: a table in a paragraph without an indent, in the first frame.
+[[step]]
+cmd = "text.select"
+params = { story = "$a/story", anchor = 0, focus = 0 }
+[[step]]
+text = "Plain"
+[[step]]
+cmd = "table.insert"
+params = { rows = 2, cols = 4 }
+[[step]]
+snapshot = { name = "plain", query = "table.get", params = { cells = false } }
+
+# The person's steps in the second frame: a paragraph, left indent 40 pt, caret at its end.
+[[step]]
+cmd = "text.select"
+params = { story = "$b/story", anchor = 0, focus = 0 }
+[[step]]
+text = "Indented paragraph"
+[[step]]
+cmd = "type.para"
+params = { attrs = { leftIndent = 40 } }
+[[step]]
+key = "Cmd+Alt+Shift+T"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertTable" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/create", exists = false, note = "Insert Table, not Create Table" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Insert Table" }, exists = true, note = "the dialog's title" }
+# Same dimensions as the reference table (2 body rows, 4 columns).
+[[step]]
+dialog_set = { field = "bodyRows", value = 2 }
+[[step]]
+dialog_set = { field = "columns", value = 4 }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/columns/0/width", less = "plain" }

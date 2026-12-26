@@ -1,0 +1,41 @@
+id = "TBL-P08A-S09"
+title = "Merging outer cells (0,0) and (0,1) keeps the inner table; the document saves, closes and reopens"
+features = ["TBL-012", "TBL-013"]
+observed_by = ["document"]
+setup = "p08a-nested"
+differs_live = "app.open of the saved file runs in-process"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$o/story", table = "$o/table", row = 0, col = 1, text = "note" }
+[[step]]
+cmd = "table.select"
+params = { story = "$o/story", table = "$o/table", rows = [0, 0], cols = [0, 1] }
+[[step]]
+menu = "Table › Merge Cells"
+# Three cells are left; the merged one spans two columns, holds the inner table and the text.
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells", length = 3 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/0/colSpan", equals = 2 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/0/tables", length = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/0/text", contains = "note" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$i/table" }, path = "/cells/0/text", equals = "orig" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$i/table", cells = false }, path = "/parent", contains = { table = "$o/table", row = 0, col = 0 } }
+# Save, close, reopen.
+[[step]]
+request = { method = "app.save", params = { path = "$out/p08a-merge.designcraft" } }
+note = ".designcraft is the native extension"
+[[step]]
+cmd = "file.close"
+[[step]]
+request = { method = "app.open", params = { path = "$out/p08a-merge.designcraft" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/0/tables", length = 1 }
+note = "verify: story and table ids are the same after reopening (native files keep ids). If not, find them again with table.get without params after text.select."
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$i/table" }, path = "/cells/0/text", equals = "orig" }

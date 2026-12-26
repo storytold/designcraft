@@ -1,0 +1,39 @@
+id = "TBL-P09-S07"
+title = "Redefine Style: every cell with the style takes the changed fill; a cell with its own insets keeps them"
+features = ["TBL-111"]
+observed_by = ["document", "a11y"]
+setup = "p09-shaded"
+note = "Shaded is applied directly to the body cells, not through a table style region (scenario-notes.md: region-styled cells don't follow a redefine)"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 2, insets = 12 }
+note = "a cell with its own insets"
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/fill", equals = "[Black]" }
+[[step]]
+click_label = "Cell Styles Menu"
+[[step]]
+click_label = "Redefine Style"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/14/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/11/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/11/insets", equals = [12, 12, 12, 12] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/insets", equals = [6, 6, 6, 6] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/fill", not_equals = "C=100 M=0 Y=0 K=0" }
+note = "the header row never had Shaded"
+[[step]]
+expect = { query = "announcements", contains = "Redefined Shaded" }

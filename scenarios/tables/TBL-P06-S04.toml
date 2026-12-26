@@ -1,0 +1,56 @@
+id = "TBL-P06-S04"
+title = "Copied cells paste into another table with their texts and fills"
+features = ["TBL-010", "TBL-032"]
+observed_by = ["document"]
+setup = "p06-two-tables"
+differs_live = "the copy text is the copy command's result, not read from the OS clipboard"
+
+# Source: a 2 x 2 range with distinct texts and a fill.
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "S00" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 1, text = "S01" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, text = "S10" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, text = "S11" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", rows = [0, 1], cols = [0, 1], fill = "[Black]" }
+[[step]]
+snapshot = { name = "target_before", query = "table.get", params = { story = "$t2/story", table = "$t2/table" } }
+[[step]]
+select = { story = "$t/story", table = "$t/table", rows = [0, 1], cols = [0, 1] }
+# The copy runs as a query so that its text (TAB between columns, LF between rows) can be read;
+# control-driven commands do not write the test clipboard, so the `clipboard` observer stays empty.
+[[step]]
+expect = { query = "edit.copy", path = "/text", contains = "S00\tS01" }
+# Target: one cell of the second table.
+[[step]]
+select = { story = "$t2/story", table = "$t2/table", rows = [0, 0], cols = [0, 0] }
+[[step]]
+menu = "Edit › Paste"
+note = "own copy path: the in-process host's clipboard_own must report the copy as ours; if the cells come in as text only (fill missing), verify that first. Fallback: cmd = edit.paste with params {}."
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table" }, path = "/cells/0/text", equals = "S00" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table" }, path = "/cells/1/text", equals = "S01" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table" }, path = "/cells/3/text", equals = "S10" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table" }, path = "/cells/4/text", equals = "S11" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table" }, path = "/cells/0/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table" }, path = "/cells/4/fill", equals = "[Black]" }
+# Cells outside the copied 2 x 2 keep text and fill.
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table" }, path = "/cells/8/text", equals = "new" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table" }, path = "/cells/8/fill", same = "target_before" }
+[[step]]
+screenshot = "second table with the copied cells"

@@ -1,0 +1,35 @@
+id = "TBL-P10-S03"
+title = "Clear Overrides gives the cell the style's fill, drops the + and greys out; one Undo brings the fill back"
+features = ["TBL-119"]
+observed_by = ["document", "a11y"]
+setup = "p10-body"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Clear Overrides" }, path = "/enabled", equals = true }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+click_label = { role = "Button", name = "Clear Overrides" }
+note = "footer button 'Clear Overrides' (role Button). If both Table Styles and Cell Styles panels show, the first match may be the Table Styles one: close it."
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1] }, path = "/fillTint", equals = 0.25 }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body+" }, exists = false }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Clear Overrides" }, path = "/enabled", equals = false }
+[[step]]
+menu = "Edit › Undo"
+# One Undo restores the own fill.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body+" }, exists = true }

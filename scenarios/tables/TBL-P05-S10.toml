@@ -1,0 +1,18 @@
+id = "TBL-P05-S10"
+title = "Insert Special Character › Other › Tab types a tab in the cell; the Tab key still moves on"
+features = ["TBL-130"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+menu = "Type › Insert Special Character › Other › Tab"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, text = "Apple\t" } }
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 1, col = 0 } }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 1, col = 1 } }

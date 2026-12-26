@@ -1,0 +1,32 @@
+id = "TBL-P10-S10"
+title = "Break Link to Style on a table: the table keeps its look and ignores later edits of the style"
+features = ["TBL-124"]
+observed_by = ["document", "ui"]
+setup = "p10-applied"
+
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/style", equals = "Data" }
+[[step]]
+snapshot = { name = "opts", query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, note = "table options before the edit" }
+[[step]]
+click_label = "Table Styles Menu"
+[[step]]
+click_label = "Break Link to Style"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/style", not_equals = "Data" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/style", contains = "[No " }
+note = "the state is named [No table style] on this branch; a pending fix renames it [No Table Style]. Both contain '[No '"
+[[step]]
+cmd = "style.table.edit"
+params = { name = "Data", spaceBefore = 30 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options", same = "opts" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/fill", equals = "[Black]" }
+[[step]]
+person = "Table Styles caption reads [No table style]"

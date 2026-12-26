@@ -1,0 +1,30 @@
+id = "TBL-P04-S08"
+title = "Preserve Local Formatting, fills: unchecked clears a cell's own fill in the governed rows; skipped rows keep theirs"
+features = ["TBL-079"]
+observed_by = ["document", "ui"]
+setup = "p04-table"
+note = "Alternating row fills with Skip First 1: body row 1 is skipped, body row 2 is governed. Cells (1, 0) and (2, 0) get their own fill (C=100 M=0 Y=0 K=0) first."
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 0, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", altRows = { first = 1, firstColor = "[Black]", firstTint = 0.1, next = 1, nextColor = "[None]", nextTint = 1, skipFirst = 1, skipLast = 0 } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 0, repeated = false, fill = { color = "C=100 M=0 Y=0 K=0" } }, note = "the own fill wins while local formatting is preserved" }
+[[step]]
+menu = "Table › Table Options › Alternating Fills…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/fillsPreserve", equals = false }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 0, repeated = false, fill = { color = "[Black]" } }, note = "the governed row shows the pattern: its own fill is gone" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, repeated = false, fill = { color = "C=100 M=0 Y=0 K=0" } }, note = "the skipped row keeps its own fill" }
+[[step]]
+screenshot = "the skipped row keeps its fill; the governed row shows the pattern"

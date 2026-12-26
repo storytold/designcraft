@@ -1,0 +1,20 @@
+id = "TBL-P12-S08"
+title = "A merged cell is one field, labelled with the columns it covers"
+features = ["TBL-135"]
+observed_by = ["a11y"]
+setup = "p12-merged"
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Columns 1–2" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = false, note = "the covered cell has no field of its own" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 2" }, exists = false }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 3" }, exists = true, note = "the cell next to the merged one is listed after it" }
+[[step]]
+snapshot = { name = "merged", query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Columns 1–2" } }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 3" }, path = "/bounds/1", greater = "merged", note = "arranged by rows, the merged cell takes its owner's place: before column 3" }

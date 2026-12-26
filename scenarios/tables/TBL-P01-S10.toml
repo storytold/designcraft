@@ -1,0 +1,70 @@
+id = "TBL-P01-S10"
+title = "Caption: one paragraph after the table, typed text moves above with Position Before, Enter at its end leaves the caption"
+features = ["TBL-063"]
+observed_by = ["document", "ui"]
+setup = "table-2x2-empty"
+note = "The story holds only the table, so the caption is the story's last paragraph (After) or first (Before). The caret goes into the caption with text.select / text.move, not a click. Before Table puts the caption at paragraph index 0."
+
+# After Table, 1 paragraph.
+[[step]]
+menu = "Table › Table Options › Caption…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/section", equals = "caption" }
+[[step]]
+dialog_set = { field = "captionParagraphs", value = 1 }
+[[step]]
+dialog_set = { field = "captionPosition", value = "after" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs", length = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs/0/text", equals = "" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs/0/index", greater = 0, save = "cap", note = "below the table: not the story's first paragraph" }
+
+# Type the caption.
+[[step]]
+caret_paragraph = { story = "$t/story", index = "$cap/caption/paragraphs/0/index", at = "start" }
+note = "the start of the caption paragraph, found by its index: the table anchor character is 3 bytes, so offset 3 would be the end of the anchor paragraph"
+[[step]]
+text = "Table caption"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs/0/text", equals = "Table caption" }
+
+# Position Before Table: the text moves above the table.
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 0, col = 0, at = "start" }
+[[step]]
+menu = "Table › Table Options › Caption…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/captionPosition", equals = "after" }
+[[step]]
+dialog_set = { field = "captionPosition", value = "before" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/position", equals = "before" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs/0/text", equals = "Table caption" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs/0/index", equals = 0 }
+[[step]]
+screenshot = "caption above the table"
+
+# Enter at the caption's outer end (the start of a Before caption): the new paragraph is not part of the caption. At its inner end (offset 13) Enter adds a caption paragraph.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs/0/index", equals = 0, save = "cap2" }
+[[step]]
+caret_paragraph = { story = "$t/story", index = "$cap2/caption/paragraphs/0/index", at = "start" }
+note = "the start of the first caption paragraph: the outer start of a Before caption"
+[[step]]
+snapshot = { name = "before", query = "document.inspect" }
+[[step]]
+key = "Enter"
+[[step]]
+expect = { query = "document.inspect", path = "/stories/0/paragraphs", greater = "before" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs", length = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/caption/paragraphs/0/text", equals = "Table caption" }

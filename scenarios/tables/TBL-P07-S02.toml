@@ -1,0 +1,62 @@
+id = "TBL-P07-S02"
+title = "Formatted Table of Prices: dates, euro prices, yellow bold cell, merge, picture, no hidden row, 3.142, Text IDs"
+features = ["TBL-005", "TBL-138"]
+observed_by = ["document", "person"]
+setup = "p07-frame"
+
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+note = "stands in for choosing Prices in the Sheet picker. ui.dialog.set writes the field only: the picker's side effect (Cell Range takes the sheet's used range) is done by the next step."
+[[step]]
+dialog_set = { field = "range", value = "" }
+note = "an empty Cell Range means the sheet's used range"
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+note = "the caret at the table's anchor (the story holds only the table), so table.get needs no ids"
+# One table.
+[[step]]
+expect = { query = "table.get", path = "/columns/6", exists = true }
+note = "verify: columns is a number; the used range runs A:E plus the picture's column G"
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 1, col = 0, text = "Item" } }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 0, col = 0, colSpan = 2, text = "Prices 2026" }, note = "the merged title A1:B1" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 1, text = "2026-01-15" }, note = "a date shows as a date, not as its serial 46037" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 2, text = "€1.50" }, note = "currency with its symbol" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 3, text = "3.142" }, note = "3.14159 with Decimal Places 3 (the dialog default)" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 3, col = 3, text = "2.718" } }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 4, text = "00123" }, note = "Text-formatted ID keeps its leading zeros" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 3, col = 4, text = "42" }, note = "a number in a Text-formatted cell" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 4, col = 0, text = "Fig", fill = "R=255 G=255 B=0" }, note = "Fig (spreadsheet row 6) follows Pear: the hidden row 5 is left out; its fill is the yellow swatch" }
+[[step]]
+expect = { query = "table.get", path = "/cells", not_contains = { text = "Plum" }, note = "the hidden row is not placed" }
+[[step]]
+expect = { query = "table.get", path = "/cells", not_contains = { row = 5 }, note = "five rows: title, header, Apple, Pear, Fig" }
+[[step]]
+expect = { query = "document", path = "/swatches", contains = "R=255 G=255 B=0" }
+note = "the yellow fill came in as an unnamed process swatch named by its values"
+[[step]]
+expect = { query = "links.list", contains = { storage = "embedded" } }
+note = "verify: the picture anchored at G3 is an embedded asset in the Links list (graphic cell at row 2, col 6; table.get has no graphic field)"
+[[step]]
+screenshot = "the placed Prices table"
+[[step]]
+person = "The Fig cell is bold on a yellow fill; the title spans two columns; the blue picture sits in the cell right of the Apple row; dates, euro prices and 3.142 read as in the spreadsheet. Bold has no document observer (table.get returns no character runs)."

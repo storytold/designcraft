@@ -1,0 +1,27 @@
+id = "TBL-P06-S03"
+title = "Two rows by two columns from a spreadsheet fill the cells from the selected cell"
+features = ["TBL-008", "TBL-009"]
+observed_by = ["document"]
+setup = "p06-3x3"
+differs_live = "simulated clipboard; real spreadsheet/editor copy not exercised"
+
+# One cell selected (no caret), then Edit > Paste: Excel writes CRLF rows with a final CRLF.
+[[step]]
+select = { rows = [1, 1], cols = [1, 1] }
+[[step]]
+paste = "10\t20\r\n30\t40\r\n"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/4/text", equals = "10" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/5/text", equals = "20" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/text", equals = "30" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/8/text", equals = "40" }
+# Cells above and left of the selected cell are untouched.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "old" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "old" }
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 1, c0 = 1, r1 = 2, c1 = 2 } }

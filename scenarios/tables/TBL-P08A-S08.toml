@@ -1,0 +1,49 @@
+id = "TBL-P08A-S08"
+title = "Tab into a hidden inner cell announces it, typing there works, and Tab from the last cell adds a row"
+features = ["TBL-015"]
+observed_by = ["document", "a11y"]
+setup = "p08a-nested"
+differs_live = "announcements are read from the in-process live region; a screen reader is not exercised"
+
+# Inner column 1 is wider than the container cell: cells (0,1) and (1,1) lie partly outside it.
+[[step]]
+cmd = "table.setColumnWidth"
+params = { story = "$i/story", table = "$i/table", cols = [1, 1], width = 400 }
+[[step]]
+caret = { story = "$i/story", table = "$i/table", row = 0, col = 0, at = "end" }
+[[step]]
+snapshot = { name = "drained", query = "announcements", note = "reads and so clears what the caret step said" }
+[[step]]
+expect = { query = "announcements", not_contains = "Cell is outside its container cell" }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$i/table", row = 0, col = 1 } }
+[[step]]
+expect = { query = "announcements", contains = "Cell is outside its container cell" }
+note = "verify: the announcement is made while the overlay draws the caret (a few frames after Tab); if it is missing, add a no-op step before the expect"
+# Typing works in the hidden cell.
+[[step]]
+text = "typed"
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table" }, path = "/cells/1/text", equals = "typed" }
+# Tab on to the next row, then to the last cell: hidden again, announced again.
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$i/table", row = 1, col = 0 } }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$i/table", row = 1, col = 1 } }
+[[step]]
+expect = { query = "announcements", contains = "Cell is outside its container cell" }
+# Tab from the last cell adds a row.
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table", cells = false }, path = "/rows", length = 2 }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table", cells = false }, path = "/rows", length = 3 }
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$i/table", row = 2, col = 0 } }

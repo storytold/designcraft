@@ -1,0 +1,38 @@
+id = "TBL-P09-S13"
+title = "A header cell set by hand to the body's fill keeps it when the table style is deleted with Preserve Formatting off"
+features = ["TBL-110"]
+observed_by = ["document", "a11y"]
+setup = "p10-applied"
+note = "p10-applied (from _setups.P10.toml): Body (Black 0.25) on body rows, Head (Black 0.75) on the header row, table style Data applied"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, fill = "[Black]", tint = 0.25 }
+note = "the header cell takes the body's fill by hand"
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+snapshot = { name = "head_before", query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [0, 0], cols = [2, 2] } }
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+[[step]]
+click_label = { role = "Button", name = "Delete Style" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "deleteTableStyle" }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Preserve Formatting" }, path = "/enabled", equals = true }
+[[step]]
+dialog_set = { field = "preserveFormatting", value = false }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "style.list", path = "/table", not_contains = "Data" }
+# The hand-set header cell keeps the fill.
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [0, 0], cols = [0, 0] }, path = "/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [0, 0], cols = [0, 0] }, path = "/fillTint", equals = 0.25 }
+# An untouched header cell lost the style's fill.
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [0, 0], cols = [2, 2] }, path = "/fillTint", changed = "head_before" }
+note = "verify: the style's tint goes back to the cell default"

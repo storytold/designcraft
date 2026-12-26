@@ -1,0 +1,43 @@
+id = "TBL-P10-S02"
+title = "A cell with its own fill shows Body+ on its row and lists Overrides: Fill"
+features = ["TBL-118"]
+observed_by = ["document", "a11y", "ui"]
+setup = "p10-body"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+cmd = "table.styleOverrides"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1 }
+save = "ov"
+note = "document first: the engine's own override list"
+[[step]]
+expect = { query = "table.styleOverrides", params = { story = "$t/story", table = "$t/table", row = 2, col = 1 }, path = "/cells/overrides", contains = "fill" }
+note = "attribute name 'fill' as in the panel's label table (panels/table_styles.rs); verify if it fails"
+[[step]]
+expect = { query = "table.styleOverrides", params = { story = "$t/story", table = "$t/table", row = 1, col = 0 }, path = "/cells/overrides", length = 0 }
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+# The + is part of the row's accessible name.
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body+" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body+" }, path = "/description", contains = "Overrides: Fill" }
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+# A cell without overrides: no + on the row.
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body+" }, exists = false }
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+hover_label = { role = "Button", name = "Body+" }
+[[step]]
+expect = { query = "cursor", path = "/tooltip", contains = "Overrides: Fill" }
+[[step]]
+person = "Cell Styles panel: row Body+ and the caption; hover Body+ shows Overrides: Fill"

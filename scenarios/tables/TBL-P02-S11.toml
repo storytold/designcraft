@@ -1,0 +1,47 @@
+id = "TBL-P02-S11"
+title = "Table panel: raising Rows adds rows at the end, formatted like the last row"
+features = ["TBL-040", "TBL-035"]
+observed_by = ["document", "a11y", "ui"]
+setup = "p02-table"
+
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", rows = [6, 6], cols = [0, 2], fill = "[Black]" }
+note = "the footer (last row) gets a fill and a height of its own, so a copy of the last row is distinguishable"
+[[step]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [6, 6], height = 40, mode = "exactly" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 0, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "table" } }
+note = "verify: panel id `table` (keys.rs PANEL_TWINS); ui.set toggles it, so it must be closed in a fresh app"
+[[step]]
+expect = { query = "a11y", find = { role = "SpinButton", name = "Rows" }, exists = true }
+note = "verify: role and name of the panel's Rows number field (panels/table.rs count(), label 'Rows'). Replace the role if the tree shows another."
+[[step]]
+click_label = { role = "SpinButton", name = "Rows" }
+[[step]]
+key = "Cmd+A"
+[[step]]
+text = "9"
+[[step]]
+key = "Enter"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 9 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/7/height", equals = 40 }
+note = "new rows copy the last row, not the row above the caret"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/8/height", equals = 40 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/21/fill", equals = "[Black]" }
+note = "row 7, col 0"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/24/fill", equals = "[Black]" }
+note = "row 8, col 0"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/18/text", equals = "Total" }
+note = "the old last row keeps its place; rows are added at the end"

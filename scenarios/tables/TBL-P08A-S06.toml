@@ -1,0 +1,44 @@
+id = "TBL-P08A-S06"
+title = "An inner column wider than the outer cell is clipped on screen, in PNG export and in PDF"
+features = ["TBL-015"]
+observed_by = ["document", "export", "person"]
+setup = "p08a-nested"
+note = "table.layout gives the drawn rect of every inner and outer cell: the scripted part checks that the inner table runs past its container cell and that the outer table does not move. Whether the overflow is clipped is a pixel question and stays a person step. Nested tables in table.layout need the rollup (43b13bc73): on a head without it the layout steps fail, which is not a product bug."
+
+[[step]]
+cmd = "table.setColumnWidth"
+params = { story = "$i/story", table = "$i/table", cols = [1, 1], width = 400 }
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table", cells = false }, path = "/columns/1/width", equals = 400 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table", cells = false }, path = "/columns/0/width", equals = 150 }
+note = "the outer column stays 150 pt: the inner table overflows it"
+[[step]]
+cmd = "table.setCell"
+params = { story = "$i/story", table = "$i/table", row = 0, col = 1, text = "HIDDENPART" }
+# The drawn rects: the inner cell (0, 1) reaches past the container cell's right edge and into outer cell (0, 1).
+[[step]]
+snapshot = { name = "container", query = "cell_rect", params = { story = "$o/story", table = "$o/table", row = 0, col = 0 } }
+[[step]]
+snapshot = { name = "neighbour", query = "cell_rect", params = { story = "$o/story", table = "$o/table", row = 0, col = 1 } }
+[[step]]
+expect = { query = "cell_rect", params = { story = "$i/story", table = "$i/table", row = 0, col = 1 }, path = "/x1", greater = "container" }
+note = "the container cell's right edge, x1, is passed by the inner cell's"
+[[step]]
+expect = { query = "cell_rect", params = { story = "$i/story", table = "$i/table", row = 0, col = 1 }, path = "/x1", greater = "neighbour" }
+note = "and the inner cell even passes the neighbour's right edge (400 pt column against a 150 pt neighbour)"
+[[step]]
+expect = { query = "cell_rect", params = { story = "$i/story", table = "$i/table", row = 0, col = 0 }, path = "/x1", less = "container" }
+note = "the first inner column, 65 pt wide, is inside the container cell"
+[[step]]
+screenshot = "inner table wider than its outer cell: the part past the cell must not show"
+[[step]]
+request = { method = "app.export", params = { path = "$out/p08a-clip.png", page = 0 } }
+[[step]]
+cmd = "file.exportPdf"
+params = { path = "$out/p08a-clip.pdf" }
+[[step]]
+expect = { query = "pdf_text", params = { path = "$out/p08a-clip.pdf", page = 1 }, contains = "orig" }
+note = "the visible inner cell's text is in the PDF. Whether clipped text stays in the PDF text layer is not asserted."
+[[step]]
+person = "Look at the screenshot, $out/p08a-clip.png and $out/p08a-clip.pdf: the inner table stops at the outer cell's right edge; nothing of it paints over outer cell (0,1) or beyond."

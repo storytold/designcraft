@@ -1,0 +1,38 @@
+id = "TBL-P10-S01"
+title = "Editing a cell style keeps a cell's own fill and passes the other changes to every cell"
+features = ["TBL-125"]
+observed_by = ["document"]
+setup = "p10-body"
+
+# One body cell gets its own fill (the Swatches panel's effect).
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+snapshot = { name = "tint_before", query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] } }
+[[step]]
+cmd = "style.cell.edit"
+params = { name = "Body", insets = 10, tint = 0.5 }
+note = "hand test: Black 40%; 0.5 is used because the tint is read back as an f32 and 0.4 would not compare equal"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/insets", equals = [10, 10, 10, 10] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/insets", equals = [10, 10, 10, 10] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/11/insets", equals = [10, 10, 10, 10] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/14/insets", equals = [10, 10, 10, 10] }
+# The cell with its own fill keeps it.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fillTint", greater = "tint_before" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [3, 3], cols = [1, 1] }, path = "/fillTint", equals = 0.5 }
+# The header row never had Body.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/insets", not_equals = [10, 10, 10, 10] }
+[[step]]
+screenshot = "table after the edit: own fill on one cell, the rest on the edited style"

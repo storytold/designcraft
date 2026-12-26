@@ -1,0 +1,23 @@
+id = "TBL-P06-S09"
+title = "Preferences > Clipboard Handling > Text Only pastes the HTML table as tab-separated text"
+features = ["TBL-007"]
+observed_by = ["document"]
+setup = "p06-3x3"
+differs_live = "the clipboard is the control clipboard (ui.paste html), not the OS clipboard a browser fills"
+note = "Repeats step 8 of S08 with the preference set the way the Preferences radio sets it (prefs.set clipboardPaste = textOnly; the radio itself is covered by TBL-P06-S11). The preference is set back at the end."
+
+[[step]]
+cmd = "prefs.set"
+params = { clipboardPaste = "textOnly" }
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = 5, focus = 5 }
+[[step]]
+paste = { text = "Menu\t\nTea\t4.50\nCake\t6.00\n", html = "<table><tr><th colspan=\"2\">Menu</th></tr><tr><td>Tea</td><td>4.50</td></tr><tr><td>Cake</td><td>6.00</td></tr></table>" }
+[[step]]
+expect = { query = "story.get", params = { story = "$t/story" }, path = "/text", contains = "Tea\t4.50", note = "the tab-separated text is in the story, not in cells" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "old", note = "the first table is untouched, and no merged table was made: the caret is not in one" }
+[[step]]
+cmd = "prefs.set"
+params = { clipboardPaste = "formatted" }

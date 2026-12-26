@@ -1,0 +1,51 @@
+id = "TBL-P10-S13"
+title = "Loading again with Redefine Document Style replaces Body's definition and keeps a cell's own inset"
+features = ["TBL-115", "TBL-125"]
+observed_by = ["document", "a11y"]
+setup = "p10-applied"
+
+[[step]]
+request = { method = "app.save", params = { path = "$out/p10-A.designcraft" } }
+note = "document A, saved with Body = Black 25%, insets 6"
+[[step]]
+use = "table-5x3"
+note = "document B: a fresh document with a table; $t now names B's table"
+[[step]]
+cmd = "style.load"
+params = { path = "$out/p10-A.designcraft", table = ["Data"], cell = [] }
+[[step]]
+cmd = "style.table.apply"
+params = { name = "Data", story = "$t/story", table = "$t/table" }
+[[step]]
+cmd = "style.cell.edit"
+params = { name = "Body", fill = "[Paper]", tint = 0.5 }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, insets = 20 }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [1, 1] }, path = "/fill", equals = "[Paper]" }
+[[step]]
+cmd = "style.load.list"
+params = { path = "$out/p10-A.designcraft" }
+save = "list"
+[[step]]
+expect = { query = "style.load.list", params = { path = "$out/p10-A.designcraft" }, path = "/cell", contains = { name = "Body", conflict = true } }
+[[step]]
+dialog_open = { id = "loadStyles", fields = { path = "$out/p10-A.designcraft", conflicts = "redefine", paragraph = [], character = [], table = "$list/table", cell = "$list/cell" } }
+note = "Redefine is the form's default (pick_styles sets it); it is set explicitly here because ui.dialog.open bypasses pick_styles"
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Body" }, exists = true }
+[[step]]
+dialog_confirm = true
+# Body takes A's definition.
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [1, 1] }, path = "/fill", equals = "[Black]" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [1, 1] }, path = "/fillTint", equals = 0.25 }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1] }, path = "/fill", equals = "[Black]" }
+# The cell keeps its own inset.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/insets", equals = [20, 20, 20, 20] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/insets", equals = [6, 6, 6, 6] }

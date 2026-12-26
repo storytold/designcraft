@@ -1,0 +1,30 @@
+id = "TBL-P11-S10"
+title = "Pasting a copied table into text on a path brings the cell text only, and the window says tables became text"
+features = ["TBL-065"]
+observed_by = ["document", "ui"]
+setup = "p11-path-and-table"
+
+[[step]]
+cmd = "text.select"
+params = { story = "$nf/story", anchor = 0, focus = 100000 }
+note = "the whole story of the normal frame: its table anchor and the return after it"
+[[step]]
+cmd = "edit.copy"
+[[step]]
+cmd = "text.select"
+params = { story = "$ps/story", anchor = 0, focus = 0 }
+[[step]]
+cmd = "edit.paste"
+save = "pasted"
+[[step]]
+expect = { saved = "pasted", path = "/tablesAsText", equals = 1 }
+[[step]]
+expect = { saved = "pasted", path = "/warnings", length = 1 }
+[[step]]
+expect = { query = "story.get", params = { story = "$ps/story" }, path = "/text", contains = "Alpha" }
+[[step]]
+expect = { query = "story.get", params = { story = "$ps/story" }, path = "/text", contains = "Delta", note = "every cell's text came in" }
+[[step]]
+expect = { query = "story.get", params = { story = "$ps/story" }, path = "/text", not_contains = "\uE009", note = "no table anchor in the path text" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "converted to text" }, exists = true, note = "the status line; it is a node of the accessibility tree" }

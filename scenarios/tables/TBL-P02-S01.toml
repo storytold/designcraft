@@ -1,0 +1,63 @@
+id = "TBL-P02-S01"
+title = "Insert Rows dialog: two rows below the filled row copy its fill, undo removes both at once"
+features = ["TBL-035"]
+observed_by = ["document", "ui", "a11y"]
+setup = "p02-table"
+
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 0, at = "end" }
+[[step]]
+menu = "Table › Insert › Rows…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertRows" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/count", equals = 1 }
+note = "verify: the draft keys are `count` and `where` (table_forms.rs open_insert_tracks)"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/where", equals = "below", note = "the caret is not in the first row" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Number" }, exists = true }
+note = "verify: the field's accessible name starts with its visible label (spec: 'Number')"
+[[step]]
+dialog_set = { field = "count", value = 2 }
+[[step]]
+dialog_set = { field = "where", value = "below" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 9 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/9/fill", equals = "[Black]" }
+note = "row 3, col 0: a new row under the filled row 2"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/10/fill", equals = "[Black]" }
+note = "row 3, col 1"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/12/fill", equals = "[Black]" }
+note = "row 4, col 0: the second new row"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/9/text", equals = "" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/15/fill", not_equals = "[Black]" }
+note = "row 5 is the old row 3, unfilled"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/3/height", equals = 30 }
+[[step]]
+expect = { query = "document.history", path = "/undo", contains = "Insert Row" }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+[[step]]
+expect = { query = "document.history", path = "/undo", not_contains = "Insert Row" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 2, col = 0, at = "end" }
+[[step]]
+key = "Cmd+9"
+note = "egui names the digit key `9`"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertRows" }
+[[step]]
+dialog_cancel = true
+[[step]]
+expect = { query = "document.history", path = "/undo", not_contains = "Insert Row" }

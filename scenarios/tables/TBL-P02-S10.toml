@@ -1,0 +1,37 @@
+id = "TBL-P02-S10"
+title = "Table > Select > Header, Body and Footer Rows select each whole section; Footer Rows is greyed out without a footer"
+features = ["TBL-023"]
+observed_by = ["document", "ui"]
+setup = "p02-table"
+
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 3, col = 1, at = "end" }
+[[step]]
+menu = "Table › Select › Header Rows"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 0, c0 = 0, r1 = 1, c1 = 2 } }
+[[step]]
+menu = "Table › Select › Body Rows"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 2, c0 = 0, r1 = 5, c1 = 2 } }
+[[step]]
+menu = "Table › Select › Footer Rows"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 6, c0 = 0, r1 = 6, c1 = 2 } }
+# A table without a footer: Footer Rows is greyed out.
+[[step]]
+cmd = "table.deleteRow"
+params = { story = "$t/story", table = "$t/table", rows = [6, 6] }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 3, col = 1, at = "end" }
+[[step]]
+expect = { query = "engine.commands", contains = { id = "table.selectFooterRows", enabled = false } }
+[[step]]
+expect = { query = "engine.commands", contains = { id = "table.selectHeaderRows", enabled = true } }
+[[step]]
+expect = { query = "engine.commands", contains = { id = "table.selectBodyRows", enabled = true } }
+[[step]]
+cmd = "table.select"
+params = { what = "footer" }
+expect_error = "no footer rows"
+note = "verify: error wording follows spec B7 (`the table has no footer rows`)"

@@ -1,0 +1,27 @@
+id = "TBL-P09-S01"
+title = "Window > Styles lists Cell Styles and Table Styles, each opens a panel; Advanced docks both with the Table panel"
+features = ["TBL-102", "TBL-103"]
+observed_by = ["a11y", "ui"]
+setup = "p09-tables"
+
+[[step]]
+menu = "Window › Styles › Cell Styles"
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "[None]" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Shaded" }, exists = true }
+note = "rows are Buttons named by the style (table_styles.rs style_row); the Table panel's combos are not Buttons of those names"
+[[step]]
+menu = "Window › Styles › Table Styles"
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "[Basic Table]" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Grid" }, exists = true }
+# Advanced workspace: both panels join the Table panel in one iconic group.
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "window.workspace", params = { name = "Advanced" } } }
+[[step]]
+expect = { query = "ui.docking", path = "/layout/root/Split/second/Dock/columns/1/groups", contains = { panels = ["table", "tableStyles", "cellStyles"] } }
+note = "verify: the path assumes Advanced's iconic column is the second dock column; ADVANCED_GROUPS lists the three panels as one group. If the path misses, read ui.docking and adjust"
+[[step]]
+person = "Advanced workspace: Table, Table Styles and Cell Styles icons sit together in the iconic column"

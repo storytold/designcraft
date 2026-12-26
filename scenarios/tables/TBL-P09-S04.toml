@@ -1,0 +1,28 @@
+id = "TBL-P09-S04"
+title = "Double-click a table style with the caret in a table: it applies and its options open; the default does not move"
+features = ["TBL-108", "TBL-109"]
+observed_by = ["document", "ui"]
+setup = "p09-tables"
+
+[[step]]
+cmd = "style.table.setDefault"
+params = { name = "Ledger" }
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+[[step]]
+click_label = { role = "Button", name = "Grid" }
+count = 2
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/style", equals = "Grid" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "tableStyleOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/name", equals = "Grid" }
+[[step]]
+expect = { query = "style.list", path = "/defaultTable", equals = "Ledger" }
+[[step]]
+dialog_cancel = true
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Ledger" }, path = "/description", contains = "Default style for new tables" }
+[[step]]
+expect = { query = "style.list", path = "/defaultTable", equals = "Ledger" }

@@ -1,0 +1,48 @@
+# Setups for the TBL-P06 scenarios (table clipboard). Same format as _setups.toml.
+
+# A new document, a text frame with the word "Intro", then a 3 x 3 table whose cells all read
+# "old". Preferences are at their defaults. Saved values: $frame (id, story) and $t (story, table).
+# The caret is NOT placed: each scenario places it (or selects cells) itself.
+[[p06-3x3]]
+cmd = "file.new"
+[[p06-3x3]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 400], content = "text" }
+save = "frame"
+[[p06-3x3]]
+tool = "type"
+[[p06-3x3]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[p06-3x3]]
+cmd = "text.insert"
+params = { text = "Intro" }
+[[p06-3x3]]
+cmd = "table.insert"
+params = { rows = 3, cols = 3 }
+save = "t"
+[[p06-3x3]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", rows = [0, 2], cols = [0, 2], text = "old" }
+
+# p06-3x3, then a second text frame below it with its own 3 x 3 table whose cells read "new".
+# Saved values: $frame2 and $t2 (story, table).
+[[p06-two-tables]]
+use = "p06-3x3"
+[[p06-two-tables]]
+cmd = "frame.create"
+params = { rect = [72, 430, 432, 700], content = "text" }
+save = "frame2"
+[[p06-two-tables]]
+cmd = "text.select"
+params = { story = "$frame2/story", anchor = 0, focus = 0 }
+[[p06-two-tables]]
+cmd = "text.insert"
+params = { text = "Other" }
+[[p06-two-tables]]
+cmd = "table.insert"
+params = { rows = 3, cols = 3 }
+save = "t2"
+[[p06-two-tables]]
+cmd = "table.setCell"
+params = { story = "$t2/story", table = "$t2/table", rows = [0, 2], cols = [0, 2], text = "new" }

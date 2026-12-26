@@ -1,0 +1,27 @@
+id = "TBL-P10-S14"
+title = "Shift+F10 on a Cell Styles row opens its menu; Escape returns focus to the row"
+features = ["TBL-119", "TBL-120"]
+observed_by = ["a11y"]
+setup = "p10-body"
+differs_live = "real Tab traversal and the OS context-menu key path"
+
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+focus_label = { role = "Button", name = "Body" }
+note = "Tab-walking to the row is not scripted (no way to count the stops); the Focus action puts keyboard focus on the row without applying the style."
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body" }, path = "/focused", equals = true }
+[[step]]
+key = "Shift+F10"
+[[step]]
+expect = { query = "a11y", find = { name = "Apply \"Body\"" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Apply \"Body\", Clear Overrides" }, exists = true }
+[[step]]
+key = "Escape"
+# Focus is back on the row.
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Body" }, path = "/focused", equals = true }

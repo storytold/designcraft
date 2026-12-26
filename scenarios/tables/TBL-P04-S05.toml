@@ -1,0 +1,37 @@
+id = "TBL-P04-S05"
+title = "Picking Dashed shows Dashed in the Type select; with the text cursor beside the table (not in a cell) Type is enabled"
+features = ["TBL-079"]
+observed_by = ["ui", "a11y", "document"]
+setup = "p04-table"
+note = "verify: the option list is reachable by name once the select is open. Both runs have a Type select named Type; the first one found is the First run's."
+
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", rowStrokes = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 0, skipLast = 0 } }
+note = "a pattern is on, so the run fields are enabled"
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+click_label = { role = "ComboBox", name = "Type" }
+[[step]]
+click_label = "Dashed"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Type" }, path = "/value", contains = "Dashed" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rowStrokes/firstStroke/type", equals = "dashed" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/rowStrokes/firstStroke/kind", contains = { kind = "dashed" }, note = "Dashed stored on the First run" }
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = 0, focus = 0 }
+note = "the text cursor in the story, outside the table"
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "tableOptions", note = "the dialog opens for the table next to the cursor" }
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Type" }, path = "/enabled", equals = true }
+[[step]]
+dialog_cancel = true
