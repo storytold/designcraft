@@ -2429,7 +2429,8 @@ fn right_clicking_a_ruler_sets_that_rulers_units() {
     // InDesign's list: no Q or Ha.
     right_click(&mut h, corner);
     assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Points").accesskit_node().toggled(), Some(Toggled::True));
-    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Q").is_none() && h.query_by_role_and_label(Role::MenuItemCheckBox, "Ha").is_none());
+    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Q").is_none() && h.query_by_role_and_label(Role::MenuItemCheckBox, "H").is_none());
+    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Ha").is_none());
     let _ = h.get_by_role_and_label(Role::MenuItemCheckBox, "Inches Decimal");
     // The horizontal ruler's menu also deletes the spread's guides; Hide Rulers hides them.
     right_click(&mut h, pos2(rect.center().x, rect.min.y - RULER / 2.0));
