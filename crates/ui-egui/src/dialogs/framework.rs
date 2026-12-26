@@ -328,6 +328,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "ruby" => Some(style_forms::RUBY),
         super::STEP_AND_REPEAT => Some(super::special_forms::STEP_AND_REPEAT),
         super::CORNER_OPTIONS => Some(super::special_forms::CORNER_OPTIONS),
+        super::PATH_OPTIONS => Some(super::special_forms::PATH_OPTIONS),
         super::TOC => Some(super::special_forms::TOC),
         id if super::command_form::is_generic(id) => Some(super::command_form::COMMAND_FORM),
         crate::package_dialog::ID => Some(crate::package_dialog::FORM),

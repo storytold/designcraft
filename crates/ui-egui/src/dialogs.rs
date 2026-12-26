@@ -5763,6 +5763,18 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
+        PATH_OPTIONS => {
+            // Seeded here too: an automation caller can confirm before the first draw.
+            let mut d = d;
+            seed_path_options(app, &mut d);
+            let r = path_options_params(&d).and_then(|p| app.run("type.pathOptions", p));
+            if let Err(e) = &r {
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
         STEP_AND_REPEAT => {
             // The preview goes from its document; the copies are made once, as one undo step. The
             // dialog keeps that document, so a refused value does not move the preview elsewhere.
@@ -6910,6 +6922,7 @@ fn drop_unchanged_size(d: &Dialog, p: &mut Map<String, Value>) {
 
 const STEP_AND_REPEAT: &str = "cmd:edit.stepAndRepeat";
 pub(crate) const CORNER_OPTIONS: &str = "cmd:object.cornerOptions";
+pub(crate) const PATH_OPTIONS: &str = "cmd:type.pathOptions";
 const TOC: &str = "cmd:toc.generate";
 
 /// One included style of the Table of Contents dialog, as `toc.generate` takes it, with the
@@ -7248,6 +7261,67 @@ fn seed_corner_options(app: &DesignApp, d: &mut Dialog) {
     d.fields.entry("link").or_insert(json!(corners.iter().all(|c| *c == first)));
     d.fields.insert("_seed".into(), json!(corner_fields(d)));
     d.fields.insert("_seeded".into(), json!(true));
+}
+
+/// A distance along the path as the Type on a Path Options fields show it: points, without trailing zeros.
+fn path_distance_text(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// The Type on a Path Options dialog's fields from the type on a path (the given `id`, else the selected one), once:
+/// Start and End (points along the path, End empty for the path's end), Flip and Align. Values the dialog was opened with
+/// stay. `_start`/`_end` keep the item's text, to tell an edit from a value left alone.
+fn seed_path_options(app: &DesignApp, d: &mut Dialog) {
+    if d.fields.contains_key("_seeded") {
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
+    let selected = || st.selection.items.first().copied().or_else(|| st.selection.text.and_then(|t| st.doc.story(t.story)?.frames.first().copied()));
+    let id = d.s("id").trim().parse().ok().map(designcraft_doc::ItemId).or_else(selected);
+    let path = id.and_then(|id| st.doc.item(id)).and_then(|it| it.text_frame()).and_then(|tf| tf.options.path.clone());
+    let Some(pt) = path else { return };
+    let start = path_distance_text(pt.start);
+    let end = pt.end.map(path_distance_text).unwrap_or_default();
+    let align = serde_json::to_value(pt.align).unwrap_or(json!("baseline"));
+    d.fields.insert("_start".into(), json!(start));
+    d.fields.insert("_end".into(), json!(end));
+    for (key, value) in [("start", json!(start)), ("end", json!(end)), ("flip", json!(pt.flip)), ("align", align)] {
+        d.fields.entry(key.to_string()).or_insert(value);
+    }
+    d.fields.insert("_seeded".into(), json!(true));
+}
+
+/// `type.pathOptions` parameters from the dialog: Start and End only when changed (a value left alone keeps its full
+/// precision), an emptied End is the path's end. A given `id` goes through; Delete Type from Path sends nothing else but `delete`.
+fn path_options_params(d: &Dialog) -> Result<Value, String> {
+    let mut p = serde_json::Map::new();
+    if let Some(v) = d.fields.get("id") {
+        p.insert("id".into(), d.s("id").trim().parse::<u64>().map_or_else(|_| v.clone(), |id| json!(id)));
+    }
+    if d.b("delete") {
+        p.insert("delete".into(), json!(true));
+        return Ok(Value::Object(p));
+    }
+    let distance = |key: &str| d.s(key).trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    // Compared as JSON values: a number given by an automation caller is never the text the item was shown as.
+    if d.fields.get("start") != d.fields.get("_start") && d.fields.get("start") != Some(&Value::Null) {
+        p.insert("start".into(), json!(distance("start").ok_or_else(|| format!("Enter a distance in points: {}", d.s("start")))?));
+    }
+    if d.fields.get("end") != d.fields.get("_end") {
+        let end = match d.s("end").trim() {
+            "" | "null" => Value::Null,
+            _ => json!(distance("end").ok_or_else(|| format!("Enter a distance in points: {}", d.s("end")))?),
+        };
+        p.insert("end".into(), end);
+    }
+    if let Some(v) = d.fields.get("flip") {
+        p.insert("flip".into(), d.s("flip").trim().parse::<bool>().map_or_else(|_| v.clone(), Value::Bool));
+    }
+    if let Some(a) = d.fields.get("align") {
+        p.insert("align".into(), a.clone());
+    }
+    Ok(Value::Object(p))
 }
 
 /// Each corner's size and shape fields, in `CORNERS` order.

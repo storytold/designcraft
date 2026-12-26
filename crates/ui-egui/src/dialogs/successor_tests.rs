@@ -488,3 +488,71 @@ fn diagonal_lines_form_enter_on_a_line_button_picks_it_and_leaves_the_dialog_ope
     assert!(h.state().ui.dialog.is_none(), "Enter confirms");
     assert!(table_of(&h, table).cells.iter().all(|c| c.diagonal.lines == designcraft_doc::DiagonalLines::TopLeft));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Type on a Path Options
+
+/// Type on a Path Options opens its own form, not the generic command form: no Id field, the item's current Start, End,
+/// Flip and Align filled in, and OK with nothing changed leaves the path type as it was.
+#[test]
+fn type_on_a_path_options_form_shows_the_current_values_and_keeps_them_on_ok() {
+    let mut app = kit::app(1, false);
+    let id = app.run("line.create", json!({"a": [100, 300], "b": [500, 300]})).unwrap()["id"].as_u64().unwrap();
+    app.run("type.onPath", json!({"id": id, "text": "Sixteen letters!"})).unwrap();
+    app.run("type.pathOptions", json!({"id": id, "start": 12.3456, "end": 250, "flip": true, "align": "center"})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let path = |h: &egui_kittest::Harness<'_, DesignApp>| {
+        h.state().session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.path.clone()
+    };
+    kit::open(&mut app, "type.pathOptions");
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(PATH_OPTIONS));
+    let mut h = kit::harness(app);
+    assert!(!kit::shows(&h, "Id"), "no raw command fields");
+    let d = kit::draft(&h);
+    assert_eq!((d.s("start"), d.s("end"), d.b("flip"), d.s("align")), ("12.35".into(), "250".into(), true, "center".into()));
+    let before = path(&h);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(path(&h), before, "OK with no change keeps the values, even the digits the field does not show");
+}
+
+/// Delete Type from Path is a footer button of Type on a Path Options: it takes the text off the path and closes the dialog.
+#[test]
+fn type_on_a_path_options_delete_button_takes_the_text_off_the_path() {
+    let mut app = kit::app(1, false);
+    let id = app.run("line.create", json!({"a": [100, 300], "b": [500, 300]})).unwrap()["id"].as_u64().unwrap();
+    app.run("type.onPath", json!({"id": id, "text": "Sixteen letters!"})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    kit::open(&mut app, "type.pathOptions");
+    let mut h = kit::harness(app);
+    kit::click(&mut h, &[Role::Button], "Delete Type from Path", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert!(h.state().session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().is_none(), "the path holds no text");
+}
+
+/// Values an automation caller opens the dialog with are applied to the item it names, whether or not the dialog is drawn
+/// before OK; what it leaves out keeps the item's value.
+#[test]
+fn type_on_a_path_options_applies_the_values_it_is_opened_with() {
+    for draw in [false, true] {
+        let mut app = kit::app(1, false);
+        let id = app.run("line.create", json!({"a": [100, 300], "b": [500, 300]})).unwrap()["id"].as_u64().unwrap();
+        app.run("type.onPath", json!({"id": id, "text": "Sixteen letters!"})).unwrap();
+        app.run("type.pathOptions", json!({"id": id, "start": 10, "end": 250, "flip": true})).unwrap();
+        // Another type on a path is selected: the given id wins.
+        let other = app.run("line.create", json!({"a": [100, 500], "b": [500, 500]})).unwrap()["id"].as_u64().unwrap();
+        app.run("type.onPath", json!({"id": other, "text": "Other"})).unwrap();
+        app.ui.dialog = Some(Dialog::new(PATH_OPTIONS, json!({"id": id, "start": 20, "end": null})));
+        let set = if draw {
+            let mut h = kit::harness(app);
+            kit::click(&mut h, &[Role::Button], "OK", 0);
+            assert!(h.state().ui.dialog.is_none());
+            let path = h.state().session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.path.clone();
+            path.unwrap()
+        } else {
+            confirm(&mut app).unwrap();
+            app.session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.path.clone().unwrap()
+        };
+        assert_eq!((set.start, set.end, set.flip), (20.0, None, true), "drawn: {draw}");
+    }
+}
