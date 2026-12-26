@@ -2,7 +2,7 @@ use super::common::{bool_s, color_percent, p, pct, tint_value};
 use super::{CHAR_BUILTINS, CharAttrs, El, Ex, ListType, ParaAttrs, SpanColumns, escape_id, names, num, st};
 
 impl<'a> Ex<'a> {
-    pub(super) fn char_attrs(&mut self, el: &mut El, props: &mut Vec<El>, a: &CharAttrs) {
+    pub(super) fn char_attrs(&mut self, el: &mut El, props: &mut Vec<El>, a: &CharAttrs, on_style: bool) {
         if let Some(v) = a.leading_aki {
             el.set("LeadingAki", num(v.unwrap_or(-1.0)));
         }
@@ -55,7 +55,7 @@ impl<'a> Ex<'a> {
         if let Some(v) = a.ligatures {
             el.set("Ligatures", bool_s(v));
         }
-        self.char_decoration_attrs(el, a);
+        self.char_decoration_attrs(el, props, a);
         if let Some(list) = &a.otf_features {
             for (tag, _, attr) in designcraft_doc::otf::TOGGLES {
                 el.set(attr, bool_s(designcraft_doc::otf::is_on(list, tag)));
@@ -66,16 +66,17 @@ impl<'a> Ex<'a> {
             }
             el.set("OTFStylisticSets", designcraft_doc::otf::stylistic_sets(list).to_string());
         }
-        if let Some(v) = &a.glyph_form {
+        if let Some(v) = a.glyph_form.as_deref().filter(|v| !v.is_empty()) {
             el.set("GlyphForm", v);
         }
         if let Some(v) = a.no_break {
             el.set("NoBreak", bool_s(v));
         }
         self.char_arabic_attrs(el, a);
-        self.char_cjk_layout_attrs(el, props, a);
+        self.char_cjk_layout_attrs(el, props, a, on_style);
         self.cjk_settings_chars(el, props, a);
-        if let Some(list) = &a.conditions {
+        // AppliedConditions exists only on ranges, not on style elements (#4080).
+        if !on_style && let Some(list) = &a.conditions {
             el.set("AppliedConditions", list.iter().map(|c| format!("Condition/{}", escape_id(c))).collect::<Vec<_>>().join(" "));
         }
         if let Some(v) = &a.language {
@@ -102,7 +103,7 @@ impl<'a> Ex<'a> {
         if let Some(v) = a.diacritic_y_offset {
             el.set("YOffsetDiacritic", num(v));
         }
-        if let Some(v) = &a.positional_form {
+        if let Some(v) = a.positional_form.as_deref().filter(|v| !v.is_empty()) {
             el.set("PositionalForm", v);
         }
     }
@@ -152,10 +153,12 @@ impl<'a> Ex<'a> {
         }
     }
 
-    fn char_decoration_attrs(&self, el: &mut El, a: &CharAttrs) {
+    fn char_decoration_attrs(&self, el: &mut El, props: &mut Vec<El>, a: &CharAttrs) {
+        // Schema form (#4080): colours are `<Properties>` children; strikethrough options are
+        // `StrikeThrough*`, not `StrikeThru*` (only the boolean is `StrikeThru`).
         for (k, w, o, c, t) in [
             ("Underline", a.underline_weight, a.underline_offset, &a.underline_color, a.underline_tint),
-            ("StrikeThru", a.strikethrough_weight, a.strikethrough_offset, &a.strikethrough_color, a.strikethrough_tint),
+            ("StrikeThrough", a.strikethrough_weight, a.strikethrough_offset, &a.strikethrough_color, a.strikethrough_tint),
         ] {
             if let Some(w) = w {
                 el.set(&format!("{k}Weight"), num(w.unwrap_or(-9999.0)));
@@ -164,7 +167,11 @@ impl<'a> Ex<'a> {
                 el.set(&format!("{k}Offset"), num(o.unwrap_or(-9999.0)));
             }
             if let Some(c) = c {
-                el.set(&format!("{k}Color"), if c.is_empty() { "Text Color".into() } else { self.sw(c) });
+                if c.is_empty() {
+                    props.push(p(&format!("{k}Color"), "string", "Text Color"));
+                } else {
+                    props.push(p(&format!("{k}Color"), "object", self.sw(c)));
+                }
             }
             if let Some(t) = t {
                 el.set(&format!("{k}Tint"), tint_value(t));
@@ -172,8 +179,9 @@ impl<'a> Ex<'a> {
         }
     }
 
-    fn char_cjk_layout_attrs(&mut self, el: &mut El, props: &mut Vec<El>, a: &CharAttrs) {
-        if let Some(r) = a.ruby.as_ref() {
+    fn char_cjk_layout_attrs(&mut self, el: &mut El, props: &mut Vec<El>, a: &CharAttrs, on_style: bool) {
+        // RubyFlag/RubyString exist only on ranges, not on style elements (#4080).
+        if !on_style && let Some(r) = a.ruby.as_ref() {
             el.set("RubyFlag", if r.is_empty() { "0" } else { "1" });
             el.set("RubyString", r.as_str());
         }
@@ -343,7 +351,9 @@ impl<'a> Ex<'a> {
             }),
         };
         for (key, value) in values.to_attrs() {
-            el.set(&key, value);
+            if !(key == "ParagraphJustification" && value.is_empty()) {
+                el.set(&key, value);
+            }
         }
     }
 
@@ -453,7 +463,12 @@ impl<'a> Ex<'a> {
             bullet_font_style: a.bullet_font_style.clone(),
         };
         for (key, value) in list.to_attrs() {
-            el.set(&key, value);
+            // AppliedNumberingList is a `<Properties>` child in the schema (#4080).
+            if key == "AppliedNumberingList" {
+                props.push(p(&key, "object", value));
+            } else {
+                el.set(&key, value);
+            }
         }
         props.extend(list.to_els().into_iter().map(crate::xml::from_craft));
     }
@@ -524,7 +539,9 @@ impl<'a> Ex<'a> {
         };
         let (attributes, properties) = cjk.to_parts();
         for (key, value) in attributes {
-            el.set(&key, value);
+            if !(key == "KinsokuType" && value.is_empty()) {
+                el.set(&key, value);
+            }
         }
         props.extend(properties.into_iter().map(crate::xml::from_craft));
         self.para_nested_styles(props, a, parent);
@@ -573,7 +590,7 @@ impl Ex<'_> {
         if let Some(v) = a.kenten_alignment {
             el.set("KentenAlignment", crate::cjk::kenten_alignment_out(v));
         }
-        if let Some(v) = &a.kenten_character_set {
+        if let Some(v) = a.kenten_character_set.as_deref().filter(|v| !v.is_empty()) {
             el.set("KentenCharacterSet", v);
         }
         // The text's own colour is the string "Text Color" (a property); a swatch is a reference.

@@ -7714,6 +7714,58 @@ fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
     }
 }
 
+/// Exported styles must satisfy the Adobe IDML schema (#4080): decoration colours and the
+/// numbering list are `<Properties>` children, range-only attributes stay off style elements,
+/// and enum attributes are never written empty.
+#[test]
+fn exported_styles_have_no_schema_forbidden_attributes() {
+    let mut d = Document::new(&NewDocument::default());
+    let mut styles = (*d.styles).clone();
+    styles.paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Body".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs::default(),
+        chars: designcraft_doc::CharAttrs::default(),
+        shortcut: String::new(),
+    });
+    d.styles = std::sync::Arc::new(styles);
+    let id = designcraft_doc::StoryId(1);
+    d.stories
+        .insert(id, std::sync::Arc::new(designcraft_doc::Story::with_text(id, "Hello", ParaFormat { style: "Body".into(), ..Default::default() })));
+    let bytes = export_idml(&d);
+    let styles = zip_text(&bytes, "Resources/Styles.xml");
+    for forbidden in [
+        "AppliedNumberingList=\"",
+        "UnderlineColor=\"",
+        "StrikeThruWeight=\"",
+        "StrikeThruOffset=\"",
+        "StrikeThruColor=\"",
+        "StrikeThruTint=\"",
+        "RubyFlag=\"",
+        "RubyString=\"",
+        "AppliedConditions=\"",
+    ] {
+        assert!(!styles.contains(forbidden), "{forbidden} must not be a style attribute: {styles}");
+    }
+    for empty in ["KinsokuType=\"\"", "ParagraphJustification=\"\"", "GlyphForm=\"\"", "PositionalForm=\"\"", "KentenCharacterSet=\"\""] {
+        assert!(!styles.contains(empty), "{empty} must not be written: {styles}");
+    }
+    // The values still travel, in their schema form, and round-trip.
+    assert!(styles.contains("<UnderlineColor"), "{styles}");
+    assert!(styles.contains("<StrikeThroughColor"), "{styles}");
+    assert!(styles.contains("<AppliedNumberingList"), "{styles}");
+    // The -9999 automatic sentinel must not come back as an explicit weight/offset.
+    let back = import_idml(&bytes).unwrap();
+    for chars in back.styles.paragraph.iter().map(|s| &s.chars).chain(back.styles.character.iter().map(|s| &s.chars)) {
+        for value in [chars.strikethrough_weight, chars.strikethrough_offset] {
+            assert!(!matches!(value, Some(Some(v)) if !v.is_finite() || v <= -9000.0), "automatic sentinel imported literally: {value:?}");
+        }
+    }
+    assert_eq!(back.styles.resolve_para_style("Body").1.strikethrough_weight, None);
+    assert_eq!(back.styles.resolve_para_style("Body").1.strikethrough_offset, None);
+}
+
 #[test]
 fn table_options_round_trip() {
     let story = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">

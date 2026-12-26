@@ -574,7 +574,7 @@ impl<'a> Ex<'a> {
         let styles = &self.d.styles;
         let pa = with_list_tab(pf.para.clone(), || (styles.resolve_para(pf).0, styles.resolve_para_style(&pf.style).0));
         self.para_attrs(&mut el, &mut props, &pa, Some(&pf.style));
-        self.char_attrs(&mut el, &mut props, &pf.chars);
+        self.char_attrs(&mut el, &mut props, &pf.chars, false);
         with_props(el, props)
     }
 
@@ -586,7 +586,7 @@ impl<'a> Ex<'a> {
         };
         let mut el = El::new("CharacterStyleRange").attr("AppliedCharacterStyle", id);
         let mut props = Vec::new();
-        self.char_attrs(&mut el, &mut props, &f.over);
+        self.char_attrs(&mut el, &mut props, &f.over, false);
         with_props(el, props)
     }
 }
