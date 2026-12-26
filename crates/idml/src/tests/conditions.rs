@@ -24,12 +24,24 @@ fn tagged(names: &[&str]) -> Document {
     d
 }
 
-/// The conditions on the body text's runs and on the footnote text's runs.
-fn conditions_on_text(d: &Document) -> (Vec<Option<Vec<String>>>, Vec<Option<Vec<String>>>) {
+/// Stretches of text, each with the conditions on it.
+type Tagged = Vec<(String, Option<Vec<String>>)>;
+
+/// The body text and the footnote text with the conditions on them. Runs next to each other with the
+/// same conditions count as one, however the text is split into runs.
+fn conditions_on_text(d: &Document) -> (Tagged, Tagged) {
+    let tagged = |st: &designcraft_doc::Story| {
+        let mut out: Tagged = vec![];
+        for (r, f) in st.runs() {
+            match out.last_mut() {
+                Some((text, on)) if *on == f.over.conditions => text.push_str(&st.text[r]),
+                _ => out.push((st.text[r].to_string(), f.over.conditions.clone())),
+            }
+        }
+        out
+    };
     let st = d.stories.values().find(|st| st.text.contains("Secret")).unwrap();
-    let body = st.runs().map(|(_, f)| f.over.conditions.clone()).collect();
-    let note = st.notes[0].text.runs().map(|(_, f)| f.over.conditions.clone()).collect();
-    (body, note)
+    (tagged(st), tagged(&st.notes[0].text))
 }
 
 /// Out to IDML and back: the conditions come back as they were, and the body and footnote text
@@ -39,10 +51,9 @@ fn assert_round_trip(names: &[&str]) {
     let bytes = export_idml(&d);
     let back = import_idml(&bytes).unwrap();
     assert_eq!(back.conditions, d.conditions, "the conditions themselves come back");
-    let want = Some(names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
-    let (body, note) = conditions_on_text(&back);
-    assert!(body.contains(&want), "the hidden text keeps its conditions {names:?}: {body:?}");
-    assert!(note.contains(&want), "the hidden footnote text keeps its conditions {names:?}: {note:?}");
+    let want = conditions_on_text(&d);
+    assert!(want.0.len() == 2 && want.0[0].1.is_none() && want.0[1].1.is_some(), "{want:?}");
+    assert_eq!(conditions_on_text(&back), want, "every stretch of text keeps its own conditions");
     // Each condition's id is one token of a reference list, and the text refers to that id.
     let map = zip_text(&bytes, "designmap.xml");
     let stories = zip_text(&bytes, "Stories/");
@@ -78,13 +89,14 @@ fn names_that_escape_alike_stay_apart() {
     let mut d = tagged(&names);
     let sid = *d.stories.keys().next().unwrap();
     let s = d.story_mut(sid).unwrap();
-    s.format_chars(0..11, |f| f.over.conditions = Some(vec![names[0].into()]));
-    s.format_chars(12..24, |f| f.over.conditions = Some(vec![names[1].into()]));
+    let (secret, len) = (s.text.find("Secret").unwrap(), s.text.len());
+    s.format_chars(0..secret, |f| f.over.conditions = Some(vec![names[0].into()]));
+    s.format_chars(secret..len, |f| f.over.conditions = Some(vec![names[1].into()]));
     let back = import_idml(&export_idml(&d)).unwrap();
     let (body, _) = conditions_on_text(&back);
-    for n in names {
-        assert!(body.contains(&Some(vec![n.to_string()])), "a run keeps {n:?} alone: {body:?}");
-    }
+    let want = conditions_on_text(&d).0;
+    assert_eq!(want.iter().map(|(_, on)| on.as_deref().unwrap().concat()).collect::<Vec<_>>(), names, "each stretch has one name");
+    assert_eq!(body, want);
 }
 
 /// Files written before this change, and by other apps, name conditions by whatever `Self` id
