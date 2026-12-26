@@ -16,6 +16,8 @@ pub(crate) struct Sheet {
     pub media: Rect,
     /// Page name(s) for the page-information mark.
     pub label: String,
+    /// The document pages the sheet carries: the spread's, or the one page.
+    pub pages: std::ops::Range<usize>,
 }
 
 pub(crate) const MARK_LEN: f64 = 18.0;
@@ -87,6 +89,56 @@ fn bleed_lr(side: PageSide, b: [f64; 4]) -> (f64, f64) {
     if side == PageSide::Left { (b[3], b[2]) } else { (b[2], b[3]) }
 }
 
+/// What each exported sheet draws, in spread space, for each document page it carries: the part of
+/// the sheet that is that page's. A sheet draws every item of its spread and keeps what falls in its
+/// bleed rectangle (the trim rectangle when bleed is off), so an item reaches a page when it overlaps
+/// this. The rectangle runs the sheet's whole height, bleed included, and the page's own width, with
+/// the bleed added on a side that is the sheet's edge (both sides of a single page, the outer ones of
+/// a spread). A gap on a spread belongs to the page on its left. Empty when the options name pages
+/// the document does not have.
+pub fn page_reach(doc: &Document, opts: &PdfOptions) -> Vec<(usize, Rect)> {
+    let Ok(sheets) = sheets(doc, opts) else { return vec![] };
+    let mut out = Vec::new();
+    let mut next = 0;
+    let starts: Vec<_> = doc
+        .spreads
+        .iter()
+        .map(|spread| {
+            let first = next;
+            next += spread.pages.len();
+            first
+        })
+        .collect();
+    for sh in &sheets {
+        let first = starts[sh.spread];
+        let Some(sp) = doc.spreads.get(sh.spread) else { continue };
+        let start = out.len();
+        for page in sh.pages.clone() {
+            let Some(pg) = page.checked_sub(first).and_then(|i| sp.pages.get(i)) else { continue };
+            let x0 = if pg.x <= sh.trim.x0 { sh.bleed.x0 } else { pg.x };
+            let x1 = if pg.x + pg.width >= sh.trim.x1 { sh.bleed.x1 } else { pg.x + pg.width };
+            out.push((page, Rect::new(x0, sh.bleed.y0, x1, sh.bleed.y1)));
+        }
+        let sheet = &mut out[start..];
+        if sheet.len() > 1 {
+            // Reading order can run right to left. Sweep in physical order and
+            // keep the furthest edge so overlapping pages don't create false gaps.
+            sheet.sort_unstable_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+            let mut right = 0;
+            for i in 1..sheet.len() {
+                if sheet[right].1.x1 < sheet[i].1.x0 {
+                    sheet[right].1.x1 = sheet[i].1.x0;
+                }
+                if sheet[i].1.x1 > sheet[right].1.x1 {
+                    right = i;
+                }
+            }
+            sheet.sort_unstable_by_key(|(page, _)| *page);
+        }
+    }
+    out
+}
+
 /// The spread each exported PDF page shows (in page order).
 pub fn sheet_spreads(doc: &Document, opts: &PdfOptions) -> Vec<usize> {
     sheets(doc, opts).map(|v| v.iter().map(|s| s.spread).collect()).unwrap_or_default()
@@ -106,26 +158,29 @@ fn sheets(doc: &Document, opts: &PdfOptions) -> Result<Vec<Sheet>> {
     }
     let b = doc.settings.bleed.map(|v| if opts.bleed { v.max(0.0) } else { 0.0 });
     let mut out: Vec<Sheet> = Vec::new();
-    let mut seen_spreads: Vec<usize> = Vec::new();
+    // Selection order can be arbitrary. Index once instead of walking all
+    // preceding spreads again for each selected page.
+    let locations: Vec<_> = doc.spreads.iter().enumerate().flat_map(|(si, sp)| (0..sp.pages.len()).map(move |pi| (si, pi))).collect();
+    let mut seen_spreads = vec![false; doc.spreads.len()];
     for abs in pages {
-        let (si, pi) = doc.page_loc(abs).ok_or(PdfError::BadPage(abs.saturating_add(1)))?;
+        let (si, pi) = locations[abs];
         let sp: &Spread = &doc.spreads[si];
-        let (trim, l, r, label) = if opts.spreads {
-            if seen_spreads.contains(&si) {
+        let (trim, l, r, label, on) = if opts.spreads {
+            if seen_spreads[si] {
                 continue;
             }
-            seen_spreads.push(si);
-            let first = doc.first_page_of_spread(si);
+            seen_spreads[si] = true;
+            let first = abs - pi;
             // The outer edges by position: a right-to-left spread lists its right page first.
             let outer = sp.outer_page_indices();
             let (l, _) = outer.and_then(|(l, _)| sp.pages.get(l)).map(|p| bleed_lr(p.side, b)).unwrap_or((b[2], b[3]));
             let (_, r) = outer.and_then(|(_, r)| sp.pages.get(r)).map(|p| bleed_lr(p.side, b)).unwrap_or((b[2], b[3]));
             let names: Vec<String> = (0..sp.pages.len()).map(|i| doc.page_name(first + i)).collect();
-            (sp.bounds(), l, r, names.join("–"))
+            (sp.bounds(), l, r, names.join("–"), first..first + sp.pages.len())
         } else {
             let p = &sp.pages[pi];
             let (l, r) = bleed_lr(p.side, b);
-            (p.bounds(), l, r, doc.page_name(abs))
+            (p.bounds(), l, r, doc.page_name(abs), abs..abs + 1)
         };
         let bleed = Rect::new(trim.x0 - l, trim.y0 - b[0], trim.x1 + r, trim.y1 + b[1]);
         let media = if opts.marks.any() {
@@ -134,7 +189,7 @@ fn sheets(doc: &Document, opts: &PdfOptions) -> Result<Vec<Sheet>> {
         } else {
             bleed
         };
-        out.push(Sheet { spread: si, trim, bleed, media, label });
+        out.push(Sheet { spread: si, trim, bleed, media, label, pages: on });
     }
     Ok(out)
 }
@@ -536,6 +591,7 @@ fn export_with_form_fields(
     }
     let mut bytes = writer.finish().map_err(PdfError::from)?;
     let mut warnings = ex.warnings;
+    let widget_frames = ex.field_items;
     if ex.has_optional_content {
         bytes = crate::optional_content::register(&bytes)?;
     }
@@ -570,7 +626,7 @@ fn export_with_form_fields(
         }
     }
     warnings.dedup();
-    Ok(ExportReport { bytes, pages: sheets.len(), warnings })
+    Ok(ExportReport { bytes, pages: sheets.len(), warnings, widget_frames })
 }
 
 /// Each sheet's name and the names of the graphics placed on it, for PDF/X-1a's errors.

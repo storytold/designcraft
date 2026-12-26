@@ -349,7 +349,7 @@ impl Exporter<'_> {
     }
 
     fn item(&mut self, s: &mut Surface, it: &Item, parent: Affine, page: Option<usize>) {
-        if self.drawing_items.len() >= 64 || self.drawing_items.contains(&it.id) {
+        if !crate::item_depth_allowed(self.drawing_items.len() + 1) || self.drawing_items.contains(&it.id) {
             self.warnings.push(format!("Cyclic or excessively nested item {} was not rendered", it.id));
             return;
         }
@@ -753,7 +753,7 @@ impl Exporter<'_> {
         stack: &mut Vec<ItemId>,
         f: &mut dyn FnMut(&Item, Affine, &[ItemId]),
     ) {
-        if stack.len() >= 64 || stack.contains(&it.id) || !item_exported(it) || !reaches(it, parent, clip) {
+        if !crate::item_depth_allowed(stack.len() + 1) || stack.contains(&it.id) || !item_exported(it) || !reaches(it, parent, clip) {
             return;
         }
         let xf = parent * it.xf;

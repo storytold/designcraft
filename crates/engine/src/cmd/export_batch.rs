@@ -400,10 +400,13 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
     let d = &s.doc()?.doc;
     match v.format {
         ExportFormat::Pdf => {
-            let mut r = super::export::pdf_report(d, &s.cache, &pdf_params(v, &f.pages, &d.title))?;
+            let params = pdf_params(v, &f.pages, &d.title);
+            let mut r = super::export::pdf_report(d, &s.cache, &params)?;
             // Text the pages have no room for is not in the file: report it as `file.exportPdf` does (#3939).
-            let warn_pages = if v.spreads { super::export::with_their_spreads(d, &f.pages) } else { f.pages.clone() };
-            r.warnings.extend(super::preflight::overset_warnings(s, Some(&warn_pages)));
+            // The sheets this version's PDF has, bleed included, say which pages a parent frame reaches.
+            let reach = designcraft_pdf::page_reach(d, &super::export::options(&params, d.page_count())?);
+            let warn_pages: Vec<_> = reach.iter().map(|(page, _)| *page).collect();
+            r.warnings.extend(super::preflight::overset_warnings_with_reach(s, Some(&warn_pages), reach, r.widget_frames));
             Ok((r.bytes, r.warnings))
         }
         ExportFormat::Png | ExportFormat::Jpeg => {
@@ -639,6 +642,28 @@ mod tests {
         assert!(s.execute("file.deleteExportPreset", &json!({"name": "Print + Screen"})).is_err());
         s.execute("file.deleteExportPreset", &json!({"name": "Client"})).unwrap();
         assert!(s.execute(ID, &json!({"preset": "Client", "dryRun": true})).is_err());
+    }
+
+    /// A batch PDF version with bleed has the bleed zone on its sheets, so a parent frame that sits
+    /// only there is reported for it, and not for a version without bleed (the same parent frame as
+    /// in `file.exportPdf`'s own check).
+    #[test]
+    fn pdf_versions_report_a_parent_frame_in_the_bleed_only_when_they_have_bleed() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 300, "height": 200, "margins": 0, "bleed": 20, "title": "Mag"}))
+            .unwrap();
+        let text = "A sentence that does not fit the frame it is in. ".repeat(40);
+        s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20, 205, 280, 225], "content": "text", "text": text}))
+            .unwrap();
+        for (bleed, reported) in [(false, false), (true, true)] {
+            let r = s.execute(ID, &json!({"job": {"versions": [{"name": "PDF", "format": "pdf", "bleed": bleed}]}})).unwrap();
+            let lines: Vec<&str> =
+                r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("not in the export")).collect();
+            assert_eq!(lines.len(), usize::from(reported), "bleed {bleed}: {lines:?}");
+            let direct = s.execute("file.exportPdf", &json!({"bleed": bleed})).unwrap();
+            let direct = direct["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("not in the export")).count();
+            assert_eq!(direct, lines.len(), "bleed {bleed}: the batch agrees with file.exportPdf");
+        }
     }
 
     /// Each batch PDF reports the overset text on its own pages, prefixed with its path and

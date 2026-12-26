@@ -72,11 +72,17 @@ mod svg_options;
 mod transitions;
 pub use export::{
     BookletKind, BookletOptions, GrayPage, booklet_pairs, drawn_children, export_booklet, export_pdf, export_pdf_with_report, gray_pdf,
-    item_exported, layer_exported, merge_pdfs, print_color, sheet_spreads, shown_parent_items,
+    item_exported, layer_exported, merge_pdfs, page_reach, print_color, sheet_spreads, shown_parent_items,
 };
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
 pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions, first_page_ref};
+
+/// Whether the PDF item stack can draw an item at this one-based depth.
+/// Groups and items placed in text both nest beneath their enclosing item.
+pub fn item_depth_allowed(depth: usize) -> bool {
+    depth <= 64
+}
 
 /// PDF standard to target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -307,6 +313,8 @@ pub struct ExportReport {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub warnings: Vec<String>,
+    /// Text frames omitted from the page content because this PDF drew their widgets.
+    pub widget_frames: std::collections::HashSet<designcraft_doc::ItemId>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]
