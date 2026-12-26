@@ -1308,7 +1308,7 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// [`duplicate_from`] for items `src` holds on behalf of the document `from` says: the copies' hyperlinks keep or lose
 /// their page and anchor destinations as [`CopyFrom`] says.
 pub fn duplicate_from_across(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2, from: CopyFrom) -> Result<Vec<ItemId>> {
-    duplicate_from_with_story_map(dst, src, ids, to, off, from).map(|(items, _)| items)
+    duplicate_from_with_story_map(dst, src, ids, to, off, from).map(|c| c.items)
 }
 
 /// Where the objects of a copy come from, which decides what their hyperlinks' destinations mean.
@@ -1337,9 +1337,9 @@ pub(super) fn duplicate_from_with_story_map(
     to: SpreadRef,
     off: Vec2,
     from: CopyFrom,
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+) -> Result<CopiedItems> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default(), Links::Copy(from)).map(|c| (c.items, c.stories))
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default(), Links::Copy(from))
 }
 
 /// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
@@ -1376,6 +1376,8 @@ pub(super) struct CopiedItems {
     pub(super) stories: HashMap<StoryId, StoryId>,
     /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
     pub(super) dropped: Vec<String>,
+    /// Each hidden swatch of the source that came under a new name, with its name here.
+    pub(super) swatches: std::collections::BTreeMap<String, String>,
 }
 
 /// What a copy does with the hyperlinks of the objects and text it copies.
@@ -1434,11 +1436,11 @@ fn duplicate_placed_with_story_map(
     retarget_copied_buttons(dst, src, &item_ids, &story_map, buttons, &mut field_names.buttons);
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
-    let adopted = dst.adopt_styles_and_swatches(src, &out)?;
+    let mut adopted = dst.adopt_styles_and_swatches(src, &out)?;
     super::style::drop_adopted_taken_shortcuts(dst, &adopted);
     let dropped = std::mem::take(&mut landing.dropped);
-    landing.settle(dst, adopted, None, story_map.values().copied());
-    Ok(CopiedItems { items: out, stories: story_map, dropped })
+    landing.settle(dst, &mut adopted, None, story_map.values().copied());
+    Ok(CopiedItems { items: out, stories: story_map, dropped, swatches: adopted.swatches })
 }
 
 /// Give `dst` copies of the hyperlinks of `src` on the objects `items` maps and in the stories `stories` maps,

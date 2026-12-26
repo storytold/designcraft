@@ -1073,21 +1073,10 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
     let source = crate::cmd::object::CopySource::other(&src, str_param(p, "path"), s.doc()?.path.as_deref());
     let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
     let (placed, warnings) = s.edit(|d, sel| {
-        for sw in &src.swatches {
-            if d.swatch(&sw.name).is_none() {
-                d.swatches.push(sw.clone());
-            }
-        }
-        let missing_p: Vec<_> = src.styles.paragraph.iter().filter(|ps| d.styles.para(&ps.name).is_none()).cloned().collect();
-        let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
-        if !missing_p.is_empty() || !missing_c.is_empty() {
-            let st = d.styles_mut();
-            st.paragraph.extend(missing_p);
-            st.character.extend(missing_c);
-        }
         let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
         let copied = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, crate::cmd::object::CopyFrom::OtherDocument)?;
         let (new, story_map) = (copied.items, copied.stories);
+        super::snippets::add_missing_styles_and_swatches(d, &src, copied.swatches);
         if format == Some(craft_file_formats::Format::DesignCraft) {
             // Reconnect stories imported together without changing their copied revisions.
             for new_story in story_map.values() {
