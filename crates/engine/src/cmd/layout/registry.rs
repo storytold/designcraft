@@ -1274,8 +1274,14 @@ fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designc
         (pg.width, pg.height, pg.margins, pg.columns, pg.liquid) = (src.width, src.height, src.margins, columns, src.liquid);
         // Each copy keeps its page's own parent and page settings, as a copy to another document does.
         (pg.parent, pg.local_margins, pg.overridden) = (src.parent, src.local_margins, src.overridden.clone());
-        (pg.show_parent_items, pg.show_parent_overlay, pg.transition, pg.view_rotation) =
-            (src.show_parent_items, src.show_parent_overlay, src.transition, src.view_rotation);
+        (pg.show_parent_items, pg.show_parent_overlay) = (src.show_parent_items, src.show_parent_overlay);
+        // A spread's transition and rotation live on its first page: a copy that starts a spread
+        // takes the source spread's, even when repagination split the copies.
+        if npi == 0
+            && let Some(first) = sp.pages.first()
+        {
+            (pg.transition, pg.view_rotation) = (first.transition, first.view_rotation);
+        }
         nsp.relayout();
     }
 }

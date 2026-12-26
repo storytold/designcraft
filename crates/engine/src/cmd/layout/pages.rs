@@ -1074,6 +1074,31 @@ mod move_pages_tests {
         s.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
         assert_eq!(top(&s, 3), top(&s, 1), "the copy keeps the margins of the page it copies");
         assert_eq!(top(&s, 4), parent_top, "the copy of a page that follows its parent still follows it");
+        // A change to the parent's margins reaches only the copy that follows it.
+        s.execute("layout.marginsAndColumns", &json!({"parent": "A", "margins": 50})).unwrap();
+        assert_ne!(top(&s, 4), parent_top, "the copy that follows its parent takes the parent's new margins");
+        assert_eq!(top(&s, 4), top(&s, 2), "it matches the page it copies");
+        assert_eq!(top(&s, 3), top(&s, 1), "the copy with margins of its own keeps them");
+    }
+
+    #[test]
+    fn duplicate_spread_split_across_spreads_keeps_the_spreads_transition_and_rotation() {
+        let mut s = Session::new();
+        // Facing: [1] [2 3] [4]. Copies of [2 3] at the end land as [4 5'] [6'].
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("page.transition", &json!({"spread": 1, "kind": "wipe"})).unwrap();
+        s.execute("layout.rotateSpreadView", &json!({"spread": 1, "angle": 90})).unwrap();
+        s.execute("layout.pages.duplicateSpread", &json!({"spread": 1, "atEnd": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let source = &d.spreads[1].pages[0];
+        let (si, pi) = d.page_loc(5).unwrap();
+        assert_eq!(pi, 0, "the copy of the spread's last page starts a spread");
+        let first = &d.spreads[si].pages[0];
+        assert_eq!((first.transition, first.view_rotation), (source.transition, source.view_rotation));
+        let (si, pi) = d.page_loc(4).unwrap();
+        assert!(pi > 0, "the copy of the spread's first page joins a spread");
+        let joined = &d.spreads[si].pages[pi];
+        assert_eq!((joined.transition, joined.view_rotation), (None, 0), "a page that does not start its spread holds none");
     }
 
     #[test]
