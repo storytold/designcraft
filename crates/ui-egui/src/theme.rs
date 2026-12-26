@@ -272,7 +272,7 @@ const SYSTEM_UI_FONTS: &[(&str, char, &[&str])] = &[
     ("Arab", '\u{0645}', &["Geeza Pro", "Al Bayan", "Segoe UI", "Tahoma", "Noto Sans Arabic", "Noto Naskh Arabic", "DejaVu Sans"]),
     ("Hebr", 'א', &["Arial Hebrew", "Segoe UI", "Noto Sans Hebrew", "DejaVu Sans"]),
     ("Armn", 'Ա', &["Mshtakan", "Segoe UI", "Sylfaen", "Noto Sans Armenian", "DejaVu Sans"]),
-    ("Geor", 'ა', &["Segoe UI", "Sylfaen", "Noto Sans Georgian", "DejaVu Sans"]),
+    ("Geor", 'ა', &["Helvetica Neue", "Helvetica", "Segoe UI", "Sylfaen", "Arial Unicode MS", "Noto Sans Georgian", "DejaVu Sans"]),
     ("Ethi", 'አ', &["Kefa", "Ebrima", "Nyala", "Noto Sans Ethiopic", "Abyssinica SIL"]),
 ];
 
@@ -876,6 +876,32 @@ mod japanese_font_tests {
             for ch in ['த', 'क', 'ก'] {
                 assert!(fonts.has_glyph(&font, ch), "missing {ch}");
             }
+        });
+    }
+
+    /// Georgian text gets glyphs from an installed macOS face, found by family and checked for
+    /// coverage. Synthetic font in a folder of its own stands in for the machine's.
+    #[test]
+    fn installed_georgian_face_gives_georgian_glyphs() {
+        let dir = std::env::temp_dir().join(format!("dc-ui-georgian-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let family = "Helvetica Neue";
+        std::fs::write(dir.join("font.ttf"), designcraft_fonts::testing::font_with(family, &['ა']).unwrap()).unwrap();
+        let db = designcraft_fonts::FontDb::with_font_dirs(vec![dir.clone()]);
+        let system = super::installed_ui_fonts(&db, &[]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let picked: Vec<(&str, &str)> = system.iter().map(|f| (f.script, f.family.as_str())).collect();
+        assert_eq!(picked, [("Geor", family)]);
+
+        let mut defs = super::font_definitions(&[], "en");
+        super::add_system_fallbacks(&mut defs, &system, "en");
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        ctx.fonts_mut(|fonts| {
+            let font = egui::FontId::new(13.0, egui::FontFamily::Proportional);
+            assert!(fonts.has_glyph(&font, 'ა'), "missing ა");
         });
     }
 
