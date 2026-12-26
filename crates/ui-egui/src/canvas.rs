@@ -297,7 +297,7 @@ fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Pa
             continue;
         }
         let slot_painter = painter.with_clip_rect(slot_clip);
-        for &(c, badge, col) in &badges {
+        for &(c, badge, col, _) in &badges {
             draw_link_badge(&slot_painter, c, badge, col);
         }
     }

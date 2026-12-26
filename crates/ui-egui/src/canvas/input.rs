@@ -481,10 +481,14 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         let (delay, dist) = ui.ctx().options(|o| (o.input_options.max_double_click_delay, o.input_options.max_click_dist));
         let n = press_count(ui.data(|d| d.get_temp(clicks_id)), o, now, delay, dist);
         ui.data_mut(|d| d.insert_temp(clicks_id, Clicks { at: f64::NEG_INFINITY, pos: o, n }));
-        caret::reset(ui.ctx());
-        events.push(PointerEvent { kind: PointerKind::Down, pos: pos(o), mods: m, clicks: n });
-        down = true;
-        press = Some(CanvasPress { origin: o, last: o, dragging: false });
+        if n == 2 && update_link_at_badge(app, ui.ctx(), o, &xf) {
+            ui.ctx().request_repaint();
+        } else {
+            caret::reset(ui.ctx());
+            events.push(PointerEvent { kind: PointerKind::Down, pos: pos(o), mods: m, clicks: n });
+            down = true;
+            press = Some(CanvasPress { origin: o, last: o, dragging: false });
+        }
     }
     let drag_pos = if released { ui.input(|i| primary_release_pos(&i.events)).or(latest) } else { latest };
     // Deliver drags from the tools' 3 px threshold instead of waiting for egui's 6 px
@@ -605,6 +609,23 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     canvas_events(app, ui, wants_text, vi);
     finish_pending_ime_delete(app, ui.ctx());
     let _ = DVec2::ZERO;
+}
+
+/// Double-clicking the yellow Modified link badge updates that link, as Update in the Links panel does.
+/// Returns whether the point was on such a badge (the click then goes no further). The preview modes hide the badges.
+pub(super) fn update_link_at_badge(app: &mut DesignApp, ctx: &egui::Context, p: Pos2, xf: &Xf) -> bool {
+    if !app.ui.link_badge || app.ui.screen_mode != ScreenMode::Normal {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let doc = st.doc.clone();
+    let layout = st.canvas_layout();
+    let status = super::frames::link_statuses(app, ctx, &doc);
+    let hit = super::frames::link_badges(&doc, &layout, xf, &status).into_iter().rev().find(|(c, _, _, _)| (*c - p).length() <= 9.0);
+    // The last one painted is on top: it takes the click, and only a Modified one updates.
+    let Some((_, super::frames::LinkBadge::Modified, _, asset)) = hit else { return false };
+    crate::panels::properties::update_links(app, json!({"asset": asset}));
+    true
 }
 
 /// One pass's keyboard events for the canvas: the input method, typing, the clipboard and the active tool's keys.
