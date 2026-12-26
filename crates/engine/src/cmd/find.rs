@@ -1208,6 +1208,32 @@ fn change_request(d: &Document, p: &Value) -> Result<Option<Value>> {
 /// changes, with the same accounting as [`change`]. A target that an earlier edit removes (a
 /// footnote or anchored table whose marker a replacement deletes) is still checked, so this may
 /// refuse what [`change`] alone would make: near the limit, or for a match in that target.
+/// The endnote frame's text as Find/Change sees it. The frame is generated from the endnotes after every edit, so only
+/// endnotes' text there keeps a change: a match in the generated heading, numbers and separators alone would be put back,
+/// so Change, Change All and All Documents' check pass over it, as over a table (it isn't counted, selected or the
+/// `first` match). A paragraph style isn't kept anywhere in the frame (each endnote keeps its own paragraphs), so a
+/// change with one passes over every match there. A match from an endnote's text into generated text, or across a
+/// return the frame shows as a space, is not passed over: it is refused, and with it the whole command, body text it
+/// also matched included, so the command changes nothing rather than make part of what it reports.
+struct EndnoteFrame {
+    story: Option<StoryId>,
+    spans: Vec<Range<usize>>,
+    para_style: bool,
+}
+
+impl EndnoteFrame {
+    fn of(d: &Document, para_style: bool) -> Self {
+        let spans = d.endnote_frame_spans().into_iter().map(|(_, _, r)| r).collect();
+        Self { story: d.endnote_story, spans, para_style }
+    }
+
+    /// Whether a match at `m` in story `sid` (in a table cell, `in_cell`) is passed over.
+    fn passes_over(&self, sid: StoryId, in_cell: bool, m: &Range<usize>) -> bool {
+        let in_note = |x: &Range<usize>| if m.is_empty() { x.start <= m.start && m.start <= x.end } else { x.start < m.end && m.start < x.end };
+        !in_cell && self.story == Some(sid) && (self.para_style || !self.spans.iter().any(in_note))
+    }
+}
+
 fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<bool> {
     let rewritten = glyph::params(d, p, true)?;
     let p = rewritten.as_ref().unwrap_or(p);
@@ -1216,6 +1242,7 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<b
     let rep = replacement(p, re.re.is_some())?;
     let first_only = objects::bool_param(p, "first", "find.change")?.unwrap_or(false);
     let format_only = format_only(p)?;
+    let frame = EndnoteFrame::of(d, str_param(p, "paraStyle").is_some());
     let deep = clip.slice.as_ref().map(|(sl, _)| sl).filter(|sl| sl.table_tree_depth() > 0);
     let clip_cost = clip.formatted_cost();
     let mut built = 0usize;
@@ -1225,7 +1252,10 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<b
         let budget = MAX_CHANGE_BYTES.saturating_sub(built);
         let Some(story) = d.text_story(sid, cell) else { continue };
         let table = only_a_table(story);
-        let skip = |m: &Range<usize>| !format_only && table(&(r.start + m.start..r.start + m.end));
+        let skip = |m: &Range<usize>| {
+            let m = r.start + m.start..r.start + m.end;
+            frame.passes_over(sid, cell.is_some(), &m) || (!format_only && table(&m))
+        };
         let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, budget, &skip)?;
         let clips = edits.iter().map(|(_, e)| e.clip_at.len()).sum::<usize>();
         let matched = !edits.is_empty();
@@ -1345,18 +1375,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
     let whole = context.domain != Domain::Selection;
     let unedited = s.doc()?.doc.clone();
-    // In the endnote frame, only endnotes' text is kept: a match in the generated heading, numbers and separators alone is
-    // put back by the frame's rebuild, so it is passed over like a table (not counted, and not the `first` match). A
-    // paragraph style applied there goes too ([`Document::keep_endnote_frame_formatting`]), so a format-only change with
-    // one passes over every match. A match from an endnote's text into generated text, or across a return the frame shows
-    // as a space, is not passed over: it is refused, and with it the whole Change All, body text it also matched
-    // included, so the command changes nothing rather than make part of what it reports.
-    let endnote_frame = unedited.endnote_story;
-    let endnote_spans: Vec<Range<usize>> = unedited.endnote_frame_spans().into_iter().map(|(_, _, r)| r).collect();
-    let kept_in_frame = |m: &Range<usize>| {
-        !(format_only && para_style.is_some())
-            && endnote_spans.iter().any(|x| if m.is_empty() { x.start <= m.start && m.start <= x.end } else { x.start < m.end && m.start < x.end })
-    };
+    let frame = EndnoteFrame::of(&unedited, para_style.is_some());
     let ((mut done, changed, removed), kept) = s.edit_noting(|d, sel, frame_edits| {
         let styles = d.styles.clone();
         let mut done = Outcome::default();
@@ -1381,7 +1400,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             let mut found_edits: Vec<(Range<usize>, Expanded)> = {
                 let table = only_a_table(story);
                 let skip = |m: &Range<usize>| {
-                    if cell.is_none() && Some(sid) == endnote_frame && !kept_in_frame(&(r.start + m.start..r.start + m.end)) {
+                    if frame.passes_over(sid, cell.is_some(), &(r.start + m.start..r.start + m.end)) {
                         return true;
                     }
                     let skip = !format_only && table(&(r.start + m.start..r.start + m.end));
@@ -1390,8 +1409,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 match (&found, &found_out) {
                     // Change: the found text alone, in the target it lies in.
+                    // Not in generated endnote-frame text, which the rebuild puts back, as for Change All.
                     (Some((_, _, range)), Some(out)) => {
-                        if r.start <= range.start && range.end <= r.end {
+                        if r.start <= range.start && range.end <= r.end && !frame.passes_over(sid, cell.is_some(), range) {
                             vec![(range.clone(), out.clone())]
                         } else {
                             Vec::new()

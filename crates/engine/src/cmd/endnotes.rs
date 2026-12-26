@@ -775,6 +775,57 @@ mod tests {
         }
     }
 
+    /// Change on the found text in the endnote frame changes it only where an endnote keeps it: on the generated heading,
+    /// or with a paragraph style (each endnote keeps its own paragraphs), it changes nothing, counts 0, and leaves the
+    /// selection and Find Next where they were.
+    #[test]
+    fn change_on_the_found_text_in_the_endnote_frame_counts_only_what_is_kept() {
+        let font_style = |s: &Session, at: usize| {
+            s.doc().unwrap().doc.stories[&s.doc().unwrap().doc.endnote_story.unwrap()].char_format_at(at).over.font_style.clone()
+        };
+        let change = |s: &mut Session, esid: StoryId, at: usize, extra: serde_json::Value| {
+            s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + 3})).unwrap();
+            let mut p = json!({"find": "cat", "found": true, "scope": "story", "story": esid.0});
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let out = s.execute("find.change", &p).unwrap();
+            let t = s.doc().unwrap().selection.text.unwrap();
+            (out["count"].clone(), t.range())
+        };
+        let italic = json!({"attrs": {"fontStyle": "Italic"}});
+        // The generated heading.
+        let (mut s, body, id, esid) = one_cat_endnote("cat");
+        assert_eq!(change(&mut s, esid, 0, italic.clone()), (json!(0), 0..3), "the heading: nothing, selection kept");
+        assert_eq!(font_style(&s, 1), None, "the heading is as generated");
+        // The endnote's own text.
+        let at = s.doc().unwrap().doc.endnote_frame_span(body, id).unwrap().start;
+        assert_eq!(change(&mut s, esid, at, italic).0, json!(1));
+        let note = &s.doc().unwrap().doc.stories[&body].endnote(id).unwrap().text;
+        assert_eq!(note.char_format_at(1).over.font_style.as_deref(), Some("Italic"), "kept in the endnote");
+        assert_eq!(font_style(&s, at + 1).as_deref(), Some("Italic"), "and shown in the frame");
+        // A paragraph style on the endnote's text.
+        s.execute("style.paragraph.create", &json!({"name": "Loud"})).unwrap();
+        let (count, selected) = change(&mut s, esid, at, json!({"paraStyle": "Loud"}));
+        assert_eq!((count, selected), (json!(0), at..at + 3), "not kept: nothing");
+        let note = &s.doc().unwrap().doc.stories[&body].endnote(id).unwrap().text;
+        assert_ne!(note.paras[0].style, "Loud");
+    }
+
+    /// All Documents Change with `first` goes on past a document whose only match is generated endnote-frame text, to
+    /// the first match a change is kept in.
+    #[test]
+    fn all_documents_change_first_goes_past_a_generated_endnote_heading() {
+        let (mut s, body, id, _) = one_cat_endnote("cat");
+        s.execute("endnote.edit", &json!({"story": body.0, "id": id, "text": "dog"})).unwrap();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "one cat"})).unwrap();
+        s.execute("file.activate", &json!({"index": 0})).unwrap();
+        let out = s.execute("find.change", &json!({"find": "cat", "change": "cow", "scope": "allDocuments", "first": true})).unwrap();
+        assert_eq!(out["count"], 1, "{out}");
+        s.execute("file.activate", &json!({"index": 1})).unwrap();
+        let sid = StoryId(b["story"].as_u64().unwrap());
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, "one cow");
+    }
+
     /// A whole-document Change All whose matches include one across an endnote's return (the frame shows it as a space)
     /// is refused as a whole, as that match alone is: the body text it also matched stays as it was, rather than a
     /// partial Change All report changes the endnote couldn't take.

@@ -16,7 +16,7 @@ use crate::attrs::NumberStyle;
 use crate::ids::StoryId;
 use crate::marks::EndnoteKind;
 use crate::notes::Footnote;
-use crate::story::{BASIC_PARAGRAPH, CharFormat, ParaFormat, Story};
+use crate::story::{BASIC_PARAGRAPH, CharFormat, CharRun, ParaFormat, Story};
 
 /// Endnote reference character (the number shown in the text).
 pub const ENDNOTE_REF: char = '\u{E00F}';
@@ -213,6 +213,8 @@ fn rebuild_with(text: &Story, replacements: Vec<(std::ops::Range<usize>, Vec<(St
         let at = out.text.len();
         out.insert_with_raw(at, t, f);
     };
+    // Emptied, the endnote keeps one empty run in the format where its text started, as a deletion leaves it.
+    let typing = text.char_format_at(replacements.first().map_or(0, |(was, _)| was.start)).clone();
     let mut at = 0;
     for (was, new) in replacements {
         for (t, f) in pieces(text, at..was.start) {
@@ -236,6 +238,9 @@ fn rebuild_with(text: &Story, replacements: Vec<(std::ops::Range<usize>, Vec<(St
         });
     }
     out.paras = paras;
+    if out.chars.is_empty() {
+        out.chars.push(CharRun { len: 0, format: typing });
+    }
     out.rev = text.rev.wrapping_add(1);
     out
 }
@@ -616,9 +621,21 @@ mod tests {
         for (was, new) in replacements.iter().rev().cloned() {
             replace_with(&mut one_by_one, was, new);
         }
-        let once = rebuild_with(&text, replacements);
+        same(rebuild_with(&text, replacements), &one_by_one);
+        // Every character replaced with nothing ("cat" changed to ""): the empty endnote keeps a run, in its format.
+        let mut cat = Story::with_text(StoryId(0), "cat", para("P1"));
+        cat.format_chars(0..3, |f| *f = cf("B"));
+        let mut one_by_one = cat.clone();
+        replace_with(&mut one_by_one, 0..3, Vec::new());
+        let once = rebuild_with(&cat, vec![(0..3, Vec::new())]);
+        assert_eq!(once.check(), Ok(()));
+        assert_eq!(once.char_format_at(0).style, "B");
+        same(once, &one_by_one);
+    }
+
+    fn same(once: Story, one_by_one: &Story) {
         assert_eq!(once.text, one_by_one.text);
         assert_eq!(once.paras, one_by_one.paras);
-        assert_eq!(once.runs().map(|(r, f)| (r, f.clone())).collect::<Vec<_>>(), one_by_one.runs().map(|(r, f)| (r, f.clone())).collect::<Vec<_>>());
+        assert_eq!(once.chars, one_by_one.chars);
     }
 }
