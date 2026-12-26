@@ -125,6 +125,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
         name: source.name.clone(),
         mime: designcraft_render::image_mime(bytes).to_string(),
         pixels: Some((pw, ph)),
+        metadata: designcraft_images::extract_metadata(bytes),
         ..Default::default()
     };
     // The colour policy applies as it does to file.place.

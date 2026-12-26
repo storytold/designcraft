@@ -150,6 +150,17 @@ pub fn find_same_asset(assets: &BTreeMap<AssetId, Arc<Asset>>, asset: &Asset) ->
     assets.values().find(|a| a.same_file(asset)).map(|a| a.id)
 }
 
+/// Preserve extracted metadata when reusing an existing identical asset whose `metadata` was empty
+/// (e.g. an embedded image saved before metadata extraction existed).
+fn backfill_metadata(assets: &mut BTreeMap<AssetId, Arc<Asset>>, id: AssetId, metadata: Option<crate::ImageMetadata>) {
+    if metadata.is_some()
+        && let Some(existing) = assets.get_mut(&id)
+        && existing.metadata.is_none()
+    {
+        Arc::make_mut(existing).metadata = metadata;
+    }
+}
+
 /// Add `asset` to `assets` unless they already hold the same file; returns the id placements
 /// should reference. A new asset with the bytes of an existing one shares its buffer.
 ///
@@ -159,6 +170,7 @@ pub fn insert_asset(assets: &mut BTreeMap<AssetId, Arc<Asset>>, mut asset: Asset
     if (!asset.data.is_empty() || asset.link.is_some())
         && let Some(id) = find_same_asset(assets, &asset)
     {
+        backfill_metadata(assets, id, asset.metadata);
         return id;
     }
     if !asset.data.is_empty()
@@ -200,6 +212,7 @@ impl AssetIndex {
         let hash = asset.bytes_hash(&self.fingerprint);
         let key = (hash, asset.mime.clone(), asset.page, asset.link.clone(), asset.unlinked_name().map(str::to_string));
         if let Some(id) = self.files.get(&key).and_then(|ids| ids.iter().copied().find(|id| assets.get(id).is_some_and(|a| a.same_file(&asset)))) {
+            backfill_metadata(assets, id, asset.metadata);
             return id;
         }
         if !asset.data.is_empty() {
@@ -437,6 +450,7 @@ impl Document {
     pub fn adopt_asset(&mut self, src: &Document, id: AssetId) -> Option<AssetId> {
         let a = src.assets.get(&id)?;
         if let Some(same) = find_same_asset(&self.assets, a) {
+            backfill_metadata(&mut self.assets, same, a.metadata.clone());
             return Some(same);
         }
         let fresh = AssetId(self.alloc());
@@ -597,6 +611,7 @@ impl Document {
         let mut hashes = HashMap::new();
         let mut reps: HashMap<_, Vec<&Arc<Asset>>> = HashMap::new();
         let mut map = HashMap::new();
+        let mut backfill = Vec::new();
         for a in self.assets.values() {
             // Empty, unlinked assets never compare equal. Don't build a quadratic bucket
             // of them, and hash a shared immutable buffer only once per compaction.
@@ -608,10 +623,16 @@ impl Document {
             // A fingerprint only selects candidates; equality still checks the actual file.
             match bucket.iter().find(|r| r.same_file(a)) {
                 Some(r) => {
+                    if r.metadata.is_none() && a.metadata.is_some() {
+                        backfill.push((r.id, a.metadata.clone()));
+                    }
                     map.insert(a.id, r.id);
                 }
                 None => bucket.push(a),
             }
+        }
+        for (id, metadata) in backfill {
+            backfill_metadata(&mut self.assets, id, metadata);
         }
         self.remap_assets(&map);
         self.assets.retain(|id, _| !map.contains_key(id));
@@ -915,5 +936,54 @@ mod tests {
         let mut d = deep_then_shallow(2);
         assert!(d.drop_layer_options(&BTreeSet::from([AssetId(1)])));
         assert!(shallow(&d).layer_options.is_none());
+    }
+
+    #[test]
+    fn reused_asset_backfills_missing_metadata() {
+        let first = crate::ImageMetadata { creator: Some("Ada".into()), ..Default::default() };
+        let other = crate::ImageMetadata { creator: Some("Grace".into()), ..Default::default() };
+        let with_meta = |id, meta: Option<crate::ImageMetadata>| Asset { metadata: meta, ..asset(id, b"same-image") };
+
+        let mut scanned = BTreeMap::new();
+        let mut indexed = BTreeMap::new();
+        let mut index = AssetIndex::new();
+
+        let s1 = insert_asset(&mut scanned, with_meta(1, None));
+        let i1 = index.insert_asset(&mut indexed, with_meta(1, None));
+        assert_eq!((s1, i1), (AssetId(1), AssetId(1)));
+        assert!(scanned[&s1].metadata.is_none() && indexed[&i1].metadata.is_none());
+
+        // Re-placing identical bytes with extracted metadata backfills the retained asset.
+        assert_eq!(insert_asset(&mut scanned, with_meta(2, Some(first.clone()))), s1);
+        assert_eq!(index.insert_asset(&mut indexed, with_meta(2, Some(first.clone()))), i1);
+        assert_eq!(scanned[&s1].metadata.as_ref(), Some(&first));
+        assert_eq!(indexed[&i1].metadata.as_ref(), Some(&first));
+
+        // Existing metadata is kept on subsequent reuse.
+        assert_eq!(insert_asset(&mut scanned, with_meta(3, Some(other.clone()))), s1);
+        assert_eq!(index.insert_asset(&mut indexed, with_meta(3, Some(other.clone()))), i1);
+        assert_eq!(scanned[&s1].metadata.as_ref(), Some(&first));
+        assert_eq!(indexed[&i1].metadata.as_ref(), Some(&first));
+
+        // Cross-document adoption backfills missing metadata without overwriting existing metadata.
+        let mut dst = Document::new(&Default::default());
+        let mut src = Document::new(&Default::default());
+        let dst_id = dst.add_asset(with_meta(10, None));
+        let src_id = src.add_asset(with_meta(20, Some(first.clone())));
+        assert_eq!(dst.adopt_asset(&src, src_id), Some(dst_id));
+        assert_eq!(dst.assets[&dst_id].metadata.as_ref(), Some(&first));
+        let mut src2 = Document::new(&Default::default());
+        let src2_id = src2.add_asset(with_meta(21, Some(other.clone())));
+        assert_eq!(dst.adopt_asset(&src2, src2_id), Some(dst_id));
+        assert_eq!(dst.assets[&dst_id].metadata.as_ref(), Some(&first));
+
+        // Compaction copies metadata from a duplicate into a metadata-free retained asset.
+        let mut compact = Document::new(&Default::default());
+        compact.assets.insert(AssetId(1), Arc::new(with_meta(1, None)));
+        compact.assets.insert(AssetId(2), Arc::new(with_meta(2, Some(first.clone()))));
+        compact.assets.insert(AssetId(3), Arc::new(with_meta(3, Some(other))));
+        assert_eq!(compact.merge_duplicate_assets(), 2);
+        assert_eq!(compact.assets.len(), 1);
+        assert_eq!(compact.assets[&AssetId(1)].metadata.as_ref(), Some(&first));
     }
 }
