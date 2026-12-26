@@ -542,6 +542,19 @@ impl Story {
         }
     }
 
+    /// Visit this story and every text inside it (table cells, footnotes).
+    pub fn for_each_text<'a>(&'a self, f: &mut impl FnMut(&'a Story)) {
+        f(self);
+        for t in self.tables.values() {
+            for c in &t.cells {
+                c.text.for_each_text(f);
+            }
+        }
+        for n in &self.notes {
+            n.text.for_each_text(f);
+        }
+    }
+
     /// Whether `f` holds for a table in this story, in the texts of its tables' cells or in its
     /// footnotes and endnotes.
     pub(crate) fn any_table(&self, f: &impl Fn(&Table) -> bool) -> bool {
