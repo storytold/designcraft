@@ -20,6 +20,7 @@ mod ka;
 mod pl;
 mod pt_br;
 mod ru;
+mod sk;
 mod sv;
 mod uk;
 
@@ -40,6 +41,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("pl", "Polski"),
     ("ka", "ქართული"),
     ("hu", "Magyar"),
+    ("sk", "Slovenčina"),
     ("sv", "Svenska"),
     ("he", "עברית"),
 ];
@@ -290,6 +292,7 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     static ITALIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static POLISH: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static RUSSIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
+    static SLOVAK: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static CZECH: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static FRENCH: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static GEORGIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
@@ -345,6 +348,9 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     if lang == "ru" {
         return RUSSIAN.get_or_init(|| ru::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
     }
+    if lang == "sk" {
+        return SLOVAK.get_or_init(|| sk::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+    }
     if lang == "cs" {
         return CZECH.get_or_init(|| cs::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
     }
@@ -371,6 +377,7 @@ pub fn tr_context<'a>(lang: &str, s: &'a str, context: &str) -> &'a str {
         "uk" => uk::CONTEXT,
         "ru" => ru::CONTEXT,
         "cs" => cs::CONTEXT,
+        "sk" => sk::CONTEXT,
         "pl" => pl::CONTEXT,
         "ja" => ja::CONTEXT,
         "ar" => ar::CONTEXT,
@@ -419,8 +426,8 @@ fn swedish_singular(noun: &str) -> Option<&'static str> {
     }
 }
 
-/// Caption for a counted category, e.g. `count_label("ru", "pages", 5)` is "страниц: 5". Czech
-/// picks the plural form for the count (1, 2–4, other); Swedish the singular for one.
+/// Caption for a counted category, e.g. `count_label("ru", "pages", 5)` is "страниц: 5". Czech and Slovak
+/// pick the plural form for the count (1, 2–4, other); Swedish the singular for one.
 pub fn count_label(lang: &str, noun: &str, count: usize) -> String {
     if category_first(lang) {
         return format!("{}: {count}", tr(lang, noun));
@@ -437,9 +444,12 @@ pub fn count_label(lang: &str, noun: &str, count: usize) -> String {
     {
         return format!("{count} {one}");
     }
-    if lang == "cs"
-        && let Some((_, [one, few, other])) = cs::PLURALS.iter().find(|(key, _)| *key == noun)
-    {
+    let forms = match lang {
+        "cs" => cs::PLURALS,
+        "sk" => sk::PLURALS,
+        _ => &[],
+    };
+    if let Some((_, [one, few, other])) = forms.iter().find(|(key, _)| *key == noun) {
         let form = match count {
             1 => one,
             2..=4 => few,

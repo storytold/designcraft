@@ -16,6 +16,7 @@ const LANGUAGE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("pl", pl::TABLE),
     ("pt-br", pt_br::TABLE),
     ("ru", ru::TABLE),
+    ("sk", sk::TABLE),
     ("sv", sv::TABLE),
     ("uk", uk::TABLE),
 ];
@@ -29,6 +30,7 @@ const CONTEXT_TABLES: &[(&str, &[(&str, &str, &str)])] = &[
     ("ja", ja::CONTEXT),
     ("pl", pl::CONTEXT),
     ("ru", ru::CONTEXT),
+    ("sk", sk::CONTEXT),
     ("sv", sv::CONTEXT),
     ("uk", uk::CONTEXT),
 ];
@@ -537,6 +539,13 @@ fn interface_strings() -> HashSet<&'static str> {
     // The Keyboard Shortcuts dialog's strings (craft-keymap) reach `tr` too.
     keys.extend(crate::shortcuts_dialog::strings());
     keys
+}
+
+#[test]
+fn slovak_page_counts() {
+    for (n, expected) in [(0, "0 strán"), (1, "1 strana"), (2, "2 strany"), (4, "4 strany"), (5, "5 strán"), (21, "21 strán")] {
+        assert_eq!(count_label("sk", "pages", n), expected);
+    }
 }
 
 #[test]
