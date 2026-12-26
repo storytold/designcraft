@@ -328,6 +328,26 @@ impl crate::Document {
         let c = self.item_at(&loc)?.bounds_under(self.parent_xf(&loc)).unwrap_or_default().center();
         Some(self.first_page_of_spread(si) + sp.page_at_x(c.x).unwrap_or(0))
     }
+
+    /// [`Self::page_of_item`] for an item that prints there: not hidden or nonprinting (itself or a
+    /// group around it), not on a hidden or non-printable layer (members draw on the top-level
+    /// item's), and not in an inactive state of a multi-state object.
+    pub fn printed_page_of_item(&self, id: crate::ItemId) -> Option<usize> {
+        self.item_prints(id).then(|| self.page_of_item(id)).flatten()
+    }
+
+    /// Whether the item and its ancestors allow printing, independent of page placement.
+    pub fn item_prints(&self, id: crate::ItemId) -> bool {
+        let Some(loc) = self.find(id) else { return false };
+        !(1..=loc.path.len()).any(|n| {
+            self.item_at(&crate::ItemLoc { spread: loc.spread, path: loc.path[..n].to_vec() }).is_some_and(|it| {
+                it.hidden
+                    || it.nonprinting
+                    || n == 1 && self.layers.iter().any(|l| (!l.visible || !l.printable) && l.id == it.layer)
+                    || n < loc.path.len() && !it.states.is_empty() && loc.path[n] != it.active_state
+            })
+        })
+    }
 }
 
 #[cfg(test)]

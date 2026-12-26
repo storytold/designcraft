@@ -397,40 +397,17 @@ pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Text of the frames on page `abs`, in line order (for fixed-layout pages).
-fn page_text(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, abs: usize) -> String {
-    let mut out = String::new();
+pub(super) fn page_text(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    abs: usize,
+    mut prints: impl FnMut(designcraft_doc::ItemId) -> bool,
+) -> designcraft_epub::FixedText {
+    let mut out = designcraft_epub::FixedText::default();
     for st in d.stories.values() {
         let cs = cache.get(d, st.id, None);
-        let spans = d.visible_spans(st);
-        for ft in &cs.frames {
-            if d.page_of_item(ft.frame) != Some(abs) {
-                continue;
-            }
-            // Pages render printing-only: a hidden or nonprinting frame or group around it, or a top-level item on a hidden or non-printable layer (members draw on its layer), isn't on the rendered page.
-            // Inside a multi-state object only the active state is drawn.
-            if d.find(ft.frame).is_some_and(|loc| {
-                (1..=loc.path.len()).any(|n| {
-                    d.item_at(&designcraft_doc::ItemLoc { spread: loc.spread, path: loc.path[..n].to_vec() }).is_some_and(|it| {
-                        it.hidden
-                            || it.nonprinting
-                            || n == 1 && d.layers.iter().any(|l| (!l.visible || !l.printable) && l.id == it.layer)
-                            || n < loc.path.len() && !it.states.is_empty() && loc.path[n] != it.active_state
-                    })
-                })
-            }) {
-                continue;
-            }
-            for l in &ft.lines {
-                let r = l.range.start.min(st.text.len())..l.range.end.min(st.text.len());
-                // The line's text as it shows: hidden conditional text and deletions left out.
-                let t: String =
-                    designcraft_doc::Document::visible_text(st, &spans, r).chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect();
-                if !t.trim().is_empty() {
-                    out.push_str(t.trim_end_matches('\n'));
-                    out.push('\n');
-                }
-            }
-        }
+        let frames = cs.frames.iter().filter(|ft| d.page_of_item(ft.frame) == Some(abs) && prints(ft.frame));
+        out.push_lines(d, st, frames.flat_map(|ft| ft.lines.iter().map(|l| l.range.clone())));
     }
     out
 }
@@ -519,7 +496,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = designcraft_epub::EpubOptions {
         title: p.get("title").and_then(Value::as_str).map(str::to_string),
         author: p.get("author").and_then(Value::as_str).map(str::to_string),
-        language: p.get("language").and_then(Value::as_str).unwrap_or("en").to_string(),
+        language: p.get("language").and_then(Value::as_str).unwrap_or_default().to_string(),
         identifier: p.get("identifier").and_then(Value::as_str).map(str::to_string),
         cover,
         toc_title: p.get("tocTitle").and_then(Value::as_str).map(str::to_string),
@@ -547,7 +524,12 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(img) = rr.render_page(d, &s.cache, i, 2.0, false, &ropts) else {
                 continue;
             };
-            pages.push(designcraft_epub::FixedPage { png: img.to_png(), width: b.width(), height: b.height(), text: page_text(d, &s.cache, i) });
+            pages.push(designcraft_epub::FixedPage {
+                png: img.to_png(),
+                width: b.width(),
+                height: b.height(),
+                text: page_text(d, &s.cache, i, |id| d.item_prints(id)),
+            });
         }
         let bytes = designcraft_epub::export_fixed_epub(d, &pages, &opts).map_err(|e| crate::EngineError::Other(e.to_string()))?;
         return match p.get("path").and_then(Value::as_str) {

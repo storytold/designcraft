@@ -229,11 +229,17 @@ fn is_tag(t: &str, character: bool) -> bool {
     }
 }
 
+/// The element Export Tagging writes `name` as.
+pub(crate) fn export_element<'a>(st: &'a Styles, name: &str, character: bool) -> &'a str {
+    let tag = st.export_tag(name, character).map(|e| e.tag.as_str()).filter(|t| is_tag(t, character));
+    tag.unwrap_or(if character { "span" } else { "p" })
+}
+
 /// Resolve Export Tagging once for both markup and its stylesheet. Keep the generated,
 /// collision-free class when no custom class was supplied, and the existing tag fallback.
 pub(crate) fn export_mapping<'a>(st: &'a Styles, name: &str, character: bool, classes: &BTreeMap<&str, String>) -> (&'a str, String) {
     let et = st.export_tag(name, character);
-    let tag = et.map(|e| e.tag.as_str()).filter(|t| is_tag(t, character)).unwrap_or(if character { "span" } else { "p" });
+    let tag = export_element(st, name, character);
     let class = et.map(|e| e.class.clone()).filter(|c| !c.is_empty()).or_else(|| classes.get(name).cloned()).unwrap_or_else(|| slug(name));
     // Match the characters xml_attr actually emits, before escaping either output context.
     let class = class.chars().filter(|c| valid_xml_char(*c) && !designcraft_doc::is_story_marker(*c)).collect();
