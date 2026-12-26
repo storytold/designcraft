@@ -1056,7 +1056,7 @@ fn inline_objects_are_painted_under_the_text() {
 
 #[test]
 fn dotted_strokes_draw_every_dot() {
-    // A 4 pt dotted line 96 pt long: dots every 8 pt, 13 of them.
+    // A 4 pt dotted line 96 pt long: dots every 12 pt (3 * weight), 9 of them.
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let id = designcraft_doc::ItemId(d.alloc());
@@ -1073,19 +1073,160 @@ fn dotted_strokes_draw_every_dot() {
     let mut r = Renderer::new();
     r.threads = 0;
     let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
-    for i in 0..13 {
-        let x = 100 + i * 8;
+    for i in 0..9 {
+        let x = 100 + i * 12;
         assert!(img.pixel(x, 400)[0] < 128, "dot {i} at x={x}: {:?}", img.pixel(x, 400));
-        if i < 12 {
-            assert_eq!(img.pixel(x + 4, 400), [255, 255, 255, 255], "gap after dot {i}");
+        if i < 8 {
+            assert_eq!(img.pixel(x + 6, 400), [255, 255, 255, 255], "gap after dot {i}");
         }
     }
-    // Table and paragraph rules: one round dot per period.
+    // Table and paragraph rules: one round dot per period (3 * weight).
     let stroke = crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0).stroke(4.0);
     let edge = kurbo::Line::new((0.0, 0.0), (96.0, 0.0));
     let outline = kurbo::stroke(kurbo::Shape::path_elements(&edge, 0.01), &stroke, &kurbo::StrokeOpts::default(), 0.01);
     let dots = outline.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count();
-    assert_eq!(dots, 13);
+    assert_eq!(dots, 9);
+}
+
+#[test]
+fn dotted_closed_rectangle_anchors_dots_on_corners() {
+    // 100 x 40 pt rectangle with 3 pt dotted stroke (base pitch 9 pt):
+    // horizontal edges fit 11 intervals (~9.09 pt), vertical edges fit 4 intervals (10 pt),
+    // so dots land cleanly on all four corners.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let rect = Rect::new(50.0, 50.0, 150.0, 90.0);
+    let mut item = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+    item.stroke = designcraft_doc::Stroke {
+        swatch: designcraft_color::swatch::BLACK.into(),
+        weight: 3.0,
+        kind: designcraft_doc::StrokeType::Dotted,
+        ..Default::default()
+    };
+    d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    for (x, y) in [(50, 50), (150, 50), (150, 90), (50, 90)] {
+        assert!(img.pixel(x, y)[0] < 128, "corner ({x}, {y}) should have a dot: {:?}", img.pixel(x, y));
+    }
+    // Mid-gap along top edge (first gap is at 50 + 100/22 ~= 54.5) and left edge (50 + 5 = 55).
+    assert_eq!(img.pixel(55, 50), [255, 255, 255, 255], "top edge gap");
+    assert_eq!(img.pixel(50, 55), [255, 255, 255, 255], "left edge gap");
+}
+
+#[test]
+fn dotted_flattened_curve_and_aligned_strokes_use_uniform_three_weight_pitch() {
+    use designcraft_doc::StrokeAlign;
+
+    // Flattened polygon approximating a circle: each segment has len < 1.5 * weight,
+    // so it must fall back to uniform 3 * weight pitch instead of dotting every vertex.
+    let mut poly = designcraft_geom::BezPath::new();
+    let n = 64;
+    let r_circle = 20.0; // segment length ~= 2 * pi * 20 / 64 ~= 1.96 pt (< 1.5 * 3.0)
+    for i in 0..n {
+        let a = std::f64::consts::TAU * (i as f64) / (n as f64);
+        let p = (100.0 + r_circle * a.cos(), 100.0 + r_circle * a.sin());
+        if i == 0 {
+            poly.move_to(p);
+        } else {
+            poly.line_to(p);
+        }
+    }
+    poly.close_path();
+    assert!(crate::stroke::dotted_straight_segments(&poly, 3.0).is_none());
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut item = Item::new(id, lid, designcraft_doc::Shape::Path, designcraft_geom::PathData::from_bezpath(&poly));
+    item.stroke = designcraft_doc::Stroke {
+        swatch: designcraft_color::swatch::BLACK.into(),
+        weight: 3.0,
+        kind: designcraft_doc::StrokeType::Dotted,
+        ..Default::default()
+    };
+    d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    // With uniform 9 pt pitch, the circle's circumference (~125.7 pt) has ~14 dots with white gaps
+    // between them rather than a solid black ring.
+    let white_on_ring = (0..n)
+        .filter(|&i| {
+            let a = std::f64::consts::TAU * (i as f64) / (n as f64);
+            let x = (100.0 + r_circle * a.cos()).round() as u32;
+            let y = (100.0 + r_circle * a.sin()).round() as u32;
+            img.pixel(x, y) == [255, 255, 255, 255]
+        })
+        .count();
+    assert!(white_on_ring > 10, "flattened curve should keep gaps between dots, got {white_on_ring} white samples");
+
+    // Inside/Outside aligned closed rectangles skip per-segment corner fitting and stay clipped
+    // to their respective side of the path.
+    for align in [StrokeAlign::Inside, StrokeAlign::Outside] {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let id = designcraft_doc::ItemId(d.alloc());
+        let rect = Rect::new(50.0, 50.0, 150.0, 90.0);
+        let mut item = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+        item.stroke = designcraft_doc::Stroke {
+            swatch: designcraft_color::swatch::BLACK.into(),
+            weight: 4.0,
+            kind: designcraft_doc::StrokeType::Dotted,
+            align,
+            ..Default::default()
+        };
+        d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+        let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+        if align == StrokeAlign::Inside {
+            assert_eq!(img.pixel(48, 50), [255, 255, 255, 255], "Inside stroke must not bleed outside");
+        } else {
+            assert_eq!(img.pixel(52, 52), [255, 255, 255, 255], "Outside stroke must not bleed inside");
+        }
+    }
+}
+
+#[test]
+fn dotted_closed_rectangle_with_transparent_gradient_paints_corner_dots_once() {
+    use designcraft_color::swatch::{Swatch, SwatchValue};
+    use designcraft_color::{Color, Gradient, GradientKind, GradientStop};
+
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch {
+        name: "HalfBlack".into(),
+        value: SwatchValue::Gradient {
+            gradient: Gradient {
+                kind: GradientKind::Linear,
+                stops: vec![
+                    GradientStop { opacity: 0.5, ..GradientStop::new(0.0, Color::BLACK) },
+                    GradientStop { opacity: 0.5, ..GradientStop::new(1.0, Color::BLACK) },
+                ],
+            },
+        },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let rect = Rect::new(50.0, 50.0, 150.0, 90.0);
+    let mut item = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+    item.stroke =
+        designcraft_doc::Stroke { swatch: "HalfBlack".into(), weight: 4.0, kind: designcraft_doc::StrokeType::Dotted, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    // Corner (50, 50) and interior dot (~62, 50) must both have ~50% black (~128), not 75% (~64).
+    let corner = img.pixel(50, 50)[0];
+    let interior = img.pixel(62, 50)[0];
+    assert!((corner as i32 - 128).abs() <= 4, "corner dot must not double-blend: got {corner}");
+    assert!((corner as i32 - interior as i32).abs() <= 2, "corner ({corner}) vs interior ({interior})");
 }
 
 /// An IDML `StrokeStyle/$ID/Dashed` names no dash array, and `type: "dashed"` on a cell
