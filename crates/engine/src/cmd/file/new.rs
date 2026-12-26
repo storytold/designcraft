@@ -142,6 +142,7 @@ impl Session {
         match replace.and_then(|i| self.docs.get_mut(i).map(|d| (i, d))) {
             Some((i, d)) => {
                 *d = st;
+                self.release_cache();
                 self.active = Some(i);
             }
             None => {
@@ -175,6 +176,7 @@ impl Session {
         }
         let prev_uid = self.active().map(|d| d.uid);
         self.docs.remove(i);
+        self.release_cache();
         self.view_shifts.retain(|(u, _)| *u != uid);
         self.active = match self.active {
             Some(a) if a == i => previous.and_then(|p| self.docs.iter().position(|d| d.uid == p)).or_else(|| self.docs.len().checked_sub(1)),
@@ -203,6 +205,7 @@ impl Session {
         if let Some(d) = self.docs.get_mut(i) {
             d.history.undo.clear();
             d.history.redo.clear();
+            self.release_cache();
         }
         self.active = Some(i);
         if Some(uid) != prev_uid {

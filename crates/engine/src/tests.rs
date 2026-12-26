@@ -3,6 +3,7 @@ use serde_json::json;
 use super::*;
 
 mod autosize;
+mod cache_release;
 mod file_guard;
 mod idml;
 mod ime;

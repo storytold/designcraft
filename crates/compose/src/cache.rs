@@ -63,6 +63,15 @@ struct Entry {
     trace: Option<Arc<Trace>>,
 }
 
+/// A composition kept after its story was composed again, and what it was composed from.
+struct Previous {
+    sig: Vec<usize>,
+    /// Keeps the story's address, which `sig` starts with, from going to a later story, without
+    /// keeping the story's content.
+    story: Weak<Story>,
+    out: Arc<ComposedStory>,
+}
+
 /// The story an entry was composed from, its composition and that composition's trace.
 type Before = (Arc<Story>, Arc<ComposedStory>, Arc<Trace>);
 
@@ -129,7 +138,7 @@ pub struct Cache {
     starts: Mutex<Option<StartsEntry>>,
     /// The composition each story (page-independent key) had before its latest recomposition,
     /// with the story revision it was composed from (repaint only the frames an edit changed).
-    previous: Mutex<HashMap<StoryId, (Vec<usize>, Arc<ComposedStory>)>>,
+    previous: Mutex<HashMap<StoryId, Previous>>,
     /// A cache this one reads without writing to: a composition or index found there for the same
     /// inputs is used, and anything composed is kept here only.
     base: Option<Arc<Cache>>,
@@ -480,7 +489,8 @@ impl Cache {
             && cross
             && let Some(old) = replaced
         {
-            self.previous.lock().unwrap_or_else(PoisonError::into_inner).insert(sid, (old.sig, old.out));
+            let before = Previous { sig: old.sig, story: Arc::downgrade(&old._keep.0), out: old.out };
+            self.previous.lock().unwrap_or_else(PoisonError::into_inner).insert(sid, before);
         }
         out
     }
@@ -516,7 +526,7 @@ impl Cache {
             }
         }
         let g = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
-        g.get(&sid).filter(|(s, _)| matches(s)).map(|(_, c)| c.clone())
+        g.get(&sid).filter(|p| matches(&p.sig)).map(|p| p.out.clone())
     }
 
     /// Frames whose composed content differs between two compositions of a story.
@@ -567,6 +577,77 @@ impl Cache {
         } else {
             self.resolve(doc, sid, false, depth, resolved)
         }
+    }
+
+    /// Compositions held (current and previous ones, each once however many places hold it).
+    pub fn len(&self) -> usize {
+        self.held().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The memory the held compositions' lines and glyphs take, roughly: enough to compare
+    /// before and after a release, not an exact accounting.
+    pub fn approx_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.held()
+            .iter()
+            .map(|c| {
+                let lines = c.frames.iter().flat_map(|f| &f.lines);
+                lines.map(|l| size_of::<crate::Line>() + l.glyphs.len() * size_of::<crate::PlacedGlyph>()).sum::<usize>()
+            })
+            .sum()
+    }
+
+    fn held(&self) -> Vec<Arc<ComposedStory>> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let g = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        let p = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
+        for c in g.0.values().map(|e| &e.out).chain(p.values().map(|p| &p.out)) {
+            if seen.insert(Arc::as_ptr(c)) {
+                out.push(c.clone());
+            }
+        }
+        out
+    }
+
+    /// Let go of what only closed or replaced documents needed: entries (and the previous
+    /// compositions) composed from a story that no document in `live` holds. `live` is every state
+    /// something can still ask about: each open document's current state, its saved state, its
+    /// undo and redo states. Stories are matched by allocation, not id: ids repeat across
+    /// documents, and an entry is only ever valid for the very story allocation it holds. A
+    /// dropped entry costs a later composition and is never wrong. The index caches hold no
+    /// compositions, so they stay, except numbering, which holds spreads and styles. The variables
+    /// read from a story that is gone are dropped with it.
+    pub fn retain_live<'a>(&self, live: impl IntoIterator<Item = &'a Document>) {
+        let mut stories = HashSet::new();
+        let mut styles = HashSet::new();
+        for doc in live {
+            styles.insert(Arc::as_ptr(&doc.styles));
+            stories.extend(doc.stories.iter().map(|(_, st)| Arc::as_ptr(st) as usize));
+        }
+        // What is dropped is freed after the locks are released.
+        let (_dead, _dead_previous) = {
+            let mut g = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut p = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
+            let (keep, dead): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut g.0).into_iter().partition(|(_, e)| stories.contains(&(Arc::as_ptr(&e._keep.0) as usize)));
+            g.0 = keep.into_iter().collect();
+            // A previous composition is the state before the latest edit, which a live undo state
+            // holds.
+            let (keep, dead_previous): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut *p).into_iter().partition(|(_, p)| stories.contains(&(p.story.as_ptr() as usize)));
+            *p = keep.into_iter().collect();
+            (dead, dead_previous)
+        };
+        let mut starts = self.starts.lock().unwrap_or_else(PoisonError::into_inner);
+        if starts.as_ref().is_some_and(|e| !styles.contains(&Arc::as_ptr(&e.styles))) {
+            *starts = None;
+        }
+        self.var_uses.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (of, ..)| stories.contains(&(of.as_ptr() as usize)));
     }
 
     /// The text variables story `sid` (`story`) shows, read again only when the story changed.

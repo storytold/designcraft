@@ -210,6 +210,7 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         // The Book TOC this document held was confirmed for the edits just discarded.
         crate::cmd::book::discard_pending_toc(s, old.uid);
         s.guard_save_removed_history(old.uid, old.history);
+        s.release_cache();
         Ok(json!({"path": path}))
     }
     #[cfg(target_arch = "wasm32")]
