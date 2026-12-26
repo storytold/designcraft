@@ -34,14 +34,16 @@
     <category>Photography</category>
   </categories>
   <keywords>
-    <keyword>photo</keyword>
-    <keyword xml:lang="ru">фото</keyword>
-    <keyword>image editor</keyword>
-    <keyword xml:lang="ru">редактор изображений</keyword>
-    <keyword>psd</keyword>
-    <keyword xml:lang="ru">psd</keyword>
-    <keyword>layers</keyword>
-    <keyword xml:lang="ru">слои</keyword>
+    <keyword>page layout</keyword>
+    <keyword xml:lang="ru">вёрстка страниц</keyword>
+    <keyword>desktop publishing</keyword>
+    <keyword xml:lang="ru">настольная издательская система</keyword>
+    <keyword>dtp</keyword>
+    <keyword xml:lang="ru">dtp</keyword>
+    <keyword>idml</keyword>
+    <keyword xml:lang="ru">idml</keyword>
+    <keyword>typesetting</keyword>
+    <keyword xml:lang="ru">типографика</keyword>
   </keywords>
   <screenshots>
     <screenshot type="default">
