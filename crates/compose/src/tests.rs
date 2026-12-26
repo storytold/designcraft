@@ -168,6 +168,20 @@ fn caret_and_hit_roundtrip() {
 }
 
 #[test]
+fn ascending_carets_equal_the_plain_ones_over_every_position() {
+    // A tall narrow frame: many lines, so the scan really moves on.
+    let (d, sid, _) = doc_with(&[LOREM; 3].join("\n"), Rect::new(0.0, 0.0, 120.0, 4000.0), ParaAttrs::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs.line_count() > 20);
+    let mut scan = CaretScan::default();
+    let end = cs.frames.iter().flat_map(|f| f.lines.iter()).map(|l| l.range.end).max().unwrap_or(0);
+    // Every position, then some repeats (equal positions are ascending too).
+    for pos in (0..=end).flat_map(|p| [p, p]) {
+        assert_eq!(caret_ascending(&cs, pos, &mut scan), caret(&cs, pos), "pos {pos}");
+    }
+}
+
+#[test]
 fn empty_story_has_one_line() {
     let (d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
     let cs = compose_story(&d, sid, &ComposeOptions::default());
