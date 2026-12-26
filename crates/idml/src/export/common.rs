@@ -4,6 +4,23 @@ pub(crate) fn uid(n: u64) -> String {
     format!("u{n:x}")
 }
 
+/// The `Self` id of the condition `name`, as its `Condition` element and every `AppliedConditions`
+/// list write it. The list is split at whitespace, so whitespace in the name is percent-escaped
+/// too (after `%` itself, so two names never share an id).
+pub(super) fn condition_self(name: &str) -> String {
+    let mut id = String::from("Condition/");
+    for c in super::escape_id(name).chars() {
+        if c.is_whitespace() {
+            for b in c.encode_utf8(&mut [0; 4]).bytes() {
+                id.push_str(&format!("%{b:02x}"));
+            }
+        } else {
+            id.push(c);
+        }
+    }
+    id
+}
+
 pub(super) fn p(name: &str, ty: &str, val: impl Into<String>) -> El {
     crate::xml::from_craft(craft_idml::prop(name, ty, val))
 }
