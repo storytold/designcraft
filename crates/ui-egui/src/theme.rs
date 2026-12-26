@@ -296,11 +296,9 @@ fn system_ui_fonts(craft: &'static [designcraft_fonts::CraftFont]) -> Option<Vec
     if cfg!(test) {
         // Tests install controlled faces in the process-wide database (`testing::font_with`),
         // so the set cannot be cached across them; a cached empty first call would otherwise
-        // hide every face a later test adds. Cataloging here is a no-op once it is done (the
-        // web has no system fonts).
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = db.load_system_fonts();
-        return Some(installed_ui_fonts(db, craft));
+        // hide every face a later test adds. The installed fonts are cataloged once per process,
+        // not scanned again for every window a test opens.
+        return Some(test_ui_fonts(db, craft));
     }
     if let Some(faces) = SYSTEM_FACES.get() {
         return Some(faces.clone());
@@ -313,6 +311,15 @@ fn system_ui_fonts(craft: &'static [designcraft_fonts::CraftFont]) -> Option<Vec
         let _ = SYSTEM_FACES.set(installed_ui_fonts(db, craft));
     }
     SYSTEM_FACES.get().cloned()
+}
+
+/// [`installed_ui_fonts`] for a unit test's window. The installed fonts are cataloged first: a
+/// face a test added under an installed family's name would otherwise answer the lookup alone
+/// and hide that family's installed styles.
+fn test_ui_fonts(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts::CraftFont]) -> Vec<SystemFont> {
+    // Listing the families catalogs the installed fonts once, and never scans them again.
+    let _ = db.families();
+    installed_ui_fonts(db, craft)
 }
 
 /// The installed fallback faces, once read.
@@ -877,6 +884,20 @@ mod japanese_font_tests {
                 assert!(fonts.has_glyph(&font, ch), "missing {ch}");
             }
         });
+    }
+
+    /// A test's added Light face must not keep its family's installed Regular from being read.
+    #[test]
+    fn an_added_face_does_not_hide_the_installed_regular() {
+        let dir = std::env::temp_dir().join(format!("dc-ui-added-face-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("font.ttf"), designcraft_fonts::testing::font_with("Hiragino Sans", &['あ']).unwrap()).unwrap();
+        let db = designcraft_fonts::FontDb::with_font_dirs(vec![dir.clone()]);
+        db.add_font(designcraft_fonts::testing::font_with_names(&[(1, "Hiragino Sans"), (2, "Light")], &['a']).unwrap());
+        let system = super::test_ui_fonts(&db, &[]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(system.len(), 1);
+        assert_eq!(system[0].family, "Hiragino Sans");
     }
 
     /// Installing the fonts again (each test's egui context does) shares an installed face's
