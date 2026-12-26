@@ -3486,19 +3486,23 @@ fn gap_tool_follows_snapping_settings() {
         (p["dx"].as_f64().unwrap(), overlays)
     };
 
+    let has_snap_overlay = |ov: &[Overlay]| ov.iter().any(|o| matches!(o, Overlay::Guide { .. } | Overlay::Gap { .. }));
+    let has_gap_area = |ov: &[Overlay]| ov.iter().any(|o| matches!(o, Overlay::GapArea { .. }));
+
     // Ruler guide at x = 225: gap right edge is 200 + 23 = 223, snaps +2 pt to 225.
-    let (dx, _) = drag_dx(SnapView::FACTORY, Mods::default(), 23.0);
+    let (dx, overlays) = drag_dx(SnapView::FACTORY, Mods::default(), 23.0);
     assert!((dx - 25.0).abs() < 1e-6, "expected snap to guide (dx=25), got {dx}");
+    assert!(has_gap_area(&overlays), "expected gap highlight during drag: {overlays:?}");
 
     // Snapping off: stays at raw 23.0.
     let (dx, overlays) = drag_dx(SnapView::OFF, Mods::default(), 23.0);
     assert!((dx - 23.0).abs() < 1e-6, "expected unsnapped dx=23, got {dx}");
-    assert!(overlays.is_empty(), "expected no overlays when snap is off: {overlays:?}");
+    assert!(!has_snap_overlay(&overlays), "expected no snap guide overlays when snap is off: {overlays:?}");
 
     // Cmd suspends snapping: stays at raw 23.0.
     let (dx, overlays) = drag_dx(SnapView::FACTORY, Mods { cmd: true, ..Default::default() }, 23.0);
     assert!((dx - 23.0).abs() < 1e-6, "expected unsnapped dx=23 with Cmd, got {dx}");
-    assert!(overlays.is_empty(), "expected no overlays with Cmd: {overlays:?}");
+    assert!(!has_snap_overlay(&overlays), "expected no snap guide overlays with Cmd: {overlays:?}");
 
     // Smart guide alignment to third item's left edge (x = 250): gap left edge 180 + 68 = 248, snaps to 250 (dx = 70).
     let (dx, overlays) = drag_dx(SnapView::FACTORY, Mods::default(), 68.0);
@@ -3509,13 +3513,13 @@ fn gap_tool_follows_snapping_settings() {
     let no_smart = SnapView { smart_guides: false, ..SnapView::FACTORY };
     let (dx, overlays) = drag_dx(no_smart, Mods::default(), 68.0);
     assert!((dx - 68.0).abs() < 1e-6, "expected no smart-guide snap when disabled, got {dx}");
-    assert!(overlays.is_empty(), "expected no guide overlay when smart_guides=false: {overlays:?}");
+    assert!(!has_snap_overlay(&overlays), "expected no guide overlay when smart_guides=false: {overlays:?}");
 
     // Ruler guide beyond gap_move's minimum-width clamp (right item [200..300] clamps at x=299, max_delta=99):
     // dragging 108 pt reaches x=308 near guide x=310 (dx=110), which must be rejected as unreachable.
     let (dx, overlays) = drag_dx(no_smart, Mods::default(), 108.0);
     assert!((dx - 108.0).abs() < 1e-6, "expected unreachable snap target to be rejected, got {dx}");
-    assert!(overlays.is_empty(), "expected no guide overlay for unreachable snap target: {overlays:?}");
+    assert!(!has_snap_overlay(&overlays), "expected no guide overlay for unreachable snap target: {overlays:?}");
 
     // With two left neighbours of different widths ([100..180] and [140..180]), dragging left by 60 pt
     // without a snap match preserves the raw delta (-60) instead of clamping it to the narrower item (-39).
@@ -3532,8 +3536,86 @@ fn gap_tool_follows_snapping_settings() {
     let Some(Action::Preview(cmd2, p2)) = drag2.last() else { panic!("{drag2:?}") };
     assert_eq!(cmd2, "gap.move");
     assert!((p2["dx"].as_f64().unwrap() - (-60.0)).abs() < 1e-6, "expected raw dx=-60 preserved, got {p2}");
-    assert!(t2.overlays(&cx2).is_empty(), "expected no guide overlay without snap match");
+    assert!(!has_snap_overlay(&t2.overlays(&cx2)), "expected no guide overlay without snap match");
     t2.pointer(&cx2, &PointerEvent::new(PointerKind::Up, q0.x - 60.0, q0.y));
+}
+
+#[test]
+fn gap_tool_highlights_row_column_and_narrows_with_shift() {
+    let mut d = Document::new(&NewDocument::default());
+    add_rect(&mut d, Rect::new(100.0, 100.0, 200.0, 200.0));
+    add_rect(&mut d, Rect::new(220.0, 100.0, 320.0, 200.0));
+    add_rect(&mut d, Rect::new(100.0, 220.0, 200.0, 320.0));
+    add_rect(&mut d, Rect::new(220.0, 220.0, 320.0, 320.0));
+    let (sel, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &sel, &c, &l);
+    let mut t = create("gap");
+
+    // Hover in the vertical column gap: highlights both rows and shows ResizeH cursor.
+    let v_pt = spread_pt(&l, 210.0, 150.0);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Move, v_pt.x, v_pt.y));
+    let ov = t.overlays(&cx);
+    let [Overlay::GapArea { rect: full_rect, vertical: true }] = ov.as_slice() else {
+        panic!("expected vertical GapArea overlay: {ov:?}");
+    };
+    let full_rect = *full_rect;
+    assert_eq!(t.cursor(&cx, v_pt, Mods::default()), Cursor::ResizeH);
+
+    // Holding Shift narrows the highlighted area to the single adjacent row.
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Move, v_pt.x, v_pt.y).with_mods(Mods { shift: true, ..Default::default() }));
+    let ov = t.overlays(&cx);
+    let [Overlay::GapArea { rect: shift_rect, vertical: true }] = ov.as_slice() else {
+        panic!("expected narrowed GapArea overlay: {ov:?}");
+    };
+    assert!(shift_rect.height() < full_rect.height(), "Shift should narrow highlight: {shift_rect:?} vs {full_rect:?}");
+
+    // Hover in the horizontal row gap: highlights both columns and shows ResizeV cursor.
+    let h_pt = spread_pt(&l, 150.0, 210.0);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Move, h_pt.x, h_pt.y));
+    let ov = t.overlays(&cx);
+    let [Overlay::GapArea { rect: row_rect, vertical: false }] = ov.as_slice() else {
+        panic!("expected horizontal GapArea overlay: {ov:?}");
+    };
+    assert!(row_rect.width() > 150.0, "row highlight should span both columns: {row_rect:?}");
+    assert_eq!(t.cursor(&cx, h_pt, Mods::default()), Cursor::ResizeV);
+
+    // Moving onto an object clears the highlight and restores Crosshair.
+    let inside = spread_pt(&l, 150.0, 150.0);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Move, inside.x, inside.y));
+    assert!(t.overlays(&cx).is_empty());
+    assert_eq!(t.cursor(&cx, inside, Mods::default()), Cursor::Crosshair);
+
+    // A 90-degree rotated spread flips the canvas orientation and cursor axis.
+    Arc::make_mut(&mut d.spreads[0]).pages[0].view_rotation = 1;
+    let lr = CanvasLayout::new(&d, false);
+    let cxr = ctx(&d, &sel, &c, &lr);
+    let vr = spread_pt(&lr, 210.0, 150.0);
+    t.pointer(&cxr, &PointerEvent::new(PointerKind::Move, vr.x, vr.y));
+    assert!(matches!(t.overlays(&cxr).as_slice(), [Overlay::GapArea { vertical: false, .. }]));
+    assert_eq!(t.cursor(&cxr, vr, Mods::default()), Cursor::ResizeV);
+
+    // Switching documents after Down (before crossing the drag threshold) drops the pending press,
+    // while an active drag keeps its open interaction so Up still emits Commit.
+    t.pointer(&cxr, &PointerEvent::new(PointerKind::Down, vr.x, vr.y));
+    assert!(!t.busy());
+    assert!(!t.clear_document_gesture());
+    assert!(t.overlays(&cxr).is_empty());
+    assert!(t.pointer(&cxr, &PointerEvent::new(PointerKind::Drag, vr.x, vr.y + 20.0)).is_empty());
+
+    t.pointer(&cxr, &PointerEvent::new(PointerKind::Down, vr.x, vr.y));
+    assert!(!t.pointer(&cxr, &PointerEvent::new(PointerKind::Drag, vr.x, vr.y + 20.0)).is_empty());
+    assert!(t.busy());
+    assert!(!t.clear_document_gesture());
+    assert!(t.overlays(&cxr).is_empty(), "active gap visuals must hide after document switch");
+    assert_eq!(t.cursor(&cxr, vr, Mods::default()), Cursor::Crosshair, "resize cursor must hide after document switch");
+    let _ = t.pointer(&cxr, &PointerEvent::new(PointerKind::Drag, vr.x, vr.y + 25.0));
+    assert!(t.overlays(&cxr).is_empty(), "detached drag must keep gap visuals hidden");
+    assert_eq!(t.cursor(&cxr, vr, Mods::default()), Cursor::Crosshair, "detached drag must keep resize cursor hidden");
+    let up = t.pointer(&cxr, &PointerEvent::new(PointerKind::Up, vr.x, vr.y + 20.0));
+    assert!(
+        matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "gap.move"),
+        "release after document switch should refresh preview before committing: {up:?}"
+    );
 }
 
 /// While the place cursor drags out a grid, the arrow keys change it and are handled, even at a

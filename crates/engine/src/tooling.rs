@@ -75,6 +75,15 @@ impl Session {
             log::warn!("ending the IME composition: {e}");
         }
         self.settle_selection_gesture();
+        if let Some((uid, interaction_id)) = self.tool_interaction.take() {
+            if self.active().is_some_and(|st| st.uid == uid && st.interaction.as_ref().is_some_and(|it| it.id == interaction_id && it.tool)) {
+                if let Err(e) = self.commit_interaction() {
+                    log::warn!("committing tool interaction: {e}");
+                }
+            } else {
+                self.cancel_tool_interaction(uid, interaction_id);
+            }
+        }
         self.tool = designcraft_tools::create(id);
         self.tool_doc = self.active().map(|d| d.uid);
         self.temp_tool = None;
@@ -146,12 +155,20 @@ impl Session {
     }
 
     fn settle_selection_interaction_of(&mut self, uid: u64) {
+        let mut settled_id = None;
         if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
             && is_selection_interaction(st)
             && let Some(it) = st.interaction.take()
-            && let Some((c, p)) = it.preview
         {
-            self.journal.push((c, p));
+            settled_id = Some(it.id);
+            if let Some((c, p)) = it.preview {
+                self.journal.push((c, p));
+            }
+        }
+        if let Some(id) = settled_id
+            && self.tool_interaction == Some((uid, id))
+        {
+            self.tool_interaction = None;
         }
     }
 
@@ -170,6 +187,10 @@ impl Session {
     pub(crate) fn settle_tool_gesture(&mut self) -> Result<()> {
         if !self.has_tool_gesture() {
             return Ok(());
+        }
+        self.tool.clear_document_gesture();
+        if let Some(t) = self.temp_tool.as_deref_mut() {
+            t.clear_document_gesture();
         }
         self.commit_interaction()?;
         self.refused_gesture = true;
@@ -393,6 +414,13 @@ impl Session {
         self.with_ctx(view, |_, cx| designcraft_tools::text_caret(cx)).flatten()
     }
 
+    fn active_matches_tool_interaction(&self) -> bool {
+        let Some((uid, id)) = self.tool_interaction else {
+            return true;
+        };
+        self.active().is_some_and(|st| st.uid == uid && st.interaction.as_ref().is_some_and(|it| it.id == id))
+    }
+
     pub fn run_actions(&mut self, actions: Vec<Action>) -> Result<()> {
         // A failed preview stops the batch, except its Commit or Cancel: a release previews again with its own
         // modifiers before it commits, and the gesture ends whether or not that preview worked.
@@ -405,14 +433,31 @@ impl Session {
                 Action::Begin(label) => self.begin_gesture(&label)?,
                 // A refused gesture leaves the open interaction alone until it ends.
                 Action::Preview(..) if self.refused_gesture => {}
-                Action::Commit | Action::Cancel if self.refused_gesture => self.refused_gesture = false,
+                Action::Commit | Action::Cancel if self.refused_gesture => {
+                    self.refused_gesture = false;
+                    self.tool_interaction = None;
+                }
+                // A gesture started in another document or interaction must not mutate or commit
+                // the active document's interaction.
+                Action::Preview(..) if !self.active_matches_tool_interaction() => {}
+                Action::Commit | Action::Cancel if !self.active_matches_tool_interaction() => {
+                    if let Some((uid, id)) = self.tool_interaction.take() {
+                        self.cancel_tool_interaction(uid, id);
+                    }
+                }
                 Action::Preview(cmd, p) => {
                     if let Err(e) = self.preview(&cmd, p) {
                         failed = Some(e);
                     }
                 }
-                Action::Commit => self.commit_interaction()?,
-                Action::Cancel => self.cancel_gesture(),
+                Action::Commit => {
+                    self.tool_interaction = None;
+                    self.commit_interaction()?;
+                }
+                Action::Cancel => {
+                    self.tool_interaction = None;
+                    self.cancel_gesture();
+                }
                 Action::Exec(cmd, p) => {
                     self.execute(&cmd, &p)?;
                 }
@@ -444,6 +489,9 @@ impl Session {
         self.refused_gesture = r.is_err();
         if r.is_ok() {
             self.gesture_doc = self.active().map(|st| st.uid);
+            self.tool_interaction = self.active().and_then(|st| st.interaction.as_ref().map(|it| (st.uid, it.id)));
+        } else {
+            self.tool_interaction = None;
         }
         r
     }
@@ -592,6 +640,14 @@ impl Session {
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
             self.forget_live_transform(uid);
+        }
+    }
+
+    /// Cancel a specific tool-owned interaction `(uid, id)` without touching any other
+    /// document's or dialog's interaction.
+    fn cancel_tool_interaction(&mut self, uid: u64, id: u64) {
+        if self.docs.iter().any(|st| st.uid == uid && st.interaction.as_ref().is_some_and(|it| it.id == id && it.tool)) {
+            self.cancel_interaction_of(uid);
         }
     }
 }
