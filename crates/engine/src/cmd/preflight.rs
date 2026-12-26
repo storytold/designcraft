@@ -395,7 +395,7 @@ fn modified_link(d: &Document, it: &Item, page: Option<usize>, document: Option<
         return None;
     }
     Some(Issue {
-        severity: "warning",
+        severity: "error",
         kind: "modifiedLink",
         message: format!("Modified link: {} (exports use the file as it is now)", a.link.as_deref().unwrap_or(&a.name)),
         item: Some(it.id.0),
