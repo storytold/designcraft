@@ -77,8 +77,8 @@ pub use marks::{
     AttrSpan, POINT_MARKS, PointAt, PointKind, PointPath, TextMove, is_bound_marker, is_standalone_marker, is_story_marker, without_markers,
 };
 pub use notes::{
-    CustomMarks, FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions, MAX_CUSTOM_MARKS, MAX_MARK_CHARS, MAX_MARK_STYLE_CHARS, MarksAfter,
-    NoteMark,
+    CustomMarks, FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions, MAX_CUSTOM_MARKS, MAX_MARK_CHARS, MAX_MARK_STYLE_CHARS, MAX_NOTE_DEPTH,
+    MarksAfter, NoteMark,
 };
 pub use output::{DocOutput, OutputKind, OutputParams, PdfExportOutput, PrintOutput};
 pub use page::*;
