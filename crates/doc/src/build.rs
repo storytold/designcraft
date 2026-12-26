@@ -1324,19 +1324,131 @@ impl Document {
     /// on the parent page shown (on a facing parent, the page an item's centre is on), less
     /// [`Self::overridden_parent_items`] (B based on A hides the A items B's page overrides,
     /// wherever B shows). Empty when the page hides parent items.
-    /// Drawing, export, hit testing, snapping and overriding all go through this list.
+    /// Page-scoped operations such as snapping and overriding use this list.
     pub fn shown_parent_items(&self, sr: SpreadRef, page: usize) -> Vec<ShownParentItem<'_>> {
-        let Some(pg) = self.spread(sr).and_then(|sp| sp.pages.get(page)) else { return Vec::new() };
+        let mut out = Vec::new();
+        self.visit_shown_parent_items(sr, page, |_, _, shown| out.push(shown));
+        out
+    }
+
+    /// Parent artwork drawn behind a whole spread, with its destination page index.
+    /// Pages sharing an aligned parent placement keep the whole chain in stacking order:
+    /// bases below derived parents, and source order within each placement. The owning
+    /// page still determines artwork placement, overrides and text.
+    pub fn shown_parent_artwork(&self, sr: SpreadRef) -> Vec<(usize, ShownParentItem<'_>)> {
+        let Some(spread) = self.spread(sr) else { return Vec::new() };
+        if spread.pages.len() <= 1 {
+            return self.shown_parent_items(sr, 0).into_iter().map(|shown| (0, shown)).collect();
+        }
+        let placement_key = |parent: usize, dx: f64| (parent, if dx == 0.0 { 0 } else { dx.to_bits() });
+        let root = |page: usize, linked: &[usize]| {
+            let mut r = page;
+            while linked[r] != r {
+                r = linked[r];
+            }
+            r
+        };
+        // A common placement links the destination pages and their visible inheritance chains.
+        // Use the placement itself, not whether it happens to have items on both pages.
+        let mut linked: Vec<_> = (0..spread.pages.len()).collect();
+        let mut first_page = HashMap::new();
+        for (page, pg) in spread.pages.iter().enumerate().filter(|(_, pg)| pg.show_parent_items) {
+            for (parent, source_page) in self.shown_parent_pages(sr, page) {
+                let dx = pg.x - self.parents[parent].pages[source_page].x;
+                let other = *first_page.entry(placement_key(parent, dx)).or_insert(page);
+                let a = root(page, &linked);
+                let b = root(other, &linked);
+                linked[a] = b;
+            }
+        }
+        let mut first_slot = HashMap::new();
+        let mut groups = HashMap::<usize, Vec<usize>>::new();
+        let mut artwork = Vec::new();
+        for page in 0..spread.pages.len() {
+            let group = root(page, &linked);
+            self.visit_shown_parent_items(sr, page, |parent, order, shown| {
+                let slot = artwork.len();
+                let placement = *first_slot.entry(placement_key(parent, shown.dx)).or_insert(slot);
+                groups.entry(group).or_default().push(slot);
+                artwork.push(((parent, placement, order), page, shown));
+            });
+        }
+        // Keep independent groups in their original slots. Within a linked group, each
+        // placement emits its items in source order, and a base placement must finish before
+        // its derived placements start. Among available items, prefer their original slots;
+        // unrelated branches must not be reordered just because their depths differ.
+        for slots in groups.values() {
+            let mut placements: Vec<Vec<usize>> = Vec::new();
+            let mut by_placement = HashMap::new();
+            let mut by_parent = HashMap::<usize, Vec<usize>>::new();
+            for &slot in slots {
+                let (parent, placement, _) = artwork[slot].0;
+                let node = *by_placement.entry(placement).or_insert_with(|| {
+                    let node = placements.len();
+                    placements.push(Vec::new());
+                    by_parent.entry(parent).or_default().push(node);
+                    node
+                });
+                placements[node].push(slot);
+            }
+            let mut pending = vec![0; placements.len()];
+            let mut dependents = vec![Vec::new(); placements.len()];
+            for (node, items) in placements.iter_mut().enumerate() {
+                items.sort_by_key(|&slot| artwork[slot].0.2);
+                let parent = artwork[items[0]].0.0;
+                for base in self.parent_chain(parent).into_iter().filter(|&base| base != parent) {
+                    for &before in by_parent.get(&base).into_iter().flatten() {
+                        pending[node] += 1;
+                        dependents[before].push(node);
+                    }
+                }
+            }
+            // The heap compares original slots, not depth. A following item becomes ready
+            // only after the preceding source item has been emitted.
+            let mut ready = std::collections::BinaryHeap::new();
+            let mut next = vec![0; placements.len()];
+            for (node, items) in placements.iter().enumerate() {
+                if pending[node] == 0 {
+                    ready.push(std::cmp::Reverse((items[0], node)));
+                }
+            }
+            let mut ordered = Vec::with_capacity(slots.len());
+            while let Some(std::cmp::Reverse((slot, node))) = ready.pop() {
+                ordered.push(artwork[slot]);
+                next[node] += 1;
+                if let Some(&slot) = placements[node].get(next[node]) {
+                    ready.push(std::cmp::Reverse((slot, node)));
+                } else {
+                    for &after in &dependents[node] {
+                        pending[after] -= 1;
+                        if pending[after] == 0 {
+                            ready.push(std::cmp::Reverse((placements[after][0], after)));
+                        }
+                    }
+                }
+            }
+            // A damaged parent cycle need not have a valid topological order. Keep the
+            // original artwork rather than dropping any items in that case.
+            if ordered.len() == slots.len() {
+                for (&slot, entry) in slots.iter().zip(ordered) {
+                    artwork[slot] = entry;
+                }
+            }
+        }
+        artwork.into_iter().map(|(_, page, shown)| (page, shown)).collect()
+    }
+
+    fn visit_shown_parent_items<'a>(&'a self, sr: SpreadRef, page: usize, mut visit: impl FnMut(usize, usize, ShownParentItem<'a>)) {
+        let Some(pg) = self.spread(sr).and_then(|sp| sp.pages.get(page)) else { return };
         if !pg.show_parent_items {
-            return Vec::new();
+            return;
         }
         let overridden = self.overridden_parent_items(sr, page);
-        let mut out = Vec::new();
         for (ppi, ppage) in self.shown_parent_pages(sr, page) {
             let Some(parent) = self.parents.get(ppi) else { continue };
             let Some(ppg) = parent.pages.get(ppage) else { continue };
             let dx = pg.x - ppg.x;
-            for it in &parent.items {
+            for (order, it) in parent.items.iter().enumerate() {
                 // Parent items belong to the parent page they sit on.
                 if parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppage) {
                     continue;
@@ -1344,10 +1456,9 @@ impl Document {
                 if overridden.contains(&it.id) {
                     continue;
                 }
-                out.push(ShownParentItem { item: it, dx });
+                visit(ppi, order, ShownParentItem { item: it, dx });
             }
         }
-        out
     }
 
     /// The parent items page `page` of spread `sr` leaves out because they are overridden: the
@@ -1885,6 +1996,60 @@ mod tests {
         assert!(d.parent_base_cycles(0, a));
         assert!(!d.parent_base_cycles(2, a));
         assert!(d.fix_parent_bases().is_empty());
+    }
+
+    #[test]
+    fn aligned_parent_artwork_keeps_the_base_behind_the_derived_parent() {
+        let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+        let a = d.parents[0].id;
+        let b = d.add_parent("B", "Derived", 1, 12.0, Margins::uniform(36.0));
+        base(&mut d, 1, Some(a));
+        d.apply_parent(&[1, 2], Some(b)).unwrap();
+        let lid = d.default_layer();
+        let mut frame = |parent, left, right| {
+            d.add_text_frame(SpreadRef::Parent(parent), designcraft_geom::Rect::new(left, 100.0, right, 200.0), lid, "", ParaFormat::default())
+                .unwrap()
+                .0
+        };
+        let a_right = frame(0, 600.0, 700.0);
+        let a_left = frame(0, 100.0, 300.0);
+        let b_left = frame(1, 200.0, 400.0);
+        let order = |d: &Document| {
+            d.shown_parent_artwork(SpreadRef::Doc(1)).into_iter().map(|(page, shown)| (page, shown.item.id, shown.dx)).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&d), vec![(1, a_right, 0.0), (0, a_left, 0.0), (0, b_left, 0.0)]);
+
+        Arc::make_mut(&mut d.parents[1]).pages[0].overridden.push(a_left);
+        assert_eq!(order(&d), vec![(1, a_right, 0.0), (0, b_left, 0.0)], "overriding one base object does not split the chain");
+    }
+
+    #[test]
+    fn aligned_parent_artwork_keeps_unrelated_derived_branches_in_page_order() {
+        let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+        let a = d.parents[0].id;
+        let x = d.add_parent("X", "Intermediate", 1, 0.0, Margins::uniform(36.0));
+        let c = d.add_parent("C", "Left", 1, 0.0, Margins::uniform(36.0));
+        let b = d.add_parent("B", "Right", 1, 0.0, Margins::uniform(36.0));
+        base(&mut d, 1, Some(a));
+        base(&mut d, 2, Some(x));
+        base(&mut d, 3, Some(a));
+        d.apply_parent(&[1], Some(c)).unwrap();
+        d.apply_parent(&[2], Some(b)).unwrap();
+        let lid = d.default_layer();
+        let mut frame = |parent, left, right| {
+            d.add_text_frame(SpreadRef::Parent(parent), designcraft_geom::Rect::new(left, 100.0, right, 200.0), lid, "", ParaFormat::default())
+                .unwrap()
+                .0
+        };
+        let c_left = frame(2, 460.0, 720.0);
+        let b_right = frame(3, 550.0, 850.0);
+        let order = |d: &Document| d.shown_parent_artwork(SpreadRef::Doc(1)).into_iter().map(|(_, shown)| shown.item.id).collect::<Vec<_>>();
+        assert_eq!(order(&d), vec![c_left, b_right], "a shared empty ancestor does not reorder unrelated overlapping branches");
+        let a_right = d
+            .add_text_frame(SpreadRef::Parent(0), designcraft_geom::Rect::new(600.0, 100.0, 800.0, 200.0), lid, "", ParaFormat::default())
+            .unwrap()
+            .0;
+        assert_eq!(order(&d), vec![a_right, c_left, b_right], "the common base precedes both derived branches");
     }
 
     /// Facing parents C ← B ← A (C based on B, B on A), one box on each right page. A page using

@@ -1384,6 +1384,38 @@ fn a_group_paints_a_member_whose_own_layer_is_hidden() {
     assert!(r > 230 && g > 230 && b > 230, "a top-level item on a hidden layer paints nothing, so the flag works: {r} {g} {b}");
 }
 
+#[test]
+fn facing_document_spread_keeps_parent_artwork_order_across_the_spine() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let parent = d.parents[0].id;
+    d.apply_parent(&[1, 2], Some(parent)).unwrap();
+    let lid = d.default_layer();
+    let back_id = designcraft_doc::ItemId(d.alloc());
+    let front_id = designcraft_doc::ItemId(d.alloc());
+    let back_rect = Rect::new(550.0, 100.0, 850.0, 200.0);
+    let front_rect = Rect::new(460.0, 110.0, 720.0, 190.0);
+    let mut back = Item::new(back_id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(back_rect));
+    back.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    let mut front = Item::new(front_id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(front_rect));
+    front.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    d.insert_item(SpreadRef::Parent(0), back, None).unwrap();
+    d.insert_item(SpreadRef::Parent(0), front, None).unwrap();
+    let render = |doc: &Document, spread: SpreadRef| {
+        let mut r = Renderer::new();
+        r.threads = 0;
+        r.render(doc, &Cache::new(), &[Placed { spread, xf: Affine::IDENTITY }], (1224, 400), Affine::IDENTITY, &RenderOptions::default())
+    };
+    let parent_before = render(&d, SpreadRef::Parent(0)).pixel(640, 150);
+    let page_before = render(&d, SpreadRef::Doc(1)).pixel(640, 150);
+    let moved = Rect::new(495.0, 110.0, 755.0, 190.0);
+    d.item_mut(front_id).unwrap().path = designcraft_geom::shapes::rectangle(moved);
+    let parent_after = render(&d, SpreadRef::Parent(0)).pixel(640, 150);
+    let page_after = render(&d, SpreadRef::Doc(1)).pixel(640, 150);
+    assert_eq!(parent_before, parent_after);
+    assert_eq!(parent_before, page_before, "inherited artwork keeps the source stack before the move");
+    assert_eq!(parent_after, page_after, "moving over the spine does not change the stack");
+}
+
 /// A note anchor in type on a path gets the same orange mark as in a text frame: at its place
 /// along the path and turned with it.
 #[test]
