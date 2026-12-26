@@ -326,6 +326,37 @@ mod tests {
         assert_eq!(first_char(&s, stories[1]), '4');
     }
 
+    #[test]
+    fn a_return_does_not_copy_start_at() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Mix"})).unwrap();
+        let sid = f["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 3, "focus": 3})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"listType": "numbers", "startAt": 3}})).unwrap();
+        s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+        s.execute("text.insert", &json!({"text": "x"})).unwrap();
+        let starts = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            d.story(designcraft_doc::StoryId(sid)).unwrap().paras.iter().map(|p| p.para.start_at).collect::<Vec<_>>()
+        };
+        assert_eq!(starts(&s), [Some(Some(3)), None]);
+        let d = &s.doc().unwrap().doc;
+        let cs = designcraft_compose::compose_story(d, designcraft_doc::StoryId(sid), &Default::default());
+        assert_eq!(digit(&cs.frames[0].lines[1].glyphs[0]), '4');
+        // A return before the text leaves an empty line: Start At stays with the text.
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+        assert_eq!(starts(&s), [None, Some(Some(3)), None]);
+        // Taking that return back leaves Start At on the text, by Backspace or by rejecting it.
+        s.execute("text.delete", &json!({})).unwrap();
+        assert_eq!(starts(&s), [Some(Some(3)), None]);
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+        s.execute("changes.rejectAll", &json!({})).unwrap();
+        assert_eq!(starts(&s), [Some(Some(3)), None]);
+    }
+
     /// A selection ending right after a return (the whole first paragraph, as a triple click selects
     /// it) applies the list to that paragraph only, and the button shows it pressed.
     #[test]
