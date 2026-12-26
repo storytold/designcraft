@@ -1589,13 +1589,28 @@ fn group_holds(it: &Item, id: ItemId, depth: usize) -> bool {
 /// reach the frame's text area wrap its text: one elsewhere on the spread would otherwise cost a
 /// narrow column its room (the 1.5 em minimum segment of `free_slots` applies once an object cuts
 /// the column).
-fn frame_wrap_exclusions(doc: &Document, sp: &designcraft_doc::Spread, item: &Item, inv: Affine, exclusions: &mut Vec<Exclusion>) {
+fn frame_wrap_exclusions(
+    doc: &Document,
+    sr: designcraft_doc::SpreadRef,
+    sp: &designcraft_doc::Spread,
+    item: &Item,
+    inv: Affine,
+    exclusions: &mut Vec<Exclusion>,
+) {
     let left = |x: f64| sp.page_at_x(x).and_then(|pi| sp.pages.get(pi)).is_some_and(|p| p.side == designcraft_doc::PageSide::Left);
     for other in &sp.items {
         if !layer_wraps_text(doc, other.layer) {
             continue;
         }
         wrap_obstacles(doc, other, Affine::IDENTITY, inv, item.id, &left, 0, exclusions);
+    }
+    // Parent items shown behind the pages wrap the text too, from where they are drawn.
+    for pi in 0..sp.pages.len() {
+        for shown in doc.shown_parent_items(sr, pi) {
+            if layer_wraps_text(doc, shown.item.layer) {
+                wrap_obstacles(doc, shown.item, Affine::translate((shown.dx, 0.0)), inv, item.id, &left, 0, exclusions);
+            }
+        }
     }
     let a = item.text_area();
     exclusions.retain(|e| {
@@ -1679,8 +1694,9 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         if !tf.options.ignore_wrap
             && loc.is_some()
             && let Some(sp) = spread
+            && let Some(sr) = spread_ref
         {
-            frame_wrap_exclusions(doc, sp, item, inv, &mut exclusions);
+            frame_wrap_exclusions(doc, sr, sp, item, inv, &mut exclusions);
         }
         let (page_name, page, side) = match (spread_ref, spread) {
             (Some(designcraft_doc::SpreadRef::Doc(si)), Some(sp)) => {

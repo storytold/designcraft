@@ -341,6 +341,34 @@ fn contour_and_bounding_box_wraps_clear_a_stroke_the_same_under_a_scale_of_one_a
 }
 
 #[test]
+fn wrap_on_a_parent_page_object_pushes_text_on_the_document_page() {
+    let (mut d, sid, _) = doc_with(&[LOREM; 2].join(" "), Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    // The object sits on the parent page the document page shows, at the frame's top left corner.
+    let shown = d.shown_parent_pages(SpreadRef::Doc(0), 0);
+    assert_eq!(shown.len(), 1);
+    let (ppi, ppage) = shown[0];
+    let px = d.parents[ppi].pages[ppage].x;
+    let rect = Rect::new(px, 0.0, px + 120.0, 60.0);
+    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.offsets = [0.0, 0.0, 6.0, 6.0];
+    let id = d.insert_item(SpreadRef::Parent(ppi), it, None).unwrap();
+    assert_eq!(d.shown_parent_items(SpreadRef::Doc(0), 0).len(), 1);
+    let x = d.spreads[0].pages[0].x;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let first = &cs.frames[0].lines[0];
+    assert!(first.x0 >= x + 126.0 - 1e-6, "{}", first.x0);
+    // The cached composition follows a change to the parent page object.
+    let cache = Cache::new();
+    let a = cache.get(&d, sid, None);
+    assert!(a.frames[0].lines[0].x0 >= x + 126.0 - 1e-6, "{}", a.frames[0].lines[0].x0);
+    d.item_mut(id).unwrap().wrap.mode = WrapMode::None;
+    let b = cache.get(&d, sid, None);
+    assert!(b.frames[0].lines[0].x0 < x + 1.0, "{}", b.frames[0].lines[0].x0);
+}
+
+#[test]
 fn scaled_text_frame_keeps_a_contour_wrap_offset_in_page_units() {
     let first_line = |mode, wrap_width| {
         let (mut d, sid, frame) = doc_with(LOREM, Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());

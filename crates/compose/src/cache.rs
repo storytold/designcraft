@@ -730,6 +730,23 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
                         keep.push(it.clone());
                     }
                 }
+                // So do the parent items shown on its pages, from where they are drawn.
+                for pi in 0..sp.pages.len() {
+                    for shown in doc.shown_parent_items(loc.spread, pi) {
+                        let mut wraps = false;
+                        shown.item.walk(&mut |i| wraps |= i.has_wrap());
+                        if !wraps {
+                            continue;
+                        }
+                        let Some(it) = doc.parents.iter().flat_map(|p| p.items.iter()).find(|a| std::ptr::eq(Arc::as_ptr(a), shown.item)) else {
+                            continue;
+                        };
+                        sig.push(Arc::as_ptr(it) as usize);
+                        sig.extend(bits(shown.dx));
+                        sig.push(usize::from(crate::layer_wraps_text(doc, it.layer)));
+                        keep.push(it.clone());
+                    }
+                }
                 sig.push(usize::MAX);
             }
         }
