@@ -1123,10 +1123,9 @@ mod move_pages_tests {
                         if let Some(to) = to {
                             p["to"] = json!(to);
                         }
-                        if s.execute("layout.pages.duplicateSpread", &p).is_err() {
-                            continue;
-                        }
                         let case = format!("{pages} pages, spread {spread}, atEnd {at_end}, to {to:?}");
+                        let done = s.execute("layout.pages.duplicateSpread", &p);
+                        assert!(done.is_ok(), "{case}: {done:?}");
                         let d = &s.doc().unwrap().doc;
                         for sp in &d.spreads {
                             for (pi, pg) in sp.pages.iter().enumerate().filter(|(_, pg)| !before.contains(&pg.id)) {
