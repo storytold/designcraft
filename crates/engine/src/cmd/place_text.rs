@@ -769,9 +769,7 @@ pub(super) fn place_text(
                     ns.direction = d.new_story_direction();
                     ns.frames = vec![fid];
                     d.stories.insert(sid, std::sync::Arc::new(ns));
-                    if let Some(it) = d.item_mut(fid) {
-                        it.content = Content::Text(designcraft_doc::TextFrame { story: sid, options: Default::default() });
-                    }
+                    d.replace_content(fid, Content::Text(designcraft_doc::TextFrame { story: sid, options: Default::default() }))?;
                     sid
                 }
                 None => return Err(bad("file.place", "no such frame")),

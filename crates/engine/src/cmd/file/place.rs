@@ -172,7 +172,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let id = if let Some(fid) = target_frame {
-            let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
+            let it = d.item(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
             let r = it.inner_bounds();
             // Over the graphic it replaces, so the frame's crop and zoom carry over; else fill the
             // frame proportionally once. Auto-Fit stays off, so resizing the frame crops.
@@ -181,7 +181,8 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
             let fill = Affine::translate((r.x0 + (r.width() - gw) / 2.0, r.y0 + (r.height() - gh) / 2.0)) * Affine::scale(k);
             let xf = in_place_of(it, (bw, bh)).unwrap_or(fill);
             validate_placement((bw, bh), r, xf, "file.place")?;
-            it.content = Content::Graphic(Graphic { color: color.clone(), ..replacing_graphic(it, aid, (bw, bh), xf) });
+            let content = Content::Graphic(Graphic { color: color.clone(), ..replacing_graphic(it, aid, (bw, bh), xf) });
+            d.replace_content(fid, content)?;
             fid
         } else {
             let sp = d.spread(spread).ok_or_else(|| bad("file.place", "no such spread"))?;
@@ -710,8 +711,9 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
             color: color.clone(),
         });
         let id = if let Some(fid) = frame {
-            let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
-            it.content = Content::Graphic(Graphic { color, ..replacing_graphic(it, aid, (nw, nh), xf) });
+            let it = d.item(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
+            let content = Content::Graphic(Graphic { color, ..replacing_graphic(it, aid, (nw, nh), xf) });
+            d.replace_content(fid, content)?;
             fid
         } else {
             let id = ItemId(d.alloc());

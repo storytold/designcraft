@@ -703,12 +703,17 @@ fn inline_image(
     Some(AnchoredObject::new(it, AnchorPosition::default()))
 }
 
+/// Put `content` into the frame a field fills, in place of what the template had there.
+fn fill_frame(doc: &mut designcraft_doc::Document, item: ItemId, content: Content, field: &str, record: u32, report: &mut FillReport) {
+    if let Err(error) = doc.replace_content(item, content) {
+        report.warnings.push(format!("Record {record}, field {field}: {error}."));
+    }
+}
+
 fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, cell: &str, record: u32, sources: &Sources, report: &mut FillReport) {
     let options = sources.options;
     let Some(image) = load_image(cell, sources) else {
-        if let Some(it) = doc.item_mut(item) {
-            it.content = Content::Unassigned;
-        }
+        fill_frame(doc, item, Content::Unassigned, field, record, report);
         report_missing(report, record, field, cell);
         return;
     };
@@ -746,17 +751,13 @@ fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, c
     }
     // Reject geometry that cannot be represented before an asset is allocated for it.
     if super::super::file::validate_placement((nw, nh), inner, g.xf, "data.merge").is_err() {
-        if let Some(it) = doc.item_mut(item) {
-            it.content = Content::Unassigned;
-        }
+        fill_frame(doc, item, Content::Unassigned, field, record, report);
         report.missing.push(MissingImage { record, field: field.to_string(), path: cell.to_string() });
         report.warnings.push(format!("Record {record}, field {field}: image {cell} exceeds finite geometry limits."));
         return;
     }
     g.asset = add_image_asset(doc, image, field, options);
-    if let Some(it) = doc.item_mut(item) {
-        it.content = Content::Graphic(g);
-    }
+    fill_frame(doc, item, Content::Graphic(g), field, record, report);
 }
 
 fn place_qr(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, cell: &str, record: u32, report: &mut FillReport) {
@@ -776,9 +777,7 @@ fn place_qr(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, cell
     let mut code = Item::new(id, it.layer, Shape::Path, path);
     code.fill = Fill::swatch(designcraft_color::swatch::BLACK);
     code.alt_text = format!("QR code: {cell}");
-    if let Some(frame) = doc.item_mut(item) {
-        frame.content = Content::Group { items: vec![Arc::new(code)] };
-    }
+    fill_frame(doc, item, Content::Group { items: vec![Arc::new(code)] }, field, record, report);
 }
 
 fn fitting_of(s: &str) -> Fitting {

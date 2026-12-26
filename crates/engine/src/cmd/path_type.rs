@@ -91,11 +91,10 @@ fn path_options(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(pt) = tf.options.path.as_mut() else { return Err(bad("type.pathOptions", "not type on a path")) };
         if delete {
             let sid = tf.story;
-            it.content = Content::Unassigned;
             if d.story(sid).is_some_and(|st| st.frames.len() == 1) {
                 d.story_element_to_item(sid, id);
             }
-            d.stories.remove(&sid);
+            d.replace_content(id, Content::Unassigned)?;
             sel.text = None;
             return Ok(json!({"deleted": true}));
         }

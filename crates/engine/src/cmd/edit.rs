@@ -1538,8 +1538,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
                 Arc::new(k)
             })
             .collect();
-        let it = d.item_mut(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
-        it.content = designcraft_doc::Content::Group { items: kids };
+        d.replace_content(target, designcraft_doc::Content::Group { items: kids })?;
         *sel = Selection::items(vec![target]);
         Ok(super::object::with_dropped_actions(json!({"id": target.0, "items": new.len()}), &copy))
     })
