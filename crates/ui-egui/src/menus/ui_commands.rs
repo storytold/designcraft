@@ -380,6 +380,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.newCellStyle", "New Cell Style…", None, "{} — the New Cell Style dialog"),
     ("app.newTableStyle", "New Table Style…", None, "{} — the New Table Style dialog"),
     ("app.insertCurrentPageNumber", "Current Page Number", Some("Cmd+Alt+Shift+N"), "{} — the Current Page Number marker at the insertion point"),
+    ("app.insertPageBreak", "Page Break", Some("Cmd+Shift+Enter"), "{} — insert a page break in the selected text"),
     ("app.insertEmSpace", "Em Space", Some("Cmd+Shift+M"), "{} — an em space at the insertion point"),
     ("app.insertEnSpace", "En Space", Some("Cmd+Shift+N"), "{} — an en space at the insertion point"),
     ("app.insertIndentToHere", "Indent to Here", Some("Cmd+\\"), "{} — an Indent to Here character in the selected text"),

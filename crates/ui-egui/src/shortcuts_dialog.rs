@@ -403,6 +403,16 @@ mod tests {
     }
 
     #[test]
+    fn page_break_is_listed_in_keyboard_shortcuts() {
+        let mut h = opened();
+        let page_break = row(&mut h, "Page Break");
+        assert!(has_part(&h, &page_break));
+        // Text is a shortcut context, not a Show-list panel.
+        let page_break_command = h.state().keymap.bindable(&CommandRef::new("app.insertPageBreak")).unwrap();
+        assert!(page_break_command.scope.is_app());
+    }
+
+    #[test]
     fn a_recorded_chord_runs_nothing_changes_the_menus_at_once_and_ok_keeps_a_custom_set() {
         let mut h = opened();
         let quick_apply = row(&mut h, "Quick Apply…");

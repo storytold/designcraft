@@ -380,6 +380,14 @@ fn board_defs(lang: &str, styles: Option<&[(QuickType, Vec<String>); 5]>, keymap
         // the rail's tools and the palette's rows show them, and the app's keymap dispatches them.
         let mut def = def.clone();
         def.defaults = keymap.bindings(&def.command);
+        if def.command.id == "app.insertPageBreak" {
+            // The board displays the shortcut but the app handles its Text-scoped dispatch.
+            for binding in &mut def.defaults {
+                if binding.scope.as_ref().is_some_and(|scope| scope.as_str() == crate::keys::TEXT_CONTEXT) {
+                    binding.scope = None;
+                }
+            }
+        }
         def.label = crate::i18n::tr(lang, &def.label).to_owned();
         if let Some(icon) =
             designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| Some(t.id) == tool).and_then(|t| crate::icons::registered(t.icon))
