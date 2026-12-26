@@ -277,6 +277,12 @@ pub(crate) fn with_test_turkish_catalog(catalog: Option<&'static SharedCatalog>,
     f();
 }
 
+/// The shared Hungarian catalog fills gaps without changing existing DesignCraft wording.
+fn hungarian_shared<'a>(context: &str, source: &'a str) -> Option<&'a str> {
+    static HUNGARIAN: OnceLock<SharedCatalog> = OnceLock::new();
+    HUNGARIAN.get_or_init(|| SharedCatalog::new(CRAFT_I18N, "hu")).get_context(source, context)
+}
+
 /// Looks up a label in lazily cached language tables, using the shared table where supported.
 /// Unknown languages and missing keys keep the source text; `tr` also handles blank entries.
 fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
@@ -295,7 +301,7 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     static GEORGIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static HUNGARIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     if lang == "hu" {
-        return HUNGARIAN.get_or_init(|| hu::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return HUNGARIAN.get_or_init(|| hu::TABLE.iter().copied().collect()).get(s).copied().or_else(|| hungarian_shared("", s)).unwrap_or(s);
     }
     if lang == "ar" {
         return ARABIC.get_or_init(|| ar::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
@@ -379,6 +385,12 @@ pub fn tr_context<'a>(lang: &str, s: &'a str, context: &str) -> &'a str {
     };
     let written = |text: &&str| !text.trim().is_empty();
     if let Some(text) = contexts.iter().find(|(key, scope, _)| *key == s && *scope == context).map(|(_, _, text)| *text).filter(written) {
+        return text;
+    }
+    if lang == "hu"
+        && !context.is_empty()
+        && let Some(text) = hungarian_shared(context, s)
+    {
         return text;
     }
     if let Some(c) = column(lang)

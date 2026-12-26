@@ -550,3 +550,88 @@ fn czech_counts_use_the_plural_form_for_the_number() {
     // A noun without plural forms keeps the plain translation.
     assert_eq!(count_label("cs", "a new noun", 3), "3 a new noun");
 }
+
+/// A build with the shared catalog must use it on the rendered surfaces; a build without
+/// it still shows the English caption and preserves the existing Hungarian interface.
+#[test]
+fn hungarian_followup_captions_reach_rendered_surfaces() {
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    let (catalog, _) = craft_i18n::I18n::new(CRAFT_I18N, &["hu"]);
+    let hu = catalog.from_code("hu");
+    let caption = |source| hu.and_then(|lang| catalog.get(lang, "", source)).unwrap_or(source);
+    // Each of the moved captions must resolve through the same public lookup used by the UI.
+    for source in [
+        "Open Recent",
+        "Open Recent File",
+        "Clear Recent Files",
+        "Recent Files",
+        "Recent files",
+        "Check for Updates…",
+        "Settings…",
+        "Services",
+        "Hide DesignCraft",
+        "Show All",
+        "DesignCraft page",
+        "Close Tab Group",
+        "Minimize",
+        "Collapse to Icons",
+        "Origin:",
+        "Kerning/Tracking:",
+        "Kerning/Tracking Step",
+        "Separations",
+        "Ink Limit",
+        "Shows the plates the exported PDF prints.",
+        "Separating…",
+        "All Inks",
+        "not separated",
+    ] {
+        let expected = caption(source);
+        if std::env::var_os("DESIGNCRAFT_REQUIRE_HU_FOLLOWUP").is_some() {
+            assert_ne!(expected, source, "missing paired catalog row: {source}");
+        }
+        assert_eq!(tr("hu", source), expected, "{source}");
+        assert_eq!(tr("", source), source);
+    }
+    assert_eq!(tr("hu", "File"), "Fájl");
+
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "hu".into();
+    app.session.prefs.note_recent_file("/nonexistent/hu-followup/próba.designcraft");
+    let mut h = crate::test_window::open(app, egui::vec2(1500.0, 1000.0));
+    h.state_mut().app.session.close_document(0);
+    h.run_steps(4);
+    let save = |h: &mut egui_kittest::Harness<'_, crate::test_window::Window>, name: &str| {
+        if let Some(dir) = std::env::var_os("DESIGNCRAFT_HU_FOLLOWUP_SHOTS") {
+            h.render().unwrap().save(std::path::Path::new(&dir).join(name)).unwrap();
+        }
+    };
+    for source in ["Recent files", "DesignCraft page"] {
+        let label = caption(source);
+        assert!(h.query_by_label(label).is_some(), "{label}");
+        if label != source {
+            assert!(h.query_by_label(source).is_none(), "{source}");
+        }
+    }
+    save(&mut h, "hu-followup-start.png");
+
+    h.state_mut().app.run("app.preferences", json!({})).unwrap();
+    h.state_mut().app.ui.dialog.as_mut().unwrap().fields.insert("section".into(), json!("units"));
+    h.run_steps(4);
+    for source in ["Origin:", "Kerning/Tracking:"] {
+        let label = caption(source);
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
+    save(&mut h, "hu-followup-preferences.png");
+
+    crate::dialogs::cancel(&mut h.state_mut().app);
+    h.state_mut().app.run("file.new", json!({})).unwrap();
+    h.state_mut().app.run("window.panel.activate", json!({"panel":"separations"})).unwrap();
+    h.run_steps(4);
+    for source in ["Separations", "Ink Limit", "Shows the plates the exported PDF prints."] {
+        let label = caption(source);
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
+    save(&mut h, "hu-followup-separations.png");
+}
