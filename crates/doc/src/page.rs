@@ -21,6 +21,47 @@ impl Margins {
     pub fn uniform(v: f64) -> Self {
         Margins { top: v, bottom: v, inside: v, outside: v }
     }
+
+    /// Whether all four margins are finite, non-negative, and leave a usable interior inside
+    /// `width × height`.
+    pub fn fits(&self, width: f64, height: f64) -> bool {
+        [self.top, self.bottom, self.inside, self.outside].iter().all(|v| v.is_finite() && *v >= 0.0)
+            && self.top + self.bottom < height - 1e-6
+            && self.inside + self.outside < width - 1e-6
+    }
+
+    /// Scale one opposite margin pair to fit strictly inside `new_dim` when non-finite or overflowing.
+    pub fn fit_axis(a: &mut f64, b: &mut f64, old_dim: f64, new_dim: f64) {
+        let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let (ca, cb) = (clean(*a), clean(*b));
+        if !new_dim.is_finite() || new_dim <= 0.0 {
+            *a = ca;
+            *b = cb;
+            return;
+        }
+        let sum = ca + cb;
+        if !a.is_finite() || !b.is_finite() || sum >= new_dim - 1e-6 {
+            let ratio = if old_dim.is_finite() && old_dim > 1e-6 { new_dim / old_dim } else { 0.0 };
+            let factor = if sum <= 1e-6 {
+                0.0
+            } else if ratio > 0.0 && sum * ratio < new_dim - 1e-6 {
+                ratio
+            } else {
+                ((new_dim - 1e-6).max(0.0) * 0.5) / sum
+            };
+            *a = ca * factor;
+            *b = cb * factor;
+        }
+    }
+
+    /// Return a copy of `self` with any overflowing axis scaled to fit inside `new_w × new_h`
+    /// (preserving ratio to `old_w × old_h` when possible). Axes that already fit are unchanged.
+    pub fn fitted_to(&self, old_w: f64, old_h: f64, new_w: f64, new_h: f64) -> Self {
+        let mut m = *self;
+        Self::fit_axis(&mut m.inside, &mut m.outside, old_w, new_w);
+        Self::fit_axis(&mut m.top, &mut m.bottom, old_h, new_h);
+        m
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +152,39 @@ impl Columns {
     pub fn mirrored(&self, margin_width: f64) -> Columns {
         let positions = self.valid_positions(margin_width).map(|p| p.iter().rev().map(|&v| inside(margin_width - v, margin_width)).collect());
         Columns { count: self.count, gutter: self.gutter, positions }
+    }
+
+    /// Scale custom column positions from a margin box `width_before` wide to one `width` wide.
+    /// Positions that are invalid for `width_before` or cannot scale into a valid set for `width`
+    /// clear back to `None` (evenly spaced).
+    pub fn scale_positions(&mut self, width_before: f64, width: f64) {
+        if self.positions.is_none() {
+            return;
+        }
+        if self.valid_positions(width_before).is_none() {
+            self.positions = None;
+            return;
+        }
+        if (width - width_before).abs() <= COLUMN_POSITION_TOLERANCE && self.valid_positions(width).is_some() {
+            return;
+        }
+        let factor = width / width_before;
+        if factor.is_finite()
+            && factor > 0.0
+            && let Some(positions) = self.positions.as_mut()
+        {
+            positions.iter_mut().for_each(|p| *p *= factor);
+            // The ends sit exactly on the margins whatever the rounding.
+            if let Some(first) = positions.first_mut() {
+                *first = 0.0;
+            }
+            if let Some(last) = positions.last_mut() {
+                *last = width;
+            }
+        }
+        if self.valid_positions(width).is_none() {
+            self.positions = None;
+        }
     }
 }
 

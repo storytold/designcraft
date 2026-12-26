@@ -727,6 +727,14 @@ pub struct DocSettings {
     /// Bleed: top, bottom, inside, outside.
     pub bleed: [f64; 4],
     pub slug: [f64; 4],
+    /// Document default margins (New Document, Document Setup, new parents). `None` in files
+    /// saved before this field existed; populated on load or resolved from the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margins: Option<Margins>,
+    /// Document default columns (New Document, new parents). `None` in files saved before this
+    /// field existed; populated on load or resolved from the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Columns>,
     pub horizontal_units: Unit,
     pub vertical_units: Unit,
     pub baseline_grid: BaselineGrid,
@@ -949,6 +957,8 @@ impl Default for DocSettings {
             primary_text_frame: false,
             bleed: [0.0; 4],
             slug: [0.0; 4],
+            margins: None,
+            columns: None,
             horizontal_units: Unit::Picas,
             vertical_units: Unit::Picas,
             baseline_grid: BaselineGrid::default(),
@@ -2134,6 +2144,16 @@ impl Document {
 
     /// Validate structural invariants (ids unique, threads consistent, stories well-formed).
     pub fn check(&self) -> Result<()> {
+        if let Some(m) = self.settings.margins
+            && ![m.top, m.bottom, m.inside, m.outside].iter().all(|v| v.is_finite() && *v >= 0.0)
+        {
+            return Err(DocError::Invalid("invalid document default margins".into()));
+        }
+        if let Some(c) = &self.settings.columns
+            && (!(1..=MAX_COLUMNS).contains(&c.count) || !c.gutter.is_finite() || c.gutter < 0.0)
+        {
+            return Err(DocError::Invalid("invalid document default columns".into()));
+        }
         for f in &self.styles.composite_fonts {
             if f.entries.iter().any(|e| {
                 ![e.relative_size, e.horizontal_scale, e.vertical_scale].iter().all(|v| v.is_finite() && *v > 0.0) || !e.baseline_shift.is_finite()

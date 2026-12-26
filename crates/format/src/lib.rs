@@ -134,6 +134,7 @@ pub fn load_with_renamed_cells(bytes: &[u8]) -> Result<(Document, Vec<Arc<Story>
     doc.merge_duplicate_assets();
     doc.drop_legacy_graphic_frame_stroke();
     doc.mark_differing_margins_local();
+    doc.init_default_margins();
     doc.renumber_duplicate_items();
     doc.repair_table_ids();
     let renamed = doc.settle_read_cell_styles();
