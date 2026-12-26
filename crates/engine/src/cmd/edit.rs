@@ -255,7 +255,7 @@ pub(crate) fn adopt_text(
     designcraft_doc::remap_story_assets(slice, &map);
     let landing = TableLanding::begin(d, src, &Copied { slice: Some(slice), ..Default::default() });
     d.adopt_anchored_from(slice, src);
-    let adopted = d.adopt_text_styles_and_swatches(src, slice)?;
+    let adopted = d.adopt_text_styles_and_swatches(src, slice, &landing.styles_before(d))?;
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
     let stories: Vec<designcraft_doc::StoryId> = d.anchored_stories(slice).into_keys().collect();
     Ok(landing.settle(d, adopted, Some((slice, top)), stories))
@@ -332,7 +332,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 }
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
-                let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh)?;
+                let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh, &landing.styles_before(d))?;
                 super::style::drop_adopted_taken_shortcuts(d, &adopted);
                 landing.settle(d, adopted, None, stories.values().copied());
                 let copies = fresh.clone();

@@ -544,3 +544,60 @@ fn a_pasted_hidden_condition_does_not_hide_text_here_that_already_names_it() {
         assert_eq!(d.conditions_hide(&["Answers".to_string()]), !named, "named here: {named}");
     }
 }
+
+/// The paragraph style "Answer text", under the condition "Answers".
+fn answer_style() -> designcraft_doc::ParagraphStyle {
+    let chars = designcraft_doc::CharAttrs { conditions: answers(), ..Default::default() };
+    designcraft_doc::ParagraphStyle {
+        name: "Answer text".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars,
+        shortcut: String::new(),
+    }
+}
+
+/// A hidden condition of the paragraph style a pasted table's cell style names comes hidden, also
+/// where the pasted text is under it itself: that style came with the table, so it is no use of the
+/// name here. A style of that name here before the paste is one, and the condition comes shown.
+#[test]
+fn a_pasted_table_brings_the_hidden_condition_of_its_cell_style_hidden() {
+    for (object, caret) in [(false, true), (true, true), (true, false)] {
+        for (tagged, here) in [(false, false), (true, false), (true, true)] {
+            let (mut s, to) = conditional_copy(object, |s, story| {
+                s.execute("text.select", &json!({"story": story.0, "anchor": 9, "focus": 9})).unwrap();
+                s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+                s.edit(|d, _| {
+                    let cell =
+                        designcraft_doc::CellStyle { name: "Answer cell".into(), paragraph_style: Some("Answer text".into()), ..Default::default() };
+                    let styles = d.styles_mut();
+                    styles.paragraph.push(answer_style());
+                    styles.cell.push(cell);
+                    let table = d.story_mut(story).unwrap().tables.values_mut().next().unwrap();
+                    std::sync::Arc::make_mut(table).cells[0].set_style("Answer cell", true);
+                    Ok(())
+                })
+                .unwrap();
+                if tagged {
+                    tag_text(s, story);
+                }
+            });
+            if here {
+                s.edit(|d, _| {
+                    d.styles_mut().paragraph.push(answer_style());
+                    Ok(())
+                })
+                .unwrap();
+            }
+            if caret {
+                s.execute("text.select", &json!({"story": to.0, "anchor": 1, "focus": 1})).unwrap();
+            }
+            s.execute("edit.paste", &json!({})).unwrap();
+            let d = &s.doc().unwrap().doc;
+            let at = format!("object: {object}, at a caret: {caret}, on the text too: {tagged}, style here: {here}");
+            assert!(d.styles.para("Answer text").is_some(), "{at}");
+            assert_eq!(d.conditions.iter().map(|c| (c.name.as_str(), c.visible)).collect::<Vec<_>>(), [("Answers", here)], "{at}");
+        }
+    }
+}
