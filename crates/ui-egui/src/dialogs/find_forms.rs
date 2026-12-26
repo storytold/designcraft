@@ -642,6 +642,9 @@ fn find_font(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         if !d.s("error").is_empty() {
             line(ui, &d.s("error"));
         }
+        if missing_count > 0 {
+            Text::new(tr("Drop font files on the window to use them with this document until DesignCraft quits.")).role(TypeRole::Caption).show(ui);
+        }
         // In a browser, which can't look beside the file: the package folder (or its Document Fonts folder) brings the
         // document's own fonts, as opening it on the desktop does.
         if missing_count > 0
@@ -952,6 +955,15 @@ mod tests {
         kit::click(&mut h, BUTTON, BUTTON_LABEL, 0);
         assert_eq!(*asked.lock().unwrap(), ["folder:documentFonts"]);
         assert_eq!(kit::draft(&h).s("error"), "", "the request went out");
+    }
+
+    /// While fonts are missing, Find Font says font files dropped on the window serve this document.
+    #[test]
+    fn find_font_says_dropped_fonts_serve_the_document_while_fonts_are_missing() {
+        const HINT: &str = "Drop font files on the window to use them with this document until DesignCraft quits.";
+        let fonts = |missing: bool| json!({"_fonts": [{"family": "Gone Family", "style": "Regular", "missing": missing}]});
+        assert!(kit::shows(&open(app_with_text(), "findFont", fonts(true)), HINT));
+        assert!(!kit::shows(&open(app_with_text(), "findFont", fonts(false)), HINT), "nothing is missing");
     }
 
     #[test]
