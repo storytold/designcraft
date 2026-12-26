@@ -945,6 +945,96 @@ fn link_status_relink_update_embed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An image with no link and no data (an import that found no image data for it) is missing, as
+/// Preflight reports it, not embedded: there is nothing in the document to show.
+#[test]
+fn an_unlinked_image_without_data_is_missing() {
+    let empty = designcraft_doc::Asset { mime: "image/png".into(), ..Default::default() };
+    assert!(empty.link.is_none() && empty.data.is_empty());
+    assert_eq!(status_cached(&empty, None, &mut Default::default()), "missing");
+    let embedded =
+        designcraft_doc::Asset { mime: "image/png".into(), data: designcraft_doc::AssetData::embedded(vec![1, 2, 3]), ..Default::default() };
+    assert_eq!(status_cached(&embedded, None, &mut Default::default()), "embedded");
+}
+
+/// A document with one placed PNG that Embed made the document's own copy (it keeps its link
+/// record and hash), then changed by `edit`.
+#[cfg(not(target_arch = "wasm32"))]
+fn embedded_copy_changed(tag: &str, edit: impl FnOnce(&mut designcraft_doc::Asset)) -> (Session, AssetId) {
+    let dir = TempDir(std::env::temp_dir().join(format!("dc-link-{tag}-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("a.png");
+    std::fs::write(&path, png(10, 10)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy(), "x": 72, "y": 72})).unwrap()["asset"].as_u64().unwrap());
+    s.execute("links.embed", &json!({"asset": id.0})).unwrap();
+    let st = s.doc_mut().unwrap();
+    let mut d = (*st.doc).clone();
+    edit(Arc::make_mut(d.assets.get_mut(&id).unwrap()));
+    st.doc = Arc::new(d);
+    (s, id)
+}
+
+/// The Links panel's preview, which reads no file, names an unlinked image without data missing
+/// too, as the full check does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_preview_names_an_unlinked_image_without_data_missing() {
+    let (s, id) = embedded_copy_changed("empty-preview", |a| {
+        a.link = None;
+        a.link_hash = None;
+        a.data = designcraft_doc::AssetData::embedded(vec![]);
+    });
+    let st = s.doc().unwrap();
+    let a = &st.doc.assets[&id];
+    assert!(a.link.is_none() && a.data.is_empty() && !a.auto_embedded, "an unlinked image without data");
+    let rows = preview_document_links(&st.doc, &s.cache, None);
+    let row = rows.iter().find(|r| r["asset"] == id.0).unwrap();
+    assert_eq!(row["status"], "missing");
+    assert_eq!(status_cached(a, None, &mut Default::default()), row["status"], "the full check agrees with the preview");
+}
+
+/// An embedded copy with data whose kept link record is refused (here a relative path in a
+/// document that has no file) stays embedded in the preview, as the full check reports it: the
+/// row must not flip from missing to embedded when the background check answers.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_preview_keeps_an_embedded_copy_with_a_refused_link_embedded() {
+    let (s, id) = embedded_copy_changed("refused-preview", |a| a.link = Some("a.png".into()));
+    let st = s.doc().unwrap();
+    let a = &st.doc.assets[&id];
+    assert!(!a.data.is_empty() && a.link_hash.is_some(), "an embedded copy that keeps its link record");
+    let rows = preview_document_links(&st.doc, &s.cache, None);
+    let row = rows.iter().find(|r| r["asset"] == id.0).unwrap();
+    assert!(!row["refused"].is_null(), "the link is refused: {row}");
+    assert_eq!(row["status"], "embedded");
+    assert_eq!(status_cached(a, None, &mut Default::default()), row["status"], "the full check agrees with the preview");
+}
+
+/// A linked graphic whose record holds no bytes goes by its file, not by the empty record: with
+/// the file there it is modified, so Update reads it, not missing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_image_with_an_empty_record_goes_by_its_file() {
+    let dir = TempDir(std::env::temp_dir().join(format!("dc-link-empty-linked-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("a.png");
+    std::fs::write(&path, png(10, 10)).unwrap();
+    let mut a = designcraft_doc::Asset {
+        mime: "image/png".into(),
+        link: Some(path.to_string_lossy().into_owned()),
+        storage: Storage::Linked,
+        link_fingerprint: Some(Fingerprint { size: 0, mtime: 0 }),
+        ..Default::default()
+    };
+    a.data = designcraft_doc::AssetData::linked(designcraft_doc::LinkedSource::of(&a, None).unwrap());
+    assert!(a.data.is_empty());
+    assert_eq!(status_cached(&a, None, &mut Default::default()), "modified");
+}
+
 /// A temporary folder, removed when dropped.
 #[cfg(not(target_arch = "wasm32"))]
 struct TempDir(std::path::PathBuf);

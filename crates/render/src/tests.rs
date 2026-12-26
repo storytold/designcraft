@@ -1462,3 +1462,97 @@ fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
     let plain = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
     assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }
+
+/// A document with a black box at (100, 100)–(200, 200) and a graphic of `asset` covering it.
+fn graphic_over_black(mut asset: designcraft_doc::Asset) -> Document {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let at = Rect::new(100.0, 100.0, 200.0, 200.0);
+    let back = designcraft_doc::ItemId(d.alloc());
+    let mut it = Item::new(back, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(at));
+    it.fill = designcraft_doc::Fill::swatch(designcraft_color::swatch::BLACK);
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let aid = designcraft_doc::AssetId(d.alloc());
+    asset.id = aid;
+    d.assets.insert(aid, Arc::new(asset));
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(at));
+    it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        layer_options: None,
+        asset: aid,
+        size: (100.0, 100.0),
+        xf: Affine::translate((100.0, 100.0)),
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+        color: None,
+        transparency: Default::default(),
+    });
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    d
+}
+
+/// The pixel at (x, y) of page 1 of `d`, on screen (`missing_graphics`) or in output.
+fn graphic_pixel(d: &Document, missing_graphics: bool, x: u32, y: u32) -> [u8; 4] {
+    let mut r = Renderer::new();
+    r.threads = 0;
+    r.render_page(d, &Cache::new(), 0, 1.0, false, &RenderOptions { missing_graphics, ..Default::default() }).unwrap().pixel(x, y)
+}
+
+/// A placed graphic that can't be drawn (no data, or data that doesn't decode) shows on screen as
+/// a grey box with a cross that hides what's behind it, as InDesign's box without a preview does;
+/// output draws nothing there.
+#[test]
+fn undrawable_graphics_show_a_grey_box_on_screen_only() {
+    for data in [Vec::new(), b"not an image".to_vec()] {
+        let d = graphic_over_black(designcraft_doc::Asset {
+            name: "image".into(),
+            mime: "image/png".into(),
+            data: designcraft_doc::AssetData::embedded(data),
+            ..Default::default()
+        });
+        // Off the cross's diagonals, and the paper beside the box.
+        let screen = graphic_pixel(&d, true, 130, 150);
+        let output = graphic_pixel(&d, false, 130, 150);
+        let paper = graphic_pixel(&d, true, 50, 50);
+        assert!(output[0] < 80, "output shows the black box behind: {output:?}");
+        assert!(screen[0] > output[0] + 60 && screen[0] < paper[0], "a grey box on screen, between black and paper: {screen:?}");
+        assert!(screen[0] == screen[1] && screen[1] == screen[2], "grey: {screen:?}");
+        // The cross runs corner to corner, darker than the box.
+        let cross = graphic_pixel(&d, true, 150, 150);
+        assert!(cross[0] < screen[0], "the cross: {cross:?} on {screen:?}");
+    }
+}
+
+/// An asset without data of its own still draws its stored preview, on screen and in output: the
+/// grey box is for a graphic with nothing to show.
+#[test]
+fn a_graphic_without_data_draws_its_proxy() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let d = graphic_over_black(designcraft_doc::Asset {
+        name: "image".into(),
+        mime: "image/png".into(),
+        pixels: Some((4, 4)),
+        proxy: Some(designcraft_doc::Proxy { mime: "image/png".into(), pixels: (4, 4), data: designcraft_doc::AssetData::embedded(png) }),
+        ..Default::default()
+    });
+    for missing in [false, true] {
+        let p = graphic_pixel(&d, missing, 130, 150);
+        assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "the red proxy (missing_graphics: {missing}): {p:?}");
+    }
+}
+
+/// A video or sound without data keeps its dark media frame, on screen and in output.
+#[test]
+fn media_without_data_keeps_its_frame() {
+    let d = graphic_over_black(designcraft_doc::Asset { name: "clip".into(), mime: "video/mp4".into(), ..Default::default() });
+    let box_ = graphic_over_black(designcraft_doc::Asset { name: "image".into(), mime: "image/png".into(), ..Default::default() });
+    let frame = graphic_pixel(&d, false, 110, 110);
+    assert_eq!(graphic_pixel(&d, true, 110, 110), frame, "the same frame on screen as in output");
+    assert_ne!(frame, graphic_pixel(&box_, false, 110, 110), "the frame is drawn in output, over the black box");
+    assert_ne!(frame, graphic_pixel(&box_, true, 110, 110), "and it isn't the grey box");
+}
