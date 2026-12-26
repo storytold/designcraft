@@ -2833,10 +2833,44 @@ fn every_menu_entry_is_a_command() {
     assert!(all.iter().any(|(l, id, _)| l == "Fill Frame Proportionally" && id == "fit.fillFrameProportionally"));
 }
 
+/// The right-click menu for text has Go to Footnote Reference while the caret is in footnote text and Go to Endnote
+/// Reference while it is in endnote text in the endnote frame, and neither in body text.
+#[test]
+fn the_text_menu_goes_back_to_a_notes_reference_only_from_the_note() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", serde_json::json!({"pages": 1})).unwrap();
+    let r = app.run("frame.create", serde_json::json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+    let body = r["story"].as_u64().unwrap();
+    let rows = |app: &DesignApp| {
+        let entries = context_entries(app, ContextMenu::Text);
+        (entries.contains(&"cmd:footnote.goToReference"), entries.contains(&"cmd:endnote.goToReference"))
+    };
+    app.run("text.select", serde_json::json!({"story": body, "anchor": 5, "focus": 5})).unwrap();
+    assert_eq!(rows(&app), (false, false), "body text");
+    // Insert Footnote and Insert Endnote put the caret in the new note's text.
+    app.run("footnote.insert", serde_json::json!({"text": "A footnote."})).unwrap();
+    assert_eq!(rows(&app), (true, false), "footnote text");
+    app.run("footnote.goToReference", serde_json::json!({})).unwrap();
+    app.run("endnote.insert", serde_json::json!({})).unwrap();
+    app.run("text.insert", serde_json::json!({"text": "An endnote."})).unwrap();
+    assert_eq!(rows(&app), (false, true), "endnote text");
+    app.run("endnote.goToReference", serde_json::json!({})).unwrap();
+    assert_eq!(rows(&app), (false, false), "back in the body text");
+}
+
 #[test]
 fn context_menus_hold_commands_and_menu_bar_submenus() {
     let tree = menu_tree();
-    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_GRAPHIC, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
+    for entries in [
+        CONTEXT_OBJECT,
+        CONTEXT_FITTING,
+        CONTEXT_GRAPHIC,
+        CONTEXT_OBJECT_TAIL,
+        CONTEXT_TEXT_FRAME,
+        CONTEXT_TEXT,
+        CONTEXT_NOTE_REFERENCES,
+        CONTEXT_CANVAS,
+    ] {
         for path in entries.iter().filter_map(|e| e.strip_prefix("menu:")) {
             assert!(menu_bar_submenu(&tree, path).is_some(), "no menu bar submenu {path}");
         }

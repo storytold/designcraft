@@ -475,6 +475,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Document Footnote Options…", "Alternativ för dokumentets fotnoter…"),
     ("Insert Footnote", "Infoga fotnot"),
     ("Go to Footnote Reference", "Gå till fotnotsreferens"),
+    ("Go to Endnote Reference", "Gå till slutnotsreferens"),
     ("Footnotes", "Fotnoter"),
     ("Paragraph Style Options…", "Alternativ för styckestil…"),
     ("New Paragraph Style…", "Ny styckestil…"),

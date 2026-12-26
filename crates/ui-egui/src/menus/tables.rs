@@ -211,6 +211,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:app.footnoteOptionsDialog",
             "cmd:endnote.insert",
             "cmd:footnote.goToReference",
+            "cmd:endnote.goToReference",
             "-",
             ">Hyperlinks & Cross-References",
             "cmd:hyperlink.create",
