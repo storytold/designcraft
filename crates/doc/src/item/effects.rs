@@ -261,6 +261,9 @@ pub struct GradientFeather {
     pub angle: f64,
     pub start: f32,
     pub end: f32,
+    /// Where the opacity is halfway between `start` and `end`, as a fraction (0–1) of the way from
+    /// the first stop to the last. 0.5 is a straight ramp.
+    pub midpoint: f32,
     /// Gradient Feather tool vector in the item's space: start and end (linear), centre and
     /// radius point (radial).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -269,11 +272,35 @@ pub struct GradientFeather {
 
 impl Default for GradientFeather {
     fn default() -> Self {
-        GradientFeather { on: false, radial: false, angle: 0.0, start: 1.0, end: 0.0, vector: None }
+        GradientFeather { on: false, radial: false, angle: 0.0, start: 1.0, end: 0.0, midpoint: 0.5, vector: None }
     }
 }
 
 impl GradientFeather {
+    /// Midpoint clamped to InDesign's 13–87% (`0.13..=0.87`) range, or `0.5` when non-finite.
+    pub fn effective_midpoint(&self) -> f64 {
+        if self.midpoint.is_finite() { f64::from(self.midpoint).clamp(0.13, 0.87) } else { 0.5 }
+    }
+
+    /// The opacity ramp as `(offset 0–1, opacity)` stops: two for a straight ramp, else samples of
+    /// `start + (end - start) * t^N` with `N = ln 0.5 / ln midpoint`, as InDesign's midpoint (and a
+    /// PDF exponential function) shape it.
+    pub fn stops(&self) -> Vec<(f32, f32)> {
+        let m = self.effective_midpoint();
+        if (self.start - self.end).abs() <= f32::EPSILON || (m - 0.5).abs() < 1e-3 {
+            return vec![(0.0, self.start), (1.0, self.end)];
+        }
+        // Even steps in opacity, not in position: each segment moves the ramp by 1/32, so a steep
+        // curve is sampled densely and the midpoint itself is a stop (i = 16 gives t = m).
+        let n = 0.5f64.ln() / m.ln();
+        (0..=32)
+            .map(|i| {
+                let v = f64::from(i) / 32.0;
+                (v.powf(1.0 / n) as f32, self.start + (self.end - self.start) * v as f32)
+            })
+            .collect()
+    }
+
     /// The gradient's two points in item space for an object with inner bounds `b`.
     pub fn points(&self, b: designcraft_geom::Rect) -> (designcraft_geom::Point, designcraft_geom::Point) {
         use designcraft_geom::{Point, Vec2};
@@ -324,6 +351,8 @@ impl Effects {
         e.angle = finite("gradientFeather.angle", e.angle)?;
         e.start = opacity("gradientFeather.start", e.start)?;
         e.end = opacity("gradientFeather.end", e.end)?;
+        finite("gradientFeather.midpoint", f64::from(e.midpoint))?;
+        e.midpoint = e.effective_midpoint() as f32;
         if let Some(v) = &mut e.vector {
             for c in v.iter_mut() {
                 *c = finite("gradientFeather.vector", *c)?;
@@ -361,5 +390,49 @@ impl Effects {
             || self.bevel.on
             || self.satin.on
             || self.directional_feather.on
+    }
+}
+
+#[cfg(test)]
+mod gradient_feather_tests {
+    use super::GradientFeather;
+
+    #[test]
+    fn midpoint_ramp_is_half_way_at_the_midpoint() {
+        let g = GradientFeather { on: true, start: 1.0, end: 0.0, midpoint: 0.87, ..Default::default() };
+        let s = g.stops();
+        let at = s.iter().find(|(o, _)| (*o - 0.87).abs() < 1e-6).expect("a sample at 0.87");
+        assert!((at.1 - 0.5).abs() < 1e-3, "{at:?}");
+        assert_eq!((s[0], *s.last().unwrap()), ((0.0, 1.0), (1.0, 0.0)));
+        // A steep curve still has its midpoint as a stop and no segment jumps more than 1/32.
+        let steep = GradientFeather { on: true, start: 1.0, end: 0.0, midpoint: 0.13, ..Default::default() };
+        let s = steep.stops();
+        assert!(s.iter().any(|(o, a)| (*o - 0.13).abs() < 1e-4 && (*a - 0.5).abs() < 1e-4), "{s:?}");
+        assert!(s.windows(2).all(|w| w[1].0 >= w[0].0 && (w[1].1 - w[0].1).abs() <= 1.0 / 32.0 + 1e-6));
+        let straight = GradientFeather { on: true, ..Default::default() };
+        assert_eq!(straight.stops(), vec![(0.0, 1.0), (1.0, 0.0)]);
+        let flat = GradientFeather { on: true, start: 0.5, end: 0.5, midpoint: 0.87, ..Default::default() };
+        assert_eq!(flat.stops(), vec![(0.0, 0.5), (1.0, 0.5)]);
+    }
+
+    #[test]
+    fn sanitized_validates_gradient_feather_midpoint() {
+        let fx_with =
+            |midpoint: f32| super::Effects { gradient_feather: GradientFeather { on: true, midpoint, ..Default::default() }, ..Default::default() };
+        assert_eq!(fx_with(0.87).sanitized().unwrap().gradient_feather.midpoint, 0.87);
+        assert_eq!(fx_with(-0.5).sanitized().unwrap().gradient_feather.midpoint, 0.13);
+        assert_eq!(fx_with(2.5).sanitized().unwrap().gradient_feather.midpoint, 0.87);
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let err = fx_with(bad).sanitized().unwrap_err();
+            assert!(err.contains("gradientFeather.midpoint"), "{bad}: {err}");
+        }
+        let nan_stops = GradientFeather { on: true, midpoint: f32::NAN, ..Default::default() }.stops();
+        assert_eq!(nan_stops, vec![(0.0, 1.0), (1.0, 0.0)]);
+    }
+
+    #[test]
+    fn deserializes_gradient_feather_without_midpoint() {
+        let gf: GradientFeather = serde_json::from_str(r#"{"on":true,"start":1.0,"end":0.0}"#).unwrap();
+        assert_eq!(gf.midpoint, 0.5);
     }
 }
