@@ -971,3 +971,170 @@ fn a_placed_docx_table_takes_the_basic_table_cell_style() {
     check(&s, "changed");
     let _ = std::fs::remove_file(&path);
 }
+
+/// Placing text with autoflow into a document whose primary text frame is empty flows into
+/// that frame instead of making a new one over it (gap 26).
+#[test]
+fn autoflow_flows_into_an_empty_primary_frame() {
+    let dir = std::env::temp_dir().join(format!("dc-place-primary-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("long.txt");
+    std::fs::write(&path, "Words keep coming and the page fills up quickly with them. ".repeat(250)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 3, "facingPages": false, "primaryTextFrame": true})).unwrap();
+    let (p, frames, pages) = {
+        let d = &s.doc().unwrap().doc;
+        let p = d.settings.primary_story.expect("primary story");
+        let frames = d.story(p).unwrap().frames.clone();
+        let pages: Vec<_> = (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect();
+        assert_eq!(frames.len(), pages.len());
+        (p, frames, pages)
+    };
+    let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "page": 1, "autoflow": true})).unwrap();
+    assert_eq!(r["overset"], false, "{r}");
+    assert_eq!(r["pagesAdded"], 0, "{r}");
+    assert_eq!(r["story"].as_u64(), Some(p.0), "{r}");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.settings.primary_story, Some(p));
+    assert_eq!(d.story(p).unwrap().frames, frames);
+    assert_eq!((0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>(), pages);
+    assert_eq!(d.spreads.iter().map(|sp| sp.items.len()).sum::<usize>(), frames.len());
+    for (i, f) in frames.iter().enumerate() {
+        let page = d.page_of_item(*f).expect("frame on its page");
+        assert_eq!(page, i, "frame {i}");
+        assert_eq!(d.item(*f).unwrap().bounds(), d.page(page).unwrap().margin_rect(), "frame {i}");
+        let tf = d.item(*f).unwrap().text_frame().unwrap();
+        let cols = &d.page(page).unwrap().columns;
+        assert_eq!((tf.options.columns, tf.options.gutter), (cols.count.max(1), cols.gutter), "frame {i}");
+    }
+    let cs = designcraft_compose::compose_story(d, p, &Default::default());
+    assert!(cs.overset_at.is_none(), "{r}");
+    assert!(frames.iter().filter(|f| cs.frame(**f).is_some_and(|ft| !ft.range.is_empty())).count() > 1);
+    d.check().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Autoflow on a page whose following pages have empty primary frames threads through those
+/// frames instead of adding new ones over them.
+#[test]
+fn autoflow_flows_into_following_primary_frames() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 3, "facingPages": false, "primaryTextFrame": true})).unwrap();
+    let frames = {
+        let d = &s.doc().unwrap().doc;
+        let p = d.settings.primary_story.expect("primary story");
+        let frames = d.story(p).unwrap().frames.clone();
+        assert_eq!(frames.len(), 3);
+        frames
+    };
+    // The primary frames on the following pages stay as they are; no page is pruned meanwhile.
+    s.execute("prefs.set", &json!({"smartTextReflow": false})).unwrap();
+    s.execute("edit.clear", &json!({"ids": [frames[0].0]})).unwrap();
+    let m = s.doc().unwrap().doc.page(0).unwrap().margin_rect();
+    let text = "Words keep coming and the page fills up quickly with them. ".repeat(40);
+    let id = s
+        .execute("frame.create", &json!({"spread": 0, "rect": [m.x0, m.y0, m.x0 + 150.0, m.y0 + 100.0], "content": "text", "text": text}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let r = s
+        .execute("text.thread", &json!({"from": id, "rect": [m.x0, m.y0 + 120.0, m.x0 + 150.0, m.y0 + 300.0], "spread": 0, "autoflow": true}))
+        .unwrap();
+    assert_eq!(r["overset"], false, "{r}");
+    assert_eq!(r["pagesAdded"], 0, "{r}");
+    let d = &s.doc().unwrap().doc;
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    let story = d.story(sid).unwrap();
+    assert_eq!(d.settings.primary_story, Some(sid));
+    assert!(frames[1..].iter().all(|f| story.frames.contains(f)), "{:?}", story.frames);
+    for (i, f) in frames.iter().enumerate().skip(1) {
+        assert_eq!(d.page_of_item(*f), Some(i), "primary frame {i}");
+        let on_page: Vec<_> = d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| d.page_of_item(it.id) == Some(i)).map(|it| it.id).collect();
+        assert_eq!(on_page, vec![*f], "page {i} holds only its primary frame");
+    }
+    d.check().unwrap();
+}
+
+/// Autoflow adds a primary-shaped frame on a following page that has no primary frame: one on
+/// the live area with the page's columns, like the primary frames Smart Text Reflow adds.
+#[test]
+fn autoflow_flows_into_a_following_page_frame_with_the_page_columns() {
+    let dir = std::env::temp_dir().join(format!("dc-place-primary-cols-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("long.txt");
+    std::fs::write(&path, "Words keep coming and the page fills up quickly with them. ".repeat(120)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 2, "facingPages": false, "columns": 2, "gutter": 18, "primaryTextFrame": true}))
+        .unwrap();
+    let frames = {
+        let d = &s.doc().unwrap().doc;
+        let p = d.settings.primary_story.expect("primary story");
+        let frames = d.story(p).unwrap().frames.clone();
+        assert_eq!(frames.len(), 2);
+        frames
+    };
+    // The second page has no primary frame; disable pruning while it is cleared.
+    s.execute("prefs.set", &json!({"smartTextReflow": false})).unwrap();
+    s.execute("edit.clear", &json!({"ids": [frames[1].0]})).unwrap();
+    let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "page": 1, "autoflow": true})).unwrap();
+    assert_eq!(r["overset"], false, "{r}");
+    assert_eq!(r["pagesAdded"], 0, "{r}");
+    let d = &s.doc().unwrap().doc;
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    assert_eq!(d.settings.primary_story, Some(sid));
+    let story = d.story(sid).unwrap();
+    assert_eq!(story.frames.len(), 2, "{:?}", story.frames);
+    assert!(story.frames.contains(&frames[0]));
+    let added = story.frames[1];
+    assert_ne!(added, frames[0]);
+    assert_eq!(d.page_of_item(added), Some(1));
+    let it = d.item(added).unwrap();
+    assert_eq!(it.bounds(), d.page(1).unwrap().margin_rect());
+    let tf = it.text_frame().unwrap();
+    let cols = &d.page(1).unwrap().columns;
+    assert_eq!((tf.options.columns, tf.options.gutter), (cols.count.max(1), cols.gutter));
+    assert_eq!((tf.options.columns, tf.options.gutter), (2, 18.0));
+    assert_eq!(d.spreads.iter().map(|sp| sp.items.len()).sum::<usize>(), 2);
+    let cs = designcraft_compose::compose_story(d, sid, &Default::default());
+    assert!(cs.overset_at.is_none(), "{r}");
+    assert!(story.frames.iter().all(|f| cs.frame(*f).is_some_and(|ft| !ft.range.is_empty())));
+    d.check().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Placing with autoflow on page 2 of a primary text frame document starts a new tail story
+/// there; the frames before it keep an empty story on page 1.
+#[test]
+fn autoflow_flows_into_a_mid_chain_primary_frame_and_splits_the_story() {
+    let dir = std::env::temp_dir().join(format!("dc-place-primary-split-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("long.txt");
+    std::fs::write(&path, "Words keep coming and the page fills up quickly with them. ".repeat(150)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 3, "facingPages": false, "primaryTextFrame": true})).unwrap();
+    let (p, frames) = {
+        let d = &s.doc().unwrap().doc;
+        let p = d.settings.primary_story.expect("primary story");
+        let frames = d.story(p).unwrap().frames.clone();
+        assert_eq!(frames.len(), 3);
+        (p, frames)
+    };
+    let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "page": 2, "autoflow": true})).unwrap();
+    assert_eq!(r["overset"], false, "{r}");
+    assert_eq!(r["pagesAdded"], 0, "{r}");
+    let placed = StoryId(r["story"].as_u64().unwrap());
+    assert_ne!(placed, p, "{r}");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.settings.primary_story, Some(placed));
+    assert_eq!(d.story(placed).unwrap().frames.as_slice(), &frames[1..]);
+    assert_eq!(d.story(p).unwrap().frames, vec![frames[0]]);
+    assert!(d.story(p).unwrap().text.is_empty());
+    assert_eq!(d.page_of_item(frames[0]), Some(0));
+    let old = designcraft_compose::compose_story(d, p, &Default::default());
+    assert!(old.frame(frames[0]).is_none_or(|ft| ft.range.is_empty()));
+    assert_eq!(d.spreads.iter().map(|sp| sp.items.len()).sum::<usize>(), 3);
+    let cs = designcraft_compose::compose_story(d, placed, &Default::default());
+    assert!(cs.overset_at.is_none(), "{r}");
+    d.check().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

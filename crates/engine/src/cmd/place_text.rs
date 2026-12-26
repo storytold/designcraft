@@ -394,11 +394,29 @@ fn same_rect(a: Rect, b: Rect) -> bool {
     [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1].iter().all(|v| v.abs() < 0.01)
 }
 
+/// The frame on `page` of the document's primary story, when that story exists and is empty.
+/// Linked and generated stories are never used, as threading their frames fails or loses them.
+fn primary_frame_on_page(d: &Document, page: usize) -> Option<designcraft_doc::ItemId> {
+    let sid = d.settings.primary_story?;
+    let story = d.story(sid)?;
+    if !story.text.is_empty()
+        || story.link.is_some()
+        || d.endnote_story == Some(sid)
+        || d.toc_of_story(sid).is_some()
+        || d.index.as_ref().is_some_and(|i| i.story == sid)
+    {
+        return None;
+    }
+    story.frames.iter().copied().find(|f| d.page_of_item(*f) == Some(page))
+}
+
 /// Thread new frames until the story fits: first into the columns after the last frame's column
 /// on its page (when it sits in one), then one frame per column on each page that follows it,
 /// whatever else the page holds, and on each page it adds at the end of the document, as InDesign
-/// does. With `primary` (Smart Text Reflow of the primary text frame), pages are added right after
-/// the last frame's page, each with one frame on the live area with the page's columns instead.
+/// does. On a page that follows it with an empty primary text frame, the story flows into that
+/// frame instead (`place_text` handles the page the story starts on). With `primary` (Smart Text
+/// Reflow of the primary text frame), pages are added right after the last frame's page, each with
+/// one frame on the live area with the page's columns instead.
 /// Empty frames it made at the end of the thread are removed again; a page it added that holds
 /// only such a frame goes with it. Returns pages added.
 /// Text no page can hold (a table row or inline graphic taller than the column, or any text when
@@ -412,8 +430,8 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     }
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
-    let vertical = story_vertical || primary;
-    let flow = Flow { dir, vertical, primary };
+    let mut vertical = story_vertical || primary;
+    let mut flow = Flow { dir, vertical, primary };
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
@@ -438,6 +456,10 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         let page = d.page_of_item(last).unwrap_or(d.page_count().saturating_sub(1));
         let layer = d.default_layer();
         let mut prev = last;
+        // A story that becomes the primary story adds pages shaped as primary frames.
+        let is_primary_story = d.settings.primary_story == Some(sid);
+        vertical = story_vertical || primary || is_primary_story;
+        flow = Flow { dir, vertical, primary: primary || is_primary_story };
         if std::mem::take(&mut first) {
             let rects = flow_rects(d, dir, vertical, page);
             let next = d.item(last).and_then(|it| rects.iter().position(|r| same_rect(*r, it.bounds()))).map_or(rects.len(), |k| k + 1);
@@ -455,10 +477,36 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         if !primary && following < d.page_count() {
             let mut left = want;
             while left > 0 && following < d.page_count() {
+                if let Some(pf) = primary_frame_on_page(d, following)
+                    && !d.story(sid).is_some_and(|s| s.frames.contains(&pf))
+                {
+                    let before = d.story(sid).map_or(0, |s| s.frames.len());
+                    d.thread(prev, pf)?;
+                    let frames = d.story(sid).map(|s| s.frames.clone()).unwrap_or_default();
+                    let pulled = frames.len().saturating_sub(before);
+                    if let Some(&last) = frames.last() {
+                        prev = last;
+                    }
+                    left = left.saturating_sub(pulled);
+                    let last_page = frames.iter().filter_map(|f| d.page_of_item(*f)).max();
+                    following = last_page.map_or(following + 1, |p| p + 1).max(following + 1);
+                    let is_primary_story = d.settings.primary_story == Some(sid);
+                    vertical = story_vertical || primary || is_primary_story;
+                    flow = Flow { dir, vertical, primary: primary || is_primary_story };
+                    continue;
+                }
                 let Some((si, _)) = d.page_loc(following) else { break };
+                let columns = d.page(following).map(|p| p.columns.clone());
                 for r in flow_rects(d, dir, vertical, following) {
                     prev = add_flow_frame(d, si, r, layer, prev)?;
                     made.push(prev);
+                    if flow.primary
+                        && let Some(columns) = &columns
+                        && let Some(tf) = d.item_mut(prev).and_then(|it| it.text_frame_mut())
+                    {
+                        tf.options.columns = columns.count.max(1);
+                        tf.options.gutter = columns.gutter;
+                    }
                     left = left.saturating_sub(1);
                 }
                 following += 1;
@@ -752,12 +800,33 @@ pub(super) fn place_text(
                 Some(f) => f,
                 None => {
                     let pg = page.unwrap_or(0).min(d.page_count().saturating_sub(1));
-                    let (si, pi) = d.page_loc(pg).ok_or_else(|| bad("file.place", "no such page"))?;
-                    // An autoflowed story starts in the first column; a placed one on the live area.
-                    let first_column = autoflow_on.then(|| flow_rects(d, d.new_story_direction(), false, pg).first().copied()).flatten();
-                    let r: Rect = rect.or(first_column).unwrap_or_else(|| d.spreads[si].pages[pi].margin_rect());
-                    let layer = d.default_layer();
-                    d.add_text_frame(SpreadRef::Doc(si), r, layer, "", ParaFormat::default())?.0
+                    if autoflow_on
+                        && rect.is_none()
+                        && let Some(pf) = primary_frame_on_page(d, pg)
+                    {
+                        // An empty primary frame on the page takes the text; frames before it, if
+                        // any, stay behind as their own empty story.
+                        let story = d.item(pf).and_then(|it| it.text_frame()).map(|tf| tf.story);
+                        let prev = story.and_then(|sid| {
+                            let frames = &d.story(sid)?.frames;
+                            let at = frames.iter().position(|f| *f == pf)?;
+                            at.checked_sub(1).map(|k| frames[k])
+                        });
+                        if let Some(prev) = prev {
+                            d.unthread_after(prev)?;
+                            let tail =
+                                d.item(pf).and_then(|it| it.text_frame()).map(|tf| tf.story).ok_or_else(|| bad("file.place", "no such frame"))?;
+                            d.settings.primary_story = Some(tail);
+                        }
+                        pf
+                    } else {
+                        let (si, pi) = d.page_loc(pg).ok_or_else(|| bad("file.place", "no such page"))?;
+                        // An autoflowed story starts in the first column; a placed one on the live area.
+                        let first_column = autoflow_on.then(|| flow_rects(d, d.new_story_direction(), false, pg).first().copied()).flatten();
+                        let r: Rect = rect.or(first_column).unwrap_or_else(|| d.spreads[si].pages[pi].margin_rect());
+                        let layer = d.default_layer();
+                        d.add_text_frame(SpreadRef::Doc(si), r, layer, "", ParaFormat::default())?.0
+                    }
                 }
             };
             // Empty frames become text frames.
