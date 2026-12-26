@@ -4,15 +4,16 @@
 //! The server only ever reads requests: a line that is not a JSON object with a string `method`
 //! (an HTTP request line from a browser's cross-origin `fetch`, a stray `nc`, binary junk) gets
 //! one error reply and the connection is closed, so nothing after it is executed. Lines are
-//! bounded ([`MAX_LINE`]) and so is the number of open connections ([`MAX_CONNECTIONS`]); junk
-//! never reaches the UI thread. See `docs/control-protocol.md`.
+//! bounded ([`MAX_LINE`]) and so is the number of open connections ([`MAX_CONNECTIONS`]); a
+//! connection that does not finish its next request line within [`IDLE_TIMEOUT`] is closed so it
+//! cannot hold a slot forever. Junk never reaches the UI thread. See `docs/control-protocol.md`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use designcraft_ui_egui::ControlRequest;
 use serde_json::{Value, json};
@@ -22,6 +23,10 @@ use serde_json::{Value, json};
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
 /// Connections served at once; further ones get an error line and are closed.
 pub const MAX_CONNECTIONS: usize = 16;
+/// How long a connection has to finish its next request line before the server closes it and
+/// frees its slot. Time between requests counts, and slow bytes do not extend the limit. A client
+/// that keeps a connection open between requests reconnects on its next one.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
     let (tx, rx) = channel::<ControlRequest>();
@@ -38,7 +43,10 @@ pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
 }
 
 fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context) {
-    let open = Arc::new(AtomicUsize::new(0));
+    accept_loop_with(listener, tx, ctx, IDLE_TIMEOUT, Arc::new(AtomicUsize::new(0)));
+}
+
+fn accept_loop_with(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context, idle: Duration, open: Arc<AtomicUsize>) {
     for mut stream in listener.incoming().flatten() {
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             open.fetch_sub(1, Ordering::SeqCst);
@@ -49,13 +57,13 @@ fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Con
         let ctx = ctx.clone();
         let open = Arc::clone(&open);
         std::thread::spawn(move || {
-            serve(stream, &tx, &ctx);
+            serve(stream, &tx, &ctx, idle);
             open.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
 
-fn serve(stream: TcpStream, tx: &Sender<ControlRequest>, ctx: &egui::Context) {
+fn serve(stream: TcpStream, tx: &Sender<ControlRequest>, ctx: &egui::Context, idle: Duration) {
     let read = match stream.try_clone() {
         Ok(read) => read,
         Err(e) => {
@@ -63,18 +71,54 @@ fn serve(stream: TcpStream, tx: &Sender<ControlRequest>, ctx: &egui::Context) {
             return;
         }
     };
-    serve_lines(read, stream, |method, params| {
-        let (req, rrx) = ControlRequest::new(method, params);
-        if tx.send(req).is_err() {
-            log::warn!("control: the UI thread is gone");
-            return None;
+    let timed = TimedStream::new(read, idle);
+    serve_lines_with(
+        timed,
+        stream,
+        |r| r.start_line(),
+        |method, params| {
+            let (req, rrx) = ControlRequest::new(method, params);
+            if tx.send(req).is_err() {
+                log::warn!("control: the UI thread is gone");
+                return None;
+            }
+            ctx.request_repaint();
+            Some(rrx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| {
+                log::warn!("control: no reply from the UI thread: {e}");
+                json!({"ok": false, "error": "timeout"})
+            }))
+        },
+    );
+}
+
+/// Read side of a control connection. It starts a fresh deadline for each request line and, before
+/// each socket read, sets the timeout to the time left before that deadline. A client that trickles
+/// bytes can therefore not keep a connection open past the deadline.
+struct TimedStream {
+    stream: TcpStream,
+    idle: Duration,
+    deadline: Instant,
+}
+
+impl TimedStream {
+    fn new(stream: TcpStream, idle: Duration) -> Self {
+        Self { stream, idle, deadline: Instant::now() + idle }
+    }
+
+    fn start_line(&mut self) {
+        self.deadline = Instant::now() + self.idle;
+    }
+}
+
+impl Read for TimedStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "control connection idle"));
         }
-        ctx.request_repaint();
-        Some(rrx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| {
-            log::warn!("control: no reply from the UI thread: {e}");
-            json!({"ok": false, "error": "timeout"})
-        }))
-    });
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(buf)
+    }
 }
 
 /// One parsed line.
@@ -115,12 +159,17 @@ fn parse_line(bytes: &[u8]) -> Line {
 }
 
 /// Read one `\n`-terminated line of at most `max` bytes into `buf` (newline stripped).
-/// `Ok(false)` at end of stream; `Err` when the line is too long or the read fails.
+/// `Ok(false)` at end of stream or when a read times out (the line deadline passed); `Err` when
+/// the line is too long or the read fails.
 fn read_bounded_line(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) -> Result<bool, String> {
     buf.clear();
     // `take` bounds the bytes buffered for one line: a peer can't make us allocate more than `max`.
     let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
-    let n = reader.take(limit).read_until(b'\n', buf).map_err(|e| e.to_string())?;
+    let n = match reader.take(limit).read_until(b'\n', buf) {
+        Ok(n) => n,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
     if n == 0 {
         return Ok(false);
     }
@@ -141,14 +190,21 @@ fn read_bounded_line(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) -
 /// Serve requests from `read`, answering on `out`, until the peer closes, sends something that is
 /// not a request, or `handle` returns `None` (app gone). `handle` gets `(method, params)` and
 /// returns the reply object (the request's `id` is added here).
-fn serve_lines<R: Read, W: Write>(read: R, mut out: W, mut handle: impl FnMut(String, Value) -> Option<Value>) {
+fn serve_lines_with<R: Read, W: Write>(
+    read: R,
+    mut out: W,
+    mut start_line: impl FnMut(&mut R),
+    mut handle: impl FnMut(String, Value) -> Option<Value>,
+) {
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
+    start_line(reader.get_mut());
     loop {
         let reject = match read_bounded_line(&mut reader, &mut buf, MAX_LINE) {
             Ok(false) => return,
             Err(e) => e,
             Ok(true) => match parse_line(&buf) {
+                // A blank line is ignored and does not renew the request deadline.
                 Line::Blank => continue,
                 Line::Reject(e) => e,
                 Line::Request { id, method, params } => {
@@ -159,6 +215,7 @@ fn serve_lines<R: Read, W: Write>(read: R, mut out: W, mut handle: impl FnMut(St
                     if writeln!(out, "{r}").and_then(|()| out.flush()).is_err() {
                         return;
                     }
+                    start_line(reader.get_mut());
                     continue;
                 }
             },
@@ -175,10 +232,15 @@ mod tests {
     fn run(input: &[u8]) -> (Vec<Value>, Vec<String>) {
         let mut out = Vec::new();
         let mut calls = Vec::new();
-        serve_lines(input, &mut out, |m, _p| {
-            calls.push(m);
-            Some(json!({"ok": true, "result": null}))
-        });
+        serve_lines_with(
+            input,
+            &mut out,
+            |_| {},
+            |m, _p| {
+                calls.push(m);
+                Some(json!({"ok": true, "result": null}))
+            },
+        );
         let replies = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).collect();
         (replies, calls)
     }
@@ -259,7 +321,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (s, _) = listener.accept().unwrap();
             let read = s.try_clone().unwrap();
-            serve_lines(read, s, |_, _| Some(json!({"ok": true})));
+            serve_lines_with(read, s, |_| {}, |_, _| Some(json!({"ok": true})));
         });
         let mut c = TcpStream::connect(addr).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -287,5 +349,65 @@ mod tests {
         BufReader::new(&mut extra).read_line(&mut line).unwrap();
         assert!(line.contains("too many control connections"), "{line}");
         drop(held);
+    }
+
+    #[test]
+    fn a_slow_incomplete_line_is_closed_at_the_deadline() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, _rx) = channel::<ControlRequest>();
+        let open = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&open);
+        std::thread::spawn(move || accept_loop_with(listener, tx, egui::Context::default(), Duration::from_millis(100), counted));
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_writer = Arc::clone(&stop);
+        let mut writer = client.try_clone().unwrap();
+        let trickle = std::thread::spawn(move || {
+            // Send one byte at a time, more often than the idle timeout, without finishing the line.
+            while !stop_writer.load(Ordering::SeqCst) {
+                if writer.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let mut byte = [0u8; 1];
+        let result = client.read(&mut byte);
+        stop.store(true, Ordering::SeqCst);
+        trickle.join().unwrap();
+        // Closing a socket with unread bytes can show up as a reset instead of EOF.
+        let closed = matches!(result, Ok(0)) || matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset);
+        assert!(closed, "a line that never finishes is closed: {result:?}");
+    }
+
+    #[test]
+    fn an_idle_connection_is_closed_and_frees_its_slot() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, _rx) = channel::<ControlRequest>();
+        let open = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&open);
+        std::thread::spawn(move || accept_loop_with(listener, tx, egui::Context::default(), Duration::from_millis(50), counted));
+        let mut idle = TcpStream::connect(addr).unwrap();
+        idle.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // The server closes a connection that sends no data once the idle timeout passes.
+        let mut byte = [0u8; 1];
+        assert_eq!(idle.read(&mut byte).unwrap(), 0, "an idle connection is closed");
+        // Wait for the worker to release its slot, as the server does after serve returns.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while open.load(Ordering::SeqCst) != 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(open.load(Ordering::SeqCst), 0, "the closed connection releases its slot");
+        // The server still accepts a new connection after the idle one closed.
+        let mut next = TcpStream::connect(addr).unwrap();
+        next.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        next.write_all(b"not a request\n").unwrap();
+        let mut reply = String::new();
+        BufReader::new(&mut next).read_line(&mut reply).unwrap();
+        assert!(reply.contains("closing the connection"), "{reply}");
+        assert!(!reply.contains("too many"), "{reply}");
     }
 }
