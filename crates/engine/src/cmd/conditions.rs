@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
-use designcraft_doc::{Condition, Document, Story};
+use designcraft_doc::{CharFormat, Condition, Document, ParaFormat, Story, Styles};
 use serde_json::{Value, json};
 
+use super::text::rename_typing_condition;
 use super::{CommandSpec, bad, cmd, has_doc, has_text, ok, str_param};
 
 /// Indicator colours given to new conditions in turn (light, like the Layers panel's).
@@ -43,9 +44,9 @@ pub fn specs() -> Vec<CommandSpec> {
             let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
             let color = color_param(p);
             let visible = p.get("visible").and_then(Value::as_bool);
-            s.edit(|d, _| {
+            let to = to.filter(|t| *t != name);
+            let done = s.edit(|d, _| {
                 if let Some(t) = &to
-                    && *t != name
                     && d.conditions.iter().any(|c| c.name == *t)
                 {
                     return Err(bad("condition.options", format!("a condition named `{t}` exists")));
@@ -57,16 +58,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(v) = visible {
                     c.visible = v;
                 }
-                if let Some(t) = to.filter(|t| *t != name) {
+                if let Some(t) = &to {
                     c.name = t.clone();
-                    rename_everywhere(d, &name, Some(&t));
+                    rename_everywhere(d, &name, Some(t));
                 }
                 ok()
-            })
+            })?;
+            if let Some(t) = &to {
+                rename_typing_condition(s, &name, Some(t));
+            }
+            Ok(done)
         }),
         cmd!("condition.delete", "Delete Condition", [], None, "{name} — the text it was applied to stays (shown)", has_doc, |s, p| {
             let name = str_param(p, "name").unwrap_or("").to_string();
-            s.edit(|d, _| {
+            let done = s.edit(|d, _| {
                 let n = d.conditions.len();
                 d.conditions.retain(|c| c.name != name);
                 if d.conditions.len() == n {
@@ -74,7 +79,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 rename_everywhere(d, &name, None);
                 ok()
-            })
+            })?;
+            rename_typing_condition(s, &name, None);
+            Ok(done)
         }),
         cmd!(
             "condition.apply",
@@ -126,9 +133,10 @@ fn color_param(p: &Value) -> Option<[u8; 3]> {
 /// Rename (or with `None`, remove) a condition in every story's text, table cells, footnotes and
 /// endnotes included, and in the paragraph and character styles. That covers the format emptied
 /// text keeps for typing and a paragraph's own character overrides (left by Break Link to Style).
-/// Text whose last condition is removed drops its override. A style or a paragraph's own overrides
-/// left without conditions keep their empty list, which overrides the conditions of the style
-/// they are based on or follow. A list that was empty already stays, on text too.
+/// A style or a paragraph's own overrides left without conditions keep their empty list, which
+/// overrides the conditions of the style they are based on or follow. Text whose last condition is
+/// removed drops its override, unless its styles would then give it one ([`inherits_condition`]):
+/// it keeps the empty list too. A list that was empty already stays, on text too.
 fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
     let fix = |conditions: &mut Option<Vec<String>>| {
         if let Some(v) = conditions {
@@ -140,10 +148,11 @@ fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
     };
     let has = |c: &Option<Vec<String>>| c.as_ref().is_some_and(|v| v.iter().any(|x| x == from));
     let holds = |st: &Story| st.chars.iter().any(|r| has(&r.format.over.conditions)) || st.paras.iter().any(|p| has(&p.chars.conditions));
-    let fix_run = |f: &mut designcraft_doc::CharFormat| {
+    let styles = Arc::clone(&d.styles);
+    let fix_run = |f: &mut CharFormat, para: Option<&ParaFormat>| {
         if has(&f.over.conditions) {
             fix(&mut f.over.conditions);
-            if f.over.conditions.as_ref().is_some_and(Vec::is_empty) {
+            if f.over.conditions.as_ref().is_some_and(Vec::is_empty) && !para.is_some_and(|p| inherits_condition(&styles, p, &f.style, from)) {
                 f.over.conditions = None;
             }
         }
@@ -154,12 +163,19 @@ fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
         if any {
             super::style::refs::change_texts(Arc::make_mut(st), &holds, &mut |t| {
                 if t.text.is_empty() {
-                    // Emptied text keeps one zero-length run with the format typing takes; `format_chars` skips it.
-                    if let Some(run) = t.chars.first_mut() {
-                        fix_run(&mut run.format);
+                    // Emptied text keeps zero-length runs with the format typing takes; formatting a range skips them.
+                    for run in &mut t.chars {
+                        fix_run(&mut run.format, t.paras.first());
                     }
                 } else {
-                    t.format_chars(0..t.text.len(), fix_run);
+                    // Paragraph by paragraph, returns included: each has its own styles to inherit from.
+                    let paras: Vec<_> = t
+                        .para_ranges()
+                        .into_iter()
+                        .zip(&t.paras)
+                        .map(|(r, p)| (r.start..r.end.saturating_add(1).min(t.text.len()), p.clone()))
+                        .collect();
+                    t.format_pieces(&paras, |f, p| fix_run(f, Some(p)));
                 }
                 // A paragraph's own overrides keep an emptied list: it hides its style's conditions.
                 for p in &mut t.paras {
@@ -172,6 +188,27 @@ fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
     let styles = d.styles_mut();
     styles.paragraph.iter_mut().for_each(|s| fix(&mut s.chars.conditions));
     styles.character.iter_mut().for_each(|s| fix(&mut s.chars.conditions));
+}
+
+/// Whether text in paragraph `para` and character style `style`, with no condition override of its
+/// own, takes a condition other than `except` from its styles: from the character style, or else from
+/// the paragraph (its style or own overrides) or one of its drop cap, nested, line or GREP styles,
+/// wherever in the paragraph that applies.
+pub(super) fn inherits_condition(styles: &Styles, para: &ParaFormat, style: &str, except: &str) -> bool {
+    let other = |v: &[String]| v.iter().any(|x| x != except);
+    if let Some(own) = styles.char_style_attrs(style).conditions {
+        return other(&own);
+    }
+    let (props, base) = styles.resolve_para(para);
+    other(&base.conditions)
+        || props
+            .nested_styles
+            .iter()
+            .map(|n| &n.style)
+            .chain(props.nested_line_styles.iter().map(|n| &n.style))
+            .chain(props.grep_styles.iter().map(|g| &g.style))
+            .chain([&props.drop_cap_style])
+            .any(|s| styles.char_style_attrs(s).conditions.is_some_and(|v| other(&v)))
 }
 
 #[cfg(test)]
@@ -336,6 +373,81 @@ mod tests {
         s.execute("condition.delete", &json!({"name": "Review"})).unwrap();
         s.execute("text.insert", &json!({"text": "y"})).unwrap();
         assert_eq!(typed(&s), None, "typing takes no condition after a delete");
+    }
+
+    #[test]
+    fn deleting_a_runs_last_condition_does_not_give_it_its_styles_conditions() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "One\nTwo\nSix"})).unwrap();
+        let sid = StoryId(frame["story"].as_u64().unwrap());
+        s.execute("condition.new", &json!({"name": "Draft"})).unwrap();
+        s.execute("condition.new", &json!({"name": "Other", "visible": false})).unwrap();
+        s.execute("style.character.create", &json!({"name": "C", "chars": {"conditions": ["Other"]}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "P", "chars": {"conditions": ["Other"]}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "G", "para": {"grepStyles": [{"style": "C", "pattern": "i"}]}})).unwrap();
+        for (at, command, style) in [(0, "style.character.apply", "C"), (4, "style.paragraph.apply", "P"), (8, "style.paragraph.apply", "G")] {
+            s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at + 3})).unwrap();
+            s.execute(command, &json!({"name": style})).unwrap();
+            s.execute("condition.apply", &json!({"name": "Draft"})).unwrap();
+        }
+        s.execute("condition.delete", &json!({"name": "Draft"})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        assert_eq!([1, 5, 9].map(|at| st.char_format_at(at).over.conditions.clone()), [names(&[]), names(&[]), names(&[])]);
+    }
+
+    #[test]
+    fn a_rename_or_delete_reaches_the_conditions_chosen_at_the_caret() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Body"})).unwrap();
+        let sid = StoryId(frame["story"].as_u64().unwrap());
+        for name in ["Draft", "Other"] {
+            s.execute("condition.new", &json!({"name": name})).unwrap();
+        }
+        s.execute("style.character.create", &json!({"name": "C", "chars": {"conditions": ["Other"]}})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 4})).unwrap();
+        s.execute("condition.apply", &json!({"name": "Other"})).unwrap();
+        let choose = |s: &mut Session, name: &str| {
+            let end = s.doc().unwrap().doc.story(sid).unwrap().len();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": end, "focus": end})).unwrap();
+            s.execute("type.char", &json!({"conditions": [name]})).unwrap();
+        };
+        let type_one = |s: &mut Session| {
+            s.execute("text.insert", &json!({"text": "x"})).unwrap();
+            let st = s.doc().unwrap().doc.story(sid).unwrap();
+            st.char_format_at(st.len()).over.conditions.clone()
+        };
+        choose(&mut s, "Draft");
+        s.execute("condition.options", &json!({"name": "Draft", "to": "Review"})).unwrap();
+        assert_eq!(type_one(&mut s), names(&["Review"]), "typing takes the new name");
+        choose(&mut s, "Review");
+        s.execute("condition.delete", &json!({"name": "Review"})).unwrap();
+        assert_eq!(type_one(&mut s), None, "not the deleted name, nor the text's before the caret");
+        s.execute("condition.new", &json!({"name": "Draft"})).unwrap();
+        choose(&mut s, "Draft");
+        s.execute("style.character.apply", &json!({"name": "C"})).unwrap();
+        s.execute("condition.delete", &json!({"name": "Draft"})).unwrap();
+        assert_eq!(type_one(&mut s), names(&[]), "the chosen style's condition stays off");
+    }
+
+    #[test]
+    fn a_rename_reaches_every_empty_run_of_emptied_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": ""})).unwrap();
+        let sid = StoryId(frame["story"].as_u64().unwrap());
+        s.execute("condition.new", &json!({"name": "Draft"})).unwrap();
+        s.edit(|d, _| {
+            let st = d.story_mut(sid).unwrap();
+            st.chars[0].format.over.conditions = Some(vec!["Draft".into()]);
+            st.chars.push(st.chars[0].clone());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("condition.options", &json!({"name": "Draft", "to": "Review"})).unwrap();
+        let runs = &s.doc().unwrap().doc.story(sid).unwrap().chars;
+        assert!(runs.iter().all(|r| r.format.over.conditions == names(&["Review"])), "{runs:?}");
     }
 
     #[test]
