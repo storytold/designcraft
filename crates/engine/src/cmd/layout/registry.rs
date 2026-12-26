@@ -1272,6 +1272,10 @@ fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designc
         // A copy on the other side of the spine has its dragged columns mirrored.
         let columns = pg.columns_from(src);
         (pg.width, pg.height, pg.margins, pg.columns, pg.liquid) = (src.width, src.height, src.margins, columns, src.liquid);
+        // Each copy keeps its page's own parent and page settings, as a copy to another document does.
+        (pg.parent, pg.local_margins, pg.overridden) = (src.parent, src.local_margins, src.overridden.clone());
+        (pg.show_parent_items, pg.show_parent_overlay, pg.transition, pg.view_rotation) =
+            (src.show_parent_items, src.show_parent_overlay, src.transition, src.view_rotation);
         nsp.relayout();
     }
 }

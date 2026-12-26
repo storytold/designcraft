@@ -1038,6 +1038,45 @@ mod move_pages_tests {
     }
 
     #[test]
+    fn duplicate_spread_gives_each_copy_the_parent_of_the_page_it_copies() {
+        let mut s = Session::new();
+        // Facing: [1] [2 3]. Page 2 shows B, page 3 no parent; page 1 keeps A.
+        s.execute("file.new", &json!({"pages": 3})).unwrap();
+        s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+        s.execute("layout.pages.applyParent", &json!({"pages": [1], "parent": "B"})).unwrap();
+        s.execute("layout.pages.applyParent", &json!({"pages": [2], "parent": null})).unwrap();
+        let parents = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            (0..d.page_count()).map(|i| d.page(i).unwrap().parent).collect::<Vec<_>>()
+        };
+        let before = parents(&s);
+        assert!(before[1].is_some() && before[2].is_none() && before[0] != before[1]);
+
+        s.execute("layout.pages.duplicateSpread", &json!({"spread": 1, "atEnd": true})).unwrap();
+        assert_eq!(parents(&s)[3..], before[1..], "copies at the end of the document");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(parents(&s), before, "undo removes the copies and leaves the pages' parents");
+
+        s.execute("layout.pages.duplicateSpread", &json!({"spread": 1})).unwrap();
+        assert_eq!(parents(&s)[3..], before[1..], "copies after the spread");
+    }
+
+    #[test]
+    fn duplicate_spread_keeps_a_pages_own_margins_after_the_next_page_edit() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3})).unwrap();
+        s.execute("layout.marginsAndColumns", &json!({"pages": [1], "margins": 90})).unwrap();
+        let top = |s: &Session, abs: usize| s.doc().unwrap().doc.page(abs).unwrap().margins.top;
+        let parent_top = top(&s, 2);
+        assert_ne!(top(&s, 1), parent_top);
+        s.execute("layout.pages.duplicateSpread", &json!({"spread": 1, "atEnd": true})).unwrap();
+        // Any later page edit syncs pages that follow their parent: here a page added at the end.
+        s.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
+        assert_eq!(top(&s, 3), top(&s, 1), "the copy keeps the margins of the page it copies");
+        assert_eq!(top(&s, 4), parent_top, "the copy of a page that follows its parent still follows it");
+    }
+
+    #[test]
     fn doc_state_shares_and_bounds_removed_page_tracking() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
