@@ -3151,6 +3151,27 @@ fn deleting_a_whole_caption_paragraph_leaves_the_paragraph_after_it_uncaptioned(
     check(&s);
 }
 
+/// A return `story.replaceRange` puts at the outer end of a caption types past it, as `text.insert` does.
+#[test]
+fn a_return_replace_range_puts_at_a_captions_outer_end_is_past_the_caption() {
+    for position in ["before", "after"] {
+        let (mut s, sid, _) = session_with_frame();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": position}})).unwrap();
+        let caption = |s: &Session| {
+            let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
+            st.caption_paras(tid).iter().map(|&i| (st.para_ranges()[i].start, st.para_ranges()[i].end)).collect::<Vec<_>>()
+        };
+        let at = caption(&s)[0].0;
+        s.execute("story.replaceRange", &json!({"story": sid, "start": at, "end": at, "text": "Cap"})).unwrap();
+        let edge = if position == "before" { at } else { at + 3 };
+        s.execute("story.replaceRange", &json!({"story": sid, "start": edge, "end": edge, "text": "\n"})).unwrap();
+        let start = if position == "before" { at + 1 } else { at };
+        assert_eq!(caption(&s), [(start, start + 3)], "{position}: only the caption's own text stays the caption");
+        check(&s);
+    }
+}
+
 #[test]
 fn moving_a_caption_keeps_its_text_anchor_ids() {
     let (mut s, sid, _) = session_with_frame();
