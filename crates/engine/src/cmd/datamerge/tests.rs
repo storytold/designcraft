@@ -1755,6 +1755,27 @@ fn select_records_dedupes_large_ranges_in_first_seen_order() {
 }
 
 #[test]
+fn select_records_keeps_first_seen_order_for_overlapping_ranges() {
+    let idx = parse::select_records(10, "range", 1, "3-5,4-8,1-2,2-9,10,1-10", None).unwrap();
+    assert_eq!(idx, vec![2, 3, 4, 5, 6, 7, 0, 1, 8, 9]);
+    let limited = parse::select_records(10, "range", 1, "8-9,1-10", Some(4)).unwrap();
+    assert_eq!(limited, vec![7, 8, 0, 1]);
+    assert!(parse::select_records(10, "range", 1, "1-3,2-11", None).is_err(), "every token is still checked");
+}
+
+/// Many copies of one huge range cost one walk of it, not one each: this would not finish if every
+/// token walked its 100,000 records again.
+#[test]
+fn select_records_does_not_rewalk_repeated_ranges() {
+    let range = vec!["1-100000"; 200_000].join(",");
+    let idx = parse::select_records(100_000, "range", 1, &range, None).unwrap();
+    assert_eq!(idx.len(), 100_000);
+    let staggered: Vec<String> = (1..=50_000).map(|i| format!("{i}-{}", i + 50_000)).collect();
+    let idx = parse::select_records(100_000, "range", 1, &staggered.join(","), None).unwrap();
+    assert_eq!(idx.len(), 100_000);
+}
+
+#[test]
 fn select_records_rejects_signed_record_numbers() {
     for (tok, bad) in [("+2", "+2"), ("1-+3", "+3"), ("+1,+4", "+1")] {
         let err = parse::select_records(5, "range", 1, tok, None).unwrap_err();
