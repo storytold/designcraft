@@ -388,7 +388,7 @@ impl Cell {
     /// text (split and merged cells).
     pub fn blank_like(&self) -> Cell {
         let mut c = Cell { row_span: 1, col_span: 1, ..self.clone() };
-        let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, caption_of: None, ..p }).unwrap_or_default();
+        let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, caption_of: None, mark: None, ..p }).unwrap_or_default();
         let fmt = self.text.chars.first().map(|r| r.format.clone()).unwrap_or_default();
         c.text = Story::new(StoryId(0));
         c.text.paras[0] = para;

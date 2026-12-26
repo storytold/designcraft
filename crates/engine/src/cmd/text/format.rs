@@ -99,6 +99,12 @@ impl TypingFormat {
             || self.style.as_deref().is_some_and(|n| styles.char_style_attrs(n).position.is_some())
     }
 
+    /// The plain format of the paragraph's style with `attrs` over it, for the typing at the caret `at` of document `doc`.
+    pub(super) fn plain(doc: u64, at: TextSel, attrs: CharAttrs) -> Self {
+        let style = Some(designcraft_doc::NO_CHAR_STYLE.to_owned());
+        Self { doc, at, attrs, cleared: vec![], style, clear_inherited: true }
+    }
+
     /// Its choice of position alone, for the typing going on at the caret `at`.
     pub(super) fn position_at(&self, at: TextSel) -> Self {
         let attrs = CharAttrs { position: self.attrs.position, ..CharAttrs::default() };
@@ -155,9 +161,9 @@ pub(super) fn typing_format(s: &Session) -> Option<&TypingFormat> {
 /// Is `flag` on in the character format at the start of the first formatting target?
 pub(super) fn char_flag_on(s: &Session, flag: impl Fn(&CharAttrs) -> Option<bool>) -> bool {
     format_targets(s).first().is_some_and(|t| {
-        s.active()
-            .and_then(|d| d.doc.text_story(t.story, t.cell))
-            .is_some_and(|st| flag(&st.char_format_at(if t.range.is_empty() { t.range.start } else { t.range.start + 1 }).over) == Some(true))
+        s.active().and_then(|d| d.doc.text_story(t.story, t.cell)).is_some_and(|st| {
+            flag(&(if t.range.is_empty() { st.insert_format_at(t.range.start) } else { st.char_format_at(t.range.start + 1) }).over) == Some(true)
+        })
     })
 }
 
@@ -402,6 +408,9 @@ fn font_warnings(s: &Session, targets: &[Target]) -> Result<Value> {
         let Some(story) = d.text_story(t.story, t.cell) else { continue };
         if !t.range.is_empty() {
             crate::cmd::fonts::tally_range(d, story, t.range.clone(), &mut used);
+            if story.takes_end_mark(&t.range) {
+                crate::cmd::fonts::tally_end_mark(d, story, &mut used);
+            }
             continue;
         }
         let Some(para) = story.paras.get(story.para_at(t.range.start)) else { continue };
@@ -696,11 +705,13 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
                 let end = if pr.end < t.range.end && pr.end < text_len { pr.end + 1 } else { pr.end };
                 let r = pr.start.max(t.range.start)..end.min(t.range.end);
                 let Some(para) = st.paras.get(i).cloned() else { break };
-                if r.is_empty() {
+                // Text selected up to the end takes the empty last paragraph along, as in `Story::format_chars`.
+                let end_mark = pr.is_empty() && i + 1 == st.paras.len() && t.range.end >= text_len && t.range.len() > 1;
+                if r.is_empty() && !end_mark {
                     continue;
                 }
                 let (pp, pc) = styles.resolve_para(&para);
-                st.format_chars(r, |f| step(f, &pc, pp.auto_leading, &mut out));
+                st.format_para_chars(i, r, |f| step(f, &pc, pp.auto_leading, &mut out));
             }
         }
         Ok(out)

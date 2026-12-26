@@ -690,6 +690,10 @@ fn scale_story_text(story: &mut designcraft_doc::Story, fs: &FontScaling<'_>, sc
         start = end;
     }
     story.chars = out;
+    // The empty last paragraph can have a format of its own.
+    if let (Some(last), Some(mark)) = (paras.last(), story.paras.last_mut().and_then(|p| p.mark.as_deref_mut())) {
+        scale_format(fs, &last.chars, mark, scale);
+    }
     // A list's bullet or number is set in its paragraph's character defaults (under the label's
     // character style), not in the text's own sizes: the paragraph takes the scaled size.
     for (pi, chars) in list_paras {

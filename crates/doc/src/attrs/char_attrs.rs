@@ -179,3 +179,11 @@ attr_set! {
         xml_tag: String = String::new(),
     }
 }
+
+impl CharAttrs {
+    /// The attributes that say what the text is, not how it looks: its conditions, tracked change and XML tag. No style
+    /// sets them.
+    pub fn not_formatting(&self) -> Self {
+        Self { conditions: self.conditions.clone(), change: self.change, xml_tag: self.xml_tag.clone(), ..Self::default() }
+    }
+}

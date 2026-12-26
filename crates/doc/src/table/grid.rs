@@ -59,7 +59,7 @@ impl Table {
         for r in 0..t.nrows() {
             for c in 0..t.ncols() {
                 let Some(cell) = t.cell_mut(r, c) else { continue };
-                cell.text = Story::with_text(StoryId(0), "", ParaFormat { table: None, caption_of: None, ..para.clone() });
+                cell.text = Story::with_text(StoryId(0), "", ParaFormat { table: None, caption_of: None, mark: None, ..para.clone() });
                 cell.text.chars[0].format = fmt.clone();
                 if let Some(s) = data.get(r).and_then(|row| row.get(c)) {
                     cell.text.insert(0, s);

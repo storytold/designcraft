@@ -126,9 +126,9 @@ fn color_param(p: &Value) -> Option<[u8; 3]> {
 /// Rename (or with `None`, remove) a condition in every story's text, table cells included.
 fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
     fn fix(st: &mut Story, from: &str, to: Option<&str>) {
-        let len = st.text.len();
-        if st.chars.iter().any(|r| r.format.over.conditions.as_ref().is_some_and(|v| v.iter().any(|x| x == from))) {
-            st.format_chars(0..len, |f| {
+        let (len, last) = (st.text.len(), st.paras.len().saturating_sub(1));
+        if st.formats().any(|f| f.over.conditions.as_ref().is_some_and(|v| v.iter().any(|x| x == from))) {
+            st.format_para_chars(last, 0..len, |f| {
                 if let Some(v) = &mut f.over.conditions {
                     match to {
                         Some(t) => v.iter_mut().filter(|x| *x == from).for_each(|x| *x = t.to_string()),

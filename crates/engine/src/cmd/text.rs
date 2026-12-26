@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Type",
             [],
             None,
-            "{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a body cell of a table in a story's text sets the row's Start Row instead",
+            "{text, raw?: bool (no typographer's quotes, no Next Style)} — replaces the selected text; a lone \\n at the end of a paragraph starts the next one in the style's Next Style; a lone break character in a body cell of a table in a story's text sets the row's Start Row instead",
             has_text,
             insert
         ),
@@ -311,7 +311,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(v) => v,
                     None => !format_targets(s).first().is_some_and(|t| {
                         s.doc().ok().and_then(|d| d.doc.text_story(t.story, t.cell)).is_some_and(|st| {
-                            st.char_format_at(if t.range.is_empty() { t.range.start } else { t.range.start + 1 }).over.tate_chu_yoko == Some(true)
+                            (if t.range.is_empty() { st.insert_format_at(t.range.start) } else { st.char_format_at(t.range.start + 1) })
+                                .over
+                                .tate_chu_yoko
+                                == Some(true)
                         })
                     }),
                 };
@@ -636,6 +639,8 @@ mod alignment_shortcut_tests {
     }
 }
 
+#[cfg(test)]
+mod next_style_tests;
 #[cfg(test)]
 mod target_tests;
 
