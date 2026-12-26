@@ -1128,7 +1128,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reorder Objects",
             [],
             None,
-            "{ids?, above?: id | below?: id | index?: n (0 = top of the layer), layer?, extract?: bool} — moves the objects (siblings on one spread) in the stacking order: in front of `above` or behind `below` (onto that object's layer), or to `index` in `layer` counted from the top (default: the first object's layer, index 0). Group members stay in their group unless `extract` explicitly moves them from ordinary groups to the spread, preserving spread-space transforms and text stories. Leaves the document (and undo history) alone when nothing would change.",
+            "{ids?, above?: id | below?: id | index?: n (0 = top of the layer or group), layer?, group?: id, extract?: bool} — moves the objects (siblings on one spread) in the stacking order: in front of `above` or behind `below` (onto that object's layer), or to `index` in `layer` or `group` counted from the top (default: index 0). Group members stay in their group unless `extract` moves them from ordinary groups to the spread or `group` moves objects into an ordinary group, preserving spread-space transforms, internal structure and text stories. Leaves empty ordinary groups in place when their last member moves out. Leaves the document (and undo history) alone when nothing would change.",
             has_doc,
             reorder
         ),
@@ -3025,43 +3025,178 @@ fn siblings_mut<'a>(d: &'a mut Document, r: SpreadRef, parent: &[usize]) -> Opti
     Some(SiblingsMut::Group(items))
 }
 
-/// Detach siblings from ordinary groups into their spread. Work on the command's private document copy so a bad
-/// destination leaves both the document and history untouched. Pasted-into frames and multi-state objects keep their
-/// content: extracting it would change the container's semantics.
-fn extract_to_spread(d: &mut Document, ids: &[ItemId]) -> Result<bool> {
+const MAX_GROUP_DEPTH: usize = 64;
+
+fn is_ordinary_group(it: &Item) -> bool {
+    it.is_group() && it.states.is_empty() && it.flex.is_none()
+}
+
+/// Deepest descendant nesting below `root` (0 for a leaf, 1 for a group of leaves).
+fn subtree_depth(root: &Item) -> usize {
+    let mut best = 0usize;
+    let mut stack: Vec<(&Item, usize)> = vec![(root, 0)];
+    while let Some((it, depth)) = stack.pop() {
+        best = best.max(depth);
+        if depth < MAX_GROUP_DEPTH {
+            for child in it.children() {
+                stack.push((child, depth + 1));
+            }
+        }
+    }
+    best
+}
+
+/// Refuses editing a destination group when it or any ancestor item is locked.
+fn group_path_unlocked(d: &Document, loc: &ItemLoc, cmd: &str) -> Result<()> {
+    let Some((&first, rest)) = loc.path.split_first() else {
+        return Ok(());
+    };
+    let Some(top) = d.spread(loc.spread).and_then(|sp| sp.items.get(first)) else {
+        return Ok(());
+    };
+    if top.locked {
+        return Err(bad(cmd, "the destination group is locked"));
+    }
+    let mut items = top.children();
+    for &i in rest {
+        let Some(it) = items.get(i) else { break };
+        if it.locked {
+            return Err(bad(cmd, "the destination group is locked"));
+        }
+        items = it.children();
+    }
+    Ok(())
+}
+
+struct ReparentPlan {
+    spread: SpreadRef,
+    dest_layer: Option<designcraft_doc::LayerId>,
+    xf_delta: Affine,
+}
+
+/// Validates reparenting `ids` to the spread (`dest_group: None`) or into an ordinary group
+/// (`dest_group: Some`). Returns `Ok(None)` when `ids` are already direct children of the destination.
+fn plan_reparent(d: &Document, ids: &[ItemId], dest_group: Option<ItemId>) -> Result<Option<ReparentPlan>> {
     const C: &str = "object.reorder";
     let Some(&first) = ids.first() else {
         return Err(bad(C, "no objects"));
     };
     let loc = d.find(first).ok_or_else(|| bad(C, "no source object"))?;
-    let parent = &loc.path[..loc.path.len().saturating_sub(1)];
+    let src_parent = &loc.path[..loc.path.len().saturating_sub(1)];
     for &id in ids {
         let other = d.find(id).ok_or_else(|| bad(C, "no source object"))?;
-        if other.spread != loc.spread || other.path.split_last().is_none_or(|(_, path)| path != parent) {
+        if other.spread != loc.spread || other.path.split_last().is_none_or(|(_, path)| path != src_parent) {
             return Err(bad(C, "the objects must be on one spread and in one group"));
         }
     }
-    if parent.is_empty() {
-        return Ok(false);
-    }
-    for depth in 1..=parent.len() {
-        let group = d.item_at(&ItemLoc { spread: loc.spread, path: parent[..depth].to_vec() }).ok_or_else(|| bad(C, "no source group"))?;
-        if !group.is_group() || !group.states.is_empty() {
+    let (dest_path, dest_layer, dest_inv) = match dest_group {
+        None => {
+            if src_parent.is_empty() {
+                return Ok(None);
+            }
+            (Vec::new(), None, Affine::IDENTITY)
+        }
+        Some(gid) => {
+            let dest_loc = d.find(gid).ok_or_else(|| bad(C, format!("no object {}", gid.0)))?;
+            if dest_loc.spread != loc.spread {
+                return Err(bad(C, "the destination group must be on the same spread"));
+            }
+            if dest_loc.path == src_parent {
+                return Ok(None);
+            }
+            for &id in ids {
+                let item_loc = d.find(id).ok_or_else(|| bad(C, "no source object"))?;
+                if dest_loc.path.starts_with(&item_loc.path) {
+                    return Err(bad(C, "a group can't move into itself"));
+                }
+            }
+            let dest_item = d.item_at(&dest_loc).ok_or_else(|| bad(C, "no destination group"))?;
+            if !is_ordinary_group(dest_item) {
+                return Err(bad(C, "objects can only move into ordinary groups"));
+            }
+            for depth in 1..dest_loc.path.len() {
+                let anc = d
+                    .item_at(&ItemLoc { spread: dest_loc.spread, path: dest_loc.path[..depth].to_vec() })
+                    .ok_or_else(|| bad(C, "no destination group"))?;
+                if !anc.states.is_empty() {
+                    return Err(bad(C, "objects can't move into a multi-state object"));
+                }
+            }
+            group_path_unlocked(d, &dest_loc, C)?;
+            let max_sub = ids.iter().filter_map(|id| d.item(*id)).map(subtree_depth).max().unwrap_or(0);
+            if dest_loc.path.len() + max_sub >= MAX_GROUP_DEPTH {
+                return Err(bad(C, "group nesting limit reached"));
+            }
+            let dest_world = d.parent_xf(&dest_loc) * dest_item.xf;
+            let det = dest_world.determinant();
+            if !dest_world.as_coeffs().iter().all(|c| c.is_finite()) || !det.is_finite() || det.abs() < 1e-12 {
+                return Err(bad(C, "destination group transform is singular"));
+            }
+            let dest_inv = dest_world.inverse();
+            if !dest_inv.as_coeffs().iter().all(|c| c.is_finite()) {
+                return Err(bad(C, "destination group transform is singular"));
+            }
+            (dest_loc.path, Some(dest_item.layer), dest_inv)
+        }
+    };
+    let lca = src_parent.iter().zip(dest_path.iter()).take_while(|(a, b)| a == b).count();
+    // Include `lca` itself when shared: reparenting under a shared Flex container or pasted-into
+    // frame alters its direct children or child bounds (and triggers Flex reflow).
+    for depth in lca.max(1)..=src_parent.len() {
+        let group = d.item_at(&ItemLoc { spread: loc.spread, path: src_parent[..depth].to_vec() }).ok_or_else(|| bad(C, "no source group"))?;
+        if !is_ordinary_group(group) {
             return Err(bad(C, "only members of ordinary groups can be extracted"));
         }
     }
+    for depth in (lca + 1)..dest_path.len() {
+        let group = d.item_at(&ItemLoc { spread: loc.spread, path: dest_path[..depth].to_vec() }).ok_or_else(|| bad(C, "no destination group"))?;
+        if !is_ordinary_group(group) {
+            return Err(bad(C, "objects can only move into ordinary groups"));
+        }
+    }
+    let xf_delta = dest_inv * d.parent_xf(&loc);
+    if !xf_delta.as_coeffs().iter().all(|c| c.is_finite()) {
+        return Err(bad(C, "group transform is not finite"));
+    }
     for &id in ids {
         path_editable(d, id, C)?;
+        if d.item(id).is_some_and(|it| !(xf_delta * it.xf).as_coeffs().iter().all(|c| c.is_finite())) {
+            return Err(bad(C, "group transform is not finite"));
+        }
     }
-    let world = d.parent_xf(&loc);
+    Ok(Some(ReparentPlan { spread: loc.spread, dest_layer, xf_delta }))
+}
+
+/// Whether `object.reorder` would allow reparenting `ids` to the spread (`None`) or into
+/// `dest_group` (`Some`).
+pub fn can_reparent(d: &Document, ids: &[ItemId], dest_group: Option<ItemId>) -> bool {
+    plan_reparent(d, ids, dest_group).is_ok()
+}
+
+/// Move siblings to the spread (`dest_group: None`) or into an ordinary group (`dest_group: Some`).
+/// Work on the command's private document copy so a bad destination leaves both the document and
+/// history untouched. Pasted-into frames, flex containers and multi-state objects keep their
+/// content: reparenting across them would change the container's semantics. Empty ordinary groups
+/// are left in place when their last member moves out.
+fn reparent_to(d: &mut Document, ids: &[ItemId], dest_group: Option<ItemId>) -> Result<bool> {
+    const C: &str = "object.reorder";
+    let Some(plan) = plan_reparent(d, ids, dest_group)? else {
+        return Ok(false);
+    };
     // The caller's selection order need not be stacking order.
     let mut ordered = ids.to_vec();
     ordered.sort_by_key(|id| d.find(*id).map(|l| l.path));
     for id in ordered {
         let mut item = d.take_item(id)?;
-        let xf = world * item.xf;
-        Arc::make_mut(&mut item).xf = xf;
-        d.spread_mut(loc.spread).ok_or_else(|| bad(C, "no source spread"))?.items.push(item);
+        let it = Arc::make_mut(&mut item);
+        it.xf = plan.xf_delta * it.xf;
+        if let Some(dl) = plan.dest_layer {
+            set_layer_deep(it, dl, 0);
+        }
+        match dest_group {
+            None => d.spread_mut(plan.spread).ok_or_else(|| bad(C, "no source spread"))?.items.push(item),
+            Some(gid) => d.item_mut(gid).and_then(Item::children_mut).ok_or_else(|| bad(C, "no destination group"))?.push(item),
+        }
     }
     Ok(true)
 }
@@ -3076,12 +3211,23 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
     let below = opt_u64(p, C, "below")?.map(ItemId);
     let index = opt_u64(p, C, "index")?;
     let layer = opt_u64(p, C, "layer")?.map(designcraft_doc::LayerId);
+    let group = opt_u64(p, C, "group")?.map(ItemId);
+    let extract = bool_or(p, "extract", false);
+    if extract && group.is_some() {
+        return Err(bad(C, "give only one of extract and group"));
+    }
     if [above.is_some(), below.is_some(), index.is_some()].into_iter().filter(|b| *b).count() > 1 {
         return Err(bad(C, "give only one of above, below and index"));
     }
     let target = above.map(|t| (t, true)).or(below.map(|t| (t, false)));
     let mut d = s.doc()?.doc.clone();
-    let extracted = if bool_or(p, "extract", false) { extract_to_spread(Arc::make_mut(&mut d), &ids)? } else { false };
+    let reparented = if extract {
+        reparent_to(Arc::make_mut(&mut d), &ids, None)?
+    } else if let Some(gid) = group {
+        reparent_to(Arc::make_mut(&mut d), &ids, Some(gid))?
+    } else {
+        false
+    };
     let (spread, parent, new_items) = {
         let no_object = |id: ItemId| bad(C, format!("no object {}", id.0));
         let loc = d.find(first).ok_or_else(|| no_object(first))?;
@@ -3173,14 +3319,14 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
             it
         });
         let new_items: Vec<Arc<Item>> = back.iter().cloned().chain(moved).chain(front.iter().cloned()).collect();
-        if !extracted && new_items.iter().zip(items.iter()).all(|(a, b)| a.id == b.id && a.layer == b.layer) {
+        if !reparented && new_items.iter().zip(items.iter()).all(|(a, b)| a.id == b.id && a.layer == b.layer) {
             return ok();
         }
         (loc.spread, parent, new_items)
     };
-    let extracted_doc = extracted.then(|| (*d).clone());
+    let reparented_doc = reparented.then(|| (*d).clone());
     s.edit(|d, _| {
-        if let Some(doc) = extracted_doc {
+        if let Some(doc) = reparented_doc {
             *d = doc;
         }
         let mut items = siblings_mut(d, spread, &parent).ok_or_else(|| bad(C, "the objects moved"))?;
@@ -8418,6 +8564,173 @@ mod reorder_tests {
         assert_eq!(*s.doc().unwrap().doc, *before);
         s.execute("edit.redo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.find(ItemId(a)).unwrap().path.len(), 1);
+    }
+
+    #[test]
+    fn moving_group_into_group_preserves_spread_geometry_story_layers_and_history() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let l1 = s.doc().unwrap().doc.layers[0].id.0;
+        let text = s.execute("frame.create", &json!({"rect": [10, 20, 100, 80], "content": "text", "text": "Nested", "caret": false})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let rect = frame(&mut s);
+        let src = s.execute("object.group", &json!({"ids": [text, rect]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.rotate", &json!({"ids": [src], "angle": 25})).unwrap();
+        s.execute("transform.move", &json!({"ids": [src], "dx": 30, "dy": -12})).unwrap();
+
+        let l2 = s.execute("layer.new", &json!({"name": "Art"})).unwrap()["id"].as_u64().unwrap();
+        let (d1, d2) = (frame(&mut s), frame(&mut s));
+        let dst = s.execute("object.group", &json!({"ids": [d1, d2]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.rotate", &json!({"ids": [dst], "angle": -40})).unwrap();
+        s.execute("transform.scale", &json!({"ids": [dst], "sx": 1.5, "sy": 0.75})).unwrap();
+        s.execute("transform.move", &json!({"ids": [dst], "dx": 55, "dy": 22})).unwrap();
+
+        let world_of = |d: &designcraft_doc::Document, id: u64| {
+            let loc = d.find(ItemId(id)).unwrap();
+            d.parent_xf(&loc) * d.item(ItemId(id)).unwrap().xf
+        };
+        let approx_xf = |a: designcraft_geom::Affine, b: designcraft_geom::Affine| {
+            a.as_coeffs().iter().zip(b.as_coeffs().iter()).all(|(x, y)| (x - y).abs() < 1e-9)
+        };
+        let before = s.doc().unwrap().doc.clone();
+        let text_world = world_of(&before, text);
+        let rect_world = world_of(&before, rect);
+
+        // Move `src` (from Layer 1) into `dst` (on Art), above `d1` (between `d1` and `d2`).
+        s.execute("object.reorder", &json!({"ids": [src], "group": dst, "above": d1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.item(ItemId(dst)).unwrap().children().iter().map(|i| i.id.0).collect::<Vec<_>>(), [d1, src, d2]);
+        assert_eq!(d.item(ItemId(src)).unwrap().children().iter().map(|i| i.id.0).collect::<Vec<_>>(), [text, rect]);
+        assert!(approx_xf(world_of(d, text), text_world), "nested text frame keeps its spread transform");
+        assert!(approx_xf(world_of(d, rect), rect_world), "nested rectangle keeps its spread transform");
+        assert_eq!(d.stories, before.stories, "text story stays intact");
+        assert!([src, text, rect].iter().all(|id| d.item(ItemId(*id)).unwrap().layer.0 == l2), "moved subtree adopts destination group's layer");
+
+        // Move `text` up one level from nested `src` into outer `dst`, preserving its transform.
+        s.execute("object.reorder", &json!({"ids": [text], "group": dst, "below": d1})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.item(ItemId(dst)).unwrap().children().iter().map(|i| i.id.0).collect::<Vec<_>>(), [text, d1, src, d2]);
+        assert_eq!(d.item(ItemId(src)).unwrap().children().iter().map(|i| i.id.0).collect::<Vec<_>>(), [rect]);
+        assert!(approx_xf(world_of(d, text), text_world));
+
+        // Undo both steps cleanly.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(dst)).unwrap().children().iter().map(|i| i.id.0).collect::<Vec<_>>(), [d1, src, d2]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(*s.doc().unwrap().doc, *before);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(src)).unwrap().layer.0, l1);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(dst)).unwrap().children().iter().map(|i| i.id.0).collect::<Vec<_>>(), [d1, src, d2]);
+    }
+
+    #[test]
+    fn moving_into_group_rejects_cycles_locks_special_containers_and_bad_targets_atomically() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let l1 = s.doc().unwrap().doc.layers[0].id.0;
+        let l2 = s.execute("layer.new", &json!({"name": "Art"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.activate", &json!({"id": l1})).unwrap();
+        let (a, b, c, d_item, plain) = (frame(&mut s), frame(&mut s), frame(&mut s), frame(&mut s), frame(&mut s));
+        let inner = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        let outer = s.execute("object.group", &json!({"ids": [inner, c]})).unwrap()["id"].as_u64().unwrap();
+        let other = s.execute("object.group", &json!({"ids": [d_item, plain]})).unwrap()["id"].as_u64().unwrap();
+        let flex_a = frame(&mut s);
+        let flex_b = frame(&mut s);
+        let flex = s.execute("flex.add", &json!({"ids": [flex_a, flex_b]})).unwrap()["id"].as_u64().unwrap();
+        let solo = frame(&mut s);
+
+        let before = s.doc().unwrap().doc.clone();
+        for bad in [
+            json!({"ids": [outer], "group": outer}),
+            json!({"ids": [outer], "group": inner}),
+            json!({"ids": [solo], "group": solo}),
+            json!({"ids": [solo], "group": a}),
+            json!({"ids": [solo], "group": flex}),
+            json!({"ids": [solo], "group": other, "extract": true}),
+            json!({"ids": [solo], "group": other, "above": c}),
+            json!({"ids": [solo], "group": other, "layer": l2}),
+            json!({"ids": [solo], "group": 999}),
+        ] {
+            assert!(s.execute("object.reorder", &bad).is_err(), "{bad}");
+            assert_eq!(*s.doc().unwrap().doc, *before, "{bad}");
+        }
+
+        // Locked destination group rejects incoming objects atomically.
+        s.edit(|d, _| {
+            d.item_mut(ItemId(other)).unwrap().locked = true;
+            ok()
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.reorder", &json!({"ids": [solo], "group": other})).is_err());
+        assert_eq!(*s.doc().unwrap().doc, *before, "a locked destination group refuses incoming objects");
+
+        // Shared Flex ancestor: moving a direct child into a sibling group inside the same Flex
+        // container, or between two groups inside the same Flex container, is rejected atomically.
+        let (f_g1a, f_g1b, f_g2a, f_g2b, f_solo) = (frame(&mut s), frame(&mut s), frame(&mut s), frame(&mut s), frame(&mut s));
+        let f_g1 = s.execute("object.group", &json!({"ids": [f_g1a, f_g1b]})).unwrap()["id"].as_u64().unwrap();
+        let f_g2 = s.execute("object.group", &json!({"ids": [f_g2a, f_g2b]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("flex.add", &json!({"ids": [f_solo, f_g1, f_g2]})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        for bad in [json!({"ids": [f_solo], "group": f_g1}), json!({"ids": [f_g1a], "group": f_g2})] {
+            assert!(s.execute("object.reorder", &bad).is_err(), "{bad}");
+            assert_eq!(*s.doc().unwrap().doc, *before, "{bad}");
+        }
+
+        // Non-finite destination group transforms (NaN / Inf) are rejected atomically.
+        let (n1, n2) = (frame(&mut s), frame(&mut s));
+        let bad_dst = s.execute("object.group", &json!({"ids": [n1, n2]})).unwrap()["id"].as_u64().unwrap();
+        for bad_xf in [
+            designcraft_geom::Affine::new([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            designcraft_geom::Affine::new([1.0, 0.0, 0.0, 1.0, f64::INFINITY, 0.0]),
+        ] {
+            s.edit(|d, _| {
+                d.item_mut(ItemId(bad_dst)).unwrap().xf = bad_xf;
+                ok()
+            })
+            .unwrap();
+            let before_solo_xf = s.doc().unwrap().doc.item(ItemId(solo)).unwrap().xf;
+            assert!(s.execute("object.reorder", &json!({"ids": [solo], "group": bad_dst})).is_err());
+            assert_eq!(s.doc().unwrap().doc.item(ItemId(solo)).unwrap().xf, before_solo_xf);
+            assert!(s.doc().unwrap().doc.item(ItemId(bad_dst)).unwrap().children().iter().all(|c| c.id.0 != solo));
+        }
+        // Finite destination inverse * finite source transform overflowing to Infinity is also rejected.
+        s.edit(|d, _| {
+            d.item_mut(ItemId(bad_dst)).unwrap().xf = designcraft_geom::Affine::scale(1e-5);
+            d.item_mut(ItemId(solo)).unwrap().xf = designcraft_geom::Affine::scale(1e305);
+            ok()
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.reorder", &json!({"ids": [solo], "group": bad_dst})).is_err());
+        assert_eq!(*s.doc().unwrap().doc, *before);
+    }
+
+    #[test]
+    fn moving_mixed_layer_group_assigns_destination_layer_to_all_descendants() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let l1 = s.doc().unwrap().doc.layers[0].id.0;
+        let l2 = s.execute("layer.new", &json!({"name": "Art"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.activate", &json!({"id": l1})).unwrap();
+        let on_l1 = frame(&mut s);
+        s.execute("layer.activate", &json!({"id": l2})).unwrap();
+        let on_l2 = frame(&mut s);
+        // `object.group` puts the group root on `l1` while `on_l2` retains `l2`.
+        let mixed = s.execute("object.group", &json!({"ids": [on_l1, on_l2]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(mixed)).unwrap().layer.0, l1);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(on_l2)).unwrap().layer.0, l2);
+
+        s.execute("layer.activate", &json!({"id": l1})).unwrap();
+        let (d1, d2) = (frame(&mut s), frame(&mut s));
+        let dst = s.execute("object.group", &json!({"ids": [d1, d2]})).unwrap()["id"].as_u64().unwrap();
+
+        s.execute("object.reorder", &json!({"ids": [mixed], "group": dst})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.item(ItemId(mixed)).unwrap().layer.0, l1);
+        assert_eq!(d.item(ItemId(on_l1)).unwrap().layer.0, l1);
+        assert_eq!(d.item(ItemId(on_l2)).unwrap().layer.0, l1, "mixed-layer child adopts destination group's layer");
     }
 
     #[test]
