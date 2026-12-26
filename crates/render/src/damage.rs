@@ -36,6 +36,10 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         // Their exceptions hyphenate text.
         || old.dictionaries != new.dictionaries
         || old.footnote_options != new.footnote_options
+        || old.endnote_options != new.endnote_options
+        || old.conditions != new.conditions
+        || old.stroke_styles != new.stroke_styles
+        || old.inks != new.inks
         || old.xref_formats != new.xref_formats
         || old.spreads.len() != new.spreads.len()
         || old.parents.len() != new.parents.len()
@@ -735,6 +739,30 @@ mod tests {
             }
         }
         changed
+    }
+
+    /// Conditions, stroke styles, inks and endnote options change what the canvas shows, even
+    /// when the spreads and stories stay the same: damage asks for a full repaint.
+    #[test]
+    fn changing_conditions_stroke_styles_inks_or_endnote_options_repaints_everything() {
+        let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let lid = d.default_layer();
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 300.0, 200.0), lid, "Hello", ParaFormat::default()).unwrap();
+        let cache = designcraft_compose::Cache::new();
+        let mut prev = d.clone();
+        let mut check = |d: &mut Document, what: &str| {
+            let old = std::mem::replace(&mut prev, d.clone());
+            assert!(damage_with(&old, d, Some(&cache)).is_none(), "{what} kept partial damage");
+        };
+        d.conditions.push(designcraft_doc::Condition { name: "C".into(), color: [255, 0, 0], visible: false });
+        check(&mut d, "conditions");
+        d.stroke_styles
+            .push(designcraft_doc::StrokeStyleDef { name: "Dashes".into(), kind: designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] } });
+        check(&mut d, "stroke styles");
+        d.inks.all_to_process = true;
+        check(&mut d, "inks");
+        d.endnote_options.start_at += 1;
+        check(&mut d, "endnote options");
     }
 
     /// #3258: saving under a new name changes `doc.title` without touching spreads or stories;

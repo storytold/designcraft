@@ -13371,6 +13371,40 @@ fn degenerate_frame_outlines_compose_without_panicking() {
 }
 
 #[test]
+fn cache_recomposes_when_conditions_note_options_or_type_settings_change() {
+    let (mut d, sid, _) = doc_with("Hello hidden", Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
+    let cache = Cache::new();
+    let mut prev = cache.get(&d, sid, None);
+    let mut running = cache.running_index(&d);
+    let mut xrefs = cache.xref_index(&d);
+    let mut changed = |cache: &Cache, d: &Document, what: &str| {
+        let next = cache.get(d, sid, None);
+        assert!(!Arc::ptr_eq(&prev, &next), "{what} kept the cached composition");
+        prev = next;
+        let next_running = cache.running_index(d);
+        let next_xrefs = cache.xref_index(d);
+        assert!(!Arc::ptr_eq(&running, &next_running), "{what} kept the cached running index");
+        assert!(!Arc::ptr_eq(&xrefs, &next_xrefs), "{what} kept the cached cross-reference index");
+        running = next_running;
+        xrefs = next_xrefs;
+    };
+    d.conditions.push(designcraft_doc::Condition { name: "C".into(), color: [255, 0, 0], visible: false });
+    changed(&cache, &d, "conditions");
+    d.conditions[0].color = [0, 255, 0];
+    changed(&cache, &d, "condition colour");
+    d.footnote_options.start_at += 1;
+    changed(&cache, &d, "footnote options");
+    d.endnote_options.start_at += 1;
+    changed(&cache, &d, "endnote options");
+    d.footnote_options.rule.tint = 0.5;
+    changed(&cache, &d, "footnote rule");
+    d.settings.advanced_type.superscript_size += 10.0;
+    changed(&cache, &d, "advanced type");
+    d.settings.glyph_fallback = !d.settings.glyph_fallback;
+    changed(&cache, &d, "glyph fallback");
+}
+
+#[test]
 fn cache_recomposes_when_the_baseline_grid_changes() {
     let para = ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() };
     let (mut d, sid, _) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 600.0), para);

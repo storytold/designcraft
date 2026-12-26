@@ -135,6 +135,45 @@ fn primary_content_and_frame_changes_resume_reflow_in_one_undo_step() {
 }
 
 #[test]
+fn screen_only_condition_color_keeps_the_removal_hold() {
+    let (mut s, sid, last) = primary_chain();
+    s.execute("condition.new", &json!({"name": "C", "visible": true})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let pages = before.page_count() - 1;
+    remove(&mut s, last, Removal::Page);
+    assert_removed(&s, &before, sid, last, pages);
+    // A colour change draws differently but does not change the layout: the removed page stays
+    // removed even though the story is still overset.
+    s.execute("condition.options", &json!({"name": "C", "color": [255, 0, 0]})).unwrap();
+    assert_removed(&s, &before, sid, last, pages);
+}
+
+#[test]
+fn paint_only_note_rule_tint_keeps_the_removal_hold() {
+    // Plain text, a cross-reference (document-index path) and a running-header variable
+    // (running-index path) in the primary story: the paint-only rule tint keeps the hold for all.
+    for kind in ["plain", "xref", "running"] {
+        let (mut s, sid, last) = primary_chain();
+        if kind == "xref" {
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute("xref.insert", &json!({"story": sid.0, "para": 0})).unwrap();
+        } else if kind == "running" {
+            s.execute("variables.define", &json!({"name": "RH", "type": "runningHeader", "style": "[Basic Paragraph]"})).unwrap();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute("variables.insert", &json!({"name": "RH"})).unwrap();
+        }
+        let before = s.doc().unwrap().doc.clone();
+        let pages = before.page_count() - 1;
+        remove(&mut s, last, Removal::Page);
+        assert_removed(&s, &before, sid, last, pages);
+        // A footnote rule tint only paints: the removed page stays removed even though the story
+        // is still overset.
+        s.execute("footnote.options", &json!({"rule": {"tint": 0.5}})).unwrap();
+        assert_removed(&s, &before, sid, last, pages);
+    }
+}
+
+#[test]
 fn undoing_a_later_removal_keeps_the_earlier_one() {
     let (mut s, sid, last) = primary_chain();
     let before = s.doc().unwrap().doc.clone();
