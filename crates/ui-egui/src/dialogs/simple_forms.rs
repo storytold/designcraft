@@ -209,7 +209,7 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     );
     let (notes, endnotes, exceptions) = (count("editorialNotes"), count("endnotes"), count("hyphenationExceptions"));
     let note_line = tr(app, "{} editorial note(s)").replace("{}", &notes.to_string());
-    let endnote_line = tr(app, "{} endnote(s): their text stays as plain text in the endnote frame").replace("{}", &endnotes.to_string());
+    let endnote_line = tr(app, "{} endnote(s): with no endnote frame, only their reference numbers are kept").replace("{}", &endnotes.to_string());
     let exception_line = tr(app, "{} hyphenation exception(s)").replace("{}", &exceptions.to_string());
     let links = count("brokenCellLinks");
     let link_line = tr(app, "{} table cell(s) with a broken style link: they follow their table style again").replace("{}", &links.to_string());
@@ -221,6 +221,8 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let ink_line = tr(app, "{} ink setting(s) of inks without a swatch").replace("{}", &inks.to_string());
     let removed = count("removedWords");
     let removed_line = tr(app, "{} removed dictionary word(s)").replace("{}", &removed.to_string());
+    let frame_links = count("endnoteFrameLinks");
+    let frame_link_line = tr(app, "{} hyperlink(s) on endnote-frame text outside the endnotes' own text").replace("{}", &frame_links.to_string());
     let compose_using = d.fields.get("composeUsing").and_then(Value::as_bool).unwrap_or(false);
     let compose_line = tr(app, "The Compose Using setting: the file composes with both word lists");
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
@@ -245,6 +247,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         if inks > 0 {
             Text::new(format!("•  {ink_line}")).shade(Shade::Muted).show(ui);
+        }
+        if frame_links > 0 {
+            Text::new(format!("•  {frame_link_line}")).shade(Shade::Muted).show(ui);
         }
         if removed > 0 {
             Text::new(format!("•  {removed_line}")).shade(Shade::Muted).show(ui);

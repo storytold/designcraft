@@ -6,21 +6,7 @@ use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, P
 impl<'a> Ex<'a> {
     pub(super) fn item_el(&mut self, it: &Item, xf: Affine) -> El {
         let d = self.d;
-        let path_text = matches!(&it.content, Content::Text(t) if t.options.path.is_some());
-        let tag = match (&it.content, it.shape) {
-            (Content::Text(_), _) if path_text => match it.shape {
-                Shape::GraphicLine => "GraphicLine",
-                Shape::Oval => "Oval",
-                Shape::Rectangle => "Rectangle",
-                _ => "Polygon",
-            },
-            (Content::Text(_), _) => "TextFrame",
-            (Content::Group { .. }, Shape::Group) => "Group",
-            (_, Shape::Oval) => "Oval",
-            (_, Shape::Polygon) | (_, Shape::Path) => "Polygon",
-            (_, Shape::GraphicLine) => "GraphicLine",
-            _ => "Rectangle",
-        };
+        let tag = item_tag(d, it);
         let mut el = El::new(tag).attr("Self", uid(it.id.0));
         if let Some(o) = it.overrides {
             el.set("OverriddenPageItem", uid(o.0));
@@ -683,6 +669,27 @@ pub(crate) fn path_to_uri(path: &str) -> String {
         }
     }
     out
+}
+
+/// The IDML element `it` is written as: text on a path takes its path's shape; the endnote story's frame is an
+/// `EndnoteTextFrame` (#2753).
+fn item_tag(d: &designcraft_doc::Document, it: &Item) -> &'static str {
+    let path_text = matches!(&it.content, Content::Text(t) if t.options.path.is_some());
+    match (&it.content, it.shape) {
+        (Content::Text(_), _) if path_text => match it.shape {
+            Shape::GraphicLine => "GraphicLine",
+            Shape::Oval => "Oval",
+            Shape::Rectangle => "Rectangle",
+            _ => "Polygon",
+        },
+        (Content::Text(t), _) if d.endnote_story == Some(t.story) => "EndnoteTextFrame",
+        (Content::Text(_), _) => "TextFrame",
+        (Content::Group { .. }, Shape::Group) => "Group",
+        (_, Shape::Oval) => "Oval",
+        (_, Shape::Polygon) | (_, Shape::Path) => "Polygon",
+        (_, Shape::GraphicLine) => "GraphicLine",
+        _ => "Rectangle",
+    }
 }
 
 fn glow_technique_out(t: designcraft_doc::GlowTechnique) -> &'static str {

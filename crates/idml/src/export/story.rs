@@ -76,26 +76,125 @@ impl<'a> Ex<'a> {
     fn footnote_el(&mut self, note: &Story) -> El {
         let mut el = El::new("Footnote");
         let mut paras = self.story_paras(note);
-        let lead = vec![Node::Pi("ACE".into(), "4".into()), Node::Text(self.d.footnote_options.separator.clone())];
-        if let Some(Node::El(csr)) =
-            paras.first_mut().and_then(|p| p.children.iter_mut().find(|n| matches!(n, Node::El(e) if e.name == "CharacterStyleRange")))
-        {
-            match csr.children.iter_mut().find_map(|n| match n {
-                Node::El(c) if c.name == "Content" => Some(c),
-                _ => None,
-            }) {
-                Some(c) => {
-                    c.children.splice(0..0, lead);
-                }
-                None => {
-                    let mut c = El::new("Content");
-                    c.children = lead;
-                    csr.children.insert(0, Node::El(c));
-                }
-            }
+        if let Some(p) = paras.first_mut() {
+            number_lead(&mut p.children, &self.d.footnote_options.separator);
         }
         for p in paras {
             el.push(p);
+        }
+        el
+    }
+
+    /// The character range of endnote `k`'s reference in story `s` (format `f`): an `Endnote` pointing at its
+    /// `EndnoteRange` in the endnote story (#2753), raised as DesignCraft draws it. InDesign shows an endnote reference
+    /// with its own range's position, not `EndnoteOption`'s marker position, so the range says superscript (import takes
+    /// it off the reference again). A document without an endnote story has nowhere to put the endnotes' text, and a
+    /// table cell or a footnote has no endnotes the endnote story lists, so there the reference keeps its number as
+    /// superscript text, and the endnote's place isn't lost.
+    fn endnote_ref_el(&mut self, s: &Story, k: usize, f: &CharFormat) -> El {
+        let mut c = self.csr_el(f);
+        // Only where the endnote story lists the endnote: elsewhere (a table cell's or a footnote's text, no endnote
+        // story) a reference would point at a range that isn't written, so it keeps its number as text.
+        match s.endnotes.get(k).filter(|_| crate::endnotes_written(self.d, s)) {
+            Some(note) => {
+                let (en, rg) = endnote_ids(s.id.0, note.id);
+                c.set("Position", names::position_out(designcraft_doc::Position::Superscript));
+                c.push(El::new("Endnote").attr("Self", en).attr("EndnoteTextRange", rg));
+            }
+            None => {
+                let n = self.d.endnote_start(s.id).saturating_add(u32::try_from(k).unwrap_or(u32::MAX));
+                c.set("Position", names::position_out(designcraft_doc::Position::Superscript));
+                let mut content = El::new("Content");
+                content.children.push(Node::Text(self.d.endnote_options.label(n)));
+                c.push(content);
+            }
+        }
+        c
+    }
+
+    /// The document's endnote options as IDML's `EndnoteOption` (in `designmap.xml`). DesignCraft numbers endnotes
+    /// through the document and draws their references superscript.
+    pub(super) fn endnote_option_el(&self) -> El {
+        let o = &self.d.endnote_options;
+        let prop = |name: &str, value: &str| {
+            let mut e = El::new(name).attr("type", "enumeration");
+            e.children.push(Node::Text(value.to_string()));
+            Node::El(e)
+        };
+        let mut props = El::new("Properties");
+        props.children = vec![
+            prop("EndnoteNumberingStyle", names::number_style_out(o.style)),
+            prop("RestartEndnoteNumbering", "Continuous"),
+            prop("EndnoteMarkerPositioning", names::note_marker_out(designcraft_doc::Position::Superscript)),
+            prop("ScopeValue", "EndnoteDocumentScope"),
+            // DesignCraft's prefix and suffix are on the references and the numbers in the frame alike.
+            prop("ShowEndnotePrefixSuffix", if o.prefix.is_empty() && o.suffix.is_empty() { "NoPrefixSuffix" } else { "PrefixSuffixBoth" }),
+        ];
+        let mut el = El::new("EndnoteOption")
+            .attr("EndnoteTitle", &o.heading)
+            .attr("EndnoteTitleStyle", names::style_self("ParagraphStyle", PARA_BUILTINS, &o.heading_style))
+            .attr("StartEndnoteNumberAt", o.start_at.clamp(1, crate::MAX_ENDNOTE_START).to_string())
+            .attr("EndnoteTextStyle", names::style_self("ParagraphStyle", PARA_BUILTINS, &o.para_style))
+            .attr("EndnoteSeparatorText", &o.separator)
+            .attr("EndnotePrefix", &o.prefix)
+            .attr("EndnoteSuffix", &o.suffix);
+        el.push(props);
+        el
+    }
+
+    /// The endnote story, marked `IsEndnoteStory`: the heading, then a paragraph per endnote (in the order the frame
+    /// lists them) holding its `EndnoteRange`, whose text starts with the number marker and separator as a footnote's
+    /// does. The frame's own text is generated from the endnotes, so it is not written.
+    fn endnote_story_el(&mut self, mut el: El) -> El {
+        el.set("IsEndnoteStory", "true");
+        let d = self.d;
+        let o = &d.endnote_options;
+        let entries: Vec<(designcraft_doc::StoryId, std::sync::Arc<designcraft_doc::Footnote>)> = d
+            .stories_in_page_order()
+            .into_iter()
+            .filter(|st| crate::endnotes_written(d, st))
+            .flat_map(|st| st.endnotes.iter().map(move |n| (st.id, n.clone())))
+            .collect();
+        let br = |this: &mut Self| {
+            let mut c = this.csr_el(&CharFormat::default());
+            c.push(El::new("Br"));
+            c
+        };
+        if !o.heading.is_empty() {
+            let mut psr = self.psr_el(&ParaFormat { style: o.heading_style.clone(), ..Default::default() });
+            let mut c = self.csr_el(&CharFormat::default());
+            let mut content = El::new("Content");
+            content.children.push(Node::Text(o.heading.clone()));
+            c.push(content);
+            psr.push(c);
+            if !entries.is_empty() {
+                psr.push(br(self));
+            }
+            el.push(psr);
+        }
+        let n = entries.len();
+        // Links made on the endnote frame's text go with the endnote text they cover.
+        let (frame_links, _) = crate::endnote_frame_links(d);
+        for (k, (sid, note)) in entries.into_iter().enumerate() {
+            let (en, rg) = endnote_ids(sid.0, note.id);
+            let mut range = El::new("EndnoteRange").attr("Self", rg).attr("SourceEndnote", en);
+            self.note_links = frame_links.get(&(sid, note.id)).map(|links| (std::ptr::from_ref(&note.text), links.clone()));
+            // The endnote's paragraphs, as character ranges with their returns, inside the one range.
+            let paras = self.story_paras(&note.text);
+            self.note_links = None;
+            let mut inner: Vec<Node> =
+                paras.into_iter().flat_map(|p| p.children.into_iter().filter(|c| !matches!(c, Node::El(e) if e.name == "Properties"))).collect();
+            number_lead(&mut inner, &o.separator);
+            range.children = inner;
+            // The endnote's own paragraph format (one read from a file), else Endnote Options' paragraph style. The
+            // range sits in one paragraph range, so a note of several paragraphs goes out in its first one's format.
+            let own = note.text.paras.first().filter(|p| **p != ParaFormat::default()).cloned();
+            let mut psr = self.psr_el(&own.unwrap_or_else(|| ParaFormat { style: o.para_style.clone(), ..Default::default() }));
+            psr.push(range);
+            if k + 1 < n {
+                psr.push(br(self));
+            }
+            el.push(psr);
         }
         el
     }
@@ -115,6 +214,9 @@ impl<'a> Ex<'a> {
             }
             .to_el(),
         ));
+        if self.d.endnote_story == Some(s.id) {
+            return self.endnote_story_el(el);
+        }
         for psr in self.story_paras(s) {
             el.push(psr);
         }
@@ -429,9 +531,6 @@ impl<'a> Ex<'a> {
                 } else if ch == designcraft_doc::NOTE_MARK {
                     // Editorial notes aren't written to IDML yet.
                 } else if ch == designcraft_doc::ENDNOTE_REF {
-                    // Endnote structures aren't written to IDML yet: the endnote frame keeps their
-                    // text (numbers included), and the reference keeps its number as superscript
-                    // text, so the endnote's place isn't lost (#2753).
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
@@ -439,14 +538,7 @@ impl<'a> Ex<'a> {
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
-                    let k = u32::try_from(s.endnotes_before(seg_start + ci)).unwrap_or(u32::MAX);
-                    let n = self.d.endnote_start(s.id).saturating_add(k);
-                    let mut c = self.csr_el(&f);
-                    c.set("Position", names::position_out(designcraft_doc::Position::Superscript));
-                    let mut content = El::new("Content");
-                    content.children.push(Node::Text(self.d.endnote_options.label(n)));
-                    c.push(content);
-                    csrs.push(c);
+                    csrs.push(self.endnote_ref_el(s, s.endnotes_before(seg_start + ci), &f));
                 } else if ch == designcraft_doc::FOOTNOTE_REF {
                     // The reference: its own range carrying the reference position.
                     flush_text(&mut cur, &mut pending);
@@ -510,19 +602,24 @@ impl<'a> Ex<'a> {
         r: &std::ops::Range<usize>,
         segs: Vec<(std::ops::Range<usize>, CharFormat)>,
     ) -> (Vec<(usize, std::ops::Range<usize>)>, Vec<(std::ops::Range<usize>, CharFormat)>) {
-        let links: Vec<(usize, std::ops::Range<usize>)> = self
-            .d
-            .hyperlinks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| match &h.source {
-                designcraft_doc::HyperlinkSource::Text { story, start, end } if *story == s.id => {
-                    let (a, b) = ((*start).max(r.start), (*end).min(r.end));
-                    (a < b).then_some((i, a..b))
-                }
-                _ => None,
-            })
-            .collect();
+        let within = |i: usize, l: &std::ops::Range<usize>| {
+            let (a, b) = (l.start.max(r.start), l.end.min(r.end));
+            (a < b).then_some((i, a..b))
+        };
+        let links: Vec<(usize, std::ops::Range<usize>)> = match &self.note_links {
+            // An endnote's text, written into the endnote story: the endnote frame's links on it.
+            Some((text, mapped)) if std::ptr::eq(*text, s) => mapped.iter().filter_map(|(i, l)| within(*i, l)).collect(),
+            _ => self
+                .d
+                .hyperlinks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, h)| match &h.source {
+                    designcraft_doc::HyperlinkSource::Text { story, start, end } if *story == s.id => within(i, &(*start..*end)),
+                    _ => None,
+                })
+                .collect(),
+        };
         let mut cuts: Vec<usize> = links.iter().flat_map(|(_, l)| [l.start, l.end]).collect();
         cuts.sort_unstable();
         cuts.dedup();
@@ -588,6 +685,57 @@ impl<'a> Ex<'a> {
         let mut props = Vec::new();
         self.char_attrs(&mut el, &mut props, &f.over);
         with_props(el, props)
+    }
+}
+
+/// The `Self` of endnote `id` of story `sid` (its `Endnote` in the text) and of its `EndnoteRange`.
+pub(super) fn endnote_ids(sid: u64, id: u64) -> (String, String) {
+    (format!("uen{sid:x}n{id:x}"), format!("urg{sid:x}n{id:x}"))
+}
+
+/// A note's text starts with the number marker and the separator, as InDesign stores them: put them first among `nodes`.
+/// Into the first character range's content when the note starts with text; before a leading inline object as a
+/// `Content` of their own; and before a leading cross-reference or hyperlink source (a container around ranges) as a
+/// character range of their own, formatted as the note's first range.
+fn number_lead(nodes: &mut Vec<Node>, separator: &str) {
+    let lead = vec![Node::Pi("ACE".into(), "4".into()), Node::Text(separator.to_string())];
+    let is_range = |n: &Node| matches!(n, Node::El(e) if e.name == "CharacterStyleRange");
+    let is_props = |n: &Node| matches!(n, Node::El(e) if e.name == "Properties");
+    // A range's `Properties` stay its first children, the paragraph range's and the character range's.
+    let at = nodes.iter().position(|n| !is_props(n)).unwrap_or(nodes.len());
+    if !nodes.get(at).is_some_and(is_range) {
+        // The first range of the container the number goes before (a cross-reference's, a hyperlink's), else the first
+        // range after it.
+        fn inside(n: &Node) -> Option<&Node> {
+            match n {
+                Node::El(e) => e.children.iter().find(|c| matches!(c, Node::El(r) if r.name == "CharacterStyleRange")),
+                _ => None,
+            }
+        }
+        let Some(Node::El(first)) =
+            nodes.get(at).and_then(inside).or_else(|| nodes.iter().find(|n| is_range(n))).or_else(|| nodes.iter().find_map(inside))
+        else {
+            return;
+        };
+        // The new range has the formatting of the one it comes before, `Properties` (a font, the leading) and all.
+        let mut csr = El { children: first.children.iter().filter(|n| is_props(n)).cloned().collect(), ..first.clone() };
+        let mut c = El::new("Content");
+        c.children = lead;
+        csr.children.push(Node::El(c));
+        nodes.insert(at, Node::El(csr));
+        return;
+    }
+    let Some(Node::El(csr)) = nodes.get_mut(at) else { return };
+    let first = csr.children.iter().position(|n| !is_props(n)).unwrap_or(csr.children.len());
+    match csr.children.get_mut(first) {
+        Some(Node::El(c)) if c.name == "Content" => {
+            c.children.splice(0..0, lead);
+        }
+        _ => {
+            let mut c = El::new("Content");
+            c.children = lead;
+            csr.children.insert(first, Node::El(c));
+        }
     }
 }
 

@@ -74,6 +74,7 @@ fn deep_nesting_is_dropped_with_a_warning_instead_of_overflowing_the_stack() {
         ("ParagraphStyleRange", in_story(&wrapped("ParagraphStyleRange", 240))),
         ("Unheard", in_story(&wrapped("Unheard", 240))),
         ("Footnote", in_story(&footnotes(80, RANGE))),
+        ("EndnoteRange", in_story(&nest(r#"<EndnoteRange Self="r">"#, "</EndnoteRange>", 80, RANGE))),
         ("Table", in_story(&tables(60, RANGE))),
         ("Table", in_story(&nest(&format!("{}{}", TABLE.0, FOOTNOTE.0), &format!("{}{}", FOOTNOTE.1, TABLE.1), 30, RANGE))),
         ("Group", in_spread(&group(250))),

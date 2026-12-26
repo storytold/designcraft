@@ -99,6 +99,32 @@ impl Story {
     }
 }
 
+/// `o` without its ids: every item's id 0, and no caption (a caption belongs to the object it was made for).
+fn blank_ids(o: &crate::anchored::AnchoredObject) -> crate::anchored::AnchoredObject {
+    let mut o = o.clone();
+    o.caption_id = None;
+    walk_items_mut(&mut o.item, &mut |i| i.id = crate::ItemId(0));
+    o
+}
+
+/// `to` takes the ids of `from` and its items, item for item (the same object, changed).
+fn copy_ids(from: &crate::Item, to: &mut crate::Item) {
+    to.id = from.id;
+    if let Some(items) = to.children_mut() {
+        for (f, t) in from.children().iter().zip(items) {
+            copy_ids(f, Arc::make_mut(t));
+        }
+    }
+}
+
+/// Calls `f` on `it` and every item inside it.
+fn walk_items_mut(it: &mut crate::Item, f: &mut impl FnMut(&mut crate::Item)) {
+    f(it);
+    for c in it.children_mut().into_iter().flatten() {
+        walk_items_mut(Arc::make_mut(c), f);
+    }
+}
+
 impl crate::Document {
     /// Number of the first endnote of story `sid`.
     pub fn endnote_start(&self, sid: StoryId) -> u32 {
@@ -111,7 +137,7 @@ impl crate::Document {
     }
 
     /// [`Self::endnote_text`] and where each endnote's text is in it: (story, endnote id, range).
-    fn endnote_text_spans(&self, id: StoryId) -> (Story, Vec<(StoryId, u64, std::ops::Range<usize>)>) {
+    pub fn endnote_text_spans(&self, id: StoryId) -> (Story, Vec<(StoryId, u64, std::ops::Range<usize>)>) {
         let mut spans = Vec::new();
         let o = &self.endnote_options;
         let para = |style: &str| ParaFormat { style: style.to_string(), ..Default::default() };
@@ -129,15 +155,49 @@ impl crate::Document {
                 let at = out.len();
                 out.insert_with(at, &format!("{}{}", o.label(n), o.separator), CharFormat::default());
                 let start = out.len();
+                let first_xref = out.xrefs.len();
                 for (r, f) in note.text.runs() {
                     let at = out.len();
                     out.insert_with(at, &note.text.text[r].replace('\n', " "), f.clone());
+                }
+                // Its cross-references in place of the blank ones its marks were given, in order, so the frame shows
+                // their text, not an unresolved one.
+                for (slot, x) in out.xrefs.iter_mut().skip(first_xref).zip(&note.text.xrefs) {
+                    *slot = x.clone();
                 }
                 spans.push((st.id, note.id, start..out.len()));
                 n = n.saturating_add(1);
             }
         }
         (out, spans)
+    }
+
+    /// What the endnote frame shows for the endnotes' inline objects: `fresh`, the frame's text built from the endnotes,
+    /// holds a placeholder for each, and takes a copy of the endnote's own instead. An object holding a text frame stays
+    /// a placeholder: its story's thread can show it only once, and the frame is rebuilt at each endnote edit. The ids
+    /// are left out ([`blank_ids`]): the frame's own are given when it is rebuilt ([`Self::give_ids`]), so they don't
+    /// count as a change.
+    fn endnote_objects(&self, fresh: &Story) -> Vec<Arc<crate::anchored::AnchoredObject>> {
+        let originals: Vec<Arc<crate::anchored::AnchoredObject>> =
+            self.stories_in_page_order().iter().flat_map(|st| st.endnotes.iter().flat_map(|n| n.text.objects.iter().cloned())).collect();
+        let mut shown = fresh.objects.clone();
+        if originals.len() == shown.len() {
+            for (slot, o) in shown.iter_mut().zip(originals) {
+                let mut frames = false;
+                o.item.walk(&mut |i| frames |= i.text_frame().is_some());
+                if !frames {
+                    *slot = o;
+                }
+            }
+        }
+        shown.iter().map(|o| Arc::new(blank_ids(o))).collect()
+    }
+
+    /// Every item of the frame's objects gets an id of its own, as items must.
+    fn give_ids(&mut self, objects: &mut [Arc<crate::anchored::AnchoredObject>]) {
+        for o in objects {
+            walk_items_mut(&mut Arc::make_mut(o).item, &mut |i| i.id = crate::ItemId(self.alloc()));
+        }
     }
 
     /// Character formatting applied to endnote text in the endnote frame since `before` goes
@@ -189,6 +249,73 @@ impl crate::Document {
         }
     }
 
+    /// An inline object changed in the endnote frame since `before` (resized, refilled) goes into its endnote, so
+    /// rebuilding the frame ([`Self::sync_endnote_story`]) keeps the change. As with formatting, only while the frame's
+    /// text is unchanged and its old objects showed the endnotes' as they are; the endnote's object keeps its own ids.
+    pub fn keep_endnote_frame_objects(&mut self, before: &crate::Document) {
+        let Some(sid) = self.endnote_story else { return };
+        let (Some(cur), Some(old)) = (self.stories.get(&sid).cloned(), before.stories.get(&sid)) else { return };
+        if Arc::ptr_eq(&cur, old) || cur.text != old.text || cur.objects.len() != old.objects.len() {
+            return;
+        }
+        // Each frame object's endnote object, in the frame's order: (story, endnote id, index in the endnote).
+        let homes: Vec<(StoryId, u64, usize)> = self
+            .stories_in_page_order()
+            .iter()
+            .flat_map(|st| st.endnotes.iter().flat_map(move |n| (0..n.text.objects.len()).map(move |k| (st.id, n.id, k))))
+            .collect();
+        if homes.len() != cur.objects.len() {
+            return;
+        }
+        for (k, (owner, id, at)) in homes.into_iter().enumerate() {
+            let (now, was) = (&cur.objects[k], &old.objects[k]);
+            if blank_ids(now) == blank_ids(was) {
+                continue;
+            }
+            let Some(note) = self.story_mut(owner).and_then(|st| st.endnote_mut(id)) else { continue };
+            let Some(source) = note.text.objects.get_mut(at) else { continue };
+            // A placeholder for an object holding a text frame, or a frame that didn't show this object as it is.
+            let mut frames = false;
+            source.item.walk(&mut |i| frames |= i.text_frame().is_some());
+            if frames || blank_ids(source) != blank_ids(was) {
+                continue;
+            }
+            let mut changed = (**now).clone();
+            changed.caption_id = source.caption_id;
+            copy_ids(&source.item, &mut changed.item);
+            *source = Arc::new(changed);
+        }
+    }
+
+    /// A cross-reference changed in the endnote frame since `before` (its format set) goes into its endnote, so
+    /// rebuilding the frame keeps the change. Only while the frame's text is unchanged and its old cross-references were
+    /// the endnotes' as they are.
+    pub fn keep_endnote_frame_xrefs(&mut self, before: &crate::Document) {
+        let Some(sid) = self.endnote_story else { return };
+        let (Some(cur), Some(old)) = (self.stories.get(&sid).cloned(), before.stories.get(&sid)) else { return };
+        if Arc::ptr_eq(&cur, old) || cur.text != old.text || cur.xrefs.len() != old.xrefs.len() || cur.xrefs == old.xrefs {
+            return;
+        }
+        // Each frame cross-reference's endnote one, in the frame's order: (story, endnote id, index in the endnote).
+        let homes: Vec<(StoryId, u64, usize)> = self
+            .stories_in_page_order()
+            .iter()
+            .flat_map(|st| st.endnotes.iter().flat_map(move |n| (0..n.text.xrefs.len()).map(move |k| (st.id, n.id, k))))
+            .collect();
+        if homes.len() != cur.xrefs.len() {
+            return;
+        }
+        for (k, (owner, id, at)) in homes.into_iter().enumerate() {
+            if cur.xrefs[k] == old.xrefs[k] {
+                continue;
+            }
+            let Some(source) = self.story_mut(owner).and_then(|st| st.endnote_mut(id)).and_then(|n| n.text.xrefs.get_mut(at)) else { continue };
+            if *source == old.xrefs[k] {
+                *source = cur.xrefs[k].clone();
+            }
+        }
+    }
+
     /// Bring the endnote frame's story up to date with the endnotes (after any edit).
     pub fn sync_endnote_story(&mut self) {
         let Some(sid) = self.endnote_story else { return };
@@ -196,10 +323,15 @@ impl crate::Document {
             self.endnote_story = None;
             return;
         };
-        let fresh = self.endnote_text(sid);
-        if cur.text == fresh.text && cur.paras == fresh.paras && cur.chars == fresh.chars {
+        let mut fresh = self.endnote_text(sid);
+        // An endnote's object changed on its own (its fill, its size) changes the frame as its text does.
+        let objects = self.endnote_objects(&fresh);
+        let same_objects = cur.objects.len() == objects.len() && cur.objects.iter().zip(&objects).all(|(a, b)| blank_ids(a) == **b);
+        if cur.text == fresh.text && cur.paras == fresh.paras && cur.chars == fresh.chars && cur.xrefs == fresh.xrefs && same_objects {
             return;
         }
+        fresh.objects = objects;
+        self.give_ids(&mut fresh.objects);
         let Some(st) = self.stories.get_mut(&sid) else { return };
         let st = Arc::make_mut(st);
         let (frames, rev) = (std::mem::take(&mut st.frames), st.rev);

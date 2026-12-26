@@ -81,6 +81,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let opts: designcraft_doc::EndnoteOptions = serde_json::from_value(new.clone()).map_err(|e| bad("endnote.options", e.to_string()))?;
                 if new != cur {
                     s.edit(|d, _| {
+                        // Endnotes in the old paragraph style take the new one; one with a style of its own keeps it.
+                        let (was, now) = (d.endnote_options.para_style.clone(), opts.para_style.clone());
+                        if was != now {
+                            restyle_endnotes(d, &was, &now);
+                        }
                         d.endnote_options = opts;
                         ok()
                     })?;
@@ -135,6 +140,23 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(json!({"story": ts.story.0, "id": id, "frame": frame}))
     })
+}
+
+/// Every endnote paragraph in the paragraph style `was` takes `now`.
+fn restyle_endnotes(d: &mut designcraft_doc::Document, was: &str, now: &str) {
+    let ids: Vec<StoryId> = d.stories.keys().copied().collect();
+    for sid in ids {
+        let Some(st) = d.stories.get(&sid).filter(|st| st.endnotes.iter().any(|n| n.text.paras.iter().any(|p| p.style == was))) else { continue };
+        let notes: Vec<u64> = st.endnotes.iter().map(|n| n.id).collect();
+        let Some(st) = d.story_mut(sid) else { continue };
+        for id in notes {
+            if let Some(n) = st.endnote_mut(id) {
+                for p in n.text.paras.iter_mut().filter(|p| p.style == was) {
+                    p.style = now.to_string();
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -257,5 +279,61 @@ mod tests {
         let t = s.doc().unwrap().selection.text.unwrap();
         assert_eq!((t.anchor, t.focus), (6, 10));
         assert_eq!(&s.doc().unwrap().doc.stories[&sid].text[t.anchor..t.focus], "beta");
+    }
+
+    /// Changing Endnote Options' paragraph style restyles the endnotes that had it; one with a style of its own (one
+    /// read from a file) keeps it.
+    /// A cross-reference's format set in the endnote frame stays set: the change goes into its endnote, so the frame,
+    /// rebuilt from the endnotes, doesn't put the old format back.
+    #[test]
+    fn a_cross_reference_format_set_in_the_endnote_frame_stays_set() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Results\nSee"})).unwrap();
+        let sid = designcraft_doc::StoryId(a["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 11, "focus": 11})).unwrap();
+        let id = s.execute("endnote.insert", &json!({"text": "See "})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let target = d.paragraph_anchor(sid, 0).unwrap();
+            for (name, definition) in [("Page", "page <pageNum />"), ("Name", "<paraText />")] {
+                d.xref_formats.push(designcraft_doc::XrefFormat { name: name.into(), definition: definition.into() });
+            }
+            let note = &mut d.story_mut(sid).unwrap().endnote_mut(id).unwrap().text;
+            note.insert_xref(4, designcraft_doc::CrossRef { target, format: "Page".into(), text: None, page: None });
+            Ok(())
+        })
+        .unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories[&esid].xrefs.len(), 1, "the frame shows the endnote's cross-reference");
+        s.execute("xref.setFormat", &json!({"story": esid.0, "index": 0, "format": "Name"})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.stories[&esid].xrefs[0].format, "Name", "the frame keeps the new format");
+        assert_eq!(d.stories[&sid].endnote(id).unwrap().text.xrefs[0].format, "Name", "and so does the endnote");
+    }
+
+    #[test]
+    fn endnote_options_paragraph_style_restyles_the_endnotes_that_had_it() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        let mut ids = Vec::new();
+        for at in [5, 10] {
+            s.execute("text.select", &json!({"story": a["story"], "anchor": at, "focus": at})).unwrap();
+            let r = s.execute("endnote.insert", &json!({"text": "Note."})).unwrap();
+            ids.push(r["id"].as_u64().unwrap());
+        }
+        let sid = designcraft_doc::StoryId(a["story"].as_u64().unwrap());
+        let old = s.doc().unwrap().doc.endnote_options.para_style.clone();
+        s.edit(|d, _| {
+            let n = d.story_mut(sid).unwrap().endnote_mut(ids[1]).unwrap();
+            n.text.paras[0].style = "Own".into();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("endnote.options", &json!({"paraStyle": "Notes Big"})).unwrap();
+        let style = |s: &Session, id: u64| s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.paras[0].style.clone();
+        assert_ne!(old, "Notes Big");
+        assert_eq!(style(&s, ids[0]), "Notes Big", "the endnote in the old style follows");
+        assert_eq!(style(&s, ids[1]), "Own", "the endnote with a style of its own keeps it");
     }
 }

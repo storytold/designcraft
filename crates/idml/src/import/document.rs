@@ -246,6 +246,50 @@ impl<'r> Importer<'r> {
         }
     }
 
+    /// `designmap.xml` › `EndnoteOption` (after styles: it names the endnote title and text styles). DesignCraft's
+    /// endnote options have no marker style, marker position, restarting, scope or frame placement, so those are not
+    /// read.
+    pub(super) fn endnote_option(&mut self, e: &El) {
+        let mut o = designcraft_doc::EndnoteOptions::default();
+        if let Some(v) = e.get("StartEndnoteNumberAt").and_then(|v| v.trim().parse::<u32>().ok()) {
+            o.start_at = v.clamp(1, crate::MAX_ENDNOTE_START);
+        }
+        // Where the prefix and suffix show: nowhere, so there are none; on the references or the numbers in the frame
+        // alone, which DesignCraft can't do, so they show on both and that is reported.
+        let shown = e.prop("ShowEndnotePrefixSuffix");
+        let shown = shown.as_deref().map(str::trim);
+        if shown != Some("NoPrefixSuffix") {
+            if let Some(v) = e.get("EndnotePrefix") {
+                o.prefix = v.to_string();
+            }
+            if let Some(v) = e.get("EndnoteSuffix") {
+                o.suffix = v.to_string();
+            }
+            if let Some(only @ ("PrefixSuffixReference" | "PrefixSuffixMarker")) = shown
+                && !(o.prefix.is_empty() && o.suffix.is_empty())
+            {
+                let place = if only == "PrefixSuffixReference" { "references" } else { "numbers in the endnote frame" };
+                self.warnings.push(format!("the endnote prefix and suffix show only on the {place} in the file; DesignCraft shows them on both"));
+            }
+        }
+        if let Some(v) = e.get("EndnoteSeparatorText") {
+            o.separator = v.to_string();
+        }
+        if let Some(v) = e.get("EndnoteTitle") {
+            o.heading = v.to_string();
+        }
+        if let Some(r) = e.get("EndnoteTitleStyle") {
+            o.heading_style = self.para_style_ref(r);
+        }
+        if let Some(r) = e.get("EndnoteTextStyle") {
+            o.para_style = self.para_style_ref(r);
+        }
+        if let Some(v) = e.prop("EndnoteNumberingStyle") {
+            o.style = names::note_style_in(v.trim());
+        }
+        self.endnote_options = o;
+    }
+
     /// Preferences › `FootnoteOption` (after styles: it names the footnote text and marker styles).
     pub(super) fn footnote_option(&mut self, e: &El) {
         let values = craft_idml::model::FootnotePreferences::from_el(&crate::xml::to_craft(e));
