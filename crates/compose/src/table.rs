@@ -1531,7 +1531,7 @@ fn emit(
         leading: h,
         range: anchor..anchor + designcraft_doc::TABLE_ANCHOR.len_utf8(),
         para: pi,
-        glyphs: vec![],
+        glyphs: Default::default(),
         hyphenated: false,
         first_in_para: first,
         last_in_para: last,

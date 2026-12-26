@@ -239,6 +239,63 @@ pub fn upright_in_vertical(c: char) -> bool {
         | 0x20000..=0x3FFFF)
 }
 
+/// A line's glyphs, shared between compositions: one made after an edit takes the lines above it
+/// as they were, which then costs a reference count each instead of a copy of every glyph.
+/// Changing them copies first.
+#[derive(Clone, Default)]
+pub struct Glyphs(Arc<Vec<PlacedGlyph>>);
+
+impl Glyphs {
+    /// Whether both are the same glyphs in memory, neither of them a copy.
+    pub fn shares(&self, other: &Glyphs) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::ops::Deref for Glyphs {
+    type Target = Vec<PlacedGlyph>;
+
+    fn deref(&self) -> &Vec<PlacedGlyph> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Glyphs {
+    fn deref_mut(&mut self) -> &mut Vec<PlacedGlyph> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl std::fmt::Debug for Glyphs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<Vec<PlacedGlyph>> for Glyphs {
+    fn from(glyphs: Vec<PlacedGlyph>) -> Glyphs {
+        Glyphs(Arc::new(glyphs))
+    }
+}
+
+impl<'a> IntoIterator for &'a Glyphs {
+    type Item = &'a PlacedGlyph;
+    type IntoIter = std::slice::Iter<'a, PlacedGlyph>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Glyphs {
+    type Item = &'a mut PlacedGlyph;
+    type IntoIter = std::slice::IterMut<'a, PlacedGlyph>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Line {
     pub column: u32,
@@ -253,7 +310,7 @@ pub struct Line {
     /// Story byte range (excluding the paragraph separator).
     pub range: Range<usize>,
     pub para: usize,
-    pub glyphs: Vec<PlacedGlyph>,
+    pub glyphs: Glyphs,
     pub hyphenated: bool,
     pub first_in_para: bool,
     pub last_in_para: bool,
@@ -2082,7 +2139,7 @@ fn named_list_labels<'s>(
             labels.push(None);
             continue;
         }
-        let (props, _) = doc.styles.resolve_para(paragraph);
+        let props = doc.styles.resolve_para_props(paragraph);
         let mut label = None;
         if props.list_type == designcraft_doc::ListType::Numbers && !props.list_name.is_empty() {
             let counter = counters.entry(props.list_name.clone()).or_insert_with(|| init(&props.list_name));
@@ -3694,7 +3751,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 leading: line_lead,
                 range: range_start..range_end,
                 para: pi,
-                glyphs: placed,
+                glyphs: placed.into(),
                 hyphenated: b.hyphen,
                 first_in_para: line_no == 0,
                 last_in_para: last,
@@ -4464,13 +4521,13 @@ fn compose_run(
     let mut balance_runs = 0usize;
     let balance_frames = frames.iter().zip(&cols).filter(|(f, c)| f.opts.balance_columns && c.len() > 1).count();
     let balance_budget = 20
-        * (story.paras.iter().filter(|p| matches!(doc.styles.resolve_para(p).0.span_columns, SpanColumns::Span(_))).count()
+        * (story.paras.iter().filter(|p| matches!(doc.styles.resolve_para_props(p).span_columns, SpanColumns::Span(_))).count()
             + usize::from(balance_frames > 0));
     // Balancing split-column blocks that text follows.
     let mut split_limits: Rc<Vec<(SplitKey, f64)>> = Rc::default();
     let mut split_trial: Option<Trial<SplitKey>> = None;
     let mut split_runs = 0usize;
-    let split_budget = 20 * story.paras.iter().filter(|p| matches!(doc.styles.resolve_para(p).0.span_columns, SpanColumns::Split(_))).count();
+    let split_budget = 20 * story.paras.iter().filter(|p| matches!(doc.styles.resolve_para_props(p).span_columns, SpanColumns::Split(_))).count();
     // Paragraphs set across columns (vertical justification moves their frames' lines together),
     // and in split columns.
     let mut span_paras = vec![false; np];
@@ -4503,7 +4560,8 @@ fn compose_run(
         forget_forced_after(&mut force_to, pi, &mut reached);
         // Whether nothing is left to lay: the rest of the story is in place, copied from its
         // composition before an edit, or that composition turned out not to hold for this one.
-        let done = pass.step((pi, np), snaps.last(), &mut out, &mut styles_tab, &mut info);
+        let relays = reuse::Relays { hyphen: hyph_relays, other: restores + balance_runs + split_runs + page_relays.count };
+        let done = pass.step((pi, np), snaps.last(), &mut out, &mut styles_tab, &mut info, relays);
         // A balancing trial whose band ran past its frame: re-lay the band with more room.
         if !done
             && trial.as_ref().is_some_and(|t| cur.fi > t.key.0)
@@ -5083,8 +5141,9 @@ fn next_visible_paragraph(story: &Story, deleted: &[bool], pi: usize) -> Option<
 /// next visible paragraph has Keep with Previous (its first line stays with this paragraph's last
 /// line). Deleted paragraphs in between take no room, so they don't break the keep.
 fn keep_with_next(doc: &Document, story: &Story, deleted: &[bool], pi: usize, pp: &designcraft_doc::ParaProps) -> u32 {
-    let next_keeps_with_previous =
-        next_visible_paragraph(story, deleted, pi).and_then(|n| story.paras.get(n)).is_some_and(|p| doc.styles.resolve_para(p).0.keep_with_previous);
+    let next_keeps_with_previous = next_visible_paragraph(story, deleted, pi)
+        .and_then(|n| story.paras.get(n))
+        .is_some_and(|p| doc.styles.resolve_para_props(p).keep_with_previous);
     if next_keeps_with_previous { pp.keep_with_next.max(1) } else { pp.keep_with_next }
 }
 
@@ -5113,7 +5172,7 @@ fn mark_keep_violations(doc: &Document, story: &Story, out: &mut ComposedStory) 
     let mut bad: Vec<usize> = Vec::new();
     for (&pi, v) in &cols {
         let Some(pf) = story.paras.get(pi) else { continue };
-        let (mut pp, _) = doc.styles.resolve_para(pf);
+        let mut pp = doc.styles.resolve_para_props(pf);
         pp.keep_with_next = keep_with_next(doc, story, &deleted, pi, &pp);
         if pp.keep_lines_together && v.len() > 1 {
             let (first, last) = (v[0].1, v[v.len() - 1].1);

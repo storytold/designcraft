@@ -7,7 +7,7 @@
 //! kenten set to overprint. Text itself has no overprint attribute, so white text knocks out and
 //! prints; the frame's Overprint Fill covers the frame's own fill only.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -106,6 +106,9 @@ pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<Item
     // A parent page's item shows on every page based on it: it is reported once, on the first.
     // This also stops an anchored object that would contain its own frame.
     let mut seen = HashSet::new();
+    // Each story is asked of the cache once, not per frame: a lookup reads every frame of the
+    // story, which over a book's frames grows with the square of its length.
+    let mut composed_stories = HashMap::new();
     for (si, sp) in d.spreads.iter().enumerate() {
         let first = d.first_page_of_spread(si);
         // With the page the PDF composes the item's text for (a parent page's, per page).
@@ -129,7 +132,7 @@ pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<Item
             let children: Vec<_> = drawn_children(it).map(|c| (Node::Item(c.clone()), inside, composed)).collect();
             if let Content::Text(tf) = &it.content {
                 frames.entry(it.id).or_insert(page);
-                let cs = cache.get(d, tf.story, composed);
+                let cs = composed_stories.entry((tf.story, composed)).or_insert_with(|| cache.get(d, tf.story, composed));
                 // The frame's anchored objects, and those in its footnotes and table cells.
                 let mut pending: Vec<_> = cs.frame(it.id).into_iter().collect();
                 while let Some(frame) = pending.pop() {

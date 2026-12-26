@@ -23,6 +23,14 @@ pub fn var_index(c: char) -> Option<usize> {
     (VAR_BASE..VAR_BASE + VAR_MAX as u32).contains(&u).then(|| (u - VAR_BASE) as usize)
 }
 
+/// Whether `text` holds a variable instance. Looks at bytes, not characters: composing asks this
+/// of the whole story after every keystroke.
+pub fn holds_var(text: &str) -> bool {
+    // U+E100..=U+E1FF is `EE 84 xx` to `EE 87 xx` in UTF-8, and `EE` only starts a character.
+    let b = text.as_bytes();
+    b.iter().zip(b.iter().skip(1)).fold(false, |found, (&first, &second)| found | ((first == 0xEE) & (second & 0xFC == 0x84)))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Use {
@@ -397,6 +405,17 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The byte scan finds the same texts as looking at each character, around both ends of the
+    /// variable range and between other private-use characters.
+    #[test]
+    fn holds_var_matches_the_characters() {
+        for c in ['a', 'é', '\u{E00A}', '\u{E0FF}', '\u{E100}', '\u{E13F}', '\u{E1FF}', '\u{E200}', '\u{F100}', '\u{2104}'] {
+            for text in [c.to_string(), format!("zwölf {c} Wörter"), format!("\u{E00A}{c}\u{E00F}")] {
+                assert_eq!(holds_var(&text), text.chars().any(|c| var_index(c).is_some()), "{c:?}");
+            }
+        }
+    }
 
     #[test]
     fn iso_date_requires_colon_separator() {

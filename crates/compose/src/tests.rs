@@ -5601,7 +5601,7 @@ fn ruby_compose(text: &str, range: std::ops::Range<usize>, set: impl Fn(&mut des
     let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
     let lid = d.default_layer();
     let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 400.0, 200.0), lid, text, ParaFormat::default()).unwrap();
-    let plain = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.clone();
+    let plain = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.to_vec();
     d.story_mut(sid).unwrap().format_chars(range, |f| set(&mut f.over));
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let line = cs.frames[0].lines[0].clone();

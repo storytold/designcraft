@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use designcraft_doc::vars::{Use, VarKind, var_index};
+use designcraft_doc::vars::{Use, VarKind, holds_var, var_index};
 use designcraft_doc::{Document, SpreadRef, Story, StoryId};
 
 use crate::ComposedStory;
@@ -42,7 +42,13 @@ fn story_each(st: &Story, depth: usize, f: &mut impl FnMut(&Story)) {
 /// [`has_vars`] is false.
 pub fn var_uses(st: &Story) -> Vec<usize> {
     let mut out = std::collections::BTreeSet::new();
-    story_each(st, 0, &mut |s| out.extend(s.text.chars().filter_map(var_index)));
+    // Read again after every keystroke in the story: only a text that holds a variable is walked by
+    // characters.
+    story_each(st, 0, &mut |s| {
+        if holds_var(&s.text) {
+            out.extend(s.text.chars().filter_map(var_index));
+        }
+    });
     out.into_iter().collect()
 }
 
@@ -55,7 +61,7 @@ pub fn uses_running(doc: &Document, uses: &[usize]) -> bool {
 /// Does the story (or any embedded table cell, footnote or endnote) contain a text variable
 /// instance?
 pub fn has_vars(st: &Story) -> bool {
-    story_any(st, 0, &|s| s.text.chars().any(|c| var_index(c).is_some()))
+    story_any(st, 0, &|s| holds_var(&s.text))
 }
 
 /// Does the story (or any embedded table cell, footnote or endnote) contain a running-header
