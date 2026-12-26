@@ -45,8 +45,8 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     let mut story = Story::new(StoryId(0));
     for (index, paragraph) in parsed.paragraphs.iter().enumerate() {
         if index > 0 {
-            let at = story.len();
-            story.insert(at, "\n");
+            let format = story.insert_format_at(story.len()).clone();
+            story.append_import_text("\n", format);
         }
         for run in &paragraph.runs {
             let format = CharFormat {
@@ -58,8 +58,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
                     ..Default::default()
                 },
             };
-            let at = story.len();
-            story.insert_with(at, &run.text, format);
+            story.append_import_text(&run.text, format);
         }
         if let Some(p) = story.paras.last_mut() {
             p.style = paragraph.style.clone();
@@ -76,4 +75,23 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
         pictures: vec![],
         colors: vec![],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use designcraft_doc::ParaFormat;
+
+    /// Many paragraphs import as one story (#1588).
+    #[test]
+    fn many_paragraphs_import() {
+        let input = vec!["para"; 10_000].join("\n");
+        let doc = Document::new(&designcraft_doc::build::NewDocument::default());
+        let source = Story::with_text(StoryId(1), &input, ParaFormat::default());
+        let text = tagged_text(&doc, &source);
+        let st = import(text.as_bytes()).unwrap().story;
+        st.check().unwrap();
+        assert_eq!(st.paras.len(), 10_000);
+        assert_eq!(st.text, input);
+    }
 }

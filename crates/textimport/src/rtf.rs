@@ -26,8 +26,7 @@ fn char_format(fmt: &craft_rtf::CharFmt) -> CharFormat {
 
 fn append_para(story: &mut Story, para: &craft_rtf::Para, separate: bool) {
     if separate {
-        let at = story.len();
-        story.insert_with(at, "\n", CharFormat::default());
+        story.append_import_text("\n", CharFormat::default());
     }
     if let Some(attrs) = story.paras.last_mut().map(|format| &mut format.para) {
         attrs.left_indent = Some(f64::from(para.left_indent) / 20.0);
@@ -56,8 +55,7 @@ fn append_para(story: &mut Story, para: &craft_rtf::Para, separate: bool) {
             });
         }
         if !text.is_empty() {
-            let at = story.len();
-            story.insert_with(at, &text, char_format(&run.fmt));
+            story.append_import_text(&text, char_format(&run.fmt));
         }
     }
 }
@@ -180,5 +178,16 @@ Caf\'e9 \u8364? price\tab tab\line next\par
     fn unicode_fallback_skip_ends_with_group() {
         assert_eq!(import(br"{\rtf1 {\b \u8364} AB}").unwrap().story.text, "\u{20AC} AB");
         assert_eq!(import(br"{\rtf1 {\uc2\b \u8364} ABC}").unwrap().story.text, "\u{20AC} ABC");
+    }
+
+    /// Many `\par` paragraphs import as one story (#1588).
+    #[test]
+    fn many_paragraphs_import() {
+        let body = "text\\par\n".repeat(10_000);
+        let rtf = format!("{{\\rtf1\\ansi {body}}}");
+        let st = import(rtf.as_bytes()).unwrap().story;
+        st.check().unwrap();
+        assert_eq!(st.paras.len(), 10_000);
+        assert_eq!(st.text, vec!["text"; 10_000].join("\n"));
     }
 }

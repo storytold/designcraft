@@ -18,6 +18,132 @@ fn table_adds_no_empty_paragraph() {
     assert_eq!(paras[2], "After");
 }
 
+/// Many runs in one paragraph import with their own formats (#1588).
+#[test]
+fn a_paragraph_with_many_runs_keeps_each_format() {
+    let mut body = String::from("<w:p>");
+    for i in 0..20_000 {
+        if i % 2 == 0 {
+            body.push_str("<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r>");
+        } else {
+            body.push_str("<w:r><w:t>b</w:t></w:r>");
+        }
+    }
+    body.push_str("</w:p>");
+    let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let imported = import(&docx(&document, "", "")).unwrap();
+    assert_eq!(imported.story.text.len(), 20_000);
+    assert_eq!(imported.story.chars.len(), 20_000);
+    assert_eq!(imported.story.chars[0].format.over.font_style.as_deref(), Some("Bold"));
+    assert_eq!(imported.story.chars[1].format.over.font_style, None);
+    imported.story.check().unwrap();
+}
+
+/// Many paragraphs all import (#1588).
+#[test]
+fn many_paragraphs_import() {
+    let mut body = String::new();
+    for _ in 0..20_000 {
+        body.push_str("<w:p><w:r><w:t>ab</w:t></w:r></w:p>");
+    }
+    let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let imported = import(&docx(&document, "", "")).unwrap();
+    assert_eq!(imported.story.paras.len(), 20_000);
+    imported.story.check().unwrap();
+}
+
+/// A bare newline in an object's text continues the word item's paragraph without a label (#1588).
+#[test]
+fn a_bare_newline_in_object_text_continues_without_a_label() {
+    use craft_wordmodel::para::InlineObject;
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+                <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let mut doc = craft_docx::read(&docx_parts(&[("word/document.xml", &document), ("word/numbering.xml", &numbering)])).unwrap();
+    let Some(Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) else { panic!("the body has its paragraph") };
+    let end = p.text.len();
+    let props = Default::default();
+    p.insert_object(end, InlineObject::Opaque { format: "test".into(), xml: String::new(), text: "a\nb".into() }, &props).unwrap();
+    let st = import_document(&doc).story;
+    st.check().unwrap();
+    assert_eq!(st.paras.len(), 2);
+    assert_eq!(st.paras[0].para.list_type, Some(ListType::Numbers));
+    assert_eq!(st.paras[1].para.list_type, Some(ListType::None), "a bare newline continues without a label");
+    assert_eq!(st.paras[1].para.first_line_indent, Some(0.0));
+}
+
+/// A list item with an in-item page break and a bare newline in an inline object's text: both
+/// continuation paragraphs carry no label, and the second real Word item keeps its number (#1588).
+#[test]
+fn list_item_page_break_and_object_newline_keep_the_second_item_number() {
+    use craft_wordmodel::para::InlineObject;
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+                <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let item = |text: &str| format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{text}</w:p>"#);
+    let body = format!(
+        "{}{}",
+        item(r#"<w:r><w:t>A</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>B</w:t></w:r>"#),
+        item(r#"<w:r><w:t>Second</w:t></w:r>"#)
+    );
+    let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let mut doc = craft_docx::read(&docx_parts(&[("word/document.xml", &document), ("word/numbering.xml", &numbering)])).unwrap();
+    // The inline object follows the page break in the first item; its text holds an ordinary newline.
+    let Some(Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) else { panic!("the body has its paragraph") };
+    let end = p.text.len();
+    let props = Default::default();
+    p.insert_object(end, InlineObject::Opaque { format: "test".into(), xml: String::new(), text: "c\nd".into() }, &props).unwrap();
+    let st = import_document(&doc).story;
+    st.check().unwrap();
+    let (pb, _) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
+    assert_eq!(st.text, format!("A{pb}\nBc\nd\nSecond"));
+    let texts: Vec<&str> = st.para_ranges().into_iter().map(|r| &st.text[r]).collect();
+    assert_eq!(texts, [format!("A{pb}"), "Bc".into(), "d".into(), "Second".into()]);
+    assert!(st.paras.iter().all(|p| p.style == BASIC_PARAGRAPH));
+    let types: Vec<Option<ListType>> = st.paras.iter().map(|p| p.para.list_type).collect();
+    assert_eq!(
+        types,
+        [Some(ListType::Numbers), Some(ListType::None), Some(ListType::None), Some(ListType::Numbers)],
+        "the paragraphs after the page break and the object's newline continue without a label"
+    );
+    let indents: Vec<Option<f64>> = st.paras.iter().map(|p| p.para.first_line_indent).collect();
+    assert_eq!(indents, [Some(-24.0), Some(0.0), Some(0.0), Some(-24.0)]);
+    let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
+    assert_eq!(labels, ["1.\t", "", "", "2.\t"], "the second real Word item keeps its number");
+}
+
+/// A list item with many page breaks ends a paragraph at each break (#1588).
+#[test]
+fn a_list_item_with_many_page_breaks_imports_all_paragraphs() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+                <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let mut runs = String::new();
+    for _ in 0..10_000 {
+        runs.push_str(r#"<w:r><w:t>x</w:t><w:br w:type="page"/></w:r>"#);
+    }
+    let item = format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{runs}</w:p>"#);
+    let st = lists_docx(&numbering, "", &[item]).story;
+    assert_eq!(st.paras.len(), 10_001);
+    assert_eq!(st.paras[0].para.list_type, Some(ListType::Numbers));
+    assert!(st.paras[1..].iter().all(|p| p.para.list_type == Some(ListType::None) && p.para.first_line_indent == Some(0.0)));
+}
+
 pub(crate) fn docx(document: &str, styles: &str, footnotes: &str) -> Vec<u8> {
     docx_parts(&[("word/document.xml", document), ("word/styles.xml", styles), ("word/footnotes.xml", footnotes)])
 }

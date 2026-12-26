@@ -564,14 +564,17 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         attrs.merge(&direct);
     }
 
-    st.format_paras(para_at..para_at, |fmt| *fmt = ParaFormat { style: style.clone(), para: attrs.clone(), ..Default::default() });
+    // An append is in the last paragraph: format it directly instead of scanning the story
+    // prefix for its index on every paragraph (#1588).
+    let first_para = st.paras.len().saturating_sub(1);
+    st.format_para(first_para, |fmt| *fmt = ParaFormat { style: style.clone(), para: attrs.clone(), ..Default::default() });
 
     let mut object_i = 0usize;
     let mut last_format: Option<CharFormat> = None;
     let mut chunk = String::new();
     let flush = |st: &mut Story, fmt: &mut Option<CharFormat>, text: &mut String| {
         if !text.is_empty() {
-            st.insert_with(st.len(), text, fmt.clone().unwrap_or_default());
+            st.append_import_text(text, fmt.clone().unwrap_or_default());
             text.clear();
         }
     };
@@ -675,7 +678,19 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                                 ctx.warned_objects = true;
                             }
                         } else {
-                            st.insert_with(st.len(), text, last_format.clone().unwrap_or_default());
+                            if listed && text.chars().any(designcraft_doc::is_break_char) {
+                                // A break inside an object's text ends a list paragraph too.
+                                let mut split = String::with_capacity(text.len() + 1);
+                                for c in text.chars() {
+                                    split.push(c);
+                                    if designcraft_doc::is_break_char(c) {
+                                        split.push('\n');
+                                    }
+                                }
+                                st.append_import_text(&split, last_format.clone().unwrap_or_default());
+                            } else {
+                                st.append_import_text(text, last_format.clone().unwrap_or_default());
+                            }
                         }
                     }
                 }
@@ -689,31 +704,55 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             // as in Word).
             chunk.push(designcraft_doc::FORCED_LINE_BREAK);
         } else {
-            chunk.push(word_text(c));
+            let c = word_text(c);
+            chunk.push(c);
+            // A break in a list item ends its paragraph: add the return with the text so the
+            // story grows in one pass instead of an insert per break (#1588).
+            if listed && designcraft_doc::is_break_char(c) {
+                chunk.push('\n');
+            }
         }
     }
     flush(st, &mut last_format, &mut chunk);
     if listed {
         // Word gives a list item one number past the breaks inside it. The story ends the paragraph
         // at each break, so the parts after one carry on the item's text without a label.
-        let ends: Vec<usize> = st.text[para_at..]
-            .char_indices()
-            .map(|(i, c)| (para_at + i + c.len_utf8(), c))
-            .filter(|&(end, c)| designcraft_doc::is_break_char(c) && end < st.len())
-            .map(|(end, _)| end)
-            .collect();
-        for &end in ends.iter().rev() {
-            st.insert(end, "\n");
-            st.format_paras(end + 1..end + 1, |fmt| {
-                fmt.para.list_type = Some(ListType::None);
-                fmt.para.first_line_indent = Some(0.0);
-            });
-        }
+        trim_trailing_break(st, para_at);
+        clear_list_continuations(st, first_para);
     }
     if st.len() == para_at {
         // Composition never numbers an empty paragraph, whether it stays empty or the next
         // paragraph or a table takes its place: the model takes its number back.
         ctx.numbering.model_counter = model;
+    }
+}
+
+/// Drop the return that a listed paragraph added after a break at the very end of the story.
+/// A break at the end is left to end_paragraphs_at_breaks(), as before.
+fn trim_trailing_break(st: &mut Story, para_at: usize) {
+    let trailing = {
+        let tail = &st.text[para_at..];
+        tail.ends_with('\n') && tail[..tail.len() - 1].chars().next_back().is_some_and(designcraft_doc::is_break_char)
+    };
+    if trailing {
+        st.text.pop();
+        st.paras.pop();
+        if let Some(last) = st.chars.last_mut() {
+            last.len = last.len.saturating_sub(1);
+            if last.len == 0 && st.chars.len() > 1 {
+                st.chars.pop();
+            }
+        }
+    }
+}
+
+/// Clear the list attributes of the paragraphs that continue a listed Word item: a break or a
+/// bare newline in object text starts a paragraph that carries on the item's text without a
+/// label, so the next Word item keeps its own number.
+fn clear_list_continuations(st: &mut Story, first_para: usize) {
+    for fmt in &mut st.paras[first_para.saturating_add(1)..] {
+        fmt.para.list_type = Some(ListType::None);
+        fmt.para.first_line_indent = Some(0.0);
     }
 }
 
@@ -735,7 +774,8 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
         match block.as_ref() {
             Block::Para(p) => {
                 if !first && (!st.text.ends_with('\n') || (was_empty && ctx.note.is_some())) {
-                    st.insert(st.len(), "\n");
+                    let format = st.insert_format_at(st.len()).clone();
+                    st.append_import_text("\n", format);
                 }
                 first = false;
                 let before = st.len();

@@ -250,6 +250,16 @@ mod tests {
     }
 
     #[test]
+    fn extracting_without_the_table_anchor_drops_the_table_reference() {
+        let mut s = Story::with_text(StoryId(1), "x", ParaFormat::default());
+        let a = s.insert_table(1, crate::Table::new(5, 1, 1, 0, 0, 10.0));
+        let slice = s.extract(a + TABLE_ANCHOR.len_utf8()..s.len());
+        slice.check().unwrap();
+        assert!(slice.tables.is_empty());
+        assert!(slice.paras.iter().all(|p| p.table.is_none()));
+    }
+
+    #[test]
     fn copy_paste_keeps_formatting_and_notes() {
         let mut a = Story::with_text(StoryId(1), "Alpha beta\nGamma delta", ParaFormat::default());
         a.format_chars(0..5, |f| f.over.size = Some(20.0));

@@ -277,6 +277,23 @@ mod split_tests {
     }
 
     #[test]
+    fn merging_a_cell_that_holds_a_table_keeps_the_table() {
+        let mut t = Table::new(1, 1, 2, 0, 0, 100.0);
+        t.cell_mut(0, 0).unwrap().text.insert(0, "owner");
+        let mut inner = Table::new(2, 1, 1, 0, 0, 50.0);
+        inner.cell_mut(0, 0).unwrap().text.insert(0, "nested");
+        t.cell_mut(0, 1).unwrap().text.insert_table(0, inner);
+        t.merge(CellRange::new(0, 0, 0, 1)).unwrap();
+        t.check().unwrap();
+        let st = &t.cell(0, 0).unwrap().text;
+        st.check().unwrap();
+        assert_eq!(st.tables.len(), 1);
+        let (&id, nested) = st.tables.iter().next().unwrap();
+        assert!(st.table_anchor(id).is_some());
+        assert_eq!(nested.cells[0].text.text, "nested");
+    }
+
+    #[test]
     fn split_range_keeps_original_merged_cut_when_neighbor_tracks_are_refined() {
         for horizontal in [true, false] {
             let mut t = Table::new(1, 4, 4, 0, 0, 280.0);
