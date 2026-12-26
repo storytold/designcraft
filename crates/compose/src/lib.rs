@@ -2118,8 +2118,8 @@ fn deleted_paragraph_info(info: &[ParaInfo], cursor: &Cursor) -> ParaInfo {
     )
 }
 
-fn frame_columns_and_text(frames: &[FrameSpec], direction: designcraft_doc::TextDirection) -> (Vec<Vec<Rect>>, Vec<FrameText>) {
-    let columns: Vec<Vec<Rect>> = frames
+fn frame_columns(frames: &[FrameSpec], direction: designcraft_doc::TextDirection) -> Vec<Vec<Rect>> {
+    frames
         .iter()
         .map(|frame| {
             let mut frame_columns = frame.columns();
@@ -2128,13 +2128,15 @@ fn frame_columns_and_text(frames: &[FrameSpec], direction: designcraft_doc::Text
             }
             frame_columns
         })
-        .collect();
-    let frame_text = frames
+        .collect()
+}
+
+fn frame_texts(frames: &[FrameSpec], cols: &[Vec<Rect>]) -> Vec<FrameText> {
+    frames
         .iter()
-        .zip(&columns)
+        .zip(cols)
         .map(|(frame, columns)| FrameText { frame: frame.id, vertical: frame.vertical, columns: columns.clone(), ..Default::default() })
-        .collect();
-    (columns, frame_text)
+        .collect()
 }
 
 struct ParagraphProgressInput<'a> {
@@ -2163,6 +2165,12 @@ fn paragraph_progress(input: ParagraphProgressInput<'_>) -> ParagraphProgress {
     let ParagraphProgressInput { done, paragraph, count, balance_frames, trial, limits, cursor, columns, frames, out, may_retry } = input;
     if done {
         return ParagraphProgress::Complete;
+    }
+    // A balancing trial whose band ran past its frame: re-lay the band with more room.
+    if trial.as_ref().is_some_and(|t| cursor.fi > t.key.0)
+        && let Some(j) = trial_failed(trial, limits, may_retry)
+    {
+        return ParagraphProgress::Restart(j);
     }
     if paragraph < count {
         return ParagraphProgress::Continue;
@@ -2929,9 +2937,12 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
             } else {
                 rest_width(glyphs.get(s..).unwrap_or_default(), ind, base_size * 1.5)
             };
+            let outline_top = cur.band.above.map_or(f.area.y0, |a| a.top.max(f.area.y0).min(col.y1.max(f.area.y0)));
             let mut tries = 0;
             loop {
-                let Some((next_baseline, segments)) = wrap_slot(f, col, baseline, asc, desc, jump, base_size, rest, rtl, line_start, &holds) else {
+                let Some((next_baseline, segments)) =
+                    wrap_slot(f, col, outline_top, baseline, asc, desc, jump, base_size, rest, rtl, line_start, &holds)
+                else {
                     baseline = baseline.max(col.y1) + 1.0;
                     carry.clear();
                     break;
@@ -3442,7 +3453,9 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             let ind = pp.left_indent + pp.right_indent + if line_no == 0 { pp.first_line_indent } else { 0.0 };
             rest_width(&glyphs[g0..], ind, floor)
         };
-        let slots = estimate_slots(f, col, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], est_rest, rtl, &carry);
+        let outline_top = cur.band.above.map_or(f.area.y0, |a| a.top.max(f.area.y0).min(col.y1.max(f.area.y0)));
+        let slots =
+            estimate_slots(f, col, outline_top, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], est_rest, rtl, &carry);
         let breaks = choose_paragraph_breaks(BreakInput {
             text: &story.text,
             glyphs: &glyphs[g0..],
@@ -4359,9 +4372,146 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
     ParagraphFinish::Done(ends_split)
 }
 
+struct TrialSeed<'a> {
+    start_pi: usize,
+    snap: &'a Snapshot,
+    note_snap: (u32, Option<usize>, usize),
+    init_frame: Option<&'a FrameText>,
+    init_notes: &'a Notes,
+    init_info: &'a [ParaInfo],
+}
+
+#[derive(Default)]
+struct VjLayout<'a> {
+    /// Per-(frame, column) downward shift added to `col.y0` during composition.
+    top_shifts: &'a [Vec<f64>],
+    /// Per-(frame, column) flag: already vertically positioned by wrap-aware reflow;
+    /// `vertical_justify_skip` skips these columns.
+    settled: &'a [Vec<bool>],
+    /// Per-frame unshifted content height from the initial pass, preserving top-down wrap
+    /// clearance for auto-size independently of any wrap-VJ downward shift.
+    unshifted_heights: &'a [Option<f64>],
+    /// When `Some(end_pi)`, lightweight search trial: stop laying paragraphs past `end_pi`
+    /// (when `balance_frames == 0`) and skip final decorations/parabox/column rules/keep
+    /// violations/vertical_justify (still run `notes.finish` if `!story.notes.is_empty()`).
+    trial_end_para: Option<usize>,
+    /// Optional snapshot seed so wrap-VJ trials start at the target column instead of paragraph 0.
+    trial_seed: Option<&'a TrialSeed<'a>>,
+}
+
+impl VjLayout<'_> {
+    fn shift_of(&self, fi: usize, col: usize) -> f64 {
+        self.top_shifts.get(fi).and_then(|fc| fc.get(col)).copied().unwrap_or(0.0)
+    }
+}
+
+struct StoryPrep<'d> {
+    orig_cols: Vec<Vec<Rect>>,
+    total_cols: usize,
+    para_ranges: Vec<Range<usize>>,
+    deleted: Vec<bool>,
+    hyph_exceptions: HyphenExceptions<'d>,
+    targets: designcraft_doc::generated::XrefTargets<'d>,
+    starts_cell: std::cell::OnceCell<Arc<designcraft_doc::numbering::NumberStarts>>,
+    named_labels: Vec<Option<String>>,
+    cell_list_starts: HashMap<usize, Vec<Option<Arc<designcraft_doc::numbering::ListCounters>>>>,
+    marks_before: Vec<MarkCounts>,
+    var_story: bool,
+    note_refs: Arc<[usize]>,
+    note_start: u32,
+    balance_frames: usize,
+    balance_budget: usize,
+    split_budget: usize,
+    anchors: std::cell::OnceCell<Vec<usize>>,
+}
+
+impl<'d> StoryPrep<'d> {
+    fn new(doc: &'d Document, story: &Story, frames: &[FrameSpec], opts: &ComposeOptions) -> Self {
+        let orig_cols = frame_columns(frames, story.direction);
+        let total_cols = orig_cols.iter().map(Vec::len).sum();
+        let para_ranges = story.para_ranges();
+        let deleted = deleted_paras(story, &para_ranges);
+        let hyph_exceptions = HyphenExceptions::new(doc);
+        let targets = designcraft_doc::generated::XrefTargets::new(doc);
+        let starts_cell = std::cell::OnceCell::new();
+        let starts = || -> &designcraft_doc::numbering::NumberStarts {
+            starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
+        };
+        let (named_labels, cell_list_starts) = named_list_labels(doc, story, &para_ranges, &deleted, &starts, opts.list_starts.as_deref());
+        let marks_before = MarkCounts::before_paragraphs(story, &para_ranges);
+        let var_story = vars::has_vars(story);
+        let note_refs: Arc<[usize]> =
+            if story.notes.is_empty() { Arc::from([]) } else { story.text.match_indices(designcraft_doc::FOOTNOTE_REF).map(|(i, _)| i).collect() };
+        let note_start = if note_refs.is_empty() { 1 } else { starts().footnote(story.id) };
+        let balance_frames = frames.iter().zip(&orig_cols).filter(|(f, c)| f.opts.balance_columns && c.len() > 1).count();
+        let (mut span_count, mut split_count) = (0usize, 0usize);
+        for p in &story.paras {
+            match doc.styles.resolve_para(p).0.span_columns {
+                SpanColumns::Span(_) => span_count += 1,
+                SpanColumns::Split(_) => split_count += 1,
+                _ => {}
+            }
+        }
+        let balance_budget = 20 * (span_count + usize::from(balance_frames > 0));
+        let split_budget = 20 * split_count;
+        Self {
+            orig_cols,
+            total_cols,
+            para_ranges,
+            deleted,
+            hyph_exceptions,
+            targets,
+            starts_cell,
+            named_labels,
+            cell_list_starts,
+            marks_before,
+            var_story,
+            note_refs,
+            note_start,
+            balance_frames,
+            balance_budget,
+            split_budget,
+            anchors: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn starts(&self, doc: &Document, opts: &ComposeOptions) -> &designcraft_doc::numbering::NumberStarts {
+        self.starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
+    }
+
+    fn anchors(&self, story: &Story) -> &[usize] {
+        self.anchors.get_or_init(|| story.text.match_indices(designcraft_doc::OBJECT_MARK).map(|(i, _)| i).collect())
+    }
+}
+
+enum ComposePass<'a, 'd> {
+    Initial { before: Option<&'a reuse::Reuse<'a>>, traced: bool },
+    Resolved { vj: &'a VjLayout<'a>, prep: &'a StoryPrep<'d> },
+}
+
+impl<'a, 'd> ComposePass<'a, 'd> {
+    fn unpack<'p>(
+        self,
+        default_vj: &'p VjLayout<'p>,
+        slot: &'p mut Option<StoryPrep<'d>>,
+        doc: &'d Document,
+        story: &Story,
+        frames: &[FrameSpec],
+        opts: &ComposeOptions,
+    ) -> (Option<&'a reuse::Reuse<'a>>, bool, bool, &'p VjLayout<'p>, &'p StoryPrep<'d>)
+    where
+        'a: 'p,
+    {
+        match self {
+            ComposePass::Initial { before, traced } => (before, traced, false, default_vj, slot.insert(StoryPrep::new(doc, story, frames, opts))),
+            ComposePass::Resolved { vj, prep } => (None, false, true, vj, prep),
+        }
+    }
+}
+
 /// [`compose`] with an explicit font database, so tests can compose with their own fonts.
 fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &ComposeOptions, db: &FontDb) -> ComposedStory {
-    compose_run(doc, story, frames, opts, db, None, false).map(|(out, _)| out).unwrap_or_default()
+    compose_run(doc, story, frames, opts, db, ComposePass::Initial { before: None, traced: false }).map(|(out, _)| out).unwrap_or_default()
 }
 
 /// [`compose`], leaving a trace for composing the story again after an edit when it can
@@ -4376,118 +4526,181 @@ pub(crate) fn compose_traced(
 ) -> (ComposedStory, Option<reuse::Trace>) {
     let db = FontDb::global();
     if before.is_some()
-        && let Some(done) = compose_run(doc, story, frames, opts, db, before.as_ref(), true)
+        && let Some(done) = compose_run(doc, story, frames, opts, db, ComposePass::Initial { before: before.as_ref(), traced: true })
     {
         return done;
     }
-    compose_run(doc, story, frames, opts, db, None, true).unwrap_or_default()
+    compose_run(doc, story, frames, opts, db, ComposePass::Initial { before: None, traced: true }).unwrap_or_default()
+}
+
+fn shifted_columns(orig_cols: &[Vec<Rect>], vj: &VjLayout<'_>) -> Vec<Vec<Rect>> {
+    orig_cols
+        .iter()
+        .enumerate()
+        .map(|(fi, fc)| {
+            fc.iter()
+                .enumerate()
+                .map(|(ci, &col)| {
+                    let dy = vj.shift_of(fi, ci);
+                    if dy > 0.0 && dy.is_finite() { Rect::new(col.x0, (col.y0 + dy).min(col.y1), col.x1, col.y1) } else { col }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+struct ComposeState {
+    pi: usize,
+    cur: Cursor,
+    list_counter: ListCounter,
+    info: Vec<ParaInfo>,
+    limits: Rc<Vec<(BandKey, f64)>>,
+    split_limits: Rc<Vec<(SplitKey, f64)>>,
+    notes: Notes,
+    snaps: Vec<Snapshot>,
+    note_snaps: Vec<(u32, Option<usize>, usize)>,
+}
+
+fn init_compose_state(
+    doc: &Document,
+    story: &Story,
+    prep: &StoryPrep<'_>,
+    seed: Option<&TrialSeed<'_>>,
+    out: &mut ComposedStory,
+    active_np: usize,
+) -> ComposeState {
+    let mut snaps = Vec::with_capacity(active_np + 1);
+    let mut note_snaps = Vec::with_capacity(active_np + 1);
+    if let Some(seed) = seed {
+        let mut cur = seed.snap.cur.clone();
+        let limits: Rc<Vec<(BandKey, f64)>> = Rc::new(cur.limits.iter().copied().filter(|&(k, _)| k.0 < cur.fi && k.1 < seed.start_pi).collect());
+        let split_limits: Rc<Vec<(SplitKey, f64)>> = Rc::new(cur.split_limits.iter().copied().filter(|&(k, _)| k.2 < seed.start_pi).collect());
+        cur.limits = Rc::clone(&limits);
+        cur.split_limits = Rc::clone(&split_limits);
+        if let (Some(src), Some(dst)) = (seed.init_frame, out.frames.get_mut(cur.fi)) {
+            let (l, d, t) = (seed.snap.lines.min(src.lines.len()), seed.snap.decos.min(src.decos.len()), seed.snap.tables.min(src.tables.len()));
+            dst.lines.extend(src.lines[..l].iter().cloned());
+            dst.decos.extend(src.decos[..d].iter().cloned());
+            dst.tables.extend(src.tables[..t].iter().cloned());
+            dst.objects.extend(src.objects.iter().filter(|o| o.line < l).cloned());
+        }
+        let notes = seed.init_notes.seeded(doc, story, Arc::clone(&prep.note_refs), seed.note_snap, cur.fi);
+        snaps.resize_with(seed.start_pi, Snapshot::empty);
+        note_snaps.resize(seed.start_pi, (notes.num, notes.key, notes.placed.len()));
+        ComposeState {
+            pi: seed.start_pi,
+            cur,
+            list_counter: seed.snap.list_counter.clone(),
+            info: seed.init_info.to_vec(),
+            limits,
+            split_limits,
+            notes,
+            snaps,
+            note_snaps,
+        }
+    } else {
+        ComposeState {
+            pi: 0,
+            cur: Cursor {
+                fi: 0,
+                col: 0,
+                last_baseline: None,
+                last_descent: 0.0,
+                after_table: false,
+                last_reference: 0.0,
+                aki_below: None,
+                ruby_below: None,
+                pending: 0.0,
+                pi: 0,
+                band: Band::default(),
+                limits: Rc::default(),
+                split: None,
+                split_limits: Rc::default(),
+                grid_next: None,
+            },
+            list_counter: ListCounter::default(),
+            info: Vec::with_capacity(active_np),
+            limits: Rc::default(),
+            split_limits: Rc::default(),
+            notes: Notes::from_prepared(doc, story, Arc::clone(&prep.note_refs), prep.note_start),
+            snaps,
+            note_snaps,
+        }
+    }
 }
 
 /// Compose `story` into `frames`, from its start or from what `before` holds for it; with
 /// `traced`, also give the trace when the composition can leave one. `None` only with `before`:
 /// its trace does not cover the edit, so the story has to be composed from its start.
-fn compose_run(
-    doc: &Document,
+fn compose_run<'d>(
+    doc: &'d Document,
     story: &Story,
     frames: &[FrameSpec],
     opts: &ComposeOptions,
     db: &FontDb,
-    before: Option<&reuse::Reuse<'_>>,
-    traced: bool,
+    pass_mode: ComposePass<'_, 'd>,
 ) -> Option<(ComposedStory, Option<reuse::Trace>)> {
-    let db = &db.scoped(doc.font_scope);
+    let default_vj = VjLayout::default();
+    let mut owned_prep = None;
+    let (before, traced, resolved, vj, prep) = pass_mode.unpack(&default_vj, &mut owned_prep, doc, story, frames, opts);
+    let font_db = db;
+    let db = &font_db.scoped(doc.font_scope);
     let mut out = ComposedStory { story: story.id, rev: story.rev, text_len: story.text.len(), ..Default::default() };
     let mut styles_tab: Vec<RunStyle> = Vec::new();
     let mut missing_fonts: HashMap<String, bool> = HashMap::new();
     let plain_english = OnceCell::new();
-    let (cols, frame_text) = frame_columns_and_text(frames, story.direction);
-    out.frames = frame_text;
-    let mut cur = Cursor {
-        fi: 0,
-        col: 0,
-        last_baseline: None,
-        last_descent: 0.0,
-        after_table: false,
-        last_reference: 0.0,
-        aki_below: None,
-        ruby_below: None,
-        pending: 0.0,
-        pi: 0,
-        band: Band::default(),
-        limits: Rc::default(),
-        split: None,
-        split_limits: Rc::default(),
-        grid_next: None,
-    };
-    let para_ranges = story.para_ranges();
-    let np = para_ranges.len();
-    let deleted = deleted_paras(story, &para_ranges);
-    let hyph_exceptions = HyphenExceptions::new(doc);
-    let mut list_counter = ListCounter::default();
-    // Document-wide numbering starts: from the options, or built once when this story needs them.
-    let targets = designcraft_doc::generated::XrefTargets::new(doc);
-    let starts_cell = std::cell::OnceCell::new();
-    let starts = || -> &designcraft_doc::numbering::NumberStarts {
-        starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
-    };
-    // Named lists number independently of layout: one pass up front, for the labels.
-    let (named_labels, cell_list_starts) = named_list_labels(doc, story, &para_ranges, &deleted, &starts, opts.list_starts.as_deref());
-    // Endnote, anchored-object and cross-reference marks before each paragraph, for their numbers.
-    let marks_before = MarkCounts::before_paragraphs(story, &para_ranges);
+    out.frames = frame_texts(frames, &prep.orig_cols);
+    let cols = shifted_columns(&prep.orig_cols, vj);
+    let np = prep.para_ranges.len();
+    let para_limit = vj.trial_end_para.filter(|_| prep.balance_frames == 0).map_or(np, |end| end.min(np));
+    let active_np = para_limit.saturating_add(1).min(np);
     // Border and shading of each paragraph set, drawn once the lines are in place.
-    let mut boxes: Vec<Option<ParaBox>> = vec![None; np];
+    let mut boxes: Vec<Option<ParaBox>> = vec![None; active_np];
     // Keep options: paragraphs are re-laid from a snapshot when a keep is violated, either forced
     // into the next column or with a cap on the lines set before moving on (widow control).
-    let mut snaps: Vec<Snapshot> = Vec::with_capacity(np);
-    let mut info: Vec<ParaInfo> = Vec::with_capacity(np);
-    let mut force_col = vec![false; np];
+    let mut force_col = vec![false; active_np];
     // Where a forced paragraph must start, when a kept table it leads moved further than one column.
-    let mut force_to: Vec<Option<ForceTo>> = vec![None; np];
-    let mut line_cap: Vec<Option<usize>> = vec![None; np];
+    let mut force_to: Vec<Option<ForceTo>> = vec![None; active_np];
+    let mut line_cap: Vec<Option<usize>> = vec![None; active_np];
     // Hyphenate Across Column off: the hyphenation points (story bytes) a paragraph is re-laid
     // without, because a line ending at one of them ended a column or frame. Each re-lay leaves
     // out one more point of the paragraph, so they are bounded by its points; the cap only guards
     // against keep options clearing them over and over.
-    let mut no_hyph: Vec<Vec<usize>> = vec![Vec::new(); np];
+    let mut no_hyph: Vec<Vec<usize>> = vec![Vec::new(); active_np];
     let mut hyph_relays = 0usize;
     let mut restores = 0usize;
-    let mut page_relays = PageRelays::new(np, frames.len());
-    let mut pi = 0;
-    let var_story = vars::has_vars(story);
-    let mut notes = Notes::new(doc, story, || starts().footnote(story.id));
-    let mut note_snaps: Vec<(u32, Option<usize>, usize)> = Vec::with_capacity(np);
+    let mut page_relays = PageRelays::new(active_np, frames.len());
+    let seed_start_pi = vj.trial_seed.map_or(0, |s| s.start_pi);
+    let ComposeState { mut pi, mut cur, mut list_counter, mut info, mut limits, mut split_limits, mut notes, mut snaps, mut note_snaps } =
+        init_compose_state(doc, story, prep, vj.trial_seed, &mut out, active_np);
     let mut var_cache: std::collections::HashMap<(Option<usize>, bool), std::sync::Arc<Vec<String>>> = Default::default();
     // Column balancing above spanning paragraphs: settled and trial bottoms by band, the search
     // in progress, and a budget for the re-lays.
-    let mut limits: Rc<Vec<(BandKey, f64)>> = Rc::default();
     let mut trial: Option<Trial> = None;
     let mut balance_runs = 0usize;
-    let balance_frames = frames.iter().zip(&cols).filter(|(f, c)| f.opts.balance_columns && c.len() > 1).count();
-    let balance_budget = 20
-        * (story.paras.iter().filter(|p| matches!(doc.styles.resolve_para(p).0.span_columns, SpanColumns::Span(_))).count()
-            + usize::from(balance_frames > 0));
     // Balancing split-column blocks that text follows.
-    let mut split_limits: Rc<Vec<(SplitKey, f64)>> = Rc::default();
     let mut split_trial: Option<Trial<SplitKey>> = None;
     let mut split_runs = 0usize;
-    let split_budget = 20 * story.paras.iter().filter(|p| matches!(doc.styles.resolve_para(p).0.span_columns, SpanColumns::Split(_))).count();
     // Paragraphs set across columns (vertical justification moves their frames' lines together),
     // and in split columns.
-    let mut span_paras = vec![false; np];
-    let mut split_paras = vec![false; np];
+    let mut span_paras = vec![false; active_np];
+    let mut split_paras = vec![false; active_np];
     // Each paragraph's Align to Baseline Grid (vertical justification moves grid-aligned lines by
     // whole grid steps).
-    let mut grid_paras = vec![GridAlign::None; np];
+    let mut grid_paras = vec![GridAlign::None; active_np];
     // Composing again after an edit starts at the paragraph above it ([`reuse`]). The entries
     // for the paragraphs before that one are never read: going back over a paragraph abandons the
     // pass.
-    let plain = traced && reuse::plain(story, frames, opts, &named_labels, &deleted);
+    let plain = traced && reuse::plain(story, frames, opts, &prep.named_labels, &prep.deleted);
     let (mut pass, start) = reuse::Pass::new(before, story, plain, reuse::Start { pi, cur, list_counter, info }, &mut out, &mut styles_tab);
     (pi, cur, list_counter, info) = (start.pi, start.cur, start.list_counter, start.info);
-    snaps.extend((0..pi).map(|_| Snapshot::take(&out, &cur, &list_counter)));
+    snaps.extend((snaps.len()..pi).map(|_| Snapshot::take(&out, &cur, &list_counter)));
     note_snaps.resize(pi, (notes.num, notes.key, 0));
     let mut reached = 0usize;
-    'paras: while pi <= np {
+    'paras: while pi <= para_limit {
+        if pi < seed_start_pi {
+            return None;
+        }
         drop_trial_after(&mut trial, &mut limits, pi);
         drop_trial_after(&mut split_trial, &mut split_limits, pi);
         cur.pi = pi;
@@ -4504,28 +4717,18 @@ fn compose_run(
         // Whether nothing is left to lay: the rest of the story is in place, copied from its
         // composition before an edit, or that composition turned out not to hold for this one.
         let done = pass.step((pi, np), snaps.last(), &mut out, &mut styles_tab, &mut info);
-        // A balancing trial whose band ran past its frame: re-lay the band with more room.
-        if !done
-            && trial.as_ref().is_some_and(|t| cur.fi > t.key.0)
-            && let Some(j) = trial_failed(&mut trial, &mut limits, balance_runs < balance_budget)
-        {
-            balance_runs += 1;
-            rewind(j, &snaps, &note_snaps, &mut notes, &mut out, &mut cur, &mut list_counter, &mut force_col, &mut line_cap, &mut no_hyph);
-            pi = j;
-            continue 'paras;
-        }
         match paragraph_progress(ParagraphProgressInput {
             done,
             paragraph: pi,
             count: np,
-            balance_frames,
+            balance_frames: prep.balance_frames,
             trial: &mut trial,
             limits: &mut limits,
             cursor: &cur,
             columns: &cols,
             frames,
             out: &out,
-            may_retry: balance_runs < balance_budget,
+            may_retry: balance_runs < prep.balance_budget,
         }) {
             ParagraphProgress::Continue => {}
             ParagraphProgress::Restart(j) => {
@@ -4536,19 +4739,19 @@ fn compose_run(
             }
             ParagraphProgress::Complete => break 'paras,
         }
-        if deleted.get(pi).copied().unwrap_or(false) {
+        if prep.deleted.get(pi).copied().unwrap_or(false) {
             // A deleted paragraph takes no room; for keeps it stands in for the one before it.
             info.push(deleted_paragraph_info(&info, &cur));
             pi += 1;
             continue;
         }
-        let prange = para_ranges[pi].clone();
+        let prange = prep.para_ranges[pi].clone();
         let pf = &story.paras[pi];
         let (mut pp, base_chars) = doc.styles.resolve_para(pf);
-        pp.keep_with_next = keep_with_next(doc, story, &deleted, pi, &pp);
+        pp.keep_with_next = keep_with_next(doc, story, &prep.deleted, pi, &pp);
         // A break character that ends the previous paragraph sends this one on, like a start option.
         // Deleted paragraphs in between don't count, nor does a deleted or hidden break.
-        let after_break = previous_visible_break(doc, story, &para_ranges, &deleted, pi);
+        let after_break = previous_visible_break(doc, story, &prep.para_ranges, &prep.deleted, pi);
         if let Some(t) = story.para_table(pi).filter(|_| opts.table_depth < designcraft_doc::TABLE_LOOKUP_DEPTH) {
             span_paras[pi] = spans_columns(&pp);
             let start = after_break.unwrap_or(pp.start_paragraph);
@@ -4566,11 +4769,11 @@ fn compose_run(
                 cursor: &mut cur,
                 out: &mut out,
                 opts,
-                cell_list_starts: cell_list_starts.get(&pi).map_or(&[][..], Vec::as_slice),
+                cell_list_starts: prep.cell_list_starts.get(&pi).map_or(&[][..], Vec::as_slice),
                 trial: &mut trial,
                 limits: &mut limits,
                 balance_runs: &mut balance_runs,
-                balance_budget,
+                balance_budget: prep.balance_budget,
                 snaps: &snaps,
                 note_snaps: &note_snaps,
                 notes: &mut notes,
@@ -4583,9 +4786,9 @@ fn compose_run(
                 story,
                 force_to: &mut force_to,
                 span_paras: &span_paras,
-                deleted: &deleted,
+                deleted: &prep.deleted,
                 restores: &mut restores,
-                paragraph_count: np,
+                paragraph_count: active_np,
             }) {
                 TableParagraphResult::Placed => {
                     pi += 1;
@@ -4607,13 +4810,13 @@ fn compose_run(
             props: &pp,
             frame: cur_frame,
             opts,
-            var_story,
+            var_story: prep.var_story,
             var_cache: &mut var_cache,
             notes: &mut notes,
-            marks: marks_before.get(pi).copied().unwrap_or_default(),
-            endnote_start: &|| starts().endnote(story.id),
-            starts: &starts,
-            targets: &targets,
+            marks: prep.marks_before.get(pi).copied().unwrap_or_default(),
+            endnote_start: &|| prep.starts(doc, opts).endnote(story.id),
+            starts: &|| prep.starts(doc, opts),
+            targets: &prep.targets,
         });
         sub.page_names_from = page_relays.from.get(pi).cloned().unwrap_or_default();
         #[cfg(test)]
@@ -4630,9 +4833,9 @@ fn compose_run(
             frame: cur_frame,
             paragraph: pi,
             subst: &sub,
-            exceptions: &hyph_exceptions,
+            exceptions: &prep.hyph_exceptions,
             suppressed_hyphens: no_hyph.get(pi).map_or(&[], Vec::as_slice),
-            named_labels: &named_labels,
+            named_labels: &prep.named_labels,
             list_counter: &mut list_counter,
             styles: &mut styles_tab,
             missing_fonts: &mut missing_fonts,
@@ -4733,7 +4936,7 @@ fn compose_run(
                 if !active && let Some(t) = trial.take() {
                     set_limit(&mut limits, t.key, None);
                 }
-                if multi && (active || limit_of(&limits, key).is_none() && balance_runs < balance_budget) {
+                if multi && (active || limit_of(&limits, key).is_none() && balance_runs < prep.balance_budget) {
                     let top = cur.clip(cols[cur.fi][0]).y0;
                     let mut t = trial.take().unwrap_or(Trial { key, span: pi, lo: top, hi: bottom, tries: 0, done: false });
                     // This layout fits: its bottom is the best so far.
@@ -4809,11 +5012,11 @@ fn compose_run(
                 trial: &mut trial,
                 limits: &mut limits,
                 balance_runs: &mut balance_runs,
-                balance_budget,
+                balance_budget: prep.balance_budget,
                 split_trial: &mut split_trial,
                 split_limits: &mut split_limits,
                 split_runs: &mut split_runs,
-                split_budget,
+                split_budget: prep.split_budget,
                 hyph_relays: &mut hyph_relays,
                 restores: &mut restores,
                 page_relays: &mut page_relays,
@@ -4839,7 +5042,7 @@ fn compose_run(
                 at_top,
                 after_break,
                 tail_to: force_to.get(pi).copied().flatten().and_then(ForceTo::tail),
-                paragraph_count: np,
+                paragraph_count: active_np,
                 info: &info,
                 label_aligned,
                 label_tab,
@@ -4856,7 +5059,7 @@ fn compose_run(
                 // A Keep with Next chain sent on with its table that runs out of frames itself goes
                 // back where it was, which held it, and the table is set from there. Unbudgeted,
                 // as giving up a replay in `place_table_paragraph`.
-                if let Some(h) = replay_holding(story, &info, &deleted, &force_to, pi) {
+                if let Some(h) = replay_holding(story, &info, &prep.deleted, &force_to, pi) {
                     restores += 1;
                     keep_chain_in_place(h, &mut force_to, &mut force_col, &mut line_cap);
                     rewind(h, &snaps, &note_snaps, &mut notes, &mut out, &mut cur, &mut list_counter, &mut force_col, &mut line_cap, &mut no_hyph);
@@ -4885,7 +5088,7 @@ fn compose_run(
             split_trial: &mut split_trial,
             split_limits: &mut split_limits,
             split_runs: &mut split_runs,
-            split_budget,
+            split_budget: prep.split_budget,
             paragraph: pi,
             paragraph_count: np,
             props: &pp,
@@ -4909,43 +5112,155 @@ fn compose_run(
         cur.pending += if spans_in_current_frame || ends_split { pp.space_after.max(pp.span_space_after) } else { pp.space_after };
         pi += 1;
     }
+    let mut notes_done = false;
+    if let Some(res) = maybe_recompose_or_trial_end(
+        WrapVjRecompose {
+            doc,
+            story,
+            frames,
+            opts,
+            db: font_db,
+            prep,
+            out: &mut out,
+            notes: &mut notes,
+            snaps: &snaps,
+            note_snaps: &note_snaps,
+            init_info: &info,
+            span_paras: &span_paras,
+            split_paras: &split_paras,
+            grid_paras: &grid_paras,
+            styles_tab: &styles_tab,
+        },
+        vj.trial_end_para.is_some(),
+        resolved,
+        &mut notes_done,
+    ) {
+        return res;
+    }
     pass.trace(reuse::plain_end(&span_paras, &split_paras, &boxes), &snaps, info).map(|trace| {
         let out = finish_composition(FinishInput {
             doc,
             story,
             frames,
-            cols: &cols,
+            prep,
             notes: &mut notes,
+            notes_done,
             out: &mut out,
             boxes: &boxes,
             span_paras: &span_paras,
             split_paras: &split_paras,
             grid_paras: &grid_paras,
             styles_tab,
+            vj,
         });
         (out, trace)
     })
 }
 
-struct FinishInput<'a> {
+struct WrapVjRecompose<'a, 'd> {
+    doc: &'d Document,
+    story: &'a Story,
+    frames: &'a [FrameSpec],
+    opts: &'a ComposeOptions,
+    db: &'a FontDb,
+    prep: &'a StoryPrep<'d>,
+    out: &'a mut ComposedStory,
+    notes: &'a mut Notes,
+    snaps: &'a [Snapshot],
+    note_snaps: &'a [(u32, Option<usize>, usize)],
+    init_info: &'a [ParaInfo],
+    span_paras: &'a [bool],
+    split_paras: &'a [bool],
+    grid_paras: &'a [GridAlign],
+    styles_tab: &'a [RunStyle],
+}
+
+fn maybe_recompose_or_trial_end(
+    input: WrapVjRecompose<'_, '_>,
+    trial: bool,
+    resolved: bool,
+    notes_done: &mut bool,
+) -> Option<Option<(ComposedStory, Option<reuse::Trace>)>> {
+    if trial {
+        if !input.story.notes.is_empty() {
+            input.notes.finish(input.doc, input.story, input.frames, &input.prep.orig_cols, input.out);
+        }
+        return Some(Some((std::mem::take(input.out), None)));
+    }
+    if resolved || !input.frames.iter().any(frame_needs_wrap_vj) {
+        return None;
+    }
+    input.notes.finish(input.doc, input.story, input.frames, &input.prep.orig_cols, input.out);
+    *notes_done = true;
+    let (doc, story, frames, opts, db, prep) = (input.doc, input.story, input.frames, input.opts, input.db, input.prep);
+    let unshifted_heights: Vec<Option<f64>> = input
+        .out
+        .frames
+        .iter()
+        .enumerate()
+        .map(|(fi, ft)| {
+            let z = ft.lines.last()?;
+            let bottom = ft.lines.iter().filter(|l| l.column == z.column).map(|l| l.baseline + l.descent).fold(z.baseline + z.descent, f64::max);
+            Some((bottom - frames[fi].area.y0).max(0.0))
+        })
+        .collect();
+    let (top_shifts, settled) = resolve_wrap_vj(WrapVjInput {
+        doc,
+        story,
+        frames,
+        opts,
+        db,
+        prep,
+        out: input.out,
+        init_notes: input.notes,
+        snaps: input.snaps,
+        note_snaps: input.note_snaps,
+        init_info: input.init_info,
+        span_paras: input.span_paras,
+        split_paras: input.split_paras,
+        grid_paras: input.grid_paras,
+        styles_tab: input.styles_tab,
+    })?;
+    Some(compose_run(
+        doc,
+        story,
+        frames,
+        opts,
+        db,
+        ComposePass::Resolved {
+            vj: &VjLayout {
+                top_shifts: &top_shifts,
+                settled: &settled,
+                unshifted_heights: &unshifted_heights,
+                trial_end_para: None,
+                trial_seed: None,
+            },
+            prep,
+        },
+    ))
+}
+
+struct FinishInput<'a, 'd> {
     doc: &'a Document,
     story: &'a Story,
     frames: &'a [FrameSpec],
-    cols: &'a [Vec<Rect>],
+    prep: &'a StoryPrep<'d>,
     notes: &'a mut Notes,
+    notes_done: bool,
     out: &'a mut ComposedStory,
     boxes: &'a [Option<ParaBox>],
     span_paras: &'a [bool],
     split_paras: &'a [bool],
     grid_paras: &'a [GridAlign],
     styles_tab: Vec<RunStyle>,
+    vj: &'a VjLayout<'a>,
 }
 
-fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
-    let FinishInput { doc, story, frames, cols, notes, out, boxes, span_paras, split_paras, grid_paras, styles_tab } = input;
-    notes.finish(doc, story, frames, cols, out);
-    // The story byte of each anchored object's mark, found once for every frame that holds one.
-    let mut marks: Option<Vec<usize>> = None;
+fn finish_composition(input: FinishInput<'_, '_>) -> ComposedStory {
+    let FinishInput { doc, story, frames, prep, notes, notes_done, out, boxes, span_paras, split_paras, grid_paras, styles_tab, vj } = input;
+    if !notes_done {
+        notes.finish(doc, story, frames, &prep.orig_cols, out);
+    }
     // Ranges, content heights and vertical justification.
     for (fi, ft) in out.frames.iter_mut().enumerate() {
         let f = &frames[fi];
@@ -4953,7 +5268,12 @@ fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
             ft.range = a.range.start..z.range.end;
             // The deepest line of the last column (split columns can end higher up).
             let bottom = ft.lines.iter().filter(|l| l.column == z.column).map(|l| l.baseline + l.descent).fold(z.baseline + z.descent, f64::max);
-            ft.content_height = bottom - f.area.y0;
+            let shift = vj.shift_of(fi, z.column as usize);
+            ft.content_height = if shift > 0.0 {
+                vj.unshifted_heights.get(fi).copied().flatten().unwrap_or_else(|| (bottom - f.area.y0 - shift).max(0.0))
+            } else {
+                (bottom - f.area.y0).max(0.0)
+            };
         } else {
             let p = ft_prev_end(&out.overset_at, story.text.len());
             ft.range = p..p;
@@ -4961,12 +5281,10 @@ fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
         let before: Vec<f64> = ft.tables.iter().map(|t| ft.lines.get(t.line).map_or(0.0, |l| l.baseline)).collect();
         let spanned = ft.columns.len() > 1 && ft.lines.iter().any(|l| span_paras.get(l.para) == Some(&true))
             || ft.lines.iter().any(|l| split_paras.get(l.para) == Some(&true));
-        let anchors: &[usize] = if ft.objects.is_empty() {
-            &[]
-        } else {
-            marks.get_or_insert_with(|| story.text.match_indices(designcraft_doc::OBJECT_MARK).map(|(i, _)| i).collect())
-        };
-        vertical_justify(ft, f, spanned, &doc.footnote_options, grid_paras, anchors);
+        let anchors: &[usize] = if ft.objects.is_empty() { &[] } else { prep.anchors(story) };
+        let skip = vj.settled.get(fi).map_or(&[][..], Vec::as_slice);
+        let prior_shifts = vj.top_shifts.get(fi).map_or(&[][..], Vec::as_slice);
+        vertical_justify_skip(ft, f, spanned, &doc.footnote_options, grid_paras, anchors, (skip, prior_shifts));
         for (t, b) in ft.tables.iter_mut().zip(before) {
             let now = ft.lines.get(t.line).map_or(b, |l| l.baseline);
             t.shift(now - b);
@@ -5372,6 +5690,7 @@ fn roman_letter(c: char) -> bool {
 
 /// Lengths of the composed output and the cursor before a paragraph (keep resolution re-lays
 /// paragraphs from here). Only the cursor's frame and later ones can change afterwards.
+#[derive(Clone)]
 struct Snapshot {
     cur: Cursor,
     list_counter: ListCounter,
@@ -5381,6 +5700,31 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn empty() -> Snapshot {
+        Snapshot {
+            cur: Cursor {
+                fi: 0,
+                col: 0,
+                last_baseline: None,
+                last_descent: 0.0,
+                after_table: false,
+                last_reference: 0.0,
+                aki_below: None,
+                ruby_below: None,
+                pending: 0.0,
+                pi: 0,
+                band: Band::default(),
+                limits: Rc::default(),
+                split: None,
+                split_limits: Rc::default(),
+                grid_next: None,
+            },
+            list_counter: ListCounter::default(),
+            lines: 0,
+            decos: 0,
+            tables: 0,
+        }
+    }
     fn take(out: &ComposedStory, cur: &Cursor, list_counter: &ListCounter) -> Snapshot {
         let (lines, decos, tables) = out.frames.get(cur.fi).map_or((0, 0, 0), |f| (f.lines.len(), f.decos.len(), f.tables.len()));
         Snapshot { cur: cur.clone(), list_counter: list_counter.clone(), lines, decos, tables }
@@ -6459,6 +6803,7 @@ const JUMP_EPS: f64 = 1e-6;
 fn wrap_slot(
     f: &FrameSpec,
     col: Rect,
+    outline_top: f64,
     baseline: f64,
     asc: f64,
     desc: f64,
@@ -6490,7 +6835,7 @@ fn wrap_slot(
         } else {
             // Segments before the first that `holds` the line's first word stay empty.
             let segs: Vec<(f64, f64)> =
-                free_slots(f, col, b - asc, b, desc, size, rest, rtl, line_start).into_iter().skip_while(|seg| !holds(seg)).collect();
+                free_slots(f, col, outline_top, b - asc, b, desc, size, rest, rtl, line_start).into_iter().skip_while(|seg| !holds(seg)).collect();
             if !segs.is_empty() {
                 return Some((b, segs));
             }
@@ -6529,16 +6874,27 @@ fn wrap_slot(
 /// number in a small round frame). `line_start` is the story byte the line starts at (see
 /// [`Exclusion::wraps_line`]).
 #[allow(clippy::too_many_arguments)]
-fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, rest: f64, rtl: bool, line_start: usize) -> Vec<(f64, f64)> {
+fn free_slots(
+    f: &FrameSpec,
+    col: Rect,
+    outline_top: f64,
+    y0: f64,
+    y1: f64,
+    desc: f64,
+    size: f64,
+    rest: f64,
+    rtl: bool,
+    line_start: usize,
+) -> Vec<(f64, f64)> {
     // A shaped frame: the parts of the band its outline covers (a concave one can give several),
-    // descenders included: they stay inside the frame. The part of the band above the column's
-    // top is not tested, as in a rectangular frame: a Cap Height first line reaches above it. Nor,
-    // in a horizontal frame, is the part below the text area's bottom, where a rectangular frame
-    // lets the last line's descenders hang; a vertical frame keeps them inside, as it does when
-    // the line is fitted.
+    // descenders included: they stay inside the frame. The part of the band above the column
+    // band's actual top (`outline_top`, unshifted by wrap-VJ) is not tested, as in a rectangular
+    // frame: a Cap Height first line reaches above it. Nor, in a horizontal frame, is the part
+    // below the text area's bottom, where a rectangular frame lets the last line's descenders
+    // hang; a vertical frame keeps them inside, as it does when the line is fitted.
     let bottom = if f.vertical { f64::INFINITY } else { f.area.y1.max(y1) };
     let mut free = match &f.outline {
-        Some(o) => o.intervals(col.x0, col.x1, y0.max(col.y0).min(y1), (y1 + desc.max(0.0)).min(bottom)),
+        Some(o) => o.intervals(col.x0, col.x1, y0.max(outline_top).min(y1), (y1 + desc.max(0.0)).min(bottom)),
         None => vec![(col.x0, col.x1)],
     };
     let mut cut = false;
@@ -6640,6 +6996,7 @@ fn rest_width(glyphs: &[Glyph], ind: f64, floor: f64) -> f64 {
 fn estimate_slots(
     f: &FrameSpec,
     col: Rect,
+    outline_top: f64,
     first: f64,
     jump: Jump,
     lead: f64,
@@ -6664,7 +7021,7 @@ fn estimate_slots(
     // rest is broken again once that line is set.
     let line_start = glyphs.first().map_or(0, |g| g.byte);
     while v.len() < n + carry.len() {
-        let slots = match wrap_slot(f, col, b, band.0, band.1, jump, size, rest, rtl, line_start, &|_| true) {
+        let slots = match wrap_slot(f, col, outline_top, b, band.0, band.1, jump, size, rest, rtl, line_start, &|_| true) {
             Some((nb, s)) => {
                 b = nb;
                 s
@@ -8341,6 +8698,7 @@ fn bottom_lines(lines: &[Line], idx: &[usize], rows: &[usize]) -> Vec<bool> {
 /// `spanned`: a paragraph spans the frame's columns, so the lines move together. `anchors`: the
 /// story byte of each anchored object's mark, by object index.
 /// `grid_aligns`: each paragraph's Align to Baseline Grid setting.
+#[cfg(test)]
 fn vertical_justify(
     ft: &mut FrameText,
     f: &FrameSpec,
@@ -8349,10 +8707,22 @@ fn vertical_justify(
     grid_aligns: &[GridAlign],
     anchors: &[usize],
 ) {
+    vertical_justify_skip(ft, f, spanned, notes, grid_aligns, anchors, (&[], &[]));
+}
+
+fn vertical_justify_skip(
+    ft: &mut FrameText,
+    f: &FrameSpec,
+    spanned: bool,
+    notes: &designcraft_doc::FootnoteOptions,
+    grid_aligns: &[GridAlign],
+    anchors: &[usize],
+    (skip, prior_shifts): (&[bool], &[f64]),
+) {
     if ft.lines.is_empty() || f.opts.vertical_justification == VerticalJustification::Top {
         return;
     }
-    if spanned && f.opts.vertical_justification == VerticalJustification::Justify {
+    if spanned && (f.opts.vertical_justification == VerticalJustification::Justify || skip.iter().any(|&s| s)) {
         return;
     }
     // The frame's bottom edge, with the bottom inset. A column whose last line Top already sets
@@ -8363,6 +8733,9 @@ fn vertical_justify(
     // Per column (or all lines together).
     let ncols = if spanned { 1 } else { ft.columns.len().max(1) as u32 };
     for c in 0..ncols {
+        if !spanned && skip.get(c as usize).copied().unwrap_or(false) {
+            continue;
+        }
         let (rooms, follow) = wrap_rooms(ft, f, c, spanned, anchors);
         let idx: Vec<usize> = ft.lines.iter().enumerate().filter(|(_, l)| spanned || l.column == c).map(|(i, _)| i).collect();
         if idx.is_empty() {
@@ -8433,6 +8806,12 @@ fn vertical_justify(
         let space = match f.opts.vertical_justification {
             VerticalJustification::Justify => space,
             _ => idx.iter().map(|&i| rooms[i]).fold(space, f64::min),
+        };
+        let space = if !spanned && f.opts.vertical_justification == VerticalJustification::Center {
+            let prior = prior_shifts.get(c as usize).copied().unwrap_or(0.0).max(0.0);
+            (space - prior).max(0.0)
+        } else {
+            space
         };
         if space <= 0.0 {
             continue;
@@ -8673,6 +9052,995 @@ fn vertical_justify(
             }
         }
     }
+}
+
+struct WrapVjInput<'a, 'd> {
+    doc: &'d Document,
+    story: &'a Story,
+    frames: &'a [FrameSpec],
+    opts: &'a ComposeOptions,
+    db: &'a FontDb,
+    prep: &'a StoryPrep<'d>,
+    out: &'a ComposedStory,
+    init_notes: &'a Notes,
+    snaps: &'a [Snapshot],
+    note_snaps: &'a [(u32, Option<usize>, usize)],
+    init_info: &'a [ParaInfo],
+    span_paras: &'a [bool],
+    split_paras: &'a [bool],
+    grid_paras: &'a [GridAlign],
+    styles_tab: &'a [RunStyle],
+}
+
+#[derive(Clone, Copy)]
+struct TrialMetrics {
+    first_baseline: f64,
+    last_baseline: f64,
+    slack: f64,
+    wrap_room: f64,
+}
+
+const MAX_WRAP_VJ_TRIALS: usize = 256;
+const MAX_WRAP_VJ_TRIAL_WORK: usize = 8_192;
+
+struct TrialBudget {
+    trials_left: usize,
+    work_left: usize,
+    exhausted: bool,
+}
+
+impl TrialBudget {
+    fn new() -> Self {
+        Self { trials_left: MAX_WRAP_VJ_TRIALS, work_left: MAX_WRAP_VJ_TRIAL_WORK, exhausted: false }
+    }
+
+    fn consume(&mut self, work: usize) -> bool {
+        if self.exhausted || self.trials_left == 0 || self.work_left < work {
+            self.exhausted = true;
+            return false;
+        }
+        self.trials_left -= 1;
+        self.work_left -= work;
+        true
+    }
+
+    fn consume_extra(&mut self, extra: usize) -> bool {
+        if self.exhausted || self.work_left < extra {
+            self.exhausted = true;
+            return false;
+        }
+        self.work_left -= extra;
+        true
+    }
+}
+
+struct ColTarget<'a> {
+    fi: usize,
+    col_idx: usize,
+    spanned: bool,
+    start_byte: usize,
+    end_byte: usize,
+    last_para: usize,
+    trial_end_para: usize,
+    last_para_end: usize,
+    table_frags: Vec<(u64, usize, Vec<usize>)>,
+    has_more_in_last_para: bool,
+    grid_step: Option<f64>,
+    edge: f64,
+    held: f64,
+    held_ink: f64,
+    bare: Option<&'a FrameOutline>,
+    balance_frames: usize,
+}
+
+struct EvalCtx<'a, 'd> {
+    doc: &'d Document,
+    story: &'a Story,
+    frames: &'a [FrameSpec],
+    opts: &'a ComposeOptions,
+    db: &'a FontDb,
+    prep: &'a StoryPrep<'d>,
+    init_ft: &'a FrameText,
+    grid_paras: &'a [GridAlign],
+    anchors: &'a [usize],
+    target: &'a ColTarget<'a>,
+    trial_seed: Option<&'a TrialSeed<'a>>,
+}
+
+fn frame_needs_wrap_vj(f: &FrameSpec) -> bool {
+    matches!(f.opts.vertical_justification, VerticalJustification::Bottom | VerticalJustification::Center)
+        && f.opts.path.is_none()
+        && f.exclusions.iter().any(|e| e.after.is_none() && matches!(e.mode, WrapMode::BoundingBox | WrapMode::Contour | WrapMode::JumpObject))
+}
+
+fn column_needs_wrap_vj(f: &FrameSpec, col: Rect, min_size: f64) -> bool {
+    let sliver = min_size * 1.5;
+    f.exclusions.iter().any(|e| {
+        if e.after.is_some() {
+            return false;
+        }
+        let r = e.rect;
+        if !(r.x0 < col.x1 && r.x1 > col.x0 && r.y0 < col.y1 && r.y1 > col.y0) {
+            return false;
+        }
+        match e.mode {
+            WrapMode::None | WrapMode::JumpToNextColumn => false,
+            WrapMode::JumpObject => r.y1 < col.y1,
+            WrapMode::BoundingBox | WrapMode::Contour if e.contour.is_some() => true,
+            WrapMode::BoundingBox | WrapMode::Contour => {
+                if r.y0 <= col.y0 && r.y1 >= col.y1 {
+                    false
+                } else if r.y1 < col.y1 {
+                    true
+                } else {
+                    let open_width = match e.side {
+                        WrapSide::LeftSide => (r.x0 - col.x0).max(0.0),
+                        WrapSide::RightSide => (col.x1 - r.x1).max(0.0),
+                        WrapSide::LargestArea | WrapSide::BothSides | WrapSide::TowardsSpine | WrapSide::AwayFromSpine => {
+                            (r.x0 - col.x0).max(col.x1 - r.x1).max(0.0)
+                        }
+                    };
+                    open_width >= sliver && open_width > 1e-3
+                }
+            }
+        }
+    })
+}
+
+fn set_col_shift(top_shifts: &mut [Vec<f64>], fi: usize, col_idx: usize, spanned: bool, shift: f64) {
+    if let Some(cols) = top_shifts.get_mut(fi) {
+        if spanned {
+            cols.fill(shift);
+        } else if let Some(s) = cols.get_mut(col_idx) {
+            *s = shift;
+        }
+    }
+}
+
+fn set_col_settled(settled: &mut [Vec<bool>], fi: usize, col_idx: usize, spanned: bool, value: bool) {
+    if let Some(cols) = settled.get_mut(fi) {
+        if spanned {
+            cols.fill(value);
+        } else if let Some(s) = cols.get_mut(col_idx) {
+            *s = value;
+        }
+    }
+}
+
+fn tables_match_target(trial_ft: &FrameText, t: &ColTarget<'_>, t_last_para: &mut usize) -> bool {
+    let mut t_tables = 0usize;
+    for tb in trial_ft.tables.iter().filter(|tb| t.spanned || tb.column as usize == t.col_idx) {
+        let Some((exp_id, exp_anchor, exp_rows)) = t.table_frags.get(t_tables) else {
+            return false;
+        };
+        if tb.table != *exp_id
+            || tb.anchor != *exp_anchor
+            || tb.rows.len() != exp_rows.len()
+            || !tb.rows.iter().zip(exp_rows).all(|(&(r, _, _), &er)| r == er)
+        {
+            return false;
+        }
+        t_tables += 1;
+        if let Some(l) = trial_ft.lines.get(tb.line) {
+            *t_last_para = (*t_last_para).max(l.para);
+        }
+    }
+    t_tables == t.table_frags.len()
+}
+
+/// Returns `None` when `e` belongs to an unclamped own-story anchored object moving freely with
+/// this column (skipped during Bottom/Center validation, matching `wrap_rooms`), or `Some(shift_y)`
+/// giving the candidate vertical displacement from `e`'s previous-pass position (`0.0` for fixed
+/// exclusions, `cand_y - prev_y` for `keep_within_column` anchor-relative objects).
+fn exclusion_fixed_shift_y(f: &FrameSpec, ft: &FrameText, col_idx: usize, spanned: bool, anchors: &[usize], e: &Exclusion) -> Option<f64> {
+    let Some(after) = e.after else {
+        return Some(0.0);
+    };
+    let Some(o) = ft
+        .objects
+        .iter()
+        .find(|o| anchors.get(o.index) == Some(&after) && ft.lines.get(o.line).is_some_and(|l| spanned || l.column as usize == col_idx))
+    else {
+        return Some(0.0);
+    };
+    match &o.object.position {
+        designcraft_doc::AnchorPosition::Inline { .. } | designcraft_doc::AnchorPosition::AboveLine { .. } => None,
+        designcraft_doc::AnchorPosition::Custom { y_relative, keep_within_column, y_offset, object_point, .. }
+            if *y_relative == designcraft_doc::anchored::AnchorRelative::Anchor =>
+        {
+            if !keep_within_column {
+                return None;
+            }
+            let l = ft.lines.get(o.line)?;
+            let col = ft.columns.get(l.column as usize).copied().unwrap_or(f.area);
+            let h = o.size.1;
+            let ofy = [0.0, 0.5, 1.0][(*object_point / 3).min(2) as usize];
+            let (lo, hi) = (col.y0, (col.y1 - h).max(col.y0));
+            let place = |b: f64| b + y_offset - h * ofy;
+            let cand_y = place(l.baseline).clamp(lo, hi);
+            let prev_y = e.anchor_baseline.map_or(cand_y, |b| place(b).clamp(lo, hi));
+            Some(if cand_y.is_finite() && prev_y.is_finite() { cand_y - prev_y } else { 0.0 })
+        }
+        designcraft_doc::AnchorPosition::Custom { .. } => Some(0.0),
+    }
+}
+
+fn table_overlaps_fixed_wrap(ctx: &EvalCtx<'_, '_>, f: &FrameSpec, ft: &FrameText, tb: &TableFrag) -> bool {
+    const EPS: f64 = 1e-6;
+    let col = ft.columns.get(tb.column as usize).copied().unwrap_or(f.area);
+    let col = Rect { x0: col.x0.min(tb.rect.x0), x1: col.x1.max(tb.rect.x1), ..col };
+    let meets = |(a, b): (f64, f64)| a < tb.rect.x1 - EPS && b > tb.rect.x0 + EPS;
+    let sided = |e: &Exclusion, (a, b): (f64, f64)| -> Option<(f64, f64)> {
+        let r = e.rect;
+        (a < col.x1 && b > col.x0).then_some(match e.side {
+            WrapSide::LeftSide => (a, f64::INFINITY),
+            WrapSide::RightSide => (f64::NEG_INFINITY, b),
+            WrapSide::LargestArea if r.x0 - col.x0 >= col.x1 - r.x1 => (a, f64::INFINITY),
+            WrapSide::LargestArea => (f64::NEG_INFINITY, b),
+            WrapSide::BothSides | WrapSide::TowardsSpine | WrapSide::AwayFromSpine => (a, b),
+        })
+    };
+    f.exclusions
+        .iter()
+        .filter(|e| e.wraps_line(tb.anchor))
+        .filter_map(|e| exclusion_fixed_shift_y(f, ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e).map(|dy| (e, dy)))
+        .any(|(ex, shift_y)| {
+            let r = Rect { y0: ex.rect.y0 + shift_y, y1: ex.rect.y1 + shift_y, ..ex.rect };
+            let overlaps_y = r.y0 < tb.rect.y1 - EPS && r.y1 > tb.rect.y0 + EPS;
+            match ex.mode {
+                WrapMode::None => false,
+                WrapMode::JumpToNextColumn => tb.rect.y1 > r.y0 + EPS && r.x0 < col.x1 && r.x1 > col.x0,
+                WrapMode::JumpObject => overlaps_y && r.x0 < col.x1 && r.x1 > col.x0,
+                WrapMode::BoundingBox | WrapMode::Contour if overlaps_y => match &ex.contour {
+                    Some(c) => c.band_spans(tb.rect.y0 - shift_y, tb.rect.y1 - shift_y).into_iter().any(|x| sided(ex, x).is_some_and(meets)),
+                    None => sided(ex, (r.x0, r.x1)).is_some_and(meets),
+                },
+                WrapMode::BoundingBox | WrapMode::Contour => false,
+            }
+        })
+}
+
+fn eval_wrap_vj_shift(ctx: &EvalCtx<'_, '_>, top_shifts: &mut [Vec<f64>], budget: &mut TrialBudget, shift: f64) -> Option<TrialMetrics> {
+    if !shift.is_finite() || shift < 0.0 {
+        return None;
+    }
+    let t = ctx.target;
+    let np = ctx.prep.para_ranges.len();
+    let work_for = |seed: Option<&TrialSeed<'_>>| {
+        let start_pi = seed.map_or(0, |s| s.start_pi);
+        let trial_paras =
+            if t.balance_frames == 0 { t.trial_end_para.saturating_sub(start_pi).saturating_add(1).min(np) } else { np.saturating_sub(start_pi) };
+        let setup_work = (ctx.prep.total_cols.max(ctx.frames.len()) / 64)
+            .saturating_add(ctx.story.notes.len() / 64)
+            .saturating_add(start_pi / 256)
+            .saturating_add(ctx.init_ft.notes.len());
+        trial_paras.saturating_add(setup_work).max(1)
+    };
+    let seeded_work = work_for(ctx.trial_seed);
+    if !budget.consume(seeded_work) {
+        return None;
+    }
+    set_col_shift(top_shifts, t.fi, t.col_idx, t.spanned, shift);
+    let run_trial = |seed: Option<&TrialSeed<'_>>| {
+        compose_run(
+            ctx.doc,
+            ctx.story,
+            ctx.frames,
+            ctx.opts,
+            ctx.db,
+            ComposePass::Resolved {
+                vj: &VjLayout { top_shifts, settled: &[], unshifted_heights: &[], trial_end_para: Some(t.trial_end_para), trial_seed: seed },
+                prep: ctx.prep,
+            },
+        )
+    };
+    let (trial_out, _) = match run_trial(ctx.trial_seed) {
+        Some(done) => done,
+        None if ctx.trial_seed.is_some() => {
+            let extra = work_for(None).saturating_sub(seeded_work);
+            if extra > 0 && !budget.consume_extra(extra) {
+                return None;
+            }
+            run_trial(None)?
+        }
+        None => return None,
+    };
+    let f = ctx.frames.get(t.fi)?;
+    let trial_ft = trial_out.frames.get(t.fi)?;
+    let t_idx: Vec<usize> = trial_ft.lines.iter().enumerate().filter(|(_, l)| t.spanned || l.column as usize == t.col_idx).map(|(i, _)| i).collect();
+    let first_line = t_idx.first().and_then(|&i| trial_ft.lines.get(i))?;
+    let t_start = first_line.range.start;
+    let t_end = t_idx.iter().map(|&i| trial_ft.lines[i].range.end).max().unwrap_or(t_start);
+    let mut t_last_para = t_idx.iter().map(|&i| trial_ft.lines[i].para).max().unwrap_or(0);
+    if !tables_match_target(trial_ft, t, &mut t_last_para) || t_start != t.start_byte || t_end != t.end_byte || t_last_para != t.last_para {
+        return None;
+    }
+    if !t.has_more_in_last_para {
+        if !trial_out.overset_at.is_none_or(|b| b > t.last_para_end) {
+            return None;
+        }
+        let after_col = |fj: usize, col: u32| fj > t.fi || (fj == t.fi && !t.spanned && col as usize > t.col_idx);
+        let spilled = trial_out.frames.iter().enumerate().any(|(fj, frame_t)| {
+            frame_t.lines.iter().any(|l| after_col(fj, l.column) && l.para <= t.last_para)
+                || frame_t.tables.iter().any(|tb| after_col(fj, tb.column) && frame_t.lines.get(tb.line).is_some_and(|l| l.para <= t.last_para))
+        });
+        if spilled {
+            return None;
+        }
+    }
+    let notes = &ctx.doc.footnote_options;
+    let note_top = trial_ft
+        .notes
+        .iter()
+        .filter(|n| t.spanned || notes.span_columns || n.column as usize == t.col_idx)
+        .map(|n| n.rect.y0 - notes.space_before)
+        .fold(f64::INFINITY, f64::min);
+    let limit = note_top.min(f.area.y1);
+    let inside = f.vertical || note_top <= f.area.y1;
+    let rows: Vec<usize> = t_idx
+        .iter()
+        .scan((0usize, f64::NAN), |(row, prev), &i| {
+            let b = trial_ft.lines[i].baseline;
+            if !prev.is_nan() && (b - *prev).abs() > 1e-9 {
+                *row += 1;
+            }
+            *prev = b;
+            Some(*row)
+        })
+        .collect();
+    let n = rows.last().copied().unwrap_or(0);
+    let rows_step = f.frame_grid.map(|rows| rows.pitch).filter(|p| *p > 0.0 && p.is_finite());
+    let on_grid = |i: usize| {
+        let line = &trial_ft.lines[i];
+        match ctx.grid_paras.get(line.para) {
+            Some(GridAlign::AllLines) => true,
+            Some(GridAlign::FirstLineOnly) => line.first_in_para,
+            _ => false,
+        }
+    };
+    let on_rows = rows_step.is_some() && t.grid_step.is_some() && t_idx.iter().zip(&rows).any(|(&i, &k)| k == n && on_grid(i));
+    let last_inside = !inside && !on_rows && f.opts.vertical_justification != VerticalJustification::Center;
+    let bottom = bottom_lines(&trial_ft.lines, &t_idx, &rows);
+    let frame_bottom = if t.held.is_finite() {
+        let desc = t_idx.iter().zip(&rows).filter(|&(_, &k)| k == n).map(|(&i, _)| trial_ft.lines[i].descent.max(0.0)).fold(0.0, f64::max);
+        (t.held + desc).min(t.edge.max(t.held_ink))
+    } else {
+        t.edge
+    };
+    let mut slack = f64::INFINITY;
+    let mut last_baseline = f64::NEG_INFINITY;
+    for (&i, &k) in t_idx.iter().zip(&rows) {
+        let l = &trial_ft.lines[i];
+        let ink = l.baseline + l.descent;
+        last_baseline = last_baseline.max(l.baseline);
+        if inside {
+            if ink > limit + 1e-9 {
+                return None;
+            }
+            slack = slack.min(limit - ink);
+        } else if k == n {
+            if l.baseline > limit + 1e-9 {
+                return None;
+            }
+            slack = slack.min(limit - l.baseline);
+            if last_inside {
+                if ink > frame_bottom + 1e-9 {
+                    return None;
+                }
+                slack = slack.min(frame_bottom - ink);
+            }
+        } else {
+            if ink > limit + 1e-9 {
+                return None;
+            }
+            slack = slack.min(limit - ink);
+        }
+        if last_inside
+            && bottom[i]
+            && let Some(b) = t.bare
+        {
+            let spans = b.intervals(l.x0, l.x1, l.baseline, l.baseline + l.descent.max(0.0));
+            if !spans.iter().any(|&(a, z)| a <= l.x0 + 1e-6 && z >= l.x1 - 1e-6) {
+                return None;
+            }
+        }
+    }
+    for tb in trial_ft.tables.iter().filter(|tb| t.spanned || tb.column as usize == t.col_idx) {
+        if tb.rect.y1 > limit + 1e-9 || (shift > 0.0 && table_overlaps_fixed_wrap(ctx, f, trial_ft, tb)) {
+            return None;
+        }
+        slack = slack.min(limit - tb.rect.y1);
+        last_baseline = last_baseline.max(tb.rect.y1);
+    }
+    let first_baseline = first_line.baseline;
+    if !(first_baseline.is_finite() && last_baseline.is_finite() && slack.is_finite()) {
+        return None;
+    }
+    let wrap_room = if f.opts.vertical_justification == VerticalJustification::Center && t.grid_step.is_some() {
+        let (rooms, _) = wrap_rooms(trial_ft, f, t.col_idx as u32, t.spanned, ctx.anchors);
+        t_idx.iter().map(|&i| rooms[i]).fold(f64::INFINITY, f64::min)
+    } else {
+        f64::INFINITY
+    };
+    Some(TrialMetrics { first_baseline, last_baseline, slack: slack.max(0.0), wrap_room: wrap_room.max(0.0) })
+}
+
+fn build_trial_seed<'a>(
+    input: &WrapVjInput<'a, '_>,
+    top_shifts: &[Vec<f64>],
+    fi: usize,
+    c: usize,
+    group_cols: bool,
+    seed_whole_frame: bool,
+    idx: &[usize],
+) -> Option<TrialSeed<'a>> {
+    let ft = input.out.frames.get(fi)?;
+    let start_para = if seed_whole_frame {
+        ft.lines.iter().map(|l| l.para).chain(ft.tables.iter().filter_map(|tb| ft.lines.get(tb.line).map(|l| l.para))).min()
+    } else {
+        idx.iter()
+            .map(|&i| ft.lines[i].para)
+            .chain(ft.tables.iter().filter(|tb| tb.column as usize == c).filter_map(|tb| ft.lines.get(tb.line).map(|l| l.para)))
+            .min()
+    };
+    let mut start_pi = start_para.unwrap_or(0);
+    while start_pi > 0 {
+        if let Some(prev) = input.init_info.get(start_pi - 1) {
+            let prev_in_target = if seed_whole_frame { prev.end.0 == fi } else { prev.end == (fi, c) };
+            if prev.keep_with_next > 0 || prev_in_target {
+                start_pi -= 1;
+                continue;
+            }
+        }
+        if let Some(snap) = input.snaps.get(start_pi) {
+            if snap.cur.split.is_some() {
+                start_pi = 0;
+                break;
+            }
+            if snap.cur.fi == fi && snap.cur.band.para < start_pi {
+                start_pi = snap.cur.band.para;
+                continue;
+            }
+        }
+        break;
+    }
+    if start_pi == 0 || input.init_info.len() < start_pi {
+        return None;
+    }
+    let (snap, &note_snap) = (input.snaps.get(start_pi)?, input.note_snaps.get(start_pi)?);
+    if snap.cur.split.is_some() {
+        return None;
+    }
+    let seed_valid = if snap.cur.fi < fi {
+        top_shifts.get(snap.cur.fi).is_some_and(|cols| cols.iter().all(|&s| s == 0.0))
+    } else if snap.cur.fi == fi && !group_cols && snap.cur.col < c {
+        top_shifts.get(fi).and_then(|cols| cols.get(snap.cur.col..c)).is_some_and(|cols| cols.iter().all(|&s| s == 0.0))
+    } else {
+        snap.cur.fi == fi && (group_cols || snap.cur.col == c)
+    };
+    seed_valid.then(|| TrialSeed {
+        start_pi,
+        snap,
+        note_snap,
+        init_frame: input.out.frames.get(snap.cur.fi),
+        init_notes: input.init_notes,
+        init_info: &input.init_info[..start_pi],
+    })
+}
+
+fn mark_balanced_settled(settled: &mut [Vec<bool>], fi: usize, f: &FrameSpec, ft: &FrameText, cols: &[Rect], styles_tab: &[RunStyle]) {
+    for (k, &col) in cols.iter().enumerate() {
+        let col_min_size = ft
+            .lines
+            .iter()
+            .filter(|l| l.column as usize == k)
+            .flat_map(|l| l.glyphs.iter())
+            .filter_map(|g| styles_tab.get(g.style as usize).map(|s| s.size))
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        let col_min_size = if col_min_size.is_finite() { col_min_size } else { 0.0 };
+        if column_needs_wrap_vj(f, col, col_min_size) {
+            set_col_settled(settled, fi, k, false, true);
+        }
+    }
+}
+
+fn resolve_wrap_vj(input: WrapVjInput<'_, '_>) -> Option<(Vec<Vec<f64>>, Vec<Vec<bool>>)> {
+    let WrapVjInput {
+        doc,
+        story,
+        frames,
+        opts,
+        db,
+        prep,
+        out,
+        init_notes: _,
+        snaps: _,
+        note_snaps: _,
+        init_info: _,
+        span_paras,
+        split_paras,
+        grid_paras,
+        styles_tab,
+    } = input;
+    let orig_cols = &prep.orig_cols;
+    let mut top_shifts: Vec<Vec<f64>> = orig_cols.iter().map(|c| vec![0.0; c.len().max(1)]).collect();
+    let mut settled: Vec<Vec<bool>> = orig_cols.iter().map(|c| vec![false; c.len().max(1)]).collect();
+    let mut any_settled = false;
+    let mut budget = TrialBudget::new();
+    let para_ranges = &prep.para_ranges;
+    let balance_frames = prep.balance_frames;
+    'frames: for (fi, (f, ft)) in frames.iter().zip(&out.frames).enumerate() {
+        if !frame_needs_wrap_vj(f) || ft.lines.is_empty() {
+            continue;
+        }
+        let edge = f.area.y1 + if f.opts.inset[2].is_finite() { f.opts.inset[2] } else { 0.0 };
+        let (held, held_ink) = lowest_held_baseline(&ft.lines, edge);
+        let spanned = (ft.columns.len() > 1 && ft.lines.iter().any(|l| span_paras.get(l.para) == Some(&true)))
+            || ft.lines.iter().any(|l| split_paras.get(l.para) == Some(&true));
+        let balanced = !spanned && ft.columns.len() > 1 && f.opts.balance_columns;
+        let group_cols = spanned || balanced;
+        let ncols = if group_cols { 1 } else { orig_cols[fi].len().max(1) };
+        let bare = f.outline.as_ref().filter(|_| f.opts.vertical_justification != VerticalJustification::Center).map(|o| o.without_inset());
+        let frame_last_para =
+            ft.lines.iter().map(|l| l.para).chain(ft.tables.iter().filter_map(|tb| ft.lines.get(tb.line).map(|l| l.para))).max().unwrap_or(0);
+        let has_spanning_notes = !group_cols && orig_cols[fi].len() > 1 && doc.footnote_options.span_columns && !ft.notes.is_empty();
+        let seed_whole_frame = group_cols || (!group_cols && orig_cols[fi].len() > 1 && doc.footnote_options.span_columns && !story.notes.is_empty());
+        for c in 0..ncols {
+            let idx: Vec<usize> = ft.lines.iter().enumerate().filter(|(_, l)| group_cols || l.column as usize == c).map(|(i, _)| i).collect();
+            if idx.is_empty() {
+                continue;
+            }
+            let min_size = idx
+                .iter()
+                .flat_map(|&i| ft.lines[i].glyphs.iter())
+                .filter_map(|g| styles_tab.get(g.style as usize).map(|s| s.size))
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            let min_size = if min_size.is_finite() { min_size } else { 0.0 };
+            let needs_reflow = if group_cols {
+                orig_cols[fi].iter().any(|&col| column_needs_wrap_vj(f, col, min_size))
+                    || orig_cols[fi].first().is_some_and(|&first_col| {
+                        let mut last_para = None;
+                        idx.iter().any(|&i| {
+                            let p = ft.lines[i].para;
+                            if last_para == Some(p) || span_paras.get(p) != Some(&true) {
+                                return false;
+                            }
+                            last_para = Some(p);
+                            story.paras.get(p).is_some_and(|para| {
+                                let span = doc.styles.resolve_para(para).0.span_columns;
+                                column_needs_wrap_vj(f, span_rect(&orig_cols[fi], first_col, span), min_size)
+                            })
+                        })
+                    })
+            } else {
+                orig_cols[fi].get(c).is_some_and(|&col| column_needs_wrap_vj(f, col, min_size))
+            };
+            if !needs_reflow {
+                continue;
+            }
+            let (col_y0, col_height) = if group_cols {
+                (f.area.y0, f.area.height().max(0.0))
+            } else {
+                let Some(&col) = orig_cols[fi].get(c) else { continue };
+                (col.y0, (col.y1 - col.y0).max(0.0))
+            };
+            if !col_y0.is_finite() || !col_height.is_finite() || col_height <= 0.0 {
+                continue;
+            }
+            let start_byte = ft.lines[idx[0]].range.start;
+            let end_byte = idx.iter().map(|&i| ft.lines[i].range.end).max().unwrap_or(start_byte);
+            let mut last_para = idx.iter().map(|&i| ft.lines[i].para).max().unwrap_or(0);
+            let mut table_frags = Vec::new();
+            for tb in ft.tables.iter().filter(|tb| group_cols || tb.column as usize == c) {
+                table_frags.push((tb.table, tb.anchor, tb.rows.iter().map(|&(r, _, _)| r).collect()));
+                if let Some(l) = ft.lines.get(tb.line) {
+                    last_para = last_para.max(l.para);
+                }
+            }
+            let last_para_end = para_ranges.get(last_para).map_or(0, |r| r.end);
+            let after_col = |fj: usize, col: u32| fj > fi || (fj == fi && !group_cols && col as usize > c);
+            let overset_here = out.overset_at.is_some_and(|b| b <= last_para_end);
+            let more_after = out.frames.iter().enumerate().any(|(fj, frame_t)| {
+                frame_t.lines.iter().any(|l| after_col(fj, l.column) && l.para == last_para)
+                    || frame_t.tables.iter().any(|tb| after_col(fj, tb.column) && frame_t.lines.get(tb.line).is_some_and(|l| l.para == last_para))
+            });
+            let has_more_in_last_para = overset_here || more_after;
+            let next_visible_para = (!has_more_in_last_para)
+                .then(|| ((last_para + 1)..para_ranges.len()).find(|&p| !prep.deleted.get(p).copied().unwrap_or(false)))
+                .flatten();
+            let trial_end_para = last_para.max(if has_spanning_notes { frame_last_para } else { 0 }).max(next_visible_para.unwrap_or(0));
+            let top_first_baseline = ft.lines[idx[0]].baseline;
+            let on_grid = |i: usize| {
+                let line = &ft.lines[i];
+                match grid_paras.get(line.para) {
+                    Some(GridAlign::AllLines) => true,
+                    Some(GridAlign::FirstLineOnly) => line.first_in_para,
+                    _ => false,
+                }
+            };
+            let rows_step = f.frame_grid.map(|rows| rows.pitch).filter(|p| *p > 0.0 && p.is_finite());
+            let grid_step = rows_step.or(f.countable_grid().map(|(_, inc)| inc)).filter(|_| idx.iter().any(|&i| on_grid(i)));
+            let anchors: &[usize] = if ft.objects.is_empty() { &[] } else { prep.anchors(story) };
+            let trial_seed = build_trial_seed(&input, &top_shifts, fi, c, group_cols, seed_whole_frame, &idx);
+            let target = ColTarget {
+                fi,
+                col_idx: c,
+                spanned: group_cols,
+                start_byte,
+                end_byte,
+                last_para,
+                trial_end_para,
+                last_para_end,
+                table_frags,
+                has_more_in_last_para,
+                grid_step,
+                edge,
+                held,
+                held_ink,
+                bare: bare.as_ref(),
+                balance_frames,
+            };
+            let ctx =
+                EvalCtx { doc, story, frames, opts, db, prep, init_ft: ft, grid_paras, anchors, target: &target, trial_seed: trial_seed.as_ref() };
+            let Some(m0) = eval_wrap_vj_shift(&ctx, &mut top_shifts, &mut budget, 0.0) else {
+                set_col_shift(&mut top_shifts, fi, c, group_cols, 0.0);
+                if budget.exhausted {
+                    break 'frames;
+                }
+                continue;
+            };
+            let ascent_pad = (ft.lines[idx[0]].ascent - (top_first_baseline - col_y0)).max(0.0);
+            let (max_shift, max_m) = find_max_wrap_vj_shift(&ctx, &mut top_shifts, &mut budget, f, (col_y0, col_height, ascent_pad), m0);
+            if budget.exhausted {
+                set_col_shift(&mut top_shifts, fi, c, group_cols, 0.0);
+                break 'frames;
+            }
+            let chosen = match f.opts.vertical_justification {
+                VerticalJustification::Bottom => max_shift,
+                VerticalJustification::Center => {
+                    choose_center_wrap_vj_shift(&ctx, &mut top_shifts, &mut budget, top_first_baseline, m0, (max_shift, max_m), grid_step)
+                }
+                _ => 0.0,
+            };
+            if budget.exhausted {
+                set_col_shift(&mut top_shifts, fi, c, group_cols, 0.0);
+                break 'frames;
+            }
+            set_col_shift(&mut top_shifts, fi, c, group_cols, chosen);
+            if spanned {
+                set_col_settled(&mut settled, fi, c, true, true);
+            } else if balanced {
+                mark_balanced_settled(&mut settled, fi, f, ft, &orig_cols[fi], styles_tab);
+            } else {
+                set_col_settled(&mut settled, fi, c, false, true);
+            }
+            any_settled = true;
+        }
+    }
+    any_settled.then_some((top_shifts, settled))
+}
+
+const MAX_CONTOUR_SCAN_EDGES: usize = 16;
+
+fn collect_contour_edges(c: &Contour, dy: f64, col_y0: f64, col_height: f64, min_s: f64, out: &mut Vec<(f64, bool, f64)>) {
+    let y_off = if c.offset[1].is_finite() { c.offset[1] } else { 0.0 };
+    let mut push = |y: f64, ring_bottom: bool, weight: f64| {
+        let s = y + y_off + dy - col_y0;
+        if s.is_finite() && s > min_s + 1e-7 && s < col_height - 1e-7 {
+            out.push((s, ring_bottom, if weight.is_finite() { weight.max(0.0) } else { 0.0 }));
+        }
+    };
+    let mut runs: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for ring in c.rings.iter().chain(&c.clip).chain(&c.graphic_clip) {
+        runs.clear();
+        let (mut min_x, mut max_x, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &p in ring {
+            if !(p.x.is_finite() && p.y.is_finite()) {
+                continue;
+            }
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+            if let Some(last) = runs.last_mut().filter(|last| (p.y - last.0).abs() <= 1e-3 && (p.y - last.1).abs() <= 1e-3) {
+                last.0 = last.0.min(p.y);
+                last.1 = last.1.max(p.y);
+                last.2 = last.2.min(p.x);
+                last.3 = last.3.max(p.x);
+            } else {
+                runs.push((p.y, p.y, p.x, p.x));
+            }
+        }
+        if max_y.is_finite() {
+            push(max_y, true, (max_x - min_x).max(0.0));
+        }
+        if runs.len() >= 2
+            && let (Some(&first), Some(&last)) = (runs.first(), runs.last())
+            && first.1.max(last.1) - first.0.min(last.0) <= 1e-3
+        {
+            runs.pop();
+            if let Some(first_mut) = runs.first_mut() {
+                first_mut.0 = first_mut.0.min(last.0);
+                first_mut.1 = first_mut.1.max(last.1);
+                first_mut.2 = first_mut.2.min(last.2);
+                first_mut.3 = first_mut.3.max(last.3);
+            }
+        }
+        let m = runs.len();
+        if m >= 2 {
+            for i in 0..m {
+                let (Some(&(y_min, y_max, x0, x1)), Some(&prev), Some(&next)) = (runs.get(i), runs.get((i + m - 1) % m), runs.get((i + 1) % m))
+                else {
+                    continue;
+                };
+                let width = (x1 - x0).max(0.0);
+                let (cur_mid, prev_mid, next_mid) = (y_min + y_max, prev.0 + prev.1, next.0 + next.1);
+                let is_local_max = prev_mid < cur_mid && next_mid < cur_mid;
+                let is_local_min = prev_mid > cur_mid && next_mid > cur_mid;
+                if width > 1e-3 || is_local_max || is_local_min {
+                    let w = if width > 1e-3 { width } else { (prev.3.max(next.3).max(x1) - prev.2.min(next.2).min(x0)).max(0.0) };
+                    push(y_max, false, w);
+                }
+            }
+        }
+    }
+}
+
+fn find_max_wrap_vj_shift(
+    ctx: &EvalCtx<'_, '_>,
+    top_shifts: &mut [Vec<f64>],
+    budget: &mut TrialBudget,
+    f: &FrameSpec,
+    bounds: (f64, f64, f64),
+    m0: TrialMetrics,
+) -> (f64, TrialMetrics) {
+    let (col_y0, col_height, ascent_pad) = bounds;
+    let clear_below = |s: f64| {
+        f.outline.is_none()
+            && !f.exclusions.iter().any(|e| {
+                exclusion_fixed_shift_y(f, ctx.init_ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e).is_some_and(|dy| {
+                    let y1 = e.rect.y1.max(e.rect.y1 + dy);
+                    e.contour.is_some() || (y1 > col_y0 + s && (e.after.is_some() || y1 < col_y0 + col_height - 1e-7))
+                })
+            })
+    };
+    let (mut best_s, mut best_m) = (0.0_f64, m0);
+    let mut failed_hi: Option<f64> = None;
+    for _ in 0..4 {
+        if budget.exhausted || best_m.slack <= 1e-6 || best_s >= col_height - 1e-7 {
+            break;
+        }
+        let cand = (best_s + best_m.slack).min(col_height);
+        if let Some(cm) = eval_wrap_vj_shift(ctx, top_shifts, budget, cand) {
+            best_s = cand;
+            best_m = cm;
+        } else {
+            failed_hi = Some(cand);
+            break;
+        }
+    }
+    if budget.exhausted || (best_m.slack <= 1e-6 && clear_below(best_s)) {
+        return (best_s, best_m);
+    }
+    let mut lo = best_s;
+    let mut lo_m = best_m;
+    let mut hi = failed_hi.unwrap_or(col_height);
+    let mut found_top = best_s >= col_height - 1e-7;
+    if !found_top && !clear_below(best_s) {
+        let steps = if f.outline.is_some() || f.exclusions.iter().any(|e| e.contour.is_some()) { 16 } else { 8 };
+        let mut scan: Vec<f64> = (0..=steps).map(|j| col_height * (j as f64 / steps as f64)).collect();
+        let mut contour_edges: Vec<(f64, bool, f64)> = Vec::new();
+        for (e, dy) in f
+            .exclusions
+            .iter()
+            .filter_map(|e| exclusion_fixed_shift_y(f, ctx.init_ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e).map(|dy| (e, dy)))
+            .take(32)
+        {
+            let bottom = e.rect.y1 + dy - col_y0;
+            if bottom.is_finite() {
+                scan.push(bottom.clamp(0.0, col_height));
+                scan.push((bottom + 1e-3).clamp(0.0, col_height));
+                if ascent_pad > 0.0 && ascent_pad.is_finite() {
+                    scan.push((bottom + ascent_pad + 1e-3).clamp(0.0, col_height));
+                }
+            }
+            if let Some(c) = &e.contour {
+                collect_contour_edges(c, dy, col_y0, col_height, best_s, &mut contour_edges);
+            }
+        }
+        if !contour_edges.is_empty() {
+            contour_edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut dedup: Vec<(f64, bool, f64)> = Vec::with_capacity(contour_edges.len());
+            for (s, ring_bottom, w) in contour_edges {
+                if let Some(last) = dedup.last_mut().filter(|last| (s - last.0).abs() <= 1e-3) {
+                    last.0 = last.0.max(s);
+                    last.1 |= ring_bottom;
+                    last.2 = last.2.max(w);
+                } else {
+                    dedup.push((s, ring_bottom, w));
+                }
+            }
+            if dedup.len() > MAX_CONTOUR_SCAN_EDGES {
+                dedup.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.total_cmp(&a.2)).then_with(|| b.0.total_cmp(&a.0)));
+                dedup.truncate(MAX_CONTOUR_SCAN_EDGES);
+            }
+            for (s, _, _) in dedup {
+                scan.push((s + 1e-3).clamp(0.0, col_height));
+                if ascent_pad > 0.0 && ascent_pad.is_finite() {
+                    scan.push((s + ascent_pad + 1e-3).clamp(0.0, col_height));
+                }
+            }
+        }
+        scan.push(best_s);
+        scan.sort_by(f64::total_cmp);
+        scan.dedup_by(|a, b| (*a - col_height).abs() > 1e-7 && (*a - *b).abs() < 1e-5);
+        hi = col_height;
+        for &s in scan.iter().rev() {
+            if budget.exhausted || s <= best_s + 1e-7 {
+                break;
+            }
+            if let Some(m) = eval_wrap_vj_shift(ctx, top_shifts, budget, s) {
+                lo = s;
+                lo_m = m;
+                if (s - col_height).abs() <= 1e-7 {
+                    found_top = true;
+                }
+                break;
+            }
+            hi = s;
+        }
+    }
+    if budget.exhausted || found_top {
+        return (lo, lo_m);
+    }
+    let mut try_slack = true;
+    for _ in 0..36 {
+        if budget.exhausted || hi - lo <= 1e-7 || (lo_m.slack <= 1e-6 && clear_below(lo)) {
+            break;
+        }
+        let cand = if try_slack && lo_m.slack > 1e-6 && lo + lo_m.slack < hi - 1e-7 {
+            try_slack = false;
+            lo + lo_m.slack
+        } else {
+            (lo + hi) / 2.0
+        };
+        if let Some(m) = eval_wrap_vj_shift(ctx, top_shifts, budget, cand) {
+            lo = cand;
+            lo_m = m;
+            try_slack = true;
+        } else {
+            hi = cand;
+        }
+    }
+    (lo, lo_m)
+}
+
+fn choose_center_wrap_vj_shift(
+    ctx: &EvalCtx<'_, '_>,
+    top_shifts: &mut [Vec<f64>],
+    budget: &mut TrialBudget,
+    top_first_baseline: f64,
+    m0: TrialMetrics,
+    max: (f64, TrialMetrics),
+    grid_step: Option<f64>,
+) -> f64 {
+    let (max_shift, max_m) = max;
+    if max_shift <= 1e-7 {
+        return 0.0;
+    }
+    let target_bottom = match grid_step {
+        Some(inc) => {
+            let gap = max_m.slack.min(max_m.wrap_room);
+            if gap < inc { max_m.last_baseline + gap } else { max_m.last_baseline }
+        }
+        None => max_m.last_baseline,
+    };
+    let err = |m: TrialMetrics| (m.first_baseline - top_first_baseline).max(0.0) - (target_bottom - m.last_baseline);
+    let e0 = err(m0);
+    let e_max = err(max_m);
+    let mut best = (0.0_f64, e0.abs());
+    if e_max.abs() < best.1 - 1e-9 {
+        best = (max_shift, e_max.abs());
+    }
+    let err_tol = 1e-7;
+    let interval_tol = grid_step.map_or(1e-6, |inc| (inc * 0.05).max(1e-6));
+    let coarse_tol = (max_shift / 128.0).clamp(0.05, 0.5);
+    let min_probe_gap = max_shift / 8.0;
+    let mut intervals: Vec<(f64, f64, Option<f64>, Option<f64>)> = vec![(0.0, max_shift, Some(e0), Some(e_max))];
+    for _ in 0..24 {
+        if budget.exhausted || best.1 <= err_tol {
+            break;
+        }
+        intervals.retain(|&(lo, hi, _, _)| hi - lo > interval_tol);
+        if intervals.is_empty() {
+            break;
+        }
+        if let Some(inc) = grid_step
+            && best.1 < inc - 1e-6
+            && intervals.iter().all(|&(lo, hi, _, _)| hi - lo <= inc * 0.5)
+        {
+            break;
+        }
+        let pick = if let Some((i, _)) = intervals
+            .iter()
+            .enumerate()
+            .filter(|&(_, &(lo, hi, _, _))| hi - lo > coarse_tol)
+            .max_by(|a, b| (a.1.1 - a.1.0).total_cmp(&(b.1.1 - b.1.0)))
+        {
+            i
+        } else {
+            let score = |lo: f64, hi: f64, le: Option<f64>, he: Option<f64>| {
+                if le.is_some() && he.is_some() {
+                    0.0
+                } else {
+                    le.map(f64::abs).into_iter().chain(he.map(f64::abs)).fold(f64::INFINITY, f64::min) - 2.0 * (hi - lo)
+                }
+            };
+            let Some((i, min_s)) =
+                intervals.iter().enumerate().map(|(i, &(lo, hi, le, he))| (i, score(lo, hi, le, he))).min_by(|a, b| a.1.total_cmp(&b.1))
+            else {
+                break;
+            };
+            if min_s > best.1 + 1e-6 {
+                break;
+            }
+            i
+        };
+        let (lo, hi, le, he) = intervals.swap_remove(pick);
+        let mid = match (le, he) {
+            (Some(le_v), Some(he_v)) if le_v < 0.0 && he_v > 0.0 => lo + (hi - lo) * (-le_v / (he_v - le_v)).clamp(0.05, 0.95),
+            _ => (lo + hi) / 2.0,
+        };
+        if !(mid > lo && mid < hi) {
+            continue;
+        }
+        match eval_wrap_vj_shift(ctx, top_shifts, budget, mid) {
+            Some(m) => {
+                let e = err(m);
+                let ae = e.abs();
+                if ae < best.1 - 1e-9 || ((ae - best.1).abs() <= 1e-9 && mid < best.0) {
+                    best = (mid, ae);
+                }
+                if ae <= err_tol {
+                    break;
+                }
+                if e < 0.0 {
+                    if hi - mid > interval_tol {
+                        intervals.push((mid, hi, Some(e), he));
+                    }
+                } else if mid - lo > interval_tol {
+                    intervals.push((lo, mid, le, Some(e)));
+                }
+            }
+            None => {
+                if mid - lo > interval_tol && (le.is_some() || (intervals.len() < 4 && mid - lo >= min_probe_gap)) {
+                    intervals.push((lo, mid, le, None));
+                }
+                if hi - mid > interval_tol && (he.is_some() || (intervals.len() < 4 && hi - mid >= min_probe_gap)) {
+                    intervals.push((mid, hi, None, he));
+                }
+            }
+        }
+    }
+    if !budget.exhausted
+        && let Some(inc) = grid_step
+    {
+        for (cand, prefer_tie) in [((best.0 - inc).max(0.0), true), ((best.0 + inc).min(max_shift), false)] {
+            if budget.exhausted {
+                break;
+            }
+            if (cand - best.0).abs() > 1e-7
+                && let Some(m) = eval_wrap_vj_shift(ctx, top_shifts, budget, cand)
+            {
+                let ae = err(m).abs();
+                if ae < best.1 - 1e-9 || (prefer_tie && (ae - best.1).abs() <= 1e-9 && cand < best.0) {
+                    best = (cand, ae);
+                }
+            }
+        }
+    }
+    best.0
 }
 
 /// How far each line of column `c` (every column when `spanned`) may move down before a text

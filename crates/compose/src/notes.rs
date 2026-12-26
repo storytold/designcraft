@@ -26,6 +26,7 @@ use crate::shape::{Glyph, SubstCtx};
 use crate::{ComposeOptions, ComposedStory, Deco, FrameSpec, PlacedNote};
 
 /// A footnote assigned to a column.
+#[derive(Clone)]
 pub(crate) struct Placed {
     k: usize,
     fi: usize,
@@ -72,7 +73,7 @@ fn stack_height<'a>(notes: impl IntoIterator<Item = &'a NoteMetrics>, space_betw
 
 pub(crate) struct Notes {
     /// Byte offsets of the reference characters (index = footnote index).
-    refs: Vec<usize>,
+    refs: Arc<[usize]>,
     /// Number of each footnote (assigned when its paragraph is shaped).
     numbers: Vec<u32>,
     /// Next number and the restart unit (page / spread / section start) it counts in.
@@ -90,9 +91,7 @@ pub(crate) struct Notes {
 }
 
 impl Notes {
-    pub fn new(doc: &Document, story: &Story, starts: impl FnOnce() -> u32) -> Notes {
-        let refs: Vec<usize> = if story.notes.is_empty() { Vec::new() } else { story.text.match_indices(FOOTNOTE_REF).map(|(i, _)| i).collect() };
-        let start = if refs.is_empty() { 1 } else { starts() };
+    pub fn from_prepared(doc: &Document, story: &Story, refs: Arc<[usize]>, start: u32) -> Notes {
         Notes {
             numbers: vec![start; refs.len()],
             refs,
@@ -100,6 +99,21 @@ impl Notes {
             key: None,
             placed: Vec::new(),
             cache: HashMap::new(),
+            notes: story.notes.clone(),
+            span: doc.footnote_options.span_columns,
+            floor: HashMap::new(),
+        }
+    }
+
+    pub fn seeded(&self, doc: &Document, story: &Story, refs: Arc<[usize]>, note_snap: (u32, Option<usize>, usize), from_fi: usize) -> Notes {
+        let (num, key, placed_len) = note_snap;
+        Notes {
+            numbers: self.numbers.clone(),
+            refs,
+            num,
+            key,
+            placed: self.placed[..placed_len.min(self.placed.len())].iter().filter(|p| p.fi >= from_fi).cloned().collect(),
+            cache: if story.notes.is_empty() { HashMap::new() } else { self.cache.clone() },
             notes: story.notes.clone(),
             span: doc.footnote_options.span_columns,
             floor: HashMap::new(),
