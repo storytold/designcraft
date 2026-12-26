@@ -94,6 +94,10 @@ pub struct Interaction {
     pub selection: Selection,
     pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     pub preview: Option<(String, Value)>,
+    /// Transforms run while this interaction is open (preview or direct command), kept
+    /// provisional until commit so a snapshot restore or cancel discards them.
+    /// Each entry is `(command_id, params, selection_items_after_cmd, content_selection_before_cmd)`.
+    pub(crate) provisional_transforms: Vec<(String, Value, Vec<designcraft_doc::ItemId>, bool)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
     /// A number no other interaction has had, also one begun later with the same label at the
@@ -968,12 +972,8 @@ pub struct Session {
     pub loaded_queue: std::collections::VecDeque<LoadedGraphic>,
     pub(crate) untitled: u32,
     /// Transforms applied to the current selection, oldest first (Transform Again / Sequence
-    /// Again), with the selection they were applied to and whether the last one came from a
-    /// tool interaction (its previews replace each other).
-    pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, bool),
-    /// The document (by its uid) whose interaction recorded the last of `transforms` while it was
-    /// live: only that document's cancel takes it back out.
-    pub(crate) transforms_doc: Option<u64>,
+    /// Again), with the selection they were applied to.
+    pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>),
     /// Drag and drop text editing: the press landed in the selected text.
     pub(crate) text_drag: bool,
     /// The word, line, paragraph or story the last `text.selectAt` selected: a drag that follows a
@@ -1078,7 +1078,6 @@ impl Session {
             loaded: None,
             loaded_queue: Default::default(),
             transforms: Default::default(),
-            transforms_doc: None,
             text_drag: false,
             text_unit: None,
             typing_format: None,
@@ -1424,10 +1423,10 @@ impl Session {
         {
             self.settle_tool_gesture()?;
         }
-        self.guarded(id, |s| s.execute_unguarded(id, params, spec))
+        self.guarded(id, |s| s.execute_unguarded(id, params, spec, false))
     }
 
-    fn execute_unguarded(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>) -> Result<Value> {
+    fn execute_unguarded(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>, in_preview: bool) -> Result<Value> {
         let spec = spec.ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
         // The crate's own tests are the audit of the params descriptions (#776): a key a test
         // passes that its command's description doesn't name fails the test.
@@ -1478,11 +1477,10 @@ impl Session {
         // Most commands retain all existing success passes. With the typed opt-in,
         // a genuine handler edit still runs EVERY pass in order,
         // while a true no-op cannot accidentally settle unrelated pending document work.
+        let doc_changed = !before.as_ref().is_some_and(|(uid, doc, _)| self.active().is_some_and(|st| st.uid == *uid && Arc::ptr_eq(doc, &st.doc)));
         let run_success_passes = match spec.success_passes {
             cmd::SuccessPasses::Always => true,
-            cmd::SuccessPasses::IfDocumentChanged(_) => {
-                !before.as_ref().is_some_and(|(uid, doc, _)| self.active().is_some_and(|st| st.uid == *uid && Arc::ptr_eq(doc, &st.doc)))
-            }
+            cmd::SuccessPasses::IfDocumentChanged(_) => doc_changed,
         };
         if run_success_passes {
             // Undo, redo or deleting layers can take the active layer away: new objects would land on
@@ -1492,7 +1490,23 @@ impl Session {
             {
                 st.active_layer = st.doc.working_layer();
             }
-            self.record_transform(id, params);
+            if !in_preview && doc_changed && Self::is_recorded_transform(id) {
+                let content_sel = before.as_ref().is_some_and(|(_, _, sel)| sel.content);
+                let provisional = if let Some(st) = self.active_mut() {
+                    let sel = st.selection.items.clone();
+                    if let Some(it) = st.interaction.as_mut() {
+                        it.provisional_transforms.push((id.to_string(), params.clone(), sel, content_sel));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !provisional {
+                    self.record_transform(id, params, None, content_sel);
+                }
+            }
             // A stabilized Entire Book TOC ran these passes on each candidate already.
             if !stabilized_toc {
                 self.layout_after_edit(spec, before.as_ref());
@@ -1788,27 +1802,31 @@ impl Session {
         }
     }
 
-    /// Remember a move/rotate/scale/shear/flip for Transform Again.
-    fn record_transform(&mut self, id: &str, params: &Value) {
-        // A drag that began as a shear (Cmd held) and went on as a resize: the shear it previewed
-        // is not what it commits.
-        if id == "transform.resize" && self.active().is_some_and(|st| st.interaction.is_some()) {
-            let (list, _, was_live) = &mut self.transforms;
-            if *was_live && list.last().is_some_and(|l| l.0 == "transform.shear") {
-                list.pop();
-                *was_live = false;
+    pub(crate) fn is_recorded_transform(id: &str) -> bool {
+        matches!(id, "transform.move" | "transform.rotate" | "transform.scale" | "transform.shear" | "transform.flip")
+    }
+
+    /// Remember a committed move/rotate/scale/shear/flip for Transform Again.
+    pub(crate) fn record_transform(&mut self, id: &str, params: &Value, selection: Option<Vec<designcraft_doc::ItemId>>, content_selection: bool) {
+        if !Self::is_recorded_transform(id) {
+            return;
+        }
+        let sel = match selection {
+            Some(sel) => sel,
+            None => {
+                let Some(st) = self.active() else { return };
+                st.selection.items.clone()
             }
-            return;
-        }
-        if !matches!(id, "transform.move" | "transform.rotate" | "transform.scale" | "transform.shear" | "transform.flip") {
-            return;
-        }
-        let Some(st) = self.active() else { return };
-        let sel = st.selection.items.clone();
-        let live = st.interaction.is_some();
-        let uid = st.uid;
+        };
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
+            if id == "transform.move" && o.get("content").and_then(Value::as_bool).is_none() {
+                let explicit = o.contains_key("ids") || o.contains_key("id");
+                let copy = o.get("copy").and_then(Value::as_bool).unwrap_or(false);
+                if !explicit && !copy && content_selection {
+                    o.insert("content".into(), Value::Bool(true));
+                }
+            }
             o.remove("ids");
             o.remove("id");
             // A shear's origin is a point on the spread: Transform Again repeats it about the
@@ -1818,16 +1836,12 @@ impl Session {
                 o.remove("origin");
             }
         }
-        let (list, on, was_live) = &mut self.transforms;
+        let (list, on) = &mut self.transforms;
         if *on != sel {
             list.clear();
             *on = sel;
-        } else if *was_live && live && list.last().is_some_and(|l| l.0 == id) {
-            list.pop();
         }
         list.push((id.to_string(), p));
-        *was_live = live;
-        self.transforms_doc = live.then_some(uid);
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
