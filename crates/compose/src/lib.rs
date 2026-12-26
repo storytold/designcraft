@@ -3012,6 +3012,7 @@ fn choose_paragraph_breaks(input: BreakInput<'_>) -> Vec<Break> {
 struct LineFitInput<'a> {
     doc: &'a Document,
     story: &'a Story,
+    frames: &'a [FrameSpec],
     cols: &'a [Vec<Rect>],
     opts: &'a ComposeOptions,
     out: &'a mut ComposedStory,
@@ -3059,10 +3060,38 @@ enum LineFit {
     NextColumn,
 }
 
+/// The story's frames and their columns, for a look at the columns after the one being filled.
+struct LaterColumns<'a> {
+    doc: &'a Document,
+    frames: &'a [FrameSpec],
+    cols: &'a [Vec<Rect>],
+    opts: &'a ComposeOptions,
+}
+
+impl LaterColumns<'_> {
+    /// Whether a column after column `at` (frame, column) could hold a line that ends `depth` below its column's top
+    /// (as it would at the top of this one) with its footnotes `line_notes` and their space before, as that column's
+    /// frame sets them.
+    fn hold(&self, notes: &mut Notes, at: (usize, usize), depth: f64, line_notes: &[usize]) -> bool {
+        let later =
+            self.cols.iter().enumerate().skip(at.0).flat_map(|(fi, cs)| (0..cs.len()).filter(move |&c| fi > at.0 || c > at.1).map(move |c| (fi, c)));
+        for (fi, c) in later {
+            let (Some(frame), Some(area)) = (self.frames.get(fi), notes.area(&self.cols[fi], fi, c)) else { continue };
+            let col = self.cols[fi][c];
+            let column = NoteColumn { frame_index: fi, column_index: c, width: area.width(), frame };
+            if col.y0 + depth <= col.y1 - notes.reserve(self.doc, column, line_notes, self.opts) + 0.01 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 fn fit_line(input: LineFitInput<'_>) -> LineFit {
     let LineFitInput {
         doc,
         story,
+        frames,
         cols,
         opts,
         out,
@@ -3104,10 +3133,21 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
     } = input;
     let capped = cur.split.is_none() && line_cap[pi] == Some(line_no) && line_no > col_first_line;
     let line_notes = if notes.active() { notes.refs_in(line_glyphs) } else { Vec::new() };
-    let col_w = notes.area(&cols[cur.fi], cur.col).map_or(0.0, |r| r.width());
+    let col_w = notes.area(&cols[cur.fi], cur.fi, cur.col).map_or(0.0, |r| r.width());
     let note_column = NoteColumn { frame_index: cur.fi, column_index: cur.col, width: col_w, frame: f };
     let reserve = notes.reserve(doc, note_column, &line_notes, opts);
-    let reserve = if cur.last_baseline.is_none() { notes.reserve(doc, note_column, &[], opts) } else { reserve };
+    // A column's first line keeps room for its own footnotes and the space before them where they fit. Where they
+    // don't, it moves on only to a later column that holds it with them: else it sets here all the same, as nothing
+    // else would hold it (a footnote doesn't split), and its footnotes go below it.
+    let reserve = if cur.last_baseline.is_none()
+        && !line_notes.is_empty()
+        && baseline + desc > col.y1 - reserve + 0.01
+        && !(LaterColumns { doc, frames, cols, opts }).hold(notes, (cur.fi, cur.col), baseline + desc - col.y0, &line_notes)
+    {
+        notes.reserve(doc, note_column, &[], opts)
+    } else {
+        reserve
+    };
     // A line's text descenders may hang below the frame; an inline object on it may not. Only the
     // part of an inline object below the baseline counts, so an inline graphic as tall as its
     // frame sits on the bottom edge instead of oversetting the whole story (#2369). An above-line
@@ -3544,6 +3584,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             let line_notes = match fit_line(LineFitInput {
                 doc,
                 story,
+                frames,
                 cols,
                 opts,
                 out,
@@ -3623,7 +3664,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                     break;
                 }
             };
-            let col_w = notes.area(&cols[cur.fi], cur.col).map_or(0.0, |r| r.width());
+            let col_w = notes.area(&cols[cur.fi], cur.fi, cur.col).map_or(0.0, |r| r.width());
             let note_column = NoteColumn { frame_index: cur.fi, column_index: cur.col, width: col_w, frame: f };
             let (ind_l, ind_r) = line_indents(pp, beside_cap, line_no, col_first_line, rtl);
             let lx0 = x0 + ind_l;
@@ -4455,6 +4496,7 @@ fn compose_run(
     let mut pi = 0;
     let var_story = vars::has_vars(story);
     let mut notes = Notes::new(doc, story, || starts().footnote(story.id));
+    notes.set_frames(frames);
     let mut note_snaps: Vec<(u32, Option<usize>, usize)> = Vec::with_capacity(np);
     let mut var_cache: std::collections::HashMap<(Option<usize>, bool), std::sync::Arc<Vec<String>>> = Default::default();
     // Column balancing above spanning paragraphs: settled and trial bottoms by band, the search
@@ -8368,12 +8410,9 @@ fn vertical_justify(
         if idx.is_empty() {
             continue;
         }
-        let note_top = ft
-            .notes
-            .iter()
-            .filter(|n| spanned || notes.span_columns || n.column == c)
-            .map(|n| n.rect.y0 - notes.space_before)
-            .fold(f64::INFINITY, f64::min);
+        let (note_span, note_before) = f.opts.footnotes.map_or((notes.span_columns, notes.space_before), |n| (n.span_columns, n.min_spacing));
+        let note_top =
+            ft.notes.iter().filter(|n| spanned || note_span || n.column == c).map(|n| n.rect.y0 - note_before).fold(f64::INFINITY, f64::min);
         let limit = note_top.min(f.area.y1);
         let tables = ft.tables.iter().filter(|t| spanned || t.column == c).map(|t| t.rect.y1).fold(f64::NEG_INFINITY, f64::max);
         let last_baseline = idx.iter().map(|&i| ft.lines[i].baseline).fold(tables, f64::max);

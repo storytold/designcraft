@@ -205,7 +205,7 @@ fn text_frame_body(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.as_str();
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let sections: Vec<(&str, String)> =
-        [("general", "General"), ("rules", "Column Rules"), ("baseline", "Baseline Options"), ("autosize", "Auto-Size")]
+        [("general", "General"), ("rules", "Column Rules"), ("baseline", "Baseline Options"), ("autosize", "Auto-Size"), ("footnotes", "Footnotes")]
             .iter()
             .map(|(id, caption)| (*id, tr(caption)))
             .collect();
@@ -235,6 +235,7 @@ fn text_frame_body(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
                 "baseline" => baseline_page(app, ui, d),
                 "autosize" => auto_size_page(app, ui, d),
                 "rules" => column_rules_page(app, ui, d),
+                "footnotes" => footnotes_page(app, ui, d),
                 _ => general(app, ui, d),
             });
             // Only the run that is drawn tells how tall a page is: the framework runs a body more than once to find its size,
@@ -437,6 +438,30 @@ fn baseline_page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
                 field(ui, &tr("Increment Every:"), "grid_increment", |ui| {
                     text(ui, d, "gridIncrement", &tr("Increment Every:"), custom);
                 });
+            });
+        });
+    });
+}
+
+/// Text Frame Options › Footnotes: the frame's own footnote options, which take the document's place for this frame.
+/// While they are off the page shows the document's, greyed out; turned on again, the frame's draft comes back.
+fn footnotes_page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
+    let lang = app.ui.language.as_str();
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    Stack::new().id_salt("frame_footnotes").fill_width().show(ui, |ui, _| {
+        check(ui, d, "frameFootnotes", &tr("Use Custom Footnote Options"), true);
+        super::show_effective_footnotes(d);
+        let own = d.b("frameFootnotes");
+        check(ui, d, "footnoteSpan", &tr("Span Footnotes Across Columns"), own);
+        GroupBox::new(tr("Spacing Options"), None).id_salt("frame_footnotes_spacing_box").show(ui, |ui, _| {
+            FieldGroup::new(tr("Spacing Options")).id_salt("frame_footnotes_spacing").show(ui, |ui, _| {
+                for (key, caption) in
+                    [("footnoteMinSpacing", "Minimum Space Before First Footnote:"), ("footnoteSpaceBetween", "Space Between Footnotes:")]
+                {
+                    field(ui, &tr(caption), key, |ui| {
+                        text(ui, d, key, &tr(caption), own);
+                    });
+                }
             });
         });
     });
@@ -738,6 +763,94 @@ mod tests {
         h.state().session.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().options.clone()
     }
 
+    /// Footnotes: the span and spacing controls follow the "own options" checkbox (while it is off they show the
+    /// document's and a click changes nothing); turned on, OK gives the frame its own footnote options in one command.
+    #[test]
+    fn text_frame_options_footnotes_page_gives_the_frame_its_own_footnote_options() {
+        let (mut app, id) = app_with_text_frame();
+        let doc = app.session.active().unwrap().doc.footnote_options.clone();
+        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
+        let mut h = harness(app);
+        click(&mut h, Role::ListItem, "Footnotes");
+        assert!(!dialog(&h).b("frameFootnotes"), "a new frame follows the document");
+        assert_eq!(dialog(&h).b("footnoteSpan"), doc.span_columns, "the page shows the document's span");
+        click(&mut h, Role::CheckBox, "Span Footnotes Across Columns");
+        assert_eq!(dialog(&h).b("footnoteSpan"), doc.span_columns, "a greyed-out checkbox does not change");
+        click(&mut h, Role::CheckBox, "Use Custom Footnote Options");
+        click(&mut h, Role::CheckBox, "Span Footnotes Across Columns");
+        assert_eq!(dialog(&h).b("footnoteSpan"), !doc.span_columns);
+        click(&mut h, Role::Button, "OK");
+        let sent = commands(&h, "object.textFrameOptions");
+        assert_eq!(sent.len(), 1, "one command: {sent:?}");
+        let own = frame_options(&h, id).footnotes.expect("the frame has its own footnote options");
+        assert_eq!(own.span_columns, !doc.span_columns);
+        assert_eq!((own.min_spacing, own.space_between), (doc.space_before, doc.space_between), "the spacing starts as the document's");
+    }
+
+    /// Turning the frame's own options on without touching the spacing gives the frame the document's spacing exactly,
+    /// not the rounded text the fields show.
+    #[test]
+    fn text_frame_options_footnotes_turned_on_keep_the_documents_exact_spacing() {
+        let (mut app, id) = app_with_text_frame();
+        app.run("footnote.options", json!({"spaceBefore": 12.3456, "spaceBetween": 6.5432})).unwrap();
+        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
+        let mut h = harness(app);
+        click(&mut h, Role::ListItem, "Footnotes");
+        click(&mut h, Role::CheckBox, "Use Custom Footnote Options");
+        click(&mut h, Role::Button, "OK");
+        let own = frame_options(&h, id).footnotes.expect("the frame has its own footnote options");
+        assert_eq!((own.min_spacing, own.space_between), (12.3456, 6.5432));
+    }
+
+    /// While the frame's own options are off, the page shows the document's (what applies); turned on again, the frame's
+    /// own come back, and OK with nothing changed leaves them as they were.
+    #[test]
+    fn text_frame_options_footnotes_turned_off_show_the_documents_options() {
+        let (mut app, id) = app_with_text_frame();
+        app.run("footnote.options", json!({"spaceBefore": 12, "spaceBetween": 6, "spanColumns": false})).unwrap();
+        let p = json!({"ids": [id.0], "footnotes": {"spanColumns": true, "minSpacing": 20, "spaceBetween": 4}});
+        app.run("object.textFrameOptions", p).unwrap();
+        let before = app.session.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().options.clone();
+        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
+        let mut h = harness(app);
+        click(&mut h, Role::ListItem, "Footnotes");
+        let shows = |h: &Harness<'_, DesignApp>| {
+            let d = dialog(h);
+            (d.b("footnoteSpan"), d.m("footnoteMinSpacing"), d.m("footnoteSpaceBetween"))
+        };
+        assert_eq!(shows(&h), (true, Some(20.0), Some(4.0)), "the frame's own options");
+        click(&mut h, Role::CheckBox, "Use Custom Footnote Options");
+        assert_eq!(shows(&h), (false, Some(12.0), Some(6.0)), "off, the page shows the document's");
+        click(&mut h, Role::CheckBox, "Use Custom Footnote Options");
+        assert_eq!(shows(&h), (true, Some(20.0), Some(4.0)), "on again, the frame's own come back");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(frame_options(&h, id).footnotes, before.footnotes);
+    }
+
+    /// The control channel turning the frame's own options back on from another page, then setting a spacing, keeps
+    /// that spacing: the frame's draft comes back when the option is set, not over later writes at OK.
+    #[test]
+    fn text_frame_options_footnotes_turned_on_by_the_control_channel_keep_later_writes() {
+        let (mut app, id) = app_with_text_frame();
+        app.run("footnote.options", json!({"spaceBefore": 12, "spaceBetween": 6, "spanColumns": false})).unwrap();
+        let p = json!({"ids": [id.0], "footnotes": {"spanColumns": false, "minSpacing": 20, "spaceBetween": 4}});
+        app.run("object.textFrameOptions", p).unwrap();
+        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
+        let mut h = harness(app);
+        click(&mut h, Role::ListItem, "Footnotes");
+        click(&mut h, Role::CheckBox, "Use Custom Footnote Options");
+        click(&mut h, Role::ListItem, "General");
+        let set = |h: &mut Harness<'_, DesignApp>, k: &str, v: Value| {
+            h.state_mut().ui.dialog.as_mut().unwrap().set_field(k, v);
+            h.run();
+        };
+        set(&mut h, "frameFootnotes", json!(true));
+        set(&mut h, "footnoteMinSpacing", json!("30 pt"));
+        click(&mut h, Role::Button, "OK");
+        let own = frame_options(&h, id).footnotes.expect("the frame keeps its own footnote options");
+        assert_eq!((own.min_spacing, own.space_between), (30.0, 4.0), "the spacing written, and the frame's own other value");
+    }
+
     /// Text Frame Options keeps one size: OK and Cancel stay where they are on every page, the first time each page is
     /// shown and every time after.
     #[test]
@@ -751,7 +864,7 @@ mod tests {
         };
         let first = buttons(&h);
         for round in 0..2 {
-            for page in ["Column Rules", "Baseline Options", "Auto-Size", "General"] {
+            for page in ["Column Rules", "Baseline Options", "Auto-Size", "Footnotes", "General"] {
                 click(&mut h, Role::ListItem, page);
                 assert_eq!(buttons(&h), first, "{page}, round {}", round + 1);
             }
