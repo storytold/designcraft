@@ -20,6 +20,8 @@ mod frame;
 mod ime;
 mod input;
 mod keys;
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "windows", target_os = "linux")))]
+mod legacy_pinch;
 pub(crate) mod link_open;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod opening;
