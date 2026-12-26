@@ -107,7 +107,16 @@ fn the_first_line_is_on_the_first_row_with_an_ascent_first_baseline() {
 /// Lines of a `size` pt heading and a 12 pt body aligned by `r`, the heading's em box top on the
 /// frame top before the grid moves it (InDesign's Em Box Height first baseline in a frame grid).
 fn heading(size: f64, r: R) -> (Vec<Line>, FrameRows) {
-    let big = move |d: &mut Document, sid: StoryId| d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.size = Some(size));
+    heading_in(false, size, r)
+}
+
+/// [`heading`] in a horizontal or a vertical story.
+fn heading_in(vertical: bool, size: f64, r: R) -> (Vec<Line>, FrameRows) {
+    let big = move |d: &mut Document, sid: StoryId| {
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = vertical;
+        st.format_chars(0..4, |f| f.over.size = Some(size));
+    };
     let (probe, _) = grid_lines_from(0.0, "Head\nBody", ParaAttrs::default(), big);
     let above = probe[0].baseline - em_box(&probe[0]).0;
     grid_lines_from(above, "Head\nBody", aligned(r), big)
@@ -266,10 +275,13 @@ fn vertical_justification_uses_the_frame_grid_over_a_baseline_grid() {
 
 /// The row the first of `lines` one-line paragraphs sits on, in a frame grid of 12 pt cells 18 pt
 /// apart whose rows run `extent` pt, justified `vj`.
-fn justified_first_row(extent: f64, lines: usize, vj: designcraft_doc::VerticalJustification) -> i64 {
+fn justified_first_row(vertical: bool, extent: f64, lines: usize, vj: designcraft_doc::VerticalJustification) -> i64 {
     let text = vec!["AB"; lines].join("\n");
-    let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, extent), aligned(R::EmCenter));
-    d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+    let rect = if vertical { Rect::new(0.0, 0.0, extent, 400.0) } else { Rect::new(0.0, 0.0, 400.0, extent) };
+    let (mut d, sid, fid) = doc_with(&text, rect, aligned(R::EmCenter));
+    let st = d.story_mut(sid).unwrap();
+    st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+    st.vertical = vertical;
     let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
     tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
     tf.options.vertical_justification = vj;
@@ -296,7 +308,7 @@ fn an_empty_paragraph_sits_where_a_character_typed_in_it_does() {
 
 #[test]
 fn justify_keeps_the_first_and_last_lines_on_rows_and_spreads_the_rest() {
-    // Measured in InDesign 20.4.1 (horizontal frames; vertical ones have no rows here yet): in
+    // Measured in InDesign 20.4.1 (horizontal frames here; the vertical test follows): in
     // 16 rows, 3 lines go on row 0, halfway between rows 7 and 8, and on row 15; 4 lines in 5 rows
     // go 24 pt apart, off the 18 pt rows.
     let tops = |extent: f64, lines: usize| {
@@ -378,8 +390,8 @@ fn a_paragraph_gyoudori_block_measures_an_empty_last_line_as_a_typed_one() {
 fn centre_leaves_the_odd_row_after_the_lines() {
     use designcraft_doc::VerticalJustification::{Bottom, Center};
     for (extent, lines, centre, bottom) in JUSTIFIED_ROWS {
-        assert_eq!(justified_first_row(extent, lines, Center), centre, "Center, {extent} pt, {lines} lines");
-        assert_eq!(justified_first_row(extent, lines, Bottom), bottom, "Bottom, {extent} pt, {lines} lines");
+        assert_eq!(justified_first_row(false, extent, lines, Center), centre, "Center, {extent} pt, {lines} lines");
+        assert_eq!(justified_first_row(false, extent, lines, Bottom), bottom, "Bottom, {extent} pt, {lines} lines");
     }
 }
 
@@ -457,5 +469,441 @@ fn hostile_grids_compose_without_panicking() {
         assert!(rows.pitch > 0.0 && rows.cell > 0.0, "{rows:?}");
         let cs = compose_story(&d, sid, &ComposeOptions::default());
         assert!(all_lines(&cs).iter().all(|l| l.baseline.is_finite()));
+    }
+}
+
+/// Vertical frame grids: the same rules in the turned box the composer sets vertical text in,
+/// where the frame's right edge is the top and rows follow leftwards.
+mod vertical {
+    use super::*;
+
+    fn upright(d: &mut Document, sid: StoryId) {
+        d.story_mut(sid).unwrap().vertical = true;
+    }
+
+    #[test]
+    fn rows_start_at_the_right_edge_and_are_as_wide_as_a_cell_across() {
+        let (mut d, sid, _) = doc_with("AB", Rect::new(0.0, 0.0, 300.0, 400.0), aligned(R::EmCenter));
+        // 10 pt cells at 80 % wide and 120 % high: horizontal rows are 12 high, vertical ones 8 wide.
+        d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, line_aki: 6.0, ..Default::default() });
+        let across = |d: &Document| frame_specs(d, sid)[0].frame_grid.map(|r| (r.top, r.cell, r.pitch));
+        assert_eq!(across(&d), Some((0.0, 12.0, 18.0)));
+        upright(&mut d, sid);
+        // The turned box starts at the frame's right edge (its top); the text area here has no inset.
+        assert_eq!(across(&d), Some((0.0, 8.0, 14.0)));
+        assert!(frame_specs(&d, sid)[0].grid.is_none(), "no baseline grid in a frame grid");
+    }
+
+    #[test]
+    fn lines_go_on_the_rows_as_in_horizontal_text() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom, R::IcfTop, R::IcfBottom, R::Baseline] {
+            let (across, _) = grid_lines("AB\nCD\nEF", aligned(r), |_, _| {});
+            let (down, rows) = grid_lines("AB\nCD\nEF", aligned(r), upright);
+            assert_eq!(down.len(), 3);
+            let boxes = |ls: &[Line]| ls.iter().map(em_box).collect::<Vec<_>>();
+            let (a, b) = (boxes(&across), boxes(&down));
+            for (k, (h, v)) in a.iter().zip(&b).enumerate() {
+                assert!(close(h.0, v.0) && close(h.1, v.1), "{r:?} line {k}: {a:?} {b:?}");
+            }
+            assert!(close(b[1].0 - b[0].0, rows.pitch), "{r:?}: {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_takes_the_rows_from_the_right_as_indesign_sets_it() {
+        // InDesign, 20 pt in 12 pt cells with a 6 pt line aki, from the frame's right edge:
+        // Em Box Center 5..25, Em Box Top 0..20, Em Box Bottom 10..30.
+        for (r, from) in [(R::EmCenter, 5.0), (R::EmTop, 0.0), (R::EmBottom, 10.0)] {
+            let (lines, rows) = heading_in(true, 20.0, r);
+            let (right, left) = em_box(&lines[0]);
+            assert!(close(right, rows.top + from) && close(left, rows.top + from + 20.0), "{r:?}: {right}..{left}");
+        }
+        // Roman baseline: on the second row's roman baseline, as in horizontal text.
+        let (lines, rows) = heading_in(true, 20.0, R::Baseline);
+        let (top, bottom) = em_box(&lines[0]);
+        let roman = (lines[0].baseline - top) / (bottom - top);
+        assert!(close(lines[0].baseline, rows.top + rows.pitch + roman * rows.cell), "{}", lines[0].baseline);
+    }
+
+    #[test]
+    fn a_frame_as_wide_as_its_rows_holds_a_line_on_every_row() {
+        // 17 rows of 12 pt cells 18 pt apart are 300 pt: the last row ends at the frame's edge. The
+        // face's descender passes that edge, and the line still goes on the row, as a horizontal
+        // frame 300 pt high takes it.
+        let text = ["AB"; 30].join("\n");
+        let count = |vertical: bool| {
+            let rect = if vertical { Rect::new(0.0, 0.0, 300.0, 400.0) } else { Rect::new(0.0, 0.0, 400.0, 300.0) };
+            let (mut d, sid, fid) = doc_with(&text, rect, aligned(R::EmCenter));
+            let st = d.story_mut(sid).unwrap();
+            st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+            st.vertical = vertical;
+            d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            all_lines(&cs).len()
+        };
+        assert_eq!((count(false), count(true)), (17, 17));
+    }
+
+    #[test]
+    fn an_empty_paragraph_takes_its_marks_rows_as_in_horizontal_text() {
+        let row_after = |vertical: bool, mark: f64| {
+            let (lines, rows) = grid_lines("AB\n\nCD", aligned(R::EmCenter), |d, sid| {
+                let st = d.story_mut(sid).unwrap();
+                st.vertical = vertical;
+                st.format_chars(3..4, |f| {
+                    f.over.size = Some(mark);
+                    f.over.leading = Some(designcraft_doc::Leading::Points(6.0));
+                });
+            });
+            ((em_box(lines.last().unwrap()).0 - rows.top) / rows.pitch).round()
+        };
+        for mark in [12.0, 36.0] {
+            assert_eq!(row_after(true, mark), row_after(false, mark), "{mark} pt mark");
+        }
+        assert!(row_after(true, 36.0) >= 4.0, "a 36 pt mark takes rows 1 to 3: {}", row_after(true, 36.0));
+    }
+
+    #[test]
+    fn vertical_justification_moves_lines_by_whole_rows() {
+        // The turned box is as deep as the frame is wide (300), so Bottom is the frame's left edge.
+        for vj in [designcraft_doc::VerticalJustification::Bottom, designcraft_doc::VerticalJustification::Center] {
+            let (lines, rows) = grid_lines("AB\nCD\nEF", aligned(R::EmCenter), |d, sid| {
+                upright(d, sid);
+                let fid = d.story(sid).unwrap().frames[0];
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = vj;
+            });
+            for l in &lines {
+                let at = (em_box(l).0 - rows.top) / rows.pitch;
+                assert!((at - at.round()).abs() < 1e-6, "{vj:?}: a line between rows ({at})");
+            }
+            let last = (em_box(lines.last().unwrap()).0 - rows.top) / rows.pitch;
+            assert!(last.round() > 2.0, "{vj:?}: the lines moved ({last})");
+            if vj == designcraft_doc::VerticalJustification::Bottom {
+                let next = rows.top + (last.round() + 1.0) * rows.pitch + rows.cell;
+                assert!(next > 300.0 + 1e-6, "{vj:?}: a row is left beyond the last line ({last})");
+            }
+        }
+    }
+
+    #[test]
+    fn centre_and_bottom_take_the_rows_horizontal_text_takes() {
+        // Measured in InDesign 20.4.1: the rows are the same in both directions, and Bottom reaches
+        // the row that ends at the frame's left edge.
+        use designcraft_doc::VerticalJustification::{Bottom, Center};
+        for (extent, lines, centre, bottom) in JUSTIFIED_ROWS {
+            assert_eq!(justified_first_row(true, extent, lines, Center), centre, "Center, {extent} pt, {lines} lines");
+            assert_eq!(justified_first_row(true, extent, lines, Bottom), bottom, "Bottom, {extent} pt, {lines} lines");
+        }
+    }
+
+    #[test]
+    fn an_empty_paragraph_sits_where_a_character_typed_in_it_does() {
+        for r in [R::Baseline, R::IcfTop, R::IcfBottom, R::EmCenter] {
+            let second = |text: &str| grid_lines(text, aligned(r), upright).0[1].baseline;
+            assert!(close(second("AB\n\nCD"), second("AB\nX\nCD")), "{r:?}: empty {} typed {}", second("AB\n\nCD"), second("AB\nX\nCD"));
+        }
+    }
+
+    #[test]
+    fn justify_spreads_the_lines_between_the_first_and_last_rows() {
+        // Measured in InDesign 20.4.1 with the horizontal case: the first line on the row at the
+        // frame's right edge, the last on the row at its left edge, the rest evenly between, off
+        // the rows.
+        for (extent, lines, expected) in [(282.0, 3, vec![0.0, 135.0, 270.0]), (84.0, 4, vec![0.0, 24.0, 48.0, 72.0]), (300.0, 2, vec![0.0, 288.0])] {
+            let text = vec!["AB"; lines].join("\n");
+            let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, extent, 400.0), aligned(R::EmCenter));
+            let st = d.story_mut(sid).unwrap();
+            st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+            st.vertical = true;
+            let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+            tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+            tf.options.vertical_justification = designcraft_doc::VerticalJustification::Justify;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let got: Vec<f64> = all_lines(&cs).iter().map(|l| em_box(l).0).collect();
+            assert!(got.len() == expected.len() && got.iter().zip(&expected).all(|(a, b)| close(*a, *b)), "{extent} pt, {lines} lines: {got:?}");
+        }
+    }
+
+    #[test]
+    fn every_column_under_a_spanning_paragraph_starts_on_the_row_after_its_rows() {
+        // Columns of a vertical frame are stacked from the top; a heading across both takes rows 0
+        // to 2 from the right edge, and the text starts on row 3 in each.
+        let text = format!("HEAD\n{}", ["AB"; 8].join("\n"));
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 120.0, 300.0), aligned(R::EmCenter));
+        let st = d.story_mut(sid).unwrap();
+        st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        st.vertical = true;
+        st.format_paras(0..4, |p| {
+            p.para.span_columns = Some(designcraft_doc::SpanColumns::Span(0));
+            p.para.grid_gyoudori = Some(3);
+        });
+        let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.columns = 2;
+        let rows = frame_specs(&d, sid)[0].frame_grid.expect("a frame grid frame has rows");
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let at: Vec<f64> = lines.iter().map(|l| (em_box(l).0 - rows.top) / rows.pitch).collect();
+        assert_eq!(lines.len(), 9, "{at:?}");
+        assert!(close(at[1], 3.0) && close(at[5], 3.0), "the columns start on row 3: {at:?}");
+    }
+
+    /// A vertical frame grid story of 12 pt cells 18 pt apart whose rows run `extent` pt, after `edit`.
+    fn composed(text: &str, extent: f64, vj: designcraft_doc::VerticalJustification, edit: impl FnOnce(&mut Document, StoryId)) -> Vec<Line> {
+        let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, extent, 400.0), aligned(R::EmCenter));
+        let st = d.story_mut(sid).unwrap();
+        st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        st.vertical = true;
+        let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.vertical_justification = vj;
+        edit(&mut d, sid);
+        all_lines(&compose_story(&d, sid, &ComposeOptions::default())).into_iter().cloned().collect()
+    }
+
+    /// Justification holds a line by what it was fitted with: an empty paragraph by its mark's em
+    /// box, so it reaches the row a typed one does (noted in review).
+    #[test]
+    fn an_empty_last_paragraph_is_justified_as_a_typed_one() {
+        use designcraft_doc::VerticalJustification::{Bottom, Center};
+        for vj in [Bottom, Center] {
+            for extent in (280..=320).step_by(2).map(f64::from) {
+                let first = |text: &str| composed(text, extent, vj, |_, _| {})[0].baseline;
+                assert!(close(first("AB\n"), first("AB\nX")), "{vj:?}, {extent} pt: empty {} typed {}", first("AB\n"), first("AB\nX"));
+            }
+        }
+    }
+
+    /// The em box a line is justified by is the one its row was chosen by, its largest character's:
+    /// with faces of different units per em the largest glyph scale is another glyph's, and the
+    /// line went a row too far (noted in review).
+    #[test]
+    fn a_justified_line_of_two_faces_keeps_its_em_box_in_the_frame() {
+        for extent in (560..=640).map(|e| f64::from(e) / 2.0) {
+            let lines = composed("AB\nCD", extent, designcraft_doc::VerticalJustification::Bottom, |d, sid| {
+                let st = d.story_mut(sid).unwrap();
+                st.format_chars(3..4, |f| {
+                    f.over.font_family = Some("Inter".into());
+                    f.over.size = Some(20.0);
+                });
+                st.format_chars(4..5, |f| f.over.font_family = Some("Source Sans 3".into()));
+            });
+            // The larger character's em box, by its size in points.
+            let l = lines.last().unwrap();
+            let em_of = |g: &PlacedGlyph| g.face.units_per_em() * g.sy.abs();
+            let g = l.glyphs.iter().max_by(|a, b| em_of(a).total_cmp(&em_of(b))).unwrap();
+            let (asc, desc) = g.face.vertical_metrics();
+            let top = g.face.ideographic_em_box().map_or(em_of(g) * asc / (asc + desc), |e| e.0 / g.face.units_per_em() * em_of(g));
+            let left = l.baseline + g.y - top + em_of(g);
+            assert!(left <= extent + EPS, "{extent} pt: the em box ends at {left}");
+        }
+    }
+
+    /// A line beside an object is in segments on one row, and each is fitted by its em box: the
+    /// last row holds the segment after the object as it holds the one before it (noted in review).
+    #[test]
+    fn a_line_beside_an_object_takes_the_last_row_on_both_sides() {
+        let text = ["AB"; 400].join(" ");
+        let lines = |wrap: bool| {
+            composed(&text, 300.0, designcraft_doc::VerticalJustification::Top, |d, _| {
+                if wrap {
+                    // Over the last rows (the frame's left edge), halfway along the lines.
+                    let (id, lid) = (ItemId(d.alloc()), d.default_layer());
+                    let path = designcraft_geom::shapes::rectangle(Rect::new(-10.0, 180.0, 60.0, 220.0));
+                    let mut it = designcraft_doc::Item::new(id, lid, designcraft_doc::Shape::Rectangle, path);
+                    it.wrap.mode = WrapMode::BoundingBox;
+                    it.wrap.side = WrapSide::BothSides;
+                    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+                }
+            })
+        };
+        let (plain, wrapped) = (lines(false), lines(true));
+        let last = plain.last().unwrap().baseline;
+        let on_last: Vec<&Line> = wrapped.iter().filter(|l| close(l.baseline, last)).collect();
+        assert_eq!(on_last.len(), 2, "segments on the last row, of {} lines", wrapped.len());
+        assert!(on_last[0].x1 < on_last[1].x0, "one on each side of the object");
+    }
+
+    /// Above footnotes a justified line keeps its descenders clear, as when it was fitted: a
+    /// column's first line is fitted without its own note's room, so its em box is no measure of
+    /// where it may go (noted in review).
+    #[test]
+    fn a_justified_line_stays_clear_of_its_columns_footnotes() {
+        for extent in (240..=330).step_by(3).map(f64::from) {
+            let (mut d, sid, fid) = doc_with("AB", Rect::new(0.0, 0.0, extent, 400.0), aligned(R::EmCenter));
+            d.footnote_options.space_before = 20.0;
+            let st = d.story_mut(sid).unwrap();
+            st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+            st.vertical = true;
+            st.insert_note(1, "Synthetic footnote.", ParaFormat::default());
+            let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+            tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+            tf.options.vertical_justification = designcraft_doc::VerticalJustification::Bottom;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let ft = cs.frame(fid).unwrap();
+            assert_eq!(ft.notes.len(), 1, "{extent} pt");
+            let limit = ft.notes[0].rect.y0 - d.footnote_options.space_before;
+            let l = ft.lines.last().unwrap();
+            assert!(l.baseline + l.descent <= limit + 0.01, "{extent} pt: the line reaches {} past {limit}", l.baseline + l.descent);
+        }
+    }
+
+    /// An upright character lies across its line by its width, so text in the grid's own format
+    /// takes one row a line whatever its scales, with its box on the row (found in a read of the
+    /// code: it was measured by its height, and took two rows at 80 % by 120 %).
+    #[test]
+    fn upright_text_scaled_as_the_grid_takes_one_row_a_line() {
+        for (h, v) in [(0.8, 1.2), (1.2, 0.8)] {
+            // The roman baseline of the character's own em box is outside the box across the line;
+            // the box is on the row all the same (noted in review).
+            for (r, at) in [(R::EmTop, 0.0), (R::EmCenter, 0.5), (R::EmBottom, 1.0), (R::Baseline, 0.5)] {
+                let (mut d, sid, fid) = doc_with("漢字\n漢字\n漢字", Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
+                let st = d.story_mut(sid).unwrap();
+                st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: h, v_scale: v, line_aki: 6.0, ..Default::default() });
+                st.vertical = true;
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.h_scale = Some(h);
+                    f.over.v_scale = Some(v);
+                });
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+                let rows = frame_specs(&d, sid)[0].frame_grid.expect("a frame grid frame has rows");
+                let cs = compose_story(&d, sid, &ComposeOptions::default());
+                let centres: Vec<f64> = all_lines(&cs).iter().map(|l| em_centre_of(l)).collect();
+                assert_eq!(centres.len(), 3);
+                for (k, c) in centres.iter().enumerate() {
+                    // The character is a cell wide across the line, about its em box's centre.
+                    let edge = c - rows.cell / 2.0 + at * rows.cell;
+                    let want = rows.top + k as f64 * rows.pitch + at * rows.cell;
+                    assert!(close(edge, want), "{h} by {v}, {r:?}, line {k}: {edge} not {want}");
+                }
+            }
+        }
+    }
+
+    /// An empty paragraph's mark is upright like the characters typed there: scaled as the grid,
+    /// it takes the rows and the place a character does (noted in review; in InDesign 2027 too an
+    /// empty paragraph takes the rows a typed one does at 80 % by 120 % and 120 % by 80 %).
+    #[test]
+    fn an_empty_paragraph_scaled_as_the_grid_takes_the_rows_a_character_does() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom, R::Baseline, R::IcfTop, R::IcfBottom] {
+            let lines = |text: &str| {
+                let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
+                let st = d.story_mut(sid).unwrap();
+                st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, line_aki: 6.0, ..Default::default() });
+                st.vertical = true;
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.h_scale = Some(0.8);
+                    f.over.v_scale = Some(1.2);
+                });
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+                let cs = compose_story(&d, sid, &ComposeOptions::default());
+                all_lines(&cs).iter().map(|l| l.baseline).collect::<Vec<f64>>()
+            };
+            let (empty, typed) = (lines("漢字\n\n漢字"), lines("漢字\n漢\n漢字"));
+            assert!(empty.len() == 3 && empty.iter().zip(&typed).all(|(a, b)| close(*a, *b)), "{r:?}: empty {empty:?} typed {typed:?}");
+        }
+    }
+
+    /// A line of upright and turned characters takes the same rows whichever comes last (as
+    /// measured in InDesign 2027).
+    #[test]
+    fn a_line_of_upright_and_turned_characters_takes_its_rows_whatever_their_order() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom] {
+            let lines = |text: &str| {
+                let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
+                let st = d.story_mut(sid).unwrap();
+                st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, line_aki: 6.0, ..Default::default() });
+                st.vertical = true;
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.h_scale = Some(0.8);
+                    f.over.v_scale = Some(1.2);
+                });
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+                let cs = compose_story(&d, sid, &ComposeOptions::default());
+                all_lines(&cs).iter().map(|l| em_centre_of(l)).collect::<Vec<f64>>()
+            };
+            let (first, last) = (lines("漢A\n漢A\n漢A"), lines("A漢\nA漢\nA漢"));
+            assert!(first.len() == 3 && first.iter().zip(&last).all(|(a, b)| close(*a, *b)), "{r:?}: 漢A {first:?}, A漢 {last:?}");
+        }
+    }
+    /// Of several characters of one size the widest across the line is the one it is measured by,
+    /// wherever it stands: a narrower upright character after a turned one took its place, and
+    /// the line a row fewer (noted in review).
+    #[test]
+    fn a_mixed_line_is_measured_by_its_widest_character_wherever_it_stands() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom] {
+            let lines = |wide: std::ops::Range<usize>, narrow: std::ops::Range<usize>| {
+                let (mut d, sid, fid) = doc_with("漢A漢\n漢A漢\n漢A漢", Rect::new(0.0, 0.0, 300.0, 300.0), aligned(r));
+                let st = d.story_mut(sid).unwrap();
+                st.frame_grid = Some(FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, line_aki: 6.0, ..Default::default() });
+                st.vertical = true;
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.v_scale = Some(1.2);
+                });
+                // Each line is 8 bytes with its break: two ideographs of 3 bytes around a letter.
+                for line in 0..3 {
+                    st.format_chars(line * 8 + wide.start..line * 8 + wide.end, |f| f.over.h_scale = Some(1.6));
+                    st.format_chars(line * 8 + narrow.start..line * 8 + narrow.end, |f| f.over.h_scale = Some(0.8));
+                }
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+                let cs = compose_story(&d, sid, &ComposeOptions::default());
+                all_lines(&cs).iter().map(|l| l.baseline).collect::<Vec<f64>>()
+            };
+            let (first, last) = (lines(0..3, 4..7), lines(4..7, 0..3));
+            assert!(first.len() == 3 && first.iter().zip(&last).all(|(a, b)| close(*a, *b)), "{r:?}: wide first {first:?}, wide last {last:?}");
+        }
+    }
+
+    /// An upright character of a face without an ideographic em box fills the face's em box, and
+    /// so does the mark of an empty paragraph there: it was placed by the face's ascender and
+    /// descender, off the place of a character typed in it. Without Rotate Roman the character is
+    /// turned and keeps those proportions, and so does the mark (noted in review).
+    #[test]
+    fn an_empty_paragraph_of_roman_text_sits_where_a_character_typed_in_it_does() {
+        for (r, rotate) in [R::EmTop, R::EmCenter, R::EmBottom].into_iter().flat_map(|r| [(r, true), (r, false)]) {
+            let second = |text: &str| {
+                let lines = grid_lines(text, ParaAttrs { rotate_roman: Some(rotate), ..aligned(r) }, |d, sid| {
+                    upright(d, sid);
+                    let st = d.story_mut(sid).unwrap();
+                    let n = st.text.len();
+                    st.format_chars(0..n, |f| f.over.font_family = Some("Inter".into()));
+                });
+                lines.0[1].baseline
+            };
+            assert!(
+                close(second("AB\n\nCD"), second("AB\nX\nCD")),
+                "{r:?}, Rotate Roman {rotate}: empty {} typed {}",
+                second("AB\n\nCD"),
+                second("AB\nX\nCD")
+            );
+        }
+    }
+
+    /// An upright character wider than it is tall reaches further across its row than its face's
+    /// descender: a justified line keeps that box in the frame (noted in review).
+    #[test]
+    fn a_justified_line_of_wide_upright_characters_keeps_its_box_in_the_frame() {
+        for extent in (560..=640).map(|e| f64::from(e) / 2.0) {
+            let lines = composed("漢字\n漢字", extent, designcraft_doc::VerticalJustification::Bottom, |d, sid| {
+                let st = d.story_mut(sid).unwrap();
+                let n = st.text.len();
+                st.format_chars(0..n, |f| {
+                    f.over.size = Some(10.0);
+                    f.over.h_scale = Some(1.2);
+                    f.over.v_scale = Some(0.8);
+                });
+            });
+            // The character is 12 pt wide across the line, about the middle of its em box.
+            let left = em_centre_of(lines.last().unwrap()) + 6.0;
+            assert!(left <= extent + EPS, "{extent} pt: the box ends at {left}");
+        }
     }
 }

@@ -1542,6 +1542,7 @@ fn emit(
         drop_cap: None,
         pinned_to_start,
         cap_indent: 0.0,
+        row_fit: None,
     });
     ft.tables.push(TableFrag {
         table: table.id,
