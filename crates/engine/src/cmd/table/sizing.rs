@@ -1,6 +1,6 @@
 use super::target::{Tgt, edit_table, target};
 use super::{CellRange, Result, RowHeightMode, RowKind, Session, Table, Value, bad, compose, json, ok, str_param};
-use designcraft_doc::{Row, StartParagraph};
+use designcraft_doc::{ItemId, Row, StartParagraph, StoryId};
 
 pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.setRowHeight")?;
@@ -163,9 +163,20 @@ pub const MAX_TRACK: f64 = 10000.0;
 
 /// Each row's height as `cs` lays out table `t`, its stored height where `cs` lays out none.
 pub(crate) fn composed_row_heights(cs: &compose::ComposedStory, t: &Table) -> Vec<f64> {
+    composed_row_heights_in(cs, t, None)
+}
+
+/// [`composed_row_heights`], with the rows `frame` shows as they are drawn there. A repeated row of a table that fits
+/// its frame can be taller in a narrower one.
+fn composed_row_heights_in(cs: &compose::ComposedStory, t: &Table, frame: Option<ItemId>) -> Vec<f64> {
     let mut heights: Vec<f64> = t.rows.iter().map(|r| r.height).collect();
-    let frags = cs.frames.iter().flat_map(|ft| compose::placed_table_frags(ft, t.id)).map(|(f, _, _)| f);
-    for &(r, top, bottom) in frags.flat_map(|f| &f.rows) {
+    // In `frame`, a repeated header or footer counts too: it may be the only place the row is drawn there.
+    let rows = |own: bool| {
+        let frames = cs.frames.iter().filter(move |f| !own || Some(f.frame) == frame);
+        let frags = frames.flat_map(move |ft| compose::placed_table_frags(ft, t.id)).map(|(f, _, _)| f);
+        frags.flat_map(move |f| f.rows.iter().chain(f.repeated_rows.iter().filter(move |_| own)))
+    };
+    for &(r, top, bottom) in rows(false).chain(rows(true)) {
         if let Some(h) = heights.get_mut(r)
             && (bottom - top).is_finite()
             && bottom > top
@@ -221,6 +232,9 @@ pub(super) fn check_border_frame(st: &crate::DocState, p: &Value, story: designc
     Ok(())
 }
 
+/// The error for setting the width of a table that fits its frame's.
+const FITTED_WIDTH: &str = "the table fits its frame's width: resize the frame, or turn Fit to Frame Width off";
+
 /// The change in track size: `delta`, or `size` measured from the current size `cur`.
 fn border_delta(p: &Value, cur: f64) -> Result<f64> {
     const ID: &str = "table.resizeBorder";
@@ -233,6 +247,19 @@ fn border_delta(p: &Value, cur: f64) -> Result<f64> {
         return Err(bad(ID, "`delta`/`size` must be a finite number"));
     }
     Ok(delta)
+}
+
+/// How much wider than its set widths `t` is drawn in `frame`, or in the first one it is in when `frame` shows none of
+/// it: 1 unless it fits its frame's width.
+pub(super) fn drawn_scale(s: &Session, story: StoryId, t: &Table, frame: Option<ItemId>) -> Result<f64> {
+    if !t.options.fit_to_frame {
+        return Ok(1.0);
+    }
+    let cs = s.cache.get(&s.doc()?.doc, story, None);
+    let shown: Vec<(ItemId, f64)> =
+        cs.frames.iter().flat_map(|ft| compose::placed_table_frags(ft, t.id).into_iter().map(move |(f, _, _)| (ft.frame, f.rect.width()))).collect();
+    let drawn = shown.iter().find(|(id, _)| Some(*id) == frame).or(shown.first());
+    Ok(drawn.map(|(_, w)| w / t.width()).filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0))
 }
 
 pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
@@ -248,21 +275,32 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     check_border_frame(st, p, g.story)?;
     let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let frame = crate::cmd::id_param(p, "frame");
+    // The columns of a table that fits its frame always fill it, so a border moves between two of them. They are sized
+    // as drawn.
+    let fit = column && t.options.fit_to_frame;
+    let drawn = if fit { drawn_scale(s, g.story, t, frame)? } else { 1.0 };
     let sizes: Vec<f64> = if column {
-        t.columns.iter().map(|c| c.width).collect()
+        t.columns.iter().map(|c| c.width * drawn).collect()
     } else {
         let cs = s.cache.get(&st.doc, g.story, None);
-        composed_row_heights(&cs, t)
+        composed_row_heights_in(&cs, t, frame)
     };
     let cur = *sizes.get(index).ok_or_else(|| bad(ID, format!("index {index} out of range")))?;
+    if fit && index + 1 == sizes.len() {
+        return Err(bad(ID, FITTED_WIDTH));
+    }
+    let keep = keep || fit;
     let delta = border_delta(p, cur)?;
     let new = resize_track(&sizes, index, delta, keep).ok_or_else(|| bad(ID, "invalid table geometry"))?;
     let size = new.get(index).copied().unwrap_or(cur);
     let scaled = keep && index + 1 == sizes.len();
     edit_table(s, &g, ID, |t| {
         if column {
-            for (c, w) in t.columns.iter_mut().zip(&new) {
-                c.width = *w;
+            for ((c, w), was) in t.columns.iter_mut().zip(&new).zip(&sizes) {
+                if w != was {
+                    c.width = *w / drawn;
+                }
             }
         } else {
             for (i, (r, h)) in t.rows.iter_mut().zip(&new).enumerate() {
@@ -312,6 +350,10 @@ pub(super) fn resize_table(s: &mut Session, p: &Value) -> Result<Value> {
         e => e,
     })?;
     let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let fit = t.options.fit_to_frame;
+    if fit && (width.is_some() || dx.is_some()) {
+        return Err(bad(ID, FITTED_WIDTH));
+    }
     let cs = s.cache.get(&st.doc, g.story, None);
     let mut frags = cs.frames.iter().flat_map(|f| &f.tables).filter(|f| f.table == g.table);
     if frags.any(|f| !(f.first && f.last)) {
@@ -336,6 +378,7 @@ pub(super) fn resize_table(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (fx.clamp(wlo, whi), fy.clamp(hlo, hhi))
     };
+    let fx = if fit { 1.0 } else { fx };
     if fx == 1.0 && fy == 1.0 {
         // Nothing changes: no edit, so no undo step and the document stays clean.
         let width: f64 = t.columns.iter().map(|c| c.width).sum();

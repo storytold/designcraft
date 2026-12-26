@@ -58,6 +58,7 @@ mod structure;
 mod style_delete;
 mod style_groups;
 mod style_load_save;
+mod table_fit_frame;
 mod table_layout;
 mod table_rows_columns;
 mod table_style_apply;

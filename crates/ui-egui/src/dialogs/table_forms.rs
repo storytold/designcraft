@@ -622,6 +622,7 @@ pub(crate) fn open_table_options(app: &mut DesignApp, p: &Value) -> Result<Value
         ("border", border_value(o)),
         ("spaceBefore", json!(o.space_before)),
         ("spaceAfter", json!(o.space_after)),
+        ("fitToFrame", json!(o.fit_to_frame)),
         ("strokeOrder", json!(o.stroke_order)),
         ("direction", json!(o.direction)),
         ("repeatHeader", json!(o.repeat_header)),
@@ -643,6 +644,7 @@ pub(crate) fn open_table_options(app: &mut DesignApp, p: &Value) -> Result<Value
         "headerRows",
         "footerRows",
         "border",
+        "fitToFrame",
         "strokeOrder",
         "direction",
         "skipFirstHeader",
@@ -734,7 +736,7 @@ fn table_options_params(d: &Dialog) -> Map<String, Value> {
     for key in ["strokeOrder", "direction", "headerColumnsSide"] {
         changed(&mut out, &seed, key, json!(d.s(key)));
     }
-    for key in ["skipFirstHeader", "skipLastFooter"] {
+    for key in ["fitToFrame", "skipFirstHeader", "skipLastFooter"] {
         changed(&mut out, &seed, key, json!(d.b(key)));
     }
     for (draft, repeat, at) in [("headerRepeat", "repeatHeader", "headerBreak"), ("footerRepeat", "repeatFooter", "footerBreak")] {
@@ -895,6 +897,7 @@ fn setup_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
                 let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_string();
                 count_row(ui, d, "columns", &columns, (1.0, MAX_COLUMNS as f64));
                 header_footer_counts(ui, d, &tr);
+                fields::check(ui, d, "fitToFrame", &tr("Fit to Frame Width"), true);
                 if show_direction {
                     let label = tr("Table Direction");
                     fields::field(ui, &label, "direction", |ui| {
@@ -1468,6 +1471,35 @@ mod tests {
             kit::key(h, egui::Key::Tab, egui::Modifiers::NONE);
         }
         panic!("natural Tab did not reach Table Direction");
+    }
+
+    /// Fit to Frame Width in Table Setup, turned on with the pointer and off with the keyboard: OK sends only it, as one
+    /// undo step each time.
+    #[test]
+    fn table_options_fit_to_frame_width_turns_on_and_off() {
+        let mut app = options_app();
+        kit::open(&mut app, "app.tableOptionsDialog");
+        let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+        let (undo, journal) = (kit::undo_steps(&h), kit::journal(&h, "table.options").len());
+        kit::click(&mut h, &[Role::CheckBox], "Fit to Frame Width", 0);
+        ok(&mut h);
+        assert_eq!(options(&mut h)["fitToFrame"], true);
+
+        kit::reopen(&mut h, "app.tableOptionsDialog");
+        for _ in 0..40 {
+            if h.get_by_role_and_label(Role::CheckBox, "Fit to Frame Width").is_focused() {
+                break;
+            }
+            kit::key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+        }
+        assert!(h.get_by_role_and_label(Role::CheckBox, "Fit to Frame Width").is_focused(), "Tab reaches it");
+        kit::key(&mut h, egui::Key::Space, egui::Modifiers::NONE);
+        ok(&mut h);
+        assert!(options(&mut h).get("fitToFrame").is_none());
+        let sent: Vec<Value> = kit::journal(&h, "table.options")[journal..].iter().map(|(_, p)| p.clone()).collect();
+        assert_eq!(sent.iter().map(|p| p["fitToFrame"].clone()).collect::<Vec<_>>(), [json!(true), json!(false)]);
+        assert!(sent.iter().all(|p| p.as_object().unwrap().len() == 3), "with story and table, nothing else: {sent:?}");
+        assert_eq!(kit::undo_steps(&h), undo + 2);
     }
 
     /// Table Setup shows Table Direction only with Show Right-to-Left Features on, or for a table that is already right to

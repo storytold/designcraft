@@ -481,6 +481,7 @@ fn interface_strings() -> HashSet<&'static str> {
         "Company",
         "DesignCraft page",
         "Equal fixed heights for the selected rows; cell text may become overset.",
+        "Fit to Frame Width",
         "Found",
         "Grab bag",
         "Include Inside Edges",
