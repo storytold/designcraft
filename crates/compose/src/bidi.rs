@@ -63,6 +63,7 @@ pub fn resolve_mirroring(glyphs: &mut [Glyph], info: &unicode_bidi::BidiInfo<'_>
         // right-to-left footnote (#2964).
         let generated = g.len == 0 && g.generated_text.as_deref().is_some_and(|t| t.chars().eq(std::iter::once(g.display_char)));
         if !single && !generated {
+            mirror_under_marks(glyphs, i, info);
             continue;
         }
         let rtl = info.levels.get(g.bidi_offset).is_some_and(|l| l.is_rtl());
@@ -77,5 +78,38 @@ pub fn resolve_mirroring(glyphs: &mut [Glyph], info: &unicode_bidi::BidiInfo<'_>
             g.gid = gid;
             g.shaping_rtl = rtl;
         }
+    }
+}
+
+/// [`resolve_mirroring`] for a mirrored character with combining marks on it, which is one
+/// cluster of several glyphs: its own glyph is corrected as a character alone is. Done from the
+/// glyph that holds the cluster's text.
+fn mirror_under_marks(glyphs: &mut [Glyph], i: usize, info: &unicode_bidi::BidiInfo<'_>) {
+    let g = &glyphs[i];
+    if g.len == 0 || g.generated_text.is_some() {
+        return;
+    }
+    let mut chars = info.text.get(g.bidi_offset..g.bidi_end).unwrap_or("").chars();
+    let Some(base) = chars.next() else { return };
+    let marked = chars.clone().next().is_some() && chars.all(|c| super::shape::is_mark(c) || super::shape::is_spacing_mark(c));
+    let rtl = info.levels.get(g.bidi_offset).is_some_and(|l| l.is_rtl());
+    if !marked || rtl == g.shaping_rtl {
+        return;
+    }
+    let Some(mirror) = unicode_bidi_mirroring::get_mirrored(base) else { return };
+    let (shaped, wanted) = if rtl { (base, mirror) } else { (mirror, base) };
+    let (shaped, wanted) = (g.face.glyph_for(shaped), g.face.glyph_for(wanted));
+    if shaped == 0 || wanted == 0 {
+        return;
+    }
+    let byte = g.byte;
+    let start = glyphs[..i].iter().rposition(|x| x.byte != byte).map_or(0, |j| j + 1);
+    let end = glyphs[i..].iter().position(|x| x.byte != byte).map_or(glyphs.len(), |j| i + j);
+    for x in &mut glyphs[start..end] {
+        if x.gid == shaped {
+            x.adv += (x.face.advance(wanted) - x.face.advance(shaped)) * x.sx;
+            x.gid = wanted;
+        }
+        x.shaping_rtl = rtl;
     }
 }

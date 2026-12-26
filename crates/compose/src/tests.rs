@@ -2037,6 +2037,202 @@ fn set_with_kerning(text: &str, kerning: designcraft_doc::Kerning) -> (f64, Vec<
 }
 
 #[test]
+fn roman_only_kerning_keeps_the_fonts_pairs_for_roman_text() {
+    use designcraft_doc::Kerning;
+    // With no CJK character in the run, "Metrics - Roman Only" sets exactly what "Metrics" sets.
+    for text in ["AV", "To", "Wa"] {
+        let (metrics, _) = set_with_kerning(text, Kerning::Metrics);
+        let (roman_only, _) = set_with_kerning(text, Kerning::MetricsRomanOnly);
+        assert!((metrics - roman_only).abs() < 1e-9, "{text}: {metrics} vs {roman_only}");
+    }
+}
+
+#[test]
+fn roman_only_kerning_splits_a_run_at_cjk_characters_only() {
+    use crate::shape::{is_cjk_char, kerning_runs};
+    // Ideographs, kana, Hangul, full-width and half-width forms and U+203B are CJK.
+    for c in ['日', 'あ', 'カ', '한', '，', 'Ａ', 'ｱ', '\u{203B}', '\u{20000}'] {
+        assert!(is_cjk_char(c), "{c:?}");
+    }
+    // So are the kana of the supplementary plane (hentaigana, the small kana extension).
+    for c in ['\u{1AFF0}', '\u{1B000}', '\u{1B001}', '\u{1B100}', '\u{1B150}'] {
+        assert!(is_cjk_char(c), "{c:?}");
+    }
+    // Letters of other scripts that sit inside the old U+2E80..U+D7FF range are not.
+    for c in ['A', 'é', 'Ж', '\u{A640}', '\u{A500}', '\u{A840}', '\u{A4D0}', '\u{A722}', '\u{A7B0}'] {
+        assert!(!is_cjk_char(c), "{c:?}");
+    }
+    let src = "AB日本CD";
+    let runs = kerning_runs(src, 0..src.len(), true);
+    assert_eq!(runs, vec![(0..2, false), (2..8, true), (8..10, false)]);
+    // Off, the whole run is one non-CJK part.
+    assert_eq!(kerning_runs(src, 0..src.len(), false), vec![(0..src.len(), false)]);
+}
+
+#[test]
+fn roman_only_kerning_keeps_a_variation_selector_with_its_ideograph() {
+    use crate::shape::kerning_runs;
+    // U+845B U+E0100 is one ideographic variation sequence; U+20DD (combining enclosing circle)
+    // after a Latin letter stays with it.
+    let src = "A\u{845B}\u{E0100}B";
+    let runs = kerning_runs(src, 0..src.len(), true);
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert_eq!(&src[runs[1].0.clone()], "\u{845B}\u{E0100}");
+    assert!(runs[1].1 && !runs[0].1 && !runs[2].1);
+    let src = "A\u{20DD}日";
+    let runs = kerning_runs(src, 0..src.len(), true);
+    assert_eq!(&src[runs[0].0.clone()], "A\u{20DD}");
+    // A spacing mark (U+093E, a vowel sign) too, also where vertical text splits off its upright part.
+    let src = "日\u{093E}A";
+    let runs = kerning_runs(src, 0..src.len(), true);
+    assert_eq!(&src[runs[0].0.clone()], "日\u{093E}", "{runs:?}");
+    let upright = crate::shape::upright_runs(None, src, true, false);
+    assert_eq!((&src[upright[0].0.clone()], upright[0].1), ("日\u{093E}", true), "{upright:?}");
+}
+
+/// A spacing mark the text's font lacks is drawn from a fallback font, so it is shaped apart from
+/// its base. In vertical text it still stands as its base does: upright after an ideograph, turned
+/// after a roman letter. It was turned after both (noted in review).
+#[test]
+fn a_mark_from_a_fallback_font_stands_as_its_base_in_vertical_text() {
+    const BASE: &str = "DC Test Base Without Mark";
+    const MARK: &str = "DC Test Mark Alone";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_mapping(BASE, &[('日', 'X'), ('A', 'A')]).unwrap());
+    db.add_font(designcraft_fonts::testing::font_mapping(MARK, &[('\u{093E}', 'o')]).unwrap());
+    let mark = |text: &str| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 400.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().vertical = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(BASE.into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let at = text.find('\u{093E}').unwrap();
+        let g = all_lines(&cs)[0].glyphs.iter().find(|g| g.byte == at).cloned().expect("the mark is a glyph of its own");
+        // Drawn by a font that has it: the one added here, or one of the system's.
+        assert!(g.face.family != BASE && g.gid != 0, "{text:?}: {} {}", g.face.family, g.gid);
+        g.upright
+    };
+    assert!(mark("日\u{093E}日"));
+    assert!(!mark("A\u{093E}A"));
+}
+
+/// A mark with no base before it (at the start of the text, after a break or a tab) stands as its
+/// own character does: U+302E, a Hangul tone mark, is upright. With a base it stands as that base,
+/// also through a mark between them that another font draws.
+#[test]
+fn a_mark_with_no_base_keeps_its_own_orientation_in_vertical_text() {
+    const BASE: &str = "DC Test Base Before Tone Mark";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_mapping(BASE, &[('日', 'X'), ('A', 'A'), ('\u{302E}', 'o')]).unwrap());
+    db.add_font(designcraft_fonts::testing::font_mapping("DC Test Vowel Sign Alone", &[('\u{093E}', 'o')]).unwrap());
+    let marks = |text: &str, vertical: bool| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 400.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().vertical = vertical;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(BASE.into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let glyphs = all_lines(&cs).into_iter().flat_map(|l| l.glyphs.iter());
+        glyphs.filter(|g| text.get(g.byte..).is_some_and(|t| t.starts_with(['\u{302E}', '\u{093E}']))).map(|g| g.upright).collect::<Vec<_>>()
+    };
+    for text in ["\u{302E}日", "A\n\u{302E}", "A\t\u{302E}", "A\u{2028}\u{302E}"] {
+        assert_eq!(marks(text, true), [true], "{text:?}");
+        assert_eq!(marks(text, false), [false], "{text:?}");
+    }
+    // How many glyphs these are depends on the font that draws the vowel sign: one, or more with a
+    // dotted circle beside it. The tone mark may be a glyph of its base's cluster.
+    for (text, upright) in [("日\u{302E}\u{093E}", true), ("A\u{302E}\u{093E}", false)] {
+        let got = marks(text, true);
+        assert!(!got.is_empty() && got.iter().all(|u| *u == upright), "{text:?}: {got:?}");
+    }
+}
+
+/// A generated label (here the File Name variable) with a mark drawn from a fallback font: the mark
+/// stands as its base in the label does.
+#[test]
+fn a_fallback_mark_in_a_generated_label_stands_as_its_base_in_vertical_text() {
+    const BASE: &str = "DC Test Base Of Label Mark";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_mapping(BASE, &[('日', 'X'), ('A', 'A')]).unwrap());
+    db.add_font(designcraft_fonts::testing::font_mapping("DC Test Label Mark Alone", &[('\u{093E}', 'o')]).unwrap());
+    let mark = |title: &str| {
+        let mut d = Document::new(&NewDocument { title: title.into(), ..Default::default() });
+        d.settings.glyph_fallback = true;
+        let lid = d.default_layer();
+        let var = designcraft_doc::vars::var_char(d.variable("File Name").unwrap()).unwrap().to_string();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 400.0), lid, &var, ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().vertical = true;
+        d.story_mut(sid).unwrap().format_chars(0..var.len(), |f| f.over.font_family = Some(BASE.into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let g = all_lines(&cs)[0].glyphs.iter().find(|g| g.generated_text.as_deref() == Some("\u{093E}")).cloned();
+        g.expect("the mark is a glyph of its own").upright
+    };
+    assert!(mark("日\u{093E}"));
+    assert!(!mark("A\u{093E}"));
+}
+
+/// A font that kerns 日本 as Source Sans 3 kerns AV (日 is drawn as A and 本 as V): what a CJK
+/// font with pairs of its own does. Added to the global database once.
+fn kerned_cjk_test_font() -> &'static str {
+    const FAMILY: &str = "DC Test Kerned CJK";
+    static ADDED: std::sync::Once = std::sync::Once::new();
+    ADDED.call_once(|| {
+        let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('日', 'A'), ('本', 'V'), ('A', 'A'), ('V', 'V')]).unwrap();
+        designcraft_fonts::FontDb::global().add_font(font);
+    });
+    FAMILY
+}
+
+#[test]
+fn roman_only_kerning_leaves_the_fonts_cjk_pairs_out() {
+    use designcraft_doc::Kerning;
+    let family = kerned_cjk_test_font();
+    let width = |text: &str, kerning: Kerning| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(family.into());
+            f.over.size = Some(48.0);
+            f.over.kerning = Some(kerning);
+        });
+        let l = &compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0];
+        l.end_x - l.x0
+    };
+    let (metrics, none, roman_only) = (|t| width(t, Kerning::Metrics), |t| width(t, Kerning::None), |t| width(t, Kerning::MetricsRomanOnly));
+    // The font kerns the CJK pair and Metrics takes it; Roman Only sets it as unkerned text.
+    assert!(metrics("日本") < none("日本") - 0.5, "{} vs {}", metrics("日本"), none("日本"));
+    assert!((roman_only("日本") - none("日本")).abs() < 1e-9, "{} vs {}", roman_only("日本"), none("日本"));
+    // Beside it, the roman pair is kerned as Metrics kerns it, and nothing else closes up.
+    let closed = none("AV日本") - roman_only("AV日本");
+    assert!((closed - (none("AV") - metrics("AV"))).abs() < 1e-9, "closed up by {closed}");
+}
+
+/// Roman Only shapes a CJK bracket apart from the right-to-left text around it, so the bracket is
+/// mirrored afterwards. With a combining mark on it, it was not (noted in review).
+#[test]
+fn roman_only_kerning_mirrors_a_bracket_under_a_mark_as_metrics_does() {
+    use designcraft_doc::Kerning;
+    const FAMILY: &str = "DC Test Mirrored";
+    // Source Sans 3 glyphs under the characters of the test: a Hebrew letter, the full-width and
+    // the half-width brackets, a combining acute and an ideograph.
+    let glyphs = [('א', 'N'), ('（', '('), ('）', ')'), ('(', '('), (')', ')'), ('\u{301}', '\u{301}'), ('日', 'X')];
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &glyphs).unwrap());
+    let set = |text: &str, kerning: Kerning| {
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 200.0), para);
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.kerning = Some(kerning);
+        });
+        let mut gids: Vec<u32> = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.gid).collect();
+        gids.sort_unstable();
+        gids
+    };
+    // A CJK bracket is a part of its own; a half-width one is, after a CJK character.
+    for text in ["א）\u{301}", "א日)\u{301}", "א）"] {
+        assert_eq!(set(text, Kerning::MetricsRomanOnly), set(text, Kerning::Metrics), "{text:?}");
+    }
+}
+
+#[test]
 fn optical_kerning_closes_open_pairs_and_stems_a_little() {
     use designcraft_doc::Kerning;
     // `AV` and `To` set tighter than unkerned, as in InDesign.

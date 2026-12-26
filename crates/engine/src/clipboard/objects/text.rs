@@ -355,8 +355,9 @@ fn char_attrs_out(w: &mut Writer, cp: &CharProps, bounds: Rect) -> co::CharAttrs
     a.kerning = match cp.kerning {
         Kerning::Optical => co::Kerning::Optical,
         Kerning::None => co::Kerning::None,
-        // A manual pair kern adjusts one pair; the font's pairs are the nearest.
-        Kerning::Metrics | Kerning::Manual(_) => co::Kerning::Metrics,
+        // A manual pair kern adjusts one pair, and Roman Only differs only for CJK text; the font's pairs
+        // are the nearest.
+        Kerning::Metrics | Kerning::MetricsRomanOnly | Kerning::Manual(_) => co::Kerning::Metrics,
     };
     a.baseline_shift = cp.baseline_shift;
     a.horizontal_scale = cp.h_scale;

@@ -759,10 +759,79 @@ pub(crate) fn collapse_tcy(glyphs: &mut [Glyph], vertical: bool) {
     }
 }
 
+/// A character the "Roman Only" kerning methods leave alone: what is set upright in vertical
+/// text (ideographs, kana, Hangul, CJK symbols and punctuation, full-width forms), the half-width
+/// forms, the kana of the supplementary plane (U+1AFF0..U+1B16F) and the reference mark U+203B.
+pub(crate) fn is_cjk_char(c: char) -> bool {
+    crate::upright_in_vertical(c) || matches!(c as u32, 0xFF61..=0xFFEF | 0x1AFF0..=0x1B16F) || c == '\u{203B}'
+}
+
+/// `run` of `src` split where it passes between CJK and other characters, each part with whether
+/// it is CJK; the whole run, not CJK, when `split` is off. A combining mark or variation selector
+/// stays with the character it follows, so an ideographic variation sequence is shaped whole and
+/// a mark is positioned on its base.
+pub(crate) fn kerning_runs(src: &str, run: std::ops::Range<usize>, split: bool) -> Vec<(std::ops::Range<usize>, bool)> {
+    let Some(text) = src.get(run.clone()).filter(|_| split) else { return vec![(run, false)] };
+    let mut out: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+    for (i, c) in text.char_indices() {
+        let (start, end, cjk) = (run.start + i, run.start + i + c.len_utf8(), is_cjk_char(c));
+        match out.last_mut() {
+            Some((r, k)) if *k == cjk || is_mark(c) || is_variation_selector(c) || is_spacing_mark(c) => r.end = end,
+            _ => out.push((start..end, cjk)),
+        }
+    }
+    if out.is_empty() {
+        out.push((run, false));
+    }
+    out
+}
+
+/// A spacing combining mark (a vowel sign, U+093E): [`is_mark`] takes only the non-spacing ones.
+pub(crate) fn is_spacing_mark(c: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    c.general_category() == GeneralCategory::SpacingMark
+}
+
+/// A variation selector (U+FE00..FE0F, U+E0100..E01EF): shaped with the character before it.
+fn is_variation_selector(c: char) -> bool {
+    matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+}
+
+/// The features of the horizontal and the upright runs, and the same with pair kerning off for the CJK
+/// characters of a "Metrics - Roman Only" run.
+struct RunFeatures {
+    flat: Vec<Feature>,
+    upright: Vec<Feature>,
+    unkerned_flat: Vec<Feature>,
+    unkerned_upright: Vec<Feature>,
+}
+
+impl RunFeatures {
+    fn new(roman_only: bool, flat: &[Feature], upright: &[Feature]) -> Self {
+        let (mut unkerned_flat, mut unkerned_upright) = (flat.to_vec(), upright.to_vec());
+        if roman_only {
+            unkerned_flat.extend(feature("-kern"));
+            // An upright run is kerned by `vkrn`: it is off for the CJK characters too.
+            unkerned_upright.extend(feature("-kern"));
+            unkerned_upright.extend(feature("-vkrn"));
+        }
+        RunFeatures { flat: flat.to_vec(), upright: upright.to_vec(), unkerned_flat, unkerned_upright }
+    }
+
+    fn pick(&self, upright: bool, cjk: bool) -> &[Feature] {
+        match (upright, cjk) {
+            (true, true) => &self.unkerned_upright,
+            (true, false) => &self.upright,
+            (false, true) => &self.unkerned_flat,
+            (false, false) => &self.flat,
+        }
+    }
+}
+
 fn features_for(p: &CharProps) -> Vec<Feature> {
     let mut v = Vec::new();
     // Optical kerning replaces the font's pairs with measured ones (`crate::optical`).
-    if p.kerning != Kerning::Metrics {
+    if !matches!(p.kerning, Kerning::Metrics | Kerning::MetricsRomanOnly) {
         v.extend(feature("-kern"));
     }
     if !p.ligatures || p.tracking.abs() > 1e-9 {
@@ -816,7 +885,7 @@ fn features_for(p: &CharProps) -> Vec<Feature> {
     v
 }
 
-fn is_mark(c: char) -> bool {
+pub(crate) fn is_mark(c: char) -> bool {
     unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM || matches!(c, '\u{200C}' | '\u{200D}')
 }
 
@@ -1573,7 +1642,20 @@ fn shape_segment(
     let stand_in = with_stand_in_hyphens(face, src);
     let starts = stand_in.as_ref().map(|(_, s)| s.as_slice());
     let shaping = stand_in.as_ref().map_or(src, |(s, _)| s.as_str());
-    for (r, up) in upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman) {
+    // "Metrics - Roman Only": the CJK characters of the run are shaped without pair kerning.
+    let roman_only = p.kerning == Kerning::MetricsRomanOnly;
+    let run_features = RunFeatures::new(roman_only, &feats, &upright_feats);
+    // A mark that opens this segment stands as its base does: the glyph shaped just before it, which
+    // carries the orientation on from segment to segment. In a generated label that is a glyph of the
+    // same label; in the story, the character before must be one that can take a mark.
+    let base = out.last().filter(|g| match replacement {
+        Some(_) => g.byte == range.start,
+        None => !g.hidden_text && text.get(..range.start).and_then(|t| t.chars().next_back()).is_some_and(takes_marks),
+    });
+    let pieces = upright_runs(base.map(|g| g.upright), src, vertical && !p.tate_chu_yoko, mode.rotate_roman)
+        .into_iter()
+        .flat_map(|(run, up)| kerning_runs(src, run, roman_only).into_iter().map(move |(r, cjk)| (r, up, cjk)));
+    for (r, up, cjk) in pieces {
         let around = match replacement {
             None => (text.get(..range.start + r.start).unwrap_or(""), text.get(range.start + r.end..).unwrap_or("")),
             Some(_) => ("", ""),
@@ -1586,7 +1668,7 @@ fn shape_segment(
             split_marks: false,
             unjoined: auto_leading.unjoined,
         };
-        let run_feats = if up { &upright_feats } else { &feats };
+        let run_feats = run_features.pick(up, cjk);
         let g = shape_cached(face, &shaping[sr.clone()], run_feats, lang, caps, up, context);
         if split_marks {
             let split =
@@ -1768,16 +1850,28 @@ fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> b
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width
 /// characters too) and runs that turn with the line, as (byte range, upright); combining marks
 /// stay with the run they follow. One horizontal run when `vertical` is false.
-fn upright_runs(src: &str, vertical: bool, rotate_roman: bool) -> Vec<(std::ops::Range<usize>, bool)> {
+///
+/// `base` is whether the base before `src` stands upright, `None` when there is no base there. A
+/// mark that opens `src` (it is drawn from another face than its base) stands as that base does; with
+/// no base it stands as its own character does.
+pub(crate) fn upright_runs(base: Option<bool>, src: &str, vertical: bool, rotate_roman: bool) -> Vec<(std::ops::Range<usize>, bool)> {
     let mut runs: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     for (i, c) in src.char_indices() {
         let up = vertical && (crate::upright_in_vertical(c) || (rotate_roman && half_width_roman(c)));
+        let mark = is_mark(c) || is_spacing_mark(c);
         match runs.last_mut() {
-            Some((r, u)) if *u == up || is_mark(c) => r.end = i + c.len_utf8(),
+            Some((r, u)) if *u == up || mark => r.end = i + c.len_utf8(),
+            None if mark => runs.push((i..i + c.len_utf8(), base.map_or(up, |base| vertical && base))),
             _ => runs.push((i..i + c.len_utf8(), up)),
         }
     }
     runs
+}
+
+/// Whether a combining mark after `c` has it as its base: not after a tab or a break, nor after one
+/// of the story's markers.
+fn takes_marks(c: char) -> bool {
+    !c.is_control() && c != story::FORCED_LINE_BREAK && !designcraft_doc::is_story_marker(c)
 }
 
 /// Half-width (single-byte) roman characters: what Rotate Roman Characters stands upright.

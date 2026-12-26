@@ -754,6 +754,8 @@ pub(crate) mod framework {
     enum Kern {
         /// The font's own pairs.
         Metrics,
+        /// The font's pairs for Roman text only; CJK characters are not kerned.
+        RomanOnly,
         /// Kerning from the glyph shapes.
         Optical,
         /// No kerning.
@@ -766,6 +768,7 @@ pub(crate) mod framework {
                 Kern::Metrics => 1,
                 Kern::Optical => 2,
                 Kern::Zero => 3,
+                Kern::RomanOnly => 4,
             }
         }
 
@@ -774,6 +777,7 @@ pub(crate) mod framework {
                 1 => Some(Kern::Metrics),
                 2 => Some(Kern::Optical),
                 3 => Some(Kern::Zero),
+                4 => Some(Kern::RomanOnly),
                 _ => None,
             }
         }
@@ -786,6 +790,7 @@ pub(crate) mod framework {
         let lang = app.ui.language.clone();
         let kind = k["kind"].as_str().unwrap_or("metrics");
         let value = match (kind, k["value"].as_f64().filter(|v| v.is_finite())) {
+            ("metricsRomanOnly", _) => NamedOr::Named(Kern::RomanOnly),
             ("optical", _) => NamedOr::Named(Kern::Optical),
             ("none", _) => NamedOr::Named(Kern::Zero),
             ("manual", Some(v)) => NamedOr::Number(v),
@@ -793,6 +798,7 @@ pub(crate) mod framework {
         };
         let rows = [
             Entry::new(NumberPick::Choice(Kern::Metrics.id()), crate::i18n::tr(&lang, "Metrics").to_owned()),
+            Entry::new(NumberPick::Choice(Kern::RomanOnly.id()), crate::i18n::tr(&lang, "Metrics - Roman Only").to_owned()),
             Entry::new(NumberPick::Choice(Kern::Optical.id()), crate::i18n::tr(&lang, "Optical").to_owned()),
             Entry::new(NumberPick::Choice(Kern::Zero.id()), "0".to_owned()),
         ];
@@ -816,6 +822,7 @@ pub(crate) mod framework {
         });
         let kerning = match picked {
             Some(NamedOr::Named(Kern::Metrics)) => json!({"kind": "metrics"}),
+            Some(NamedOr::Named(Kern::RomanOnly)) => json!({"kind": "metricsRomanOnly"}),
             Some(NamedOr::Named(Kern::Optical)) => json!({"kind": "optical"}),
             Some(NamedOr::Named(Kern::Zero)) => json!({"kind": "none"}),
             Some(NamedOr::Number(v)) if v.is_finite() => json!({"kind": "manual", "value": v}),
