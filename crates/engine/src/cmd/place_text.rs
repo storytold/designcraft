@@ -394,6 +394,11 @@ fn same_rect(a: Rect, b: Rect) -> bool {
     [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1].iter().all(|v| v.abs() < 0.01)
 }
 
+/// Whether two sets of frame rectangles agree in count and in the width and height of each.
+fn same_shape(a: &[Rect], b: &[Rect]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ((a.x1 - a.x0) - (b.x1 - b.x0)).abs() < 0.01 && ((a.y1 - a.y0) - (b.y1 - b.y0)).abs() < 0.01)
+}
+
 /// Thread new frames until the story fits: first into the columns after the last frame's column
 /// on its page (when it sits in one), then one frame per column on each page that follows it,
 /// whatever else the page holds, and on each page it adds at the end of the document, as InDesign
@@ -406,6 +411,115 @@ fn same_rect(a: Rect, b: Rect) -> bool {
 /// A story on a parent spread doesn't autoflow: its frames thread only on that parent. Errors
 /// name `cmd`, the command that autoflows.
 pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str, primary: bool) -> Result<usize> {
+    thread_until_fit(d, sid, max_pages, cmd, primary, false)
+}
+
+/// Write a generated story (index, table of contents) with `fill` and, when it is overset, thread
+/// frames for the rest as [`autoflow`] does, but only where nothing else is: past that, pages are
+/// added. Pages added before the end move page numbers, so `fill` runs again after adding any.
+/// Text that can't be flowed stays overset. Returns what `fill` last returned and the pages added.
+pub(super) fn fill_and_flow<T>(d: &mut Document, sid: StoryId, cmd: &str, mut fill: impl FnMut(&mut Document) -> Result<T>) -> Result<(T, usize)> {
+    let mut out = fill(d)?;
+    let mut pages = 0_usize;
+    // Page numbers that grow a digit can ask for one more page; they settle after that.
+    for _ in 0..3 {
+        let mut flowed = d.clone();
+        let Ok(added) = thread_until_fit(&mut flowed, sid, super::thread::AUTOFLOW_MAX_PAGES, cmd, false, true) else { break };
+        *d = flowed;
+        if added == 0 {
+            break;
+        }
+        pages = pages.saturating_add(added);
+        out = fill(d)?;
+    }
+    Ok((out, pages))
+}
+
+/// Whether the part of `page` under `area` holds nothing but frames of story `sid`.
+fn clear(d: &Document, sid: StoryId, page: usize, area: Rect) -> bool {
+    let own = d.story(sid).map_or(&[][..], |s| s.frames.as_slice());
+    let Some((si, _)) = d.page_loc(page) else { return false };
+    // Not by intersection area: a rule has none, and is still in the way.
+    let over = |b: Rect| b.x0 < area.x1 && area.x0 < b.x1 && b.y0 < area.y1 && area.y0 < b.y1;
+    d.spreads[si].items.iter().all(|it| own.contains(&it.id) || !over(it.bounds()))
+}
+
+/// The first frame the list already has on each parent, or None if any page it fills
+/// hides that parent's items. A continuation on the other side of a spread must not
+/// become the reference for the next batch (or for a later update).
+type Backgrounds = std::collections::HashMap<designcraft_doc::SpreadId, Option<designcraft_doc::ItemId>>;
+
+fn backgrounds(d: &Document, sid: StoryId) -> Backgrounds {
+    let mut backgrounds = Backgrounds::new();
+    for &f in d.story(sid).map_or(&[][..], |s| s.frames.as_slice()) {
+        let Some(page) = d.page_of_item(f).and_then(|pg| d.page(pg)) else { continue };
+        let Some(parent) = page.parent else { continue };
+        if page.show_parent_items {
+            backgrounds.entry(parent).or_insert(Some(f));
+        } else {
+            backgrounds.insert(parent, None);
+        }
+    }
+    backgrounds
+}
+
+/// Only a background already visible on the list is safe under another frame.
+/// Compare in page coordinates: the same parent can supply a different side,
+/// and an override can remove an individual item from either page.
+fn parent_clear(d: &Document, backgrounds: &Backgrounds, from: usize, page: usize, live: &[Rect]) -> bool {
+    let Some((si, pi)) = d.page_loc(page) else { return false };
+    let candidate = &d.spreads[si].pages[pi];
+    let Some(parent) = candidate.parent else { return true };
+    let source = d
+        .page(from)
+        .filter(|p| p.parent == Some(parent) && p.show_parent_items)
+        .and_then(|_| backgrounds.get(&parent).copied().flatten())
+        .and_then(|f| d.page_of_item(f))
+        .and_then(|pg| d.page_loc(pg));
+    let visible = |it: &designcraft_doc::Item| !it.hidden && d.layer(it.layer).is_some_and(|l| l.visible);
+    let mut shared = None;
+    d.shown_parent_items(SpreadRef::Doc(si), pi).iter().all(|shown| {
+        let it = shown.item;
+        let b = it.bounds();
+        if !visible(it) || !live.iter().any(|a| b.x0 + shown.dx < a.x1 && a.x0 < b.x1 + shown.dx && b.y0 < a.y1 && a.y0 < b.y1) {
+            return true;
+        }
+        let Some((ss, sp)) = source else { return false };
+        let start = &d.spreads[ss].pages[sp];
+        // Unfilled decorative outlines may be overridden locally or paired on
+        // opposite sides: only ones with the same page-relative bounds and appearance
+        // count as shared. Never infer shared text from two similar rectangles.
+        let outline = matches!(it.content, Content::Unassigned) && it.fill.is_none();
+        if outline && start.overridden.contains(&it.id) {
+            return true;
+        }
+        let items = shared.get_or_insert_with(|| d.shown_parent_items(SpreadRef::Doc(ss), sp));
+        items.iter().any(|other| {
+            let item = other.item;
+            let x = b.x0 + shown.dx - candidate.x;
+            let a = item.bounds();
+            let ox = a.x0 + other.dx - start.x;
+            visible(item)
+                && (x - ox).abs() < 0.01
+                && (item.id == it.id
+                    || (outline
+                        && matches!(item.content, Content::Unassigned)
+                        && item.fill.is_none()
+                        && item.shape == it.shape
+                        && item.stroke == it.stroke
+                        && item.corners == it.corners
+                        && item.opacity == it.opacity
+                        && item.blend == it.blend
+                        && item.effects == it.effects
+                        && (a.x1 + other.dx - start.x - (b.x1 + shown.dx - candidate.x)).abs() < 0.01
+                        && (a.y0 - b.y0).abs() < 0.01
+                        && (a.y1 - b.y1).abs() < 0.01))
+        })
+    })
+}
+
+/// [`autoflow`]; with `spare`, existing columns and pages that hold anything else get no frame.
+fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str, primary: bool, spare: bool) -> Result<usize> {
     let last = d.story(sid).and_then(|s| s.frames.last().copied()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
     if !matches!(d.find(last).map(|l| l.spread), Some(SpreadRef::Doc(_))) {
         return Err(bad(cmd, "autoflow works only from a frame on a document page"));
@@ -413,13 +527,22 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
-    let flow = Flow { dir, vertical, primary };
+    let backgrounds = if spare { backgrounds(d, sid) } else { Backgrounds::new() };
+    // Whether following page `to` can take frames of a story that has got as far as page `from`.
+    let free = |d: &Document, from: usize, to: usize| {
+        !spare
+            || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, &backgrounds, from, to, &flow_rects(d, dir, vertical, to)))
+    };
+    let flow = Flow { dir, vertical, primary, spare, backgrounds: &backgrounds };
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
     let mut first = true;
     // The next page of the document autoflow may set frames on; it only moves forward.
     let mut following = 0;
+    // Where the text was cut off last time round (and how many table rows were set), and how
+    // often it has not moved since.
+    let (mut cut, mut idle) = (None, 0);
     // How far the text had got when pages were last added, and how often in a row it got no further.
     let (mut reached, mut stalled) = (None, 0);
     let mut capped = false;
@@ -429,6 +552,27 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     loop {
         let (overset, held, full, forced, rows) = fit(d, sid);
         let Some(at) = overset else { break };
+        idle = if cut.replace((at, rows)) == Some((at, rows)) { idle + 1 } else { 0 };
+        if spare && idle >= 3 {
+            // Pages of one shape that took nothing more won't take it: look on, past them, for an
+            // existing page of another shape (a taller one), before giving up.
+            // The pages tried and the empty frames on them go first, or they stay as blank pages in
+            // the middle of the document.
+            let pages = d.page_count();
+            trim_tail(d, sid, &mut made, &new_pages, &mut added, true)?;
+            let tried = d.story(sid).and_then(|s| s.frames.last()).and_then(|f| d.page_of_item(*f)).unwrap_or(0);
+            if d.page_count() < pages {
+                following = following.min(tried + 1);
+            }
+            let shape = flow_rects(d, dir, vertical, tried);
+            let other =
+                (following.max(tried + 1)..d.page_count()).find(|&to| free(d, tried, to) && !same_shape(&flow_rects(d, dir, vertical, to), &shape));
+            let Some(to) = other else { return Err(bad(cmd, "the rest of the text fits on no page")) };
+            following = to;
+            // A new shape starts the stall count over: what the pages before it took says nothing
+            // of this one, and a stale count would end the trial as a success with those pages.
+            (idle, reached, stalled) = (0, None, 0);
+        }
         let len = d.story(sid).map_or(0, |s| s.len());
         // Frames still needed at the rate the full ones are filled, plus one per frame the text
         // starts on its own (at least one); with neither to go by yet, one more.
@@ -436,25 +580,26 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         let want = rate.saturating_add(forced).max(1);
         let last = *d.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
         let page = d.page_of_item(last).unwrap_or(d.page_count().saturating_sub(1));
-        let layer = d.default_layer();
+        let layer = d.item(last).map_or_else(|| d.default_layer(), |it| it.layer);
         let mut prev = last;
         if std::mem::take(&mut first) {
             let rects = flow_rects(d, dir, vertical, page);
             let next = d.item(last).and_then(|it| rects.iter().position(|r| same_rect(*r, it.bounds()))).map_or(rects.len(), |k| k + 1);
-            if let (Some(rest), Some((si, _))) = (rects.get(next..).filter(|r| !r.is_empty()), d.page_loc(page)) {
+            let rest: Vec<Rect> = rects.iter().skip(next).copied().take_while(|r| !spare || clear(d, sid, page, *r)).collect();
+            if let (false, Some((si, _))) = (rest.is_empty(), d.page_loc(page)) {
                 // Whole pages: an estimate that stops inside one would leave its later columns out
                 // of the thread for good. The cleanup below takes the frames the text doesn't reach.
                 for r in rest {
-                    prev = add_flow_frame(d, si, *r, layer, prev)?;
+                    prev = add_flow_frame(d, si, r, layer, prev)?;
                     made.push(prev);
                 }
                 continue;
             }
         }
         following = following.max(page + 1);
-        if !primary && following < d.page_count() {
+        if !primary && following < d.page_count() && free(d, page, following) {
             let mut left = want;
-            while left > 0 && following < d.page_count() {
+            while left > 0 && following < d.page_count() && free(d, page, following) {
                 let Some((si, _)) = d.page_loc(following) else { break };
                 for r in flow_rects(d, dir, vertical, following) {
                     prev = add_flow_frame(d, si, r, layer, prev)?;
@@ -479,7 +624,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
             capped = true;
             break;
         }
-        // Past the following pages, `page` is the document's last: autoflow adds pages at its end.
+        // Past the following pages (or before one `spare` leaves alone), pages go after `page`.
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
         let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, batch.min(max_pages - added)) };
         let first_frame = made.len();
@@ -496,6 +641,40 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         new_pages.extend(batch_pages);
         added += pages;
     }
+    trim_tail(d, sid, &mut made, &new_pages, &mut added, false)?;
+    // Not an error when the text left over fits on no page: one big first estimate can spend every
+    // page on such text. Pages cut for parity are gone by now too, so `added` can't tell the two
+    // apart: try some more pages, as many as the stall limit above, on a copy. A `spare` trial
+    // that ends overset is an error either way: the pages it added are not kept for part of it.
+    if capped
+        && let (Some(at), _, _, _, rows) = fit(d, sid)
+        && (spare || {
+            let mut probe = d.clone();
+            let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
+            // Where autoflow itself would add them: pages after the last frame may be of another size.
+            let end = probe.page_count().saturating_sub(1);
+            let page = if primary { probe.page_of_item(prev).unwrap_or(end) } else { end };
+            add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
+            let (overset, _, _, _, more_rows) = fit(&probe, sid);
+            overset.is_none_or(|a| a > at || more_rows > rows)
+        })
+    {
+        return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
+    }
+    Ok(added)
+}
+
+/// Take the frames at the end of the thread that hold no text off again, and the pages `new_pages`
+/// lists that hold only such a frame, counting them off `added`. With `added_only`, frames on pages
+/// the document had are left alone.
+fn trim_tail(
+    d: &mut Document,
+    sid: StoryId,
+    made: &mut Vec<designcraft_doc::ItemId>,
+    new_pages: &[designcraft_doc::PageId],
+    added: &mut usize,
+    added_only: bool,
+) -> Result<()> {
     let cs = designcraft_compose::compose_story(d, sid, &Default::default());
     while let Some(&f) = made.last() {
         let frames = d.story(sid).map_or(&[][..], |s| s.frames.as_slice());
@@ -516,36 +695,21 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
                     }
                     d.remove_item(f)?;
                     d.delete_pages(&[pg])?;
-                    added = added.saturating_sub(1);
+                    *added = added.saturating_sub(1);
                 }
+                None if added_only => break,
                 None => {
                     d.remove_item(f)?;
                 }
             }
+        } else if added_only && !page.is_some_and(|pg| d.page(pg).is_some_and(|p| new_pages.contains(&p.id))) {
+            break;
         } else {
             d.remove_item(f)?;
         }
         made.pop();
     }
-    // Not an error when the text left over fits on no page: one big first estimate can spend every
-    // page on such text. Pages cut for parity are gone by now too, so `added` can't tell the two
-    // apart: try some more pages, as many as the stall limit above, on a copy.
-    if capped
-        && let (Some(at), _, _, _, rows) = fit(d, sid)
-        && {
-            let mut probe = d.clone();
-            let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
-            // Where autoflow itself would add them: pages after the last frame may be of another size.
-            let end = probe.page_count().saturating_sub(1);
-            let page = if primary { probe.page_of_item(prev).unwrap_or(end) } else { end };
-            add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
-            let (overset, _, _, _, more_rows) = fit(&probe, sid);
-            overset.is_none_or(|a| a > at || more_rows > rows)
-        }
-    {
-        return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
-    }
-    Ok(added)
+    Ok(())
 }
 
 /// Whether text from `at` on can be set in any of `frames`: one has a text area and a column with
@@ -563,33 +727,40 @@ fn usable_frames(d: &Document, sid: StoryId, at: usize, frames: &[designcraft_do
 
 /// How autoflow sets the frames of a page.
 #[derive(Clone, Copy)]
-struct Flow {
+struct Flow<'a> {
     dir: TextDirection,
     /// One frame on the live area, not one per column.
     vertical: bool,
     /// The frames take the page's columns.
     primary: bool,
+    /// Generated text uses only pages clear of other content.
+    spare: bool,
+    backgrounds: &'a Backgrounds,
 }
 
-/// Insert `pages` pages after `page`, each with the frames autoflow sets on a page, threaded
-/// after `prev` and listed in `made`. Returns the new pages.
+/// Insert pages after `page` and thread their frames after `prev`. On generated
+/// pages hide parent items only when they would put a new obstacle under a frame.
 fn add_flow_pages(
     d: &mut Document,
     page: usize,
     pages: usize,
-    flow: Flow,
+    flow: Flow<'_>,
     mut prev: designcraft_doc::ItemId,
     made: &mut Vec<designcraft_doc::ItemId>,
     cmd: &str,
 ) -> Result<Vec<designcraft_doc::PageId>> {
-    let Flow { dir, vertical, primary } = flow;
-    let layer = d.default_layer();
-    let parent = d.page_loc(page).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
+    let Flow { dir, vertical, primary, spare, backgrounds } = flow;
+    let layer = d.item(prev).map_or_else(|| d.default_layer(), |it| it.layer);
+    let parent = d.page(page).and_then(|p| p.parent);
     let new = d.insert_pages(Some(page), pages, parent)?;
     for pg in page + 1..=page + pages {
         let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
         let columns = d.spreads[si].pages[pi].columns.clone();
-        for r in flow_rects(d, dir, vertical, pg) {
+        let rects = flow_rects(d, dir, vertical, pg);
+        if spare && !parent_clear(d, backgrounds, page, pg, &rects) {
+            std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].show_parent_items = false;
+        }
+        for r in rects {
             prev = add_flow_frame(d, si, r, layer, prev)?;
             made.push(prev);
             if primary && let Some(tf) = d.item_mut(prev).and_then(|it| it.text_frame_mut()) {
@@ -1063,6 +1234,28 @@ mod reflow_tests {
             let got = super::autoflow(&mut d, sid, max, "test", false);
             assert!(got.is_err(), "{brk:?}, limit {max}: {got:?}");
         }
+    }
+
+    /// A generated story whose pages run out while its last entry fits on none of them adds
+    /// nothing: the entries before it must not keep the pages they flowed onto. Plain autoflow
+    /// keeps them and leaves the entry overset.
+    #[test]
+    fn spare_flow_at_its_page_limit_with_an_unplaceable_entry_errs() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 300, 400], "content": "text"})).unwrap();
+        let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        let words = "word ".repeat(400);
+        s.execute("text.insert", &json!({"text": format!("{words}\nEnd")})).unwrap();
+        let g = s.execute("frame.create", &json!({"rect": [0, 0, 100, 2000], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [g], "story": sid.0, "pos": words.len() + 1, "position": "inline"})).unwrap();
+        let d = s.doc().unwrap().doc.as_ref().clone();
+        let mut plain = d.clone();
+        assert!(super::thread_until_fit(&mut plain, sid, 3, "test", false, false).is_ok());
+        assert!(plain.page_count() > 1, "the entries before it flow onto added pages");
+        let mut spare = d;
+        let got = super::thread_until_fit(&mut spare, sid, 3, "test", false, true);
+        assert!(got.is_err(), "{got:?}, {} pages", spare.page_count());
     }
 
     /// A table's rows move on while the story stays cut at the table itself: that is progress.
