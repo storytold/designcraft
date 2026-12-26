@@ -220,7 +220,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.importShortcuts",
         "Import InDesign Shortcut Set",
         None,
-        "{path | text} — a set saved by InDesign's Show Set (.txt), imported as a new shortcut set, which becomes active: matched commands, panels (Window menu items) and tools (Tools items) take its Default shortcuts (an item without Default keys takes its Text keys), or none when every item matched to them has none; other commands lose keys it takes unless they share them as defaults → {set, imported, changed [{id, label, item, line, from, to}], conflictsCleared [{id, label, shortcut}], skipped [{id, item, line, shortcut, takenBy, reason}] (an earlier item whose keys a later one took, or a reserved key), failed [{id, label, change, shortcuts}], unmatched [{item, line, keys, reason: noMatch | ambiguous | tool | context}], unmatchedWithoutShortcut, unreadable [{item, line, keys, reason}], approximated [{item, line, keys, note}] (numeric keypad keys bound as the main keys), suggestions [{item, line, candidates}] (never applied), matchedWithoutChange [{id, label, item, line, reason}] (a keyless panel-menu item that clears nothing), truncated, shortcutSet (the new set's name)}; ids are command keys (`window.panel {\"panel\":\"layers\"}`)",
+        "{path | text} — a set saved by InDesign's Show Set (.txt) or its set file (.indk), imported as a new shortcut set, which becomes active: matched commands, panels (Window menu items) and tools (Tools items) take its Default shortcuts (an item without Default keys takes its Text keys), or none when every item matched to them has none; other commands lose keys it takes unless they share them as defaults → {set, imported, changed [{id, label, item, line, from, to}], conflictsCleared [{id, label, shortcut}], skipped [{id, item, line, shortcut, takenBy, reason}] (an earlier item whose keys a later one took, or a reserved key), failed [{id, label, change, shortcuts}], unmatched [{item, line, keys, reason: noMatch | ambiguous | tool | context}], unmatchedWithoutShortcut, unreadable [{item, line, keys, reason}], approximated [{item, line, keys, note}] (numeric keypad keys bound as the main keys), suggestions [{item, line, candidates}] (never applied), matchedWithoutChange [{id, label, item, line, reason}] (a keyless panel-menu item that clears nothing), truncated, shortcutSet (the new set's name)}; ids are command keys (`window.panel {\"panel\":\"layers\"}`)",
     ),
     ("app.findChange", "Find/Change…", Some("Cmd+F"), "{}"),
     (
@@ -384,6 +384,24 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.insertEnSpace", "En Space", Some("Cmd+Shift+N"), "{} — an en space at the insertion point"),
     ("app.insertIndentToHere", "Indent to Here", Some("Cmd+\\"), "{} — an Indent to Here character in the selected text"),
     ("app.storyEditor", "Edit in Story Editor", Some("Cmd+Y"), "{story?}"),
+    (
+        "links.editOriginal",
+        "Edit Original",
+        None,
+        "{asset? (a Links panel row) | ids?} (default: the selected graphics) — open each linked file in its default application; the link is updated when the window is back in front and the file changed → {opened: [paths]} (links.originalFiles)",
+    ),
+    (
+        "links.editWith",
+        "Edit With…",
+        None,
+        "{asset? | ids?, app?: path of an application, list?: true} — open the linked files in `app`; without it, choose the application in a dialog (Other…); list: the applications that can open the first file → [{name, path}] (macOS; empty elsewhere)",
+    ),
+    (
+        "links.reveal",
+        crate::reveal::LABEL,
+        None,
+        "{asset? (a Links panel row) | ids?} (default: the selected graphics) — show the linked file in the file manager (Finder, Explorer, the freedesktop file manager), selected in its folder; a missing file's folder is opened when it is there → {path, selected}",
+    ),
     (
         "app.storyEditorTable",
         "Story Editor Table View",
@@ -589,18 +607,6 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("ui.dock.reset", "Reset Workspace", None, "{} — window.workspace.reset"),
     ("window.collapseToIcons", "Collapse to Icons", None, "{} — the panel dock shrinks to its column of icons"),
     ("window.dockPanel", "Dock Panel", None, "{panel} — back to its place in the dock (window.panel.dock)"),
-    (
-        "links.editOriginal",
-        "Edit Original",
-        None,
-        "{asset?: id (default: the selected placed image's)} → {path}: the system's opener is asked to open the linked file in its default application and isn't waited for, so a file no application takes isn't reported; an error when it isn't an image or document file on this computer, or there is no system opener (the web)",
-    ),
-    (
-        "links.reveal",
-        "Reveal in File Manager",
-        None,
-        "{asset?: id (default: the selected placed image's)} → {path}: the file manager is asked to show the linked file selected (on Linux, its folder opens when no file manager answers); that runs in the background and a failure shows on the status line; an error when it isn't a file on this computer, or there is no system opener (the web)",
-    ),
     (
         "links.findMissingDialog",
         "Find Missing Links…",

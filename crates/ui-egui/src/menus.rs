@@ -25,7 +25,8 @@ pub use bar::{menu_bar, menu_button};
 use bar::{menu_bar_submenu, menu_column};
 #[cfg(test)]
 use context::{
-    CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_GRAPHIC, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse,
+    CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_GRAPHIC, CONTEXT_GRAPHIC_FRAME, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME,
+    context_parse,
 };
 pub use context::{ContextMenu, ContextPlace, context_menu};
 pub(crate) use export::{export_epub, export_images, export_pdf, image_labels, print_booklet};

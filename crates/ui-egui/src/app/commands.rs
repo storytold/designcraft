@@ -210,6 +210,12 @@ impl DesignApp {
                     let d = dialogs::frame_size_dialog(self, params);
                     dialogs::replace_dialog(self, d);
                 }
+                // Alt-double-click on a placed graphic: Edit Original, not a dialog.
+                UiRequest::Dialog { id, params } if id == designcraft_tools::select::EDIT_ORIGINAL => {
+                    if let Err(e) = self.run(crate::edit_original::EDIT_ORIGINAL, params) {
+                        self.status(e);
+                    }
+                }
                 UiRequest::Dialog { id, params } => dialogs::replace_dialog(self, dialogs::Dialog::new(&id, params)),
                 UiRequest::View { params } => canvas::apply_view_request(self, &params),
                 UiRequest::Pick { purpose, params } => {

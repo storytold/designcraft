@@ -29,6 +29,8 @@ mod logging;
 mod native_menu;
 mod nightly_session;
 #[cfg(target_os = "macos")]
+mod open_with;
+#[cfg(target_os = "macos")]
 mod pointer;
 mod process_identity;
 mod profile;
@@ -297,6 +299,22 @@ fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
             move || clip.own()
         })),
         clipboard_objects: Some(Box::new(move |mimes, wait| clip.objects(mimes, wait))),
+        // Edit › Edit Original and Edit With.
+        launch: Some(Box::new(designcraft_ui_egui::edit_original::system_launch)),
+        #[cfg(target_os = "macos")]
+        applications: Some(Box::new(open_with::applications)),
+        // Links › Reveal in Finder (Explorer, the file manager).
+        // A failure after the command returned goes to the status line, as `open_path`'s does.
+        reveal: Some(Box::new({
+            let (ctx, failures) = (ctx.clone(), failures.clone());
+            move |path: &std::path::Path, select: bool| {
+                let (ctx, failures, shown) = (ctx.clone(), failures.clone(), path.display().to_string());
+                designcraft_ui_egui::reveal::system_reveal(path, select, move |detail| {
+                    failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!("couldn't show {shown}: {detail}"));
+                    ctx.request_repaint();
+                })
+            }
+        })),
         open_path: Some(Box::new(move |path: &std::path::Path, reveal: bool| open_path(path, reveal, &failures, &ctx))),
         #[cfg(target_os = "macos")]
         pointer: Some(Box::new(pointer::screen_position)),

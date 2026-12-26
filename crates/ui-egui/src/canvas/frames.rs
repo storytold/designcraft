@@ -380,12 +380,13 @@ pub(super) fn link_statuses(app: &mut DesignApp, ctx: &egui::Context, doc: &Docu
 }
 
 /// Collect visible link badges for a single spread `slot` whose centres lie inside `slot.pasteboard`.
+/// Returns each badge's screen centre, kind, colour and asset.
 pub(super) fn slot_link_badges(
     doc: &Document,
     slot: &super::SpreadSlot,
     xf: &Xf,
     status: &std::collections::HashMap<u64, String>,
-    out: &mut Vec<(Pos2, LinkBadge, Color32)>,
+    out: &mut Vec<(Pos2, LinkBadge, Color32, u64)>,
 ) {
     fn walk(
         doc: &Document,
@@ -394,7 +395,7 @@ pub(super) fn slot_link_badges(
         it: &Item,
         a: Affine,
         status: &std::collections::HashMap<u64, String>,
-        out: &mut Vec<(Pos2, LinkBadge, Color32)>,
+        out: &mut Vec<(Pos2, LinkBadge, Color32, u64)>,
     ) {
         if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
             return;
@@ -426,7 +427,7 @@ pub(super) fn slot_link_badges(
                     Some("modified") => LinkBadge::Modified,
                     _ => LinkBadge::Linked,
                 };
-                out.push((at, badge, layer_color(doc, it)));
+                out.push((at, badge, layer_color(doc, it), g.asset.0));
             }
             _ => {}
         }
@@ -463,7 +464,7 @@ pub(super) fn link_badges(
     layout: &CanvasLayout,
     xf: &Xf,
     status: &std::collections::HashMap<u64, String>,
-) -> Vec<(Pos2, LinkBadge, Color32)> {
+) -> Vec<(Pos2, LinkBadge, Color32, u64)> {
     let mut out = Vec::new();
     for slot in &layout.slots {
         slot_link_badges(doc, slot, xf, status, &mut out);

@@ -375,6 +375,18 @@ fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
     if let Some(result) = crate::panel_docking::command(app, id, p) {
         return Some(result);
     }
+    if id == crate::edit_original::EDIT_ORIGINAL && app.services.launch.is_none() && app.services.open_path.is_some() {
+        return Some(open_link(app, p, false));
+    }
+    if id == crate::reveal::REVEAL && app.services.reveal.is_none() && app.services.open_path.is_some() {
+        return Some(open_link(app, p, true));
+    }
+    if let Some(result) = crate::edit_original::run(app, id, p) {
+        return Some(result);
+    }
+    if let Some(result) = crate::reveal::run(app, id, p) {
+        return Some(result);
+    }
     if let Some(result) = crate::presets_dialog::command(app, id, p) {
         return Some(result);
     }
@@ -1559,8 +1571,6 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.control_bar_mode_chosen = true;
             Ok(json!(if next { "paragraph" } else { "character" }))
         }
-        "links.editOriginal" => open_link(app, p, false),
-        "links.reveal" => open_link(app, p, true),
         "links.findMissingDialog" => crate::dialogs::find_missing::open(app),
         "links.relinkExtensionDialog" => crate::dialogs::relink_forms::open_relink_extension(app, p),
         "links.searchChosenFolder" => {

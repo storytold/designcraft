@@ -21,6 +21,8 @@ mod guides;
 pub(crate) mod hidden_marks;
 mod ime;
 mod input;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod link_badges;
 mod locked_rows;
 pub(crate) mod marks;
 mod page_decor;
@@ -284,6 +286,11 @@ fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Pa
         return;
     }
     let status = link_statuses(app, ctx, doc);
+    // A graphic the clickable badges mark (modified, missing) shows that one and not this too.
+    #[cfg(not(target_arch = "wasm32"))]
+    let marked: std::collections::HashSet<u64> = link_badges::badges(app, xf, egui::Rect::EVERYTHING).iter().map(|b| b.asset).collect();
+    #[cfg(target_arch = "wasm32")]
+    let marked: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let clip = painter.clip_rect();
     let mut badges = Vec::new();
     for slot in &layout.slots {
@@ -297,8 +304,10 @@ fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Pa
             continue;
         }
         let slot_painter = painter.with_clip_rect(slot_clip);
-        for &(c, badge, col) in &badges {
-            draw_link_badge(&slot_painter, c, badge, col);
+        for &(c, badge, col, asset) in &badges {
+            if !marked.contains(&asset) {
+                draw_link_badge(&slot_painter, c, badge, col);
+            }
         }
     }
 }
@@ -414,6 +423,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         draw_frames(app, &painter, &xf, &doc, &layout);
         draw_text_wraps(app, &painter, &xf, &doc, &layout);
+        #[cfg(not(target_arch = "wasm32"))]
+        link_badges::draw(app, &painter, &xf, screen, &t);
         if app.ui.hidden_characters {
             draw_hidden_characters(app, &painter, &xf, &doc, &layout);
         }
@@ -458,8 +469,22 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     {
         crate::taskbar::show(app, &ui.ctx().clone(), r, screen);
     }
-    // Cursor.
-    if let Some(p) = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere) {
+    // Cursor. Over a link badge: a pointing hand and what a click does.
+    #[cfg(not(target_arch = "wasm32"))]
+    let over_badge = {
+        let badge = resp
+            .hover_pos()
+            .filter(|p| screen.contains(*p) && !elsewhere && !ui.input(|i| i.pointer.any_down()) && !context_menu_open(ui.ctx()))
+            .and_then(|p| link_badges::badge_at(app, &xf, screen, p));
+        if let Some(b) = badge {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            resp.clone().on_hover_text_at_pointer(crate::i18n::tr(&app.ui.language, link_badges::tip(b.state)));
+        }
+        badge.is_some()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let over_badge = false;
+    if !over_badge && let Some(p) = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere) {
         let c = pointer_cursor(app, ui, &xf, p);
         let c = locked_rows::lock_cursor(app, &resp, &xf, p, c);
         let c = table_cursor::cursor(app, c);

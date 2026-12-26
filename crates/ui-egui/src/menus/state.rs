@@ -33,9 +33,6 @@ fn ui_command_available(app: &DesignApp, id: &str) -> Option<bool> {
     if id == "app.inkManager" {
         return Some(app.session.active().is_some());
     }
-    if matches!(id, "links.editOriginal" | "links.reveal") {
-        return Some(app.services.open_path.is_some() && app.session.active().is_some());
-    }
     if id == "app.storyEditorTable" {
         return Some(crate::story_editor::visible(app));
     }
@@ -66,6 +63,12 @@ fn ui_command_available(app: &DesignApp, id: &str) -> Option<bool> {
 pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if let Some(available) = ui_command_available(app, id) {
         return available;
+    }
+    if id == crate::edit_original::EDIT_ORIGINAL {
+        return (app.services.launch.is_some() || app.services.open_path.is_some()) && app.session.active().is_some();
+    }
+    if id == crate::reveal::REVEAL {
+        return (app.services.reveal.is_some() || app.services.open_path.is_some()) && app.session.active().is_some();
     }
     if waits_for_ime(app, id) {
         return false;
@@ -379,6 +382,12 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     }
     if id == "view.goBack" || id == "view.goForward" {
         return crate::canvas::can_go_through_history(app, if id == "view.goBack" { -1 } else { 1 });
+    }
+    if id == crate::edit_original::EDIT_ORIGINAL || id == crate::edit_original::EDIT_WITH {
+        return crate::edit_original::available(app);
+    }
+    if id == crate::reveal::REVEAL {
+        return crate::reveal::available(app);
     }
     if ui_label(id).is_some() {
         return app.session.active().is_some() || id.starts_with("app.") || id.starts_with("window.") || id.starts_with("help.");

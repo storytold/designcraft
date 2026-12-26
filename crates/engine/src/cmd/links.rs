@@ -32,8 +32,15 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
 use crate::{EngineError, Result, Session};
 
+mod original;
+pub use original::{Original, Reveal, can_edit_original, originals, reveal_target};
+
+/// The most graphics or frames a call may name (`links.update {assets}`, `links.originalFiles
+/// {ids}`): more than any selection, and past it the call is an error rather than cut short.
+pub(crate) const MAX_NAMED: usize = 10_000;
+
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut v = vec![
         cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), autoEmbedded?: true (a bitmap of at most 48 KiB placed from disk, kept in the document while following its file; storage embedded, status the file's), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]", has_doc, |s, _| Ok(Value::Array(session_rows(s)?))),
         cmd!(
             "links.relink",
@@ -69,7 +76,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Update Link",
             ["Window", "Links"],
             None,
-            "{asset? | story?} — reload modified links from their files (all when neither); a linked text file is imported again into its story with the import options it was placed with, replacing edits made in the layout; an auto-embedded graphic is read again: still at most 48 KiB it stays auto-embedded, larger it links → {updated, warnings}",
+            "{asset? | assets?: [ids] (at most 10000) | story?} — reload modified links from their files (all when none is given; one undo step); a linked text file is imported again into its story with the import options it was placed with, replacing edits made in the layout; an auto-embedded graphic is read again: still at most 48 KiB it stays auto-embedded, larger it links → {updated, warnings}",
             has_doc,
             update
         ),
@@ -131,7 +138,9 @@ pub fn specs() -> Vec<CommandSpec> {
             st.bump_revision();
             Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
         }),
-    ]
+    ];
+    v.extend(original::specs());
+    v
 }
 
 fn asset_param(p: &Value, cmd: &str) -> Result<AssetId> {
@@ -719,7 +728,7 @@ fn linked_status(a: &Asset, document: Option<&Path>, checks: &mut ImageChecks) -
             let same = match checks.get(&key) {
                 Some((at, same)) if *at == now => *same,
                 _ => {
-                    let Ok(bytes) = crate::io::read_capped(&path, source.len) else { continue };
+                    let Ok(bytes) = crate::io::read_regular_capped(&path, source.len) else { continue };
                     let same = bytes.len() as u64 == source.len && holds(a, &bytes);
                     if settled(&now) {
                         checks.insert(key, (now, same));
@@ -843,7 +852,7 @@ fn image_status(
         {
             return if *same { ("ok", Some(now)) } else { ("modified", None) };
         }
-        let same = match crate::io::read_capped(&path, a.data.len()) {
+        let same = match crate::io::read_regular_capped(&path, a.data.len()) {
             Ok(b) => a.data.load().is_ok_and(|d| b == *d),
             Err(_) => return ("missing", None),
         };
@@ -956,7 +965,8 @@ pub(crate) fn settled(f: &Fingerprint) -> bool {
     }
 }
 
-/// Checked linked text files: path → (size and time, hash of the contents then).
+/// Checked linked text files: the file a link resolves to → (size and time, hash of the contents
+/// then).
 pub(crate) type TextChecks = std::collections::HashMap<String, (Fingerprint, String)>;
 
 /// Link status of a linked text file: `tooLarge` when it is the recorded size but over
@@ -980,7 +990,10 @@ pub(crate) fn text_status(l: &TextFileLink, checks: &mut TextChecks, document: O
         if l.mtime != 0 && now.mtime == l.mtime {
             return "ok";
         }
-        let hash = match checks.get(&l.path) {
+        // Remembered by the file the link resolves to, not the link's text: the same relative
+        // link in documents saved in different folders names different files.
+        let key = path.to_string_lossy().into_owned();
+        let hash = match checks.get(&key) {
             Some((at, hash)) if *at == now => hash.clone(),
             _ if now.size > MAX_TEXT_LINK_BYTES => return "tooLarge",
             _ => match read_text(&path) {
@@ -988,7 +1001,7 @@ pub(crate) fn text_status(l: &TextFileLink, checks: &mut TextChecks, document: O
                     let hash = fnv_hex(&b);
                     // The time from before the read: a change during it is seen next time.
                     if settled(&at) {
-                        checks.insert(l.path.clone(), (at, hash.clone()));
+                        checks.insert(key, (at, hash.clone()));
                     }
                     hash
                 }
@@ -1369,7 +1382,7 @@ fn read_text(path: impl AsRef<Path>) -> Result<(Vec<u8>, Fingerprint)> {
         return Err(too_large());
     }
     // At most one byte over the limit, in case the file grew since.
-    let b = crate::io::read_capped(path, MAX_TEXT_LINK_BYTES).map_err(err)?;
+    let b = crate::io::read_regular_capped(path, MAX_TEXT_LINK_BYTES).map_err(err)?;
     if b.len() as u64 > MAX_TEXT_LINK_BYTES {
         return Err(too_large());
     }
@@ -1412,7 +1425,7 @@ fn reload_capped(path: impl AsRef<Path>, cap: u64) -> Result<(Vec<u8>, (u32, u32
     if crate::io::file_metadata(path).is_some_and(|m| m.len() > cap) {
         return Err(bad("links", format!("{}: the linked file is larger than {} MB", path.display(), cap / (1024 * 1024))));
     }
-    let b = crate::io::read_capped(path, cap).map_err(|e| EngineError::Other(format!("{}: {e}", path.display())))?;
+    let b = crate::io::read_regular_capped(path, cap).map_err(|e| EngineError::Other(format!("{}: {e}", path.display())))?;
     if b.len() as u64 > cap {
         return Err(bad("links", format!("{}: the linked file is larger than {} MB", path.display(), cap / (1024 * 1024))));
     }
@@ -1748,7 +1761,8 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
     }
     let missing_only = p.get("missingOnly").and_then(Value::as_bool).unwrap_or(dir.is_some() && ext.is_none());
     let preserve = size::preserve_param(s, p);
-    let only: Option<Vec<u64>> = p.get("assets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect());
+    let only: Option<std::collections::HashSet<u64>> =
+        p.get("assets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect());
     let st = s.doc()?;
     let (d, document) = (&st.doc, st.path.as_deref().map(Path::new));
     let mut todo: Vec<(AssetId, std::path::PathBuf)> = Vec::new();
@@ -1822,6 +1836,19 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         designcraft_doc::asset_data::links_changed();
     }
     Ok(json!({"relinked": n, "notFound": not_found, "failed": failed}))
+}
+
+/// The ids a call lists under `key`, looked up in constant time: `None` when it lists none. Not a
+/// list of numbers, or longer than [`MAX_NAMED`], is an error.
+pub(crate) fn id_set(v: Option<&Value>, cmd: &str, key: &str) -> Result<Option<std::collections::HashSet<u64>>> {
+    let list = match v {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v.as_array().ok_or_else(|| bad(cmd, format!("{key} must be a list of ids")))?,
+    };
+    if list.len() > MAX_NAMED {
+        return Err(bad(cmd, format!("{key} lists more than {MAX_NAMED} ids")));
+    }
+    list.iter().map(|i| i.as_u64().ok_or_else(|| bad(cmd, format!("{key} must be numbers")))).collect::<Result<_>>().map(Some)
 }
 
 /// The most files one `links.relinkFiles` takes (a Links folder is rarely more than a few hundred).
@@ -2128,8 +2155,15 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let document = document.as_deref().map(Path::new);
     let LinkListChecks { text: checks, images, .. } = &mut s.link_checks;
-    let (only_asset, only_story) = (p.get("asset").and_then(Value::as_u64), story_param(p));
-    let all = only_asset.is_none() && only_story.is_none();
+    // A selector that is there but isn't an id is an error, never "all of them".
+    let selector = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| bad("links.update", format!("{key} must be a number"))),
+    };
+    let (only_asset, only_story) = (selector("asset")?, selector("story")?.map(StoryId));
+    let only_assets = id_set(p.get("assets"), "links.update", "assets")?;
+    let all = only_asset.is_none() && only_story.is_none() && only_assets.is_none();
+    let wanted = |id: u64| all || only_asset == Some(id) || only_assets.as_ref().is_some_and(|l| l.contains(&id));
     // A link craft-docpath refuses is missing, so it is never read or refreshed.
     let resolved = |link: &str| crate::io::document_path(link, document).ok();
     let texts: Vec<(StoryId, String, std::path::PathBuf)> = d
@@ -2144,12 +2178,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
     let mut fresh = Vec::new();
     // The files are asked here, not the check the open of the document started: until that is in,
     // it says `checking`, and Update would do nothing to a file the Links panel shows as changed.
-    for a in d
-        .assets
-        .values()
-        .filter(|a| (all || only_asset == Some(a.id.0)) && !a.is_icc_profile())
-        .filter(|a| image_status(a, document, images, None).0 == "modified")
-    {
+    for a in d.assets.values().filter(|a| wanted(a.id.0) && !a.is_icc_profile()).filter(|a| image_status(a, document, images, None).0 == "modified") {
         if let Some(at) = update_source(a, document) {
             fresh.push((a.id, relinked_asset(a, &at, document, true)?));
         }

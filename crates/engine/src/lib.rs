@@ -610,6 +610,10 @@ pub struct Prefs {
     /// Preferences › File Handling › Create Links When Placing Text and Spreadsheet Files: placed text files are
     /// linked (Links panel) unless `file.place` says otherwise.
     pub link_text_files: bool,
+    /// Preferences › File Handling › Update Modified Links When DesignCraft Comes Back to the
+    /// Front: the UI updates the modified graphics it finds when its window gains focus again.
+    /// Off by default, as in the reference app (its link badges show them instead).
+    pub auto_update_links: bool,
     /// Preferences › File Handling › Relink Preserves Image Dimensions: a relinked graphic keeps
     /// the old one's box (fitted inside it with a uniform scale) instead of its scale percentage.
     pub relink_preserves_dimensions: bool,
@@ -868,6 +872,7 @@ impl Default for Prefs {
             show_note_anchors: true,
             recovery_minutes: 0.5,
             link_text_files: false,
+            auto_update_links: false,
             relink_preserves_dimensions: true,
             relink_folder: RelinkFolder::Original,
             find_missing_links: FindMissingLinks::Auto,
