@@ -146,3 +146,6 @@ pub(crate) fn resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests;
