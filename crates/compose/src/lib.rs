@@ -1425,7 +1425,7 @@ pub struct FrameRows {
 }
 
 /// One frame of the thread, ready for composition.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FrameSpec {
     pub id: ItemId,
     /// Text area (inner space, after inset).
@@ -4482,7 +4482,7 @@ fn compose_run(
     // for the paragraphs before that one are never read: going back over a paragraph abandons the
     // pass.
     let plain = traced && reuse::plain(story, frames, opts, &named_labels, &deleted);
-    let (mut pass, start) = reuse::Pass::new(before, story, plain, reuse::Start { pi, cur, list_counter, info }, &mut out, &mut styles_tab);
+    let (mut pass, start) = reuse::Pass::new(before, (story, frames), plain, reuse::Start { pi, cur, list_counter, info }, &mut out, &mut styles_tab);
     (pi, cur, list_counter, info) = (start.pi, start.cur, start.list_counter, start.info);
     snaps.extend((0..pi).map(|_| Snapshot::take(&out, &cur, &list_counter)));
     note_snaps.resize(pi, (notes.num, notes.key, 0));
@@ -4909,7 +4909,7 @@ fn compose_run(
         cur.pending += if spans_in_current_frame || ends_split { pp.space_after.max(pp.span_space_after) } else { pp.space_after };
         pi += 1;
     }
-    pass.trace(reuse::plain_end(&span_paras, &split_paras, &boxes), &snaps, info).map(|trace| {
+    pass.trace(reuse::plain_end(&span_paras, &split_paras, &boxes), &snaps, info, frames).map(|trace| {
         let out = finish_composition(FinishInput {
             doc,
             story,
