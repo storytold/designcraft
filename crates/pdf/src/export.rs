@@ -62,6 +62,31 @@ impl std::hash::Hasher for ConstantImageHasher {
     fn write(&mut self, _: &[u8]) {}
 }
 
+/// An amount of work or memory an export may still spend, in bytes.
+pub(crate) struct Budget(u64);
+
+impl Budget {
+    pub(crate) const fn new(bytes: u64) -> Self {
+        Budget(bytes)
+    }
+
+    /// Spend `bytes`; `false` (and nothing spent) when that is more than is left.
+    pub(crate) fn take(&mut self, bytes: u64) -> bool {
+        match self.0.checked_sub(bytes) {
+            Some(left) => {
+                self.0 = left;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Return `bytes` taken with [`Budget::take`] that were not used after all.
+    pub(crate) fn give_back(&mut self, bytes: u64) {
+        self.0 = self.0.saturating_add(bytes);
+    }
+}
+
 /// An asset's bytes for this export, its name, and whether they are its preview standing in
 /// for an unavailable linked file.
 pub(crate) type Output = (Arc<Vec<u8>>, String, bool);
@@ -90,6 +115,13 @@ pub(crate) struct Exporter<'a> {
     // Immutable export options (including rgb_only) make bytes the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
+    /// Decoded CMYK TIFF/PSD bytes this export may still read in: each distinct image's samples
+    /// stay alive in the finished page (the cache and the PDF writer hold them), so the sum of
+    /// many compressed images is bounded as one, not only each by its own decode limit.
+    cmyk_decode: Budget,
+    /// Font bytes this export may still copy into the PDF writer: it copies a whole font file for
+    /// every face it embeds, and a variable font's every distinct setting is a face of its own.
+    pub(crate) font_copy: Budget,
     #[cfg(test)]
     image_conversions: usize,
     /// Placed PDFs (embedded as vector pages) and their page counts.

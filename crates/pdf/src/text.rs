@@ -196,25 +196,40 @@ impl Exporter<'_> {
     /// The subset for one spelling mode. All Caps can map a lowercase source to the same glyph
     /// an ordinary run maps to lowercase; separate subsets keep each ToUnicode map unambiguous.
     pub(crate) fn font(&mut self, face: &FontFace, all_caps: bool) -> Option<Font> {
-        self.fonts
-            .entry((face.id(), all_caps))
-            .or_insert_with(|| {
-                // Keep the existing outline fallback and warning when embedding fails.
-                let variations = face.is_variable().then_some(face.coords.as_slice());
-                // Krilla deduplicates Font handles by SFNT metadata, including data length.
-                // Legal zero padding after the tables gives All Caps a distinct subset identity
-                // without changing a glyph, metric or name.
-                let padded = all_caps.then(|| {
-                    let mut data = face.data().to_vec();
-                    data.extend_from_slice(&[0; 4]);
-                    data
-                });
-                let data = padded.as_deref().unwrap_or_else(|| face.data());
-                craft_pdf::write::font(data, face.index(), variations)
-                    .inspect_err(|error| log::warn!("PDF font `{} {}` could not be embedded: {error}", face.family, face.style))
-                    .ok()
-            })
-            .clone()
+        let key = (face.id(), all_caps);
+        if let Some(font) = self.fonts.get(&key) {
+            return font.clone();
+        }
+        // The writer copies the whole font file for each face (a variable font's every setting is
+        // one), so the copies are bounded as a whole: past it the face is drawn as outlines.
+        let copy = u64::try_from(face.data().len()).unwrap_or(u64::MAX).saturating_add(if all_caps { 4 } else { 0 });
+        let font = if self.font_copy.take(copy) {
+            // Keep the existing outline fallback and warning when embedding fails.
+            let variations = face.is_variable().then_some(face.coords.as_slice());
+            // Krilla deduplicates Font handles by SFNT metadata, including data length.
+            // Legal zero padding after the tables gives All Caps a distinct subset identity
+            // without changing a glyph, metric or name.
+            let padded = all_caps.then(|| {
+                let mut data = face.data().to_vec();
+                data.extend_from_slice(&[0; 4]);
+                data
+            });
+            let data = padded.as_deref().unwrap_or_else(|| face.data());
+            let embedded = craft_pdf::write::font(data, face.index(), variations)
+                .inspect_err(|error| log::warn!("PDF font `{} {}` could not be embedded: {error}", face.family, face.style))
+                .ok();
+            if embedded.is_none() {
+                // The writer kept no copy of the file, so the allowance it took is still there.
+                self.font_copy.give_back(copy);
+                self.warn(format!("font `{} {}` could not be embedded; its text was drawn as outlines", face.family, face.style));
+            }
+            embedded
+        } else {
+            self.warn(format!("font `{} {}` is drawn as outlines: the export's font memory budget is used up", face.family, face.style));
+            None
+        };
+        self.fonts.insert(key, font.clone());
+        font
     }
 
     fn reverse_cmap(&mut self, face: &FontFace) -> Arc<HashMap<u32, char>> {
@@ -695,7 +710,7 @@ impl Exporter<'_> {
         } else if let Some(font) = self.font(&face, st.all_caps) {
             self.text_run(s, glyphs, story, st.all_caps, font, origin, size, hs, tan, fill, stroke, weight);
         } else {
-            self.warn(format!("font `{} {}` could not be embedded; its text was drawn as outlines", face.family, face.style));
+            // `font` has already warned, once for the face, whichever way it was refused.
             self.paint_outlines(s, &glyph_outlines(glyphs, size, tan), origin, fill, stroke, weight);
         }
         if clipped {
@@ -794,8 +809,23 @@ impl Exporter<'_> {
     /// One line of plain text in the bundled UI face (page information mark).
     pub(crate) fn plain_text(&mut self, s: &mut Surface, text: &str, at: (f64, f64), size: f64, color: krilla::color::Color) {
         let face = FontDb::global().face(designcraft_fonts::FALLBACK_FAMILY, "Regular");
-        let Some(font) = self.font(&face, false) else { return };
         let shaped = designcraft_fonts::shape(&face, text, &[], |c| c);
+        let Some(font) = self.font(&face, false) else {
+            // The font budget is used up (or the writer can't embed the face): draw the mark as
+            // outlines, as `run` does for document text. `font` has already warned.
+            let db = FontDb::global();
+            let k = size / face.upem;
+            let mut outlines = BezPath::new();
+            let mut x = 0.0;
+            for g in &shaped {
+                let mut o = (*db.outline(&face, g.gid)).clone();
+                o.apply_affine(Affine::translate((x + f64::from(g.x_offset) * k, -f64::from(g.y_offset) * k)) * Affine::scale(k));
+                outlines.extend(o.iter());
+                x += f64::from(g.x_advance) * k;
+            }
+            self.paint_outlines(s, &outlines, Affine::translate(at), Some(color.into()), None, 0.0);
+            return;
+        };
         let upem = face.upem as f32;
         let glyphs: Vec<KrillaGlyph> = shaped
             .iter()
