@@ -45,18 +45,29 @@ fn ranges(st: &Story, mark: ChangeMark) -> Vec<std::ops::Range<usize>> {
     v
 }
 
-/// Accept (or reject) every change in `sid`.
-fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) -> usize {
+/// Accept (or reject) every change in `sid`: in its own text unless `notes_only`, and in its endnotes. Text taken out of
+/// an endnote is added to `taken` (story, endnote id, range in the endnote's text), so the caller can keep a caret in the
+/// endnote frame where it was in its endnote.
+fn resolve(
+    d: &mut Document,
+    sel: &mut Selection,
+    sid: StoryId,
+    accept: bool,
+    notes_only: bool,
+    taken: &mut Vec<(StoryId, u64, std::ops::Range<usize>)>,
+) -> usize {
     let (remove, keep) = if accept { (ChangeMark::Deleted, ChangeMark::Inserted) } else { (ChangeMark::Inserted, ChangeMark::Deleted) };
-    let (removed, keep_count) = {
+    let (removed, keep_count) = if notes_only {
+        (Vec::new(), 0)
+    } else {
         let st = match d.story(sid) {
             Some(st) => st,
             None => return 0,
         };
         (ranges(st, remove), ranges(st, keep).len())
     };
-    let n = removed.len() + keep_count;
-    if let Some(st) = d.story_mut(sid) {
+    let mut n = removed.len() + keep_count;
+    if let Some(st) = d.story_mut(sid).filter(|_| !notes_only) {
         for r in &removed {
             st.delete(r.clone());
         }
@@ -71,6 +82,24 @@ fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) ->
         super::notes::follow_delete(sel, sid, r.clone());
         d.adjust_text_ranges(sid, r, 0);
     }
+    // The story's endnotes keep their text apart from it; their changes (typed in the endnote frame with Track
+    // Changes on) resolve with the story's.
+    let marked: Vec<u64> = d
+        .story(sid)
+        .map_or_else(Vec::new, |st| st.endnotes.iter().filter(|e| e.text.runs().any(|(_, f)| f.over.change.is_some())).map(|e| e.id).collect());
+    for id in marked {
+        if let Some(note) = d.story_mut(sid).and_then(|st| st.endnote_mut(id)) {
+            let t = &mut note.text;
+            let removed = ranges(t, remove);
+            n += removed.len() + ranges(t, keep).len();
+            taken.extend(removed.iter().map(|r| (sid, id, r.clone())));
+            for r in removed {
+                t.delete(r);
+            }
+            let len = t.len();
+            t.format_chars(0..len, |f| f.over.change = None);
+        }
+    }
     n
 }
 
@@ -79,7 +108,7 @@ fn one(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
     let id = if accept { "changes.accept" } else { "changes.reject" };
     let sid = p.get("story").and_then(Value::as_u64).map(StoryId).ok_or_else(|| super::bad(id, "`story` required"))?;
     let start = p.get("start").and_then(Value::as_u64).ok_or_else(|| super::bad(id, "`start` required"))? as usize;
-    s.edit(|d, sel| {
+    s.edit_noting(|d, sel, frame_edits| {
         let (r, mark) = {
             let st = d.story(sid).ok_or_else(|| super::bad(id, "no such story"))?;
             st.runs()
@@ -97,6 +126,11 @@ fn one(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
             }
         }
         if delete {
+            // In the endnote frame the removed range places the edit: the caret, moved by the removal, doesn't end new
+            // text there.
+            if d.endnote_story == Some(sid) {
+                *frame_edits = Some(vec![designcraft_doc::TextEdit { old: r.clone(), new_len: 0, as_stored: true }]);
+            }
             super::notes::follow_delete(sel, sid, r.clone());
             d.adjust_text_ranges(sid, r.clone(), 0);
         }
@@ -110,6 +144,7 @@ fn one(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
         }
         Ok(json!({"start": r.start, "end": r.end}))
     })
+    .map(|(r, _)| r)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -163,14 +198,47 @@ pub fn specs() -> Vec<CommandSpec> {
 fn all(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
     let only = p.get("story").and_then(Value::as_u64).map(StoryId);
     s.edit(|d, sel| {
-        let ids: Vec<StoryId> = d.stories.keys().copied().filter(|id| only.is_none_or(|o| o == *id)).collect();
+        // The endnote frame is generated from the endnotes, so its changes are theirs: it isn't resolved (or counted) on
+        // its own, and Accept or Reject All in it resolves the endnotes it shows.
+        let frame = d.endnote_story;
+        let notes_only = only.is_some() && only == frame;
+        let ids: Vec<StoryId> = d.stories.keys().copied().filter(|id| Some(*id) != frame && (notes_only || only.is_none_or(|o| o == *id))).collect();
+        // A caret in the endnote frame, as which endnote it is in and where in it: the frame is rebuilt from the
+        // endnotes, and an endnote resolving takes out, or a body reference taken out with its endnote, moves the
+        // others and can renumber them, so a position in the frame alone would point at other text.
+        let spans = d.endnote_frame_spans();
+        let in_frame = sel.text.filter(|t| t.cell.is_none() && Some(t.story) == frame);
+        let place = |x: usize| spans.iter().position(|(_, _, r)| r.start <= x && x <= r.end).map(|k| (k, x - spans[k].2.start));
+        let caret = in_frame.map(|t| (place(t.anchor), place(t.focus)));
+        let mut taken = Vec::new();
         let mut n = 0;
         for id in ids {
-            n += resolve(d, sel, id, accept);
+            n += resolve(d, sel, id, accept, notes_only, &mut taken);
         }
-        // A body-text edit must not clamp a cell or note caret against the body length.
+        if let (Some(f), Some((anchor, focus))) = (frame, caret) {
+            let listed = d.endnote_text(f).len();
+            // Where a place in an endnote is in the rebuilt frame: the endnote text taken out before it moves it back;
+            // an endnote taken out sends it to the start of the next endnote that stays, or the end of the frame.
+            let back = |was: Option<(usize, usize)>, x: usize| -> usize {
+                let Some((k, off)) = was else { return x.min(listed) };
+                let (owner, id, _) = spans[k];
+                let gone: usize =
+                    taken.iter().filter(|(o, e, _)| (*o, *e) == (owner, id)).map(|(_, _, r)| off.min(r.end).saturating_sub(r.start.min(off))).sum();
+                match d.endnote_frame_span(owner, id) {
+                    Some(r) => r.start + (off - gone).min(r.len()),
+                    None => spans[k + 1..].iter().find_map(|(o, e, _)| d.endnote_frame_span(*o, *e)).map_or(listed, |r| r.start),
+                }
+            };
+            if let Some(t) = &mut sel.text {
+                t.anchor = back(anchor, t.anchor);
+                t.focus = back(focus, t.focus);
+            }
+        }
+        // A body-text edit must not clamp a cell or note caret against the body length; a caret in the endnote frame is
+        // placed in the frame as it will be rebuilt, above.
         if let Some(t) = &mut sel.text
             && t.cell.is_none()
+            && Some(t.story) != frame
             && let Some(st) = d.story(t.story)
         {
             t.anchor = t.anchor.min(st.len());

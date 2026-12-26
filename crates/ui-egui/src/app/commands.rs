@@ -2,6 +2,29 @@ use super::clipboard::PASTES;
 use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
 
 impl DesignApp {
+    /// Warnings a command's successful result carries for the user: on the status line (or in an alert).
+    fn show_result_warnings(&mut self, id: &str, r: &Result<Value, String>) {
+        // The file was written, but the Book could not record its table of contents as current.
+        if let Ok(v) = r
+            && let Some(warning) = v.get("bookTocWarning").and_then(Value::as_str)
+        {
+            let file = self.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
+            if self.quitting.is_none() {
+                self.show_warnings("Book Table of Contents", &file, &json!({"warnings": [warning]}));
+            } else {
+                self.status(format!("{file}: {warning}"));
+            }
+        }
+        // Insert Endnote with no room in the endnote frame for the new endnote: the caret stayed in the body, so the
+        // live region says why as well.
+        if id == "endnote.insert"
+            && let Ok(v) = r
+            && let Some(warning) = v.get("warning").and_then(Value::as_str)
+        {
+            self.status_announced(crate::i18n::tr(&self.ui.language, warning).to_string());
+        }
+    }
+
     /// Button actions a copy, duplicate or paste left out, because their targets did not come along,
     /// go to the status bar, after any status the result handling wrote. The status line was emptied
     /// before that handling ran; when it wrote nothing, `status_before` comes back.
@@ -106,17 +129,7 @@ impl DesignApp {
                 self.settle_pdf_export_name();
             }
         }
-        // The file was written, but the Book could not record its table of contents as current.
-        if let Ok(v) = &r
-            && let Some(warning) = v.get("bookTocWarning").and_then(Value::as_str)
-        {
-            let file = self.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
-            if self.quitting.is_none() {
-                self.show_warnings("Book Table of Contents", &file, &json!({"warnings": [warning]}));
-            } else {
-                self.status(format!("{file}: {warning}"));
-            }
-        }
+        self.show_result_warnings(id, &r);
         if matches!(id, "toc.generate" | "toc.update") && r.as_ref().is_ok_and(|v| v["pendingSave"] == true) {
             let page = self.session.active().and_then(|st| {
                 let toc = st.doc.tocs.iter().find(|t| t.scope == designcraft_doc::TocScope::EntireBook)?;
