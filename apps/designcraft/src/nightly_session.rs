@@ -69,6 +69,73 @@ pub fn finish_once(shared: &Shared, unclean_notice_shown: bool) {
     }
 }
 
+// Linux closes the lease on exec. Reserve the record for the same process
+// until it reacquires the lock. The proc inode distinguishes reused PIDs.
+#[cfg(target_os = "linux")]
+mod handoff {
+    use super::{File, Path, RECORD, Read, Session, io, regular_or_missing, write_record};
+    use std::os::unix::fs::MetadataExt as _;
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Retry {
+        pid: u32,
+        inode: u64,
+        previous_unclean: bool,
+    }
+
+    fn inode(pid: u32) -> io::Result<u64> {
+        Ok(std::fs::metadata(format!("/proc/{pid}"))?.ino())
+    }
+
+    pub(super) fn reserve(watch: &mut Session) -> io::Result<()> {
+        let pid = std::process::id();
+        let retry = Retry { pid, inode: inode(pid)?, previous_unclean: watch.previous_unclean };
+        regular_or_missing(&watch.path)?;
+        watch.verify_record()?;
+        let mut record: serde_json::Value = serde_json::from_slice(&watch.own_record)?;
+        record["display_retry"] = serde_json::to_value(retry)?;
+        let bytes = serde_json::to_vec(&record)?;
+        let root = watch.path.parent().ok_or_else(|| io::Error::other("missing Nightly root"))?;
+        write_record(root, RECORD, &bytes)?;
+        watch.own_record = bytes;
+        Ok(())
+    }
+
+    pub(super) enum Claim {
+        Other,
+        Resume(bool),
+        Normal,
+    }
+
+    pub(super) fn claim(path: &Path) -> Claim {
+        let read = || -> Option<Retry> {
+            if !regular_or_missing(path).ok()? {
+                return None;
+            }
+            let record: serde_json::Value = serde_json::from_reader(File::open(path).ok()?.take(4096)).ok()?;
+            serde_json::from_value(record.get("display_retry")?.clone()).ok()
+        };
+        match read() {
+            Some(r) if inode(r.pid).ok() == Some(r.inode) => {
+                if r.pid == std::process::id() {
+                    Claim::Resume(r.previous_unclean)
+                } else {
+                    Claim::Other
+                }
+            }
+            _ => Claim::Normal,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn reserve_retry(shared: &Shared) -> io::Result<()> {
+    if let Some(watch) = shared.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        handoff::reserve(watch)?;
+    }
+    Ok(())
+}
+
 impl Session {
     /// The warning belongs to this window: a busy secondary has no health-record coverage,
     /// while Stable and a lease-owning Nightly window preserve their existing result.
@@ -88,13 +155,28 @@ impl Session {
         let lease_path = root.join(LEASE);
         regular_or_missing(&lease_path)?;
         let lease = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lease_path)?;
+        let path = root.join(RECORD);
+        #[cfg(target_os = "linux")]
+        let resuming = match handoff::claim(&path) {
+            handoff::Claim::Other => return Ok(None),
+            handoff::Claim::Resume(_) => true,
+            handoff::Claim::Normal => false,
+        };
         match lease.try_lock() {
+            // A contender may briefly hold the lock while it checks our reservation.
+            #[cfg(target_os = "linux")]
+            Err(std::fs::TryLockError::WouldBlock) if resuming => lease.lock()?,
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
         }
-        let path = root.join(RECORD);
         let previous_unclean = regular_or_missing(&path)?;
+        #[cfg(target_os = "linux")]
+        let previous_unclean = match handoff::claim(&path) {
+            handoff::Claim::Other => return Ok(None),
+            handoff::Claim::Resume(previous) => previous,
+            handoff::Claim::Normal => previous_unclean,
+        };
         let own_record = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "channel": "nightly-v1",
@@ -125,12 +207,17 @@ impl Session {
         if !regular_or_missing(&self.path)? {
             return Ok(());
         }
+        self.verify_record()?;
+        std::fs::remove_file(&self.path)
+    }
+
+    fn verify_record(&self) -> io::Result<()> {
         let mut current = Vec::new();
         File::open(&self.path)?.take(self.own_record.len() as u64 + 1).read_to_end(&mut current)?;
         if current != self.own_record {
             return Err(io::Error::other("Nightly session state changed; leaving it intact"));
         }
-        std::fs::remove_file(&self.path)
+        Ok(())
     }
 }
 
@@ -158,6 +245,43 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn display_retry_preserves_only_an_earlier_interruption() {
+        for interrupted in [false, true] {
+            let fixture = Fixture::new();
+            let begin = || Session::begin(Some(&fixture.0), "nightly", None).unwrap().unwrap();
+            if interrupted {
+                drop(begin());
+            }
+            let first = shared_with(Some(begin()));
+            reserve_retry(&first).unwrap();
+            drop(first);
+            let next = begin();
+            assert_eq!(next.previous_unclean(), interrupted);
+            next.complete().unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn concurrent_launch_cannot_take_a_live_display_retry() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join(RECORD);
+        // A live process other than this test owns the gap between exec and lock acquisition.
+        let mut child = std::process::Command::new("cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        use std::os::unix::fs::MetadataExt as _;
+        let inode = std::fs::metadata(format!("/proc/{pid}")).unwrap().ino();
+        let record = serde_json::json!({"display_retry": {"pid": pid, "inode": inode, "previous_unclean": false}}).to_string();
+        std::fs::write(&path, &record).unwrap();
+        let begin = || Session::begin(Some(&fixture.0), "nightly", None).unwrap();
+        assert!(begin().is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
+        child.wait().unwrap();
+        assert!(begin().unwrap().previous_unclean(), "a dead owner must not block recovery");
     }
 
     #[test]
