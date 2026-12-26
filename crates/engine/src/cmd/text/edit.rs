@@ -478,9 +478,13 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         let start = if word { prev_word(text, r.start) } else { prev_code_point(text, r.start) };
         start..r.start
     };
+    if r.is_empty() {
+        // Backspace at the start of the story or Delete at its end: the document is not edited, so there is no undo step.
+        return ok();
+    }
     let r = with_break_pair(text, r);
     let kept = keep_table_return(text, r.clone());
-    if kept.is_empty() && !r.is_empty() {
+    if kept.is_empty() {
         // Only that return was to go: the caret steps over it. The document is not edited, so there is no undo step.
         let pos = if forward && t.range().is_empty() { r.end } else { r.start };
         let st = s.doc_mut()?;
@@ -1223,5 +1227,38 @@ mod table_return_tests {
         s.execute("text.select", &json!({"story": sid.0, "anchor": after - 1, "focus": after - 1})).unwrap();
         s.execute("text.delete", &json!({"forward": true, "word": true})).unwrap();
         assert_eq!(text(&s), before.replace("CDEFGH", ""));
+    }
+}
+
+#[cfg(test)]
+mod delete_nothing_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    /// Backspace at the start of a story and Delete at its end have nothing to delete: no undo step, and redo stays.
+    #[test]
+    fn deleting_nothing_keeps_the_document_and_redo() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let story = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "AB"})).unwrap()["story"].clone();
+        s.execute("text.select", &json!({"story": story, "anchor": 2, "focus": 2})).unwrap();
+        s.execute("text.insert", &json!({"text": "C"})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        for tracking in [false, true] {
+            // Set directly: the command would be an undo step of its own and drop the redo.
+            std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).settings.track_changes = tracking;
+            for (at, forward) in [(0, false), (2, true)] {
+                for word in [false, true] {
+                    s.execute("text.select", &json!({"story": story, "anchor": at, "focus": at})).unwrap();
+                    let st = s.doc().unwrap();
+                    let (doc, undo, caret) = (st.doc.clone(), st.history.undo.len(), st.selection.text);
+                    s.execute("text.delete", &json!({"forward": forward, "word": word})).unwrap();
+                    let st = s.doc().unwrap();
+                    assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "at {at}, tracking {tracking}, word {word}");
+                    assert_eq!((st.history.undo.len(), st.history.redo.len(), st.selection.text), (undo, 1, caret));
+                }
+            }
+        }
     }
 }
