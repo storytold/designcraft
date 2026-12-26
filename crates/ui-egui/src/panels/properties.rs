@@ -2,6 +2,8 @@
 //! sections per selection state — `plan/indesign/11-observed-ui.md` §4.1) and small
 //! single-purpose panels (Stroke, Character, Paragraph, Text Wrap, Align, Links, Info).
 
+use craft_ui_widgets::contract::Show as _;
+use craft_ui_widgets::display::{Shade, Text};
 use designcraft_doc::{Align, Arrowhead, Cap, Join, StrokeAlign, StrokeType};
 use designcraft_geom::corners::CornerShape;
 use designcraft_geom::{Unit, units};
@@ -128,9 +130,8 @@ fn selection_title(app: &DesignApp, info: &Option<SelInfo>) -> String {
 }
 
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
     if app.session.active().is_none() {
-        crate::rtl::label(ui, egui::RichText::new(crate::i18n::tr(&app.ui.language, "No document open")).color(t.text_dim));
+        Text::new(crate::i18n::tr(&app.ui.language, "No document open").to_owned()).shade(Shade::Muted).show(ui);
         return;
     }
     ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
