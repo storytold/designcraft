@@ -22,6 +22,27 @@ pub fn status_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::status_bar(app, ui);
 }
 
+/// The full tab order `full` with the visible documents reordered so `moved` sits before `before`
+/// (or at the end when `before` is `None`), keeping the detached document's slot in `full`. Uids not
+/// in `full` are ignored.
+pub(super) fn reorder_uids(full: &[u64], detached: Option<u64>, moved: &[u64], before: Option<u64>) -> Vec<u64> {
+    let visible_full: Vec<u64> = full.iter().copied().filter(|u| Some(*u) != detached).collect();
+    let moved: Vec<u64> = moved.iter().copied().filter(|u| visible_full.contains(u)).collect();
+    let mut visible: Vec<u64> = visible_full.iter().copied().filter(|u| !moved.contains(u)).collect();
+    let at = before.and_then(|b| visible.iter().position(|u| *u == b)).unwrap_or(visible.len());
+    for (n, uid) in moved.iter().enumerate() {
+        let pos = (at + n).min(visible.len());
+        visible.insert(pos, *uid);
+    }
+    if let Some(uid) = detached
+        && let Some(old) = full.iter().position(|u| *u == uid)
+    {
+        let pos = old.min(visible.len());
+        visible.insert(pos, uid);
+    }
+    visible
+}
+
 /// The document tabs and the status bar on the framework's components: the same commands, the same page box and
 /// Preflight menu, and the same refusal to run anything for a click that a longer press turns into something else.
 mod framework {
@@ -53,10 +74,13 @@ mod framework {
         let zoom = app.view().map(|v| v.zoom).unwrap_or(1.0);
         let active = app.session.active_index();
         let docs: Vec<(u64, String, bool)> = app.session.documents().iter().map(|d| (d.uid, d.title(), d.is_dirty())).collect();
+        let detached = app.detached;
         let preview = app.ui.screen_mode == crate::ScreenMode::Preview;
+        // The main strip lists every open document except the one hosted by the second window.
         let tabs: Vec<DocumentTab<u64>> = docs
             .iter()
             .enumerate()
+            .filter(|(_, (uid, ..))| Some(*uid) != detached)
             .map(|(i, (uid, title, dirty))| {
                 // The view-mode suffix only in Preview (InDesign shows its GPU mode there).
                 let suffix = if Some(i) == active && preview { " [Preview]" } else { "" };
@@ -64,14 +88,14 @@ mod framework {
                 DocumentTab::new(*uid, label).modified(*dirty).close_label(format!("{} {title}", tr("Close")))
             })
             .collect();
-        let selected = active.and_then(|i| docs.get(i)).map(|d| d.0);
+        let selected = active.and_then(|i| docs.get(i)).map(|d| d.0).filter(|uid| Some(*uid) != detached);
         // The strip's band: the framework's `TabStrip` has no look of its own ("its row is as high as its tabs"), so the
         // host paints it, as main's own code did with the tab-strip colour and a rule along its bottom edge. A `Frame`
         // paints its fill behind what it shows and takes no margin of its own here, so the band is exactly the strip's
         // height and the tabs sit in it rather than below it.
         let t = crate::theme::Tokens::get(ui.ctx());
         let band = egui::Frame::NONE.fill(t.tab_strip).show(ui, |ui| {
-            let mut strip = DocumentTabs::new(tr("Documents"), &tabs);
+            let mut strip = DocumentTabs::new(tr("Documents"), &tabs).reorderable(true).tear_off(true);
             if let Some(uid) = selected {
                 strip = strip.selected(uid);
             }
@@ -80,6 +104,7 @@ mod framework {
         let events = band.inner;
         // The rule along the band's bottom edge, in the border colour, as main's strip had it.
         ui.painter().line_segment([band.response.rect.left_bottom(), band.response.rect.right_bottom()], egui::Stroke::new(1.0, t.border));
+        let full: Vec<u64> = docs.iter().map(|d| d.0).collect();
         let index_of = |uid: u64| docs.iter().position(|d| d.0 == uid);
         for event in events {
             match event {
@@ -92,6 +117,19 @@ mod framework {
                 DocumentTabsEvent::CloseRequested(uid) => {
                     if let Some(i) = index_of(uid) {
                         crate::menus::close_document(app, Some(i));
+                    }
+                }
+                DocumentTabsEvent::Reordered { documents, before, .. } => {
+                    let order = super::reorder_uids(&full, detached, &documents, before);
+                    if let Err(e) = app.run("file.reorder", json!({"order": order})) {
+                        app.status(e);
+                    }
+                }
+                DocumentTabsEvent::TornOff { documents, .. } => {
+                    if let Some(uid) = documents.first().copied()
+                        && let Err(e) = app.run("window.detachDocument", json!({"uid": uid}))
+                    {
+                        app.status(e);
                     }
                 }
                 _ => {}

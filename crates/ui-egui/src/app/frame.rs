@@ -250,7 +250,8 @@ impl DesignApp {
         } else {
             self.switch_pane(0);
             // With a second window, the main one takes the focus back when clicked.
-            if !self.second_window || (ui.input(|i| i.pointer.any_pressed()) && ui.ui_contains_pointer()) {
+            let other_window = self.second_window || self.detached.is_some();
+            if !other_window || (ui.input(|i| i.pointer.any_pressed()) && ui.ui_contains_pointer()) {
                 self.focus_pane = 0;
             }
             canvas::show(self, ui);
