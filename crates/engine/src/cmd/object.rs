@@ -3201,6 +3201,117 @@ fn set_layer_deep(it: &mut Item, l: designcraft_doc::LayerId, depth: usize) {
     }
 }
 
+/// The top-level objects `ids` of `src` from back to front by layer, each layer's objects in the order given: what comes
+/// in from several layers and lands on one keeps its stacking.
+pub(crate) fn by_layer(src: &Document, mut ids: Vec<ItemId>) -> Vec<ItemId> {
+    ids.sort_by_key(|id| src.item(*id).map_or(0, |it| src.layer_rank(it.layer)));
+    ids
+}
+
+/// Put the objects `ids`, just copied in, on `layer`, with their group members and the objects anchored in their text.
+/// A copy keeps the layer id it had in its source, which names an unrelated layer here (maybe a locked one).
+pub(crate) fn put_on_layer(d: &mut Document, ids: &[ItemId], layer: designcraft_doc::LayerId) {
+    let mut stories = Vec::new();
+    for id in ids {
+        if let Some(it) = d.item_mut(*id) {
+            put_item_on_layer(it, layer, &mut stories);
+        }
+    }
+    put_stories_on_layer(d, stories, layer);
+}
+
+/// [`put_on_layer`] for copies that are not in `d` yet; their stories are.
+pub(super) fn put_copies_on_layer(d: &mut Document, copies: &mut [Item], layer: designcraft_doc::LayerId) {
+    let mut stories = Vec::new();
+    for it in copies {
+        put_item_on_layer(it, layer, &mut stories);
+    }
+    put_stories_on_layer(d, stories, layer);
+}
+
+/// [`put_on_layer`] for the objects anchored in `text`, which is not in `d` yet; the stories of its text frames are.
+pub(crate) fn put_text_on_layer(d: &mut Document, text: &mut designcraft_doc::Story, layer: designcraft_doc::LayerId) {
+    let mut stories = Vec::new();
+    text.for_each_anchored_item_mut(&mut |it| put_item_on_layer(it, layer, &mut stories));
+    put_stories_on_layer(d, stories, layer);
+}
+
+/// `it` and its group members on `layer`; `stories` takes the stories of the text frames in it.
+fn put_item_on_layer(it: &mut Item, layer: designcraft_doc::LayerId, stories: &mut Vec<StoryId>) {
+    set_layer_deep(it, layer, 0);
+    it.walk(&mut |i| stories.extend(i.text_frame().map(|tf| tf.story)));
+}
+
+/// Put the objects anchored in `stories` on `layer`, and those anchored in the text of these in turn.
+fn put_stories_on_layer(d: &mut Document, mut stories: Vec<StoryId>, layer: designcraft_doc::LayerId) {
+    let mut seen = std::collections::HashSet::new();
+    while let Some(sid) = stories.pop() {
+        if seen.insert(sid)
+            && let Some(st) = d.story_mut(sid)
+        {
+            st.for_each_anchored_item_mut(&mut |it| put_item_on_layer(it, layer, &mut stories));
+        }
+    }
+}
+
+/// The layer of the frame that shows the text selection `t` (its start), which what is pasted there belongs on.
+pub(crate) fn text_layer(s: &Session, t: &TextSel) -> Result<designcraft_doc::LayerId> {
+    Ok(frame_layer(&s.doc()?.doc, text_selection_frames(s, t).first().copied()))
+}
+
+/// Put the objects anchored in the cells `landed` (row, column), which a paste just wrote into table `table` of `story`,
+/// on the layer of the frame that shows their cell: one paste can fill cells in several frames, on different layers.
+/// Cells that no frame shows yet go with the last frame, where the story goes on.
+pub(crate) fn put_cells_on_layers(
+    d: &mut Document,
+    cache: &designcraft_compose::Cache,
+    story: StoryId,
+    table: u64,
+    landed: impl IntoIterator<Item = (usize, usize)>,
+) {
+    let Some(st) = d.story(story) else { return };
+    let Some(t) = st.find_table(table) else { return };
+    // Most pastes hold no objects: these need no layout.
+    let mut landed: Vec<(usize, usize)> =
+        landed.into_iter().filter(|&(r, c)| t.cell(r, c).is_some_and(|cell| cell.text.has_anchored_items())).collect();
+    if landed.is_empty() {
+        return;
+    }
+    let owners = t.owners();
+    landed.retain(|&(r, c)| owners.get(r * t.ncols() + c) == Some(&(r, c)));
+    let cs = cache.get(d, story, None);
+    let frames = designcraft_compose::cell_frames(&cs, table);
+    let cells: Vec<_> = landed
+        .into_iter()
+        .map(|(r, c)| {
+            let shown = frames.get(&(r, c)).and_then(|&fi| cs.frames.get(fi)).map(|f| f.frame);
+            (r, c, frame_layer(d, shown.or(st.frames.last().copied())))
+        })
+        .collect();
+    let mut stories = Vec::new();
+    if let Some(t) = d.story_mut(story).and_then(|st| st.find_table_mut(table)) {
+        for (r, c, layer) in cells {
+            if let Some(cell) = t.cell_mut(r, c) {
+                let mut inner = Vec::new();
+                cell.text.for_each_anchored_item_mut(&mut |it| put_item_on_layer(it, layer, &mut inner));
+                stories.push((inner, layer));
+            }
+        }
+    }
+    for (inner, layer) in stories {
+        put_stories_on_layer(d, inner, layer);
+    }
+}
+
+/// The layer of the first frame of `story`.
+pub(crate) fn story_layer(d: &Document, story: StoryId) -> designcraft_doc::LayerId {
+    frame_layer(d, d.story(story).and_then(|st| st.frames.first().copied()))
+}
+
+fn frame_layer(d: &Document, frame: Option<ItemId>) -> designcraft_doc::LayerId {
+    frame.and_then(|id| d.item(id).or_else(|| d.anchored_item(id))).map_or_else(|| d.default_layer(), |it| it.layer)
+}
+
 /// `object.setLayer`: moves the objects, or the top-level groups of group members, to a layer.
 fn set_layer(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "object.setLayer";

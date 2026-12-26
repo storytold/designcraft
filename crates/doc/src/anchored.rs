@@ -196,6 +196,18 @@ fn walk_mut(it: &mut Item, f: &mut dyn FnMut(&mut Item)) {
     }
 }
 
+impl Story {
+    /// Runs `f` on every object anchored in this text, its table cells and its notes, and on the members of groups.
+    pub fn for_each_anchored_item_mut(&mut self, f: &mut dyn FnMut(&mut Item)) {
+        items_mut(self, 0, f);
+    }
+
+    /// Does this text, its table cells or its notes hold anchored objects?
+    pub fn has_anchored_items(&self) -> bool {
+        has_items(self)
+    }
+}
+
 /// Does `st` (or a footnote or cell in it) hold anchored objects?
 pub(crate) fn has_items(st: &Story) -> bool {
     if !st.objects.is_empty() {

@@ -2238,6 +2238,27 @@ pub fn placed_table_frags_repeat(ft: &crate::FrameText, table: u64) -> Vec<(&Tab
     out
 }
 
+/// The frame index [`find_cell`] gives each placed cell of table `table`, by (row, column): for looking up many cells.
+pub fn cell_frames(cs: &ComposedStory, table: u64) -> HashMap<(usize, usize), usize> {
+    let mut out = HashMap::new();
+    for (frame, ft) in cs.frames.iter().enumerate() {
+        for (frag, _, _, repeated) in placed_table_frags_repeat(ft, table) {
+            for c in &frag.cells {
+                let found = (frame, repeated || c.repeated);
+                // The first placement that is no repeat wins, else the first.
+                out.entry((c.row, c.col))
+                    .and_modify(|first: &mut (usize, bool)| {
+                        if first.1 && !found.1 {
+                            *first = found
+                        }
+                    })
+                    .or_insert(found);
+            }
+        }
+    }
+    out.into_iter().map(|(cell, (frame, _))| (cell, frame)).collect()
+}
+
 /// Frame index and placed cell for a cell address (the first, non-repeated occurrence), also
 /// in nested tables. The cell's own coordinates are those of its table's container; see
 /// [`find_cell_placed`] for where it lies in the frame.
@@ -3019,6 +3040,32 @@ mod height_tests {
         let at = |p: Point| hit_cell(&cs, 0, p).map(|(t, r, c, _)| (t, r, c));
         assert_eq!(at(hidden), Some((77, 0, 1)));
         assert_eq!(at(shown), Some((78, 0, 0)));
+    }
+
+    /// Cells of a table in two frames with a repeated header, and of the table nested in that header, which repeats with it.
+    #[test]
+    fn cell_frames_gives_the_frame_find_cell_finds() {
+        let mut outer = Table::new(77, 11, 2, 1, 0, 180.0);
+        for (i, cell) in outer.cells.iter_mut().enumerate() {
+            *cell = text_cell(&format!("cell {i}"), 4.0);
+        }
+        outer.cells[0].text.insert_table(0, Table::new(78, 1, 2, 0, 0, 60.0));
+        let mut doc = Document::new(&NewDocument::default());
+        let layer = doc.default_layer();
+        let (f1, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 150.0), layer, "", ParaFormat::default()).unwrap();
+        let (f2, _) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 160.0, 200.0, 700.0), layer, "", ParaFormat::default()).unwrap();
+        doc.thread(f1, f2).unwrap();
+        doc.story_mut(sid).unwrap().insert_table(0, outer);
+        let cs = crate::compose_story(&doc, sid, &ComposeOptions::default());
+        assert!(cs.frames[1].tables[0].cell(0, 0).is_some_and(|c| c.repeated), "the header repeats in the second frame");
+        for (table, rows) in [(77, 12), (78, 1)] {
+            let frames = cell_frames(&cs, table);
+            for (r, c) in (0..rows).flat_map(|r| [(r, 0), (r, 1)]) {
+                assert_eq!(frames.get(&(r, c)).copied(), find_cell(&cs, table, r, c).map(|f| f.0), "table {table}, cell {r}, {c}");
+            }
+        }
+        let frames = cell_frames(&cs, 77);
+        assert_eq!((frames[&(0, 0)], frames[&(11, 0)]), (0, 1));
     }
 
     #[test]
