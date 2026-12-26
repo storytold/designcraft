@@ -36,6 +36,11 @@ impl DesignApp {
         self.pane = pane;
     }
 
+    /// Where pane `pane` was drawn last.
+    pub(crate) fn pane_rect(&self, pane: u8) -> Option<egui::Rect> {
+        if self.pane == pane { self.canvas_rect } else { self.other_pane.as_ref().and_then(|(_, rect)| *rect) }
+    }
+
     pub fn view_info(&self) -> ViewInfo {
         ViewInfo {
             zoom: self.view().map(|v| v.zoom).unwrap_or(1.0),
