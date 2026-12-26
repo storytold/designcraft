@@ -23,7 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Type on a Path Options…",
             ["Type", "Type on a Path"],
             None,
-            "{id?, start?, end?: distance along the path or null (the path's end), flip?, align?: baseline|ascender|descender|center, delete?: true (Delete Type from Path)} — start and end are the brackets: start ≤ end, both on the path",
+            "{id?, start?, end?: distance along the path or null (the path's end), flip?, align?: baseline|ascender|descender|center, delete?: true (Delete Type from Path)} — start and end are the brackets, both on the path: start ≤ end on an open path; on a closed path start > end wraps across its first point",
             has_doc,
             path_options
         ),
@@ -86,7 +86,8 @@ fn path_options(s: &mut Session, p: &Value) -> Result<Value> {
     let p = p.clone();
     s.edit(|d, sel| {
         let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-        let len = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false).length();
+        let warp = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false);
+        let len = warp.length();
         let Content::Text(tf) = &mut it.content else { return Err(bad("type.pathOptions", "not type on a path")) };
         let Some(pt) = tf.options.path.as_mut() else { return Err(bad("type.pathOptions", "not type on a path")) };
         if delete {
@@ -106,12 +107,14 @@ fn path_options(s: &mut Session, p: &Value) -> Result<Value> {
             Some(Value::Null) => pt.end = None,
             Some(v) => {
                 let e = v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad("type.pathOptions", "end: a distance or null"))?;
-                pt.end = (e < len - 0.01).then_some(e.max(0.0));
+                let end_limit = if warp.is_closed() { len } else { len - 0.01 };
+                pt.end = (e < end_limit).then_some(e.max(0.0));
             }
             None => {}
         }
-        // The brackets can't cross: the one being moved stops at the other.
-        if let Some(e) = pt.end
+        // On an open path the brackets can't cross; on a closed path `start > end` wraps across the seam.
+        if !warp.is_closed()
+            && let Some(e) = pt.end
             && pt.start > e
         {
             if p.get("end").is_some() {
@@ -216,6 +219,19 @@ mod tests {
         let back = crate::cmd::file_from(&crate::cmd::file_bytes(&d).unwrap()).unwrap();
         let path = |d: &designcraft_doc::Document| d.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.path.clone();
         assert_eq!(path(&back), path(&d));
+
+        // On a closed path, start > end wraps across the seam and survives editing other options.
+        let rect = s.execute("frame.create", &json!({"rect": [100, 100, 200, 120]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("type.onPath", &json!({"id": rect, "text": "Wrapped", "flip": true})).unwrap();
+        let r = s.execute("type.pathOptions", &json!({"id": rect, "start": 135, "end": 5})).unwrap();
+        assert_eq!((r["start"].as_f64(), r["end"].as_f64()), (Some(135.0), Some(5.0)));
+        let r = s.execute("type.pathOptions", &json!({"id": rect, "align": "center"})).unwrap();
+        assert_eq!((r["start"].as_f64(), r["end"].as_f64()), (Some(135.0), Some(5.0)));
+        // Finite end brackets close to the perimeter stay finite on a closed path; >= len becomes null.
+        let r = s.execute("type.pathOptions", &json!({"id": rect, "start": 239.999, "end": 239.995})).unwrap();
+        assert_eq!((r["start"].as_f64(), r["end"].as_f64()), (Some(239.999), Some(239.995)));
+        let r = s.execute("type.pathOptions", &json!({"id": rect, "end": 240.0})).unwrap();
+        assert!(r["end"].is_null());
     }
 
     #[test]

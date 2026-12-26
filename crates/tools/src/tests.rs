@@ -2924,6 +2924,114 @@ fn the_selection_tool_drags_a_path_type_bracket_along_its_path() {
 }
 
 #[test]
+fn closed_path_bracket_drag_clamps_and_wraps() {
+    // Closed 100x20 rectangle (perimeter 240):
+    // seg 0 (0..100): (100,20)->(0,20); seg 1 (100..120): (0,20)->(0,0);
+    // seg 2 (120..220): (0,0)->(100,0); seg 3 (220..240): (100,0)->(100,20).
+    let rect = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+        &[Point::new(100.0, 20.0), Point::new(0.0, 20.0), Point::new(0.0, 0.0), Point::new(100.0, 0.0)],
+        true,
+    ));
+    let setup = |start: f64, end: f64| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let id = ItemId(d.alloc());
+        let mut it = Item::new(id, lid, Shape::Polygon, rect.clone());
+        let sid = designcraft_doc::StoryId(d.alloc());
+        let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+        tf.options.path = Some(designcraft_doc::PathType { start, end: Some(end), ..Default::default() });
+        it.content = designcraft_doc::Content::Text(tf);
+        let mut st = designcraft_doc::Story::with_text(sid, "Closed", Default::default());
+        st.frames = vec![id];
+        d.stories.insert(sid, Arc::new(st));
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        (d, id)
+    };
+    let ev = |k: PointerKind, p: Point| PointerEvent::new(k, p.x, p.y);
+
+    // Dragging end backward past start=50 clamps at 50 instead of wrapping to the 230-pt complement.
+    let (d, id) = setup(50.0, 100.0);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+    let s = Selection { items: vec![id], ..Default::default() };
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Down, at(0.0, 20.0))), vec![Action::Begin("Move Bracket".into())]);
+    let a = t.pointer(&cx, &ev(PointerKind::Drag, at(40.0, 20.0)));
+    let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+    assert!((p["end"].as_f64().unwrap() - 60.0).abs() < 1e-6, "{p}");
+    let a = t.pointer(&cx, &ev(PointerKind::Drag, at(60.0, 20.0)));
+    let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+    assert!((p["end"].as_f64().unwrap() - 50.0).abs() < 1e-6, "clamped at start=50: {p}");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Up, at(60.0, 20.0))), vec![Action::Commit]);
+
+    // Dragging end forward across the seam wraps cleanly from 200 -> 235 -> 10.
+    let (d, id) = setup(135.0, 200.0);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+    let s = Selection { items: vec![id], ..Default::default() };
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Down, at(80.0, 0.0))), vec![Action::Begin("Move Bracket".into())]);
+    let a = t.pointer(&cx, &ev(PointerKind::Drag, at(100.0, 15.0)));
+    let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+    assert!((p["end"].as_f64().unwrap() - 235.0).abs() < 1e-6, "{p}");
+    let a = t.pointer(&cx, &ev(PointerKind::Drag, at(90.0, 20.0)));
+    let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+    assert!((p["end"].as_f64().unwrap() - 10.0).abs() < 1e-6, "wrapped past seam to 10: {p}");
+
+    // Continuing to drag end backward past start=135 keeps it clamped at 135 (no seam-wrap jump to 240),
+    // and moving back forward reopens the span only after crossing back past 135.
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Down, at(80.0, 0.0))), vec![Action::Begin("Move Bracket".into())]);
+    for (pt, want) in [
+        (at(40.0, 0.0), 160.0),
+        (at(10.0, 0.0), 135.0),
+        (at(0.0, 20.0), 135.0),
+        (at(40.0, 20.0), 135.0),
+        (at(80.0, 20.0), 135.0),
+        (at(100.0, 20.0), 135.0),
+        (at(40.0, 20.0), 135.0),
+        (at(0.0, 0.0), 135.0),
+        (at(30.0, 0.0), 150.0),
+    ] {
+        let a = t.pointer(&cx, &ev(PointerKind::Drag, pt));
+        let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+        assert!((p["end"].as_f64().unwrap() - want).abs() < 1e-6, "pt={pt:?}, want={want}: {p}");
+    }
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Up, at(30.0, 0.0))), vec![Action::Commit]);
+
+    // Dragging start forward past end=200 and across the seam stays clamped at 200.
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Down, at(15.0, 0.0))), vec![Action::Begin("Move Bracket".into())]);
+    for (pt, want) in [(at(50.0, 0.0), 170.0), (at(90.0, 0.0), 200.0), (at(100.0, 10.0), 200.0), (at(80.0, 20.0), 200.0), (at(10.0, 20.0), 200.0)] {
+        let a = t.pointer(&cx, &ev(PointerKind::Drag, pt));
+        let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+        assert!((p["start"].as_f64().unwrap() - want).abs() < 1e-6, "pt={pt:?}, want={want}: {p}");
+    }
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Up, at(10.0, 20.0))), vec![Action::Commit]);
+
+    // Dragging end forward past max_span stays clamped at 135 - 1e-3 without wrapping or reopening.
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Down, at(80.0, 0.0))), vec![Action::Begin("Move Bracket".into())]);
+    for (pt, want) in [
+        (at(100.0, 15.0), 235.0),
+        (at(60.0, 20.0), 40.0),
+        (at(0.0, 10.0), 110.0),
+        (at(20.0, 0.0), 135.0 - 1e-3),
+        (at(80.0, 0.0), 135.0 - 1e-3),
+        (at(70.0, 20.0), 135.0 - 1e-3),
+    ] {
+        let a = t.pointer(&cx, &ev(PointerKind::Drag, pt));
+        let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+        assert!((p["end"].as_f64().unwrap() - want).abs() < 1e-6, "pt={pt:?}, want={want}: {p}");
+    }
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Up, at(70.0, 20.0))), vec![Action::Commit]);
+}
+
+#[test]
 fn direct_selection_drags_the_end_anchors_of_type_on_a_path() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();

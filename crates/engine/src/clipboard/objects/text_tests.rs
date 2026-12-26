@@ -150,6 +150,27 @@ fn text_on_a_path_keeps_its_start_and_end() {
 }
 
 #[test]
+fn closed_path_wrapped_start_survives_clipboard_round_trip() {
+    let rect = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+        &[Point::new(120.0, 30.0), Point::new(0.0, 30.0), Point::new(0.0, 0.0), Point::new(120.0, 0.0)],
+        true,
+    ));
+    for (start_in, expected_start) in [(5000.0, 200.0), (300.0, 300.0)] {
+        let mut d = Document::new(&NewDocument::default());
+        let layer = d.default_layer();
+        let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 120.0, 30.0), layer, "Along", ParaFormat::default()).unwrap();
+        let it = d.item_mut(id).unwrap();
+        it.shape = designcraft_doc::Shape::Polygon;
+        it.path = rect.clone();
+        it.text_frame_mut().unwrap().options.path = Some(PathType { start: start_in, end: None, ..Default::default() });
+        let payload = payload_of(d);
+        let (pasted, _) = round_trip(&payload);
+        let pt = text_items(&pasted)[0].text_frame().unwrap().options.path.clone().unwrap();
+        assert!((pt.start - expected_start).abs() < 1e-6 && pt.end.is_none(), "start={start_in}: got {pt:?}");
+    }
+}
+
+#[test]
 fn text_on_a_compound_path_is_measured_and_outlined_along_the_subpath_written() {
     let mut d = Document::new(&NewDocument::default());
     let layer = d.default_layer();

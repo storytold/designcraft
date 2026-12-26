@@ -5770,6 +5770,305 @@ fn type_on_a_path_keeps_its_start_and_end_brackets() {
     }
 }
 
+/// IDML's `StartBracket` and `EndBracket` are measured in forward arc length from the first anchor
+/// even when `FlipPathEffect="Flipped"` (#4475): importing converts them to flipped run-direction
+/// distances (wrapping on a closed path when `StartBracket < EndBracket`), and exporting converts
+/// them back to IDML's forward coordinates.
+#[test]
+fn flipped_text_on_path_converts_brackets_and_round_trips() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Story src="Stories/Story_s2.xml"/>
+  <idPkg:Story src="Stories/Story_s3.xml"/>
+  <idPkg:Story src="Stories/Story_s4.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    // Closed 100x20 rectangle (perimeter 240):
+    //   seg 0 (0..100): bottom (100,20)->(0,20); seg 1 (100..120): left (0,20)->(0,0);
+    //   seg 2 (120..220): top (0,0)->(100,0);    seg 3 (220..240): right (100,0)->(100,20).
+    // Open 400pt horizontal line: (0,0)->(400,0).
+    let closed_pts = r#"<PathPointType Anchor="100 20"/><PathPointType Anchor="0 20"/><PathPointType Anchor="0 0"/><PathPointType Anchor="100 0"/>"#;
+    let spread = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="wrap_closed">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{closed_pts}</PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp1" ParentStory="s1" FlipPathEffect="Flipped" StartBracket="105" EndBracket="235"/>
+    </Polygon>
+    <Polygon Self="end_zero_closed">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{closed_pts}</PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp2" ParentStory="s2" FlipPathEffect="Flipped" StartBracket="105" EndBracket="0"/>
+    </Polygon>
+    <Polygon Self="full_closed">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{closed_pts}</PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp3" ParentStory="s3" FlipPathEffect="Flipped" StartBracket="0" EndBracket="0"/>
+    </Polygon>
+    <GraphicLine Self="open_flipped">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="400 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp4" ParentStory="s4" FlipPathEffect="Flipped" StartBracket="350" EndBracket="100"/>
+    </GraphicLine>
+  </Spread>
+</idPkg:Spread>"#
+    );
+    let story = |id: &str, text: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="{id}"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>{text}</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#
+        )
+    };
+    let s1 = story("s1", "en veille");
+    let s2 = story("s2", "bottom");
+    let s3 = story("s3", "loop");
+    let s4 = story("s4", "open");
+    let d = import_idml(&zip_files(&[
+        ("designmap.xml", designmap),
+        ("Spreads/Spread_s.xml", &spread),
+        ("Stories/Story_s1.xml", &s1),
+        ("Stories/Story_s2.xml", &s2),
+        ("Stories/Story_s3.xml", &s3),
+        ("Stories/Story_s4.xml", &s4),
+    ]))
+    .unwrap();
+    let pt_of = |doc: &Document, idx: usize| doc.spreads[0].items[idx].text_frame().unwrap().options.path.clone().unwrap();
+
+    // 1. Closed flipped path wrapping across anchor 0: StartBracket=105 -> u=135, EndBracket=235 -> u=5 (span=110).
+    let p1 = pt_of(&d, 0);
+    assert!(p1.flip);
+    assert!((p1.start - 135.0).abs() < 1e-3, "u_start = 240 - 105: {p1:?}");
+    assert!((p1.end.unwrap() - 5.0).abs() < 1e-3, "u_end = 240 - 235: {p1:?}");
+
+    // 2. Closed flipped path ending at EndBracket=0: StartBracket=105 -> u=135, EndBracket=0 -> end=None (span=105).
+    let p2 = pt_of(&d, 1);
+    assert!(p2.flip);
+    assert!((p2.start - 135.0).abs() < 1e-3, "{p2:?}");
+    assert_eq!(p2.end, None, "EndBracket=0 is the end of a flipped path: {p2:?}");
+
+    // 3. Closed flipped full loop (0..0 on seam): start=0, end=None (span=240, not 0).
+    let p3 = pt_of(&d, 2);
+    assert!(p3.flip);
+    assert!(p3.start.abs() < 1e-3, "{p3:?}");
+    assert_eq!(p3.end, None, "{p3:?}");
+
+    // 4. Open flipped path: StartBracket=350 -> u=50, EndBracket=100 -> u=300 (span=250).
+    let p4 = pt_of(&d, 3);
+    assert!(p4.flip);
+    assert!((p4.start - 50.0).abs() < 1e-3, "{p4:?}");
+    assert!((p4.end.unwrap() - 300.0).abs() < 1e-3, "{p4:?}");
+
+    // Round-trip through IDML export -> re-import preserves every flipped bracket.
+    let back = import_idml(&export_idml(&d)).unwrap();
+    for (idx, orig) in [p1, p2, p3, p4].into_iter().enumerate() {
+        let rt = pt_of(&back, idx);
+        assert_eq!(rt.flip, orig.flip, "item {idx}");
+        assert!((rt.start - orig.start).abs() < 1e-3, "item {idx}: {rt:?} vs {orig:?}");
+        match (rt.end, orig.end) {
+            (Some(a), Some(b)) => assert!((a - b).abs() < 1e-3, "item {idx}: {rt:?} vs {orig:?}"),
+            (a, b) => assert_eq!(a, b, "item {idx}"),
+        }
+    }
+}
+
+/// Document-originated flipped closed-path seam intervals keep their span across IDML export and
+/// re-import: full loop (`0..None`), explicit empty seam (`0..Some(0)`), tiny seam interval
+/// (`0..Some(0.005)`), and terminal empty (`len..None`).
+#[test]
+fn flipped_closed_path_seam_spans_round_trip() {
+    use designcraft_geom::{PathData, Point, SubPath};
+    let rect =
+        PathData::single(SubPath::polyline(&[Point::new(100.0, 20.0), Point::new(0.0, 20.0), Point::new(0.0, 0.0), Point::new(100.0, 0.0)], true));
+    let bp = rect.to_bezpath();
+    let warp = designcraft_geom::warp::PathWarp::new(&bp, true);
+    let len = warp.length();
+
+    for (start, end, expected_span, must_be_positive) in [
+        (0.0, None, len, true),
+        (0.0, Some(0.0), 0.0, false),
+        (0.0, Some(0.005), 0.005, true),
+        (len, None, 0.0, false),
+        (len, Some(0.0), 0.0, false),
+        (len, Some(5e-7), 5e-7, true),
+        (len - 0.005, None, 0.005, true),
+        (len - 0.005, Some(0.0), 0.005, true),
+        (len - 1e-8, None, 1e-8, true),
+        (len - 1e-9, None, 1e-9, true),
+        // Below IDML's 1e-9 number serialization rounding: must stay ~0, never expand to full loop.
+        (len - 1e-10, None, 0.0, false),
+        (len - 0.001, Some(len - 0.005), len - 0.004, true),
+    ] {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let id = designcraft_doc::ItemId(d.alloc());
+        let mut it = designcraft_doc::Item::new(id, lid, Shape::Polygon, rect.clone());
+        let sid = designcraft_doc::StoryId(d.alloc());
+        let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+        tf.options.path = Some(designcraft_doc::PathType { start, end, flip: true, align: designcraft_doc::PathAlign::Baseline });
+        it.content = designcraft_doc::Content::Text(tf);
+        let mut story = designcraft_doc::Story::with_text(sid, "Seam", Default::default());
+        story.frames = vec![id];
+        d.stories.insert(sid, std::sync::Arc::new(story));
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+        let back = import_idml(&export_idml(&d)).unwrap();
+        let pt = back.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+        assert!(pt.flip);
+        let got_span = warp.span(pt.start, pt.end);
+        let tol = if expected_span < 1e-3 { 1e-10 } else { 1e-3 };
+        assert!((got_span - expected_span).abs() < tol, "start={start}, end={end:?}: expected span {expected_span}, got {got_span} ({pt:?})");
+        if must_be_positive {
+            assert!(got_span > 0.0, "start={start}, end={end:?}: positive span must not collapse to zero ({pt:?})");
+        }
+    }
+
+    // Out-of-range wrapped starts, near-full-loop wrapped spans collapsing under 1e-9 rounding,
+    // and truly equal brackets round-trip consistently for both flipped and unflipped closed paths.
+    for flip in [true, false] {
+        for (start, end, expected_span, must_be_positive) in [
+            (5000.0, None, 40.0, true),
+            (260.0, Some(100.0), 80.0, true),
+            (50.0, Some(49.9999999999), len, true),
+            (1e-10, Some(0.0), len, true),
+            (len - 1e-10, Some(len - 2e-10), len, true),
+            (50.0, Some(50.0), 0.0, false),
+        ] {
+            let mut d = Document::new(&NewDocument::default());
+            let lid = d.default_layer();
+            let id = designcraft_doc::ItemId(d.alloc());
+            let mut it = designcraft_doc::Item::new(id, lid, Shape::Polygon, rect.clone());
+            let sid = designcraft_doc::StoryId(d.alloc());
+            let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+            tf.options.path = Some(designcraft_doc::PathType { start, end, flip, align: designcraft_doc::PathAlign::Baseline });
+            it.content = designcraft_doc::Content::Text(tf);
+            let mut story = designcraft_doc::Story::with_text(sid, "Seam", Default::default());
+            story.frames = vec![id];
+            d.stories.insert(sid, std::sync::Arc::new(story));
+            d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+            let back = import_idml(&export_idml(&d)).unwrap();
+            let pt = back.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+            assert_eq!(pt.flip, flip);
+            let got_span = warp.span(pt.start, pt.end);
+            assert!(
+                (got_span - expected_span).abs() < 1e-3,
+                "flip={flip}, start={start}, end={end:?}: expected span {expected_span}, got {got_span} ({pt:?})"
+            );
+            if must_be_positive {
+                assert!(got_span > 0.0, "flip={flip}, start={start}, end={end:?}: positive span must not collapse to zero ({pt:?})");
+            }
+        }
+    }
+
+    // Explicit IDML `0, len` seam brackets on a flipped closed path remain a full loop.
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="full_0_len">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="100 20"/><PathPointType Anchor="0 20"/><PathPointType Anchor="0 0"/><PathPointType Anchor="100 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp1" ParentStory="s1" FlipPathEffect="Flipped" StartBracket="0" EndBracket="240"/>
+    </Polygon>
+  </Spread>
+</idPkg:Spread>"#;
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="s1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Loop</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let full = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_s1.xml", story)])).unwrap();
+    let pt = full.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+    assert_eq!(pt.start, 0.0);
+    assert_eq!(pt.end, None);
+}
+
+#[test]
+fn unflipped_closed_path_terminal_empty_span_survives_upward_perimeter_rounding() {
+    let tri = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+        &[designcraft_geom::Point::new(0.0, 0.0), designcraft_geom::Point::new(100.0, 0.0), designcraft_geom::Point::new(0.0, 50.0)],
+        true,
+    ));
+    let warp = designcraft_geom::warp::PathWarp::new(&tri.to_bezpath(), false);
+    let len = warp.length();
+    assert!((len * 1e9).round() * 1e-9 > len, "triangle perimeter must round upward at IDML 1e-9 precision: {len}");
+
+    let round_trip = |start: f64, end: Option<f64>, flip: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let id = designcraft_doc::ItemId(d.alloc());
+        let mut it = designcraft_doc::Item::new(id, lid, Shape::Polygon, tri.clone());
+        let sid = designcraft_doc::StoryId(d.alloc());
+        let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+        tf.options.path = Some(designcraft_doc::PathType { start, end, flip, align: designcraft_doc::PathAlign::Baseline });
+        it.content = designcraft_doc::Content::Text(tf);
+        let mut story = designcraft_doc::Story::with_text(sid, "Tri", Default::default());
+        story.frames = vec![id];
+        d.stories.insert(sid, std::sync::Arc::new(story));
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+        let bytes = export_idml(&d);
+        let spread_xml = zip_text(&bytes, "Spreads/");
+        let back = import_idml(&bytes).unwrap();
+        let pt = back.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+        (spread_xml, pt)
+    };
+
+    for end in [None, Some(0.0)] {
+        let (spread_xml, pt) = round_trip(len, end, false);
+        assert!(spread_xml.contains(r#"StartBracket="0""#), "expected StartBracket=\"0\" for end={end:?}: {spread_xml}");
+        assert!(spread_xml.contains(r#"EndBracket="0""#), "expected EndBracket=\"0\" for end={end:?}: {spread_xml}");
+        assert_eq!(warp.span(pt.start, pt.end), 0.0, "end={end:?}: {pt:?}");
+    }
+
+    let (_, full) = round_trip(0.0, None, false);
+    assert!((warp.span(full.start, full.end) - len).abs() < 1e-6, "full loop preserved: {full:?}");
+
+    let (_, flipped_empty) = round_trip(len, None, true);
+    assert_eq!(warp.span(flipped_empty.start, flipped_empty.end), 0.0, "flipped empty preserved: {flipped_empty:?}");
+
+    // Raw external IDML with upward-rounded unflipped terminal brackets also stays empty on import.
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="tri_empty">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="100 0"/><PathPointType Anchor="0 50"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp1" ParentStory="s1" StartBracket="261.803398875" EndBracket="261.803398875"/>
+    </Polygon>
+  </Spread>
+</idPkg:Spread>"#;
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="s1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Empty</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let raw = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_s1.xml", story)])).unwrap();
+    let pt = raw.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+    assert_eq!(warp.span(pt.start, pt.end), 0.0, "raw upward-rounded unflipped empty span: {pt:?}");
+}
+
 /// A `.indd` whose text-on-path the converter writes as a `TextFrame` item (its own
 /// `ParentStory` an empty story) with the real text in a nested `TextPath` child: the text
 /// must survive import, not be dropped with the empty `ParentStory` (#3522).

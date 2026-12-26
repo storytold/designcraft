@@ -3,6 +3,65 @@ use designcraft_doc::{Level, Transparency};
 use super::common::{affine_s, bool_s, color_percent, p, tint_value, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
+/// Convert `PathType` brackets into IDML's forward arc-length coordinates (`0` = first anchor).
+fn idml_path_brackets(pt: &designcraft_doc::PathType, path: &PathData) -> (f64, f64) {
+    // `craft_idml::value::num` rounds numbers to 1e-9.
+    const IDML_STEP: f64 = 1e-9;
+    let warp = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false);
+    let len = warp.length();
+    let u_start = warp.normalize_start(pt.start);
+    let u_end = pt.end.filter(|e| e.is_finite()).map_or(len, |e| e.max(0.0).min(len));
+    let span = warp.span(u_start, pt.end);
+    let wrapped_positive = warp.is_closed() && len.is_finite() && len >= IDML_STEP && u_end < u_start && span > 0.0;
+    let quant = |v: f64| (v * 1e9).round();
+    if pt.flip && len.is_finite() && len > 0.0 {
+        let mut s_idml = (len - u_start).max(0.0);
+        let mut e_idml = (len - u_end).max(0.0);
+        // IDML numbers serialize rounded to 1e-9 (`craft_idml::value::num`), and on a closed path
+        // `0, 0` and `0, len` are full-loop seam markers. Encode any terminal empty (or sub-rounding)
+        // span that would serialize to `0, 0` or `0, len` as `len, len` so re-import keeps its
+        // zero span instead of expanding to the full perimeter.
+        if warp.is_closed() && s_idml < 5e-10 && (e_idml < 5e-10 || u_end <= 5e-10) && span < IDML_STEP {
+            (len, len)
+        } else {
+            // Preserve wrapped ordering (`s_idml < e_idml`) if 1e-9 rounding would make the two
+            // brackets equal, so a near-full-loop wrapped span does not collapse to zero on import.
+            if wrapped_positive && quant(s_idml) >= quant(e_idml) {
+                let next = (quant(s_idml) + 1.0) * IDML_STEP;
+                if next <= len {
+                    e_idml = next;
+                } else {
+                    s_idml = (quant(e_idml) - 1.0).max(0.0) * IDML_STEP;
+                }
+            }
+            (s_idml, e_idml)
+        }
+    } else if warp.is_closed()
+        && len.is_finite()
+        && len >= IDML_STEP
+        && quant(u_start) >= quant(len)
+        && (quant(u_end) >= quant(len) || quant(u_end) == 0.0)
+        && span < IDML_STEP
+    {
+        // An unflipped closed-path terminal empty span at `len` can round upward past the
+        // measured perimeter in IDML; emit `0, 0` so re-import keeps a zero span instead of
+        // wrapping across the seam.
+        (0.0, 0.0)
+    } else {
+        let mut s_idml = u_start;
+        let mut e_idml = u_end;
+        // Preserve wrapped ordering (`s_idml > e_idml`) if 1e-9 rounding would make them equal.
+        if wrapped_positive && quant(s_idml) <= quant(e_idml) {
+            if quant(s_idml) >= 1.0 {
+                e_idml = (quant(s_idml) - 1.0) * IDML_STEP;
+            } else {
+                s_idml = ((quant(e_idml) + 1.0) * IDML_STEP).min(len);
+            }
+        }
+        (s_idml, e_idml)
+    }
+}
+
 impl<'a> Ex<'a> {
     pub(super) fn item_el(&mut self, it: &Item, xf: Affine) -> El {
         let d = self.d;
@@ -29,14 +88,14 @@ impl<'a> Ex<'a> {
             && let Some(pt) = &t.options.path
         {
             // Type on a path: a TextPath child holds the story.
-            let len = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false).length();
+            let (start_bracket, end_bracket) = idml_path_brackets(pt, &it.path);
             el.push(crate::xml::from_craft(craft_idml::model::TextPath::to_el(
                 &uid(it.id.0),
                 &uid(t.story.0),
                 names::path_align_out(pt.align),
                 pt.flip,
-                pt.start,
-                pt.end.map_or(len, |end| end.min(len)),
+                start_bracket,
+                end_bracket,
             )));
         } else if let Content::Text(t) = &it.content {
             let (prev, next) = self.threads.get(&it.id.0).copied().unwrap_or((None, None));
