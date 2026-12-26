@@ -372,6 +372,19 @@ fn load(path: &str) -> Result<designcraft_doc::Document> {
 /// [`load`], an IDML chapter's glyph bullets looked up in the fonts of `font_scope` too (its
 /// Document Fonts, [`super::file::document_fonts`]).
 fn load_in(path: &str, font_scope: u32) -> Result<designcraft_doc::Document> {
+    load_chapter(path, font_scope, super::interchange::import_idml_confined)
+}
+
+/// [`load_in`] for the PDF export, which keeps an IDML chapter's large graphics.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_for_export(path: &str, font_scope: u32) -> Result<designcraft_doc::Document> {
+    load_chapter(path, font_scope, super::interchange::import_idml_for_export)
+}
+
+/// How an IDML chapter is imported: [`super::interchange::import_idml_confined`] or its export form.
+type ImportIdml = fn(&[u8], Option<&std::path::Path>, u32) -> designcraft_idml::Result<designcraft_doc::Document>;
+
+fn load_chapter(path: &str, font_scope: u32, import_idml: ImportIdml) -> Result<designcraft_doc::Document> {
     #[cfg(not(target_arch = "wasm32"))]
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
     #[cfg(target_arch = "wasm32")]
@@ -379,7 +392,7 @@ fn load_in(path: &str, font_scope: u32) -> Result<designcraft_doc::Document> {
         let _ = path;
         vec![]
     };
-    from_loaded(path, &bytes, font_scope)
+    from_loaded(path, &bytes, font_scope, import_idml)
 }
 
 /// [`load`], with the sha256 of the bytes the chapter was read from, which
@@ -388,13 +401,12 @@ fn load_in(path: &str, font_scope: u32) -> Result<designcraft_doc::Document> {
 fn load_hashed(path: &str) -> Result<(designcraft_doc::Document, [u8; 32])> {
     use sha2::{Digest, Sha256};
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
-    Ok((from_loaded(path, &bytes, 0)?, Sha256::digest(&bytes).into()))
+    Ok((from_loaded(path, &bytes, 0, super::interchange::import_idml_confined)?, Sha256::digest(&bytes).into()))
 }
 
-fn from_loaded(path: &str, bytes: &[u8], font_scope: u32) -> Result<designcraft_doc::Document> {
+fn from_loaded(path: &str, bytes: &[u8], font_scope: u32, import_idml: ImportIdml) -> Result<designcraft_doc::Document> {
     if craft_file_formats::detect(path, bytes) == Some(craft_file_formats::Format::Idml) {
-        return super::interchange::import_idml_confined(bytes, Some(std::path::Path::new(path)), font_scope)
-            .map_err(|e| EngineError::Other(format!("{path}: {e}")));
+        return import_idml(bytes, Some(std::path::Path::new(path)), font_scope).map_err(|e| EngineError::Other(format!("{path}: {e}")));
     }
     super::file::from_bytes(bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
@@ -895,7 +907,7 @@ fn export_pdf(s: &Session, p: &Value) -> Result<(Vec<u8>, usize, Vec<String>)> {
     } else {
         let found = std::cell::Cell::new(false);
         let result = export_pdf_inner(s, p, true, |path, font_scope| {
-            let d = load_in(path, font_scope)?;
+            let d = load_for_export(path, font_scope)?;
             if super::toc::book_toc(&d).is_some() {
                 found.set(true);
                 return Err(bad("book.exportPdf", "the Book has an Entire Book table of contents"));
@@ -1454,7 +1466,7 @@ fn member_file(s: &mut Session, command: &str, path: &str, convert_to: Option<&s
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
     let interchange = craft_file_formats::detect(path, &bytes) == Some(craft_file_formats::Format::Idml) || super::interchange::is_indd(path, &bytes);
     if !interchange {
-        from_loaded(path, &bytes, 0)?;
+        from_loaded(path, &bytes, 0, super::interchange::import_idml_confined)?;
         return Ok((stored_member(s.book.as_ref().ok_or_else(no_book)?, path), false));
     }
     drop(bytes);

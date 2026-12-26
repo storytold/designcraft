@@ -5,7 +5,9 @@
 //! link's trailing names beside the package (where a package moved from its author's computer
 //! keeps them). Links to other computers and devices are not followed
 //! ([`crate::io::document_path`]). Only regular files that hold an image or a graphic format are
-//! read, and only up to [`designcraft_doc::asset_data::MAX_LINKED_BYTES`].
+//! read, and only up to [`designcraft_doc::asset_data::MAX_LINKED_BYTES`] (a throwaway import,
+//! [`import_idml_confined`], only up to 256 MiB). When the first file found is over the limit, no
+//! other file of the same name is read in its place.
 
 use designcraft_doc::Document;
 use serde_json::{Value, json};
@@ -242,6 +244,11 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
     Ok(Some(out))
 }
 
+/// The largest linked file a throwaway import ([`import_idml_confined`]) reads. It keeps every graphic
+/// embedded, and a Book panel repaint imports each chapter this way, so the bound is lower than
+/// [`designcraft_doc::asset_data::MAX_LINKED_BYTES`], which only a document that links its files may use (#4038).
+const MAX_THROWAWAY_LINK_BYTES: u64 = 256 * 1024 * 1024;
+
 /// [`designcraft_idml::import_idml`] with the linked images read through [`crate::io`] from
 /// beside `package` (the package's file, if it has one), so the automation read root applies to
 /// the paths the package names, and its PDF crops resolved. The graphics read stay embedded: the
@@ -250,6 +257,13 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 /// `font_scope` holds the package's Document Fonts ([`super::file::document_fonts`]), 0 for none.
 pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>, font_scope: u32) -> designcraft_idml::Result<Document> {
     import_idml_confined_report(bytes, package, font_scope).map(|(d, _)| d)
+}
+
+/// [`import_idml_confined`] for a Book's PDF export, which draws one chapter at a time: its graphics
+/// are read up to [`designcraft_doc::asset_data::MAX_LINKED_BYTES`], so the PDF keeps the large ones.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn import_idml_for_export(bytes: &[u8], package: Option<&std::path::Path>, font_scope: u32) -> designcraft_idml::Result<Document> {
+    import_embedded(bytes, package, font_scope, designcraft_doc::asset_data::MAX_LINKED_BYTES).map(|(d, _)| d)
 }
 
 /// The warnings an IDML import gave about single stories, for a caller that takes only some of them.
@@ -262,14 +276,24 @@ pub(crate) fn import_idml_confined_report(
     package: Option<&std::path::Path>,
     font_scope: u32,
 ) -> designcraft_idml::Result<(Document, StoryWarnings)> {
+    import_embedded(bytes, package, font_scope, MAX_THROWAWAY_LINK_BYTES)
+}
+
+/// The import behind [`import_idml_confined`], reading linked files up to `cap`.
+fn import_embedded(
+    bytes: &[u8],
+    package: Option<&std::path::Path>,
+    font_scope: u32,
+    cap: u64,
+) -> designcraft_idml::Result<(Document, StoryWarnings)> {
     let read = |link: &str| -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            read_packaged_link(link, package, designcraft_doc::asset_data::MAX_LINKED_BYTES).map(|(_, data, _)| data)
+            read_packaged_link(link, package, cap).map(|(_, data, _)| data)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (link, package);
+            let _ = (link, package, cap);
             None
         }
     };
@@ -755,6 +779,7 @@ pub(crate) fn resolve_packaged_links(document: &mut Document, package: Option<&s
 /// The first candidate for `link` ([`packaged_link_candidates`]) that is a regular file no larger
 /// than `cap` ([`designcraft_doc::asset_data::MAX_LINKED_BYTES`]) holding an image or a graphic,
 /// with its path and the size and time to keep with its bytes ([`super::links::loaded_fingerprint`]).
+/// A file over `cap` ends the search: a later one of the same name may be a different graphic.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_packaged_link(link: &str, package: Option<&std::path::Path>, cap: u64) -> Option<(String, Vec<u8>, Option<designcraft_doc::Fingerprint>)> {
     for path in packaged_link_candidates(link, package) {
@@ -765,7 +790,7 @@ fn read_packaged_link(link: &str, package: Option<&std::path::Path>, cap: u64) -
         // network file) has other metadata, and the next Links check compares the bytes.
         let Ok(metadata) = crate::io::metadata(&path) else { continue };
         if metadata.len() > cap {
-            continue;
+            return None;
         }
         let before = super::datamerge::fingerprint_from(&metadata);
         // At most one byte over the limit, in case the file grew since.
@@ -1388,6 +1413,21 @@ mod tests {
         let confined_asset = confined.assets.values().next().unwrap();
         assert_eq!(confined_asset.storage, designcraft_doc::Storage::Embedded);
         assert_eq!(confined_asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()));
+
+        // A file over the throwaway limit stays unembedded: a Book repaint imports every chapter this way (#4038).
+        // The smaller file of the same name beside the package is not read in its place.
+        std::fs::write(dir.join("big.png"), &png).unwrap();
+        let big = dir.join("Links").join("big.png");
+        let mut file = std::fs::File::create(&big).unwrap();
+        std::io::Write::write_all(&mut file, &png).unwrap();
+        file.set_len(MAX_THROWAWAY_LINK_BYTES + 1).unwrap();
+        drop(file);
+        let (big_idml, _) = linked_idml("/original-computer/Links/big.png", false).unwrap();
+        let big_confined = import_idml_confined(&big_idml, Some(&package), 0).unwrap();
+        let big_asset = big_confined.assets.values().next().unwrap();
+        assert_eq!(big_asset.storage, designcraft_doc::Storage::Embedded);
+        assert!(big_asset.data.is_empty());
+        std::fs::remove_file(&big).unwrap();
 
         // Over a small injected cap: `read_packaged_link` refuses via metadata without reading.
         assert!(read_packaged_link("Links/logo.png", Some(&package), (png.len() - 1) as u64).is_none());
