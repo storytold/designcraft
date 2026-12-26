@@ -39,7 +39,7 @@ pub fn orientation(bytes: &[u8]) -> u16 {
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         return craft_image_codecs::webp_probe::header(bytes).map_or(1, |(_, _, o)| o);
     }
-    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") || bytes.starts_with(b"II+\0") || bytes.starts_with(b"MM\0+") {
         return craft_image_codecs::tiff_orientation(bytes);
     }
     1
