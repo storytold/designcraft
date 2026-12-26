@@ -131,10 +131,12 @@ impl<'a> Ex<'a> {
         root.push(grid_preference);
         root.push(crate::xml::from_craft(craft_idml::model::pasteboard_preference_el(s.pasteboard.0, s.pasteboard.1)));
         root.push(self.footnote_option_el());
-        root.push(crate::xml::from_craft(craft_idml::model::transparency_preference_el(match s.blend_space {
+        let mut tp = crate::xml::from_craft(craft_idml::model::transparency_preference_el(match s.blend_space {
             designcraft_doc::BlendSpace::Cmyk => "CMYK",
             designcraft_doc::BlendSpace::Rgb => "RGB",
-        })));
+        }));
+        tp.set("GlobalLightAngle", names::num(s.global_light));
+        root.push(tp);
         // Split Document: the style is a reference, a built-in one by its `$ID/` name; an empty
         // one splits on the styles' export tags.
         let (break_doc, split_style) = match &s.epub_split {

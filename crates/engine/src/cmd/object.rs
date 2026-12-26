@@ -3594,6 +3594,7 @@ fn sanitize_effects(e: &mut designcraft_doc::Effects) -> Result<()> {
     len(&mut ds.distance)?;
     len(&mut ds.size)?;
     pct(&mut ds.spread)?;
+    pct(&mut ds.noise)?;
     let is = &mut e.inner_shadow;
     op(&mut is.opacity)?;
     ang(&mut is.angle)?;

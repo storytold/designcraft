@@ -97,6 +97,7 @@ impl<'a> Ex<'a> {
         if tag != "Group" && !it.path.is_empty() {
             props.push(path_geometry(&it.path));
         }
+        props.extend(super::common::drop_shadow_local_angle_label(&it.effects.drop_shadow));
         let mut el = with_props(el, props);
         self.append_transparency(&mut el, it, os);
         if let Content::Text(t) = &it.content {
@@ -199,7 +200,7 @@ impl<'a> Ex<'a> {
         let id = uid(it.id.0);
         let group_flags = it.is_group() && (it.isolate || it.knockout);
         let object = it.transparency(Level::Object).unwrap_or_default();
-        if object.any() || styled || group_flags {
+        if object.any() || has_dormant_drop_shadow(&object.effects.drop_shadow) || styled || group_flags {
             let mut t = self.transparency_el("TransparencySetting", &object, styled, &id);
             if group_flags {
                 let mut c = crate::xml::to_craft(&t);
@@ -251,7 +252,7 @@ impl<'a> Ex<'a> {
         let transparency = craft_idml::model::TransparencySetting {
             blend_mode: Some(names::blend_out(t.blend).into()),
             opacity: Some(f64::from(t.opacity) * 100.0),
-            drop_shadow: (ds.on || styled).then(|| {
+            drop_shadow: (ds.on || has_dormant_drop_shadow(ds) || styled).then(|| {
                 let a = self.d.light_angle(ds.angle, ds.global_light).to_radians();
                 craft_idml::model::DropShadowValues {
                     mode: Some(if ds.on { "Drop" } else { "None" }.into()),
@@ -349,7 +350,11 @@ impl<'a> Ex<'a> {
                 }
             }),
         };
-        crate::xml::from_craft(transparency.to_el_named(element, id_prefix))
+        let mut out = crate::xml::from_craft(transparency.to_el_named(element, id_prefix));
+        if let Some(ds_el) = out.find_mut("DropShadowSetting") {
+            set_drop_shadow_attrs(ds_el, ds);
+        }
+        out
     }
 
     /// The `TransparencySetting` children for `e`'s drop shadow and feather; `all` also writes the
@@ -357,9 +362,9 @@ impl<'a> Ex<'a> {
     pub(super) fn effect_els(&self, e: &designcraft_doc::Effects, all: bool) -> Vec<El> {
         let mut out = Vec::new();
         let ds = &e.drop_shadow;
-        if ds.on || all {
+        if ds.on || has_dormant_drop_shadow(ds) || all {
             let a = self.d.light_angle(ds.angle, ds.global_light).to_radians();
-            out.push(crate::xml::from_craft(
+            let mut ds_el = crate::xml::from_craft(
                 craft_idml::model::DropShadowValues {
                     mode: Some(if ds.on { "Drop" } else { "None" }.into()),
                     x_offset: Some(-ds.distance * a.cos()),
@@ -371,7 +376,9 @@ impl<'a> Ex<'a> {
                     blend_mode: Some(names::blend_out(ds.mode).into()),
                 }
                 .to_el(),
-            ));
+            );
+            set_drop_shadow_attrs(&mut ds_el, ds);
+            out.push(ds_el);
         }
         if e.feather > 0.0 || all {
             let corners = match e.feather_options.corners {
@@ -690,6 +697,28 @@ fn glow_technique_out(t: designcraft_doc::GlowTechnique) -> &'static str {
         designcraft_doc::GlowTechnique::Softer => "Softer",
         designcraft_doc::GlowTechnique::Precise => "Precise",
     }
+}
+
+fn has_dormant_drop_shadow(ds: &designcraft_doc::DropShadow) -> bool {
+    let def = designcraft_doc::DropShadow::default();
+    ds.color != def.color
+        || ds.opacity != def.opacity
+        || ds.angle != def.angle
+        || ds.distance != def.distance
+        || ds.size != def.size
+        || ds.spread != def.spread
+        || ds.mode != def.mode
+        || ds.noise != def.noise
+        || ds.knocked_out != def.knocked_out
+        || ds.global_light != def.global_light
+        || ds.honor_other_effects != def.honor_other_effects
+}
+
+fn set_drop_shadow_attrs(ds_el: &mut El, ds: &designcraft_doc::DropShadow) {
+    ds_el.set("Noise", names::num(ds.noise));
+    ds_el.set("KnockedOut", ds.knocked_out);
+    ds_el.set("UseGlobalLight", ds.global_light);
+    ds_el.set("HonorOtherEffects", ds.honor_other_effects);
 }
 
 /// IDML's `ImageRenderingIntent` value for an image's own intent.

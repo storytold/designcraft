@@ -5,7 +5,7 @@ use super::{
     Affine, Anchor, Arc, Asset, AssetId, Content, Corner, CornerOptions, El, Fill, Importer, Item, ItemId, OBJECT_BUILTINS, PathData, Point, Shape,
     Story, StoryId, Stroke, SubPath, TextFrame, TextFrameOptions, names, sniff_image, swatch, unescape_id,
 };
-use designcraft_doc::{Level, Transparency};
+use designcraft_doc::{DropShadow, Level, Transparency};
 
 /// InDesign's corner size when a corner shape is set without an explicit radius.
 const INDESIGN_CORNER_SIZE: f64 = 12.0;
@@ -151,7 +151,7 @@ impl<'r> Importer<'r> {
         }
         // Transparency: the object level, and a group's Isolate Blending and Knockout Group.
         if let Some(t) = self.with_style(e, "TransparencySetting") {
-            self.read_object_transparency(&t, tag == "Group", &mut it);
+            self.read_object_transparency(e, &t, tag == "Group", &mut it);
         }
         // Text wrap.
         if let Some(w) = self.with_style(e, "TextWrapPreference") {
@@ -248,13 +248,59 @@ impl<'r> Importer<'r> {
     /// graphic element has no `TransparencySetting` of its own.
     // Kept out of the item reader: its settings are large, and nested items recurse through it.
     #[inline(never)]
-    fn read_object_transparency(&mut self, t: &El, group: bool, it: &mut Item) {
-        let object = self.transparency_in(t, it.transparency(Level::Object).unwrap_or_default());
+    fn read_object_transparency(&mut self, e: &El, t: &El, group: bool, it: &mut Item) {
+        let current = it.transparency(Level::Object).unwrap_or_default();
+        let before = current.effects.drop_shadow.clone();
+        let mut object = self.transparency_in(t, current);
+        self.settle_drop_shadow(e, t, before, &mut object.effects.drop_shadow);
         it.set_transparency(Level::Object, object);
         if group {
             let flags = craft_idml::model::BlendingGroup::from_el(&crate::xml::to_craft(t));
             it.isolate = flags.isolate_blending.unwrap_or(false);
             it.knockout = flags.knockout_group.unwrap_or(false);
+        }
+    }
+
+    /// Object-level drop shadow fix-ups: a dormant shadow that only `[None]` supplies is not the
+    /// item's own, so `before` stays; a shadow whose offsets can't carry its local angle takes it
+    /// from the label.
+    #[inline(never)]
+    fn settle_drop_shadow(&self, e: &El, t: &El, before: DropShadow, ds: &mut DropShadow) {
+        let style_chain = self.object_style_chain(e);
+        if !ds.on {
+            let has_own = e.find("TransparencySetting").and_then(|ts| ts.find("DropShadowSetting")).is_some();
+            let has_non_none_style = style_chain.iter().any(|s| {
+                s.get("Self") != Some("ObjectStyle/$ID/[None]")
+                    && s.find("ObjectStyleObjectEffectsCategorySettings").and_then(|c| c.boolean("EnableDropShadow")) != Some(false)
+                    && s.find("TransparencySetting").and_then(|ts| ts.find("DropShadowSetting")).is_some()
+            });
+            if !has_own && !has_non_none_style {
+                *ds = before;
+            }
+        }
+        if ds.global_light || ds.distance.abs() <= 1e-6 {
+            let inherit_style_shadow = style_chain
+                .iter()
+                .find_map(|s| s.find("ObjectStyleObjectEffectsCategorySettings").and_then(|c| c.boolean("EnableDropShadow")))
+                .unwrap_or(true);
+            let levels: Vec<&El> = if inherit_style_shadow { std::iter::once(e).chain(style_chain.iter()).collect() } else { vec![e] };
+            if let Some(angle) = super::object_style::drop_shadow_local_angle_in(&levels) {
+                ds.angle = angle;
+            } else {
+                self.keep_offset_angle(t, ds);
+            }
+        }
+    }
+
+    /// A package with no `GlobalLightAngle` can't say where global light comes from, so a shadow
+    /// whose offsets point elsewhere than the document default keeps their angle as its own.
+    fn keep_offset_angle(&self, t: &El, ds: &mut DropShadow) {
+        if ds.global_light
+            && !self.has_global_light_angle
+            && t.find("DropShadowSetting").is_some_and(|d| d.get("XOffset").is_some() || d.get("YOffset").is_some())
+            && (ds.angle - self.settings.global_light).abs() > 1e-3
+        {
+            ds.global_light = false;
         }
     }
 
@@ -276,7 +322,8 @@ impl<'r> Importer<'r> {
                 (level, _) => (level, None),
             };
             let current = it.transparency(level).filter(|_| unread.is_none());
-            let read = self.transparency_in(&t, current.clone().unwrap_or_default());
+            let mut read = self.transparency_in(&t, current.clone().unwrap_or_default());
+            self.keep_offset_angle(&t, &mut read.effects.drop_shadow);
             if current.is_none() {
                 if !read.is_default() {
                     let why = unread.unwrap_or("the object has no such part");
@@ -572,7 +619,13 @@ impl<'r> Importer<'r> {
         // object style when it names one.
         let transparency_el =
             if model.applied_object_style().is_some() { self.with_style(g, "TransparencySetting") } else { g.find("TransparencySetting").cloned() };
-        let transparency = transparency_el.map(|el| self.transparency_in(&el, Transparency::default())).unwrap_or_default();
+        let transparency = transparency_el
+            .map(|el| {
+                let mut transparency = self.transparency_in(&el, Transparency::default());
+                self.keep_offset_angle(&el, &mut transparency.effects.drop_shadow);
+                transparency
+            })
+            .unwrap_or_default();
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
         let color = if g.local() == "Image" { self.image_color(g) } else { None };
         let graphic = |asset, size| {

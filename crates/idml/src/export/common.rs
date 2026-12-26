@@ -30,6 +30,20 @@ pub(super) fn with_props(el: El, props: Vec<El>) -> El {
     crate::xml::from_craft_for_write(craft_idml::with_props(crate::xml::to_craft(&el), props.into_iter().map(|p| crate::xml::to_craft(&p)).collect()))
 }
 
+/// A `<Label><KeyValuePair Key=... Value=.../></Label>` property element for DesignCraft metadata.
+pub(super) fn label_pair(key: &str, value: impl Into<String>) -> El {
+    let mut label = El::new("Label");
+    label.push(El::new("KeyValuePair").attr("Key", key).attr("Value", value.into()));
+    label
+}
+
+/// Property label preserving `ds.angle` when `ds.global_light` is true or a shadow has
+/// zero/near-zero distance (where `XOffset`/`YOffset` are both zero and cannot encode the angle).
+pub(super) fn drop_shadow_local_angle_label(ds: &designcraft_doc::DropShadow) -> Option<El> {
+    let needs_label = ds.global_light || ds.distance.abs() <= 1e-6;
+    (needs_label && ds.angle.is_finite()).then(|| label_pair(super::names::DROP_SHADOW_LOCAL_ANGLE_LABEL, super::num(ds.angle)))
+}
+
 pub(super) fn pkg_root(kind: &str) -> El {
     crate::xml::from_craft(craft_idml::part_root(kind))
 }
