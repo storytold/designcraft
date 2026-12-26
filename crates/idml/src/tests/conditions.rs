@@ -30,18 +30,20 @@ type Tagged = Vec<(String, Option<Vec<String>>)>;
 /// The body text and the footnote text with the conditions on them. Runs next to each other with the
 /// same conditions count as one, however the text is split into runs.
 fn conditions_on_text(d: &Document) -> (Tagged, Tagged) {
-    let tagged = |st: &designcraft_doc::Story| {
-        let mut out: Tagged = vec![];
-        for (r, f) in st.runs() {
-            match out.last_mut() {
-                Some((text, on)) if *on == f.over.conditions => text.push_str(&st.text[r]),
-                _ => out.push((st.text[r].to_string(), f.over.conditions.clone())),
-            }
-        }
-        out
-    };
     let st = d.stories.values().find(|st| st.text.contains("Secret")).unwrap();
-    (tagged(st), tagged(&st.notes[0].text))
+    (tagged_stretches(st), tagged_stretches(&st.notes[0].text))
+}
+
+/// The text of `st` as stretches, each with the conditions on it.
+fn tagged_stretches(st: &designcraft_doc::Story) -> Tagged {
+    let mut out: Tagged = vec![];
+    for (r, f) in st.runs() {
+        match out.last_mut() {
+            Some((text, on)) if *on == f.over.conditions => text.push_str(&st.text[r]),
+            _ => out.push((st.text[r].to_string(), f.over.conditions.clone())),
+        }
+    }
+    out
 }
 
 /// Out to IDML and back: the conditions come back as they were, and the body and footnote text
@@ -126,5 +128,9 @@ fn reads_condition_ids_written_by_other_apps() {
     .unwrap();
     assert_eq!(d.conditions.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Draft", "Print Only"]);
     let st = d.stories.values().next().unwrap();
-    assert_eq!(st.char_format_at(0).over.conditions, Some(vec!["Draft".to_string(), "Print Only".to_string()]));
+    // Only the first run, "Hello & ", carries the conditions; the rest of the story has none.
+    let on = Some(vec!["Draft".to_string(), "Print Only".to_string()]);
+    let stretches = tagged_stretches(st);
+    assert_eq!(stretches.first(), Some(&("Hello & ".to_string(), on)), "{stretches:?}");
+    assert!(stretches.len() > 1 && stretches[1..].iter().all(|(_, on)| on.is_none()), "{stretches:?}");
 }
