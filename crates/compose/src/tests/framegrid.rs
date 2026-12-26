@@ -464,6 +464,8 @@ fn hostile_grids_compose_without_panicking() {
 /// full-width character's em grows by the aki, so 12 pt text advances 14 and lands on the cells;
 /// Latin keeps its width, and the mojikumi aki grows with the em.
 mod grid_tracking {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+
     use super::*;
 
     const FAMILY: &str = "Grid Tracking Test";
@@ -508,6 +510,20 @@ mod grid_tracking {
         st.format_chars(0..text.len(), |f| {
             f.over.font_family = Some(FAMILY.into());
             f.over.size = Some(12.0);
+        });
+        // A custom set whose brackets take a negative aki before an ideograph.
+        Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+            name: "Closed Up".into(),
+            based_on: "LineEndAllOneHalfEmEnum".into(),
+            overrides: vec![MojikumiAki {
+                target_class: 27,
+                side_class: 12,
+                after: true,
+                minimum: -0.75,
+                desired: -0.75,
+                maximum: -0.75,
+                ..Default::default()
+            }],
         });
         edit(d.story_mut(sid).unwrap());
         let cs = compose_story(&d, sid, &ComposeOptions::default());
@@ -574,7 +590,6 @@ mod grid_tracking {
         };
         let pitch = em + 2.0 * em / 12.0;
         // Five cells and the four aki between them: seven characters set five on the first line.
-        // (The break is inside the paragraph: at its end the last line's give-back needs #2501.)
         let width = 5.0 * pitch - 2.0 * em / 12.0;
         let lines = line_in("漢字漢字漢字漢", Rect::new(0.0, 0.0, 400.0, width), true, true, "Nothing", true);
         assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [5, 2]);
@@ -790,5 +805,28 @@ mod grid_tracking {
         let bases: Vec<f64> = l[0].iter().filter(|g| g.rendered_char == '漢' || g.rendered_char == '字').map(|g| g.x).collect::<Vec<_>>();
         let bases: Vec<f64> = bases.chunks(2).map(|c| c[0]).collect();
         assert!(bases.len() == 4 && bases.windows(2).all(|w| w[1] > w[0]), "{bases:?}");
+    }
+
+    /// What a character gives back at the line start is its own width's: a negative mojikumi aki
+    /// after it takes nothing from that width, tracked or not (noted in review).
+    #[test]
+    fn a_negative_aki_after_a_character_does_not_move_it_at_the_line_start() {
+        let first = |set: &str| {
+            let tracked = |st: &mut Story| st.format_chars(0..6, |f| f.over.tracking = Some(500.0));
+            line_with("（漢", Rect::new(0.0, 0.0, 300.0, 400.0), true, true, set, true, tracked)[0][0].x
+        };
+        let (closed, plain) = (first("MojikumiTable/Closed Up"), first("LineEndAllOneHalfEmEnum"));
+        assert!(close(closed, plain), "{closed} {plain}");
+    }
+
+    /// The last character of a paragraph gives back half its aki too: a frame as wide as the cells
+    /// and the aki between them holds the whole paragraph on one line (noted in review).
+    #[test]
+    fn the_last_line_ends_on_its_last_cell() {
+        let xs = xs(&line("漢字", 300.0, true, false, "Nothing", true)[0]);
+        let (em, aki) = (xs[1] - xs[0], 2.0 * (xs[1] - xs[0]) / 12.0);
+        let lines = |width: f64| line_in("漢字漢字漢", Rect::new(0.0, 0.0, 400.0, width), true, true, "Nothing", true).len();
+        let width = 5.0 * em + 4.0 * aki;
+        assert_eq!((lines(width), lines(width - aki / 4.0)), (1, 2));
     }
 }

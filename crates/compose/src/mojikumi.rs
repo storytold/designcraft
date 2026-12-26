@@ -74,15 +74,16 @@ fn is_mark(g: &Glyph) -> bool {
     g.moji.body == 0.0
 }
 
-/// A glyph's own width in its advance: without the tracking after it and the paragraph's desired
+/// A glyph's own width in its advance: without the tracking after it, the paragraph's desired
 /// letter spacing `letter_space` (a share of the space width, as [`crate::apply_desired_spacing`]
-/// adds it), which are room between characters and no part of the one grid tracking grows.
+/// adds it) and the mojikumi aki [`apply`] put after it, which are room between characters and no
+/// part of the one grid tracking grows.
 fn own_width(g: &Glyph, letter_space: f64) -> f64 {
     if is_mark(g) {
         return 0.0;
     }
     let spacing = if g.is_space() { 0.0 } else { letter_space * g.space };
-    (g.adv - g.track - spacing).max(0.0)
+    (g.adv - g.track - spacing - g.moji.gap).max(0.0)
 }
 
 /// A character grid tracking grows: one set full-width. InDesign (observed black-box) grows kana,
@@ -186,7 +187,7 @@ pub fn grid_edges(glyphs: &mut [Glyph], letter_space: f64) {
         let own = |i: usize| {
             let g = &glyphs[i];
             let unit = em(g);
-            let own = (own_width(g, letter_space) - g.moji.gap).max(0.0) * g.moji.grid_aki / unit;
+            let own = own_width(g, letter_space) * g.moji.grid_aki / unit;
             (g.moji.grid_aki != 0.0 && unit > 0.0 && !is_mark(g) && own.is_finite()).then_some(own)
         };
         // The cluster's first grown glyph has the half that falls before a line, its last the
