@@ -525,6 +525,7 @@ fn interface_strings() -> HashSet<&'static str> {
         "Couldn't write recovery data: {error}",
         "Export a PDF, IDML or package to share — no cloud account needed.",
         "Import cancelled: the originating document has closed",
+        "Older Undo steps were released to keep memory in check",
         "Invalid panel layout; restored the default dock",
         "PDF import cancelled: the originating document has closed",
         "Packaged {count} files into {dir}",

@@ -762,6 +762,28 @@ pub struct UiState {
     pub pending_urls: Vec<String>,
     #[serde(skip)]
     pub status: String,
+    /// The status bar already drew, this session, that the history budget released older Undo
+    /// steps; it says so once and never again.
+    #[serde(skip)]
+    pub history_trim_told: bool,
+    /// The budget released steps and the notice has not been drawn yet: it waits for a status bar
+    /// it may use, and is written again if its line was replaced before the bar drew it.
+    #[serde(skip)]
+    pub history_trim_pending: bool,
+    /// The status line as the last poll saw it, and when it was first seen (`now_ms`): how long
+    /// the line has been up, which says whether the trim notice may take its place.
+    #[serde(skip)]
+    pub status_noted: String,
+    #[serde(skip)]
+    pub status_since_ms: f64,
+    /// Repaint requests the blocked notice made, and the earliest time they asked for (`now_ms`),
+    /// for tests.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub history_wake_requests: usize,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub history_wake_at_ms: Option<f64>,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
     /// Table › Create Table's armed table cursor: the next drag on the canvas draws the table's frame.
@@ -934,6 +956,14 @@ impl Default for UiState {
             about_tab: 0,
             pending_urls: Vec::new(),
             status: String::new(),
+            history_trim_told: false,
+            history_trim_pending: false,
+            status_noted: String::new(),
+            status_since_ms: 0.0,
+            #[cfg(test)]
+            history_wake_requests: 0,
+            #[cfg(test)]
+            history_wake_at_ms: None,
             dialog: None,
             table_cursor: None,
             palette: None,

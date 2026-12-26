@@ -193,6 +193,11 @@ impl Session {
                 {
                     parent.merge_from(frame);
                 }
+                // The document snapshots restore pending pushes on panic. Only the
+                // outermost return consumes them, including edits retained on Err.
+                if self.guard_history.is_empty() && self.docs.iter().any(|d| d.history_pushed) {
+                    self.enforce_history_budget();
+                }
                 r
             }
             Err(payload) => {

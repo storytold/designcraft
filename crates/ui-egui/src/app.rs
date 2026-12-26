@@ -242,6 +242,7 @@ impl DesignApp {
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
+        self.ui.status_since_ms = now_ms();
         self.ui.status = s.into();
         self.clipboard_size_status = None;
     }

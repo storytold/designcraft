@@ -218,6 +218,7 @@ mod framework {
                 Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
             });
         });
+        app.history_trim_drawn(&status);
         for ask in asks {
             match ask {
                 Ask::Zoom(p) => {
