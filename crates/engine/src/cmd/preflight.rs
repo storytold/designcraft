@@ -300,6 +300,7 @@ pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
 pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[usize]>) -> Vec<String> {
     let mut out = Vec::new();
     for story in d.stories.values() {
+        out.extend(story_cell_warnings(d, cache, story, pages));
         let last = story.frames.last().copied();
         // A story on a parent page is composed once per page that shows it: its page number
         // markers and variables are that page's, so the same frame can fit on one page and
@@ -338,27 +339,7 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
             continue;
         }
         let location = last.and_then(|f| overset_location(d, cache, f));
-        let centre = location.as_ref().and_then(|(_, page, _)| *page);
-        let touched: &[usize] = location.as_ref().map(|(_, _, ps)| ps.as_slice()).unwrap_or_default();
-        // A sheet draws its spread's items without asking which page they are on, so a frame
-        // straddling two pages is drawn in part on both. Testing the centre page alone dropped
-        // the warning for a frame centred on a page the export leaves out while the part on an
-        // exported page went into the file (noted in review).
-        //
-        // The page named is one the export has: the centre page when that is exported, so an
-        // ordinary frame reads as before, otherwise the first exported page the frame reaches.
-        let page = match pages {
-            None => centre,
-            Some(sel) => {
-                let exported: Vec<usize> = touched.iter().copied().filter(|p| sel.contains(p)).collect();
-                match centre.filter(|p| sel.contains(p)).or_else(|| exported.first().copied()) {
-                    Some(p) => Some(p),
-                    // Nothing of this frame is on an exported page.
-                    None if centre.is_some() || !touched.is_empty() => continue,
-                    None => None,
-                }
-            }
-        };
+        let Some(page) = warned_page(location.as_ref(), pages) else { continue };
         let item = location.as_ref().map(|(item, _, _)| *item).or(last);
         out.push(match (page, item) {
             (Some(page), Some(item)) => {
@@ -369,6 +350,197 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
         });
     }
     out
+}
+
+/// A table cell too low for what it holds. Composition cuts the cell's text and footnotes to the
+/// row, while the story itself still fits its frames, so the cell has to be asked (#4971).
+struct CutCell {
+    /// The page frame that holds the table.
+    frame: designcraft_doc::ItemId,
+    table: u64,
+    row: usize,
+    col: usize,
+    /// Characters and footnotes of the cell that are left out.
+    chars: usize,
+    notes: usize,
+}
+
+/// "12 character(s)", "1 footnote(s)" or both.
+fn lost(chars: usize, notes: usize) -> String {
+    let parts = [(chars, "character(s)"), (notes, "footnote(s)")];
+    let parts: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+    parts.join(" and ")
+}
+
+/// Cells an export warning names before "and N more".
+const MAX_WARNED_CELLS: usize = 10;
+
+/// What an export says of `cells`: one warning for each table in each frame, however many of
+/// its cells are cut.
+fn cut_cell_warnings(cells: &[CutCell]) -> Vec<(designcraft_doc::ItemId, String)> {
+    let mut tables: std::collections::BTreeMap<(u64, u64), Vec<&CutCell>> = std::collections::BTreeMap::new();
+    for c in cells {
+        tables.entry((c.frame.0, c.table)).or_default().push(c);
+    }
+    tables
+        .into_iter()
+        .map(|((frame, table), cells)| {
+            let what = lost(cells.iter().map(|c| c.chars).sum(), cells.iter().map(|c| c.notes).sum());
+            let listed: Vec<String> = cells.iter().take(MAX_WARNED_CELLS).map(|c| format!("{},{}", c.row, c.col)).collect();
+            let more = cells.len().saturating_sub(MAX_WARNED_CELLS);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            let listed = listed.join("; ");
+            let place = match cells.len() {
+                1 => format!("cell {listed} of table {table}"),
+                n => format!("{n} cells ({listed}{more}) of table {table}"),
+            };
+            (designcraft_doc::ItemId(frame), format!("{what} in {place} in frame {frame} do not fit and are not in the export"))
+        })
+        .collect()
+}
+
+/// The cut cells of `story`, composed as `cs`, in the frames `wanted` takes, nested tables included,
+/// each once for a frame, also when its row repeats there in another column. Graphic cells are not
+/// listed, nor is a low cell with nothing to lose.
+fn cut_cells(d: &Document, story: &designcraft_doc::Story, cs: &ComposedStory, wanted: impl Fn(designcraft_doc::ItemId) -> bool) -> Vec<CutCell> {
+    let mut out: Vec<CutCell> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for f in &cs.frames {
+        // Asked for at the frame's first cut cell.
+        let wanted = std::cell::LazyCell::new(|| wanted(f.frame));
+        let mut texts = vec![f];
+        while let Some(text) = texts.pop() {
+            for t in &text.tables {
+                for c in &t.cells {
+                    texts.extend(c.text.frames.first());
+                    if !c.overset || c.graphic.is_some() || !*wanted {
+                        continue;
+                    }
+                    let Some(cell) = story.find_table(t.table).and_then(|t| t.cell(c.row, c.col)) else { continue };
+                    // Hidden and deleted text, and a note whose reference is, aren't set in a taller row either.
+                    let text = hyphenation::StoryText::new(d, &cell.text);
+                    let chars = c.text.overset_at.map_or(0, |at| Document::visible_text(&cell.text, text.shown(), at..usize::MAX).chars().count());
+                    let shown = c.text.frames.first().map_or(0, |f| f.notes.len());
+                    let notes = cell.text.notes.len().saturating_sub(shown).saturating_sub(text.unshown_notes().count());
+                    if (chars > 0 || notes > 0) && seen.insert((f.frame, t.table, c.row, c.col)) {
+                        out.push(CutCell { frame: f.frame, table: t.table, row: c.row, col: c.col, chars, notes });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The warnings of an export of `pages` (`None`: all) about the cut cells of `story`. Its frames can
+/// be on document pages and parent pages both.
+fn story_cell_warnings(d: &Document, cache: &Cache, story: &designcraft_doc::Story, pages: Option<&[usize]>) -> Vec<String> {
+    if story.tables.is_empty() {
+        return Vec::new();
+    }
+    let mut on_parents: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+    for (page, cut) in parent_cut_cells(d, cache, story, pages) {
+        for (_, warning) in cut_cell_warnings(&cut) {
+            on_parents.entry(warning).or_default().push(page);
+        }
+    }
+    let mut out: Vec<String> = on_parents.into_iter().map(|(warning, ps)| format!("{}: {warning}", page_list(&ps))).collect();
+    let page_of_frame = |frame| {
+        let location = overset_location(d, cache, frame);
+        let on_parent = location.as_ref().is_some_and(|(host, _, _)| parent_page_of(d, *host).is_some());
+        if on_parent { None } else { warned_page(location.as_ref(), pages) }
+    };
+    for (frame, warning) in cut_cell_warnings(&cut_cells(d, story, &cache.get(d, story.id, None), |frame| page_of_frame(frame).is_some())) {
+        let Some(page) = page_of_frame(frame) else { continue };
+        out.push(match page {
+            Some(page) => format!("page {}: {warning}", page + 1),
+            None => warning,
+        });
+    }
+    out
+}
+
+/// The cut cells of `story` in its frames on parent pages, or anchored in text there, for each
+/// document page of `pages` (`None`: all) that draws one of them. Each page composes its own copy:
+/// a page number there can take a line more than the parent page's own marker.
+fn parent_cut_cells(d: &Document, cache: &Cache, story: &designcraft_doc::Story, pages: Option<&[usize]>) -> Vec<(usize, Vec<CutCell>)> {
+    if story.tables.is_empty() {
+        return Vec::new();
+    }
+    let pages_of_frame = |f| parent_item_pages(d, overset_location(d, cache, f)?.0);
+    let parents: Vec<_> = story.frames.iter().filter_map(|f| pages_of_frame(*f).map(|ps| (*f, ps))).collect();
+    let showing: std::collections::BTreeSet<usize> = parents.iter().flat_map(|(_, ps)| ps.iter().copied()).collect();
+    showing
+        .into_iter()
+        .filter(|page| pages.is_none_or(|sel| sel.contains(page)))
+        .map(|page| {
+            let on_page = |frame| parents.iter().any(|(f, ps)| *f == frame && ps.contains(&page));
+            (page, cut_cells(d, story, &cache.get(d, story.id, Some(page)), on_page))
+        })
+        .collect()
+}
+
+/// Preflight's issues for the cut cells of `story`, composed in its own frames as `cs`: one for
+/// each cell, naming the document pages that cut it. A cell on a parent page is looked at on the
+/// document pages that draw it.
+fn cut_cell_issues(d: &Document, cache: &Cache, story: &designcraft_doc::Story, cs: &ComposedStory) -> Vec<Issue> {
+    let on_pages = parent_cut_cells(d, cache, story, None);
+    // A parent page's own copy counts only while no document page draws it.
+    let on_parent = |frame| overset_location(d, cache, frame).is_some_and(|(host, _, _)| parent_page_of(d, host).is_some());
+    let own = cut_cells(d, story, cs, |frame| on_pages.is_empty() || !on_parent(frame));
+    let own = own.into_iter().map(|c| (overset_location(d, cache, c.frame).and_then(|(_, page, _)| page), c));
+    let on_pages = on_pages.into_iter().flat_map(|(page, cells)| cells.into_iter().map(move |c| (Some(page), c)));
+    // A header row repeats in several frames.
+    let mut found: Vec<(CutCell, std::collections::BTreeSet<usize>)> = Vec::new();
+    let mut at = std::collections::HashMap::new();
+    for (page, c) in own.chain(on_pages) {
+        let i = *at.entry((c.table, c.row, c.col)).or_insert(found.len());
+        match found.get_mut(i) {
+            Some((most, pages)) => {
+                most.chars = most.chars.max(c.chars);
+                most.notes = most.notes.max(c.notes);
+                pages.extend(page);
+            }
+            None => found.push((c, page.into_iter().collect())),
+        }
+    }
+    found
+        .into_iter()
+        .map(|(c, pages)| {
+            let pages: Vec<usize> = pages.into_iter().collect();
+            let on = if pages.is_empty() { String::new() } else { format!(" on {}", page_list(&pages)) };
+            let location = overset_location(d, cache, c.frame);
+            Issue {
+                severity: "error",
+                kind: "overset",
+                message: format!("Overset table cell {},{} of table {}{on}: {} do not fit", c.row, c.col, c.table, lost(c.chars, c.notes)),
+                item: location.as_ref().map(|(item, _, _)| item.0).or(Some(c.frame.0)),
+                page: location.and_then(|(_, page, _)| page),
+            }
+        })
+        .collect()
+}
+
+/// The page a warning about the frame at `location` names, in an export of `pages` (`None`: all).
+/// `None` when nothing of the frame is on an exported page; `Some(None)` when it has no page.
+///
+/// A sheet draws its spread's items without asking which page they are on, so a frame
+/// straddling two pages is drawn in part on both. Testing the centre page alone dropped
+/// the warning for a frame centred on a page the export leaves out while the part on an
+/// exported page went into the file (noted in review).
+///
+/// The page named is one the export has: the centre page when that is exported, so an
+/// ordinary frame reads as before, otherwise the first exported page the frame reaches.
+fn warned_page(location: Option<&Located>, pages: Option<&[usize]>) -> Option<Option<usize>> {
+    let centre = location.and_then(|(_, page, _)| *page);
+    let touched: &[usize] = location.map(|(_, _, ps)| ps.as_slice()).unwrap_or_default();
+    let Some(sel) = pages else { return Some(centre) };
+    match centre.filter(|p| sel.contains(p)).or_else(|| touched.iter().copied().find(|p| sel.contains(p))) {
+        Some(p) => Some(Some(p)),
+        // Nothing of this frame is on an exported page.
+        None if centre.is_some() || !touched.is_empty() => None,
+        None => Some(None),
+    }
 }
 
 /// The active document's issues. Linked files are looked at as `links.list` looks at them, with
@@ -436,6 +608,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     for story in d.stories.values() {
         let cs = cache.get(d, story.id, None);
         missing_glyphs(&cs, None, 0, &mut missing);
+        out.extend(cut_cell_issues(d, cache, story, &cs));
         if cs.is_overset() {
             let last = story.frames.last().copied();
             let location = last.and_then(|f| overset_location(d, cache, f));
