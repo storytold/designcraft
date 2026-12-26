@@ -100,8 +100,46 @@ fn prints(d: &Document, it: &Item) -> bool {
     designcraft_pdf::item_exported(it) && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported)
 }
 
-/// The flattener's work on document spread `si` at `ppi`, as Flattener Preview highlights it.
-pub fn preview_spread(d: &Document, si: usize, ppi: f64) -> SpreadPreview {
+/// The area of each page's image when spread `si` is flattened whole at `ppi`, in spread
+/// coordinates: the page with the document bleed (top and bottom, and the outside of the leftmost
+/// and rightmost pages, not across the spine) when `bleed` is on, as Export PDF's bleed option;
+/// the page alone when it is off, or when the page is too large to render with its bleed.
+/// `None` for a page too large to render at all.
+pub(crate) fn whole_page_areas(d: &Document, si: usize, ppi: f64, bleed: bool) -> Vec<Option<Rect>> {
+    let Some(sp) = d.spreads.get(si) else { return Vec::new() };
+    let k = ppi / 72.0;
+    // The size `Renderer::render_area` would give the area.
+    let fits = |r: Rect| {
+        let (w, h) = ((r.width() * k).round().max(1.0) as u32, (r.height() * k).round().max(1.0) as u32);
+        w <= designcraft_render::MAX_SIDE && h <= designcraft_render::MAX_SIDE && u64::from(w) * u64::from(h) <= designcraft_render::MAX_PAGE_PIXELS
+    };
+    let widths = d.settings.bleed.map(|v| v.max(0.0));
+    let outer = sp.outer_page_indices();
+    let full = if bleed { sp.bleed_rect(widths) } else { None };
+    sp.pages
+        .iter()
+        .enumerate()
+        .map(|(pi, pg)| {
+            let page = pg.bounds();
+            let mut r = page;
+            if let (Some(b), Some((left, right))) = (full, outer) {
+                r.y0 -= widths[0];
+                r.y1 += widths[1];
+                if pi == left {
+                    r.x0 = b.x0;
+                }
+                if pi == right {
+                    r.x1 = b.x1;
+                }
+            }
+            [r, page].into_iter().find(|r| fits(*r))
+        })
+        .collect()
+}
+
+/// The flattener's work on document spread `si` at `ppi`, as Flattener Preview highlights it;
+/// `bleed` is Export PDF's bleed option ([`whole_page_areas`]).
+pub fn preview_spread(d: &Document, si: usize, ppi: f64, bleed: bool) -> SpreadPreview {
     let Some(sp) = d.spreads.get(si) else { return SpreadPreview::default() };
     let sr = SpreadRef::Doc(si);
     // The parent items each page shows, with their offset onto the spread.
@@ -127,7 +165,7 @@ pub fn preview_spread(d: &Document, si: usize, ppi: f64) -> SpreadPreview {
         for it in sp.items.iter().filter(|it| prints(d, it)) {
             add(it, 0.0);
         }
-        sp.pages.iter().map(|pg| pg.bounds()).collect()
+        whole_page_areas(d, si, ppi, bleed).into_iter().flatten().collect()
     } else {
         // An image on a layer that doesn't print leaves the PDF as it was.
         let regions: Vec<(usize, Rect)> =
@@ -149,6 +187,8 @@ pub fn preview_spread(d: &Document, si: usize, ppi: f64) -> SpreadPreview {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    use designcraft_geom::Rect;
 
     use crate::Session;
 
@@ -175,7 +215,7 @@ mod tests {
         s.execute("object.opacity", &json!({"ids": [glass], "opacity": 0.5})).unwrap();
         let above = frame(&mut s, [240, 240, 300, 300].map(f64::from));
         let d = &s.doc().unwrap().doc;
-        let p = super::preview_spread(d, 0, 72.0);
+        let p = super::preview_spread(d, 0, 72.0, false);
         assert!(!p.whole);
         assert_eq!(ids(&p.transparent), [glass]);
         let affected = ids(&p.affected);
@@ -192,9 +232,40 @@ mod tests {
             s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 100, 300, 300]})).unwrap()["id"].clone();
         s.execute("object.opacity", &json!({"ids": [on_parent], "opacity": 0.5})).unwrap();
         let d = &s.doc().unwrap().doc;
-        let p = super::preview_spread(d, 0, 72.0);
+        let p = super::preview_spread(d, 0, 72.0, false);
         assert!(p.whole && !p.regions.is_empty());
         let affected = ids(&p.affected);
         assert!([below, away, glass, above, on_parent.as_u64().unwrap()].iter().all(|id| affected.contains(id)), "{affected:?}");
+    }
+
+    /// A page flattened whole is an image of the page with the document bleed when the bleed
+    /// option is on, and the preview shows that area; with it off, or when the bleed makes the
+    /// page too large to render, the image is the page alone.
+    #[test]
+    fn whole_page_images_follow_the_bleed_option() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 240, "height": 240, "bleed": 12})).unwrap();
+        let on_parent =
+            s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [10, 10, 90, 90]})).unwrap()["id"].clone();
+        s.execute("object.opacity", &json!({"ids": [on_parent], "opacity": 0.5})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let si = d.page_loc(1).unwrap().0;
+        let sp = &d.spreads[si];
+        let page = |i: usize| sp.pages[i].bounds();
+        let (left, right) = sp.outer_page_indices().unwrap();
+        let trim: Vec<Rect> = (0..sp.pages.len()).map(page).collect();
+        assert_eq!(super::preview_spread(d, si, 72.0, false).regions, trim);
+        let with = super::preview_spread(d, si, 72.0, true);
+        assert!(with.whole);
+        let r = |i: usize| with.regions[i];
+        assert_eq!((r(left).x0, r(left).y0, r(left).y1), (page(left).x0 - 12.0, page(left).y0 - 12.0, page(left).y1 + 12.0));
+        assert_eq!((r(right).x1, r(right).y0, r(right).y1), (page(right).x1 + 12.0, page(right).y0 - 12.0, page(right).y1 + 12.0));
+        // Not across the spine.
+        assert_eq!((r(left).x1, r(right).x0), (page(left).x1, page(right).x0));
+        // At 6840 ppi the page fits the renderer's pixel limit but not with its bleed: the page alone.
+        let alone: Vec<Option<Rect>> = trim.iter().copied().map(Some).collect();
+        assert_eq!(super::whole_page_areas(d, si, 6840.0, true), alone);
+        // Too large to render even alone.
+        assert!(super::whole_page_areas(d, si, 12_000.0, true).iter().all(Option::is_none));
     }
 }

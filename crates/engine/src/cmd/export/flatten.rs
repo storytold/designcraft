@@ -14,13 +14,14 @@ fn rendered_colour(d: &designcraft_doc::Document) -> Option<designcraft_doc::Ima
 
 /// Transparency Flattener: each object involving transparency becomes an opaque image of its
 /// area as it looks over what's beneath it (so the rest stays vector); spreads whose parent items
-/// involve transparency are rasterised whole. Works on a copy of the document made for export.
+/// involve transparency are rasterised whole (with the document bleed when `bleed` is on). Works on a copy of the document made for export.
 /// Returns the copy, the number of rasterised regions and, for each region drawn object by
 /// object, its [`Covered`] part of the source (the images show it as the renderer draws it).
 pub(super) fn flatten(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     ppi: f64,
+    bleed: bool,
 ) -> (designcraft_doc::Document, usize, Vec<Covered>) {
     use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape, SpreadRef};
     let mut out = d.clone();
@@ -68,19 +69,18 @@ pub(super) fn flatten(
         let plan = crate::flattener::plan_spread(d, si, ppi);
         if plan.whole {
             // Parent items involve transparency: every page of the spread as one image.
-            let first = d.first_page_of_spread(si);
             // The page image must survive the PDF layer filter. Layers are listed top first, so
             // this is the default (top) layer when it prints, else the top-most printing one.
             // The spread's own items and parent items are all removed below, so the layer's
             // stacking order can't change what composites. If nothing can print, leave the
             // spread alone: the normal export pipeline already emits an empty page.
             let Some(lid) = out.layers.iter().find(|layer| designcraft_pdf::layer_exported(layer)).map(|layer| layer.id) else { continue };
-            let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
+            let opts = designcraft_render::RenderOptions { printing_only: true, background: Some([255, 255, 255, 255]), ..Default::default() };
+            // With the bleed option, each image takes in the document bleed, so what shows there
+            // survives; without it the images end at the trim, so nothing outside it is embedded.
             let mut images = Vec::new();
-            for (pi, pg) in sp.pages.iter().enumerate() {
-                if let Some(img) = rr.render_page(d, cache, first + pi, k, false, &opts) {
-                    images.push((pg.bounds(), img));
-                }
+            for r in crate::flattener::whole_page_areas(d, si, ppi, bleed).into_iter().flatten() {
+                images.extend(rr.render_area(d, cache, si, r, k, &opts).map(|img| (r, img)));
             }
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
             osp.items.clear();
