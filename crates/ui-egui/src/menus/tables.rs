@@ -634,6 +634,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Arrange",
             "ui:window.newWindow",
             "ui:window.split",
+            "ui:window.detachDocument",
+            "ui:window.attachDocument",
             "-",
             "ui:window.nextDocument",
             "ui:window.previousDocument",

@@ -161,6 +161,10 @@ pub fn always(_: &Session) -> std::result::Result<(), String> {
 pub fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+/// Enabled when any document is open, even when none is active (after detaching the last one).
+pub fn any_document(s: &Session) -> std::result::Result<(), String> {
+    if s.documents().is_empty() { Err("no document open".into()) } else { Ok(()) }
+}
 /// Why [`has_selection`] disables a command. A command that documents `ids` still runs when the
 /// call names its objects (see [`named_targets`]).
 pub const NOTHING_SELECTED: &str = "nothing selected";
