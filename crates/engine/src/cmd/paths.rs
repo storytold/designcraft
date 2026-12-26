@@ -169,7 +169,7 @@ fn pathfinder(s: &mut Session, p: &Value) -> Result<Value> {
         let keep = if op == Op::Subtract { order[0] } else { order[order.len() - 1] };
         let shapes: Vec<PathData> =
             order.iter().filter_map(|id| spread_xf(d, *id).and_then(|(_, xf)| Some(d.item(*id)?.path.transformed(xf)))).collect();
-        let Some(result) = combine(op, &shapes) else { return Err(bad("object.pathfinder", "the shapes don't overlap: nothing is left")) };
+        let result = combine(op, &shapes).map_err(|e| bad("object.pathfinder", e.to_string()))?;
         let (_, kxf) = spread_xf(d, keep).ok_or(designcraft_doc::DocError::NoItem(keep))?;
         for id in &order {
             if *id != keep {
@@ -526,6 +526,35 @@ mod tests {
         let bb = d.item(ItemId(a)).unwrap().bounds();
         assert!((bb.x1 - 300.0).abs() < 0.5 && (bb.x0 - 100.0).abs() < 0.5, "{bb:?}");
         assert!(s.execute("object.pathfinder", &json!({"op": "nope"})).is_err());
+    }
+
+    /// Shapes that cross too often are refused with the reason, not combined until flo_curves
+    /// panics (#4565), and the document, its selection and Undo stay as they were.
+    #[test]
+    fn pathfinder_refuses_shapes_that_cross_too_often_and_changes_nothing() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        // Two stars of 101 points, almost one over the other; each outline runs from a point to the
+        // one opposite.
+        let star = |cx: f64, radius: f64| -> Vec<Value> {
+            let angle = |k: u32| std::f64::consts::TAU * f64::from(k * 50 % 101) / 101.0;
+            (0..101).map(|k| json!({"p": [cx + radius * angle(k).sin(), 200.0 + radius * angle(k).cos()]})).collect()
+        };
+        let ids = [(200.0, 50.0), (200.7, 55.0)]
+            .map(|(cx, radius)| s.execute("path.create", &json!({"anchors": star(cx, radius), "closed": true})).unwrap()["id"].as_u64().unwrap());
+        s.execute("selection.set", &json!({"ids": ids})).unwrap();
+        let state = |s: &Session| {
+            let st = s.doc().unwrap();
+            (st.doc.clone(), st.selection.items.clone(), st.history.undo.len())
+        };
+        let (doc, selected, undo) = state(&s);
+        for op in ["add", "subtract", "intersect", "exclude", "minusBack"] {
+            let refused = s.execute("object.pathfinder", &json!({"op": op})).unwrap_err();
+            assert!(matches!(&refused, crate::EngineError::BadParams { msg, .. } if msg.contains("too dense to combine")), "{op}: {refused}");
+            let (after, still_selected, steps) = state(&s);
+            assert!(Arc::ptr_eq(&after, &doc), "{op}: the document changed");
+            assert_eq!((still_selected, steps), (selected.clone(), undo), "{op}");
+        }
     }
 
     /// The result keeps the frontmost object's look (Subtract: the backmost's), as InDesign's.
