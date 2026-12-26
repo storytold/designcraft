@@ -112,6 +112,21 @@ pub enum XmlContent {
     Story { story: StoryId },
     /// A tagged frame that is not a text frame (graphic, group, shape).
     Item { item: ItemId },
+    /// A table, by its id (unique in the document). Read from IDML.
+    Table {
+        table: u64,
+        /// The paragraph breaks before and after the table's anchor paragraph that the import
+        /// added (a table has a paragraph of its own here, not in InDesign): left out on export.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        added_break_before: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        added_break_after: bool,
+    },
+    /// A table cell: its table and its index in the table's row-major cells. Read from IDML.
+    Cell { table: u64, cell: usize },
+    /// Text inside a story or cell: the runs whose `CharAttrs::xml_element` is this element.
+    /// Read from IDML.
+    Text,
     /// A kind written by a newer version: kept, shown and written to XML as stored; no element
     /// of its own in tagged PDF.
     #[serde(other)]
@@ -300,6 +315,35 @@ impl Document {
         let mut used: BTreeSet<u64> = self.xml.elements.keys().copied().chain([0]).collect();
         let mut elements = BTreeMap::new();
         let root_children = nodes.iter().filter_map(|n| store(n, 0, &mut used, &mut elements)).collect();
+        // The elements inside a story (its tables, their cells, tagged text) are not nodes of the
+        // resolved structure: they stay under the story element that held them.
+        fn inner(c: XmlContent) -> bool {
+            matches!(c, XmlContent::Table { .. } | XmlContent::Cell { .. } | XmlContent::Text)
+        }
+        fn keep(id: u64, old: &BTreeMap<u64, XmlElement>, out: &mut BTreeMap<u64, XmlElement>, depth: usize) {
+            if depth > MAX_STRUCTURE_DEPTH || out.contains_key(&id) {
+                return;
+            }
+            if let Some(el) = old.get(&id) {
+                out.insert(id, el.clone());
+                for c in &el.children {
+                    keep(*c, old, out, depth + 1);
+                }
+            }
+        }
+        let old = &self.xml.elements;
+        let holders: Vec<u64> = elements.iter().filter(|(_, el)| !inner(el.content)).map(|(id, _)| *id).collect();
+        for id in holders {
+            let Some(was) = old.get(&id) else { continue };
+            let lost: Vec<u64> =
+                was.children.iter().copied().filter(|c| !elements.contains_key(c) && old.get(c).is_some_and(|e| inner(e.content))).collect();
+            for c in &lost {
+                keep(*c, old, &mut elements, 0);
+            }
+            if let Some(el) = elements.get_mut(&id) {
+                el.children.extend(lost);
+            }
+        }
         self.xml.elements = elements;
         self.xml.root_children = root_children;
     }
@@ -378,7 +422,7 @@ impl<'a> Resolver<'a> {
                 let tag = if it.xml_tag.is_empty() { el.tag.clone() } else { it.xml_tag.clone() };
                 Some(item_node(Some(id), tag, item, el.attrs.clone()))
             }
-            XmlContent::None | XmlContent::Unknown => {
+            XmlContent::None | XmlContent::Unknown | XmlContent::Table { .. } | XmlContent::Cell { .. } | XmlContent::Text => {
                 let children = el.children.iter().filter_map(|c| self.element(*c, depth + 1)).collect();
                 Some(StructNode {
                     element: Some(id),

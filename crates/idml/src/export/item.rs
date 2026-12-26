@@ -50,6 +50,8 @@ impl<'a> Ex<'a> {
                 match it.content {
                     Content::Text(_) => "TextType",
                     Content::Graphic(_) => "GraphicType",
+                    // An empty frame the file made a graphic frame stays one.
+                    Content::Unassigned if it.graphic_type => "GraphicType",
                     _ => "Unassigned",
                 },
             );

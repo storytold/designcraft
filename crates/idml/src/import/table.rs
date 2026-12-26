@@ -145,6 +145,10 @@ impl<'r> Importer<'r> {
             }
         }
         let id = self.alloc();
+        // XML elements name the table and its cells by their Self (`XMLContent`).
+        if let Some(me) = model_table.values.self_id() {
+            self.xml.tables.insert(me.to_string(), id);
+        }
         let rows = &layout.rows[..nr.min(layout.rows.len())];
         let cols = &layout.columns[..nc.min(layout.columns.len())];
         let mut t = Table::new(id, nr, nc, 0, 0, 0.0);
@@ -222,6 +226,9 @@ impl<'r> Importer<'r> {
             // `Cell` held in this frame would be paid for at every level.
             let mut cell = self.styled_cell(&t, r, c, &model_cell.values);
             let cell_el = crate::xml::from_craft(model_cell.to_el());
+            if let Some(me) = model_cell.values.self_id() {
+                self.xml.cells.insert(me.to_string(), (id, r * nc + c));
+            }
             let default_para = cell.text.paras.first().cloned().unwrap_or_default();
             cell.text = self.story_with_para(StoryId(0), &cell_el, default_para);
             self.read_cell_attrs(&mut cell, &options, &model_cell.values, border_unset);

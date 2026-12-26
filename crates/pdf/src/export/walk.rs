@@ -157,7 +157,7 @@ impl Exporter<'_> {
         let wrap = depth < NESTING;
         for node in nodes {
             match node.content {
-                XmlContent::None | XmlContent::Unknown => {
+                XmlContent::None | XmlContent::Unknown | XmlContent::Table { .. } | XmlContent::Cell { .. } | XmlContent::Text => {
                     let mut inner = Vec::new();
                     self.structure_elements(&node.children, depth + 1, pending, links, &mut inner);
                     if inner.is_empty() {
@@ -166,7 +166,8 @@ impl Exporter<'_> {
                     let kind: Option<krilla::tagging::TagKind> = match (node.content, node.role) {
                         _ if !wrap => None,
                         // A kind from a newer version: its content is read, the element is not written.
-                        (XmlContent::Unknown, _) => None,
+                        // The elements inside a story are tagged with the story's own text.
+                        (XmlContent::Unknown | XmlContent::Table { .. } | XmlContent::Cell { .. } | XmlContent::Text, _) => None,
                         (_, StructRole::Article) => Some(Tag::Article.into()),
                         (_, StructRole::Story) => Some(Tag::Section.into()),
                         _ => Some(Tag::Div.into()),
