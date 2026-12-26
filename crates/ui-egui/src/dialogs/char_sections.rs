@@ -282,8 +282,13 @@ pub(crate) fn basic(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharField
     let menu = crate::panels::font_menu(app);
     let family = cf.get(d, "fontFamily").as_str().unwrap_or("").to_owned();
     let style = cf.get(d, "fontStyle").as_str().unwrap_or("").to_owned();
-    let kerning = [(json!({"kind": "metrics"}), "Metrics"), (json!({"kind": "optical"}), "Optical"), (json!({"kind": "none"}), "0")]
-        .map(|(value, caption)| (value, tr(lang, caption)));
+    let kerning = [
+        (json!({"kind": "metrics"}), "Metrics"),
+        (json!({"kind": "metricsRomanOnly"}), "Metrics - Roman Only"),
+        (json!({"kind": "optical"}), "Optical"),
+        (json!({"kind": "none"}), "0"),
+    ]
+    .map(|(value, caption)| (value, tr(lang, caption)));
     let cases = [("normal", "Normal"), ("allCaps", "All Caps"), ("smallCaps", "Small Caps"), ("openTypeAllSmallCaps", "OpenType All Small Caps")]
         .map(|(value, caption)| (json!(value), tr(lang, caption)));
     let positions = [
