@@ -80,6 +80,62 @@ fn same_run(a: &PlacedGlyph, b: &PlacedGlyph) -> bool {
         && (a.sy - b.sy).abs() < 1e-9
 }
 
+fn glyph_transform(cs: &ComposedStory, ft: &FrameText, l: &designcraft_compose::Line, g: &PlacedGlyph) -> Option<Affine> {
+    // Vertical type: an upright glyph turns back a quarter about its em box centre.
+    // Shatai slants each glyph about its own em box centre first.
+    let turn = if ft.vertical { g.vertical_xf(l.baseline) } else { None };
+    let shatai = cs.styles.get(g.style as usize).and_then(|st| st.shatai_xf(g, l.baseline));
+
+    (turn.is_some() || shatai.is_some()).then(|| turn.unwrap_or(Affine::IDENTITY) * shatai.unwrap_or(Affine::IDENTITY))
+}
+
+fn run_placement(g0: &PlacedGlyph, baseline: f64, skew_degrees: f64) -> (Affine, f64, f64, f64) {
+    let size = g0.sy * g0.face.upem;
+    let hs = g0.sx / g0.sy;
+    let tan = if skew_degrees != 0.0 { skew_degrees.to_radians().tan() } else { 0.0 };
+    let skew = if skew_degrees != 0.0 { Affine::new([1.0, 0.0, -tan, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
+    let origin = Affine::translate((g0.x, baseline + g0.y)) * skew * Affine::scale_non_uniform(hs, 1.0);
+
+    (origin, size, hs, tan)
+}
+
+/// Use the same painted outline for path text and its heading destination.
+/// A stroke-only glyph paints the band around the contour, not its interior.
+pub(crate) fn path_ink(st: &designcraft_compose::RunStyle, outline: BezPath) -> Option<(designcraft_doc::Fill, BezPath)> {
+    use designcraft_geom::kurbo::{Join, Stroke, stroke};
+    let (swatch, tint, overprint, ink) = if st.fill != designcraft_color::swatch::NONE {
+        (&st.fill, st.fill_tint, st.overprint_fill, outline)
+    } else if st.stroke != designcraft_color::swatch::NONE && st.stroke_weight > 0. {
+        let width = if st.stroke_behind_fill { 2. * st.stroke_weight } else { st.stroke_weight };
+        let ink = stroke(outline.iter(), &Stroke::new(width).with_join(Join::Round), &Default::default(), 0.001);
+        (&st.stroke, st.stroke_tint, st.overprint_stroke, ink)
+    } else {
+        return None;
+    };
+    Some((designcraft_doc::Fill { swatch: swatch.clone(), tint, overprint, ..designcraft_doc::Fill::none() }, ink))
+}
+
+/// A heading's glyph ink in text space. PDF text and outlined runs use the same
+/// absolute glyph positions, so each glyph can be measured as a one-glyph run.
+pub(crate) fn heading_ink(cs: &ComposedStory, ft: &FrameText, range: Range<usize>, mut visit: impl FnMut(BezPath)) {
+    use designcraft_geom::kurbo::{Join, Stroke, stroke};
+    for line in ft.lines.iter().filter(|l| l.range.start < range.end && range.start < l.range.end) {
+        for g in line.glyphs.iter().filter(|g| g.visible && g.sx > 0. && g.sy > 0. && range.contains(&g.byte)) {
+            let st = &cs.styles[g.style as usize];
+            let (origin, size, _, tan) = run_placement(g, line.baseline, st.skew);
+            let xf = glyph_transform(cs, ft, line, g).unwrap_or(Affine::IDENTITY) * origin;
+            let outline = glyph_outlines(std::slice::from_ref(g), size, tan);
+            if st.stroke != designcraft_color::swatch::NONE && st.stroke_weight > 0. {
+                let width = if st.stroke_behind_fill { 2. * st.stroke_weight } else { st.stroke_weight };
+                visit(xf * stroke(outline.iter(), &Stroke::new(width).with_join(Join::Round), &Default::default(), 0.001));
+            }
+            if st.fill != designcraft_color::swatch::NONE {
+                visit(xf * outline);
+            }
+        }
+    }
+}
+
 /// End of the run of `gs` that starts at `i`.
 fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize) -> usize {
     let mut j = i + 1;
@@ -270,12 +326,7 @@ impl Exporter<'_> {
                 i += 1;
                 continue;
             }
-            // Vertical type: an upright glyph turns back a quarter about its em box centre.
-            // Shatai slants each glyph about its own em box centre first.
-            let turn = if ft.vertical { g.vertical_xf(l.baseline) } else { None };
-            let shatai = cs.styles.get(g.style as usize).and_then(|st| st.shatai_xf(g, l.baseline));
-            if turn.is_some() || shatai.is_some() {
-                let m = turn.unwrap_or(Affine::IDENTITY) * shatai.unwrap_or(Affine::IDENTITY);
+            if let Some(m) = glyph_transform(cs, ft, l, g) {
                 s.push_transform(&crate::export::tf(m));
                 self.tagged_run(s, cs, &gs[i..i + 1], l.baseline, story);
                 s.pop();
@@ -650,11 +701,7 @@ impl Exporter<'_> {
         let g0 = &glyphs[0];
         let st = &cs.styles[g0.style as usize];
         let face = g0.face;
-        let size = g0.sy * face.upem;
-        let hs = g0.sx / g0.sy;
-        let tan = if st.skew != 0.0 { st.skew.to_radians().tan() } else { 0.0 };
-        let skew = if st.skew != 0.0 { Affine::new([1.0, 0.0, -tan, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
-        let origin = Affine::translate((g0.x, baseline + g0.y)) * skew * Affine::scale_non_uniform(hs, 1.0);
+        let (origin, size, hs, tan) = run_placement(g0, baseline, st.skew);
         // Outside a frame (no text area), a gradient spans the run.
         let end = glyphs.last().map_or(g0.x, |g| g.x + g.adv);
         let run_area = Rect::new(g0.x, baseline - size, end.max(g0.x + 1.0), baseline + size * 0.25);

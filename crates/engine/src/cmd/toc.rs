@@ -372,12 +372,7 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
         let cs = compose_story(d, *sid, &ComposeOptions::default());
         for (pi, r) in st.para_ranges().into_iter().enumerate() {
             let Some((ei, e)) = entries.iter().enumerate().find(|(_, e)| e.style == st.paras[pi].style) else { continue };
-            let text: String = st.text[r.clone()]
-                .chars()
-                .filter(|c| !designcraft_doc::is_story_marker(*c))
-                .map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c })
-                .collect();
-            let text = text.trim().to_string();
+            let text = designcraft_doc::toc_heading_text(&st.text[r.clone()]);
             if text.is_empty() {
                 continue;
             }
@@ -503,6 +498,10 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
         let st = d.story_mut(toc.story).ok_or(designcraft_doc::DocError::NoStory(toc.story))?;
         let len = st.len();
         st.replace(0..len, &text);
+        // Include the paragraph break so replacing the entire title text leaves its marker.
+        let title_end = toc.title.len();
+        let has_title_break = title_end != 0 && text.as_bytes().get(title_end) == Some(&b'\n');
+        st.generated_toc_title = Some(0..title_end + usize::from(has_title_break));
         // The text takes the format of the old first character: its character style would spread
         // over the whole table (a page number before the first entry, without a title).
         st.format_chars(0..st.len(), |f| f.style = NO_CHAR_STYLE.into());

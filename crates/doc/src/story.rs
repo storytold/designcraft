@@ -198,6 +198,11 @@ pub struct Story {
     /// File › Place with Create Links: the text file the story was placed from (Links panel).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_link: Option<TextFileLink>,
+    /// The generated TOC title's byte range, including its paragraph break when present.
+    /// An empty range records that the table has no title, so a first entry that reads like
+    /// the old title remains eligible for a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_toc_title: Option<std::ops::Range<usize>>,
 }
 
 /// Story ▸ Optical Margin Alignment: punctuation and the edges of some letters hang outside the
@@ -434,6 +439,7 @@ impl Story {
             editorial: Vec::new(),
             link: None,
             file_link: None,
+            generated_toc_title: None,
         }
     }
 
@@ -569,6 +575,40 @@ impl Story {
         if empty_para { self.format_after(pos) } else { self.char_format_at(pos) }
     }
 
+    /// The span excluded from generated TOC links, including any title paragraph breaks.
+    /// A legacy table with a configured title can have an edited title or a first entry
+    /// in that slot. Treat the configured number of leading paragraphs as doubtful.
+    pub fn toc_title_range(&self, configured_title: &str) -> std::ops::Range<usize> {
+        if let Some(title) = &self.generated_toc_title
+            && title.start <= title.end
+            && self.text.is_char_boundary(title.start)
+            && self.text.is_char_boundary(title.end)
+        {
+            return title.clone();
+        }
+        if configured_title.is_empty() {
+            return 0..0;
+        }
+        let breaks = configured_title.bytes().filter(|&b| b == b'\n').count();
+        0..self.text.match_indices('\n').nth(breaks).map_or(self.len(), |(pos, _)| pos + 1)
+    }
+
+    /// Does this nonempty edit replace any text or paragraph break belonging to the title?
+    pub fn replaces_toc_title(&self, range: &std::ops::Range<usize>) -> bool {
+        !range.is_empty()
+            && self.generated_toc_title.as_ref().is_some_and(|title| !title.is_empty() && range.start < title.end && title.start < range.end)
+    }
+
+    /// Attach the inserted part of a replacement to the surviving title span. Callers
+    /// check title overlap before the edit, while the replaced bytes still exist.
+    pub fn include_in_toc_title(&mut self, inserted: std::ops::Range<usize>) {
+        if !inserted.is_empty()
+            && let Some(title) = &mut self.generated_toc_title
+        {
+            *title = if title.start >= title.end { inserted } else { title.start.min(inserted.start)..title.end.max(inserted.end) };
+        }
+    }
+
     /// Insert `text` at byte `pos` using the format at that position ([`Story::insert_format_at`]).
     pub fn insert(&mut self, pos: usize, text: &str) {
         let fmt = self.insert_format_at(pos).clone();
@@ -604,6 +644,19 @@ impl Story {
         {
             // All at once: an insert per return made many returns quadratic (#1588).
             self.paras.splice(pi + 1..pi + 1, std::iter::repeat_n(f, newlines));
+        }
+        if let Some(title) = &mut self.generated_toc_title {
+            if pos < title.end {
+                // Typing at the start of the title belongs to it, including
+                // when its paragraph break is the only byte left.
+                if pos < title.start {
+                    title.start = title.start.saturating_add(text.len());
+                }
+                title.end = title.end.saturating_add(text.len());
+            } else if pos == title.end && title.start < title.end && self.text.as_bytes().get(pos - 1) != Some(&b'\n') {
+                // A title that lost its break still owns text up to the next break typed here.
+                title.end += text.find('\n').map_or(text.len(), |at| at + 1);
+            }
         }
         self.text.insert_str(pos, text);
         // Character runs. Appending extends or pushes at the end: no scan, and the runs stay normalized.
@@ -675,6 +728,10 @@ impl Story {
             self.paras[pi].caption_of = last;
         }
         self.paras.drain(pi + 1..pi + 1 + removed);
+        if let Some(title) = &mut self.generated_toc_title {
+            let after_delete = |pos: usize| pos - (pos.clamp(a, b) - a);
+            *title = after_delete(title.start)..after_delete(title.end);
+        }
         self.text.replace_range(a..b, "");
         self.remove_run_bytes(a, b - a);
         self.normalize();
@@ -686,8 +743,55 @@ impl Story {
     /// Replace a range with text (delete + insert using the format at the start of the range).
     pub fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
         let fmt = if range.start < range.end { self.format_after(range.start).clone() } else { self.insert_format_at(range.start).clone() };
-        self.delete(range.clone());
-        self.insert_with(range.start, text, fmt);
+        self.replace_preserving_toc_title(range, text, |story, range| {
+            let at = range.start;
+            story.delete(range);
+            story.insert_with_raw(at, text, fmt);
+            at..at + text.len()
+        });
+        self.fix_tables();
+    }
+
+    /// Keep a title's role when an atomic replacement types or pastes new text over it.
+    pub fn replace_preserving_toc_title(
+        &mut self,
+        range: std::ops::Range<usize>,
+        text: &str,
+        edit: impl FnOnce(&mut Self, std::ops::Range<usize>) -> std::ops::Range<usize>,
+    ) -> usize {
+        let start = floor_char_boundary(&self.text, range.start);
+        let end = floor_char_boundary(&self.text, range.end).max(start);
+        let range = start..end;
+        let replaces_title = self.replaces_toc_title(&range);
+        // Reapplying unchanged text can span both the title and entries, for
+        // example when replacing a formatted selection with a copy of itself.
+        let original = (replaces_title && self.text.get(range.clone()) == Some(text)).then(|| (self.generated_toc_title.clone(), self.text.clone()));
+        // Past the title, new text is the title only through as many paragraph breaks as
+        // the title had; what follows it takes the place of entries.
+        let title_breaks = self
+            .generated_toc_title
+            .as_ref()
+            .filter(|title| replaces_title && range.end > title.end)
+            .and_then(|title| self.text.get(title.clone()))
+            .map_or(0, |title| title.matches('\n').count());
+        let inserted = edit(self, range);
+        let end = inserted.end;
+        if let Some((title, before)) = original
+            && self.text == before
+        {
+            self.generated_toc_title = title;
+        } else if replaces_title {
+            let title_end = title_breaks.checked_sub(1).map_or(inserted.end, |last| {
+                let new = self.text.get(inserted.clone()).unwrap_or_default();
+                let mut ends = new.match_indices('\n').map(|(at, _)| inserted.start + at + 1);
+                // With fewer breaks than the title had, a last line that runs into what is left
+                // of an entry is that entry's.
+                let joins_entry = self.text.get(inserted.end..).is_some_and(|rest| !rest.is_empty() && !rest.starts_with('\n'));
+                ends.clone().nth(last).unwrap_or_else(|| if joins_entry { ends.next_back().unwrap_or(inserted.start) } else { inserted.end })
+            });
+            self.include_in_toc_title(inserted.start..title_end);
+        }
+        end
     }
 
     /// Format of the character *starting* at `pos`.

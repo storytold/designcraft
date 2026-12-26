@@ -598,14 +598,9 @@ impl Exporter<'_> {
                     for (si, gp) in designcraft_compose::path_glyphs(&cs, ft, bp, pt) {
                         let st = &cs.styles[si as usize];
                         // A gradient spans the path's box.
-                        let fill = designcraft_doc::Fill {
-                            swatch: st.fill.clone(),
-                            tint: st.fill_tint,
-                            overprint: st.overprint_fill,
-                            ..designcraft_doc::Fill::none()
-                        };
+                        let Some((fill, gp)) = crate::text::path_ink(st, gp) else { continue };
                         if let (Some(paint), Some(p)) = (self.fill_paint(&fill, bp.bounding_box()), to_path(&gp)) {
-                            let op = self.overprints(&st.fill, st.fill_tint, st.overprint_fill);
+                            let op = self.overprints(&fill.swatch, fill.tint, fill.overprint);
                             let op = self.push_overprint(s, op, false);
                             s.set_fill(Some(Fill { paint, opacity: NormalizedF32::ONE, rule: FillRule::NonZero }));
                             s.draw_path(&p);
@@ -807,7 +802,7 @@ fn spread_items(doc: &Document, si: usize) -> Vec<(Affine, &Item, Option<usize>)
 
 /// Whether `it` under `parent`, with its stroke and drop shadow, reaches into `clip`: the export
 /// leaves out an item that doesn't.
-fn reaches(it: &Item, parent: Affine, clip: Rect) -> bool {
+pub(crate) fn reaches(it: &Item, parent: Affine, clip: Rect) -> bool {
     let ds = &it.effects.drop_shadow;
     let grow = it.stroke.extent() + 2.0 + if ds.on { ds.distance.abs() + ds.size.abs() } else { 0.0 };
     rects_overlap(parent.transform_rect_bbox(it.bounds()).inflate(grow, grow), clip)
