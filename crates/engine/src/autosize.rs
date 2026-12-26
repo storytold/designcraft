@@ -1,17 +1,20 @@
 //! Text frame auto-size (Text Frame Options › Auto-Size): frames grow and shrink to fit their text.
 //!
 //! [`apply`] runs after every undoable command (so the resize is part of the same undo step). Opening
-//! a file leaves frames at the sizes it gives them: those were fitted to the document's own fonts,
-//! and a substitute font would otherwise move frames around text nobody edited. It measures each auto-size frame whose story, styles or own item changed,
-//! with the frame opened to [`MAX_SIDE`], and resizes it in its inner space around its reference
-//! point, so that point stays put in spread space whatever the frame's transform.
+//! a file leaves non-overset frames at the sizes the file gives them, so substitute fonts do not
+//! shrink or shift text that already fits. An auto-size frame whose text is overset on open
+//! intentionally grows ([`grow_overset`])—even when a missing font was substituted—so text is never
+//! left clipped; if resizing cannot cure the overset, the frame keeps its original size. It
+//! measures each auto-size frame whose story, styles or own item changed, with the frame opened to
+//! [`MAX_SIDE`], and resizes it in its inner space around its reference point, so that point stays
+//! put in spread space whatever the frame's transform.
 //!
 //! Scope: an unthreaded frame or the last frame of a thread. Vertical (Japanese) frames and type
 //! on a path are left as they are.
 
 use std::sync::Arc;
 
-use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, compose, frame_specs};
+use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, frame_specs, wrap};
 use designcraft_doc::{AutoSize, Document, Item, ItemId, StoryId};
 use designcraft_geom::{Affine, Rect, shapes};
 
@@ -32,6 +35,171 @@ const STEPS: usize = 24;
 pub fn apply(d: &mut Document, before: Option<&Document>) -> bool {
     let todo = candidates(d, before);
     fit(d, todo)
+}
+
+/// Grow the auto-size frames of a document just read from a file whose text does not fit them.
+/// A file written by a converter or a script (or by InDesign with other fonts, including missing
+/// fonts substituted on open) can store an auto-size frame smaller than its text needs, and
+/// InDesign grows such a frame when it opens the file. Opening still leaves every frame whose text
+/// fits at the size the file gives it (see the module comment), so only a frame whose story is
+/// overset is fitted, and never narrower or shorter. If resizing cannot cure the overset, the frame
+/// keeps its original size, as it does if growing it would hide any of a neighbouring story's
+/// text. The reference point, the minimum dimensions and the other options apply as in
+/// [`fitted`]. Returns whether any frame grew.
+pub fn grow_overset(d: &mut Document) -> bool {
+    let todo: Vec<(ItemId, StoryId)> = candidates(d, None)
+        .into_iter()
+        .filter(|&(fid, sid)| d.story(sid).is_some_and(|st| st.frames.last() == Some(&fid)))
+        .filter(|&(_, sid)| is_overset(d, sid))
+        .collect();
+    let mut changed = false;
+    // Growing a frame can change text wrap on neighbouring frames, so the frames are refitted from
+    // the same list a few times, as `fit` does.
+    for _ in 0..3 {
+        let mut grew = false;
+        for &(fid, sid) in &todo {
+            let Some(item) = d.item(fid) else { continue };
+            let Some(tf) = item.text_frame() else { continue };
+            let rp = tf.options.auto_size_ref;
+            let old_path = item.path.clone();
+            // The document before the first resize: kept only if the frame must grow.
+            let mut before = None;
+            let mut cured = false;
+            // The grown frame can reach wrap the stored one didn't: measure again with it.
+            for _ in 0..3 {
+                let Some(old) = d.item(fid).map(Item::inner_bounds) else { break };
+                let Some(r) = fitted(d, fid, sid) else { break };
+                let (nw, nh) = (r.width().max(old.width()), r.height().max(old.height()));
+                if nw <= old.width() + EPS && nh <= old.height() + EPS {
+                    break;
+                }
+                before.get_or_insert_with(|| d.clone());
+                if !resize(d, fid, anchor_rect(old, nw, nh, rp)) {
+                    break;
+                }
+                cured = !is_overset(d, sid);
+                if cured {
+                    break;
+                }
+            }
+            let Some(before) = before else { continue };
+            if cured && neighbours_keep_text(&before, d, fid, sid) {
+                grew = true;
+            } else if let Some(it) = d.item_mut(fid) {
+                it.path = old_path;
+            }
+        }
+        changed |= grew;
+        if !grew {
+            break;
+        }
+    }
+    changed
+}
+
+fn is_overset(d: &Document, sid: StoryId) -> bool {
+    designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset()
+}
+
+/// How far a story's text shows.
+struct ShownExtent {
+    /// The first overset byte, [`usize::MAX`] if it all fits.
+    overset_byte: usize,
+    /// Table rows placed: a split table can lose rows while the byte stays at its paragraph.
+    table_rows: usize,
+}
+
+impl ShownExtent {
+    /// Whether this shows all the text and table rows that `before` showed.
+    fn shows_at_least(&self, before: &Self) -> bool {
+        self.overset_byte >= before.overset_byte && self.table_rows >= before.table_rows
+    }
+}
+
+fn shown_extent(d: &Document, sid: StoryId) -> ShownExtent {
+    let cs = designcraft_compose::compose_story(d, sid, &ComposeOptions::default());
+    ShownExtent {
+        overset_byte: cs.overset_at.unwrap_or(usize::MAX),
+        table_rows: cs.frames.iter().flat_map(|f| &f.tables).map(|t| t.rows.len()).sum(),
+    }
+}
+
+/// Whether the stories next to frame `fid` of story `sid` still show in `after` all they showed in
+/// `before`, the document before the frame was resized.
+///
+/// Only the overset byte and table rows are compared ([`ShownExtent`]): text clipped inside a
+/// fixed-height table cell and footnotes are not measured.
+fn neighbours_keep_text(before: &Document, after: &Document, fid: ItemId, sid: StoryId) -> bool {
+    affected_stories(before, after, fid, sid).into_iter().all(|other| shown_extent(after, other).shows_at_least(&shown_extent(before, other)))
+}
+
+/// The stories other than `sid` that resizing frame `fid` of story `sid`, from `before` to `after`,
+/// can reflow. None unless the frame's top-level item holds text wrap or `sid` anchors wrapping
+/// objects.
+///
+/// They are the stories with a frame on the frame's spread, or on a spread where an anchored wrap
+/// object of a story on the frame's spread moved, appeared or disappeared. That is one hop, as
+/// composition takes anchored wrap: [`designcraft_compose::compose_story`] composes each neighbour
+/// without its own neighbours' anchored wrap. So only the wrapping stories on the frame's spread
+/// are composed here.
+pub(crate) fn affected_stories(before: &Document, after: &Document, fid: ItemId, sid: StoryId) -> Vec<StoryId> {
+    let Some(loc) = after.find(fid) else { return Vec::new() };
+    let mut wraps = after.story(sid).is_some_and(wrap::has_wrapping_objects);
+    if let Some(top) = loc.path.first().and_then(|&i| after.spread(loc.spread)?.items.get(i)) {
+        top.walk(&mut |it| wraps |= it.has_wrap());
+    }
+    if !wraps {
+        return Vec::new();
+    }
+    let has_frame_on = |frames: &[ItemId], spreads: &[_]| frames.iter().any(|&f| after.find(f).is_some_and(|l| spreads.contains(&l.spread)));
+    let mut spreads = vec![loc.spread];
+    for (&id, _) in after.stories.iter().filter(|(_, st)| wrap::has_wrapping_objects(st) && has_frame_on(&st.frames, &[loc.spread])) {
+        let (was, is) = (wrap_placements(before, id), wrap_placements(after, id));
+        let moved = was.iter().filter(|p| !is.iter().any(|q| p.same(q))).chain(is.iter().filter(|q| !was.iter().any(|p| p.same(q))));
+        for frame_loc in moved.filter_map(|p| after.find(p.frame)) {
+            if !spreads.contains(&frame_loc.spread) {
+                spreads.push(frame_loc.spread);
+            }
+        }
+    }
+    after.stories.iter().filter(|(id, st)| **id != sid && has_frame_on(&st.frames, &spreads)).map(|(&id, _)| id).collect()
+}
+
+/// Where a wrapping anchored object is placed: the frame, and its box in that frame's inner space.
+struct WrapPlacement {
+    frame: ItemId,
+    /// Index in the story's objects.
+    index: usize,
+    rect: Rect,
+}
+
+impl WrapPlacement {
+    fn same(&self, o: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < EPS;
+        self.frame == o.frame
+            && self.index == o.index
+            && near(self.rect.x0, o.rect.x0)
+            && near(self.rect.y0, o.rect.y0)
+            && near(self.rect.x1, o.rect.x1)
+            && near(self.rect.y1, o.rect.y1)
+    }
+}
+
+/// The wrapping anchored objects of story `sid` as its neighbours see them: composed without their
+/// anchored wrap.
+fn wrap_placements(d: &Document, sid: StoryId) -> Vec<WrapPlacement> {
+    let Some(story) = d.story(sid) else { return Vec::new() };
+    let cs = wrap::compose_specs_among(d, story, &frame_specs(d, sid), &ComposeOptions::default(), &[]);
+    let mut out = Vec::new();
+    for ft in &cs.frames {
+        for o in &ft.objects {
+            if story.objects.get(o.index).is_some_and(|obj| obj.item.has_wrap() && !obj.item.hidden) {
+                let rect = Rect::new(o.origin.x, o.origin.y, o.origin.x + o.size.0, o.origin.y + o.size.1);
+                out.push(WrapPlacement { frame: ft.frame, index: o.index, rect });
+            }
+        }
+    }
+    out
 }
 
 /// Resize the frames `todo` to fit their text. Measuring is exact, so the second pass only
@@ -101,6 +269,10 @@ struct Measure {
     height: f64,
     width: f64,
     fits: bool,
+    /// Baselines the lines stand on: a line split by wrap counts once.
+    baselines: usize,
+    /// The lowest of those baselines: wrap can push the text down.
+    lowest: f64,
 }
 
 /// The frame's new inner bounds, if auto-size applies and they differ from the current ones.
@@ -121,19 +293,26 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         return None;
     }
     let inset = o.inset.map(|v| if v.is_finite() { v.clamp(0.0, MAX_SIDE) } else { 0.0 });
-    let (pad_w, pad_h) = (inset[1] + inset[3], inset[0] + inset[2]);
+    // The text area also loses the part of a visible stroke inside the frame, on each edge.
+    let stroke = item.stroke_inside().clamp(0.0, MAX_SIDE);
+    let (pad_w, pad_h) = (inset[1] + inset[3] + 2.0 * stroke, inset[0] + inset[2] + 2.0 * stroke);
     let specs = frame_specs(d, sid);
     let idx = specs.iter().position(|s| s.id == fid)?;
+    let neighbours = wrap::neighbour_compositions(d, sid);
     let columns = o.columns.max(1);
     let gutter = if o.gutter.is_finite() { o.gutter.clamp(0.0, MAX_SIDE) } else { 0.0 };
-    // Compose with the frame's text area set to `aw` × `ah`.
-    let measure = |aw: f64, ah: f64| -> Option<Measure> {
+    // Compose with the frame's text area set to `aw` × `ah`, with or without text wrap.
+    let compose = |aw: f64, ah: f64, wrapped: bool| -> Option<Measure> {
         let mut specs: Vec<FrameSpec> = specs.clone();
         let s = specs.get_mut(idx)?;
         let a = s.area;
         let area = Rect::new(a.x0, a.y0, a.x0 + aw.clamp(0.0, MAX_SIDE), a.y0 + ah.clamp(0.0, MAX_SIDE));
         s.area = area;
-        let cs: ComposedStory = compose(d, story, &specs, &ComposeOptions::default());
+        if !wrapped {
+            s.opts.ignore_wrap = true;
+            s.exclusions.clear();
+        }
+        let cs: ComposedStory = wrap::compose_specs_among(d, story, &specs, &ComposeOptions::default(), &neighbours);
         let ft = cs.frame(fid)?;
         let width = ft
             .lines
@@ -156,8 +335,13 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
             .fold(0.0, f64::max);
         let width = columns as f64 * width + (columns - 1) as f64 * gutter;
         let height = if ft.lines.is_empty() { 0.0 } else { ft.content_height };
-        Some(Measure { height, width, fits: cs.overset_at.is_none() })
+        let mut baselines: Vec<(u64, u64)> = ft.lines.iter().map(|l| (u64::from(l.column), l.baseline.to_bits())).collect();
+        baselines.sort_unstable();
+        baselines.dedup();
+        let lowest = ft.lines.iter().map(|l| l.baseline).fold(0.0, f64::max);
+        Some(Measure { height, width, fits: cs.overset_at.is_none(), baselines: baselines.len(), lowest })
     };
+    let measure = |aw: f64, ah: f64| compose(aw, ah, true);
     // Height of the text set `aw` wide (a multi-column frame by bisection: its text spreads over the
     // columns).
     let text_height = |aw: f64| -> Option<f64> {
@@ -176,7 +360,29 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         Some(hi)
     };
     // Width of the longest line set without breaks (plus a hair, so it doesn't break when set).
-    let unbroken_width = || -> Option<f64> { measure(MAX_SIDE, MAX_SIDE).map(|m| m.width + EPS) };
+    // It is measured without wrap, whose cut would otherwise count the whole unused column, and
+    // widened only if wrap, at that width, breaks the text or pushes it lower than in the widest.
+    let unbroken_width = || -> Option<f64> {
+        let clear = compose(MAX_SIDE, MAX_SIDE, false)?;
+        let width = clear.width + EPS;
+        let widest = measure(MAX_SIDE, MAX_SIDE)?;
+        if !widest.fits || widest.baselines > clear.baselines {
+            return Some(width);
+        }
+        let sets = |aw: f64| measure(aw, MAX_SIDE).is_some_and(|m| m.fits && m.baselines <= clear.baselines && m.lowest <= widest.lowest + EPS);
+        if sets(width) {
+            return Some(width);
+        }
+        let (mut lo, mut hi) = (width, MAX_SIDE);
+        for _ in 0..STEPS {
+            if hi - lo < EPS {
+                break;
+            }
+            let mid = (lo + hi) / 2.0;
+            if sets(mid) { hi = mid } else { lo = mid }
+        }
+        Some(hi)
+    };
     let minimum = |on: bool, v: f64| if on && v.is_finite() { v.clamp(0.0, MAX_SIDE) } else { 0.0 };
     let min_h = minimum(o.auto_size_use_min_height, o.auto_size_min_height);
     let min_w = minimum(o.auto_size_use_min_width, o.auto_size_min_width);
@@ -230,16 +436,20 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
     if (nw - w).abs() < EPS && (nh - h).abs() < EPS {
         return None;
     }
-    // The reference point (row-major from top-left) stays where it is.
+    Some(anchor_rect(r, nw, nh, o.auto_size_ref))
+}
+
+/// Resize `r` to `nw` × `nh` keeping its `auto_size_ref` point (row-major from top-left) fixed.
+fn anchor_rect(r: Rect, nw: f64, nh: f64, auto_size_ref: u8) -> Rect {
     let at = |lo: f64, size: f64, new: f64, k: u8| match k {
         0 => lo,
         1 => lo + (size - new) / 2.0,
         _ => lo + size - new,
     };
-    let rp = o.auto_size_ref.min(8);
-    let x0 = at(r.x0, w, nw, rp % 3);
-    let y0 = at(r.y0, h, nh, rp / 3);
-    Some(Rect::new(x0, y0, x0 + nw, y0 + nh))
+    let rp = auto_size_ref.min(8);
+    let x0 = at(r.x0, r.width(), nw, rp % 3);
+    let y0 = at(r.y0, r.height(), nh, rp / 3);
+    Rect::new(x0, y0, x0 + nw, y0 + nh)
 }
 
 /// Give frame `fid` the inner bounds `to` (its path scaled into them).
