@@ -627,6 +627,8 @@ const MAX_STAND_IN_DEPTH: usize = 64;
 fn link_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::Item {
     use designcraft_doc::Content;
     let mut c = it.clone();
+    // An object the user set not to print is not in the PDF, so neither are its links.
+    c.link_stand_in = !it.nonprinting;
     c.nonprinting = true;
     c.form_field = None;
     c.button = None;
