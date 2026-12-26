@@ -6254,6 +6254,11 @@ fn preferences_document(d: &Dialog) -> Map<String, Value> {
     }
     doc["overprintBlack"] = json!(d.b("overprintBlack"));
     doc["glyphFallback"] = json!(d.b("glyphFallback"));
+    // A dialog opened without the field (`ui.dialog.open` with only some fields) keeps the
+    // document's setting, as for the ruler units.
+    if d.fields.contains_key("flexibleWordSpacing") {
+        doc["flexibleWordSpacing"] = json!(d.s("flexibleWordSpacing") == "true");
+    }
     // Compose Using belongs to an open document; the draft has none without one.
     if let Some(using) = d.fields.get("composeUsing").filter(|v| v.is_string()) {
         doc["composeUsing"] = using.clone();

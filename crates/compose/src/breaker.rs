@@ -29,6 +29,10 @@ pub struct Break {
 #[derive(Clone, Copy, Debug)]
 pub struct Spacing {
     pub justify: bool,
+    /// Justified lines may squeeze word spaces below `word_min` when the alternative is a much
+    /// looser line, as InDesign does (see [`FLEX_SQUEEZE_WEIGHT`], [`FLEX_SQUEEZE_RATIO`]).
+    /// Off, the minimum is a hard limit.
+    pub flexible: bool,
     /// The last line of the paragraph is justified too (Fully Justified).
     pub justify_last: bool,
     pub word_min: f64,
@@ -70,6 +74,7 @@ impl Default for Spacing {
     fn default() -> Self {
         Spacing {
             justify: false,
+            flexible: false,
             justify_last: false,
             word_min: 0.8,
             word_desired: 1.0,
@@ -150,6 +155,75 @@ impl Spacing {
     }
 }
 
+/// InDesign-compatible spacing (measured against InDesign's output, see `docs/typography-parity.md`).
+/// Word spaces never shrink below this fraction of their natural width.
+pub const FLEX_FLOOR: f64 = 0.2;
+/// Paragraph Composer: a line costs ln(spacing / desired)², times this when its spaces are
+/// narrower than desired (squeezing is rated about four times as bad as stretching).
+pub const FLEX_SQUEEZE_WEIGHT: f64 = 4.0;
+/// Single-line Composer: a line that would be looser than desired takes one more word (or word
+/// part) instead, squeezing its spaces below the minimum, when that puts them less than this
+/// fraction as far below the desired spacing as the loose line would be above it.
+pub const FLEX_SQUEEZE_RATIO: f64 = 0.19;
+/// Paragraph Composer, flexible: cost of a line that has no word spaces to justify with.
+const FLEX_SPACELESS_COST: f64 = 10.0;
+
+/// Word spacing a justified line gets, as a fraction of the natural space: `d` points of room
+/// (negative: overfull) shared by word spaces `spaces` points wide at their natural width.
+fn flex_spacing(d: f64, spaces: f64, sp: &Spacing) -> f64 {
+    sp.word_desired + d / spaces
+}
+
+/// Paragraph Composer, flexible: cost of a line whose word spaces come out at `p` of their
+/// natural width, or `None` when they would be narrower than [`FLEX_FLOOR`].
+fn flex_cost(p: f64, sp: &Spacing) -> Option<f64> {
+    if p.is_nan() || p < FLEX_FLOOR {
+        return None;
+    }
+    let desired = sp.word_desired.max(FLEX_FLOOR);
+    let l = (p / desired).ln();
+    Some(l * l * if p < desired { FLEX_SQUEEZE_WEIGHT } else { 1.0 })
+}
+
+/// [`flex_line_cost`] for a line the Paragraph Composer rates: `None` (the standard rating) when
+/// spacing is strict or the line is an emergency piece.
+fn flex_rating(sp: &Spacing, emergency: bool, d: f64, spaces: f64, forced: bool, feasible: &mut bool) -> Option<f64> {
+    if sp.flexible && !emergency { flex_line_cost(sp, d, spaces, forced, feasible) } else { None }
+}
+
+/// Paragraph Composer, flexible: the cost of a line `d` points short of its measure (negative:
+/// overfull) whose word spaces are `spaces` points wide at their natural width. A line whose spaces
+/// would be squeezed past [`FLEX_FLOOR`] stays only if letter spacing or glyph scaling can take
+/// the rest (`feasible` from the tiers, as in strict mode), costing as much as spaces at the floor;
+/// otherwise it is infeasible (`feasible` is cleared). `None`: the standard rating applies.
+fn flex_line_cost(sp: &Spacing, d: f64, spaces: f64, forced: bool, feasible: &mut bool) -> Option<f64> {
+    if forced && d >= 0.0 {
+        Some(0.0)
+    } else if spaces > 1e-9 {
+        match flex_cost(flex_spacing(d, spaces, sp), sp) {
+            Some(c) => {
+                *feasible = true;
+                Some(c)
+            }
+            // Squeezed past the floor: the letter and glyph tiers may still fit it.
+            None if *feasible => flex_cost(FLEX_FLOOR, sp),
+            None => None,
+        }
+    } else if *feasible {
+        Some(if forced { 0.0 } else { FLEX_SPACELESS_COST })
+    } else {
+        None
+    }
+}
+
+/// Paragraph Composer, flexible: the total after a line costing `cost` from node `n`, the sum of
+/// the lines' costs; a hyphen costs its penalty `pp` in the same units (about a line stretched to
+/// 170% at the default Hyphenation weight), twice after a hyphenated line.
+fn flex_total(n: Node, cost: f64, pp: f64, flagged: bool) -> f64 {
+    let hyphen = if flagged && pp > 0.0 { pp / 1000.0 } else { 0.0 };
+    n.demerits + cost + hyphen + if flagged && n.flagged { hyphen } else { 0.0 }
+}
+
 /// Room a CJK character gives a justified line that has stretched past every tier and has no
 /// word space to take the rest, as a fraction of its width: the line's characters open evenly, and
 /// a quarter em each rates like word spaces at their maximum.
@@ -220,6 +294,8 @@ struct Item {
     emergency: bool,
     /// Glue: stretch past the maximum word spacing ([`Spacing::space_overflow`]).
     over: f64,
+    /// Glue: natural width of a word space (0 for other glue), for flexible spacing.
+    nat: f64,
     /// Boxes: a CJK character's room to open on a line with no word space
     /// ([`Spacing::cjk_overflow`]).
     cjk: f64,
@@ -245,6 +321,7 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            nat: 0.0,
             cjk: 0.0,
             space_box: false,
         }
@@ -264,6 +341,7 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            nat: 0.0,
             cjk: 0.0,
             space_box: false,
         }
@@ -283,6 +361,7 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            nat: 0.0,
             cjk: 0.0,
             space_box: false,
         }
@@ -581,6 +660,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[boo
                     gl.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
                 }
                 gl.over = sp.space_overflow(g);
+                gl.nat = if g.is_word_space() && !g.locked_advance { g.space } else { 0.0 };
                 last_space = it.len();
                 it.push(gl);
                 ig.push(i);
@@ -689,6 +769,8 @@ struct Node {
     ty: [f64; 3],
     tz: [f64; 3],
     to: f64,
+    /// Natural width of the word spaces before `pos` (flexible spacing).
+    tn: f64,
     /// What the first box of the line starting here can close up of the gap before it.
     start_shrink: f64,
     demerits: f64,
@@ -874,6 +956,8 @@ struct PrefixSums {
     sy: Vec<[f64; 3]>,
     sz: Vec<[f64; 3]>,
     so: Vec<f64>,
+    /// Natural width of the word spaces (flexible spacing).
+    sn: Vec<f64>,
     sc: Vec<f64>,
     /// Word spaces set as boxes before each item.
     sb: Vec<u32>,
@@ -884,6 +968,7 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
     let mut sy = vec![[0.0; 3]; items.len() + 1];
     let mut sz = vec![[0.0; 3]; items.len() + 1];
     let mut so = vec![0.0; items.len() + 1];
+    let mut sn = vec![0.0; items.len() + 1];
     let mut sc = vec![0.0; items.len() + 1];
     let mut sb = vec![0; items.len() + 1];
     for (i, it) in items.iter().enumerate() {
@@ -893,6 +978,7 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
         };
         sw[i + 1] = sw[i] + w;
         so[i + 1] = so[i] + it.over;
+        sn[i + 1] = sn[i] + it.nat;
         sc[i + 1] = sc[i] + it.cjk;
         sb[i + 1] = sb[i] + u32::from(it.space_box);
         for t in 0..3 {
@@ -900,7 +986,7 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
             sz[i + 1][t] = sz[i][t] + z[t];
         }
     }
-    PrefixSums { sw, sy, sz, so, sc, sb }
+    PrefixSums { sw, sy, sz, so, sn, sc, sb }
 }
 
 /// Glyph advances, word-space advances and word-space counts up to each glyph: the raw material
@@ -1065,7 +1151,7 @@ fn free_squeeze_of_line(sp: &Spacing, dz: (f64, f64), sqp: &[f64], span: (usize,
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
-    let PrefixSums { sw, sy, sz, so, sc, sb } = prefix_sums(items);
+    let PrefixSums { sw, sy, sz, so, sn, sc, sb } = prefix_sums(items);
     let sums = GlyphSums::new(glyphs);
     let cjk_sums = CjkLineSums::new(glyphs, sp.justify);
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
@@ -1081,6 +1167,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         ty: [-first_elastic[0], 0.0, 0.0],
         tz: [-first_elastic[1], 0.0, 0.0],
         to: 0.0,
+        tn: 0.0,
         start_shrink: first_elastic[1],
         demerits: 0.0,
         prev: None,
@@ -1136,19 +1223,22 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // space is a word space set as a box: its line rates as it did.
             let over = so[b] - n.to;
             let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
-            let (mut r, feasible) = tiered_ratio(d, y, z, over);
+            let (mut r, mut feasible) = tiered_ratio(d, y, z, over);
             r = cjk_sums.rate_by_space_left(r, sp.justify, (d, target), item_glyphs[n.pos]..item_glyphs[b], n.pos == 0);
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).
                 r = d / target;
             }
+            // Flexible spacing: the line's cost from its word spacing alone (None: the standard
+            // rating, for a line without word spaces or an emergency piece).
+            let flex = flex_rating(sp, it.emergency, d, sn[b] - n.tn, forced, &mut feasible);
             if feasible && !forced {
                 keep.push(a);
             } else {
                 last_removed = Some(a);
             }
-            if !feasible || (r > tol && !forced) {
+            if !feasible || (r > tol && !forced && flex.is_none()) {
                 continue;
             }
             // Push out first: a line that would have to be closed up is not taken while the
@@ -1162,6 +1252,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                 continue;
             }
             let (fit, total) = break_demerits(n, r, pp, flagged, sp.kinsoku_priority, sp.kinsoku_cjk);
+            let total = flex.map_or(total, |cost| flex_total(n, cost, pp, flagged));
             let hs = if flagged { (n.hyphens as usize + 1).min(states - 1) } else { 0 };
             let slot = &mut best[fit * states + hs];
             if slot.is_none_or(|(bd, _)| total < bd) {
@@ -1184,7 +1275,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             continue;
         }
         // Totals after the break: skip glue and penalties up to the next box.
-        let (mut tw, mut ty, mut tz, mut to) = (sw[b], sy[b], sz[b], so[b]);
+        let (mut tw, mut ty, mut tz, mut to, mut tn) = (sw[b], sy[b], sz[b], so[b], sn[b]);
         let mut start_shrink = 0.0;
         let mut i = b;
         while i < m {
@@ -1200,6 +1291,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                 Kind::Glue => {
                     tw += x.w;
                     to += x.over;
+                    tn += x.nat;
                     for t in 0..3 {
                         ty[t] += x.st[t];
                         tz[t] += x.sh[t];
@@ -1225,6 +1317,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                     ty,
                     tz,
                     to,
+                    tn,
                     start_shrink,
                     demerits: d,
                     prev: Some(a),
@@ -1348,6 +1441,12 @@ pub fn greedy(
         // later fitting point replaces it only when it ranks as well or better.
         let mut last_rank: Option<u8> = None;
         let mut last_space: Option<(usize, f64)> = None; // (break position, line width there)
+        // Flexible spacing: the line's width and its word spaces' natural width at `last_ok`,
+        // and the natural width of the word spaces so far.
+        let mut last_ok_at: Option<(f64, f64)> = None;
+        let mut nat = 0.0;
+        // The first hyphenation point after `last_ok` too far out to fit: (break, width there).
+        let mut beyond: Option<(usize, f64)> = None;
         // The last non-space word break (a CJK character boundary), as (break position, line
         // width there): the trailing word starts there, not at an earlier space.
         let mut last_word_break: Option<(usize, f64)> = None;
@@ -1370,6 +1469,8 @@ pub fn greedy(
                     shrink += sp.space_elastic(g).1;
                 }
                 last_ok = Some((i, false));
+                last_ok_at = Some((x, nat));
+                beyond = None;
                 last_rank = None;
                 // The tracking after the glyph before the space hangs, as at a hyphen below.
                 let hang_before = i
@@ -1381,6 +1482,9 @@ pub fn greedy(
                     last_natural = last_ok;
                 }
                 last_space = Some((i, x));
+                if g.is_word_space() && !g.locked_advance {
+                    nat += g.space;
+                }
                 x += g.adv;
                 i += 1;
                 continue;
@@ -1417,7 +1521,12 @@ pub fn greedy(
                     Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
                         (last_space.map_or(i, |s| s.0), false, false)
                     }
-                    Some((p, h)) => (p, h, false),
+                    Some((p, h)) => last_ok_at
+                        .and_then(|(xl, nl)| {
+                            let next = Next { i, x, nat, beyond, rank: last_rank, w, may_hyphenate: may_hyphenate(hyphens) };
+                            squeeze_further(glyphs, hyph_after, sp, next, (xl, nl), &mut hy_cache, &|x, i| tab(line, x, i))
+                        })
+                        .unwrap_or((p, h, false)),
                     None => (emergency_split(glyphs, start, i), false, false),
                 });
                 break;
@@ -1433,11 +1542,8 @@ pub fn greedy(
                         let indic = before.is_some_and(|b| crate::shape::breaks_without_hyphen(&glyphs[b]));
                         let hw = if indic { 0.0 } else { hyphen_width(g, &mut hy_cache) };
                         let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
-                        // A soft hyphen ranks best.
-                        if x + hy <= w + shrink + FIT_EPS {
-                            last_ok = Some((i + 1, true));
-                            last_rank = Some(1);
-                        }
+                        // As for an automatic hyphenation point; a soft hyphen ranks best.
+                        hyphen_point((i + 1, x + hy, 1), w + shrink, nat, &mut last_ok, &mut last_ok_at, &mut last_rank, &mut beyond);
                     }
                 } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
                     || dot_break(text, glyphs, i)
@@ -1445,6 +1551,8 @@ pub fn greedy(
                 {
                     last_word_break = word_break_after(last_word_break, g, &glyphs[i + 1], i + 1, x, sp);
                     last_ok = Some((i + 1, false));
+                    last_ok_at = Some((x, nat));
+                    beyond = None;
                     last_rank = None;
                     if x - hang_r <= w + eps {
                         last_natural = last_ok;
@@ -1452,11 +1560,7 @@ pub fn greedy(
                 } else if hyph_after[i] > 0 && may_hyphenate(hyphens) {
                     let hw = hyphen_width(g, &mut hy_cache);
                     let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
-                    let rank = hyph_after[i];
-                    if x + hy <= w + shrink + FIT_EPS && last_rank.is_none_or(|r| rank <= r) {
-                        last_ok = Some((i + 1, true));
-                        last_rank = Some(rank);
-                    }
+                    hyphen_point((i + 1, x + hy, hyph_after[i]), w + shrink, nat, &mut last_ok, &mut last_ok_at, &mut last_rank, &mut beyond);
                 }
             }
             i += 1;
@@ -1487,6 +1591,117 @@ pub fn greedy(
         out.push(Break { start: n, end: n, next: n, hyphen: false, forced: true });
     }
     out
+}
+
+/// Greedy breaking, a hyphenation point `at` (the break after it, the line's width there with the hyphen, and its rank:
+/// 1 is best): where the line ends when that width is within `limit`, with the word spaces' natural width `nat` so far;
+/// otherwise the first such point beyond the measure, for flexible spacing to squeeze to. A point that ranks worse than
+/// the hyphenation point `last_ok` already is (`last_rank`) is neither.
+fn hyphen_point(
+    at: (usize, f64, u8),
+    limit: f64,
+    nat: f64,
+    last_ok: &mut Option<(usize, bool)>,
+    last_ok_at: &mut Option<(f64, f64)>,
+    last_rank: &mut Option<u8>,
+    beyond: &mut Option<(usize, f64)>,
+) {
+    let (brk, x, rank) = at;
+    if last_rank.is_some_and(|r| rank > r) {
+        return;
+    }
+    if x <= limit + FIT_EPS {
+        *last_ok = Some((brk, true));
+        *last_ok_at = Some((x, nat));
+        *last_rank = Some(rank);
+        *beyond = None;
+    } else if beyond.is_none() {
+        *beyond = Some((brk, x));
+    }
+}
+
+/// Single-line Composer, flexible spacing: where a justified line ends instead of its last break
+/// opportunity that fits at the minimum spacing (`loose`: the line's width and its word spaces'
+/// natural width there). When that line would be looser than desired, the next opportunity
+/// (glyph `i` overflowed at width `x`, after word spaces `nat` wide) is taken instead if
+/// squeezing to it stays within [`FLEX_SQUEEZE_RATIO`] (see [`Spacing::flexible`]).
+struct Next {
+    /// The glyph that overflowed, the line's width before it and its word spaces' natural width.
+    i: usize,
+    x: f64,
+    nat: f64,
+    /// A hyphenation point before `i` that didn't fit: (break, line width there with the hyphen).
+    beyond: Option<(usize, f64)>,
+    /// The rank of the hyphenation point the line would end at, if it ends at one: a later point that ranks worse
+    /// doesn't replace it.
+    rank: Option<u8>,
+    /// The line's measure, and whether it may end at a hyphen (the consecutive-hyphens limit).
+    w: f64,
+    may_hyphenate: bool,
+}
+
+fn squeeze_further(
+    glyphs: &[Glyph],
+    hyph_after: &[u8],
+    sp: &Spacing,
+    next: Next,
+    loose: (f64, f64),
+    hy_cache: &mut Vec<(u32, f64)>,
+    tab: &dyn Fn(f64, usize) -> f64,
+) -> Option<(usize, bool, bool)> {
+    let Next { i, x, nat, beyond, rank, w, may_hyphenate } = next;
+    if !sp.flexible || !sp.justify || loose.1 <= 1e-9 || nat <= 1e-9 {
+        return None;
+    }
+    let desired = sp.word_desired;
+    let l = flex_spacing(w - loose.0, loose.1, sp);
+    if l <= desired {
+        return None;
+    }
+    // The next break opportunity: before a word space, after a dash or hard hyphen, at a
+    // hyphenation point, or the paragraph's end.
+    let mut x = x;
+    let mut j = i;
+    let (end, hyphen, forced, width) = if let Some((b, wb)) = beyond {
+        (b, true, false, wb)
+    } else {
+        loop {
+            let Some(g) = glyphs.get(j) else { break (glyphs.len(), false, true, x) };
+            if is_forced(g.ch) {
+                return None;
+            }
+            if g.is_space() && !g.no_break && g.break_after != Some(false) {
+                break (j, false, false, x);
+            }
+            if g.break_after == Some(true) || glyphs.get(j + 1).is_some_and(|n| cjk_break(g, n, sp)) {
+                return None; // scripts that break between characters keep the strict rule
+            }
+            if !g.is_letter() && !g.ch.is_alphanumeric() && !g.ch.is_ascii_punctuation() && !matches!(g.ch, '\u{2010}'..='\u{2027}' | '\u{00AD}') {
+                return None;
+            }
+            x += if g.ch == '\t' { tab(x, j) } else { g.adv };
+            let next_space = glyphs.get(j + 1).is_none_or(|n| n.is_space());
+            if !next_space && !g.no_break && g.break_after != Some(false) {
+                // A discretionary hyphen, as the greedy pass takes it (it also suppresses the
+                // automatic points in its word).
+                if g.ch == SOFT_HYPHEN {
+                    if may_hyphenate {
+                        let hw = hyphen_width(g, hy_cache);
+                        break (j + 1, true, false, x + (hw - hyphen_hang(g, hw, sp)).max(0.0));
+                    }
+                } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/') {
+                    break (j + 1, false, false, x);
+                }
+                if hyph_after.get(j).is_some_and(|&r| r > 0 && rank.is_none_or(|kept| r <= kept)) && may_hyphenate {
+                    let hy = hyphen_width(g, hy_cache);
+                    break (j + 1, true, false, x + hy);
+                }
+            }
+            j += 1;
+        }
+    };
+    let s = flex_spacing(w - width, nat, sp);
+    (s >= FLEX_FLOOR && desired - s < FLEX_SQUEEZE_RATIO * (l - desired)).then_some((end, hyphen, forced))
 }
 
 /// Natural width of a broken line (with its inserted hyphen).
@@ -1552,5 +1767,24 @@ mod tests {
         // Shrink beyond the tiers is infeasible.
         assert!(!tiered_ratio(-25.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0).1);
         assert!(tiered_ratio(-15.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0).1);
+    }
+
+    /// CodeRabbit on #1190: a line whose word spaces alone would go below the floor, but which
+    /// the letter or glyph tiers fit, stays feasible in flexible mode, costing as much as spaces
+    /// at the floor; one the tiers can't fit either is dropped.
+    #[test]
+    fn a_line_the_tiers_fit_stays_feasible_when_flexible() {
+        let sp = Spacing { justify: true, flexible: true, word_desired: 1.0, ..Spacing::default() };
+        // 10 points of word spaces, 9.5 points too long: spaces at 5%, below the 20% floor.
+        let mut feasible = true;
+        let cost = flex_line_cost(&sp, -9.5, 10.0, false, &mut feasible);
+        assert!(feasible, "the tiers fit it");
+        assert_eq!(cost, flex_cost(FLEX_FLOOR, &sp));
+        let mut feasible = false;
+        assert_eq!(flex_line_cost(&sp, -9.5, 10.0, false, &mut feasible), None);
+        assert!(!feasible, "nothing fits it");
+        // Within the floor the spaces alone fit it, whatever the tiers say.
+        let mut feasible = false;
+        assert!(flex_line_cost(&sp, -5.0, 10.0, false, &mut feasible).is_some() && feasible);
     }
 }

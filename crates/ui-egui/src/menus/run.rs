@@ -972,6 +972,9 @@ pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<Stri
         if !factory {
             f["composeUsing.initial"] = using;
         }
+        // Word Spacing below Minimum is the open document's only: new documents start strict, so with none open the
+        // row isn't shown and OK has nothing to drop.
+        f["flexibleWordSpacing"] = json!(if doc["flexibleWordSpacing"].as_bool().unwrap_or(false) { "true" } else { "false" });
     }
     if !has_doc {
         f["defaults"] = json!(true);
