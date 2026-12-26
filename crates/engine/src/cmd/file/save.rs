@@ -53,6 +53,9 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let saved = if changed { Arc::new(saved) } else { st.doc.clone() };
     let mut warnings = crate::cmd::native_links::web_save_warnings(&saved);
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
+    if crate::SaveFormat::of_path(&path) == crate::SaveFormat::Idml {
+        warnings.extend(crate::cmd::interchange::rewritten_package_warning(st, "Save wrote"));
+    }
     let (bytes, written) = bytes_for_path(&saved, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
@@ -120,6 +123,9 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut warnings = crate::cmd::native_links::web_save_warnings(&copy);
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
+    if crate::SaveFormat::of_path(&path) == crate::SaveFormat::Idml {
+        warnings.extend(crate::cmd::interchange::rewritten_package_warning(st, "Save a Copy wrote"));
+    }
     let (bytes, written) = bytes_for_path(&copy, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
@@ -179,38 +185,42 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     {
         let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
         let disk_version = crate::disk_version::DiskVersion::read(&path, &bytes)?;
-        // As opened again: the fonts beside it now (unchanged files are shared, not read again),
-        // loaded first so an IDML's glyph bullets find a font it ships, and its linked files found again.
-        let (fonts, _, _) = document_fonts(&path);
-        let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
-        let mut d = if craft_file_formats::detect(&path, &bytes) == Some(craft_file_formats::Format::Idml) {
-            crate::cmd::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(&path)), font_scope)
-                .map_err(|e| EngineError::Other(e.to_string()))?
-        } else {
-            from_bytes(&bytes)?
-        };
-        d.font_scope = font_scope;
-        if let Some(title) = title_from_path(std::path::Path::new(&path)) {
-            d.title = title;
-        }
-        let links = crate::cmd::native_links::resolve(&mut d, Some(std::path::Path::new(&path)), true);
-        let uid = s.doc()?.uid;
-        let recovery_dir = s.recovery_dir.clone();
+        let file = std::path::Path::new(&path);
+        let title = title_from_path(file);
         let index = s.active_index().ok_or(EngineError::NoDocument)?;
-        let mut fresh = DocState::new(d, Some(path.clone()));
+        let recovery_dir = s.recovery_dir.clone();
+        let mut result = json!({"path": path});
+        let mut fresh = if craft_file_formats::detect(&path, &bytes) == Some(craft_file_formats::Format::Idml) {
+            let (mut st, report) =
+                crate::cmd::interchange::idml_state(s, bytes, None, Default::default(), Some(file), title.unwrap_or_default(), true)?;
+            // Revert keeps the existing file even if the save preference changed.
+            st.path = Some(path.clone());
+            result["warnings"] = report["warnings"].clone();
+            st
+        } else {
+            let (fonts, _, _) = document_fonts(&path);
+            let mut d = from_bytes(&bytes)?;
+            d.font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
+            if let Some(title) = title {
+                d.title = title;
+            }
+            let links = crate::cmd::native_links::resolve(&mut d, Some(file), true);
+            let mut st = DocState::new(d, Some(path.clone()));
+            st.fonts = fonts;
+            crate::cmd::native_links::start(&mut st, links);
+            st
+        };
         fresh.disk_version = Some(disk_version);
-        fresh.fonts = fonts;
-        fresh.uid = uid;
+        fresh.uid = s.doc()?.uid;
         // The file's ids may be below those this session handed out since it was saved.
         fresh.doc.id_floor.raise(s.doc()?.doc.id_base());
-        crate::cmd::native_links::start(&mut fresh, links);
         // A new state has a revision no state had before, so caches don't show the old document.
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());
         let old = std::mem::replace(s.doc_mut()?, fresh);
         // The Book TOC this document held was confirmed for the edits just discarded.
         crate::cmd::book::discard_pending_toc(s, old.uid);
         s.guard_save_removed_history(old.uid, old.history);
-        Ok(json!({"path": path}))
+        Ok(result)
     }
     #[cfg(target_arch = "wasm32")]
     {

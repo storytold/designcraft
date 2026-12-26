@@ -117,6 +117,9 @@ impl OutputRoot {
                 if !metadata.is_file() {
                     return Err(path_error(path, "output path is not a regular file"));
                 }
+                // Packages are renamed into place here rather than through `atomic`.
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::atomic::refuse_indesign(path).map_err(|e| path_error(path, e))?;
                 Ok(true)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -558,6 +561,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         root.write(&path, &bytes)?;
         warnings.extend(unread);
         warnings.extend(idml_warnings);
+        warnings.extend(super::interchange::rewritten_package_warning(s.doc()?, "The package's IDML file is"));
         files.push(path);
         if super::interchange::has_applicable_pdf_layer_overrides(&packed) {
             idml_layer_note = "\nPlaced PDF layers\nThe IDML copy links the placed PDFs, so it shows their file defaults. The DesignCraft document keeps each placement's Object Layer Options choice.\n";

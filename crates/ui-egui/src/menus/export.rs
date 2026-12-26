@@ -41,7 +41,8 @@ pub(super) fn download_document(app: &mut DesignApp, after: super::run::After) -
 fn download_as(app: &mut DesignApp, format: designcraft_engine::SaveFormat) -> Result<Value, String> {
     let name = app.session.active().map(|d| format!("{}.{}", d.doc.title, format.extension())).ok_or("no document")?;
     let ser = match format {
-        designcraft_engine::SaveFormat::Idml => app.run("file.exportIdml", json!({}))?,
+        // A save writes a new package, as it does where there are files.
+        designcraft_engine::SaveFormat::Idml => app.run("file.exportIdml", json!({"rewrite": true}))?,
         designcraft_engine::SaveFormat::Designcraft => app.run("file.serialize", json!({}))?,
     };
     let bytes = designcraft_engine::cmd::base64_decode(ser["base64"].as_str().unwrap_or_default());
@@ -198,9 +199,13 @@ pub(super) fn export_idml(app: &mut DesignApp, p: &Value) -> Result<Value, Strin
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let r = app.run("file.exportIdml", json!({"path": path}))?;
-        show_export_warnings(app, &path, &r);
-        Ok(r)
+        let mut out = app.run("file.exportIdml", json!({"path": path}))?;
+        // `warnings` is always a list here, as on the other exports (see `export_bytes`).
+        if out.get("warnings").is_none() {
+            out["warnings"] = json!([]);
+        }
+        show_export_warnings(app, &path, &out);
+        Ok(out)
     }
     #[cfg(target_arch = "wasm32")]
     {

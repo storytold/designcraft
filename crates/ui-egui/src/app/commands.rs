@@ -106,6 +106,7 @@ impl DesignApp {
                 self.settle_pdf_export_name();
             }
         }
+        self.show_idml_file_warnings(id, r.as_ref().ok());
         // The file was written, but the Book could not record its table of contents as current.
         if let Ok(v) = &r
             && let Some(warning) = v.get("bookTocWarning").and_then(Value::as_str)
@@ -195,6 +196,17 @@ impl DesignApp {
             dialog.fields.remove("_fonts");
         }
         r
+    }
+
+    fn show_idml_file_warnings(&mut self, id: &str, result: Option<&Value>) {
+        if let Some(v) = result
+            && matches!(id, "file.save" | "file.saveAs" | "file.saveACopy" | "file.revert")
+            && let Some(path) = v["path"].as_str()
+            && designcraft_engine::SaveFormat::of_path(path) == designcraft_engine::SaveFormat::Idml
+        {
+            let file = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+            self.show_warnings(if id == "file.revert" { "Import Warnings" } else { "Save Warnings" }, file, v);
+        }
     }
 
     /// Handle requests produced by tools/commands (dialogs, view changes, file pickers), and keep

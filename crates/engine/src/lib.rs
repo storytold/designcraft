@@ -158,6 +158,11 @@ pub struct DocState {
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
     pub links: cmd::native_links::OpenLinks,
+    /// The IDML package the document was opened from, which an IDML export is written over.
+    pub(crate) source: Option<Arc<cmd::interchange::OpenedPackage>>,
+    /// Why `source` is `None` for a document opened from a package, and how it opened, so its IDML
+    /// export can say so.
+    pub(crate) source_not_kept: Option<cmd::interchange::Unkept>,
     /// Monotonic counter incremented when `edit.undo`/`edit.redo` removes page IDs from `doc`.
     pub page_removal_seq: u64,
     /// Minimum `page_removal_seq` still tracked exactly in [`Self::page_removed_at`] after pruning.
@@ -311,6 +316,8 @@ impl DocState {
             button_runtime: None,
             fonts: None,
             links: Default::default(),
+            source: None,
+            source_not_kept: None,
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
@@ -473,6 +480,8 @@ impl DocState {
             button_runtime: self.button_runtime.clone(),
             fonts: self.fonts.clone(),
             links: self.links.clone(),
+            source: self.source.clone(),
+            source_not_kept: self.source_not_kept,
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
@@ -1009,6 +1018,8 @@ pub struct Session {
     pub(crate) link_checks: cmd::LinkListChecks,
     /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
     pub(crate) guard_history: Vec<guard::GuardFrame>,
+    /// What the open documents may keep of the packages they were opened from.
+    pub(crate) package_budget: Arc<cmd::interchange::PackageBudget>,
     /// The background image loads [`Session::refresh_outlines`] last saw
     /// (`designcraft_render::images::generation`).
     outline_images: u64,
@@ -1070,6 +1081,7 @@ impl Session {
             copied_tracks: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
+            package_budget: cmd::interchange::PackageBudget::session(),
             outline_images: 0,
             outlines_deferred: false,
             color: Default::default(),

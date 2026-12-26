@@ -14,10 +14,18 @@ use super::file::{base64_decode, base64_encode};
 use super::{CommandSpec, always, bad, cmd, has_doc, str_param};
 use crate::{DocState, EngineError, Result, Session};
 
+mod overlay;
+
+pub use overlay::{OpenedPackage, OverlayReport, PackageBudget, Unkept, export_idml_overlay};
+
+/// Each linked file an open read, by the link that named it → the file it was and its stand-in
+/// ([`designcraft_idml::link_stand_in`]).
+type ReadLinks = std::collections::HashMap<String, (String, Vec<u8>)>;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.exportIdml", "Export IDML…", [], None,
-            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written and when next or previous page number markers are written as the current page number. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits",
+            "{path?, embedImages?: true, rewrite?: false} — writes an IDML package to `path`, or returns {base64} without a path. A document opened from IDML or InDesign is exported over that package while only story text changed and readable linked images can be embedded in place (`original`: {kept, patchedStories}); otherwise, or with `rewrite` or `embedImages: false`, DesignCraft writes a new one and `warnings` says why the original isn't preserved. `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written and when next or previous page number markers are written as the current page number. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
         "{path | base64, name?, askProfiles?, profiles? (as file.open)} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile; colorProfiles, profileQuestions? (as file.open)}",
@@ -39,7 +47,25 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
         embed_images: p.get("embedImages").and_then(Value::as_bool).unwrap_or(true),
         ink_densities: idml_ink_densities(doc),
     };
-    let (bytes, warnings) = idml_bytes(doc, &opts)?;
+    let rewrite = p.get("rewrite").and_then(Value::as_bool).unwrap_or(false);
+    let (bytes, warnings, original) = match (st.source.as_deref(), st.source_not_kept) {
+        (Some(source), _) => {
+            let (bytes, report) = match (rewrite, opts.embed_images) {
+                (false, true) => export_idml_overlay(doc, source)?,
+                (true, _) => overlay::rewrite(doc, source, &opts, "a new package was asked for")?,
+                (false, false) => overlay::rewrite(doc, source, &opts, "images were to be written as links")?,
+            };
+            (bytes, report.warnings, Some(json!({"kept": report.kept, "patchedStories": report.patched_stories})))
+        }
+        (None, Some(unkept)) => {
+            let (bytes, report) = overlay::rewrite_not_kept(doc, unkept, &opts)?;
+            (bytes, report.warnings, Some(json!({"kept": false, "patchedStories": 0})))
+        }
+        (None, None) => {
+            let (bytes, warnings) = idml_bytes(doc, &opts)?;
+            (bytes, warnings, None)
+        }
+    };
     let mut out = match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -57,6 +83,9 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
+    if let Some(original) = original {
+        out["original"] = original;
+    }
     Ok(out)
 }
 
@@ -67,6 +96,14 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
     doc.placed_items().into_iter().any(|it| {
         it.has_pdf_layer_override()
             && it.graphic().and_then(|g| doc.assets.get(&g.asset)).is_some_and(|a| a.data.load().is_ok_and(|b| designcraft_render::is_pdf(&b)))
+    })
+}
+
+/// What to say when an IDML package is written from the document model although the document was
+/// opened from one, so what import didn't read is lost. `wrote` starts the sentence.
+pub(crate) fn rewritten_package_warning(st: &crate::DocState, wrote: &str) -> Option<String> {
+    (st.source.is_some() || st.source_not_kept.is_some()).then(|| {
+        format!("{wrote} a new IDML package. Parts of the original IDML package that DesignCraft cannot import may have been omitted. Use Export IDML to preserve them when possible.")
     })
 }
 
@@ -245,7 +282,7 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 /// [`designcraft_idml::import_idml`] with the linked images read through [`crate::io`] from
 /// beside `package` (the package's file, if it has one), so the automation read root applies to
 /// the paths the package names, and its PDF crops resolved. The graphics read stay embedded: the
-/// document is a throwaway one (revert, a book's chapter, a page to place), so its files are not
+/// document is a throwaway one (a book's chapter, a page to place), so its files are not
 /// hashed, proxied or kept in the linked-byte store ([`import_idml_linking`] links them).
 /// `font_scope` holds the package's Document Fonts ([`super::file::document_fonts`]), 0 for none.
 pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>, font_scope: u32) -> designcraft_idml::Result<Document> {
@@ -284,7 +321,7 @@ pub(crate) fn import_idml_confined_report(
 /// [`import_idml_confined_report`] with each graphic read from a file linked to it
 /// ([`designcraft_doc::Storage::Linked`]), as opening the package links them.
 pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<(Document, StoryWarnings)> {
-    import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0)
+    import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0, None)
         .map(|imported| (imported.document, imported.story_warnings))
 }
 
@@ -322,16 +359,19 @@ pub fn import(bytes: &[u8], package: Option<&std::path::Path>) -> Result<Documen
 
 /// [`import`], with the problems that did not stop it (parts missing from the package, …).
 pub fn import_report(bytes: &[u8], package: Option<&std::path::Path>) -> Result<(Document, Vec<String>)> {
-    import_report_with_previews(bytes, package, &std::collections::HashMap::new()).map(|(document, warnings, _)| (document, warnings))
+    import_report_with_previews(bytes, package, &std::collections::HashMap::new(), &mut Default::default())
+        .map(|(document, warnings, _)| (document, warnings))
 }
 
-/// [`import_report`], showing `previews` (graphic `Self` → image) for linked files that can't be read.
+/// [`import_report`], showing `previews` (graphic `Self` → image) for linked files that can't be
+/// read. `read_links` gets those that were ([`ReadLinks`]).
 fn import_report_with_previews(
     bytes: &[u8],
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    read_links: &mut ReadLinks,
 ) -> Result<(Document, Vec<String>, std::collections::HashMap<String, designcraft_doc::StoryId>)> {
-    import_within(bytes, package, previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0)
+    import_within(bytes, package, previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0, Some(read_links))
         .map(|imported| (imported.document, imported.warnings, imported.story_ids))
         .map_err(|e| EngineError::Other(e.to_string()))
 }
@@ -368,8 +408,10 @@ fn import_within(
     cap: u64,
     defer_proxies: bool,
     font_scope: u32,
+    read_links: Option<&mut ReadLinks>,
 ) -> designcraft_idml::Result<Within> {
     crate::asset_io::install();
+    let linked_files = std::cell::RefCell::new(ReadLinks::new());
     let pending = std::cell::RefCell::new(Vec::<super::native_links::Pending>::new());
     #[cfg(target_arch = "wasm32")]
     let _ = defer_proxies;
@@ -420,6 +462,12 @@ fn import_within(
                 let Some(file) = files.get(&path) else { return };
                 (file.fingerprint, file.linked.as_ref().map(|(data, hash)| (data.key(), hash.clone())))
             };
+            // Taken before linking moves the bytes out; only an open keeps them.
+            if read_links.is_some()
+                && let Some(bytes) = asset.data.embedded_bytes()
+            {
+                linked_files.borrow_mut().entry(link.to_string()).or_insert_with(|| (path.clone(), designcraft_idml::link_stand_in(bytes)));
+            }
             // Relocated packages must also use the new path for preflight and link updates.
             asset.set_link(Some(path.clone()), fingerprint);
             // Resolve fixed PDF page boxes while the bytes are still in memory, before linking
@@ -449,6 +497,9 @@ fn import_within(
         &|family, style, gid| glyph_char_in(font_scope, family, style, gid),
         &link_asset,
     )?;
+    if let Some(read_links) = read_links {
+        *read_links = linked_files.into_inner();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     for asset in document.assets.values_mut() {
         if asset.storage != designcraft_doc::Storage::Linked
@@ -837,6 +888,38 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     } else {
         bytes
     };
+    open_converted(s, bytes, from_indd, warnings, previews, package, title)
+}
+
+/// Opens the IDML `bytes` as a new document: those the converter wrote when `from_indd` (then
+/// `warnings` are its warnings, which are all that has spoken so far), or the file itself.
+fn open_converted(
+    s: &mut Session,
+    bytes: Vec<u8>,
+    from_indd: bool,
+    warnings: Vec<String>,
+    previews: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    package: Option<&std::path::Path>,
+    title: String,
+) -> Result<Value> {
+    let (st, mut result) = idml_state(s, bytes, from_indd.then_some(warnings), previews, package, title, false)?;
+    result["index"] = json!(s.add_document(st));
+    Ok(result)
+}
+
+/// Revert reads the current package with the same story ids, links and fonts as Open.
+pub(super) fn idml_state(
+    s: &mut Session,
+    bytes: Vec<u8>,
+    converter_warnings: Option<Vec<String>>,
+    previews: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    package: Option<&std::path::Path>,
+    title: String,
+    reverting: bool,
+) -> Result<(DocState, Value)> {
+    let from_indd = converter_warnings.is_some();
+    let mut warnings = converter_warnings.clone().unwrap_or_default();
+    let mut read_links = std::collections::HashMap::new();
     // The package's fonts first: a bullet stored as a glyph of a font it ships is read from it.
     let (fonts, faces, font_warnings) = match package.and_then(std::path::Path::to_str) {
         Some(path) => super::file::document_fonts(path),
@@ -844,7 +927,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
     let Within { document: mut d, warnings: import_warnings, story_ids, pending, .. } =
-        import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true, font_scope)
+        import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true, font_scope, Some(&mut read_links))
             .map_err(|e| EngineError::Other(e.to_string()))?;
     d.font_scope = font_scope;
     warnings.extend(import_warnings);
@@ -853,6 +936,17 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     }
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
+    // Only after a successful import can we release the old package's share for its replacement.
+    if reverting {
+        s.doc_mut()?.source = None;
+    }
+    let (source, source_not_kept) = match OpenedPackage::keep(&s.package_budget, bytes, converter_warnings, &story_ids, &d, read_links, previews) {
+        Ok(package) => (Some(package), None),
+        Err(unkept) => {
+            warnings.push(unkept.open_warning());
+            (None, Some(unkept))
+        }
+    };
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
     // Saving IDML (Preferences › File Handling): an opened .idml file is the document's file, and
     // Save writes IDML back to it. Anything else starts unsaved, so neither a converted .indd nor a
@@ -865,9 +959,10 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     let mut st = DocState::new(d, path);
     st.fonts = fonts;
+    st.source = source;
+    st.source_not_kept = source_not_kept;
     super::native_links::prepare(&mut st, pending);
-    let i = s.add_document(st);
-    Ok(json!({"index": i, "documentFonts": faces, "warnings": warnings, "warningItems": warning_items}))
+    Ok((st, json!({"documentFonts": faces, "warnings": warnings, "warningItems": warning_items})))
 }
 
 /// The frame an import warning is about, so it can be shown: the first frame of the story a
@@ -926,6 +1021,217 @@ mod tests {
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "filled-record", "the preview stays on screen");
     }
 
+    /// Opened packages share one session budget: one that doesn't fit isn't kept (the document
+    /// opens, and its export is rebuilt and says so), and closing a document gives its share back.
+    #[test]
+    fn original_packages_share_a_session_budget_that_closing_releases() {
+        let mut sample = Session::new();
+        sample.execute("file.newSample", &json!({})).unwrap();
+        let package = designcraft_idml::export_idml(&sample.doc().unwrap().doc);
+        let size = package.len();
+        let open = |s: &mut Session| s.execute("file.openIdml", &json!({"base64": base64_encode(&package), "name": "a.idml"})).unwrap();
+        let kept = |s: &Session, i: usize| s.docs[i].source.is_some();
+
+        let mut s = Session::new();
+        s.package_budget = PackageBudget::new(size + size / 2);
+        let opened: Vec<Value> = (0..3).map(|_| open(&mut s)).collect();
+        assert!(kept(&s, 0) && !kept(&s, 1) && !kept(&s, 2), "only the first fits");
+        assert_eq!(s.package_budget.held(), size);
+        assert!(opened[0]["warnings"].as_array().unwrap().is_empty(), "{:?}", opened[0]["warnings"]);
+        assert!(opened[1]["warnings"].to_string().contains("too many large documents are open"), "{:?}", opened[1]["warnings"]);
+
+        // A state copied for a guarded command shares the package: no second share is taken or given.
+        let copy = s.docs[0].clone_without_history();
+        assert_eq!(s.package_budget.held(), size);
+        drop(copy);
+        assert_eq!(s.package_budget.held(), size);
+
+        // The document whose package wasn't kept still exports a valid package, and says why.
+        s.active = Some(1);
+        let out = s.execute("file.exportIdml", &json!({})).unwrap();
+        let warnings = out["warnings"].to_string();
+        assert!(
+            warnings.contains("not kept because too many large documents are open") && warnings.contains("rebuilt rather than patched"),
+            "{warnings}"
+        );
+        assert_eq!(out["original"]["kept"], json!(false));
+        designcraft_idml::import_idml(&crate::cmd::base64_decode(out["base64"].as_str().unwrap())).unwrap();
+        // The one that was kept exports over its package, with no such warning.
+        s.active = Some(0);
+        let out = s.execute("file.exportIdml", &json!({})).unwrap();
+        assert_eq!(out["original"]["kept"], json!(true));
+        assert!(out.get("warnings").is_none(), "{out}");
+
+        // Closing the first gives its share back, and a document opened next is kept.
+        s.close_document(0);
+        assert_eq!(s.package_budget.held(), 0);
+        open(&mut s);
+        let last = s.docs.len() - 1;
+        assert!(kept(&s, last));
+        assert_eq!(s.package_budget.held(), size);
+
+        // Closing everything, and closing what is already gone, leaves nothing held.
+        while !s.docs.is_empty() {
+            s.close_document(0);
+        }
+        s.close_document(0);
+        assert_eq!(s.package_budget.held(), 0, "released once, never below zero");
+    }
+
+    /// A converted InDesign file whose package isn't kept (over the per-package limit, or the
+    /// session budget is full) still says on export that it came through conversion, and how many
+    /// converter warnings still apply, in the words a kept package uses.
+    #[test]
+    fn export_of_an_unkept_converted_package_keeps_the_conversion_notice() {
+        let mut sample = Session::new();
+        sample.execute("file.newSample", &json!({})).unwrap();
+        let doc = sample.doc().unwrap().doc.as_ref().clone();
+        let package = designcraft_idml::export_idml(&doc);
+        let opts = designcraft_idml::ExportOptions::default();
+        let keep = |budget: &Arc<PackageBudget>, bytes: Vec<u8>, converter: Option<Vec<String>>| {
+            OpenedPackage::keep(budget, bytes, converter, &Default::default(), &doc, Default::default(), Default::default())
+        };
+        let notices_of = |converter: Option<Vec<String>>| {
+            let kept = keep(&PackageBudget::new(package.len()), package.clone(), converter).expect("fits");
+            overlay::rewrite(&doc, &kept, &opts, "x").unwrap().1.warnings
+        };
+        let conversion_lines =
+            |warnings: &[String]| warnings.iter().filter(|w| w.contains("converted from an InDesign file")).cloned().collect::<Vec<_>>();
+        let two = || Some(vec!["a".to_string(), "b".to_string()]);
+        for converter in [two(), Some(Vec::new()), None] {
+            let want = conversion_lines(&notices_of(converter.clone()));
+            assert_eq!(want.len(), usize::from(converter.is_some()));
+            let tiny = PackageBudget::new(package.len() - 1);
+            let Err(budget_full) = keep(&tiny, package.clone(), converter.clone()) else { panic!("budget is full") };
+            overlay::set_max_kept_bytes_for_test(Some(1024));
+            let too_large = keep(&PackageBudget::session(), vec![0; 1025], converter.clone());
+            overlay::set_max_kept_bytes_for_test(None);
+            let Err(too_large) = too_large else { panic!("too large") };
+            for why in [budget_full, too_large] {
+                let (_, report) = overlay::rewrite_not_kept(&doc, why, &opts).unwrap();
+                assert_eq!(conversion_lines(&report.warnings), want, "{:?}", report.warnings);
+                assert!(report.warnings.iter().any(|w| w.contains("not kept because")), "{:?}", report.warnings);
+            }
+            assert_eq!(tiny.held(), 0);
+        }
+        assert!(conversion_lines(&notices_of(two())).iter().all(|w| w.contains("(2 conversion warning(s) from opening it still apply)")));
+    }
+
+    /// A document whose package wasn't kept is always rebuilt: a placed linked file that is gone
+    /// is named then too.
+    #[test]
+    fn export_of_an_unkept_package_names_a_linked_file_that_is_gone() {
+        let dir = std::env::temp_dir().join(format!("dc-idml-unkept-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("logo.png");
+        let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![200; 16] }.to_png();
+        std::fs::write(&image, png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.newSample", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": image, "x": 0, "y": 0, "width": 72})).unwrap();
+        let file = dir.join("in.idml");
+        s.execute("file.exportIdml", &json!({"path": file, "embedImages": false})).unwrap();
+        overlay::set_max_kept_bytes_for_test(Some(1));
+        let mut s = Session::new();
+        let opened = s.execute("file.open", &json!({"path": file}));
+        overlay::set_max_kept_bytes_for_test(None);
+        opened.unwrap();
+        std::fs::remove_file(&image).unwrap();
+        let result = s.execute("file.exportIdml", &json!({})).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let warnings = result["warnings"].to_string();
+        assert!(warnings.contains("not kept because"), "{warnings}");
+        assert_eq!(warnings.matches("the linked file `logo.png` is unavailable and was left as a link").count(), 1, "{warnings}");
+    }
+
+    /// What opening does after conversion, with a stand-in for the converter: the package is kept
+    /// or not, and what is kept or said at export is the same for a kept and an unkept package.
+    #[test]
+    fn opening_converted_bytes_keeps_the_conversion_notice_whether_or_not_the_package_is() {
+        let mut sample = Session::new();
+        sample.execute("file.newSample", &json!({})).unwrap();
+        let package = designcraft_idml::export_idml(&sample.doc().unwrap().doc);
+        let size = package.len();
+        let two = || vec!["first".to_string(), "second".to_string()];
+        let notice = |tail: &str| {
+            format!(
+                "this document was converted from an InDesign file: the IDML comes from that conversion, and the InDesign file is not changed{tail}"
+            )
+        };
+        let rebuilt = |why: &str| {
+            format!(
+                "the original IDML package is not preserved (it was not kept because {why}, so the export is rebuilt rather than patched). DesignCraft wrote a new package: whatever the original holds that DesignCraft doesn't import is not in it"
+            )
+        };
+        let kept_rebuilt = "the original IDML package is not preserved (a new package was asked for). DesignCraft wrote a new package: whatever the original holds that DesignCraft doesn't import is not in it";
+        // (bytes, budget, from_indd, converter warnings, kept, export warnings)
+        let cases: Vec<(&str, Vec<u8>, usize, bool, Vec<String>, bool, Vec<String>)> = vec![
+            ("kept", package.clone(), size, true, two(), true, vec![notice(" (2 conversion warning(s) from opening it still apply)")]),
+            (
+                "budget full",
+                package.clone(),
+                size - 1,
+                true,
+                two(),
+                false,
+                vec![notice(" (2 conversion warning(s) from opening it still apply)"), rebuilt("too many large documents are open")],
+            ),
+            (
+                "too large",
+                package.clone(),
+                size * 4,
+                true,
+                two(),
+                false,
+                vec![notice(" (2 conversion warning(s) from opening it still apply)"), rebuilt("it is too large")],
+            ),
+            ("no warnings, kept", package.clone(), size, true, vec![], true, vec![notice("")]),
+            (
+                "no warnings, budget full",
+                package.clone(),
+                size - 1,
+                true,
+                vec![],
+                false,
+                vec![notice(""), rebuilt("too many large documents are open")],
+            ),
+            ("plain idml, kept", package.clone(), size, false, vec![], true, vec![]),
+            ("plain idml, budget full", package.clone(), size - 1, false, vec![], false, vec![rebuilt("too many large documents are open")]),
+        ];
+        for (name, bytes, budget, from_indd, converter, kept, want) in cases {
+            let mut s = Session::new();
+            s.package_budget = PackageBudget::new(budget);
+            // The limit is the package's own size less one for the case that is over it.
+            overlay::set_max_kept_bytes_for_test((name == "too large").then_some(size - 1));
+            let opened = open_converted(&mut s, bytes, from_indd, converter, Default::default(), None, String::new());
+            overlay::set_max_kept_bytes_for_test(None);
+            let opened = opened.unwrap();
+            let st = &s.docs[opened["index"].as_u64().unwrap() as usize];
+            assert_eq!((st.source.is_some(), st.source_not_kept.is_none()), (kept, kept), "{name}");
+            // A document opened this way exports over a package only when that package was kept.
+            let out = s.execute("file.exportIdml", &json!({"rewrite": true})).unwrap();
+            let strings = |v: &Value| {
+                v.get("warnings").map_or(vec![], |w| w.as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>())
+            };
+            let warnings = strings(&out);
+            let mut want = want;
+            if kept {
+                want.push(kept_rebuilt.to_string());
+            }
+            // Unkept documents say why before the writer's own warnings, which this sample has none of.
+            assert_eq!(warnings, want, "{name}");
+            let again = s.execute("file.exportIdml", &json!({"rewrite": true})).unwrap();
+            assert_eq!(strings(&again), warnings, "{name}: a second export says the same");
+            if kept {
+                let plain = s.execute("file.exportIdml", &json!({})).unwrap();
+                assert_eq!(plain["original"]["kept"], json!(true), "{name}");
+                let said = strings(&plain);
+                assert_eq!(said, want[..want.len() - 1], "{name}");
+            }
+            drop(s);
+        }
+    }
+
     fn linked_idml(link: &str, embed_images: bool) -> Result<(Vec<u8>, Vec<u8>)> {
         let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![255; 16] }.to_png();
         let mut session = Session::new();
@@ -973,12 +1279,37 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Editing text in such a package still patches the original: the export reads the bullet in
+    /// the document's fonts, as opening it did.
+    #[test]
+    fn a_packaged_font_bullet_does_not_stop_the_original_package_being_patched() {
+        let family = "DC Packaged Patch Arrows";
+        let gid = designcraft_fonts::FontDb::global().face("Source Sans 3", "Regular").glyph_for('X');
+        let font = designcraft_fonts::testing::font_mapping(family, &[('➔', 'X')]).unwrap();
+        let dir = std::env::temp_dir().join(format!("dc-idml-packaged-bullet-patch-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER)).unwrap();
+        std::fs::write(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER).join("arrows.ttf"), font).unwrap();
+        let package = dir.join("x.idml");
+        std::fs::write(&package, with_glyph_bullet(family, gid).unwrap()).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.openIdml", &json!({"path": package.to_string_lossy()})).unwrap();
+        let story = s.doc().unwrap().doc.stories.keys().next().unwrap().0;
+        s.execute("story.replaceRange", &json!({"story": story, "start": 0, "end": 0, "text": "New "})).unwrap();
+        let out = s.execute("file.exportIdml", &json!({})).unwrap();
+        assert_eq!(out["original"]["kept"], true, "{}", out["warnings"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A new document's IDML with a paragraph style "Arrow" whose bullet is glyph `gid` of
     /// `family` (Regular), as InDesign stores a bullet from a symbol font.
     fn with_glyph_bullet(family: &str, gid: u32) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
         use std::io::{Read, Write};
         let mut session = Session::new();
         session.execute("file.new", &json!({}))?;
+        session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"}))?;
+        let story = session.doc()?.doc.stories.keys().next().map(|id| id.0).ok_or("no story")?;
+        session.execute("story.replaceRange", &json!({"story": story, "start": 0, "end": 0, "text": "item"}))?;
         let idml = designcraft_idml::export_idml(&session.doc()?.doc);
         let style = format!(
             r#"<ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList"><Properties><BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="{gid}"/><BulletsFont type="string">{family}</BulletsFont><BulletsFontStyle type="string">Regular</BulletsFontStyle></Properties></ParagraphStyle></RootParagraphStyleGroup>"#
@@ -994,7 +1325,9 @@ mod tests {
                 assert!(part.contains("</RootParagraphStyleGroup>"));
                 part = part.replace("</RootParagraphStyleGroup>", &style);
             }
-            out.start_file(name, zip::write::SimpleFileOptions::default())?;
+            // A package's first entry is its type, stored as it is.
+            let method = if name == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+            out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(method))?;
             out.write_all(part.as_bytes())?;
         }
         Ok(out.finish()?.into_inner())
@@ -1009,7 +1342,7 @@ mod tests {
             &session.doc().unwrap().doc,
             &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
         );
-        let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new()).unwrap();
+        let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new(), &mut Default::default()).unwrap();
         let (self_id, sid) = story_ids.iter().find(|(_, sid)| d.stories.get(sid).is_some_and(|s| !s.frames.is_empty())).unwrap();
         let frame = d.stories[sid].frames[0];
         assert_eq!(warning_item(&d, &story_ids, &format!("story {self_id}: something")), Some(frame));
@@ -1360,6 +1693,60 @@ mod tests {
         assert_eq!(without_document_extension("notes.txt"), "notes.txt");
     }
 
+    /// The converter needs a real InDesign file, so this starts after it: the document is opened as
+    /// a conversion is, and its source holds InDesign's signature.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_converted_document_never_replaces_its_indesign_source() {
+        let mut signed = craft_indd::SIGNATURE.to_vec();
+        signed.resize(4096, 0);
+        let mut author = Session::new();
+        author.execute("file.new", &json!({})).unwrap();
+        author.execute("frame.create", &json!({"rect":[36,36,200,100],"content":"text","text":"Brochure","caret":false})).unwrap();
+        let idml = designcraft_idml::export_idml_with(&author.doc().unwrap().doc, &Default::default());
+        for kept in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("Brochure.indd");
+            std::fs::write(&source, &signed).unwrap();
+            // Other names for the source, then the source itself.
+            let hard = dir.path().join("hard.indd");
+            std::fs::hard_link(&source, &hard).unwrap();
+            let mut destinations = vec![hard];
+            #[cfg(unix)]
+            {
+                let link = dir.path().join("link.indd");
+                std::os::unix::fs::symlink(&source, &link).unwrap();
+                destinations.push(link);
+            }
+            destinations.push(source.clone());
+            let mut s = Session::new();
+            overlay::set_max_kept_bytes_for_test((!kept).then_some(1));
+            let opened = open_converted(&mut s, idml.clone(), true, vec![], Default::default(), Some(&source), "Brochure".into());
+            overlay::set_max_kept_bytes_for_test(None);
+            opened.unwrap();
+            assert_eq!(s.doc().unwrap().source.is_some(), kept);
+            // As both open paths do.
+            let version = crate::disk_version::DiskVersion::read(source.to_str().unwrap(), &signed).unwrap();
+            s.doc_mut().unwrap().disk_version = Some(version);
+
+            let refused = |s: &mut Session| {
+                for path in &destinations {
+                    let e = s.execute("file.exportIdml", &json!({"path": path})).unwrap_err().to_string();
+                    assert!(e.contains("InDesign document"), "kept={kept} {}: {e}", path.display());
+                    assert_eq!(std::fs::read(&source).unwrap(), signed);
+                }
+            };
+            refused(&mut s);
+            // Save As replaces the version the document was opened from.
+            s.execute("file.saveAs", &json!({"path": dir.path().join("Brochure.designcraft")})).unwrap();
+            refused(&mut s);
+
+            let out = s.execute("file.exportIdml", &json!({"path": dir.path().join("Brochure.idml")})).unwrap();
+            assert!(out["warnings"].to_string().contains("the InDesign file is not changed"), "kept={kept}: {out}");
+            assert_eq!(std::fs::read(&source).unwrap(), signed);
+        }
+    }
+
     #[test]
     fn packaged_links_respect_cap_link_immediately_and_skip_oversized_metadata() {
         let dir = std::env::temp_dir().join(format!("dc-idml-cap-{}", std::process::id()));
@@ -1371,13 +1758,13 @@ mod tests {
         let package = dir.join("x.idml");
 
         // Over the cap: read_packaged_link skips the file without reading its bytes.
-        let skipped = import_within(&idml, Some(&package), &Default::default(), (png.len() - 1) as u64, false, 0).unwrap().document;
+        let skipped = import_within(&idml, Some(&package), &Default::default(), (png.len() - 1) as u64, false, 0, None).unwrap().document;
         let skipped_asset = skipped.assets.values().next().unwrap();
         assert_eq!(skipped_asset.storage, designcraft_doc::Storage::Embedded);
         assert!(skipped_asset.data.is_empty());
 
         // Within the cap: imported directly into Storage::Linked.
-        let linked = import_within(&idml, Some(&package), &Default::default(), png.len() as u64, false, 0).unwrap().document;
+        let linked = import_within(&idml, Some(&package), &Default::default(), png.len() as u64, false, 0, None).unwrap().document;
         let asset = linked.assets.values().next().unwrap();
         assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
         assert!(asset.data.embedded_bytes().is_none());

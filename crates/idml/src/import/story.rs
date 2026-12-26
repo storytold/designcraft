@@ -558,7 +558,7 @@ fn content_node(parts: &[craft_idml::model::ContentPart], b: &mut StoryBuilder, 
 /// A character that stands for something held outside the story text (a note, a table, an index
 /// reference...). Only the element that carries the payload may add it: written literally in
 /// `Content`, it would take the entry of the next real one.
-fn is_payload_mark(c: char) -> bool {
+pub(crate) fn is_payload_mark(c: char) -> bool {
     use designcraft_doc as doc;
     [st::TABLE_ANCHOR, doc::FOOTNOTE_REF, doc::ENDNOTE_REF, doc::NOTE_MARK, doc::ANCHOR_MARK, doc::XREF_MARK, doc::INDEX_MARK, doc::OBJECT_MARK]
         .contains(&c)

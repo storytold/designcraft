@@ -27,6 +27,8 @@ mod find_objects;
 mod find_scope;
 mod find_tables;
 mod hyperlink_cell_text;
+#[cfg(not(target_arch = "wasm32"))]
+mod idml_export_over_original;
 mod image_color_settings;
 mod insert_pages_bounds;
 mod insert_pages_parent;
