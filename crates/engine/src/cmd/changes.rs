@@ -108,7 +108,7 @@ fn one(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
     let id = if accept { "changes.accept" } else { "changes.reject" };
     let sid = p.get("story").and_then(Value::as_u64).map(StoryId).ok_or_else(|| super::bad(id, "`story` required"))?;
     let start = p.get("start").and_then(Value::as_u64).ok_or_else(|| super::bad(id, "`start` required"))? as usize;
-    s.edit(|d, sel| {
+    s.edit_noting(|d, sel, frame_edits| {
         let (r, mark) = {
             let st = d.story(sid).ok_or_else(|| super::bad(id, "no such story"))?;
             st.runs()
@@ -126,6 +126,11 @@ fn one(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
             }
         }
         if delete {
+            // In the endnote frame the removed range places the edit: the caret, moved by the removal, doesn't end new
+            // text there.
+            if d.endnote_story == Some(sid) {
+                *frame_edits = Some(vec![designcraft_doc::TextEdit { old: r.clone(), new_len: 0, as_stored: true }]);
+            }
             super::notes::follow_delete(sel, sid, r.clone());
             d.adjust_text_ranges(sid, r.clone(), 0);
         }
@@ -139,6 +144,7 @@ fn one(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
         }
         Ok(json!({"start": r.start, "end": r.end}))
     })
+    .map(|(r, _)| r)
 }
 
 pub fn specs() -> Vec<CommandSpec> {

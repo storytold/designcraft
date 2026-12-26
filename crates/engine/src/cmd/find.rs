@@ -418,8 +418,9 @@ impl Search {
                 .map_err(|e| grep_change_err(e, max_bytes)),
             _ => {
                 let most = if first_only { 1 } else { usize::MAX };
-                // Without tables nothing is skipped, so the first match is the one.
-                let limit = if d.text_story(sid, cell).is_some_and(|st| st.tables.is_empty()) { most } else { usize::MAX };
+                // Without tables nothing is skipped, so the first match is the one; the endnote frame's generated text is.
+                let skips = d.text_story(sid, cell).is_none_or(|st| !st.tables.is_empty()) || (cell.is_none() && d.endnote_story == Some(sid));
+                let limit = if skips { usize::MAX } else { most };
                 let found: Vec<_> = self.find_all(d, sid, cell, r, text, limit)?.into_iter().filter(|m| !skip(m)).take(most).collect();
                 if found.is_empty() {
                     return Ok(Vec::new());
@@ -1344,6 +1345,18 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
     let whole = context.domain != Domain::Selection;
     let unedited = s.doc()?.doc.clone();
+    // In the endnote frame, only endnotes' text is kept: a match in the generated heading, numbers and separators alone is
+    // put back by the frame's rebuild, so it is passed over like a table (not counted, and not the `first` match). A
+    // paragraph style applied there goes too ([`Document::keep_endnote_frame_formatting`]), so a format-only change with
+    // one passes over every match. A match from an endnote's text into generated text, or across a return the frame shows
+    // as a space, is not passed over: it is refused, and with it the whole Change All, body text it also matched
+    // included, so the command changes nothing rather than make part of what it reports.
+    let endnote_frame = unedited.endnote_story;
+    let endnote_spans: Vec<Range<usize>> = unedited.endnote_frame_spans().into_iter().map(|(_, _, r)| r).collect();
+    let kept_in_frame = |m: &Range<usize>| {
+        !(format_only && para_style.is_some())
+            && endnote_spans.iter().any(|x| if m.is_empty() { x.start <= m.start && m.start <= x.end } else { x.start < m.end && m.start < x.end })
+    };
     let ((mut done, changed, removed), kept) = s.edit_noting(|d, sel, frame_edits| {
         let styles = d.styles.clone();
         let mut done = Outcome::default();
@@ -1368,6 +1381,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             let mut found_edits: Vec<(Range<usize>, Expanded)> = {
                 let table = only_a_table(story);
                 let skip = |m: &Range<usize>| {
+                    if cell.is_none() && Some(sid) == endnote_frame && !kept_in_frame(&(r.start + m.start..r.start + m.end)) {
+                        return true;
+                    }
                     let skip = !format_only && table(&(r.start + m.start..r.start + m.end));
                     skipped.set(skipped.get() + usize::from(skip));
                     skip
@@ -1497,7 +1513,11 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                     let lens = edits.iter().zip(&new_lens);
                     *frame_edits = Some(
                         lens.clone()
-                            .map(|(e, len)| designcraft_doc::TextEdit { old: e.range.clone(), new_len: len.unwrap_or(e.range.len()) })
+                            .map(|(e, len)| designcraft_doc::TextEdit {
+                                old: e.range.clone(),
+                                new_len: len.unwrap_or(e.range.len()),
+                                as_stored: false,
+                            })
                             .collect(),
                     );
                     frame_counted = lens.map(|(e, len)| len.is_some() && !e.added).collect();

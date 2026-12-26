@@ -3182,8 +3182,8 @@ fn every_ui_size_keeps_one_zoom_from_frame_to_frame() {
     }
 }
 
-/// Insert Endnote with no room in the endnote frame for the new endnote says so on the status line, where the caret
-/// stays in the body rather than go where no line shows it.
+/// Insert Endnote with no room in the endnote frame for the new endnote says so on the status line and through the live
+/// region (a screen reader hears why the caret stayed in the body rather than go where no line shows it).
 #[test]
 fn insert_endnote_says_when_the_new_endnote_is_overset() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
@@ -3192,4 +3192,5 @@ fn insert_endnote_says_when_the_new_endnote_is_overset() {
     app.run("text.select", json!({"story": a["story"], "anchor": 1, "focus": 1})).unwrap();
     app.run("endnote.insert", json!({"text": "word ".repeat(6000)})).unwrap();
     assert!(app.ui.status.contains("overset"), "{}", app.ui.status);
+    assert_eq!(app.ui.status_announce.as_deref(), Some(app.ui.status.as_str()), "announced");
 }
