@@ -97,3 +97,59 @@ fn a_chapter_with_the_right_number_on_the_wrong_side_is_fixed_once() {
         assert_eq!(std::fs::metadata(p).unwrap().modified().unwrap(), old, "{} was rewritten", p.display());
     }
 }
+
+#[test]
+fn updating_numbering_shuffles_a_locked_single_sided_page_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, paths) = book_of(dir.path(), &[5]);
+    let path = paths[0].to_string_lossy();
+    let mut chapter = load(&path).unwrap();
+    let spread = std::sync::Arc::make_mut(&mut chapter.spreads[0]);
+    spread.allow_shuffle = false;
+    spread.pages[0].side = PageSide::Single;
+    let page = spread.pages[0].id;
+    std::fs::write(&paths[0], designcraft_format::save(&chapter).unwrap()).unwrap();
+
+    s.execute("book.paginate", &json!({})).unwrap();
+
+    let chapter = load(&path).unwrap();
+    let spread = &chapter.spreads[0];
+    assert!(spread.allow_shuffle);
+    assert_eq!(spread.pages.len(), 1);
+    assert_eq!(spread.pages[0].id, page);
+    assert_eq!(spread.pages[0].side, PageSide::Right);
+    let fixed = state(&paths);
+    let old = age(&paths);
+    s.execute("book.paginate", &json!({})).unwrap();
+    assert!(state(&paths) == fixed);
+    assert_eq!(std::fs::metadata(&paths[0]).unwrap().modified().unwrap(), old);
+}
+
+#[test]
+fn outside_folder_warns_before_a_layout_only_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, paths) = book_of(dir.path(), &[1]);
+    let path = paths[0].to_string_lossy();
+    s.execute("book.paginate", &json!({})).unwrap();
+    s.execute("book.save", &json!({})).unwrap();
+    let mut chapter = load(&path).unwrap();
+    let side = chapter.spreads[0].pages[0].side;
+    std::sync::Arc::make_mut(&mut chapter.spreads[0]).pages[0].side = PageSide::Left;
+    std::fs::write(&paths[0], designcraft_format::save(&chapter).unwrap()).unwrap();
+
+    let inside = dir.path().join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    s.execute("book.new", &json!({"path": inside.join("book.dcbook").to_string_lossy()})).unwrap();
+    s.execute("book.add", &json!({"path": path})).unwrap();
+    let asked = s.execute("book.outsideFolder", &json!({})).unwrap();
+    assert_eq!(asked["chapters"], json!([super::real_location(&paths[0])]));
+    let before = state(&paths);
+    assert!(s.execute("book.paginate", &json!({})).is_err());
+    assert!(state(&paths) == before);
+
+    s.execute("book.paginate", &json!({"allowOutside": true})).unwrap();
+    let repaired = load(&path).unwrap();
+    assert_eq!(repaired.sections, chapter.sections);
+    assert_eq!(repaired.settings.chapter_number, chapter.settings.chapter_number);
+    assert_eq!(repaired.spreads[0].pages[0].side, side);
+}

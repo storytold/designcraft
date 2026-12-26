@@ -203,10 +203,9 @@ fn real_location(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
-/// The files the chapters outside the book's folder that `command` may write would land in (links
-/// resolved): every one for Update Numbering (it writes only those whose numbering changes, which it learns by loading them), all but the style source for Synchronize, which
-/// only reads that one. A chapter that is a link out is listed by its target, not by the name in
-/// the book's folder.
+/// Paths outside the book's folder that the command may write, with links resolved.
+/// Update Numbering must load each chapter to see whether its numbering or page layout
+/// changes. Synchronize only reads the style source, so it leaves that chapter out.
 #[cfg(not(target_arch = "wasm32"))]
 fn written_outside(b: &Book, command: &str) -> Vec<String> {
     let source = (command == "book.syncStyles").then_some(b.style_source);
@@ -1797,7 +1796,7 @@ pub fn specs() -> Vec<CommandSpec> {
             forget_members(s);
             synced
         }),
-        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"|\"book.refreshToc\"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which rewrites only those whose numbering changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}", has_book, |s, p| {
+        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"|\"book.refreshToc\"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which may rewrite chapters when their numbering or page layout changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}", has_book, |s, p| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
             // Only a missing `command` takes the default; one of another type is an error.
             let command = match p.get("command") {

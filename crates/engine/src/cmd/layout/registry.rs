@@ -12,6 +12,37 @@ use super::parents::{new_parent, parent_options, parent_page_size, parent_page_t
 use super::sections::{ChapterEdit, SectionEdit, chapter_numbering, start_number};
 use super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Margins, Result, SpreadId, Value, bad, cmd, has_doc, json, ok, str_param};
 
+/// Without Adjust Layout only liquid pages carry guides. Resolve spread guides before
+/// the page origins change, since they can be stored on a different page.
+fn relayout_liquid_guides(sp: &mut designcraft_doc::Spread, liquid_pages: &std::collections::HashSet<designcraft_doc::PageId>) {
+    if !sp.pages.iter().any(|pg| liquid_pages.contains(&pg.id)) {
+        sp.relayout_page_bounds();
+        return;
+    }
+    let old_x: Vec<_> = sp.pages.iter().map(|pg| pg.x).collect();
+    let mut carried = Vec::new();
+    for (stored, pg) in sp.pages.iter().enumerate() {
+        for (index, guide) in pg.guides.iter().enumerate() {
+            if guide.spread && guide.orientation == designcraft_doc::Orientation::Vertical {
+                let owner = sp.page_under_guide(stored, guide.position);
+                if liquid_pages.contains(&sp.pages[owner].id) {
+                    carried.push((stored, index, owner));
+                }
+            }
+        }
+    }
+    sp.relayout_page_bounds();
+    for (pg, &old) in sp.pages.iter_mut().zip(&old_x).filter(|(pg, _)| liquid_pages.contains(&pg.id)) {
+        let new = pg.x;
+        pg.x = old;
+        pg.move_to(new);
+    }
+    for (stored, index, owner) in carried {
+        let dx = sp.pages[owner].x - old_x[owner];
+        sp.pages[stored].guides[index].position += dx;
+    }
+}
+
 fn numbering_edit(s: &crate::Session, p: &Value) -> Result<(SectionEdit, Option<ChapterEdit>)> {
     let section = SectionEdit::parse("layout.numberingOptions", s, p)?;
     let chapter = match p.get("chapter") {
@@ -534,8 +565,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         unlock_single_pages(d);
                     }
                     // Adjust Layout repaginates first so it can move objects from their repaginated
-                    // pages; otherwise the pages are resized first and repaginated last, which keeps
-                    // each object at its distance from its page's left edge.
+                    // pages. Otherwise the resize leaves items in spread coordinates and the
+                    // final repagination assigns them using the resized page bounds.
                     let item_before = before_state.as_ref().map(|(before, _)| {
                         d.repaginate();
                         shift_page_boxes_for_repagination(d, before)
@@ -556,6 +587,15 @@ pub fn specs() -> Vec<CommandSpec> {
                             })
                             .collect()
                     };
+                    // Pages whose objects a liquid rule re-flows, so their guides move with them.
+                    let liquid_pages: std::collections::HashSet<designcraft_doc::PageId> = d
+                        .spreads
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(si, sp)| sp.pages.iter().enumerate().map(move |(pi, pg)| (designcraft_doc::SpreadRef::Doc(si), pi, pg.id)))
+                        .filter(|&(sr, pi, _)| crate::cmd::liquid::effective_rule(d, sr, pi) != designcraft_doc::LiquidRule::Off)
+                        .map(|(_, _, id)| id)
+                        .collect();
                     if w.is_some() || h.is_some() {
                         d.settings.page_width = w.unwrap_or(d.settings.page_width);
                         d.settings.page_height = h.unwrap_or(d.settings.page_height);
@@ -569,7 +609,11 @@ pub fn specs() -> Vec<CommandSpec> {
                                     pg.height = h;
                                 }
                             }
-                            sp.relayout();
+                            if adjust {
+                                sp.relayout();
+                                continue;
+                            }
+                            relayout_liquid_guides(sp, &liquid_pages);
                         }
                     }
                     if let Some(m) = margins {

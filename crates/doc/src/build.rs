@@ -550,6 +550,12 @@ impl Document {
     /// number is a right page (a left page bound right to left), so a section that starts at 1 on
     /// a left page moves it to the right and the pages after it follow.
     pub fn repaginate(&mut self) {
+        self.repaginate_spreads(None, Vec::new());
+    }
+
+    // An insertion can temporarily put a pasteboard guide over a new page. For that
+    // spread use the owners recorded before the splice, even if its pages separate.
+    fn repaginate_spreads(&mut self, recorded: Option<SpreadId>, mut guide_owners: Vec<GuideOwner>) {
         let odd: Vec<bool> = self.page_numbers(self.page_count()).into_iter().map(|n| n % 2 == 1).collect();
         // A layout starts a spread of its own.
         let layout_starts: HashSet<usize> = self.sections.iter().filter(|s| s.layout.is_some() && s.start > 0).map(|s| s.start).collect();
@@ -562,7 +568,6 @@ impl Document {
         let mut kept: Vec<(usize, Arc<Spread>)> = Vec::new();
         // Whether each shuffled page was a left page, to mirror its dragged columns if it moves.
         let mut was_left: BTreeMap<PageId, bool> = BTreeMap::new();
-        let mut guide_owners: Vec<GuideOwner> = Vec::new();
         let mut abs = 0;
         let facing = self.settings.facing_pages;
         for sp in self.spreads.drain(..) {
@@ -582,15 +587,8 @@ impl Document {
                 was_left.insert(p.id, p.side == PageSide::Left);
                 abs += 1;
             }
-            // A spread guide goes with the page it lies over in this spread, which may not be
-            // the page that stores it, nor stay in a spread with it.
-            for (i, p) in sp.pages.iter().enumerate() {
-                for (k, g) in p.guides.iter().enumerate() {
-                    if g.spread && g.orientation == Orientation::Vertical {
-                        let owner = &sp.pages[sp.page_under_guide(i, g.position)];
-                        guide_owners.push(GuideOwner { stored: p.id, index: k, owner: owner.id, owner_x: owner.x, position: g.position });
-                    }
-                }
+            if recorded != Some(sp.id) {
+                record_guides(&sp, &mut guide_owners);
             }
             let mut sp = Arc::unwrap_or_clone(sp);
             let mut per: Vec<Vec<(usize, Arc<Item>)>> = vec![Vec::new(); sp.pages.len()];
@@ -801,6 +799,10 @@ impl Document {
         match loc {
             Some((si, pi)) => {
                 let sp = Arc::make_mut(&mut self.spreads[si]);
+                let mut guide_owners = Vec::new();
+                if sp.allow_shuffle {
+                    record_guides(sp, &mut guide_owners);
+                }
                 let x = sp.pages[pi].x;
                 let w: f64 = new_pages.iter().map(|p| p.width).sum();
                 // Shift items right of the insertion point.
@@ -813,16 +815,18 @@ impl Document {
                 for (k, p) in new_pages.into_iter().enumerate() {
                     sp.pages.insert(pi + k, p);
                 }
-                sp.relayout();
+                sp.relayout_after_insert(pi..pi + count);
+                let recorded = sp.id;
+                self.repaginate_spreads(Some(recorded), guide_owners);
             }
             None => {
                 let id = SpreadId(self.alloc());
                 let mut sp = Spread { id, pages: new_pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
                 sp.relayout();
                 self.spreads.push(Arc::new(sp));
+                self.repaginate();
             }
         }
-        self.repaginate();
         Ok(ids)
     }
 
@@ -1458,6 +1462,19 @@ struct GuideOwner {
     owner: PageId,
     owner_x: f64,
     position: f64,
+}
+
+fn record_guides(sp: &Spread, guide_owners: &mut Vec<GuideOwner>) {
+    // A spread guide goes with the page it lies over in this spread, which may not be
+    // the page that stores it, nor stay in a spread with it.
+    for (i, p) in sp.pages.iter().enumerate() {
+        for (k, g) in p.guides.iter().enumerate() {
+            if g.spread && g.orientation == Orientation::Vertical {
+                let owner = &sp.pages[sp.page_under_guide(i, g.position)];
+                guide_owners.push(GuideOwner { stored: p.id, index: k, owner: owner.id, owner_x: owner.x, position: g.position });
+            }
+        }
+    }
 }
 
 /// Are `a` and `b` the same spreads laid out the same way, spread ids aside? Pages are compared

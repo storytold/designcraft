@@ -509,13 +509,19 @@ impl Spread {
     /// starting at or before it (the leftmost, when it is left of all), the storing page when
     /// positions tie across spreads.
     pub fn page_under_guide(&self, stored: usize, pos: f64) -> usize {
+        self.page_under_guide_excluding(stored, pos, 0..0)
+    }
+
+    fn page_under_guide_excluding(&self, stored: usize, pos: f64, inserted: std::ops::Range<usize>) -> usize {
+        let existing = (0..self.pages.len()).filter(|i| !inserted.contains(i));
         let mut best: Option<usize> = None;
-        for (i, p) in self.pages.iter().enumerate() {
+        for i in existing.clone() {
+            let p = &self.pages[i];
             if p.x <= pos && best.is_none_or(|b| p.x > self.pages[b].x || (p.x == self.pages[b].x && i == stored)) {
                 best = Some(i);
             }
         }
-        best.or_else(|| (0..self.pages.len()).min_by(|&a, &b| self.pages[a].x.total_cmp(&self.pages[b].x))).unwrap_or(stored)
+        best.or_else(|| existing.min_by(|&a, &b| self.pages[a].x.total_cmp(&self.pages[b].x))).unwrap_or(stored)
     }
     /// Lay the pages out with no gaps from x = 0: left to right, or right to left for a
     /// right-to-left bound pair (its first page is the right one). A parent spread of more pages
@@ -524,37 +530,51 @@ impl Spread {
     /// with their page ([`Page::move_to`]); a spread guide moves with the page it lay over in the
     /// old layout, whichever page stores it.
     pub fn relayout(&mut self) {
+        self.relayout_after_insert(0..0);
+    }
+
+    /// Relayout after inserting pages. New pages have no old spread position and cannot
+    /// take ownership of an existing spread guide.
+    pub(crate) fn relayout_after_insert(&mut self, inserted: std::ops::Range<usize>) {
+        let new_x = self.page_origins();
+        let shift: Vec<f64> = new_x.iter().zip(&self.pages).map(|(new, page)| new - page.x).collect();
+        let mut carried: Vec<(usize, usize, f64)> = Vec::new();
+        for (i, p) in self.pages.iter().enumerate() {
+            for (k, g) in p.guides.iter().enumerate() {
+                if g.spread && g.orientation == Orientation::Vertical {
+                    carried.push((i, k, shift[self.page_under_guide_excluding(i, g.position, inserted.clone())]));
+                }
+            }
+        }
+        for (p, x) in self.pages.iter_mut().zip(new_x) {
+            p.move_to(x);
+        }
+        for (i, k, dx) in carried {
+            self.pages[i].guides[k].position += dx;
+        }
+    }
+
+    /// Resize spread page bounds while keeping rulers in spread coordinates.
+    pub fn relayout_page_bounds(&mut self) {
+        for (x, page) in self.page_origins().into_iter().zip(&mut self.pages) {
+            page.x = x;
+        }
+    }
+
+    fn page_origins(&self) -> Vec<f64> {
         let (first, last) = (self.pages.first().map(|p| p.side), self.pages.last().map(|p| p.side));
         let bound_rtl = first == Some(PageSide::Right) && last == Some(PageSide::Left);
         let rtl = bound_rtl
             && (self.pages.len() == 2
                 || (self.parent.is_some() && self.pages.windows(2).all(|w| !(w[0].side == PageSide::Left && w[1].side == PageSide::Right))));
-        let old_x: Vec<f64> = self.pages.iter().map(|p| p.x).collect();
-        let mut order: Vec<usize> = (0..self.pages.len()).collect();
-        if rtl {
-            order.reverse();
-        }
+        let mut origins = vec![0.0; self.pages.len()];
         let mut x = 0.0;
-        let mut new_x = old_x.clone();
-        for &i in &order {
-            new_x[i] = x;
+        for i in 0..self.pages.len() {
+            let i = if rtl { self.pages.len() - 1 - i } else { i };
+            origins[i] = x;
             x += self.pages[i].width;
         }
-        let shift: Vec<f64> = new_x.iter().zip(&old_x).map(|(n, o)| n - o).collect();
-        let mut carried: Vec<(usize, usize, f64)> = Vec::new();
-        for (i, p) in self.pages.iter().enumerate() {
-            for (k, g) in p.guides.iter().enumerate() {
-                if g.spread && g.orientation == Orientation::Vertical {
-                    carried.push((i, k, shift[self.page_under_guide(i, g.position)]));
-                }
-            }
-        }
-        for (i, p) in self.pages.iter_mut().enumerate() {
-            p.move_to(new_x[i]);
-        }
-        for (i, k, dx) in carried {
-            self.pages[i].guides[k].position += dx;
-        }
+        origins
     }
 }
 

@@ -380,6 +380,143 @@ mod page_size_tests {
     }
 
     #[test]
+    fn document_setup_without_adjust_layout_keeps_parent_guides_aligned_with_their_frame() {
+        for binding in ["leftToRight", "rightToLeft"] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+            s.execute("layout.documentSetup", &json!({"binding": binding})).unwrap();
+            let right = s.doc().unwrap().doc.parents[0].pages.iter().position(|page| page.x > 0.0).unwrap();
+            let frame = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [800, 80, 850, 100]})).unwrap();
+            let id = designcraft_doc::ItemId(frame["id"].as_u64().unwrap());
+            for spread in [false, true] {
+                s.execute("guide.add", &json!({"spread": {"kind": "parent", "index": 0}, "page": right, "orientation": "vertical", "position": 800, "spreadGuide": spread}))
+                    .unwrap();
+            }
+
+            s.execute("layout.documentSetup", &json!({"width": 700})).unwrap();
+            let d = &s.doc().unwrap().doc;
+            let frame = d.item(id).unwrap().bounds();
+            let parent = &d.parents[0];
+            assert_eq!(parent.pages[right].guides.len(), 2);
+            for guide in &parent.pages[right].guides {
+                assert!((guide.position - frame.x0).abs() < 1e-6, "{binding}, spread guide: {}", guide.spread);
+            }
+        }
+    }
+
+    #[test]
+    fn document_setup_keeps_page_and_spread_guides_on_their_frame() {
+        for parent in [false, true] {
+            for binding in ["leftToRight", "rightToLeft"] {
+                for adjust in [false, true] {
+                    let mut s = crate::Session::new();
+                    s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+                    s.execute("layout.documentSetup", &json!({"binding": binding})).unwrap();
+                    let spread = if parent { json!({"kind": "parent", "index": 0}) } else { json!(1) };
+                    let target = |d: &designcraft_doc::Document| if parent { d.parents[0].clone() } else { d.spreads[1].clone() };
+                    let right = target(&s.doc().unwrap().doc).pages.iter().position(|page| page.x > 0.0).unwrap();
+                    let frame = s.execute("frame.create", &json!({"spread": spread, "rect": [800, 80, 850, 100]})).unwrap();
+                    let id = designcraft_doc::ItemId(frame["id"].as_u64().unwrap());
+                    for spread_guide in [false, true] {
+                        s.execute(
+                            "guide.add",
+                            &json!({"spread": spread, "page": right, "orientation": "vertical", "position": 800, "spreadGuide": spread_guide}),
+                        )
+                        .unwrap();
+                    }
+
+                    s.execute("layout.documentSetup", &json!({"width": 700, "adjustLayout": adjust})).unwrap();
+                    let d = &s.doc().unwrap().doc;
+                    let frame = d.item(id).unwrap().bounds();
+                    let guides: Vec<_> = target(d).pages.iter().flat_map(|page| page.guides.clone()).collect();
+                    assert_eq!(guides.len(), 2);
+                    for guide in guides {
+                        let case = format!("parent {parent}, {binding}, adjust {adjust}, spread guide {}", guide.spread);
+                        assert!((guide.position - frame.x0).abs() < 1e-6, "{case}: guide {} frame {}", guide.position, frame.x0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn document_setup_without_adjust_layout_moves_liquid_page_guides_with_the_page() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+        s.execute("liquid.pageRule", &json!({"pages": [3], "rule": "reCenter"})).unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 800})).unwrap();
+
+        s.execute("layout.documentSetup", &json!({"width": 700})).unwrap();
+        let page = &s.doc().unwrap().doc.spreads[1].pages[1];
+        assert!((page.guides[0].position - page.x - 188.0).abs() < 1e-6, "{}", page.guides[0].position);
+    }
+
+    #[test]
+    fn document_setup_moves_spread_guides_by_their_old_liquid_owner() {
+        for binding in ["leftToRight", "rightToLeft"] {
+            for rule in ["reCenter", "scale", "objectBased", "guideBased"] {
+                let mut s = crate::Session::new();
+                s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+                s.execute("layout.documentSetup", &json!({"binding": binding})).unwrap();
+                let right = s.doc().unwrap().doc.spreads[1].pages.iter().position(|page| page.x == 612.0).unwrap();
+                s.execute("liquid.pageRule", &json!({"pages": [2 + right], "rule": rule})).unwrap();
+                // Store on the opposite page. At 650 the guide would be over the left page after widening.
+                for (page, orientation, position) in [(1 - right, "vertical", 650), (right, "vertical", 500), (right, "horizontal", 200)] {
+                    s.execute(
+                        "guide.add",
+                        &json!({"spread": 1, "page": page, "orientation": orientation, "position": position, "spreadGuide": true}),
+                    )
+                    .unwrap();
+                }
+
+                s.execute("layout.documentSetup", &json!({"width": 700, "adjustLayout": false})).unwrap();
+                let pages = &s.doc().unwrap().doc.spreads[1].pages;
+                let mut positions = pages.iter().flat_map(|p| p.guides.iter().map(|g| g.position)).collect::<Vec<_>>();
+                positions.sort_by(f64::total_cmp);
+                assert_eq!(positions, [200.0, 500.0, 738.0], "{binding} {rule}");
+            }
+        }
+    }
+
+    #[test]
+    fn document_setup_moves_flagged_spread_guide_after_judging_the_original_crossing() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+        s.execute("liquid.pageRule", &json!({"pages": [3], "rule": "guideBased"})).unwrap();
+        let frame = s.execute("frame.create", &json!({"spread": 1, "rect": [780, 80, 850, 100]})).unwrap();
+        let id = designcraft_doc::ItemId(frame["id"].as_u64().unwrap());
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 800, "spreadGuide": true})).unwrap();
+        s.execute("guide.liquid", &json!({"spread": 1, "page": 1, "index": 0})).unwrap();
+
+        s.execute("layout.documentSetup", &json!({"width": 700, "adjustLayout": false})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let bounds = d.item(id).unwrap().bounds();
+        assert!((bounds.width() - 70.0 * 700.0 / 612.0).abs() < 1e-6, "{bounds:?}");
+        let guide = &d.spreads[1].pages[1].guides[0];
+        assert!(guide.spread && guide.liquid);
+        assert_eq!(guide.position, 888.0);
+    }
+
+    #[test]
+    fn inserting_pages_keeps_a_spread_guide_over_the_original_page() {
+        let mut session = crate::Session::new();
+        session.execute("file.new", &json!({"pages":7,"width":612,"height":792,"facingPages":true})).unwrap();
+        let page = &session.doc().unwrap().doc.spreads[2].pages[0];
+        let id = page.id;
+        let offset = page.width - 76.0;
+        session.execute("guide.add", &json!({"spread":2,"page":1,"orientation":"vertical","position":page.x + offset,"spreadGuide":true})).unwrap();
+
+        session.execute("layout.pages.insert", &json!({"count":2,"after":2})).unwrap();
+
+        let document = &session.doc().unwrap().doc;
+        let (spread, page) =
+            document.spreads.iter().find_map(|spread| spread.pages.iter().find(|page| page.id == id).map(|page| (spread, page))).unwrap();
+        let guide =
+            spread.pages.iter().flat_map(|page| &page.guides).find(|guide| guide.spread).expect("the guide stays in the original page's spread");
+        assert!((guide.position - page.x - offset).abs() < 1e-6);
+    }
+
+    #[test]
     fn resizing_a_left_page_keeps_spread_guides_with_their_page() {
         let mut s = crate::Session::new();
         s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();

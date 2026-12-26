@@ -1,7 +1,7 @@
 use super::parents::parent_spread_index;
 use super::{Margins, Result, Session, Value, bad, has_doc, json};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct PageBox {
     pub spread: designcraft_doc::SpreadRef,
     pub id: designcraft_doc::PageId,
@@ -9,6 +9,7 @@ pub(super) struct PageBox {
     pub margin: designcraft_geom::Rect,
     pub width: f64,
     pub height: f64,
+    guide_positions: Vec<f64>,
 }
 
 /// Each page's bounds, margin box, and page dimensions, by spread and page id.
@@ -23,6 +24,7 @@ pub(super) fn margin_boxes(d: &designcraft_doc::Document) -> Vec<PageBox> {
                 margin: pg.margin_rect(),
                 width: pg.width,
                 height: pg.height,
+                guide_positions: pg.guides.iter().map(|guide| guide.position).collect(),
             })
         })
         .collect()
@@ -100,8 +102,8 @@ pub(super) fn shift_page_boxes_for_repagination(d: &designcraft_doc::Document, b
         d.spread_refs().filter_map(|r| d.spread(r)).flat_map(|sp| sp.pages.iter().map(|pg| (pg.id, pg.x))).collect();
     before
         .iter()
-        .map(|&pb| {
-            let mut shifted = pb;
+        .map(|pb| {
+            let mut shifted = pb.clone();
             if let Some(&cx) = cur_x.get(&pb.id) {
                 let dx = cx - pb.bounds.x0;
                 shifted.margin = designcraft_geom::Rect::new(pb.margin.x0 + dx, pb.margin.y0, pb.margin.x1 + dx, pb.margin.y1);
@@ -291,10 +293,20 @@ fn adjust_guides(
             // `Spread::relayout`); the rules below start from where they were in `before`. A page
             // guide went with its own page, a spread guide with the page it lay over.
             let carried = before_by_id.get(&pg.id).map_or(0.0, |old| pg.x - old.bounds.x0);
-            for g in &mut pg.guides {
+            // The original indices still identify the guides when repagination kept the
+            // same pages together. If pages separated, the guides can have changed storage.
+            let original_positions = before_by_id.get(&pg.id).filter(|old| {
+                old.guide_positions.len() == pg.guides.len()
+                    && old_pages.is_some_and(|pages| pages.len() == sibling_ids.len() && pages.iter().all(|page| sibling_ids.contains(&page.id)))
+            });
+            for (index, g) in pg.guides.iter_mut().enumerate() {
                 let vertical = g.orientation == designcraft_doc::Orientation::Vertical;
                 let was = if !vertical {
                     g.position
+                } else if g.spread
+                    && let Some(old) = original_positions
+                {
+                    old.guide_positions[index]
                 } else if g.spread {
                     // The page it lay over is the one (this spread's pages, the storing page first)
                     // that, taken back by its own shift, still has the guide over it.
@@ -2006,6 +2018,27 @@ mod adjust_tests {
         let d = &s.doc().unwrap().doc;
         let g: Vec<f64> = d.spreads.iter().flat_map(|sp| sp.pages.iter().flat_map(|p| p.guides.iter().map(|g| g.position))).collect();
         assert_eq!(g, [100.0], "the guide stays 100 pt from the spread's left edge");
+    }
+
+    #[test]
+    fn adjust_layout_keeps_a_spread_guide_over_the_page_it_lay_over() {
+        for (command, params) in [("layout.adjust", json!({"width": 475})), ("layout.documentSetup", json!({"width": 475, "adjustLayout": true}))] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 5, "facingPages": true, "width": 660, "height": 792, "margins": 36})).unwrap();
+            let right = s.doc().unwrap().doc.spreads[1].pages[1].id;
+            // Stored on the left page, over the right one.
+            s.execute("guide.add", &json!({"spread": 1, "page": 0, "orientation": "vertical", "position": 842, "spreadGuide": true})).unwrap();
+            s.execute(command, &params).unwrap();
+            let sp = &s.doc().unwrap().doc.spreads[1];
+            let page = sp.pages.iter().find(|p| p.id == right).unwrap();
+            let guide = sp.pages.iter().flat_map(|p| &p.guides).find(|g| g.spread).unwrap();
+            assert!(
+                guide.position >= page.x && guide.position < page.x + page.width,
+                "{command}: the guide at {} is not over the page at {}",
+                guide.position,
+                page.x
+            );
+        }
     }
 
     #[test]

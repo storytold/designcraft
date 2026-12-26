@@ -301,7 +301,7 @@ How to read an entry:
 **Chapters Outside the Book's Folder**
 
 ```text
-{command?: "book.paginate"|"book.syncStyles"|"book.refreshToc"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which rewrites only those whose numbering changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}
+{command?: "book.paginate"|"book.syncStyles"|"book.refreshToc"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which may rewrite chapters when their numbering or page layout changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}
 ```
 
 ### `book.paginate`

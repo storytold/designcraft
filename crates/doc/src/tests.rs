@@ -908,6 +908,28 @@ fn guide_offsets(d: &Document) -> std::collections::BTreeMap<PageId, Vec<(bool, 
 }
 
 #[test]
+fn inserting_before_a_page_keeps_its_pasteboard_spread_guide() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let page = &mut Arc::make_mut(&mut d.spreads[0]).pages[0];
+    let owner = page.id;
+    let offset = -30.0;
+    page.guides.push(Guide {
+        orientation: Orientation::Vertical,
+        position: page.x + offset,
+        spread: true,
+        locked: false,
+        layer: None,
+        liquid: false,
+    });
+
+    // The temporary layout puts the guide over the new first page. The two pages
+    // then end up in different spreads.
+    d.insert_pages(None, 1, None).unwrap();
+    let guides: Vec<_> = d.spreads.iter().flat_map(|sp| &sp.pages).flat_map(|p| p.guides.iter().map(|g| (p.id, g.position - p.x))).collect();
+    assert_eq!(guides, [(owner, offset)]);
+}
+
+#[test]
 fn ruler_guides_keep_their_place_on_their_page_when_pages_change() {
     // A page guide, a spread guide, one on the pasteboard and a horizontal one on every page.
     let make = |pages: usize, facing: bool, rtl: bool| {
