@@ -533,15 +533,11 @@ impl Document {
         self.parents.iter().position(|p| p.id == id)
     }
 
-    /// The next free parent prefix (A, B, C…).
+    /// The next free parent prefix: A to Z, then P27, P28…, the first no parent uses.
     pub fn next_parent_prefix(&self) -> String {
-        for c in 'A'..='Z' {
-            let s = c.to_string();
-            if !self.parents.iter().any(|p| p.parent.as_ref().is_some_and(|i| i.prefix == s)) {
-                return s;
-            }
-        }
-        format!("P{}", self.parents.len() + 1)
+        let used: HashSet<&str> = self.parents.iter().filter_map(|p| p.parent.as_ref()).map(|i| i.prefix.as_str()).collect();
+        let mut free = ('A'..='Z').map(String::from).chain((27u32..).map(|n| format!("P{n}"))).filter(|s| !used.contains(s.as_str()));
+        free.next().unwrap_or_default()
     }
 
     /// Redistribute document pages into spreads (facing: page 1 alone on the right, then pairs).
@@ -1801,6 +1797,22 @@ mod tests {
         assert_eq!(d.parent_page_for(0), Some((1, 1)));
         d.apply_parent(&[0], None).unwrap();
         assert_eq!(d.parent_page_for(0), None);
+    }
+
+    /// #4944: past Z, a deleted parent's number is free again and a number in use is never given twice.
+    #[test]
+    fn the_next_parent_prefix_past_z_is_one_no_parent_uses() {
+        let mut d = Document::new(&NewDocument::default());
+        while d.parents.len() < 28 {
+            let prefix = d.next_parent_prefix();
+            d.add_parent(&prefix, "Parent", 1, 12.0, Margins::uniform(36.0));
+        }
+        let prefixes = |d: &Document| d.parents.iter().filter_map(|p| p.parent.as_ref().map(|i| i.prefix.clone())).collect::<Vec<_>>();
+        assert_eq!(prefixes(&d)[25..], ["Z", "P27", "P28"]);
+        d.parents.remove(26);
+        let next = d.next_parent_prefix();
+        assert!(!prefixes(&d).contains(&next), "{next} is in use");
+        assert_eq!(next, "P27");
     }
 
     /// The Japanese print page sizes: the millimetre dimensions the names give, and the presets
