@@ -7,6 +7,10 @@
 //! paragraph, and copies the lines from there on with their story offsets moved by the length of
 //! the edit. The result is the composition a full pass over the edited story gives.
 //!
+//! A change of the story's frames (their size, columns, text wrap) works the same way: composing
+//! starts at the last paragraph that begins above the first changed frame, and the old lines can
+//! hold again from a paragraph that begins below the last changed one.
+//!
 //! Only plain stories are traced ([`plain`]): the features left out carry state between
 //! paragraphs that the trace does not hold, or move lines after they are set. A composition that
 //! goes back over a paragraph (keep options, column balancing, hyphenation across columns)
@@ -149,6 +153,8 @@ impl Mark {
 pub(crate) struct Trace {
     marks: Vec<Mark>,
     info: Vec<ParaInfo>,
+    /// The frames it was composed in.
+    frames: Vec<FrameSpec>,
 }
 
 /// A story as it was before an edit, its composition and that composition's trace.
@@ -171,6 +177,8 @@ pub(crate) struct Plan {
     bytes: isize,
     /// The first paragraph the edit left as it was, numbered as before the edit.
     old_tail: usize,
+    /// The last frame that changed: lines hold again only in the frames below it.
+    last_frame: Option<usize>,
 }
 
 impl Plan {
@@ -238,10 +246,38 @@ fn returns(text: &str) -> usize {
 }
 
 impl Reuse<'_> {
-    /// Where composing `new` (the story after the edit) starts and may stop, or `None` when the
-    /// edit changed something a trace does not cover.
-    pub(crate) fn plan(&self, new: &Story) -> Option<Plan> {
+    /// Where composing the same story starts and may stop now that it is in `frames`, or `None`
+    /// when the thread itself changed.
+    fn plan_frames(&self, frames: &[FrameSpec]) -> Option<Plan> {
+        let Trace { marks, frames: old, .. } = self.trace;
+        if old.len() != frames.len() || old.iter().zip(frames).any(|(a, b)| a.id != b.id) {
+            return None;
+        }
+        let changed = |(a, b): (&FrameSpec, &FrameSpec)| a != b;
+        // The marks are in frame order. A paragraph that begins above the changed frame can run
+        // into it; the ones before that paragraph end above it, and no line reads a later frame.
+        let above = match old.iter().zip(frames).position(changed) {
+            Some(first) => marks.partition_point(|m| m.fi < first),
+            None => marks.len(),
+        };
+        Some(Plan {
+            resume: above.saturating_sub(1),
+            rejoin: 0,
+            paras: 0,
+            bytes: 0,
+            old_tail: self.story.paras.len(),
+            last_frame: old.iter().zip(frames).rposition(changed),
+        })
+    }
+
+    /// Where composing `new` (the story after the edit) in `frames` starts and may stop, or
+    /// `None` when the edit changed something a trace does not cover. Either the story changed or
+    /// its frames did, not both.
+    pub(crate) fn plan(&self, new: &Story, frames: &[FrameSpec]) -> Option<Plan> {
         let old = self.story;
+        if std::ptr::eq(old, new) {
+            return self.plan_frames(frames);
+        }
         if old.frames != new.frames
             || old.direction != new.direction
             || old.vertical != new.vertical
@@ -296,6 +332,7 @@ impl Reuse<'_> {
             paras: isize::try_from(new_paras).ok()?.checked_sub(isize::try_from(old_paras).ok()?)?,
             bytes: isize::try_from(n.len()).ok()?.checked_sub(isize::try_from(o.len()).ok()?)?,
             old_tail: old_paras.checked_sub(after)?,
+            last_frame: None,
         })
     }
 
@@ -338,6 +375,9 @@ impl Reuse<'_> {
         let before = self.composed;
         let Some(k) = plan.before(pi) else { return false };
         let (Some(old), Some(new)) = (self.trace.marks.get(k), Mark::of(snap, styles.len())) else { return false };
+        if plan.last_frame.is_some_and(|last| new.fi <= last) {
+            return false;
+        }
         // The paragraph above is where it was, and no chain of keep-with-next paragraphs reaches
         // back through it into the changed text.
         let last = |v: &[ParaInfo], i: usize| i.checked_sub(1).and_then(|i| v.get(i).cloned());
@@ -402,13 +442,13 @@ pub(crate) struct Start {
 }
 
 impl<'a> Pass<'a> {
-    /// The bookkeeping for composing `story`, and where to start. `traced`: a trace is wanted and
-    /// the story is [`plain`]. `fresh` is the start of the story. With `before`, `out` and
+    /// The bookkeeping for composing `story` in `frames`, and where to start. `traced`: a trace is
+    /// wanted and the story is [`plain`]. `fresh` is the start of the story. With `before`, `out` and
     /// `styles` are filled with what holds from before the edit and the start is the paragraph
     /// above the edit; when `before` cannot be used the pass is abandoned at its first step.
     pub(crate) fn new(
         before: Option<&'a Reuse<'a>>,
-        story: &Story,
+        (story, frames): (&Story, &[FrameSpec]),
         traced: bool,
         fresh: Start,
         out: &mut ComposedStory,
@@ -416,7 +456,7 @@ impl<'a> Pass<'a> {
     ) -> (Pass<'a>, Start) {
         let mut pass = Pass { before: None, abandoned: false, traced, styles: Vec::with_capacity(story.paras.len() + 1), next: 0, rejoined: None };
         let Some(b) = before else { return (pass, fresh) };
-        let resumed = traced.then(|| b.plan(story)).flatten().and_then(|plan| Some((b.restore(&plan, out, styles)?, plan)));
+        let resumed = traced.then(|| b.plan(story, frames)).flatten().and_then(|plan| Some((b.restore(&plan, out, styles)?, plan)));
         let Some(((cur, list_counter, info), plan)) = resumed else {
             pass.abandoned = true;
             return (pass, fresh);
@@ -464,16 +504,16 @@ impl<'a> Pass<'a> {
 
     /// The trace of the finished composition, when it laid every paragraph once and `plain_end`
     /// (no paragraph it laid uses something a trace does not cover): `snaps` holds the state
-    /// before each paragraph it laid itself, `info` every paragraph's position. The paragraphs
-    /// above the one a reusing composition started at keep the marks they had, and those after
+    /// before each paragraph it laid itself, `info` every paragraph's position, `frames` the
+    /// frames it was laid in. The paragraphs above the one a reusing composition started at keep the marks they had, and those after
     /// the one it rejoined at the marks that followed before the edit. The outer `None` is for an
     /// abandoned pass and for a reusing one that leaves no trace: the story has to be composed
     /// from its start.
-    pub(crate) fn trace(self, plain_end: bool, snaps: &[Snapshot], info: Vec<ParaInfo>) -> Option<Option<Trace>> {
+    pub(crate) fn trace(self, plain_end: bool, snaps: &[Snapshot], info: Vec<ParaInfo>, frames: &[FrameSpec]) -> Option<Option<Trace>> {
         if self.abandoned {
             return None;
         }
-        let trace = if self.traced && plain_end { self.marks(snaps).map(|marks| Trace { marks, info }) } else { None };
+        let trace = if self.traced && plain_end { self.marks(snaps).map(|marks| Trace { marks, info, frames: frames.to_vec() }) } else { None };
         if self.before.is_some() && trace.is_none() {
             return None;
         }
@@ -739,6 +779,157 @@ mod tests {
         s.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 11.0, ..Default::default() });
         s.rev = s.rev.wrapping_add(1);
         check(&cache, &d, sid, "a changed frame grid");
+    }
+
+    /// Make the frame `by` points taller (shorter when negative).
+    fn resize(d: &mut Document, frame: ItemId, by: f64) {
+        let item = d.item_mut(frame).unwrap();
+        let b = item.inner_bounds();
+        item.path = designcraft_geom::shapes::rectangle(Rect::new(b.x0, b.y0, b.x1, b.y1 + by));
+    }
+
+    /// Start every fifth paragraph in the next frame.
+    fn chapters(d: &mut Document, sid: StoryId) {
+        let starts: Vec<usize> = d.story(sid).unwrap().para_ranges().iter().skip(5).step_by(5).map(|r| r.start).collect();
+        for at in starts {
+            d.story_mut(sid).unwrap().format_paras(at..at, |p| p.para.start_paragraph = Some(StartParagraph::NextFrame));
+        }
+    }
+
+    #[test]
+    fn a_resized_frame_composes_from_the_paragraph_that_reaches_it() {
+        let (mut d, sid, ids) = threaded(80, 20);
+        let cache = Cache::new();
+        let first = cache.get(&d, sid, None);
+        assert!(!first.is_overset());
+        let last = first.frames.iter().rposition(|f| !f.lines.is_empty()).unwrap();
+        for at in [last, last / 2] {
+            let above = cache.get(&d, sid, None).frames[..at].iter().flat_map(|f| &f.lines).map(|l| l.para).max().unwrap();
+            resize(&mut d, ids[at], -60.0);
+            let n = check(&cache, &d, sid, "a shorter frame");
+            assert!(n <= 80 - above, "{n} paragraphs composed for frame {at}, which paragraph {above} runs up to");
+        }
+    }
+
+    #[test]
+    fn a_resized_frame_composes_up_to_the_next_frame_the_text_starts_in() {
+        let (mut d, sid, ids) = threaded(100, 24);
+        chapters(&mut d, sid);
+        let cache = Cache::new();
+        assert!(!cache.get(&d, sid, None).is_overset());
+        for by in [-60.0, 60.0] {
+            for at in [0, 10] {
+                resize(&mut d, ids[at], by);
+                let n = check(&cache, &d, sid, "a resized frame in a chapter");
+                assert!(n <= 11, "{n} of 100 paragraphs composed for frame {at} resized by {by}");
+            }
+        }
+        // The frames between two resized ones changed place in the text too.
+        resize(&mut d, ids[4], -60.0);
+        resize(&mut d, ids[12], -60.0);
+        check(&cache, &d, sid, "two resized frames");
+        // The trace a reused composition leaves serves an edit of the text.
+        let mid = d.story(sid).unwrap().len() / 2;
+        d.story_mut(sid).unwrap().insert(mid, "x");
+        let n = check(&cache, &d, sid, "a character typed after frames were resized");
+        assert!(n <= 3, "{n} paragraphs composed for a character typed after frames were resized");
+    }
+
+    #[test]
+    fn changes_of_the_frames_give_the_composition_of_the_changed_thread() {
+        use designcraft_doc::{Item, Shape, WrapMode};
+        let (mut d, sid, ids) = threaded(40, 14);
+        chapters(&mut d, sid);
+        let original = d.clone();
+        let cache = Cache::new();
+        cache.get(&d, sid, None);
+        let changes: [(&str, fn(&mut Document, &[ItemId])); 9] = [
+            ("two columns", |d, f| d.item_mut(f[3]).unwrap().text_frame_mut().unwrap().options.columns = 2),
+            ("an inset", |d, f| d.item_mut(f[5]).unwrap().text_frame_mut().unwrap().options.inset = [20.0; 4]),
+            ("a wrapping object", |d, _| {
+                let r = Rect::new(1300.0, 60.0, 1500.0, 200.0);
+                let mut it = Item::new(ItemId(d.alloc()), d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+                it.wrap.mode = WrapMode::BoundingBox;
+                d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+            }),
+            ("a moved frame", |d, f| {
+                let item = d.item_mut(f[2]).unwrap();
+                item.xf = designcraft_geom::Affine::translate((0.0, 30.0)) * item.xf;
+            }),
+            ("a frame too short for a line", |d, f| resize(d, f[6], -450.0)),
+            ("a first frame of another size", |d, f| resize(d, f[0], -200.0)),
+            ("vertical justification", |d, f| {
+                d.item_mut(f[4]).unwrap().text_frame_mut().unwrap().options.vertical_justification = VerticalJustification::Center;
+            }),
+            ("a shorter thread", |d, f| d.unthread_after(f[8]).unwrap()),
+            ("overset text", |d, f| resize(d, f[8], -300.0)),
+        ];
+        for (what, change) in changes {
+            change(&mut d, &ids);
+            check(&cache, &d, sid, what);
+        }
+        check(&cache, &original, sid, "the frames before the changes");
+        // The frames and the text changed at once.
+        let (mut d, sid, ids) = threaded(40, 14);
+        let cache = Cache::new();
+        cache.get(&d, sid, None);
+        resize(&mut d, ids[4], -60.0);
+        d.story_mut(sid).unwrap().insert(20, " word");
+        check(&cache, &d, sid, "a resized frame and typed text");
+    }
+
+    /// A paragraph that starts on the next odd page skips frames by the pages they are on.
+    #[test]
+    fn a_frame_moved_to_another_page_composes_right() {
+        let mut d = Document::new(&NewDocument { pages: 8, ..Default::default() });
+        let lid = d.default_layer();
+        let text = [SENTENCE; 12].join("\n");
+        let (first, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, &text, ParaFormat::default()).unwrap();
+        let mut ids = vec![first];
+        for i in 1..d.spreads.len() {
+            let (next, _) = d.add_text_frame(SpreadRef::Doc(i), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+            d.thread(ids[i - 1], next).unwrap();
+            ids.push(next);
+        }
+        let at = d.story(sid).unwrap().para_ranges()[2].start;
+        d.story_mut(sid).unwrap().format_paras(at..at, |p| p.para.start_paragraph = Some(StartParagraph::NextOddPage));
+        let cache = Cache::new();
+        cache.get(&d, sid, None);
+        for id in &ids[1..] {
+            for by in [400.0, -400.0] {
+                let item = d.item_mut(*id).unwrap();
+                item.xf = designcraft_geom::Affine::translate((by, 0.0)) * item.xf;
+                check(&cache, &d, sid, "a frame on the other page of its spread");
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_of_mixed_frame_and_text_changes_composes_right_after_each() {
+        let (mut d, sid, ids) = threaded(40, 14);
+        chapters(&mut d, sid);
+        let cache = Cache::new();
+        cache.get(&d, sid, None);
+        let mut seed = 0x9e37_79b9_u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below.max(1)
+        };
+        for step in 0..60 {
+            let frame = ids[next(ids.len())];
+            match next(4) {
+                0 => {
+                    let s = d.story_mut(sid).unwrap();
+                    s.insert(next(s.len() + 1), " word");
+                }
+                1 => d.item_mut(frame).unwrap().text_frame_mut().unwrap().options.columns = 1 + next(3) as u32,
+                _ => {
+                    let tall = d.item(frame).unwrap().inner_bounds().height();
+                    resize(&mut d, frame, 100.0 + next(400) as f64 - tall);
+                }
+            }
+            check(&cache, &d, sid, &format!("step {step}"));
+        }
     }
 
     #[test]

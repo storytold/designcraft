@@ -8,11 +8,12 @@
 //! can't be reused by other allocations while the entry lives. The document's Alpha Channel
 //! outlines count by serial number, which no other outline shares.
 //!
-//! When only the story itself differs from an entry's (an edit of its text or formatting), the
-//! new composition starts from the entry's and composes the paragraphs the edit can change
-//! ([`crate::reuse`]).
+//! When only the story itself differs from an entry's (an edit of its text or formatting), or only
+//! its frames do (one was resized), the new composition starts from the entry's and composes the
+//! paragraphs the change can reach ([`crate::reuse`]).
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -56,6 +57,8 @@ type Resolved = HashMap<(StoryId, bool, usize), Arc<ComposedStory>>;
 
 struct Entry {
     sig: Vec<usize>,
+    /// The values of `sig` that come from the story's frames.
+    frames: Range<usize>,
     _keep: (Arc<Story>, Arc<Styles>, Vec<Arc<Item>>, Vec<Arc<Story>>),
     out: Arc<ComposedStory>,
     stamp: u64,
@@ -105,15 +108,18 @@ impl Drop for Building {
 }
 
 /// How many leading values of a [`signature`] identify the story's own allocation and revision;
-/// the rest is everything else the composition was made from.
+/// the rest is its frames ([`Signature::frames`]) and everything else the composition was made from.
 const STORY_SIG: usize = 2;
 
 impl Entry {
-    /// What composing for `sig` can take from this entry: set when only the story itself differs
-    /// (an edit of its text or formatting) and the entry's composition left a trace.
-    fn before(&self, sig: &[usize]) -> Option<Before> {
+    /// What composing for `sig`, with the values of the story's frames at `frames`, can take from
+    /// this entry: set when only the story itself differs (an edit of its text or formatting), or
+    /// only its frames, and the entry's composition left a trace.
+    fn before(&self, sig: &[usize], frames: &Range<usize>) -> Option<Before> {
         let trace = self.trace.as_ref()?;
-        (self.sig.len() == sig.len() && self.sig.get(STORY_SIG..) == sig.get(STORY_SIG..))
+        let same = |old: Range<usize>, new: Range<usize>| self.sig.get(old) == sig.get(new);
+        let rest = same(STORY_SIG..self.frames.start, STORY_SIG..frames.start) && same(self.frames.end..self.sig.len(), frames.end..sig.len());
+        (rest && (same(0..STORY_SIG, 0..STORY_SIG) || same(self.frames.clone(), frames.clone())))
             .then(|| (self._keep.0.clone(), self.out.clone(), trace.clone()))
     }
 }
@@ -388,7 +394,7 @@ impl Cache {
     fn get_with(&self, doc: &Document, sid: StoryId, on: ShownOn, cross: bool, depth: usize, resolved: &mut Resolved) -> Arc<ComposedStory> {
         let Some(story) = doc.stories.get(&sid) else { return Arc::new(ComposedStory { story: sid, ..Default::default() }) };
         let neighbours = if cross { crate::wrap::neighbours(doc, sid) } else { Vec::new() };
-        let Signature { mut sig, keep_items, keep_stories, starts } =
+        let Signature { mut sig, frames, keep_items, keep_stories, starts } =
             composition_signature(doc, sid, story, on, &neighbours, &|sid, st| self.var_uses(sid, st), || self.number_starts(doc));
         // Anchored frames compose where their host story places them, so the host is composed
         // first and the placements are part of the signature.
@@ -418,7 +424,7 @@ impl Cache {
                     e.stamp = stamp;
                     return e.out.clone();
                 }
-                Some(e) => e.before(&sig),
+                Some(e) => e.before(&sig, &frames),
                 None => None,
             }
         };
@@ -472,8 +478,9 @@ impl Cache {
         if g.0.len() > 4096 {
             g.0.retain(|_, e| stamp - e.stamp < 64);
         }
-        let replaced =
-            g.0.insert(key, Entry { sig, _keep: (story.clone(), doc.styles.clone(), keep_items, keep_stories), out: out.clone(), stamp, trace });
+        let replaced = g
+            .0
+            .insert(key, Entry { sig, frames, _keep: (story.clone(), doc.styles.clone(), keep_items, keep_stories), out: out.clone(), stamp, trace });
         drop(g);
         // Only the composition that is shown (not one made for another story's wrap).
         if key.1 == ShownOn::Own
@@ -502,7 +509,7 @@ impl Cache {
     /// entry or the one it replaced), without composing anything.
     pub fn composed_for(&self, doc: &Document, sid: StoryId) -> Option<Arc<ComposedStory>> {
         let story = doc.stories.get(&sid)?;
-        let (sig, _) = signature(doc, story);
+        let (sig, ..) = signature(doc, story);
         // Only the geometry/story part of the signature (variables etc. add to it).
         let matches = |s: &[usize]| s.len() >= sig.len() && s[..sig.len()] == sig[..];
         {
@@ -670,7 +677,9 @@ fn bits(v: f64) -> [usize; 2] {
     [(b & 0xffff_ffff) as usize, (b >> 32) as usize]
 }
 
-fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>) {
+/// The part of a composition's inputs that is the story and its frames, the items it was read from,
+/// and where in it the values of the frames start (they run to its end).
+fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>, usize) {
     // The document's font scope: another document's fonts of the same name set it differently.
     // Sections name the pages under the frames (page-number and section markers).
     let g = &doc.settings.baseline_grid;
@@ -687,6 +696,7 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
         outlines_hash(doc) as usize,
     ];
     sig.extend([g.start, g.increment].into_iter().flat_map(bits));
+    let frames_at = sig.len();
     let mut keep = Vec::new();
     let mut spreads = Vec::new();
     for f in &story.frames {
@@ -734,12 +744,15 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
             }
         }
     }
-    (sig, keep)
+    (sig, keep, frames_at)
 }
 
 /// What a story's composition is made from, other than where its anchored frames are placed.
 struct Signature {
     sig: Vec<usize>,
+    /// The values that come from the story's frames, the pages under them and the items that wrap
+    /// their text.
+    frames: Range<usize>,
     keep_items: Vec<Arc<Item>>,
     keep_stories: Vec<Arc<Story>>,
     /// Numbering that continues across stories, when the story or a neighbour uses it.
@@ -768,7 +781,8 @@ fn composition_signature(
     var_uses: &dyn Fn(StoryId, &Arc<Story>) -> Arc<[usize]>,
     number_starts: impl FnOnce() -> Arc<NumberStarts>,
 ) -> Signature {
-    let (mut sig, mut keep_items) = signature(doc, story);
+    let (mut sig, mut keep_items, frames_at) = signature(doc, story);
+    let frames = frames_at..sig.len();
     // Numbering that continues from stories on earlier pages: this story's, and its
     // neighbours' (their numbers move their text, and with it the objects that wrap this one).
     let has_notes = |st: &Story| !st.notes.is_empty() || !st.endnotes.is_empty();
@@ -783,7 +797,7 @@ fn composition_signature(
     let mut kept: HashSet<*const Item> = keep_items.iter().map(Arc::as_ptr).collect();
     for n in neighbours {
         if let Some(ns) = doc.stories.get(n) {
-            let (s, k) = signature(doc, ns);
+            let (s, k, _) = signature(doc, ns);
             sig.push(usize::MAX - 1);
             sig.push(hash_of(&s));
             if let Some(starts) = &starts {
@@ -868,5 +882,5 @@ fn composition_signature(
     if let Some(starts) = &starts {
         sig.extend(list_signature(starts, sid));
     }
-    Signature { sig, keep_items, keep_stories, starts }
+    Signature { sig, frames, keep_items, keep_stories, starts }
 }
