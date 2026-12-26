@@ -95,7 +95,7 @@ fn link_rows(app: &mut DesignApp, ui: &egui::Ui) -> Option<(std::sync::Arc<Vec<V
 
 /// The Links actions under the list: Relink…, Go To, Update and Embed (or Unlink, Unembed…) for the chosen row, then
 /// Relink to Folder….
-fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: Option<u64>) {
+fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: Option<u64>, item: Option<u64>) {
     ui.horizontal_wrapped(|ui| {
         let Some(aid) = chosen else {
             note(ui, crate::i18n::tr(&app.ui.language, "Choose a link."));
@@ -105,9 +105,13 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
         let is_text = rows.iter().any(|r| r["story"].as_u64() == Some(aid));
         let kind = if is_text { "story" } else { "asset" };
         let target = if is_text { json!({"story": aid}) } else { json!({"asset": aid}) };
+        let (scope, id) = item.map_or((kind, aid), |id| ("item", id));
+        let placement = item.map_or_else(|| target.clone(), |id| json!({"item": id}));
         // A browser hands over the chosen files' bytes, not paths: they arrive through the inbox.
         let browser = app.services.open_async.is_some();
-        if link_button(app, ui, (kind, aid, "relink"), "Relink…", None, true).clicked {
+        let unsupported = browser && item.is_some();
+        let tip = unsupported.then(|| crate::i18n::tr(&app.ui.language, "Relink a single placement in the desktop app"));
+        if link_button(app, ui, (scope, id, "relink"), "Relink…", tip, !unsupported).clicked {
             if browser {
                 // A linked text story is read from its path, which a browser doesn't give: say so rather than ignore
                 // the click.
@@ -117,11 +121,11 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
                     app.request_files(&format!("relink:{aid}"));
                 }
             } else {
-                relink_link(app, aid, is_text);
+                relink_link(app, aid, is_text, item);
             }
         }
-        if link_button(app, ui, (kind, aid, "go_to"), "Go To", None, true).clicked {
-            let _ = app.run("links.goTo", target.clone());
+        if link_button(app, ui, (scope, id, "go_to"), "Go To", None, true).clicked {
+            let _ = app.run("links.goTo", placement);
         }
         let row = rows.iter().find(|r| r["asset"].as_u64() == Some(aid));
         let status = row.and_then(|r| r["status"].as_str()).unwrap_or("");
@@ -283,9 +287,13 @@ fn link_options(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
 /// `is_text`), starting where Preferences › File Handling › Default Relink Folder says. With Link
 /// Options › Search for Missing Links in the Chosen Folder on, a graphic's relink also relinks the
 /// other missing graphics found beside the new file (`findOthers`), and the status line says how
-/// many.
-pub(super) fn relink_link(app: &mut DesignApp, aid: u64, is_text: bool) {
-    let mut target = if is_text { json!({"story": aid}) } else { json!({"asset": aid}) };
+/// many. With `item`, only that placement of the graphic takes the new file.
+pub(super) fn relink_link(app: &mut DesignApp, aid: u64, is_text: bool, item: Option<u64>) {
+    let mut target = match item {
+        Some(id) => json!({"item": id}),
+        None if is_text => json!({"story": aid}),
+        None => json!({"asset": aid}),
+    };
     if !is_text && app.ui.relink_search_folder {
         target["findOthers"] = json!(true);
     }
@@ -726,6 +734,23 @@ mod framework {
         if chosen.is_none() {
             ui.data_mut(|d| d.remove::<u64>(sel_key));
         }
+        let item_key = sel_key.with("placement");
+        let mut item: Option<u64> = ui.data(|d| d.get_temp(item_key));
+        if let Some(id) = item {
+            // A relink can move the placement to a different source. Never fall back to
+            // changing the old source when the selected placement was deleted.
+            chosen = rows.iter().find_map(|r| {
+                let asset = r["asset"].as_u64()?;
+                r["uses"].as_array()?.iter().any(|u| u["id"].as_u64() == Some(id)).then_some(asset)
+            });
+            if chosen.is_none() {
+                item = None;
+                ui.data_mut(|d| {
+                    d.remove::<u64>(sel_key);
+                    d.remove::<u64>(item_key);
+                });
+            }
+        }
         if rows.is_empty() {
             Text::new(tr("No placed graphics.")).shade(Shade::Muted).show(ui);
             return;
@@ -747,6 +772,7 @@ mod framework {
                 .filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
             if followed.is_some() {
                 chosen = followed;
+                item = None;
             }
             ui.data_mut(|d| d.insert_temp(seen_key, selected));
         }
@@ -833,7 +859,7 @@ mod framework {
                 .id(id)
                 .variant(Variant::GHOST)
                 .size(ControlSize::Sm)
-                .selected(chosen == Some(aid))
+                .selected(chosen == Some(aid) && item.is_none())
                 .show_at(ui, sub(b, x, 0.0, name_width - x, 20.0))
                 .clicked();
             let picked_path = path.is_some_and(|path| {
@@ -847,6 +873,7 @@ mod framework {
             });
             if picked || picked_path {
                 chosen = Some(aid);
+                item = None;
             }
             let mut sx = status_x;
             if !storage.is_empty() {
@@ -865,7 +892,32 @@ mod framework {
             let chip_w = chip.x.min((status_x + status_w - sx).max(0.0));
             badge.show_at(ui, sub(b, sx, ((20.0 - chip.y) / 2.0).max(0.0), chip_w, chip.y));
             small(ui, Some(sub(b, info_x, 2.0, info_room, 16.0)), info, Shade::Muted, low.then_some(Tone::Warn));
+            if let Some(placements) = r["uses"].as_array().filter(|v| v.len() > 1 && r["asset"].is_u64()) {
+                for (n, usage) in placements.iter().enumerate() {
+                    let Some(iid) = usage["id"].as_u64() else { continue };
+                    let label = format!("↳ {name} {}", n + 1);
+                    let b = block(ui, FIELD_H);
+                    if Button::new(label)
+                        .id(id.with(("placement", iid)))
+                        .variant(Variant::GHOST)
+                        .size(ControlSize::Sm)
+                        .selected(item == Some(iid))
+                        .show_at(ui, sub(b, THUMB, 0.0, (width - THUMB).max(0.0), FIELD_H))
+                        .clicked()
+                    {
+                        chosen = Some(aid);
+                        item = Some(iid);
+                    }
+                }
+            }
             ui.add_space(4.0);
+        }
+        if let Some(iid) = item {
+            ui.data_mut(|d| d.insert_temp(item_key, iid));
+            let scope = tr("Relink and Go To affect this placement. Update and Embed affect the whole source.");
+            Text::new(scope).role(TypeRole::Caption).show(ui);
+        } else {
+            ui.data_mut(|d| d.remove::<u64>(item_key));
         }
         if let Some(c) = chosen {
             ui.data_mut(|d| d.insert_temp(sel_key, c));
@@ -887,7 +939,7 @@ mod framework {
             shown.show_at(ui, sub(at, 0.0, 0.0, width, height));
             ui.add_space(6.0);
         }
-        link_actions(app, ui, &rows, chosen);
+        link_actions(app, ui, &rows, chosen, item);
     }
 
     pub(super) fn info_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -1191,6 +1243,30 @@ mod ui223_links_tests {
         click(&mut h, "studio-a/photo.svg");
         click(&mut h, "Go To");
         assert_eq!(h.state().session.active().unwrap().selection.items, vec![items[0]]);
+    }
+
+    fn shared_graphics() -> (DesignApp, Vec<ItemId>, AssetId) {
+        let (mut app, items, assets) = graphics();
+        let doc = Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+        let first = doc.item(items[0]).unwrap().content.clone();
+        doc.item_mut(items[2]).unwrap().content = first;
+        (app, items, assets[0])
+    }
+
+    #[test]
+    fn links_placement_and_source_buttons_have_distinct_targets() {
+        let (app, items, aid) = shared_graphics();
+        let mut h = harness(app);
+        click(&mut h, "↳ photo.svg 2");
+        assert!(h.query_by_label("Update").is_some());
+        assert!(h.query_by_label("Embed").is_some());
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"item": items[2].0}));
+        assert_eq!(h.state().session.active().unwrap().selection.items, vec![items[2]]);
+        click(&mut h, "studio-a/photo.svg");
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": aid.0}));
+        assert_eq!(h.state().session.active().unwrap().selection.items.len(), 2);
     }
 
     #[test]

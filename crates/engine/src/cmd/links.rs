@@ -1546,8 +1546,8 @@ fn update_source(a: &Asset, document: Option<&Path>) -> Option<std::path::PathBu
 
 /// `links.relink`: a placed graphic or linked text file takes its bytes from `path` from now on.
 fn relink(s: &mut Session, p: &Value) -> Result<Value> {
-    let selector = link_selector(p, "links.relink")?;
     let path = str_param(p, "path").ok_or_else(|| bad("links.relink", "missing path"))?.to_string();
+    let selector = link_selector(p, "links.relink")?;
     let preserve = size::preserve_param(s, p);
     let find_others = p.get("findOthers").and_then(Value::as_bool).unwrap_or(false);
 
@@ -3304,6 +3304,12 @@ mod relink_layer_options_tests {
             "{listed}"
         );
         anchor_a_copy(&mut s);
+        let item = listed[0]["uses"][0]["id"].as_u64().unwrap();
+        s.execute("links.relink", &json!({"item": item, "path": c.to_string_lossy()})).unwrap();
+        assert!(!has_layer_options(&s), "only the relinked frame drops its layers");
+        assert!(anchored_has_layer_options(&s), "the shared source keeps its layers");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(has_layer_options(&s));
         s.execute("links.relink", &json!({"asset": asset.0, "path": b.to_string_lossy()})).unwrap();
         assert!(has_layer_options(&s) && anchored_has_layer_options(&s), "a file that can have layers keeps them");
         s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap();

@@ -1397,6 +1397,192 @@ fn update_right_after_opening_reads_a_changed_file() {
     assert!(a.data.load().is_ok_and(|b| *b == later_bytes));
 }
 
+/// The relink-one-placement tests as written for the placement-relink change, kept next to the
+/// same-named tests of the default branch above.
+mod placement_relink {
+    use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
+        let dir = std::env::temp_dir().join(format!("dc-links-placement-relink-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        let c = dir.join("c.png");
+        std::fs::write(&a, png(10, 10)).unwrap();
+        std::fs::write(&b, png(20, 10)).unwrap();
+        std::fs::write(&c, png(30, 10)).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let first = s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 72, "y": 72, "width": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        s.execute("selection.set", &json!({"ids": [first["id"]]})).unwrap();
+        let second = s.execute("edit.duplicate", &json!({})).unwrap();
+        let first_id = ItemId(first["id"].as_u64().unwrap());
+        let second_id = ItemId(second["ids"][0].as_u64().unwrap());
+
+        let shared = s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset;
+        assert_eq!(s.doc().unwrap().doc.item(second_id).and_then(Item::graphic).unwrap().asset, shared);
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 1);
+        let before_second = s.doc().unwrap().doc.item(second_id).unwrap().clone();
+
+        // A failed file read is atomic: no asset/id split and no placement change.
+        let missing = dir.join("missing.png");
+        assert!(s.execute("links.relink", &json!({"item": second_id.0, "path": missing.to_string_lossy()})).is_err());
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 1);
+        assert_eq!(s.doc().unwrap().doc.item(second_id).unwrap(), &before_second);
+
+        let relinked = s.execute("links.relink", &json!({"item": second_id.0, "path": b.to_string_lossy()})).unwrap();
+        let replacement = AssetId(relinked["asset"].as_u64().unwrap());
+        assert_ne!(replacement, shared);
+        assert_eq!(relinked["warnings"], json!([]));
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 2);
+        assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, shared, "the first placement keeps A");
+        assert_eq!(s.doc().unwrap().doc.item(second_id).and_then(Item::graphic).unwrap().asset, replacement, "only the second placement changes");
+
+        // The frame and the placement's fitting stay the same; only the asset, and the graphic's size and
+        // transform under the relink size rule (tested on its own), change.
+        let mut after_second = s.doc().unwrap().doc.item(second_id).unwrap().clone();
+        let Content::Graphic(before_graphic) = &before_second.content else { panic!("the placed item is a graphic") };
+        let Content::Graphic(after_graphic) = &mut after_second.content else { panic!("the placed item must remain a graphic") };
+        after_graphic.asset = shared;
+        after_graphic.size = before_graphic.size;
+        after_graphic.xf = before_graphic.xf;
+        assert_eq!(after_second, before_second);
+
+        let go = s.execute("links.goTo", &json!({"item": second_id.0})).unwrap();
+        assert_eq!(go["ids"], json!([second_id.0]), "placement Go To selects only that item");
+
+        // After the first split, B has one placement, so relinking that placement to C keeps
+        // the same asset id and changes only the source held by that asset.
+        let c_result = s.execute("links.relink", &json!({"item": second_id.0, "path": c.to_string_lossy()})).unwrap();
+        let c_asset = AssetId(c_result["asset"].as_u64().unwrap());
+        assert_eq!(c_asset, replacement);
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 2, "A + the in-place C replacement");
+        assert_eq!(s.doc().unwrap().doc.assets[&replacement].link.as_deref(), c.to_str());
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(second_id).and_then(Item::graphic).unwrap().asset, replacement);
+        assert_eq!(s.doc().unwrap().doc.assets[&replacement].link.as_deref(), b.to_str(), "undo restores B in the same asset id");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(second_id).and_then(Item::graphic).unwrap().asset, shared, "undo restores the shared source");
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 1, "undo removes the split asset");
+
+        // If the target file already exists as another asset, placement relink reuses that asset id.
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        let third = s.execute("file.place", &json!({"path": b.to_string_lossy(), "x": 280, "y": 72, "width": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let third_id = ItemId(third["id"].as_u64().unwrap());
+        let existing_b = s.doc().unwrap().doc.item(third_id).and_then(Item::graphic).unwrap().asset;
+        let reused = s.execute("links.relink", &json!({"item": second_id.0, "path": b.to_string_lossy()})).unwrap();
+        assert_eq!(AssetId(reused["asset"].as_u64().unwrap()), existing_b);
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 2, "A and the reused B asset");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn relink_single_placement_keeps_its_asset_id() {
+        let dir = std::env::temp_dir().join(format!("dc-links-single-relink-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        std::fs::write(&a, png(10, 10)).unwrap();
+        std::fs::write(&b, png(20, 10)).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let placed = s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let item = ItemId(placed["id"].as_u64().unwrap());
+        let aid = s.doc().unwrap().doc.item(item).and_then(Item::graphic).unwrap().asset;
+        let r = s.execute("links.relink", &json!({"item": item.0, "path": b.to_string_lossy()})).unwrap();
+        assert_eq!(AssetId(r["asset"].as_u64().unwrap()), aid);
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 1);
+        assert_eq!(s.doc().unwrap().doc.assets[&aid].link.as_deref(), b.to_str());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn relink_single_placement_to_existing_asset_removes_orphan_source() {
+        let dir = std::env::temp_dir().join(format!("dc-links-orphan-relink-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        std::fs::write(&a, png(10, 10)).unwrap();
+        std::fs::write(&b, png(20, 10)).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let first = s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 72, "y": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let second = s.execute("file.place", &json!({"path": b.to_string_lossy(), "x": 180, "y": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let first_id = ItemId(first["id"].as_u64().unwrap());
+        let second_id = ItemId(second["id"].as_u64().unwrap());
+        let a_asset = s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset;
+        let b_asset = s.doc().unwrap().doc.item(second_id).and_then(Item::graphic).unwrap().asset;
+        assert_ne!(a_asset, b_asset);
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 2);
+
+        let r = s.execute("links.relink", &json!({"item": first_id.0, "path": b.to_string_lossy()})).unwrap();
+        assert_eq!(AssetId(r["asset"].as_u64().unwrap()), b_asset, "existing B asset is reused");
+        assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, b_asset);
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 1, "the now-unused A asset is removed");
+        assert!(!s.doc().unwrap().doc.assets.contains_key(&a_asset));
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset, a_asset);
+        assert_eq!(s.doc().unwrap().doc.assets.len(), 2, "undo restores the removed source asset");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn link_commands_reject_conflicting_and_invalid_item_targets() {
+        let dir = std::env::temp_dir().join(format!("dc-links-invalid-target-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        std::fs::write(&path, png(10, 10)).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = ItemId(s.execute("frame.create", &json!({"rect": [72, 72, 144, 144]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        let placed = s.execute("file.place", &json!({"path": path.to_string_lossy(), "x": 180, "y": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let graphic = ItemId(placed["id"].as_u64().unwrap());
+        let aid = s.doc().unwrap().doc.item(graphic).and_then(Item::graphic).unwrap().asset;
+
+        for command in ["links.goTo", "links.relink"] {
+            let mut p = json!({"asset": aid.0, "item": graphic.0});
+            if command == "links.relink" {
+                p["path"] = json!(path.to_string_lossy());
+            }
+            let e = s.execute(command, &p).unwrap_err().to_string();
+            assert!(e.contains("mutually exclusive"), "{command}: {e}");
+        }
+
+        let e = s.execute("links.goTo", &json!({"item": 999_999_u64})).unwrap_err().to_string();
+        assert!(e.contains("no such item"), "{e}");
+        let e = s.execute("links.goTo", &json!({"item": frame.0})).unwrap_err().to_string();
+        assert!(e.contains("not a placed graphic"), "{e}");
+        let e = s.execute("links.relink", &json!({"item": frame.0, "path": path.to_string_lossy()})).unwrap_err().to_string();
+        assert!(e.contains("not a placed graphic"), "{e}");
+
+        let mut broken = s.doc().unwrap().doc.item(graphic).unwrap().graphic().unwrap().clone();
+        broken.asset = AssetId(999_999);
+        Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(graphic).unwrap().content = Content::Graphic(broken);
+        let e = s.execute("links.relink", &json!({"item": graphic.0, "path": path.to_string_lossy()})).unwrap_err().to_string();
+        assert!(e.contains("missing asset"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A one-sheet `.xlsx` with `rows` inside its `<sheetData>`; cell style 1 has a solid yellow fill.
 /// `extra` parts change the file's bytes without changing its cells, as saving it again does.
 #[cfg(not(target_arch = "wasm32"))]
