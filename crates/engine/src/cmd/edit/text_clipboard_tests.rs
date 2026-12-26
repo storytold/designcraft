@@ -521,3 +521,26 @@ fn pasted_text_takes_the_condition_the_document_has() {
     assert_eq!(d.conditions, own);
     assert!(d.story(to).unwrap().runs().any(|(_, f)| f.over.conditions == answers()), "the text is under it");
 }
+
+/// Text of the document pasted into that already carries the condition's name, without a
+/// definition (an earlier paste left it so), stays shown: the pasted definition comes in shown, not
+/// hidden as in the document it comes from. Without such text it comes hidden.
+#[test]
+fn a_pasted_hidden_condition_does_not_hide_text_here_that_already_names_it() {
+    for named in [false, true] {
+        let (mut s, to) = conditional_copy(false, tag_text);
+        if named {
+            s.edit(|d, _| {
+                d.story_mut(to).unwrap().format_chars(0..2, |f| f.over.conditions = answers());
+                Ok(())
+            })
+            .unwrap();
+            assert!(s.doc().unwrap().doc.conditions.is_empty());
+        }
+        s.execute("text.select", &json!({"story": to.0, "anchor": 1, "focus": 1})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.conditions.iter().map(|c| (c.name.as_str(), c.visible)).collect::<Vec<_>>(), [("Answers", named)], "named here: {named}");
+        assert_eq!(d.conditions_hide(&["Answers".to_string()]), !named, "named here: {named}");
+    }
+}

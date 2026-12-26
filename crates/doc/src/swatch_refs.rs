@@ -443,8 +443,9 @@ impl Document {
     /// pasted objects keep their own colours. Text variables come as [`Document::adopt_variables`]
     /// says, and their instances in the pasted text follow them; a document full of variables is an
     /// error. The conditions of the text and of the adopted styles come as
-    /// [`Document::adopt_conditions`] says. Returns the names of the paragraph and character styles that came in, whose shortcuts
-    /// are as `src` had them.
+    /// [`Document::adopt_conditions`] says: one that text here already carries without a definition
+    /// comes shown. Returns the names of the paragraph and character styles that came in, whose
+    /// shortcuts are as `src` had them.
     pub fn adopt_styles_and_swatches(&mut self, src: &Document, items: &[ItemId]) -> Result<AdoptedStyles, crate::DocError> {
         let ids: Vec<ItemId> = items.iter().copied().filter(|id| self.item(*id).is_some()).collect();
         let mut copies: Vec<Item> = ids.iter().filter_map(|id| self.item(*id).cloned()).collect();
@@ -528,6 +529,7 @@ impl Document {
         for st in slice.as_deref().into_iter().chain(seen.iter().filter_map(|sid| self.story(*sid))) {
             condition_names(st, 0, &mut conditions);
         }
+        let before = self.styles.clone();
         let adopted = self.adopt_styles(src, paras, chars);
         {
             let styles = self.styles.clone();
@@ -541,7 +543,7 @@ impl Document {
                 conditions.extend(c.chars.conditions.iter().flatten().cloned());
             }
         }
-        self.adopt_conditions(src, &conditions);
+        self.adopt_conditions(src, &conditions, &|sid| seen.contains(&sid), &before);
         // The swatches those are built from, from `src`.
         let mut renamed = std::collections::BTreeMap::new();
         let added = self.take_swatches(src, used.into_inner(), &mut renamed);
@@ -588,11 +590,26 @@ impl Document {
 
     /// The conditions `names` that `src` defines and this document does not, with their visibility:
     /// text under them stays hidden where it is hidden in `src`. A condition whose name this document
-    /// has keeps this document's definition.
-    pub fn adopt_conditions(&mut self, src: &Document, names: &BTreeSet<String>) {
+    /// has keeps this document's definition. A name that text of this document already carries
+    /// without a definition (`pasted` tells the stories that came with this paste, which don't
+    /// count) or that the styles `before` the paste use comes in shown, as that text shows today:
+    /// `src` doesn't get to hide it.
+    pub fn adopt_conditions(&mut self, src: &Document, names: &BTreeSet<String>, pasted: &dyn Fn(crate::StoryId) -> bool, before: &crate::Styles) {
+        let missing = |d: &Document, c: &&crate::Condition| names.contains(&c.name) && !d.conditions.iter().any(|x| x.name == c.name);
+        if !src.conditions.iter().any(|c| missing(self, &c)) {
+            return;
+        }
+        let mut own = BTreeSet::new();
+        for (sid, st) in self.stories.iter() {
+            if !pasted(*sid) {
+                condition_names(st, 0, &mut own);
+            }
+        }
+        own.extend(before.paragraph.iter().flat_map(|p| p.chars.conditions.iter().flatten().cloned()));
+        own.extend(before.character.iter().flat_map(|c| c.chars.conditions.iter().flatten().cloned()));
         for c in &src.conditions {
-            if names.contains(&c.name) && !self.conditions.iter().any(|x| x.name == c.name) {
-                self.conditions.push(c.clone());
+            if missing(self, &c) {
+                self.conditions.push(crate::Condition { visible: c.visible || own.contains(&c.name), ..c.clone() });
             }
         }
     }

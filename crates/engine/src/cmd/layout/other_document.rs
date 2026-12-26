@@ -557,7 +557,7 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId], before: &Sty
     let new_character = d.styles.character.iter().filter(|s| before.char_style(&s.name).is_none());
     conditions.extend(new_paragraph.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
     conditions.extend(new_character.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
-    d.adopt_conditions(src, &conditions);
+    d.adopt_conditions(src, &conditions, &|sid| seen.contains(&sid), before);
     Ok(())
 }
 
