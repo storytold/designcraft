@@ -69,37 +69,48 @@ fn is_marker(c: char) -> bool {
     designcraft_doc::is_story_marker(c)
 }
 
-/// Can `b` join the run `a` is in? A missing glyph (.notdef) is a run of its own.
-fn same_run(a: &PlacedGlyph, b: &PlacedGlyph) -> bool {
+// The glyph pairs `same_run` has compared on this thread: what a test reads to see how far
+// the end of a run is looked for.
+#[cfg(test)]
+thread_local!(pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// Can `b` join the run `a` is in? A missing glyph (.notdef) is a run of its own. With
+/// `by_language`, so is a glyph in another language.
+fn same_run(a: &PlacedGlyph, b: &PlacedGlyph, by_language: bool) -> bool {
+    #[cfg(test)]
+    COMPARED.with(|c| c.set(c.get() + 1));
     b.visible
         && a.gid != 0
         && b.gid != 0
         && a.face.id() == b.face.id()
         && a.style == b.style
+        && (!by_language || a.lang == b.lang)
         && (a.sx - b.sx).abs() < 1e-9
         && (a.sy - b.sy).abs() < 1e-9
 }
 
-/// End of the run of `gs` that starts at `i`.
-fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize) -> usize {
+/// End of the run of `gs` that starts at `i`: one scan, which stops at the first change of font,
+/// style or scale (or of language, with `by_language`), or at the first glyph `stop` names, so
+/// each glyph is looked at about once however often the run boundaries come.
+fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize, by_language: bool, stop: impl Fn(&PlacedGlyph) -> bool) -> usize {
     let mut j = i + 1;
-    while j < gs.len() && same_run(&gs[i], &gs[j]) && !(ft.vertical && (gs[j].upright || gs[j].tcy.is_some())) {
+    while j < gs.len() && same_run(&gs[i], &gs[j], by_language) && !(ft.vertical && (gs[j].upright || gs[j].tcy.is_some())) && !stop(&gs[j]) {
         j += 1;
     }
     j
 }
 
-/// End of the run `i..j` of `gs` (glyphs of `text`) while tagging: list labels stay in runs of
-/// their own (for `Lbl`), and an anchored object's mark is a run of its own so the story of a
-/// text frame anchored there can go between the text before and after it in the structure tree.
-fn tagged_run_end(gs: &[PlacedGlyph], i: usize, j: usize, text: &str) -> usize {
-    let Some(first) = gs.get(i) else { return j };
-    if first.list_label {
-        return (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| !g.list_label)).unwrap_or(j);
+/// End of the tagged run of `gs` (glyphs of `text`) that starts at `i`: a run also ends where the
+/// language changes, list labels stay in runs of their own (for `Lbl`), and an anchored object's
+/// mark is a run of its own so the story of a text frame anchored there can go between the text
+/// before and after it in the structure tree.
+fn tagged_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize, text: &str) -> usize {
+    let mark = |g: &PlacedGlyph| !g.list_label && text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
+    if mark(&gs[i]) {
+        return i + 1;
     }
-    let mark =
-        |k: usize| gs.get(k).filter(|g| !g.list_label).and_then(|g| text.get(g.byte..)).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
-    if mark(i) { i + 1 } else { (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| g.list_label) || mark(k)).unwrap_or(j) }
+    let label = gs[i].list_label;
+    run_end(ft, gs, i, true, |g| if label { !g.list_label } else { g.list_label || mark(g) })
 }
 
 /// Clusters of several glyphs (a base and its marks, as in pointed Hebrew) map glyph by glyph
@@ -245,18 +256,27 @@ impl Exporter<'_> {
     }
 
     /// A glyph run, tagged under its paragraph while a story is being tagged.
-    fn tagged_run(&mut self, s: &mut Surface, cs: &ComposedStory, gs: &[PlacedGlyph], baseline: f64, story: &str) {
+    fn tagged_run(&mut self, s: &mut Surface, cs: &ComposedStory, gs: &[PlacedGlyph], pi: usize, baseline: f64, story: &str) {
         let Some(g0) = gs.first() else { return };
         match self.tag_story {
             Some(sid) => {
-                let pi = self.doc.story(sid).map_or(0, |st| st.para_at(g0.byte.min(st.len())));
                 let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
-                let id = s.start_tagged(ContentTag::Span(SpanTag::empty()));
-                self.run(s, cs, gs, baseline, story);
+                let inherited = self.languages.span_inheritance(self.doc, sid, cs, pi);
+                // A run in another language than its paragraph says so. A list label does not:
+                // its glyphs carry the paragraph style's language, not the item's.
+                let language = g0.lang.filter(|l| !g0.list_label && Some(*l) != inherited);
+                let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(language)));
+                let drawn = self.run(s, cs, gs, baseline, story);
                 s.end_tagged();
+                // Only text that is drawn counts towards the document and paragraph languages.
+                if let (true, Some(tag), Some(st)) = (drawn, g0.lang, self.doc.story(sid)) {
+                    self.languages.add(sid, pi, tag, gs.iter().map(|g| crate::lang::weight(&st.text, g)).sum());
+                }
                 self.para_tags.entry((sid, pi)).or_default().push(ParaTag { first, id, list_label: g0.list_label });
             }
-            None => self.run(s, cs, gs, baseline, story),
+            None => {
+                self.run(s, cs, gs, baseline, story);
+            }
         }
     }
 
@@ -277,14 +297,16 @@ impl Exporter<'_> {
             if turn.is_some() || shatai.is_some() {
                 let m = turn.unwrap_or(Affine::IDENTITY) * shatai.unwrap_or(Affine::IDENTITY);
                 s.push_transform(&crate::export::tf(m));
-                self.tagged_run(s, cs, &gs[i..i + 1], l.baseline, story);
+                self.tagged_run(s, cs, &gs[i..i + 1], l.para, l.baseline, story);
                 s.pop();
                 i += 1;
                 continue;
             }
-            let j = run_end(ft, gs, i);
-            let j = if self.tag_story.is_some() { tagged_run_end(gs, i, j, story) } else { j };
-            self.tagged_run(s, cs, &gs[i..j], l.baseline, story);
+            let j = match self.tag_story {
+                Some(_) => tagged_end(ft, gs, i, story),
+                None => run_end(ft, gs, i, false, |_| false),
+            };
+            self.tagged_run(s, cs, &gs[i..j], l.para, l.baseline, story);
             i = j;
         }
     }
@@ -646,7 +668,8 @@ impl Exporter<'_> {
         (text, ranges)
     }
 
-    fn run(&mut self, s: &mut Surface, cs: &ComposedStory, glyphs: &[PlacedGlyph], baseline: f64, story: &str) {
+    /// Draws a run; false when it has neither fill nor stroke and so draws nothing.
+    fn run(&mut self, s: &mut Surface, cs: &ComposedStory, glyphs: &[PlacedGlyph], baseline: f64, story: &str) -> bool {
         let g0 = &glyphs[0];
         let st = &cs.styles[g0.style as usize];
         let face = g0.face;
@@ -665,7 +688,7 @@ impl Exporter<'_> {
             None
         };
         if fill.is_none() && stroke.is_none() {
-            return;
+            return false;
         }
         let fill_op = fill.is_some() && self.overprints(&st.fill, st.fill_tint, st.overprint_fill);
         let stroke_op = stroke.is_some() && self.overprints(&st.stroke, st.stroke_tint, st.overprint_stroke);
@@ -704,6 +727,7 @@ impl Exporter<'_> {
         if overprint {
             s.pop();
         }
+        true
     }
 
     /// A run as real text.

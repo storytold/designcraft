@@ -49,6 +49,30 @@ pub(super) fn file_info_metadata(doc: &Document, title: Option<&str>, author: Op
     }
 }
 
+/// `info` as the document's metadata, with its main language. The writer takes the language only
+/// when it is made, before any text is drawn, and the language drawn most is known after.
+pub(super) fn with_language(info: &Metadata, language: &str) -> krilla::metadata::Metadata {
+    let mut metadata = krilla::metadata::Metadata::new()
+        .creator(info.creator.clone())
+        .producer(info.producer.clone())
+        .authors(info.authors.clone())
+        .keywords(info.keywords.clone())
+        .language(language.to_string());
+    if let Some(title) = &info.title {
+        metadata = metadata.title(title.clone());
+    }
+    if let Some(description) = &info.description {
+        metadata = metadata.description(description.clone());
+    }
+    if let Some(created) = info.created {
+        metadata = metadata.creation_date(created);
+    }
+    if let Some(modified) = info.modified {
+        metadata = metadata.modification_date(modified);
+    }
+    metadata
+}
+
 pub(super) fn date_time(t: i64) -> krilla::metadata::DateTime {
     let c = civil(t);
     krilla::metadata::DateTime::new(c.0.clamp(0, 9999) as u16)
@@ -107,5 +131,74 @@ mod export_time_tests {
         assert_eq!(pinned_or(env(Some("1791208980")), || None), Some(1_791_208_980), "the variable needs no clock");
         // Only that variable is read.
         assert_eq!(pinned_or(|name: &str| (name == "TZ").then(|| "1791208980".to_owned()), clock), Some(1_000_000));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::super::{Writer, krilla, write};
+    use super::{Metadata, date_time, with_language};
+    use krilla::configure::{Archival, PdfVersion};
+    use krilla::geom::Size;
+    use krilla::page::PageSettings;
+
+    /// A one-page PDF with `metadata`, its language given to the writer, or set afterwards the way
+    /// the export does.
+    fn written(settings: krilla::SerializeSettings, metadata: &Metadata, afterwards: bool) -> Vec<u8> {
+        let language = "de-DE";
+        let mut writer = if afterwards {
+            Writer::new(settings, metadata.clone())
+        } else {
+            Writer::new_with_language(settings, metadata.clone(), Some(language.into()))
+        };
+        let pdf = writer.document_mut();
+        let mut page = pdf.start_page_with(PageSettings::new(Size::from_wh(100.0, 100.0).unwrap()));
+        page.surface().finish();
+        page.finish();
+        if afterwards {
+            pdf.set_metadata(with_language(metadata, language));
+        }
+        writer.finish().unwrap()
+    }
+
+    /// The language is set after the pages are drawn by rebuilding the metadata `craft_pdf`'s
+    /// writer makes itself, which it keeps private: a craft-libs update that adds or changes a field
+    /// there has to show up here, not as a document that silently lost it.
+    #[test]
+    fn metadata_with_a_language_set_afterwards_is_what_the_writer_makes() {
+        let cms = designcraft_color::cms::active();
+        let (print, _icc, _) = crate::pdfx::print_settings_and_profile_with(&cms, true).unwrap();
+        let settings = |version, archival, base: krilla::SerializeSettings| krilla::SerializeSettings {
+            configuration: write::configuration(version, archival).unwrap(),
+            compress_content_streams: false,
+            ..base
+        };
+        let standards = [
+            ("plain", settings(PdfVersion::Pdf17, None, krilla::SerializeSettings::default())),
+            ("PDF/A-2b", settings(PdfVersion::Pdf17, Some(Archival::A2_B), krilla::SerializeSettings::default())),
+            ("PDF/X-4", settings(PdfVersion::Pdf16, None, krilla::SerializeSettings { pdfx_version: Some("PDF/X-4".into()), ..print })),
+        ];
+        let full = Metadata {
+            creator: "DesignCraft".into(),
+            producer: "DesignCraft".into(),
+            title: Some("A title".into()),
+            authors: vec!["An Author".into(), "Another".into()],
+            description: Some("About it".into()),
+            keywords: vec!["one".into(), "two".into()],
+            created: Some(date_time(1_700_000_000)),
+            modified: Some(date_time(1_700_086_400)),
+        };
+        let undated = Metadata { creator: "DesignCraft".into(), producer: "DesignCraft".into(), ..Default::default() };
+        let bare = Metadata { created: Some(date_time(1_700_000_000)), ..undated.clone() };
+        let titled = Metadata { title: Some("Only a title".into()), ..bare.clone() };
+        for (name, settings) in standards {
+            // PDF/A wants a date.
+            let kinds = [("full", &full), ("bare", &bare), ("titled", &titled), ("undated", &undated)];
+            for (kind, metadata) in kinds.into_iter().filter(|(_, m)| m.created.is_some() || name == "plain") {
+                let (a, b) = (written(settings.clone(), metadata, false), written(settings.clone(), metadata, true));
+                assert!(String::from_utf8_lossy(&a).contains("/Lang(de-DE)"), "{name} {kind}: the writer's own");
+                assert!(a == b, "{name} {kind}: the metadata set afterwards differs from the writer's");
+            }
+        }
     }
 }

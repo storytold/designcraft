@@ -2976,6 +2976,91 @@ fn photos_with_an_exif_orientation_export_upright() {
     }
 }
 
+/// A tagged run ends where the language changes, and the font's end is not looked for beyond
+/// that: text that changes language every few characters on a long line used to be searched
+/// to the end of the line for every run, so the work grew with the square of the line.
+#[test]
+fn tagged_runs_look_for_their_end_no_further_than_the_language_change() {
+    let words = ["der", "die", "und", "Haus", "the", "of", "and", "house"];
+    let (mut text, mut ranges) = (String::new(), Vec::new());
+    for i in 0..1500 {
+        let start = text.len();
+        text.push_str(words[i * 7 % words.len()]);
+        text.push(' ');
+        ranges.push((start..text.len(), if i / 2 % 2 == 0 { "de-DE" } else { "en-US" }));
+    }
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 590.0, 700.0), lid, &text, ParaFormat::default()).unwrap();
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), |f| f.over.size = Some(1.0));
+    for (range, language) in ranges {
+        story.format_chars(range, |f| f.over.language = Some(language.into()));
+    }
+    let glyphs = text.len();
+    crate::text::COMPARED.with(|c| c.set(0));
+    let pdf = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, compress: false, ..PdfOptions::default() }).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("/Lang"));
+    let tagged = crate::text::COMPARED.with(|c| c.get());
+    assert!(tagged >= glyphs / 2, "the count works: {tagged} comparisons for {glyphs} glyphs");
+    assert!(tagged <= 2 * glyphs, "{tagged} comparisons for {glyphs} glyphs in about 750 runs");
+}
+
+/// The same holds where the language never changes but the style does: a tagged run's end is one
+/// scan, not one for the language and another for the font, so a long line in one language that
+/// changes character style every few glyphs is not searched to its end for every run.
+#[test]
+fn tagged_runs_look_for_their_end_no_further_than_the_style_change() {
+    let words = ["der", "die", "und", "Haus", "the", "of", "and", "house"];
+    let mut text = String::new();
+    for i in 0..1500 {
+        text.push_str(words[i * 7 % words.len()]);
+        text.push(' ');
+    }
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 590.0, 700.0), lid, &text, ParaFormat::default()).unwrap();
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), |f| {
+        f.over.size = Some(1.0);
+        f.over.language = Some("en-US".into());
+    });
+    for start in (4..text.len()).step_by(8) {
+        story.format_chars(start..(start + 4).min(text.len()), |f| f.over.size = Some(1.2));
+    }
+    let glyphs = text.len();
+    crate::text::COMPARED.with(|c| c.set(0));
+    export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, compress: false, ..PdfOptions::default() }).unwrap();
+    let tagged = crate::text::COMPARED.with(|c| c.get());
+    assert!(tagged >= glyphs / 2, "the count works: {tagged} comparisons for {glyphs} glyphs");
+    assert!(tagged <= 2 * glyphs, "{tagged} comparisons for {glyphs} glyphs in about 1,600 runs");
+}
+
+/// And where an anchored object's mark ends a tagged run: the scan stops there, it does not run
+/// to the end of the line and cut the run back afterwards.
+#[test]
+fn tagged_runs_look_for_their_end_no_further_than_an_anchored_object() {
+    let words = ["der", "die", "und", "Haus", "the", "of", "and", "house"];
+    let mut text = String::new();
+    for i in 0..1500 {
+        text.push_str(words[i * 7 % words.len()]);
+        text.push(' ');
+        if i % 2 == 1 {
+            text.push(designcraft_doc::OBJECT_MARK);
+        }
+    }
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 590.0, 700.0), lid, &text, ParaFormat::default()).unwrap();
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(1.0));
+    let glyphs = text.chars().count();
+    crate::text::COMPARED.with(|c| c.set(0));
+    export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, compress: false, ..PdfOptions::default() }).unwrap();
+    let tagged = crate::text::COMPARED.with(|c| c.get());
+    assert!(tagged >= glyphs / 4, "the count works: {tagged} comparisons for {glyphs} glyphs");
+    assert!(tagged <= 2 * glyphs, "{tagged} comparisons for {glyphs} glyphs in about 750 runs");
+}
+
 /// A minimal CMYK Photoshop file, 2×1: 100 % K, then 100 % C (channels stored inverted).
 fn tiny_cmyk_psd() -> Vec<u8> {
     let mut b = Vec::new();

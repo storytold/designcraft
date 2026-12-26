@@ -169,6 +169,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,
         para_tags: HashMap::new(),
+        languages: Default::default(),
     };
     let pairs = booklet_pairs(n, opts.kind);
     // Each page is drawn in its own area of its spread.

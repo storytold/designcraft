@@ -1,6 +1,6 @@
 use super::common::{tf, to_path};
 use super::images::ImageContentCache;
-use super::metadata::{date_time, export_time, file_info_metadata};
+use super::metadata::{date_time, export_time, file_info_metadata, with_language};
 use super::*;
 
 /// Export `doc` as PDF bytes.
@@ -413,6 +413,8 @@ fn export_with_form_fields(
     let created = opts.created.or_else(export_time);
     let metadata = Metadata { created: created.map(date_time), ..file_info_metadata(doc, opts.title.as_deref(), opts.author.as_deref()) };
     let display_doc_title = metadata.title.as_deref().is_some_and(|title| !title.trim().is_empty());
+    // The catalog's language is known once the text is drawn: it is the one drawn most.
+    let info = opts.tagged.then(|| metadata.clone());
     let mut writer = Writer::new(settings, metadata);
     let pdf = writer.document_mut();
 
@@ -462,6 +464,7 @@ fn export_with_form_fields(
         anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,
         para_tags: HashMap::new(),
+        languages: Default::default(),
     };
     let views: Vec<(usize, Rect)> = sheets.iter().map(|sh| (sh.spread, sh.bleed)).collect();
     ex.placed_widths = ex.placed_widths_on(&views);
@@ -522,8 +525,14 @@ fn export_with_form_fields(
         }
         page.finish();
     }
-    if opts.tagged {
-        pdf.set_tag_tree(ex.tag_tree(link_tags));
+    let mut catalog_language = None;
+    if let Some(info) = info {
+        let language = ex.languages.document(doc);
+        catalog_language = language;
+        if let Some(language) = language {
+            pdf.set_metadata(with_language(&info, language));
+        }
+        pdf.set_tag_tree(ex.tag_tree(link_tags, language));
     }
     let button_warnings: Vec<String> = if interactive {
         never_shown_warnings(doc, &sheets).into_iter().chain(never_hidden_warnings(&mut ex, doc, &sheets)).collect()
@@ -562,15 +571,28 @@ fn export_with_form_fields(
     if opts.standard == Standard::PdfX1a {
         bytes = crate::pdfx1a::flatten_x1a(&bytes, opts.flatten_dpi, &page_graphics(doc, &sheets), &mut warnings)?;
     }
+    let restore_language = catalog_language.filter(|_| opts.standard == Standard::PdfX1a);
+    bytes = finish_catalog(bytes, restore_language, display_doc_title, &mut warnings);
+    warnings.dedup();
+    Ok(ExportReport { bytes, pages: sheets.len(), warnings })
+}
+
+/// Apply catalog updates after standard conversion. PDF/X-1a flattening writes a new
+/// catalog, so it also needs the language that was set before flattening.
+fn finish_catalog(mut bytes: Vec<u8>, restore_language: Option<&str>, display_doc_title: bool, warnings: &mut Vec<String>) -> Vec<u8> {
+    if let Some(language) = restore_language {
+        match crate::transitions::catalog_language(&bytes, language) {
+            Some(b) => bytes = b,
+            None => warnings.push("the PDF document language couldn't be set".into()),
+        }
+    }
     if display_doc_title {
-        // Apply after standard conversion too: PDF/X-1a writes a new catalog when flattening.
         match crate::transitions::display_document_title(&bytes) {
             Some(b) => bytes = b,
             None => warnings.push("the PDF document title viewer preference couldn't be set".into()),
         }
     }
-    warnings.dedup();
-    Ok(ExportReport { bytes, pages: sheets.len(), warnings })
+    bytes
 }
 
 /// Each sheet's name and the names of the graphics placed on it, for PDF/X-1a's errors.

@@ -109,20 +109,20 @@ impl Exporter<'_> {
     /// tagged Story and `Figure` when tagged Figure; an item gives its Figure group. Then every
     /// story and figure the structure doesn't reach, in the order they first appear. The story of
     /// an anchored text frame is read where it is anchored, inside the paragraph that holds its
-    /// anchor. `links` are the link annotations of each paragraph.
-    pub(super) fn tag_tree(&mut self, mut links: HashMap<(StoryId, usize), Vec<Identifier>>) -> TagTree {
+    /// anchor. `links` are the link annotations of each paragraph, `language` the document's.
+    pub(super) fn tag_tree(&mut self, mut links: HashMap<(StoryId, usize), Vec<Identifier>>, language: Option<&'static str>) -> TagTree {
         let structure = self.doc.structure();
         let mut pending = Pending::new(std::mem::take(&mut self.tags), &structure);
         let mut tree = TagTree::new();
         let mut out = Vec::new();
-        self.structure_elements(&structure, 0, &mut pending, &mut links, &mut out);
+        self.structure_elements(&structure, 0, &mut pending, &mut links, &mut out, language);
         for g in out {
             tree.push(g);
         }
         for e in std::mem::take(&mut pending.entries).into_iter().flatten() {
             match e {
                 TagEntry::Story(sid) => {
-                    for g in self.story_elements(sid, 0, &mut links, &pending.roles) {
+                    for g in self.story_elements(sid, 0, &mut links, &pending.roles, language) {
                         tree.push(g);
                     }
                 }
@@ -133,7 +133,7 @@ impl Exporter<'_> {
         // end, so that all marked content has a parent.
         while let Some((_, nested)) = self.anchored_tags.pop_first() {
             for (_, sid) in nested {
-                for g in self.story_elements(sid, 0, &mut links, &pending.roles) {
+                for g in self.story_elements(sid, 0, &mut links, &pending.roles, language) {
                     tree.push(g);
                 }
             }
@@ -150,6 +150,7 @@ impl Exporter<'_> {
         pending: &mut Pending,
         links: &mut HashMap<(StoryId, usize), Vec<Identifier>>,
         out: &mut Vec<TagGroup>,
+        language: Option<&'static str>,
     ) {
         // Deeper wrappers are left out; what they hold stays in its place. The doc resolver
         // bounds how deep this recurses.
@@ -159,7 +160,7 @@ impl Exporter<'_> {
             match node.content {
                 XmlContent::None | XmlContent::Unknown => {
                     let mut inner = Vec::new();
-                    self.structure_elements(&node.children, depth + 1, pending, links, &mut inner);
+                    self.structure_elements(&node.children, depth + 1, pending, links, &mut inner, language);
                     if inner.is_empty() {
                         continue;
                     }
@@ -180,7 +181,7 @@ impl Exporter<'_> {
                     let Some(TagEntry::Story(sid)) = pending.stories.get(&story).and_then(|&i| pending.entries[i].take()) else {
                         continue;
                     };
-                    let groups = self.story_elements(sid, 0, links, &pending.roles);
+                    let groups = self.story_elements(sid, 0, links, &pending.roles, language);
                     if groups.is_empty() {
                         continue;
                     }
@@ -221,6 +222,7 @@ impl Exporter<'_> {
         depth: usize,
         links: &mut HashMap<(StoryId, usize), Vec<Identifier>>,
         roles: &HashMap<StoryId, StructRole>,
+        inherited: Option<&'static str>,
     ) -> Vec<TagGroup> {
         // As deep as drawing nests items.
         const NESTING: usize = 64;
@@ -271,7 +273,7 @@ impl Exporter<'_> {
             let tag = pf.and_then(|p| doc.styles.export_tag(&p.style, false)).map(|e| e.tag.as_str()).unwrap_or("");
             let list_spec = pf.and_then(|p| para_list_spec(doc, p, tag));
             let (mut lbl_runs, body_runs): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| r.list_label);
-            let kind: krilla::tagging::TagKind = if list_spec.is_some() {
+            let mut kind: krilla::tagging::TagKind = if list_spec.is_some() {
                 Tag::LBody.into()
             } else {
                 match pf.map_or(ParaRole::P, |p| pdf_para_role(doc, &p.style, role)) {
@@ -287,6 +289,12 @@ impl Exporter<'_> {
                     ParaRole::P => Tag::P.into(),
                 }
             };
+            // `/Lang` only where it differs from what the element inherits. A list item carries
+            // its own on `LI`, over its label too.
+            let language = self.languages.paragraph(sid, pi).or(inherited);
+            if list_spec.is_none() && language != inherited {
+                kind.set_lang(language.map(str::to_string));
+            }
             let mut g = TagGroup::new(kind);
             if list_spec.is_none() {
                 for r in lbl_runs.drain(..) {
@@ -298,14 +306,14 @@ impl Exporter<'_> {
             let mut here = anchored.iter().filter(|&&(at, _)| para(at) == pi).peekable();
             for r in body_runs {
                 while let Some(&(_, nested)) = here.next_if(|&&(at, _)| at < r.first) {
-                    for c in self.story_elements(nested, depth + 1, links, roles) {
+                    for c in self.story_elements(nested, depth + 1, links, roles, language) {
                         g.push(c);
                     }
                 }
                 g.push(r.id);
             }
             for &(_, nested) in here {
-                for c in self.story_elements(nested, depth + 1, links, roles) {
+                for c in self.story_elements(nested, depth + 1, links, roles, language) {
                     g.push(c);
                 }
             }
@@ -332,12 +340,18 @@ impl Exporter<'_> {
                 if lists.last().is_some_and(|top| top.level == spec.level && (spec.restart || top.key != spec.key)) {
                     close_top_list(&mut lists, &mut out);
                 }
+                // A nested list sits inside its parent item and inherits that item's language.
+                let around = lists.iter().rev().find(|top| top.level < spec.level).map_or(inherited, |top| top.language);
+                if language != around {
+                    li.tag.set_lang(language.map(str::to_string));
+                }
                 if let Some(top) = lists.last_mut().filter(|top| top.level == spec.level) {
                     top.group.push(li);
+                    top.language = language;
                 } else {
                     let mut list = TagGroup::new(Tag::L(spec.key.numbering));
                     list.push(li);
-                    lists.push(OpenList { level: spec.level, key: spec.key, group: list });
+                    lists.push(OpenList { level: spec.level, key: spec.key, group: list, language });
                 }
             } else {
                 flush_lists(&mut lists, &mut out);
@@ -873,6 +887,8 @@ struct OpenList {
     level: u32,
     key: ListKey,
     group: TagGroup,
+    /// The language of the list's last item.
+    language: Option<&'static str>,
 }
 
 fn list_numbering(pp: &designcraft_doc::ParaProps) -> krilla::tagging::ListNumbering {
