@@ -402,3 +402,122 @@ fn paste_without_formatting_inserts_nothing_for_a_copied_note_reference() {
         assert_eq!(s.doc().unwrap().doc.stories[&sid].text, format!("AlphaGamma{mark} beta."), "{insert}: plain text from elsewhere pastes");
     }
 }
+
+/// A document with the text "Question. Answer." and the hidden red condition "Answers", put on part
+/// of it by `tag`, and another document with the frame "ab", which is the active one. The whole
+/// text (or with `object` its frame) is on the clipboard. Returns the frame's story.
+fn conditional_copy(object: bool, tag: impl Fn(&mut Session, designcraft_doc::StoryId)) -> (Session, designcraft_doc::StoryId) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let from = frame(&mut s, "Question. Answer.");
+    s.edit(|d, _| {
+        for (name, visible) in [("Answers", false), ("Unused", true)] {
+            d.conditions.push(designcraft_doc::Condition { name: name.into(), color: [200, 0, 0], visible });
+        }
+        Ok(())
+    })
+    .unwrap();
+    tag(&mut s, from);
+    if object {
+        let id = s.doc().unwrap().doc.spreads[0].items[0].id;
+        s.execute("selection.set", &json!({"ids": [id.0]})).unwrap();
+    } else {
+        let len = s.doc().unwrap().doc.story(from).unwrap().len();
+        s.execute("text.select", &json!({"story": from.0, "anchor": 0, "focus": len})).unwrap();
+    }
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    let to = frame(&mut s, "ab");
+    (s, to)
+}
+
+fn answers() -> Option<Vec<String>> {
+    Some(vec!["Answers".into()])
+}
+
+/// Put "Answers" on the second sentence.
+fn tag_text(s: &mut Session, story: designcraft_doc::StoryId) {
+    s.edit(|d, _| {
+        d.story_mut(story).unwrap().format_chars(10..17, |f| f.over.conditions = answers());
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Text pasted into another document brings the conditions it uses, with their colour and whether
+/// they are hidden: on the text, in a footnote, in a table cell and in a character style. One undo
+/// takes them away.
+#[test]
+fn text_pasted_into_another_document_brings_its_conditions() {
+    type Tag = fn(&mut Session, designcraft_doc::StoryId);
+    let cases: [(&str, Tag); 4] = [
+        ("text", tag_text),
+        ("footnote", |s, story| {
+            s.execute("text.select", &json!({"story": story.0, "anchor": 9, "focus": 9})).unwrap();
+            s.execute("footnote.insert", &json!({"text": "Note"})).unwrap();
+            s.edit(|d, _| {
+                let note = &mut d.story_mut(story).unwrap().notes[0];
+                std::sync::Arc::make_mut(note).text.format_chars(0..2, |f| f.over.conditions = answers());
+                Ok(())
+            })
+            .unwrap();
+        }),
+        ("cell", |s, story| {
+            s.execute("text.select", &json!({"story": story.0, "anchor": 9, "focus": 9})).unwrap();
+            s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+            s.edit(|d, _| {
+                let table = d.story_mut(story).unwrap().tables.values_mut().next().unwrap();
+                let text = &mut std::sync::Arc::make_mut(table).cells[0].text;
+                text.insert(0, "Cell");
+                text.format_chars(0..2, |f| f.over.conditions = answers());
+                Ok(())
+            })
+            .unwrap();
+        }),
+        ("style", |s, story| {
+            s.execute("style.character.create", &json!({"name": "Key", "chars": {"conditions": ["Answers"]}})).unwrap();
+            s.edit(|d, _| {
+                d.story_mut(story).unwrap().format_chars(10..17, |f| f.style = "Key".into());
+                Ok(())
+            })
+            .unwrap();
+        }),
+    ];
+    for (name, tag) in cases {
+        let (mut s, to) = conditional_copy(false, tag);
+        s.execute("text.select", &json!({"story": to.0, "anchor": 1, "focus": 1})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+        let conditions = &s.doc().unwrap().doc.conditions;
+        assert_eq!(conditions.iter().map(|c| (c.name.as_str(), c.color, c.visible)).collect::<Vec<_>>(), [("Answers", [200, 0, 0], false)], "{name}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.conditions.is_empty(), "{name}: undone with the paste");
+    }
+}
+
+/// A text frame pasted into another document, on the page or at a caret, brings them too.
+#[test]
+fn a_text_frame_pasted_into_another_document_brings_its_conditions() {
+    for caret in [false, true] {
+        let (mut s, to) = conditional_copy(true, tag_text);
+        if caret {
+            s.execute("text.select", &json!({"story": to.0, "anchor": 1, "focus": 1})).unwrap();
+        }
+        s.execute("edit.paste", &json!({})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.conditions.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Answers"], "at a caret: {caret}");
+        assert!(d.conditions_hide(&["Answers".to_string()]), "the text stays hidden");
+    }
+}
+
+/// A condition of that name in the document pasted into stays as it is.
+#[test]
+fn pasted_text_takes_the_condition_the_document_has() {
+    let (mut s, to) = conditional_copy(false, tag_text);
+    s.execute("condition.new", &json!({"name": "Answers"})).unwrap();
+    let own = s.doc().unwrap().doc.conditions.clone();
+    s.execute("text.select", &json!({"story": to.0, "anchor": 1, "focus": 1})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.conditions, own);
+    assert!(d.story(to).unwrap().runs().any(|(_, f)| f.over.conditions == answers()), "the text is under it");
+}

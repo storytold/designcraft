@@ -442,7 +442,8 @@ impl Document {
     /// another definition comes in under a free name, and the pasted references follow it, so the
     /// pasted objects keep their own colours. Text variables come as [`Document::adopt_variables`]
     /// says, and their instances in the pasted text follow them; a document full of variables is an
-    /// error. Returns the names of the paragraph and character styles that came in, whose shortcuts
+    /// error. The conditions of the text and of the adopted styles come as
+    /// [`Document::adopt_conditions`] says. Returns the names of the paragraph and character styles that came in, whose shortcuts
     /// are as `src` had them.
     pub fn adopt_styles_and_swatches(&mut self, src: &Document, items: &[ItemId]) -> Result<AdoptedStyles, crate::DocError> {
         let ids: Vec<ItemId> = items.iter().copied().filter(|id| self.item(*id).is_some()).collect();
@@ -523,17 +524,24 @@ impl Document {
                 if *character { &mut chars } else { &mut paras }.insert(style.clone());
             }
         }
+        let mut conditions = BTreeSet::new();
+        for st in slice.as_deref().into_iter().chain(seen.iter().filter_map(|sid| self.story(*sid))) {
+            condition_names(st, 0, &mut conditions);
+        }
         let adopted = self.adopt_styles(src, paras, chars);
         {
             let styles = self.styles.clone();
             for p in styles.paragraph.iter().filter(|p| adopted.0.contains(&p.name)) {
                 n.para(&mut p.para.clone());
                 n.chars(&mut p.chars.clone());
+                conditions.extend(p.chars.conditions.iter().flatten().cloned());
             }
             for c in styles.character.iter().filter(|c| adopted.1.contains(&c.name)) {
                 n.chars(&mut c.chars.clone());
+                conditions.extend(c.chars.conditions.iter().flatten().cloned());
             }
         }
+        self.adopt_conditions(src, &conditions);
         // The swatches those are built from, from `src`.
         let mut renamed = std::collections::BTreeMap::new();
         let added = self.take_swatches(src, used.into_inner(), &mut renamed);
@@ -576,6 +584,17 @@ impl Document {
             self.refresh_gradient_stops();
         }
         Ok((changed, AdoptedStyles { paragraph: adopted.0, character: adopted.1, swatches: renamed }))
+    }
+
+    /// The conditions `names` that `src` defines and this document does not, with their visibility:
+    /// text under them stays hidden where it is hidden in `src`. A condition whose name this document
+    /// has keeps this document's definition.
+    pub fn adopt_conditions(&mut self, src: &Document, names: &BTreeSet<String>) {
+        for c in &src.conditions {
+            if names.contains(&c.name) && !self.conditions.iter().any(|x| x.name == c.name) {
+                self.conditions.push(c.clone());
+            }
+        }
     }
 
     /// Bring from `src` the swatches that the styles added since `before` name (styles brought
@@ -794,6 +813,22 @@ fn style_names(st: &Story, depth: u32, paras: &mut BTreeSet<String>, chars: &mut
     }
     for note in st.notes.iter().chain(&st.endnotes) {
         style_names(&note.text, depth + 1, paras, chars);
+    }
+}
+
+/// Collect the names of the conditions on the text of `st` and of the texts inside it (table cells,
+/// footnotes, endnotes).
+fn condition_names(st: &Story, depth: u32, names: &mut BTreeSet<String>) {
+    if depth > MAX_ITEM_DEPTH {
+        return;
+    }
+    names.extend(st.chars.iter().flat_map(|r| r.format.over.conditions.iter().flatten().cloned()));
+    names.extend(st.paras.iter().flat_map(|p| p.chars.conditions.iter().flatten().cloned()));
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        condition_names(&c.text, depth + 1, names);
+    }
+    for note in st.notes.iter().chain(&st.endnotes) {
+        condition_names(&note.text, depth + 1, names);
     }
 }
 
