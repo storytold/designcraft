@@ -1181,7 +1181,8 @@ fn caret_edges(galley: &egui::Galley, text: &str, caret: usize) -> (bool, bool) 
 ///
 /// A return typed before a return, or a letter beside the same one, gives the same text at each of these places. The
 /// caret (in bytes, `before` the edit and `after` it) tells which one it was, and with it which paragraph or format the
-/// story copies. `moved` says that the caret went elsewhere between the two, before the edit.
+/// story copies. `moved` says that the caret went elsewhere between the two, before the edit. For an undo or redo of the
+/// field's last change, `before` is where that change left off and there is no `after`.
 fn minimal_edit(old: &str, new: &str, before: Option<usize>, after: Option<usize>, moved: bool) -> Option<(usize, usize, String)> {
     if old == new {
         return None;
@@ -1427,7 +1428,9 @@ mod framework {
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::menu::Menu;
     use craft_ui_widgets::primitives::{TextKey, TextLayout, TextOptions, TextRun, Wrap};
+    use craft_ui_widgets::runtime::commands::EditCommand;
     use craft_ui_widgets::runtime::focus::{FocusRequest, KeepKeys, KeyUse};
+    use craft_ui_widgets::runtime::keys::intents_of;
     use craft_ui_widgets::style::{ComponentStyle, StyleCx, TypeRole};
     use egui::{FontId, Pos2, Rect, Response, Stroke, Vec2, pos2, vec2};
 
@@ -1476,25 +1479,100 @@ mod framework {
         caret: Option<usize>,
     }
 
-    /// Whether this pass moved the caret, by a key or a press of the pointer, before it typed or deleted something. Read
-    /// from the raw input, since a field takes the keys it acts on out of the events. A paste, a cut and an input method's
-    /// commit don't count: the field does those before it reads any key, so the caret has not moved for them.
-    fn moved_before_typing(ctx: &egui::Context) -> bool {
+    /// The last change a field made to its text, kept for the undo or redo that reverses it.
+    #[derive(Clone, Copy)]
+    struct LastChange {
+        /// The byte the change left off at: after what it put in, or where it took text out.
+        end: usize,
+        /// The caret after the pass that made it.
+        caret: Option<usize>,
+        /// It was an undo, so a redo reverses it; an undo reverses any other change.
+        undone: bool,
+    }
+
+    /// Whether the event moves the caret: a key or a press of the pointer.
+    fn moves_caret(event: &egui::Event) -> bool {
         use egui::{Event, Key};
-        let mut moved = false;
-        ctx.input(|i| {
-            i.raw.events.iter().any(|event| {
-                match event {
-                    Event::PointerButton { pressed: true, .. } => moved = true,
-                    Event::Key { key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown, pressed: true, .. } => moved = true,
-                    Event::Key { key: Key::Home | Key::End | Key::PageUp | Key::PageDown, pressed: true, .. } => moved = true,
-                    Event::Key { key: Key::Enter | Key::Backspace | Key::Delete, pressed: true, .. } => return true,
-                    Event::Text(_) => return true,
-                    _ => {}
+        matches!(
+            event,
+            Event::PointerButton { pressed: true, .. }
+                | Event::Key {
+                    key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown,
+                    pressed: true,
+                    ..
                 }
-                false
-            })
-        }) && moved
+        )
+    }
+
+    /// Whether the event types or deletes. A paste, a cut and an input method's commit don't count: the field does those
+    /// before it reads any key, so the caret has not moved for them.
+    fn types(event: &egui::Event) -> bool {
+        use egui::{Event, Key};
+        matches!(event, Event::Text(_) | Event::Key { key: Key::Enter | Key::Backspace | Key::Delete, pressed: true, .. })
+    }
+
+    /// The caret `at` in `text` taken through the moves among `events`, or with `back` to where it was before them.
+    /// `None` when they don't tell: a move other than a plain Left or Right, or right-to-left text, where those go by
+    /// sight.
+    fn step_caret(text: &str, mut at: usize, events: &[egui::Event], back: bool) -> Option<usize> {
+        use egui::{Event, Key};
+        use unicode_bidi::BidiClass;
+        if text.chars().any(|c| matches!(unicode_bidi::bidi_class(c), BidiClass::R | BidiClass::AL)) {
+            return None;
+        }
+        let mut moves: Vec<_> = events.iter().filter(|event| moves_caret(event)).collect();
+        if back {
+            moves.reverse();
+        }
+        for event in moves {
+            let Event::Key { key: key @ (Key::ArrowLeft | Key::ArrowRight), modifiers, .. } = event else { return None };
+            if !modifiers.is_none() {
+                return None;
+            }
+            at = if (*key == Key::ArrowRight) != back {
+                at + text.get(at..)?.chars().next().map_or(0, char::len_utf8)
+            } else {
+                at - text.get(..at)?.chars().next_back().map_or(0, char::len_utf8)
+            };
+        }
+        Some(at)
+    }
+
+    /// What `minimal_edit` reads this pass's change of `old` into `new` by: the caret the edit started from, the caret it
+    /// left, and whether the caret went elsewhere between the two, before the edit. `before` and `after` are the field's
+    /// caret before and after the pass, `events` its raw input, since a field takes the keys it acts on out of the
+    /// events, `history` whether it undid or redid, and `last` the field's last change.
+    fn edit_carets(
+        events: &[egui::Event],
+        (old, new): (&str, &str),
+        before: Option<usize>,
+        after: Option<usize>,
+        (history, last): (Option<bool>, Option<LastChange>),
+    ) -> (Option<usize>, Option<usize>, bool) {
+        if let Some(undo) = history {
+            return match last {
+                // It reverses the last change, which was where that change left off, wherever the caret is now and
+                // whichever caret the field puts back.
+                Some(last) if last.undone != undo => (Some(last.end), None, false),
+                // It goes further back. The caret tells nothing about that once it has moved.
+                _ => (before.filter(|&at| last.is_none_or(|last| last.caret == Some(at))), after, false),
+            };
+        }
+        let Some(first) = events.iter().position(types) else { return (before, after, false) };
+        let (lead, rest) = events.split_at(first);
+        let moved = lead.iter().any(moves_caret);
+        // A move after the typing takes the caret away from where the edit left it.
+        if rest.iter().any(moves_caret) {
+            let start = if moved { before.and_then(|at| step_caret(old, at, lead, false)) } else { before };
+            if let Some(start) = start {
+                let forward = matches!(rest.first(), Some(egui::Event::Key { key: egui::Key::Delete, .. }));
+                return (Some(start), forward.then_some(start), false);
+            }
+            if let Some(end) = after.and_then(|at| step_caret(new, at, rest, true)) {
+                return (before, Some(end), true);
+            }
+        }
+        (before, after, moved)
     }
 
     /// What a field reports: the text's edit, the column width the bar was dragged to in this pass, whether Up (`false`)
@@ -1504,6 +1582,8 @@ mod framework {
         pub(super) edit: EditResponse<String>,
         /// Where the caret was before this pass, in bytes.
         pub(super) caret_before: Option<usize>,
+        /// `Some(true)` when this pass undid in the field, `Some(false)` when it redid.
+        pub(super) history: Option<bool>,
         pub(super) width: Option<f32>,
         pub(super) cross: Option<bool>,
         pub(super) focused: bool,
@@ -1604,6 +1684,7 @@ mod framework {
         /// The byte the caret is put at in this pass, when a focus move lands here.
         caret: Option<usize>,
         caret_before: Option<usize>,
+        history: Option<bool>,
         width: Option<f32>,
         cross: Option<bool>,
     }
@@ -1659,6 +1740,16 @@ mod framework {
         }
 
         fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+            // Looked at here, before the text part takes its commands. The keys and the menu bar both end up as these,
+            // and the pass that runs one has no input that tells.
+            let mut intents = intents_of(cx.ui.ctx(), Some(cx.id), false);
+            while let Some(command) = intents.take_edit() {
+                match command {
+                    EditCommand::Undo => self.history = Some(true),
+                    EditCommand::Redo => self.history = Some(false),
+                    _ => {}
+                }
+            }
             let g = geometry(self.view, cx.content_rect, self.field.indent);
             if let Some(bar) = g.bar {
                 let _ = cx.part(BAR, bar).sense(Sense::DRAG).cursor(CursorIcon::ResizeHorizontal).drag_cursor(CursorIcon::ResizeHorizontal);
@@ -1800,6 +1891,7 @@ mod framework {
             StoryTextOutput {
                 edit: cx.edit_response(),
                 caret_before: self.caret_before,
+                history: self.history,
                 width: self.width,
                 cross: self.cross,
                 focused: cx.is_focused(),
@@ -2113,6 +2205,7 @@ mod framework {
             fill,
             caret,
             caret_before: None,
+            history: None,
             width: None,
             cross: None,
         }
@@ -2138,12 +2231,19 @@ mod framework {
         }
         if changes.edit.is_none()
             && !field.read_only
-            && let Some(edit) = output
-                .edit
-                .value()
-                .and_then(|text| minimal_edit(&field.text, text, output.caret_before, output.edit.caret, moved_before_typing(ui.ctx())))
+            && let Some(text) = output.edit.value()
         {
-            changes.edit = Some(FieldEdit { cell: field.cell, range: field.range.clone(), edit });
+            let id = output.edit.response.id.with("story_editor_last_change");
+            let last = ui.data(|data| data.get_temp::<LastChange>(id));
+            let (before, after, moved) = ui.input(|input| {
+                let history = (output.history, last);
+                edit_carets(&input.raw.events, (&field.text, text), output.caret_before, output.edit.caret, history)
+            });
+            if let Some(edit) = minimal_edit(&field.text, text, before, after, moved) {
+                let change = LastChange { end: edit.0 + edit.2.len(), caret: output.edit.caret, undone: output.history == Some(true) };
+                ui.data_mut(|data| data.insert_temp(id, change));
+                changes.edit = Some(FieldEdit { cell: field.cell, range: field.range.clone(), edit });
+            }
         }
     }
 
@@ -3087,6 +3187,85 @@ mod framework_tests {
             assert_eq!(st.text, "Calll\nlast");
             let bold: Vec<bool> = (0..5).map(|i| st.format_after(i).over.font_style.as_deref() == Some("Bold")).collect();
             assert_eq!(bold, [false, false, true, true, false], "in one pass: {together}");
+        }
+    }
+
+    /// Which of the first `count` characters of the story are bold.
+    fn bold(h: &Window, count: usize) -> Vec<bool> {
+        let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+        (0..count).map(|i| st.format_after(i).over.font_style.as_deref() == Some("Bold")).collect()
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// Undo and redo take out and put back the letter that was typed or deleted, not the same letter beside it, also
+    /// after the caret has moved and when the field puts back a caret from further back.
+    #[test]
+    fn undo_and_redo_after_a_caret_move_change_the_right_letter() {
+        let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+        // The caret rests at `rest`, goes on to `at` and types an l or deletes there, then moves left and undoes.
+        for (rest, at, edit, typed) in
+            [(4, 4, None, "Calll"), (2, 4, None, "Calll"), (4, 4, Some(Key::Backspace), "Cal"), (3, 3, Some(Key::Delete), "Cal")]
+        {
+            let mut h = open_two_styles();
+            for _ in 0..rest {
+                key(&mut h, Key::ArrowRight);
+            }
+            steps(&mut h, 40);
+            for _ in rest..at {
+                key(&mut h, Key::ArrowRight);
+            }
+            match edit {
+                Some(edit) => key(&mut h, edit),
+                None => {
+                    h.input_mut().events.push(press(Key::L, Modifiers::NONE));
+                    event(&mut h, Event::Text("l".into()));
+                }
+            }
+            steps(&mut h, 2);
+            assert_eq!(story_text(&h), format!("{typed}\nlast"));
+            let changed = bold(&h, typed.len());
+            for _ in 0..2 {
+                key(&mut h, Key::ArrowLeft);
+            }
+            steps(&mut h, 2);
+            event(&mut h, press(Key::Z, Modifiers::COMMAND));
+            steps(&mut h, 3);
+            assert_eq!(story_text(&h), "Call\nlast", "{edit:?} from {rest}");
+            // A deleted letter comes back looking like the one before it, the bold l.
+            assert_eq!(bold(&h, 4), [false, false, true, edit.is_some()], "undo of {edit:?} from {rest}");
+            event(&mut h, press(Key::Z, redo));
+            steps(&mut h, 3);
+            assert_eq!(story_text(&h), format!("{typed}\nlast"), "{edit:?} from {rest}");
+            assert_eq!(bold(&h, typed.len()), changed, "redo of {edit:?} from {rest}");
+        }
+    }
+
+    /// The caret moved, a letter typed or deleted, and the caret moved on, all in one pass: the story changes where the
+    /// caret was at the time.
+    #[test]
+    fn a_caret_move_after_the_edit_in_the_same_pass_keeps_its_place() {
+        let key_press = |key: Key| press(key, Modifiers::NONE);
+        let (left, right) = (key_press(Key::ArrowLeft), key_press(Key::ArrowRight));
+        let letter = [key_press(Key::L), Event::Text("l".into())];
+        // From byte 2, before the bold l.
+        for (events, text, expected) in [
+            (vec![right.clone(), letter[0].clone(), letter[1].clone(), left.clone(), left.clone()], "Calll", vec![false, false, true, true, false]),
+            (vec![key_press(Key::End), letter[0].clone(), letter[1].clone(), left.clone()], "Calll", vec![false, false, true, false, false]),
+            (vec![right.clone(), key_press(Key::Backspace), right.clone()], "Cal", vec![false, false, false]),
+            (vec![key_press(Key::Delete), left.clone()], "Cal", vec![false, false, false]),
+        ] {
+            let mut h = open_two_styles();
+            for _ in 0..2 {
+                key(&mut h, Key::ArrowRight);
+            }
+            steps(&mut h, 2);
+            h.input_mut().events.extend(events.clone());
+            steps(&mut h, 3);
+            assert_eq!(story_text(&h), format!("{text}\nlast"), "{events:?}");
+            assert_eq!(bold(&h, text.len()), expected, "{events:?}");
         }
     }
 
