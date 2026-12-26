@@ -101,7 +101,7 @@ in the Swatches panel menu with one image selected. Cancel keeps the document un
 ## PDF/X validation
 
 `designcraft-cli validate-pdf FILE.pdf` uses the document's declared PDF/X standard. Use
-`--standard x4` or `--standard x1a` to select a check explicitly. The JSON report includes
+`--standard x4`, `--standard x1a` or `--standard x3` to select a check explicitly. The JSON report includes
 `standard`, `valid`, `issues` and `warnings`. With automatic selection, an unreadable PDF or a
 missing or unsupported declaration produces `standard: null`, `valid: false` and an issue
 explaining why no check ran. These cases and failed checks exit non-zero.
@@ -112,6 +112,11 @@ output intent, and unembedded fonts drawing visible text (including placed PDF f
 mode 3 (invisible OCR text) is exempt from the font-embedding check. PDF/X-4 export reports these
 issues as warnings; it does not embed or outline placed fonts. These checks are not a complete
 external PDF/X certification.
+
+PDF/X-3:2002 checks are PDF/X-1a's with PDF 1.3 (no JBIG2 or JPEG 2000 images) and PDF/X-3's
+identification. They also report ICC-tagged color, which the standard allows and DesignCraft's
+export never writes. As in PDF/X-1a, the output intent names a registered printing condition, such
+as the default Coated FOGRA39, without a profile; any other destination's ICC v2 profile is embedded.
 
 ## Data merge
 

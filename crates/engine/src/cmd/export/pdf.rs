@@ -162,7 +162,7 @@ pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfO
         _ => Marks::NONE,
     };
     let standard = match str_param(p, "standard") {
-        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
+        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, x3, a2b)")))?,
         None => Standard::None,
     };
     let created = match p.get("created") {
@@ -345,18 +345,18 @@ pub(crate) fn print_pdf(
     opts: &PdfOptions,
     ppi: Option<f64>,
 ) -> Result<designcraft_pdf::ExportReport> {
-    // PDF/X-1a: craft-prepress flattens the PDF in its inks; `ppi` sets its resolution.
-    let x1a = opts.standard == Standard::PdfX1a;
+    // PDF/X-1a and PDF/X-3: craft-prepress flattens the PDF in its inks; `ppi` sets its resolution.
+    let in_inks = opts.standard.flattens_in_inks();
     let mut opts = opts.clone();
-    if x1a {
+    if in_inks {
         opts.flatten_dpi = ppi.unwrap_or(300.0) as f32;
     }
-    let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
+    let flattened = if in_inks { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
     let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
-    let shadows = if x1a { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
+    let shadows = if in_inks { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
     let (fx_doc, fx_count) = rasterize_effects(base2, cache, &shadows);
     let interactive_fx = interactive_effects_kept(base2, &shadows);
     let undecodable = if fx_count > 0 { undecodable_in_effects(base2, &shadows) } else { Vec::new() };
@@ -451,16 +451,24 @@ pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_co
             None => r.warnings.push("page timings couldn't be set".into()),
         }
     }
-    // Page transitions (each spread's first page holds them).
+    // Page transitions (each spread's first page holds them). Several kinds are newer than PDF 1.3,
+    // and a print file shows none.
     let trans: Vec<Option<designcraft_doc::PageTransition>> =
         spreads.into_iter().map(|si| doc.spreads.get(si).and_then(|sp| sp.pages.first()).and_then(|pg| pg.transition)).collect();
-    if trans.iter().any(Option::is_some) {
+    if writes_pdf_1_3(p) && trans.iter().any(Option::is_some) {
+        r.warnings.push("page transitions were left out: PDF/X-3 is a print file".into());
+    } else if trans.iter().any(Option::is_some) {
         match designcraft_pdf::add_transitions(&r.bytes, &trans) {
             Some(b) => r.bytes = b,
             None => r.warnings.push("page transitions couldn't be added to this PDF".into()),
         }
     }
     Ok(r)
+}
+
+/// Whether `p` asks for PDF/X-3:2002, whose PDF 1.3 nothing added to the finished file may exceed.
+fn writes_pdf_1_3(p: &Value) -> bool {
+    str_param(p, "standard").and_then(Standard::parse) == Some(Standard::PdfX3)
 }
 
 /// The catalog entries of the interactive view options in `p` (page mode and layout) and the
@@ -480,6 +488,10 @@ fn view_options(id: &str, p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("twoUpContinuous") => cat.push_str("/PageLayout/TwoColumnRight"),
         Some(o) => return Err(bad(id, format!("unknown pageLayout `{o}`"))),
         None => {}
+    }
+    // The one layout family newer than the file: two single pages came with PDF 1.5.
+    if writes_pdf_1_3(p) && cat.contains("/PageLayout/TwoPage") {
+        return Err(bad(id, "PDF/X-3:2002 is PDF 1.3, which has no `twoUp` or `twoUpCover` page layout (use single, continuous or twoUpContinuous)"));
     }
     // The first page opens with this view (pages are objects in order, so refer by index 0).
     let dest = match str_param(p, "view") {

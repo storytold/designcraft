@@ -52,16 +52,19 @@ fn validate_pdf(a: &ValidatePdfArgs, io: &mut Io) -> Result<(), CliError> {
     let standard: Result<designcraft_pdf::Standard, String> = match a.standard {
         Some(PdfStandard::X4) => Ok(designcraft_pdf::Standard::PdfX4),
         Some(PdfStandard::X1a) => Ok(designcraft_pdf::Standard::PdfX1a),
+        Some(PdfStandard::X3) => Ok(designcraft_pdf::Standard::PdfX3),
         None => match designcraft_pdf::pdfx_version(&bytes) {
             Ok(Some(version)) if version == "PDF/X-1:2003" => Ok(designcraft_pdf::Standard::PdfX1a),
+            Ok(Some(version)) if version == "PDF/X-3:2002" => Ok(designcraft_pdf::Standard::PdfX3),
             Ok(Some(version)) if version == "PDF/X-4" => Ok(designcraft_pdf::Standard::PdfX4),
             Ok(Some(version)) => Err(format!("unsupported PDF/X declaration: {version:?}")),
-            Ok(None) => Err("no PDF/X standard declared; use --standard x4 or x1a to select a check".into()),
+            Ok(None) => Err("no PDF/X standard declared; use --standard x4, x1a or x3 to select a check".into()),
             Err(error) => Err(error.into()),
         },
     };
     let (name, issues) = match standard {
         Ok(designcraft_pdf::Standard::PdfX1a) => (Some("PDF/X-1a:2003"), designcraft_pdf::check_pdfx1a(&bytes)),
+        Ok(designcraft_pdf::Standard::PdfX3) => (Some("PDF/X-3:2002"), designcraft_pdf::check_pdfx3(&bytes)),
         Ok(_) => (Some("PDF/X-4"), designcraft_pdf::check_pdfx4(&bytes)),
         Err(issue) => (None, vec![issue]),
     };
