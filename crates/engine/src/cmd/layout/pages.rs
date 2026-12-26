@@ -1102,6 +1102,49 @@ mod move_pages_tests {
     }
 
     #[test]
+    fn duplicate_spread_gives_the_transition_and_rotation_to_the_copy_that_starts_a_spread_after_every_move() {
+        // Every facing document of 3 to 6 pages, every spread, at the end or after it, with or
+        // without a move to each page: the copy that starts its spread once every page has moved
+        // holds the source spread's transition and rotation, and no other copy holds any.
+        for pages in 3..=6usize {
+            let spreads = pages / 2 + 1;
+            for spread in 0..spreads {
+                for at_end in [false, true] {
+                    for to in std::iter::once(None).chain((0..=pages).map(Some)) {
+                        let mut s = Session::new();
+                        s.execute("file.new", &json!({"pages": pages})).unwrap();
+                        s.execute("page.transition", &json!({"spread": spread, "kind": "wipe"})).unwrap();
+                        s.execute("layout.rotateSpreadView", &json!({"spread": spread, "angle": 90})).unwrap();
+                        let d = &s.doc().unwrap().doc;
+                        let source = &d.spreads[spread].pages[0];
+                        let want = (source.transition, source.view_rotation);
+                        let before: Vec<_> = d.pages().map(|(_, _, pg)| pg.id).collect();
+                        let mut p = json!({"spread": spread, "atEnd": at_end});
+                        if let Some(to) = to {
+                            p["to"] = json!(to);
+                        }
+                        if s.execute("layout.pages.duplicateSpread", &p).is_err() {
+                            continue;
+                        }
+                        let case = format!("{pages} pages, spread {spread}, atEnd {at_end}, to {to:?}");
+                        let d = &s.doc().unwrap().doc;
+                        for sp in &d.spreads {
+                            for (pi, pg) in sp.pages.iter().enumerate().filter(|(_, pg)| !before.contains(&pg.id)) {
+                                let got = (pg.transition, pg.view_rotation);
+                                if pi == 0 {
+                                    assert_eq!(got, want, "{case}: a copy that starts its spread");
+                                } else {
+                                    assert_eq!(got, (None, 0), "{case}: a copy that does not start its spread");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn doc_state_shares_and_bounds_removed_page_tracking() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
