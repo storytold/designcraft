@@ -75,6 +75,11 @@ mod presets;
 mod print;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print::job_options as print_job_options;
+/// The print path's handshake for tests in the app's crates (`testing` feature).
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+pub use print::testing as print_testing;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use print::{PrintJob, start_dialog_print};
 mod qr;
 pub mod reference;
 mod rulers;
@@ -112,6 +117,7 @@ pub(crate) enum SuccessPasses {
     IfDocumentChanged(fn(&Session, &Value) -> Option<Value>),
 }
 
+#[derive(Clone)]
 pub struct CommandSpec {
     pub id: &'static str,
     pub label: &'static str,

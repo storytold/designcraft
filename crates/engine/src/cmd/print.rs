@@ -1,5 +1,12 @@
 //! File › Print: the pages go to a printer through the system print spooler (craft-print), as PDF.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "testing")))]
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
 use super::str_param;
@@ -253,7 +260,114 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
         Err(bad("file.print", "printing isn't available on the web: export a PDF and print it"))
     }
     #[cfg(not(target_arch = "wasm32"))]
-    print_with(s, p, craft_print::submit)
+    print_with(s, p, spool_submit)
+}
+
+/// A desktop Print dialog submission; scripts and control never see this handle.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PrintJob {
+    state: Mutex<PrintState>,
+    /// Signals that the submission has returned, so a caller that must not drop it with the process
+    /// (a quit) waits for it instead of polling ([`PrintJob::wait`]).
+    done: Condvar,
+}
+
+/// The id the next print starts with: unique in this process, so one job's answer is never taken
+/// for another's.
+#[cfg(not(target_arch = "wasm32"))]
+static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct PrintState {
+    /// Scopes the dialog's result to the job that it started.
+    id: u64,
+    /// The jobs the caller prepared, and how many of them reached the spooler.
+    total: usize,
+    sent: usize,
+    /// Printer and page count for the dialog's terminal status.
+    printer: Option<String>,
+    pages: usize,
+    /// The submission has returned; `error` says why it was refused.
+    finished: bool,
+    error: Option<String>,
+}
+
+/// A print ready to send: what `file.print` answers for it, and each job's PDF and settings in the
+/// order they are sent (none at all for a dry run, which sends nothing).
+#[cfg(not(target_arch = "wasm32"))]
+struct Prepared {
+    result: Value,
+    ready: Vec<(Vec<u8>, craft_print::Job)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PrintJob {
+    /// Send `ready` from a thread of its own.
+    fn start(
+        ready: Vec<(Vec<u8>, craft_print::Job)>,
+        printer: Option<String>,
+        pages: usize,
+        mut submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error> + Send + 'static,
+    ) -> Result<Arc<Self>> {
+        let state = PrintState { id: NEXT_JOB.fetch_add(1, Ordering::Relaxed), total: ready.len(), printer, pages, ..PrintState::default() };
+        let job = Arc::new(Self { state: Mutex::new(state), done: Condvar::new() });
+        let worker = Arc::clone(&job);
+        let _thread = std::thread::Builder::new()
+            .name("designcraft-print".into())
+            .spawn(move || {
+                let (_, error) = send_all(&ready, &mut submit, |sent| worker.lock().sent = sent);
+                {
+                    let mut state = worker.lock();
+                    state.error = error.map(|e| submission_error(state.sent, state.total, e));
+                    state.finished = true;
+                }
+                // Whoever waits to leave (a quit) learns here that the spooler has the pages.
+                worker.done.notify_all();
+            })
+            .map_err(|e| bad("file.print", format!("the print job could not be started: {e}")))?;
+        Ok(job)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, PrintState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The private Print dialog job ID.
+    pub(crate) fn id(&self) -> u64 {
+        self.lock().id
+    }
+
+    /// The submission has not returned yet.
+    pub(crate) fn running(&self) -> bool {
+        !self.lock().finished
+    }
+
+    /// Wait up to `timeout` for the submission to return: `true` when it has (the spooler took the
+    /// pages, or refused them), `false` when it is still sending.
+    ///
+    /// There is no join point otherwise: the worker is a detached thread, so a process that quits
+    /// while it is inside `craft_print::submit` drops the in-process submission, the driver's own
+    /// dialog with it, and leaves the spooler a job it may hold truncated (#3819). A quit calls this
+    /// so the pages are the spooler's before the process goes.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn wait(&self, timeout: Duration) -> bool {
+        let start = Instant::now();
+        let mut state = self.lock();
+        loop {
+            if state.finished {
+                return true;
+            }
+            let left = timeout.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            state = match self.done.wait_timeout(state, left) {
+                Ok((state, _)) => state,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -277,6 +391,7 @@ fn print_with(
     print_with_backend(s, p, craft_print::backend(), submit)
 }
 
+/// Synchronous `file.print` for scripts, CLI and control, with the original receipt shape.
 #[cfg(not(target_arch = "wasm32"))]
 fn print_with_backend(
     s: &mut Session,
@@ -284,8 +399,82 @@ fn print_with_backend(
     backend: Option<craft_print::Backend>,
     mut submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>,
 ) -> Result<Value> {
+    let Prepared { mut result, ready } = prepare(s, p, backend)?;
+    let total = ready.len();
+    let mut submissions = Vec::new();
+    for (pdf, job) in &ready {
+        match submit(pdf, job) {
+            Ok(receipt) => submissions.push(json!({"title": job.title, "receipt": receipt})),
+            Err(e) => return Err(bad("file.print", submission_error(submissions.len(), total, e.to_string()))),
+        }
+    }
+    result["submissions"] = json!(submissions);
+    Ok(result)
+}
+
+/// The Print dialog alone can ask for deferred spooler submission, through Rust, not JSON.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn start_dialog_print(s: &mut Session, p: &Value) -> Result<Value> {
+    print_in_background(s, p, craft_print::backend(), spool_submit)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn print_in_background(
+    s: &mut Session,
+    p: &Value,
+    backend: Option<craft_print::Backend>,
+    submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error> + Send + 'static,
+) -> Result<Value> {
+    let Prepared { result, ready } = prepare(s, p, backend)?;
+    if ready.is_empty() {
+        return Ok(result);
+    }
+    let printer = result["printer"].as_str().map(str::to_string);
+    let pages = result["pages"].as_u64().unwrap_or(0) as usize;
+    let job = PrintJob::start(ready, printer, pages, submit)?;
+    let mut out = result;
+    out["pending"] = json!(true);
+    // The dialog reads only this job's answer.
+    out["id"] = json!(job.id());
+    s.print_job = Some(job);
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Session {
+    /// Read the Print dialog's private submission state. Only the matching dialog can retire it.
+    pub fn dialog_print_progress(&mut self, id: u64) -> Option<Value> {
+        let job = self.print_job.as_ref()?;
+        let (finished, progress) = {
+            let state = job.lock();
+            if state.id != id {
+                return None;
+            }
+            (
+                state.finished,
+                json!({
+                    "id": id, "pending": !state.finished, "sent": state.sent, "total": state.total,
+                    "pages": state.pages, "printer": state.printer, "error": state.error,
+                }),
+            )
+        };
+        if finished {
+            self.print_job = None;
+        }
+        Some(progress)
+    }
+}
+
+/// Validate what `file.print` was given and export every job's PDF: the part of a print that must
+/// happen before anything is sent, so a setting it refuses sends nothing.
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare(s: &mut Session, p: &Value, backend: Option<craft_print::Backend>) -> Result<Prepared> {
     #[cfg(windows)]
     let driver_settings = s.active_mut().and_then(|active| active.staged_print_driver_settings.0.take());
+    let dry = dry_run(p);
+    if !dry {
+        refuse_while_printing(s)?;
+    }
     // After the staged settings are taken, so a refused `preset` consumes them too.
     let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
     let d = &s.doc()?.doc;
@@ -318,7 +507,6 @@ fn print_with_backend(
             }
         }
     };
-    let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let mut out = Value::Null;
     let (mut total_pages, mut total_bytes) = (0usize, 0usize);
     let (mut titles, mut warnings) = (Vec::new(), Vec::<String>::new());
@@ -351,27 +539,169 @@ fn print_with_backend(
         titles.push(title);
         ready.push((pdf.bytes, job));
     }
-    let mut submissions = Vec::new();
-    if !dry {
-        for (pdf, job) in &ready {
-            match submit(pdf, job) {
-                Ok(receipt) => submissions.push(json!({"title": job.title, "receipt": receipt})),
-                Err(error) if submissions.is_empty() => return Err(bad("file.print", error.to_string())),
-                Err(error) => {
-                    return Err(bad(
-                        "file.print",
-                        format!("The spooler acknowledged {} of {} jobs before an error: {error}", submissions.len(), ready.len()),
-                    ));
-                }
-            }
-        }
-    }
     out["pages"] = json!(total_pages);
     out["bytes"] = json!(total_bytes);
     out["warnings"] = json!(warnings);
     out["jobs"] = json!(titles);
-    out["submissions"] = json!(submissions);
-    Ok(out)
+    out["submissions"] = json!([]);
+    if dry {
+        // The PDFs were exported for what the answer reports; a dry run sends no job.
+        ready.clear();
+    }
+    Ok(Prepared { result: out, ready })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dry_run(p: &Value) -> bool {
+    p.get("dryRun").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Refuse a print while another one holds the slot: while it sends — the two would take each other's
+/// OK clicks in the driver's dialog, and the spooler would get both as one indistinguishable pair —
+/// and while it has finished but nobody has read its answer, which the print that replaced it would
+/// report as its own (#3819).
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_while_printing(s: &Session) -> Result<()> {
+    let Some(job) = s.print_job.as_ref() else { return Ok(()) };
+    if job.running() {
+        return Err(bad("file.print", "a print job is already running"));
+    }
+    let id = job.id();
+    Err(bad("file.print", format!("print job {id} has finished; its result is still being reported")))
+}
+
+/// Hand each PDF to the spooler in order, reporting progress after each success and stopping at the first refusal.
+#[cfg(not(target_arch = "wasm32"))]
+fn send_all(
+    ready: &[(Vec<u8>, craft_print::Job)],
+    submit: &mut impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>,
+    mut progress: impl FnMut(usize),
+) -> (Vec<Value>, Option<String>) {
+    let mut submitted = Vec::new();
+    for (pdf, job) in ready {
+        // A panic in the spooler binding is this print's failure, not the caller's: it is reported
+        // as the job's error, so nothing here waits on a dialog that stopped.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| submit(pdf, job)));
+        match outcome {
+            Ok(Ok(receipt)) => {
+                submitted.push(json!({"title": job.title, "receipt": receipt}));
+                progress(submitted.len());
+            }
+            Ok(Err(e)) => return (submitted, Some(e.to_string())),
+            Err(payload) => return (submitted, Some(crate::guard::panic_message(payload.as_ref()))),
+        }
+    }
+    (submitted, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn submission_error(sent: usize, total: usize, error: String) -> String {
+    if sent == 0 { error } else { format!("The spooler acknowledged {sent} of {total} jobs before an error: {error}") }
+}
+
+/// The system spooler's submission, or the one a test holds (see `testing`, which the app's own
+/// tests use through the `testing` feature).
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "testing")))]
+fn spool_submit(pdf: &[u8], job: &craft_print::Job) -> std::result::Result<String, craft_print::Error> {
+    testing::submit_or_real(pdf, job, craft_print::submit)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "testing"))))]
+fn spool_submit(pdf: &[u8], job: &craft_print::Job) -> std::result::Result<String, craft_print::Error> {
+    craft_print::submit(pdf, job)
+}
+
+/// Handshakes for tests of the print path, in this crate and — with the `testing` feature — in the
+/// app's: hold the next submission where it runs (on the print's own thread), so a test can drive
+/// the interface while the spooler is still "sending", without printing anything.
+#[cfg(all(any(test, feature = "testing"), not(target_arch = "wasm32")))]
+pub mod testing {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::thread::ThreadId;
+
+    use craft_print::{Error, Job};
+
+    static GATE: Mutex<Option<Gate>> = Mutex::new(None);
+
+    struct Gate {
+        holder: ThreadId,
+        entered: Sender<()>,
+        go: Receiver<()>,
+        ran_here: Arc<AtomicBool>,
+    }
+
+    /// The tests that hold the one gate take this first, so two never hold it at once (cargo runs a
+    /// binary's tests on several threads).
+    pub fn serialize() -> std::sync::MutexGuard<'static, ()> {
+        static TESTS: Mutex<()> = Mutex::new(());
+        TESTS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next submission, held at its start until this is released or dropped.
+    pub struct HeldPrint {
+        entered: Receiver<()>,
+        go: Option<Sender<()>>,
+        ran_here: Arc<AtomicBool>,
+    }
+
+    /// Hold the next submission: it waits before it reaches the spooler, so no printer is asked for
+    /// anything, and [`HeldPrint::release`] lets it answer as a spooler that took the job does.
+    pub fn hold_next_print() -> HeldPrint {
+        let (entered, entered_rx) = std::sync::mpsc::channel();
+        let (go, go_rx) = std::sync::mpsc::channel();
+        let ran_here = Arc::new(AtomicBool::new(false));
+        let gate = Gate { holder: std::thread::current().id(), entered, go: go_rx, ran_here: Arc::clone(&ran_here) };
+        *GATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(gate);
+        HeldPrint { entered: entered_rx, go: Some(go), ran_here }
+    }
+
+    impl HeldPrint {
+        /// The held submission ran on the thread that asked for it: the interface thread, which is
+        /// the bug this seam exists to catch.
+        pub fn ran_here(&self) -> bool {
+            self.ran_here.load(Ordering::SeqCst)
+        }
+
+        /// Wait (bounded) until the submission has reached the gate: `false` when it never started, so a
+        /// test fails with a message instead of hanging the suite.
+        pub fn wait_until_held(&self) -> bool {
+            self.entered.recv_timeout(std::time::Duration::from_secs(20)).is_ok()
+        }
+
+        /// Let the held submission go on.
+        pub fn release(mut self) {
+            if let Some(go) = self.go.take() {
+                let _ = go.send(());
+            }
+        }
+    }
+
+    impl Drop for HeldPrint {
+        fn drop(&mut self) {
+            // A gate no print reached is removed, so it cannot hold a later test's print.
+            let mut slot = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.as_ref().is_some_and(|gate| Arc::ptr_eq(&gate.ran_here, &self.ran_here)) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// The submission `file.print` makes: the held one when a test holds it, otherwise `real`.
+    pub fn submit_or_real(pdf: &[u8], job: &Job, real: impl FnOnce(&[u8], &Job) -> Result<String, Error>) -> Result<String, Error> {
+        let Some(Gate { holder, entered, go, ran_here }) = GATE.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+            return real(pdf, job);
+        };
+        let same_thread = std::thread::current().id() == holder;
+        ran_here.store(same_thread, Ordering::SeqCst);
+        let _ = entered.send(());
+        // Let the test fail rather than deadlocking if the UI itself reaches the spooler.
+        if !same_thread {
+            let _ = go.recv_timeout(std::time::Duration::from_secs(30));
+        }
+        Ok("request id is held-1".into())
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -548,16 +878,74 @@ mod tests {
             json!({"driverOptions": {"media": "A4"}}),
             json!({"driverOptions": {"InputSlot": "Tray1", "inputslot": "Tray2"}}),
         ] {
+            let mut attempted = false;
             let res = print_with_backend(&mut s, &bad_params, Some(craft_print::Backend::Cups), |_, _| {
-                panic!("invalid params must not spool: {bad_params}")
+                attempted = true;
+                Ok("unexpected".into())
             });
             assert!(res.is_err(), "expected error for {bad_params}");
+            assert!(!attempted, "invalid params reached the spooler: {bad_params}");
         }
         assert!(s.execute("file.printerOptions", &json!({})).is_err());
         assert!(s.execute("file.printerOptions", &json!({"printer": "  "})).is_err());
         let opts = s.execute("file.printerOptions", &json!({"printer": "NoSuchPrinter_Test"})).unwrap();
         assert_eq!(opts["printer"], "NoSuchPrinter_Test");
         assert!(opts["options"].is_array());
+    }
+
+    #[test]
+    fn script_print_is_synchronous_and_has_no_background_command() {
+        let _serial = testing::serialize();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let held = testing::hold_next_print();
+        let plan = [crate::script::Step { command: "file.print".into(), params: json!({"printer": "Office"}) }];
+        let report = s.run_script(&plan);
+        assert!(report.failed.is_none(), "{:?}", report.failed);
+        assert!(held.wait_until_held() && held.ran_here(), "script submission ran to completion on its caller");
+        assert_eq!(report.results[0]["submissions"][0]["receipt"], "request id is held-1");
+        assert!(report.results[0].get("pending").is_none());
+        assert!(s.print_job.is_none());
+        assert!(crate::find_command("file.printProgress").is_none());
+        assert!(crate::check_params("file.print", &json!({"background": true})).is_err());
+    }
+
+    #[test]
+    fn dialog_print_reports_the_first_job_while_the_second_is_held_then_refused() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let (entered, wait) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let mut sent = 0;
+        let ready = ["First", "Second"]
+            .into_iter()
+            .map(|title| (vec![], build_job("file.print", &json!({"printer": "Office"}), title.into(), craft_print::backend()).unwrap()))
+            .collect();
+        let job = PrintJob::start(ready, Some("Office".into()), 2, move |_, _| {
+            sent += 1;
+            if sent == 1 {
+                return Ok("first".into());
+            }
+            let _ = entered.send(());
+            let _ = held.recv_timeout(Duration::from_secs(10));
+            Err(craft_print::Error::Spool("printer offline".into()))
+        })
+        .unwrap();
+        let id = job.id();
+        s.print_job = Some(Arc::clone(&job));
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(s.dialog_print_progress(id + 1).is_none());
+        let pending = s.dialog_print_progress(id).unwrap();
+        assert_eq!(pending["pending"], true);
+        assert_eq!(pending["sent"], 1);
+        let conflict = print_with(&mut s, &json!({}), |_, _| panic!("a new job must not be sent yet")).unwrap_err();
+        assert!(conflict.to_string().contains("already running"));
+        release.send(()).unwrap();
+        assert!(job.wait(Duration::from_secs(10)));
+        let failed = s.dialog_print_progress(id).unwrap();
+        assert_eq!(failed["sent"], 1);
+        assert!(failed["error"].as_str().unwrap().contains("acknowledged 1 of 2 jobs"));
+        assert!(s.dialog_print_progress(id).is_none());
     }
 
     #[test]

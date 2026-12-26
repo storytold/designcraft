@@ -19,6 +19,23 @@ impl DesignApp {
             ctx.request_repaint();
             return;
         }
+        // A normal close must not kill the in-process spooler dialog. Do not replay this
+        // request automatically: after finishing or cancelling the print, the user closes again.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.quit_without_asking && (close_requested || self.close_requested_pending || self.quit_requested) {
+            if self.session.print_in_flight() {
+                self.quit_requested = false;
+                self.close_requested_pending = false;
+                if close_requested {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                self.status(crate::i18n::tr(&self.ui.language, "Finish or cancel printing before quitting."));
+                ctx.request_repaint();
+                return;
+            }
+            // The worker can finish after the frame's regular poll but before this close request.
+            self.poll_print(ctx);
+        }
         let replay_close = std::mem::take(&mut self.close_requested_pending);
         if std::mem::take(&mut self.quit_requested) || replay_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

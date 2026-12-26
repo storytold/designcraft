@@ -300,8 +300,9 @@ fn activate_checked(app: &mut DesignApp, d: &Dialog) -> Result<(), String> {
 /// The output check's answer: Update and Continue or Continue Anyway confirm the held output
 /// dialog again, past this check; Cancel (the default button) shows it again as it was. The
 /// output runs inside the automation roots of an agent that answers, else inside those the dialog
-/// was confirmed in before.
-pub(crate) fn confirm_output(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+/// was confirmed in before. A held print continues as this answer was given: from the window in
+/// the background, so a driver's save dialog doesn't freeze it; otherwise to its terminal receipt.
+pub(super) fn confirm_output(app: &mut DesignApp, d: Dialog, print_mode: super::PrintConfirmation) -> Result<Value, String> {
     let Some(HeldOutput { dialog: held, asker }) = app.link_open.held_output.take() else { return Ok(Value::Null) };
     let chosen = d.s("action");
     if chosen != "update" && chosen != "continue" {
@@ -309,11 +310,11 @@ pub(crate) fn confirm_output(app: &mut DesignApp, d: Dialog) -> Result<Value, St
         return Ok(Value::Null);
     }
     let roots = designcraft_engine::file_access::current().or(asker);
-    designcraft_engine::file_access::confine(roots.as_ref(), || output_held(app, &d, held, &chosen))
+    designcraft_engine::file_access::confine(roots.as_ref(), || output_held(app, &d, held, &chosen, print_mode))
 }
 
 /// Confirms the output dialog `held` past the check `d`, after its update when `chosen` asks for it.
-fn output_held(app: &mut DesignApp, d: &Dialog, mut held: Dialog, chosen: &str) -> Result<Value, String> {
+fn output_held(app: &mut DesignApp, d: &Dialog, mut held: Dialog, chosen: &str, print_mode: super::PrintConfirmation) -> Result<Value, String> {
     // The output is of the document the check was about, made active again if another one is
     // (closed meanwhile: nothing is output).
     if let Err(e) = activate_checked(app, d) {
@@ -330,7 +331,7 @@ fn output_held(app: &mut DesignApp, d: &Dialog, mut held: Dialog, chosen: &str) 
     }
     held.fields.insert(CHECKED.into(), json!(true));
     app.ui.dialog = Some(held);
-    let result = super::confirm(app);
+    let result = super::confirm_with_print_mode(app, print_mode);
     // An output dialog its confirm kept open to be fixed is checked again at its next OK.
     if let Some(d) = app.ui.dialog.as_mut() {
         d.fields.remove(CHECKED);

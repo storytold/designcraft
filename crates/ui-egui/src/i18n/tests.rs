@@ -531,6 +531,7 @@ fn interface_strings() -> HashSet<&'static str> {
         "Relinked {count}",
         "Sent {count} page(s) to {printer}",
         "the default printer",
+        "Finish or cancel printing before quitting.",
         "{name}: import cancelled while a dialog is open; choose the file again",
         "{name}: {count} step(s) done",
     ]);

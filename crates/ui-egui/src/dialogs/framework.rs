@@ -448,7 +448,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     };
     match result {
         Some(true) => {
-            let _ = super::confirm(app);
+            let _ = super::confirm_from_window(app);
         }
         Some(false) => super::cancel(app),
         None => {}
