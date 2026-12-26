@@ -874,9 +874,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let p = p.clone();
                 s.edit(|d, _| {
                     let mut taken: Vec<String> =
-                        d.all_items().into_iter().filter_map(|i| d.item(i)?.form_field.as_ref().map(|f| f.name.clone())).collect();
+                        d.placed_items().into_iter().filter_map(|it| it.form_field.as_ref().map(|f| f.name.clone())).collect();
                     for (k, id) in ids.iter().enumerate() {
-                        let Some(it) = d.item_mut(*id) else { continue };
+                        let Some(it) = find_item(d, *id) else { continue };
                         let mut f = it.form_field.clone().unwrap_or(designcraft_doc::FormField {
                             kind,
                             name: String::new(),
@@ -922,7 +922,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             f.font_size = v.max(0.0);
                         }
                         // A button's events stay: they become the field's.
-                        it.form_field = Some(f);
+                        d.update_placed_items(|it| it.id == *id, |it| it.form_field = Some(f.clone()));
                     }
                     Ok(json!({"fields": ids.len()}))
                 })
@@ -938,12 +938,13 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let ids = targets(s, p)?;
                 s.edit(|d, _| {
-                    for id in &ids {
-                        if let Some(it) = d.item_mut(*id) {
+                    d.update_placed_items(
+                        |it| ids.contains(&it.id),
+                        |it| {
                             it.form_field = None;
                             it.button = None;
-                        }
-                    }
+                        },
+                    );
                     Ok(Value::Null)
                 })
             }
@@ -951,7 +952,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "form.list", "Form Fields", [], None, "{} → [{id, kind, name, value, options}]", super::has_doc, |s, _| {
             let d = &s.doc()?.doc;
             Ok(Value::Array(
-                d.all_items().into_iter().filter_map(|id| { let it = d.item(id)?; let f = it.form_field.as_ref()?; Some(json!({"id": id.0, "kind": f.kind, "name": f.name, "value": f.value, "options": f.options})) }).collect(),
+                d.placed_items().into_iter().filter_map(|it| { let f = it.form_field.as_ref()?; Some(json!({"id": it.id.0, "kind": f.kind, "name": f.name, "value": f.value, "options": f.options})) }).collect(),
             ))
         }),
         cmd!(
