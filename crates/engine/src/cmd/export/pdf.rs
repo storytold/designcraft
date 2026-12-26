@@ -201,25 +201,20 @@ pub(crate) fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize])
 }
 
 /// What the pages exported with options `p` lose or draw wrongly, as warnings: the text they have
-/// no room for (#1465) and the characters drawn as the font's missing-glyph box (#3339).
+/// no room for (#1465), substituted fonts (#3446) and missing-glyph boxes (#3339).
 ///
 /// Text the pages have no room for is not in the file: say so, as preflight does. A spread export puts the whole spread on the sheet, so choosing page 2
 /// exports page 3 as well and page 3's overset is as absent from the file as page 2's would be.
 /// The selection is widened to the spreads it touches before the warnings are collected (noted
 /// in review).
 pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<Vec<String>> {
-    let pages = warned_pages(d, p)?;
+    let opts = options(p, d.page_count())?;
+    let pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() });
     let mut out = crate::cmd::preflight::overset_warnings_in(d, cache, pages.as_deref());
+    out.extend(super::font_warnings::warnings(d, cache, &opts));
     // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
     out.extend(crate::cmd::preflight::missing_glyph_warnings_in(d, cache, pages.as_deref()));
     Ok(out)
-}
-
-/// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
-/// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
-fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {
-    let opts = options(p, d.page_count())?;
-    Ok(opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() }))
 }
 
 pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {

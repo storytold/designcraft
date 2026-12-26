@@ -62,6 +62,7 @@ pub mod inks;
 mod links;
 mod marks;
 mod text;
+pub use text::glyph_ink_bounds;
 
 mod default_cmyk;
 mod forms;
@@ -72,7 +73,7 @@ mod svg_options;
 mod transitions;
 pub use export::{
     BookletKind, BookletOptions, GrayPage, booklet_pairs, drawn_children, export_booklet, export_pdf, export_pdf_with_report, gray_pdf,
-    item_exported, layer_exported, merge_pdfs, print_color, sheet_spreads, shown_parent_items,
+    item_exported, layer_exported, merge_pdfs, print_color, sheet_clips, sheet_spreads, shown_parent_items,
 };
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
