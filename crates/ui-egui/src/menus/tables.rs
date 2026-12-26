@@ -365,6 +365,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:app.qrCode",
             "-",
             "cmd:object.textFrameOptions",
+            "cmd:object.splitColumns",
             "cmd:object.primaryTextFrame",
             ">Anchored Object",
             "cmd:anchored.options",

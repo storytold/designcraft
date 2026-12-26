@@ -51,6 +51,7 @@ fn the_object_menu_is_in_indesigns_order() {
             "app.qrCode",
             "-",
             "object.textFrameOptions",
+            "object.splitColumns",
             "object.primaryTextFrame",
             "Anchored Object",
             "-",
@@ -4955,6 +4956,25 @@ fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
     assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"), "Preferences stays open");
     assert_eq!(app.ui.ui_scale, scale, "nothing else applied");
     assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
+}
+
+#[test]
+fn split_columns_is_enabled_for_multi_column_frames_and_listed_in_context_and_quick_apply() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [36, 36, 300, 180], "content": "text", "text": "Hello", "caret": false})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    app.run("selection.set", json!({"ids": [fid]})).unwrap();
+    assert!(context_entries(&app, ContextMenu::Object).contains(&"cmd:object.splitColumns"));
+    assert!(!menu_enabled(&app, "object.splitColumns"), "disabled for single-column text frame");
+    assert!(quick_apply_items(&app.session, "split text frame", false).iter().any(|i| i.id == "object.splitColumns"));
+
+    app.run("object.textFrameOptions", json!({"ids": [fid], "columns": 2, "gutter": 12})).unwrap();
+    assert!(menu_enabled(&app, "object.splitColumns"), "enabled for multi-column text frame");
+    activate(&mut app, "object.splitColumns", &Value::Null);
+    assert_eq!(app.session.doc().unwrap().selection.items.len(), 2);
+    assert!(!menu_enabled(&app, "object.splitColumns"), "disabled again once split into single columns");
 }
 
 /// A 3×2 table in a text frame, its first column "first", "second", "third" and its first row's second cell "other",
