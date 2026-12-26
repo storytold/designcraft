@@ -199,7 +199,9 @@ impl<'r> Importer<'r> {
         a.grid_gyoudori = cjk.grid_gyoudori.map(|value| value as u32);
         a.paragraph_gyoudori = cjk.paragraph_gyoudori;
         if let Some(k) = cjk.kinsoku_set {
-            if k == "Nothing" || k == "None" {
+            if k == crate::names::DEFAULT_KINSOKU_RULES {
+                a.kinsoku = Some(None);
+            } else if k == "Nothing" || k == "None" {
                 a.kinsoku = Some(Some(Default::default()));
             } else if let Some(set) = self.kinsoku.get(&k) {
                 a.kinsoku = Some(Some(set.clone()));

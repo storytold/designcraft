@@ -363,7 +363,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.paragraphMenu",
         "Paragraph Panel Menu",
         None,
-        "{row: \"<row>\"} — the row of the Paragraph panel menu with this English label, for the selected text (\"Balance Ragged Lines\", \"Hyphenation…\")",
+        "{row: \"<row>\", choice?: \"<row of its submenu>\"} — the row of the Paragraph panel menu with this English label, for the selected text (\"Balance Ragged Lines\", \"Hyphenation…\"); a submenu's row takes `choice` too ({row: \"Kinsoku Type:\", choice: \"Push Out Only\"}, under Show CJK Features)",
     ),
     (
         "window.specialCharactersView",

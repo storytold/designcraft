@@ -2846,6 +2846,31 @@ fn cjk_composite_fonts_and_custom_kinsoku_are_document_resources() {
     );
 }
 
+/// A paragraph, and a style, that take the default rules over the kinsoku set they would inherit keep that choice
+/// through IDML: the set does not come back from the style.
+#[test]
+fn default_kinsoku_rules_over_an_inherited_set_round_trip() {
+    let mut d = import_idml(&fixture()).unwrap();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    let body = styles.paragraph.iter_mut().find(|s| s.name == "Text/Body").unwrap();
+    body.para.kinsoku = Some(designcraft_doc::cjk::Kinsoku::named("HardKinsoku"));
+    let mut plain = body.clone();
+    plain.name = "Plain".into();
+    plain.based_on = Some("Text/Body".into());
+    plain.para = Default::default();
+    plain.chars = Default::default();
+    plain.para.kinsoku = Some(None);
+    styles.paragraph.push(plain);
+    let story = std::sync::Arc::make_mut(d.stories.values_mut().find(|s| s.text.contains("Hello")).unwrap());
+    assert_eq!(story.paras[0].style, "Text/Body");
+    story.paras[0].para.kinsoku = Some(None);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let para = &back.stories.values().find(|s| s.text.contains("Hello")).unwrap().paras[0];
+    assert!(back.styles.resolve_para_style("Text/Body").0.kinsoku.is_some(), "the style keeps its set");
+    assert_eq!(back.styles.resolve_para(para).0.kinsoku, None, "the paragraph's default rules");
+    assert_eq!(back.styles.resolve_para_style("Plain").0.kinsoku, None, "the style's default rules");
+}
+
 #[test]
 fn cjk_unsupported_mojikumi_is_preserved_instead_of_silently_dropped() {
     let map = DESIGNMAP.replace("</Document>", r#"<MojikumiTable Self="MojikumiTable/Spacing" Name="Spacing" BasedOnMojikumiSet="SimpChineseDefault"><Properties><OverrideMojikumiAkiList>
