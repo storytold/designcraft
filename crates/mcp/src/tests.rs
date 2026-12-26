@@ -932,3 +932,23 @@ fn new_document_refuses_invalid_units_and_lists_ruler_units() {
     assert!(text_of(&r).contains("units must be a ruler unit"), "{r}");
     assert_eq!(ok(&mut s, "inspect_document", json!({})), before);
 }
+
+#[test]
+fn render_probe_sees_a_filled_frame_and_its_colour() {
+    let mut b = Headless::with_document();
+    b.session.execute("swatch.create", &json!({"name": "Red", "color": "#ff0000"})).unwrap();
+    let px = b.session.active().unwrap().doc.spreads[0].pages[0].x;
+    let f = b.session.execute("frame.create", &json!({"rect": [px + 100.0, 100, px + 200.0, 200]})).unwrap();
+    b.session.execute("object.fill", &json!({"ids": [f["id"]], "swatch": "Red"})).unwrap();
+    // Page points, as table.layout reports them: the frame's left half beside empty paper.
+    let r = b.call("ui.render", json!({"page": 0, "probe": [150, 120, 100, 60], "grid": [1, 2]})).unwrap();
+    let (filled, empty) = (&r["grid"][0][0], &r["grid"][0][1]);
+    let cover = |v: &Value| v["coverage"].as_f64().unwrap();
+    assert!(cover(filled) > cover(empty) + 0.5, "{r}");
+    assert!(cover(&r) > cover(empty) && cover(&r) < cover(filled), "{r}");
+    let ink = |k: usize| filled["ink"][k].as_i64().unwrap();
+    assert!(ink(0) > ink(1) + 100 && ink(0) > ink(2) + 100, "the fill reads as red: {r}");
+    assert!(r.get("pngBase64").is_none());
+    assert!(b.call("ui.render", json!({"page": 0, "probe": [0, 0, 0, 10]})).is_err());
+    assert!(b.call("ui.render", json!({"page": 0, "probe": [150, 120, 1, 60], "grid": [1, 8]})).is_err(), "more columns than pixels");
+}

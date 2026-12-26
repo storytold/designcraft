@@ -65,8 +65,37 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `ui.screenshot` | `{path?, inline?}` | PNG of the whole window, written to `path`; with `inline: true` and no `path`, in the reply as `pngBase64` |
 | `agent.folders` | — | The folders this channel's requests may open and save files in: `read_folder`, `write_folder` (on `--control`: `unrestricted: true`) |
 | `ui.render` | `{path?, page?, scale?, bleed?}` | Render a document page headlessly (PNG; base64 if no path); without a canvas, document mode defaults to page 0; parent editing mode requires an explicit 0-based `page` |
+| `ui.render` with `probe` | `{probe: [x, y, w, h], grid?: [rows, cols], page?, scale?}` | Pixel statistics of a rect on a page instead of an image (see [Pixel probe](#pixel-probe)) |
 | `app.open` / `app.save` / `app.export` | | Files |
 | `app.quit` | | Quit without asking about unsaved changes (the `app.quit` command, like ⌘Q, asks) |
+
+### Pixel probe
+
+`ui.render` with `probe` renders only the rect `[x, y, w, h]`, in points on the page (the coordinates `table.layout`
+gives cells), with printing items on white paper, as Preview shows them. It returns no image:
+
+- `width`, `height`: the rendered size in pixels (`scale` px/pt, default 4, kept within 0.05–16).
+- `coverage`: the share of pixels that are ink, 0 to 1. A pixel is ink when its darkest channel is below 240 of 255,
+  so a coloured paper swatch counts as ink.
+- `mean`: the mean colour of all pixels, `[r, g, b]` 0–255.
+- `ink`: the mean colour of the ink pixels only, or `null` when there are none.
+- `grid`: with `grid: [rows, cols]` (each 1–64), the same statistics for each part of the rect cut into equal parts,
+  as `grid[row][col]`, top-left first. A grid with more rows or columns than the rendered pixels is refused: give a
+  higher `scale`.
+
+Screen marks (frame edges, overset marks, guides) are drawn by the window, not the page renderer, so a probe never
+sees them. Use relations in checks (more coverage here than there, red above green), not exact values: antialiasing
+and colour management move them.
+
+```json
+{"method": "ui.render", "params": {"page": 0, "probe": [72, 100, 40, 20], "grid": [2, 1]}}
+→ {"width": 160, "height": 80, "coverage": 0.62, "mean": [131, 131, 131], "ink": [55, 55, 55],
+   "grid": [[{"coverage": 1.0, "mean": [40, 40, 40], "ink": [40, 40, 40]}],
+            [{"coverage": 0.24, "mean": [222, 222, 222], "ink": [118, 118, 118]}]]}
+```
+
+The headless backend of `designcraft-cli mcp --headless` answers `ui.render` with `probe` the same way; no MCP tool
+sends it yet.
 
 A window started with `--control`, or one that lets agents in, keeps its dialogs inside the main window, so `ui.click`,
 `ui.key` and `ui.screenshot` reach them. Otherwise dialogs open in OS windows of their own on the desktop.
