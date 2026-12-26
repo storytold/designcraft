@@ -30,13 +30,13 @@ The owner drew the cat in ArtCraft. `designcraft.svg` is traced from the drawing
 | File | Use |
 |---|---|
 | `designcraft.svg` | Canonical artwork (about 680 KB) |
-| `designcraft-small.svg` | Lighter vector (about 350 KB); also `hicolor/scalable` |
+| `designcraft-small.svg` | Lighter vector (about 350 KB); source trace |
 | `designcraft-1024.png` | 1024 px render of the full tile |
 | `designcraft-macos-512.png` | Runtime Dock icon on macOS (embedded by `apps/designcraft`) |
 | `designcraft.icns` | macOS bundle icon (`CFBundleIconFile`) |
 | `designcraft.ico` | Windows exe icon, 16–256 px (embedded by `apps/designcraft/build.rs`) |
 | `hicolor/<size>/apps/ai.storyteller.designcraft.png` | Linux icon theme, 16–512 px; the 256 px one is also the runtime window icon on Windows and Linux |
-| `hicolor/scalable/apps/ai.storyteller.designcraft.svg` | Linux scalable icon |
+| `hicolor/scalable/apps/ai.storyteller.designcraft.svg` | Linux scalable icon, wrapping the 512 px render because QtSvg drops the trace's ink path |
 | `LICENSE.txt` | MIT OR Apache-2.0 |
 
 The app ID is `ai.storyteller.designcraft`. It's used for the hicolor icon names, the Wayland app ID and
@@ -44,7 +44,7 @@ The app ID is `ai.storyteller.designcraft`. It's used for the hicolor icon names
 
 ## Regenerate
 
-Edit `designcraft.svg` (or `designcraft-small.svg`), then run `packaging/icons.sh`. It needs `resvg`, and
+Edit `designcraft.svg`, then run `packaging/icons.sh`. It needs `resvg`, and
 `iconutil` for the `.icns` (macOS only). It packs the `.ico` with `cargo xtask ico`.
 
 ## Nightly channel
