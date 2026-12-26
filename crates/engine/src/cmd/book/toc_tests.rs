@@ -351,7 +351,7 @@ fn heading_selection_text_and_generated_content_changes_are_stale() -> TestResul
 }
 
 #[test]
-fn a_manifest_conflict_waits_for_save_book_and_missing_input_open_alias_and_multiple_tocs_abort_without_writes() -> TestResult {
+fn a_manifest_conflict_refuses_the_commit_and_missing_input_open_alias_and_multiple_tocs_abort_without_writes() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut f =
         BookFixture::new(root.path(), "conflict", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Growth", 10, 1)?)])?;
@@ -362,9 +362,13 @@ fn a_manifest_conflict_waits_for_save_book_and_missing_input_open_alias_and_mult
     other.style_source = 1;
     save(&other)?;
     let theirs = std::fs::read(&manifest)?;
-    // The refresh writes chapters and changes this session's book; another session's manifest is met at Save Book.
-    prepared.commit(&mut f.s)?;
-    assert_eq!(std::fs::read(&manifest)?, theirs);
+    let before = bytes(&f)?;
+    let book = value(f.s.book.as_ref().ok_or("Book")?)?;
+    // The other session's book was saved while this one prepared its chapters.
+    let e = prepared.commit(&mut f.s).unwrap_err().to_string();
+    assert!(e.contains(super::super::CHANGED_ON_DISK), "{e}");
+    assert_eq!(bytes(&f)?, before, "no chapter was written");
+    assert_eq!(value(f.s.book.as_ref().ok_or("Book")?)?, book, "the session's book is unchanged");
     assert!(f.s.execute("book.save", &json!({})).unwrap_err().to_string().contains("changed on disk"));
     assert_eq!(std::fs::read(&manifest)?, theirs);
     f.s.execute("book.open", &json!({"path":manifest, "discard": true}))?;
@@ -703,11 +707,16 @@ fn a_move_and_numbering_follow_this_sessions_order_and_leave_a_manifest_another_
     std::fs::write(&manifest, serde_json::to_vec_pretty(&saved)?)?;
     let theirs = std::fs::read(&manifest)?;
     f.s.execute("book.move", &json!({"from":0,"to":1}))?;
-    f.s.execute("book.paginate", &json!({}))?;
-    assert!(read(&f, "head")?.page_number(0) < read(&f, "toc")?.page_number(0), "numbered in this session's order");
-    assert_eq!(std::fs::read(&manifest)?, theirs, "the other session's manifest is kept");
+    assert_eq!(f.s.book.as_ref().ok_or("Book")?.documents, ["head.designcraft", "toc.designcraft"], "the move works in this session");
+    let before = bytes(&f)?;
+    let e = f.s.execute("book.paginate", &json!({})).unwrap_err().to_string();
+    assert!(e.contains(super::super::CHANGED_ON_DISK), "{e}");
+    assert_eq!(bytes(&f)?, before, "no chapter was numbered in an order another session replaced, and its manifest is kept");
     assert!(f.s.execute("book.save", &json!({})).is_err(), "the older book must not replace the newer one without overwrite");
     assert_eq!(std::fs::read(&manifest)?, theirs);
+    f.s.execute("book.save", &json!({"overwrite": true}))?;
+    f.s.execute("book.paginate", &json!({}))?;
+    assert!(read(&f, "head")?.page_number(0) < read(&f, "toc")?.page_number(0), "numbered in this session's order");
     Ok(())
 }
 

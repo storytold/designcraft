@@ -5440,11 +5440,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     app.status_error("Book", &why);
                     return Err(why);
                 }
-                let done = app.run(command, json!({"allowOutside": true}));
-                if done.is_ok() {
-                    crate::panels::library::book_updated(app, command);
-                }
-                done
+                crate::panels::library::run_update(app, command, json!({"allowOutside": true}))
             }
             other => {
                 let why = format!("not a book update: {other}");
@@ -5781,7 +5777,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let r = app.run("toc.generate", toc_params(app, &d));
             if let Err(e) = &r {
                 let mut d = d.clone();
-                d.fields.insert("status".into(), json!(e));
+                d.fields.insert("status".into(), json!(crate::panels::library::window_error(&app.ui.language, e)));
                 app.ui.dialog = Some(d);
             }
             r

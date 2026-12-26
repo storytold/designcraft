@@ -106,11 +106,17 @@ impl DesignApp {
                 self.settle_pdf_export_name();
             }
         }
-        // The file was written, but the Book could not record its table of contents as current.
+        // The files were written, but the Book could not record its table of contents as current.
         if let Ok(v) = &r
             && let Some(warning) = v.get("bookTocWarning").and_then(Value::as_str)
         {
-            let file = self.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
+            // A refresh works on the closed chapters of the book, not on the open document.
+            let file = if id == "book.refreshToc" {
+                self.session.book.as_ref().and_then(|b| std::path::Path::new(&b.path).file_name()).map(|n| n.to_string_lossy().into_owned())
+            } else {
+                self.session.active().map(|st| st.doc.title.clone())
+            }
+            .unwrap_or_default();
             if self.quitting.is_none() {
                 self.show_warnings("Book Table of Contents", &file, &json!({"warnings": [warning]}));
             } else {
@@ -131,7 +137,7 @@ impl DesignApp {
         let status_before = std::mem::take(&mut self.ui.status);
         match &r {
             Err(e) => {
-                self.status(e.clone());
+                self.status(crate::panels::library::window_error(&self.ui.language, e));
                 // A refused paste happens away from the keyboard focus: say it aloud too.
                 if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteWithoutFormatting" | "edit.pasteSvg") {
                     self.ui.status_announce = Some(e.clone());

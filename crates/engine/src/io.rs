@@ -317,9 +317,14 @@ pub(crate) fn same_existing_write_file(original: &WriteTarget, target: &WriteTar
 /// outside the read roots; own-file verification separately requires write authority.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String> {
-    let path = path.as_ref();
+    find_write_target(path.as_ref()).map_err(|e| e.to_string())
+}
+
+/// [`write_target`], with the kind of error kept: `NotFound` when the folder is missing.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_write_target(path: &Path) -> std::io::Result<WriteTarget> {
     touch(path);
-    crate::file_access::check_write(path)?;
+    crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
     let resolve = || -> std::io::Result<WriteTarget> {
         let resolved = follow_write_links(path)?;
         let path = resolved.as_path();
@@ -340,7 +345,7 @@ pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String
             Err(e) => Err(e),
         }
     };
-    resolve().map_err(|e| format!("{}: {e}", path.display()))
+    resolve().map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
 /// Match the atomic writer's treatment of a final symbolic link, including a dangling link
@@ -369,8 +374,35 @@ fn follow_write_links(path: &Path) -> std::io::Result<PathBuf> {
 /// Metadata alone cannot detect another writer preserving the size and modification time.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
-    let target = write_target(path).map_err(std::io::Error::other)?;
-    let path = target.path.as_path();
+    let target = find_write_target(path.as_ref())?;
+    regular_file_digest(&target.path).map(|actual| actual == *expected)
+}
+
+/// Compare the file at `path` with a version this session knows, for a caller that doesn't replace the file itself:
+/// with read authority, or with write authority alone where only that is granted.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_matches(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
+    let path = path.as_ref();
+    match file_digest(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && crate::file_access::check_write(path).is_ok() => {
+            file_matches_for_write(path, expected)
+        }
+        digest => digest.map(|actual| actual == *expected),
+    }
+}
+
+/// The sha256 of the regular file at `path`, inside the automation read root when there is one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_digest(path: impl AsRef<Path>) -> std::io::Result<[u8; 32]> {
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    regular_file_digest(path)
+}
+
+/// The sha256 of the regular file at `path`, at most [`MAX_FILE_BYTES`] (the path checked already).
+#[cfg(not(target_arch = "wasm32"))]
+fn regular_file_digest(path: &Path) -> std::io::Result<[u8; 32]> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
     }
@@ -379,7 +411,7 @@ pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a bounded regular file"));
     }
-    digest_stream(file).map(|actual| actual == *expected)
+    digest_stream(file)
 }
 
 /// Hash a bounded stream already opened by its caller.

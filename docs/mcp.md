@@ -225,6 +225,10 @@ config works across the suite) keep the agent to the folders you give it:
 - Book changes (`book.add`, `book.remove`, `book.move`, `book.replace`, `book.styleSource`, `book.syncOptions`)
   stay in the session until `book.save` writes the book file, and `book.close`, `book.open` and `book.new` refuse
   unsaved changes unless given `{"discard": true}`.
+- `book.paginate`, `book.syncStyles`, `book.refreshToc` and an Entire Book `toc.generate` or `toc.update` refuse, before
+  writing anything, when another session changed the book file since this one read or saved it. Reopen the book, or replace
+  the file with `book.save` `{"overwrite": true}`, then run the command again. `replaces`, the SHA-256 of the file as you
+  read it, keeps that overwrite from replacing a version saved later.
 - Each flag may be given more than once (#1552): a path inside any of the read roots may be read,
   one inside any of the write roots written, so one session can read a project folder and a shared
   assets folder, or write to an output folder and a scratch folder, without widening a root to

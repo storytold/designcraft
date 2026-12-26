@@ -225,6 +225,18 @@ fn book_panel_refresh_requires_closed_participants_and_runs_the_engine_operation
     assert!(h.state().session.active().is_none());
 }
 
+/// A refresh while the book file is gone says that the book must be saved, in the alert that a save's Book warning uses.
+#[test]
+fn a_refresh_without_the_book_file_says_to_save_the_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = book_with_fresh_toc(dir.path());
+    std::fs::remove_file(&app.session.book.as_ref().unwrap().path).unwrap();
+    crate::panels::library::update_book(&mut app, "book.refreshToc");
+    let alert = app.ui.dialog.as_ref().expect("the warning is shown");
+    assert_eq!(alert.id, "alert");
+    assert!(alert.fields["message"].as_str().is_some_and(|m| m.contains("Save the book")), "{:?}", alert.fields);
+}
+
 /// A book of a TOC document and a chapter whose "Head" paragraph is a TOC entry; `toc` also generates and saves the TOC.
 fn book_with_toc(dir: &Path) -> DesignApp {
     let mut app = new_app();
