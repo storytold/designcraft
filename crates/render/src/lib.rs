@@ -156,6 +156,7 @@ impl Default for RenderOptions {
             paper: true,
             printing_only: false,
             hidden: vec![],
+            anchored_preview: None,
             greek_below_px: 0.0,
             page_shadow: false,
             highlight_missing_fonts: false,

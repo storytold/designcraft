@@ -85,9 +85,8 @@ enum Drag {
         start_rotation: Option<f64>,
     },
     /// Resizing a selected anchored object by a handle: `from` its bounds on `spread` and `local`
-    /// its bounds in its own space, at pointer down. As in InDesign, only an outline follows the
-    /// pointer (`to`, on the spread, with the pointer and Cmd); the object resizes on release,
-    /// when the text places it again.
+    /// its bounds in its own space, at pointer down. The graphic previews at `to` on the spread.
+    /// The actual object resizes on release, when the text places it again.
     AnchoredResize {
         sel: designcraft_doc::AnchoredSel,
         handle: usize,
@@ -714,6 +713,17 @@ fn closest_handle(at: [Point; 8], p: Point, tol: f64) -> Option<usize> {
 fn content_handle_at(cx: &ToolContext, p: Point) -> Option<(ItemId, usize)> {
     let (id, b) = selected_graphic(cx)?;
     closest_handle(handles(b), p, cx.tol(HANDLE_HIT_PX)).map(|h| (id, h))
+}
+
+/// Convert the dragged rectangle from the spread to the anchored item's placement space.
+fn anchored_local_rect(from: Rect, local: Rect, to: Rect) -> Rect {
+    let (kx, ky) = (local.width() / from.width().max(1e-9), local.height() / from.height().max(1e-9));
+    Rect::new(
+        local.x0 + (to.x0 - from.x0) * kx,
+        local.y0 + (to.y0 - from.y0) * ky,
+        local.x0 + (to.x1 - from.x0) * kx,
+        local.y0 + (to.y1 - from.y0) * ky,
+    )
 }
 
 /// The selected anchored object (not turned by its frame) and the handle of it under `p`.
@@ -1928,14 +1938,7 @@ impl Tool for SelectionTool {
                     }
                     // Released: the object takes the outline's size and the text places it again.
                     Drag::AnchoredResize { sel, from, local, to: Some((to, _, cmd)), .. } => {
-                        // Spread → the object's own space (its frame may scale it).
-                        let (kx, ky) = (local.width() / from.width().max(1e-9), local.height() / from.height().max(1e-9));
-                        let to_local = Rect::new(
-                            local.x0 + (to.x0 - from.x0) * kx,
-                            local.y0 + (to.y0 - from.y0) * ky,
-                            local.x0 + (to.x1 - from.x0) * kx,
-                            local.y0 + (to.y1 - from.y0) * ky,
-                        );
+                        let to_local = anchored_local_rect(from, local, to);
                         let mut params = crate::anchored::params(sel);
                         params["from"] = rect_json(local);
                         params["to"] = rect_json(to_local);
@@ -2126,9 +2129,17 @@ impl Tool for SelectionTool {
             // The whole graphic shows while it's resized, outside the frame too.
             Drag::ContentResize { id, .. } => vec![Overlay::ContentGhost(*id)],
             // The outline the anchored object will take, and its size at the pointer.
-            Drag::AnchoredResize { spread, to: Some((to, p, _)), .. } => {
-                let r = cx.layout.xf(*spread).transform_rect_bbox(*to);
+            Drag::AnchoredResize { sel, from, local, spread, to: Some((to, p, content)), .. } => {
+                let transform = cx.layout.xf(*spread);
+                let r = transform.transform_rect_bbox(*to);
                 vec![
+                    Overlay::AnchoredResize {
+                        anchor: *sel,
+                        from: *local,
+                        to: anchored_local_rect(*from, *local, *to),
+                        content: *content,
+                        area: transform.transform_rect_bbox(*from).union(r),
+                    },
                     Overlay::Path { path: designcraft_geom::Shape::to_path(&r, 0.1), role: OverlayRole::Selection, dashed: false },
                     // In the document's ruler units, as its Control and Properties fields show them.
                     Overlay::Measure {
@@ -2425,6 +2436,14 @@ mod anchored_content_tests {
                         assert_eq!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Down, start.x, start.y).with_mods(mods)), vec![Action::Handled]);
                         let to = placed.canvas_rect.center() + (handle - placed.canvas_rect.center()) * 1.25;
                         assert_eq!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y).with_mods(mods)), vec![Action::Handled]);
+                        let (preview_from, preview_to, preview_content) = tool
+                            .overlays(&cx)
+                            .into_iter()
+                            .find_map(|overlay| match overlay {
+                                Overlay::AnchoredResize { from, to, content, .. } => Some((from, to, content)),
+                                _ => None,
+                            })
+                            .expect("dragging previews the crop before release");
                         let actions = tool.pointer(&cx, &PointerEvent::new(PointerKind::Up, to.x, to.y).with_mods(mods));
                         let [Action::Exec(id, params)] = actions.as_slice() else { panic!("{actions:?}") };
                         assert_eq!(id, "anchored.resize");
@@ -2434,6 +2453,8 @@ mod anchored_content_tests {
                             Rect::new(v[0].as_f64().unwrap(), v[1].as_f64().unwrap(), v[2].as_f64().unwrap(), v[3].as_f64().unwrap())
                         };
                         let (from, to) = (rect("from"), rect("to"));
+                        assert_eq!((preview_from, preview_to, preview_content), (from, to, cmd));
+                        assert!(!tool.overlays(&cx).iter().any(|overlay| matches!(overlay, Overlay::AnchoredResize { .. })));
                         assert!((from.center() - to.center()).hypot() < 1e-8);
                         assert!(to.width() > from.width() || to.height() > from.height());
                         if shift {

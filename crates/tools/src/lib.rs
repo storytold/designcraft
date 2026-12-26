@@ -472,6 +472,14 @@ pub enum Overlay {
     /// The whole content of this frame drawn faintly, the part outside the frame included (while
     /// the content moves inside it).
     ContentGhost(ItemId),
+    /// Render a resized anchored graphic in its current text placement during the drag.
+    AnchoredResize {
+        anchor: designcraft_doc::AnchoredSel,
+        from: Rect,
+        to: Rect,
+        content: bool,
+        area: Rect,
+    },
     /// The live-corner widget (yellow square): clicking it starts corner editing.
     LiveCornerWidget(Point),
     /// A live-corner diamond: dragging it sets the corner size.
