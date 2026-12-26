@@ -635,6 +635,23 @@ impl Document {
         }
     }
 
+    /// Drop the conditions added since this document had `had` that none of its text and none of
+    /// its paragraph and character styles carries: [`Document::adopt_conditions`] brought them for
+    /// copied text that was then left out of the paste.
+    pub fn drop_unused_conditions_since(&mut self, had: &[crate::Condition]) {
+        let added = |c: &crate::Condition| !had.iter().any(|h| h.name == c.name);
+        if !self.conditions.iter().any(added) {
+            return;
+        }
+        let mut used = BTreeSet::new();
+        for st in self.stories.values() {
+            condition_names(st, 0, &mut used);
+        }
+        used.extend(self.styles.paragraph.iter().flat_map(|p| p.chars.conditions.iter().flatten().cloned()));
+        used.extend(self.styles.character.iter().flat_map(|c| c.chars.conditions.iter().flatten().cloned()));
+        self.conditions.retain(|c| !added(c) || used.contains(&c.name));
+    }
+
     /// Bring from `src` the swatches that the styles added since `before` name (styles brought
     /// from `src` for a paste), and give those styles the new names of the hidden swatches that
     /// came under one: the paste's (`adopted`) and those only the styles name, which are added to

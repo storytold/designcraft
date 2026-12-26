@@ -601,3 +601,29 @@ fn a_pasted_table_brings_the_hidden_condition_of_its_cell_style_hidden() {
         }
     }
 }
+
+/// Change to the clipboard in footnote text leaves the copied tables out, and so the conditions
+/// only their cells are under.
+#[test]
+fn a_change_in_footnote_text_brings_no_condition_of_a_table_left_out() {
+    for (find, brought) in [("x", false), ("b", true)] {
+        let (mut s, to) = conditional_copy(false, |s, story| {
+            s.execute("text.select", &json!({"story": story.0, "anchor": 9, "focus": 9})).unwrap();
+            s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+            s.edit(|d, _| {
+                let table = d.story_mut(story).unwrap().tables.values_mut().next().unwrap();
+                let text = &mut std::sync::Arc::make_mut(table).cells[0].text;
+                text.insert(0, "Cell");
+                text.format_chars(0..4, |f| f.over.conditions = answers());
+                Ok(())
+            })
+            .unwrap();
+        });
+        s.execute("text.select", &json!({"story": to.0, "anchor": 1, "focus": 1})).unwrap();
+        s.execute("footnote.insert", &json!({"text": "x"})).unwrap();
+        let r = s.execute("find.change", &json!({"find": find, "change": "^c", "scope": "document"})).unwrap();
+        assert_eq!(r["count"], 1, "{find}: {r}");
+        assert_eq!(!s.doc().unwrap().doc.conditions.is_empty(), brought, "{find}: {r}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+}

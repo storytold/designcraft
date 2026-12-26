@@ -124,7 +124,7 @@ pub(crate) fn track_source(doc: &designcraft_doc::Document, table: &designcraft_
     text_source(doc, &track_slice(table.clone()))
 }
 
-/// Copied tracks `table` pasted into `d`: their cells' content adopted as a text paste's is
+/// Copied tracks or cells `table` pasted into `d`: their cells' content adopted as a text paste's is
 /// ([`adopt_text`]), so graphics, anchored objects, styles and swatches come over with fresh ids.
 /// Also returns `src`'s styles with their swatches named as here, which the cells come from.
 pub(crate) fn adopt_tracks(

@@ -833,3 +833,33 @@ fn a_pasted_html_table_takes_the_basic_table_cell_style() {
         assert_eq!((c.style.as_str(), c.fill.as_str(), c.insets), ("Body", "[Black]", [8.0; 4]));
     }
 }
+
+/// A copied cell that lands under a merge is left out, so the condition only it is under doesn't
+/// come into the other document.
+#[test]
+fn copied_cells_left_out_under_a_merge_bring_no_conditions() {
+    for merged in [false, true] {
+        let (mut s, sid, tid) = table(1, 2);
+        s.edit(|d, _| {
+            d.conditions.push(designcraft_doc::Condition { name: "Answers".into(), color: [200, 0, 0], visible: false });
+            let text = &mut d.story_mut(sid).unwrap().table_mut(tid).unwrap().cell_mut(0, 1).unwrap().text;
+            text.format_chars(0..3, |f| f.over.conditions = Some(vec!["Answers".into()]));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+        let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+        if merged {
+            s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+            s.execute("table.merge", &json!({})).unwrap();
+        }
+        select(&mut s, 0, 0);
+        let r = s.execute("edit.paste", &json!({"text": text})).unwrap();
+        assert_eq!(r["skipped"], usize::from(merged), "{r}");
+        assert_eq!(s.doc().unwrap().doc.conditions.is_empty(), merged, "merged: {merged}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+}
