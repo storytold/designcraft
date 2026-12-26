@@ -459,3 +459,374 @@ fn hostile_grids_compose_without_panicking() {
         assert!(all_lines(&cs).iter().all(|l| l.baseline.is_finite()));
     }
 }
+
+/// Grid tracking (InDesign, observed black-box with 12 pt cells and a 2 pt character aki): each
+/// full-width character's em grows by the aki, so 12 pt text advances 14 and lands on the cells;
+/// Latin keeps its width, and the mojikumi aki grows with the em.
+mod grid_tracking {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+
+    use super::*;
+
+    const FAMILY: &str = "Grid Tracking Test";
+
+    /// The glyphs of one-line `text` at 12 pt in a frame `width` wide: a frame grid of 12 pt cells
+    /// and a 2 pt aki when `grid`, with grid tracking `on` and the paragraph's mojikumi `set`.
+    fn line(text: &str, width: f64, grid: bool, on: bool, set: &str, vertical: bool) -> Vec<Vec<PlacedGlyph>> {
+        line_in(text, Rect::new(0.0, 0.0, width, 400.0), grid, on, set, vertical)
+    }
+
+    /// [`line`] in frame `rect`.
+    fn line_in(text: &str, rect: Rect, grid: bool, on: bool, set: &str, vertical: bool) -> Vec<Vec<PlacedGlyph>> {
+        line_with(text, rect, grid, on, set, vertical, |_| {})
+    }
+
+    /// [`line_in`] after `edit` of the story.
+    fn line_with(text: &str, rect: Rect, grid: bool, on: bool, set: &str, vertical: bool, edit: impl FnOnce(&mut Story)) -> Vec<Vec<PlacedGlyph>> {
+        // ◌́ is a mark without an advance, in its base's cluster.
+        let glyphs = [
+            ('漢', '‰'),
+            ('字', '‰'),
+            ('（', '‰'),
+            ('A', 'A'),
+            ('１', '‰'),
+            ('２', '‰'),
+            ('1', '1'),
+            ('2', '2'),
+            ('\u{301}', '\u{301}'),
+            ('※', '‰'),
+            ('…', '‰'),
+            ('→', '‰'),
+            ('—', '‰'),
+        ];
+        let font = designcraft_fonts::testing::font_mapping(FAMILY, &glyphs).unwrap();
+        designcraft_fonts::FontDb::global().add_font(font);
+        let para = ParaAttrs { cjk_grid_tracking: Some(on), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, rect, para);
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = vertical;
+        st.frame_grid = grid.then(|| FrameGrid { size: 12.0, char_aki: 2.0, ..Default::default() });
+        st.paras[0].para.mojikumi = Some(set.into());
+        st.format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.size = Some(12.0);
+        });
+        // A custom set whose brackets take a negative aki before an ideograph.
+        Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+            name: "Closed Up".into(),
+            based_on: "LineEndAllOneHalfEmEnum".into(),
+            overrides: vec![MojikumiAki {
+                target_class: 27,
+                side_class: 12,
+                after: true,
+                minimum: -0.75,
+                desired: -0.75,
+                maximum: -0.75,
+                ..Default::default()
+            }],
+        });
+        edit(d.story_mut(sid).unwrap());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().map(|l| l.glyphs.clone()).collect()
+    }
+
+    fn xs(glyphs: &[PlacedGlyph]) -> Vec<f64> {
+        glyphs.iter().filter(|g| g.adv > 0.0).map(|g| g.x).collect()
+    }
+
+    fn advance(glyphs: &[PlacedGlyph], c: char) -> f64 {
+        glyphs.iter().find(|g| g.rendered_char == c).map(|g| g.adv).unwrap()
+    }
+
+    #[test]
+    fn full_width_characters_advance_by_the_cell_and_start_on_the_first() {
+        for vertical in [false, true] {
+            let on = line("漢字漢字", 300.0, true, true, "Nothing", vertical);
+            let off = line("漢字漢字", 300.0, true, false, "Nothing", vertical);
+            let (on, off) = (xs(&on[0]), xs(&off[0]));
+            let em = off[1] - off[0];
+            assert!(close(on[0], off[0]), "the first glyph stays on the line start: {on:?} {off:?}");
+            for w in on.windows(2) {
+                assert!(close(w[1] - w[0], em + 2.0 * em / 12.0), "vertical {vertical}: {on:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_frame_grid_tracks() {
+        let plain = line("漢字漢字", 300.0, false, true, "Nothing", false);
+        let off = line("漢字漢字", 300.0, true, false, "Nothing", false);
+        assert_eq!(xs(&plain[0]), xs(&off[0]));
+    }
+
+    #[test]
+    fn latin_keeps_its_width_and_the_mojikumi_aki_grows_with_the_em() {
+        // Kana–Latin aki: 3 pt at 12 pt, 3.5 pt with a 2 pt grid aki (InDesign).
+        let set = "LineEndAllOneHalfEmEnum";
+        let on = &line("漢A漢", 300.0, true, true, set, false)[0];
+        let off = &line("漢A漢", 300.0, true, false, set, false)[0];
+        assert!(close(advance(on, 'A'), advance(off, 'A')), "Latin keeps its width");
+        // The kanji before the Latin: grown by the aki's share of its width, less the half it gives
+        // back at the line start, plus the grown kana–Latin aki.
+        let (glyph, em) = (advance(&line("漢", 300.0, true, false, set, false)[0], '漢'), 12.0);
+        let aki = advance(off, '漢') - glyph;
+        let grown = glyph * 14.0 / 12.0 - glyph * 2.0 / em / 2.0 + aki * 14.0 / 12.0;
+        assert!(close(advance(on, '漢'), grown), "{} {grown}", advance(on, '漢'));
+        // A half-width opening bracket at the line start grows by half the aki.
+        let on = &line("（漢", 300.0, true, true, set, false)[0];
+        let off = &line("（漢", 300.0, true, false, set, false)[0];
+        assert!(advance(off, '（') < 0.75 * advance(off, '漢'), "the set halves it at the line start");
+        // Grown with the em, less half of its own growth given back at the line start.
+        let (half, grown) = (advance(off, '（'), advance(off, '（') * 14.0 / 12.0);
+        assert!(close(advance(on, '（'), grown - (grown - half) / 2.0), "{} {half}", advance(on, '（'));
+    }
+
+    #[test]
+    fn a_frame_as_wide_as_its_cells_holds_that_many_characters() {
+        // Vertical, where the test font's glyphs advance a whole em, as the grid's cells do.
+        let em = {
+            let off = line("漢字", 300.0, true, false, "Nothing", true);
+            xs(&off[0])[1] - xs(&off[0])[0]
+        };
+        let pitch = em + 2.0 * em / 12.0;
+        // Five cells and the four aki between them: seven characters set five on the first line.
+        let width = 5.0 * pitch - 2.0 * em / 12.0;
+        let lines = line_in("漢字漢字漢字漢", Rect::new(0.0, 0.0, 400.0, width), true, true, "Nothing", true);
+        assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [5, 2]);
+    }
+
+    /// Tracking and the paragraph's letter spacing are room between characters: the character
+    /// grows by its share of the aki whatever follows it (noted in review).
+    #[test]
+    fn tracking_and_letter_spacing_do_not_grow_with_the_character() {
+        let wide = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let pitch = |on: bool, edit: fn(&mut Story)| {
+            let l = line_with("漢字漢字", wide, true, on, "Nothing", false, edit);
+            let x = xs(&l[0]);
+            x[2] - x[1]
+        };
+        let grown = |edit: fn(&mut Story)| pitch(true, edit) - pitch(false, edit);
+        let plain = grown(|_| {});
+        let tracked = |st: &mut Story| st.format_chars(0..12, |f| f.over.tracking = Some(100.0));
+        let spaced = |st: &mut Story| st.format_paras(0..12, |p| p.para.letter_space_desired = Some(0.5));
+        assert!(pitch(false, tracked) > pitch(false, |_| {}) && pitch(false, spaced) > pitch(false, |_| {}), "the spacing is set");
+        assert!(close(grown(tracked), plain), "tracking: {} {plain}", grown(tracked));
+        assert!(close(grown(spaced), plain), "letter spacing: {} {plain}", grown(spaced));
+    }
+
+    /// A tate-chu-yoko group is one character (InDesign, observed black-box with 12, １２, 1 and 123
+    /// in 100 pt cells and a 20 pt aki): the character after it is where it is after a kanji in the
+    /// group's place, and the group's glyphs keep one place along the line (noted in review).
+    #[test]
+    fn a_tate_chu_yoko_group_is_tracked_as_one_character() {
+        let tall = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let after = |gs: &[PlacedGlyph]| gs.iter().rfind(|g| g.rendered_char == '字').map(|g| g.x).unwrap();
+        // A kanji in the group's place: where the next character is, and how far tracking moves it.
+        let place = |on: bool| line_in("漢漢字漢", tall, true, on, "Nothing", true).remove(0);
+        let kanji = after(&place(true));
+        let kanji_moved = xs(&place(true))[1] - xs(&place(false))[1];
+        for digits in ["１２", "12"] {
+            let text = format!("漢{digits}字漢");
+            let group = |st: &mut Story| st.format_chars(3..3 + digits.len(), |f| f.over.tate_chu_yoko = Some(true));
+            let along = |on: bool| {
+                let glyphs = line_with(&text, tall, true, on, "Nothing", true, group).remove(0);
+                (glyphs.iter().filter_map(|g| g.tcy.map(|t| g.x + t[0])).collect::<Vec<f64>>(), after(&glyphs))
+            };
+            let ((on, next), (off, _)) = (along(true), along(false));
+            assert!(on.len() == 2 && close(on[0], on[1]), "{digits}: the digits are at {on:?}");
+            assert!(close(next, kanji), "{digits}: the next character is at {next}, after a kanji at {kanji}");
+            assert!(close(on[0] - off[0], kanji_moved), "{digits}: the group moved {}, a kanji {kanji_moved}", on[0] - off[0]);
+        }
+    }
+
+    /// The symbols a Japanese face sets full-width are tracked as ideographs are, and the dash
+    /// U+2014 is left as Latin is (InDesign, observed black-box in both directions with ※ … ① ★ ○
+    /// → Ⅱ, the dash, half-width kana and A between kanji).
+    #[test]
+    fn full_width_symbols_are_tracked_and_the_dash_is_not() {
+        for vertical in [false, true] {
+            // How far grid tracking moves the character after `c`.
+            let moved = |c: char| {
+                let next = |on: bool| {
+                    line(&format!("漢{c}字漢"), 300.0, true, on, "Nothing", vertical)[0]
+                        .iter()
+                        .find(|g| g.rendered_char == '字')
+                        .map(|g| g.x)
+                        .unwrap()
+                };
+                next(true) - next(false)
+            };
+            let (kanji, latin) = (moved('漢'), moved('A'));
+            assert!(kanji > latin + 0.01, "vertical {vertical}: {kanji} {latin}");
+            for c in ['※', '…', '→'] {
+                // As a kanji where the stand-in glyph is as wide as one: turned in a vertical line
+                // it is wider, and takes more.
+                let ok = if vertical { moved(c) > kanji - 0.01 } else { close(moved(c), kanji) };
+                assert!(ok, "vertical {vertical}, {c}: {} after it, {kanji} after a kanji", moved(c));
+            }
+            assert!(close(moved('—'), latin), "vertical {vertical}: {} after the dash, {latin} after A", moved('—'));
+        }
+    }
+
+    /// A group closes up by a negative aki as a kanji in its place does, with negative letter
+    /// spacing too: the bound that keeps an advance forwards is the group's advance, not one of
+    /// its glyphs', which share the em.
+    #[test]
+    fn a_tate_chu_yoko_group_closes_up_as_one_character() {
+        let tall = Rect::new(0.0, 0.0, 400.0, 300.0);
+        // How far grid tracking moves the character after the second one.
+        let moved = |text: &str, group: Option<std::ops::Range<usize>>| {
+            let next = |on: bool| {
+                let l = line_with(text, tall, true, on, "Nothing", true, |st| {
+                    st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -2.0, ..Default::default() });
+                    st.format_paras(0..text.len(), |p| p.para.letter_space_desired = Some(-0.5));
+                    if let Some(group) = group.clone() {
+                        st.format_chars(group, |f| f.over.tate_chu_yoko = Some(true));
+                    }
+                });
+                l[0].iter().rfind(|g| g.rendered_char == '字').map(|g| g.x).unwrap()
+            };
+            next(true) - next(false)
+        };
+        let kanji = moved("漢漢字漢", None);
+        assert!(kanji < 0.0, "the cells close up: {kanji}");
+        for digits in ["１２", "12"] {
+            let group = moved(&format!("漢{digits}字漢"), Some(3..3 + digits.len()));
+            assert!(close(group, kanji), "{digits}: after the group {group}, after a kanji {kanji}");
+        }
+        // The group's glyphs share what it closes up by: with an aki larger than one's share of
+        // the em, none goes backwards.
+        let l = line_with("漢121字漢", tall, true, true, "Nothing", true, |st| {
+            st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -6.0, ..Default::default() });
+            st.format_chars(3..6, |f| f.over.tate_chu_yoko = Some(true));
+        });
+        let group: Vec<f64> = l[0].iter().filter(|g| g.tcy.is_some()).map(|g| g.adv).collect();
+        assert!(group.len() == 3 && group.iter().all(|a| *a > 0.0), "{group:?}");
+        // Glyphs of two sizes keep unequal advances under letter spacing: each gives up its own
+        // share (noted in review).
+        let l = line_with("漢12字漢", tall, true, true, "Nothing", true, |st| {
+            st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -8.0, ..Default::default() });
+            st.format_paras(0..11, |p| p.para.letter_space_desired = Some(-0.5));
+            st.format_chars(3..5, |f| f.over.tate_chu_yoko = Some(true));
+            st.format_chars(4..5, |f| f.over.size = Some(6.0));
+        });
+        let group: Vec<f64> = l[0].iter().filter(|g| g.tcy.is_some()).map(|g| g.adv).collect();
+        assert!(group.len() == 2 && group.iter().all(|a| *a > 0.0), "{group:?}");
+    }
+
+    /// A line's last character gives its half back with a mark after it too: the mark ends the
+    /// cluster, and without the half there it went to a line of its own (noted in review).
+    #[test]
+    fn a_mark_after_the_last_character_stays_on_its_line() {
+        let em = {
+            let off = line("漢字", 300.0, true, false, "Nothing", true);
+            xs(&off[0])[1] - xs(&off[0])[0]
+        };
+        // Five cells and the four aki between them.
+        let width = 5.0 * (em + 2.0 * em / 12.0) - 2.0 * em / 12.0;
+        let lines = |text: &str| line_in(text, Rect::new(0.0, 0.0, 400.0, width), true, true, "Nothing", true);
+        assert_eq!(lines("漢字漢字漢").len(), 1);
+        let marked = lines("漢字漢字漢\u{301}");
+        assert_eq!(marked.len(), 1, "{:?}", marked.iter().map(Vec::len).collect::<Vec<_>>());
+        assert_eq!(marked[0].iter().filter(|g| g.adv > 0.0).count(), 5);
+    }
+
+    /// The room is the character's, so a mark on it stays where it is on its base, with tracking
+    /// after the cluster (which the mark's advance carries) or without (noted in review).
+    #[test]
+    fn a_mark_keeps_its_place_on_a_tracked_character() {
+        let wide = Rect::new(0.0, 0.0, 300.0, 400.0);
+        for (vertical, tracking) in [(false, 0.0), (true, 0.0), (false, 100.0), (true, 100.0)] {
+            let on_base = |on: bool| {
+                let l = line_with("漢字\u{301}漢", wide, true, on, "Nothing", vertical, |st| {
+                    st.format_chars(0..11, |f| f.over.tracking = Some(tracking))
+                })
+                .remove(0);
+                // The base and its mark are the glyphs of the second character's cluster.
+                let cluster: Vec<&PlacedGlyph> = l.iter().filter(|g| g.byte == 3).collect();
+                assert_eq!(cluster.len(), 2);
+                cluster[1].x - cluster[0].x
+            };
+            assert!(close(on_base(true), on_base(false)), "vertical {vertical}, tracking {tracking}: {} {}", on_base(true), on_base(false));
+        }
+    }
+
+    /// A mark has no width of its own, so it gives nothing back at a line's edges: a line starts
+    /// where it does without the mark, whatever spacing the paragraph has (noted in review).
+    #[test]
+    fn a_mark_gives_nothing_back_at_a_line_edge() {
+        let wide = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let first = |text: &str| {
+            let l = line_with(text, wide, true, true, "Nothing", true, |st| st.format_paras(0..3, |p| p.para.letter_space_desired = Some(-0.5)))
+                .remove(0);
+            l[0].x
+        };
+        assert!(close(first("漢\u{301}字漢"), first("漢字漢")), "{} {}", first("漢\u{301}字漢"), first("漢字漢"));
+    }
+
+    /// A mark that a line break parts from its base starts its line where it does without grid
+    /// tracking: it does not keep the half it moved back by on its base (noted in review).
+    #[test]
+    fn a_mark_parted_from_its_base_starts_its_line() {
+        let em = {
+            let off = line("漢字", 300.0, true, false, "Nothing", true);
+            xs(&off[0])[1] - xs(&off[0])[0]
+        };
+        for marks in ["\u{301}", "\u{301}\u{301}"] {
+            // The marks that start the second line, tracked or not.
+            let starts = |on: bool| {
+                // Five characters to a line.
+                let pitch = if on { em + 2.0 * em / 12.0 } else { em };
+                let lines =
+                    line_in(&format!("漢字漢字漢{marks}字漢字漢字"), Rect::new(0.0, 0.0, 400.0, 5.0 * pitch + 0.5), true, on, "Nothing", true);
+                lines[1].iter().take_while(|g| g.byte == 12).map(|g| g.x).collect::<Vec<f64>>()
+            };
+            let (on, off) = (starts(true), starts(false));
+            assert_eq!((on.len(), off.len()), (marks.len() / 2, marks.len() / 2), "the marks start the second line");
+            assert!(on.iter().zip(&off).all(|(a, b)| close(*a, *b)), "{on:?} {off:?}");
+        }
+    }
+
+    /// A negative aki closes the cells up and never turns a character backwards, however little
+    /// negative tracking has left of its advance (noted in review).
+    #[test]
+    fn a_negative_aki_leaves_a_tightly_tracked_line_running_forwards() {
+        let l = line_with("漢字漢字", Rect::new(0.0, 0.0, 300.0, 400.0), true, true, "Nothing", true, |st| {
+            st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -2.0, ..Default::default() });
+            st.format_chars(0..12, |f| f.over.tracking = Some(-900.0));
+        });
+        let x = xs(&l[0]);
+        assert!(x.windows(2).all(|w| w[1] > w[0]), "{x:?}");
+        // With marks, whose advance carries the tracking after their cluster.
+        let l = line_with("漢\u{301}字\u{301}漢\u{301}字", Rect::new(0.0, 0.0, 300.0, 400.0), true, true, "Nothing", true, |st| {
+            st.frame_grid = Some(FrameGrid { size: 12.0, char_aki: -2.0, ..Default::default() });
+            st.format_chars(0..18, |f| f.over.tracking = Some(-900.0));
+        });
+        let bases: Vec<f64> = l[0].iter().filter(|g| g.rendered_char == '漢' || g.rendered_char == '字').map(|g| g.x).collect::<Vec<_>>();
+        let bases: Vec<f64> = bases.chunks(2).map(|c| c[0]).collect();
+        assert!(bases.len() == 4 && bases.windows(2).all(|w| w[1] > w[0]), "{bases:?}");
+    }
+
+    /// What a character gives back at the line start is its own width's: a negative mojikumi aki
+    /// after it takes nothing from that width, tracked or not (noted in review).
+    #[test]
+    fn a_negative_aki_after_a_character_does_not_move_it_at_the_line_start() {
+        let first = |set: &str| {
+            let tracked = |st: &mut Story| st.format_chars(0..6, |f| f.over.tracking = Some(500.0));
+            line_with("（漢", Rect::new(0.0, 0.0, 300.0, 400.0), true, true, set, true, tracked)[0][0].x
+        };
+        let (closed, plain) = (first("MojikumiTable/Closed Up"), first("LineEndAllOneHalfEmEnum"));
+        assert!(close(closed, plain), "{closed} {plain}");
+    }
+
+    /// The last character of a paragraph gives back half its aki too: a frame as wide as the cells
+    /// and the aki between them holds the whole paragraph on one line (noted in review).
+    #[test]
+    fn the_last_line_ends_on_its_last_cell() {
+        let xs = xs(&line("漢字", 300.0, true, false, "Nothing", true)[0]);
+        let (em, aki) = (xs[1] - xs[0], 2.0 * (xs[1] - xs[0]) / 12.0);
+        let lines = |width: f64| line_in("漢字漢字漢", Rect::new(0.0, 0.0, 400.0, width), true, true, "Nothing", true).len();
+        let width = 5.0 * em + 4.0 * aki;
+        assert_eq!((lines(width), lines(width - aki / 4.0)), (1, 2));
+    }
+}

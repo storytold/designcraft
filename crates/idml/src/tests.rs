@@ -6744,6 +6744,19 @@ fn a_japanese_composer_and_its_leading_model_round_trip() {
     assert!((second_line_gap(&d) - second_line_gap(&back)).abs() < 0.01);
 }
 
+/// Grid tracking is a paragraph attribute in IDML (`CjkGridTracking`), kept through export and
+/// reimport.
+#[test]
+fn grid_tracking_round_trips() {
+    let mut d = aki_below_doc("$ID/HL Composer J");
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().paras[0].para.cjk_grid_tracking = Some(true);
+    let tracking = |d: &Document| d.stories.values().next().unwrap().paras[0].para.cjk_grid_tracking;
+    assert_eq!(tracking(&import_idml(&export_idml(&d)).unwrap()), Some(true));
+    // Off unless set.
+    assert_eq!(tracking(&import_idml(&export_idml(&aki_below_doc("$ID/HL Composer J"))).unwrap()), None);
+}
+
 /// A composite-font metric `Document::check` refuses (zero, NaN, infinity) must
 /// not make the whole package fail to open: the entry falls back to a usable value instead.
 #[test]

@@ -2536,7 +2536,9 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
                 (col.width() - pp.left_indent - pp.right_indent - ind).max(1.0)
             };
             apply_desired_spacing(&mut gl, pp);
+            mojikumi::grid_track(&mut gl, grid_tracking_aki(story, pp), pp.letter_space_desired);
             mojikumi::apply(&mut gl, &doc.styles, &pp.mojikumi);
+            mojikumi::grid_edges(&mut gl, pp.letter_space_desired);
             let mut hy = hyphenation_points(
                 &story.text,
                 &gl,
@@ -4111,7 +4113,9 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     }
     let bidi_text = paragraph_bidi(&mut glyphs, &story.text, pp);
     apply_desired_spacing(&mut glyphs, pp);
+    mojikumi::grid_track(&mut glyphs, grid_tracking_aki(story, pp), pp.letter_space_desired);
     mojikumi::apply(&mut glyphs, &doc.styles, &pp.mojikumi);
+    mojikumi::grid_edges(&mut glyphs, pp.letter_space_desired);
     let mut hyph_after = hyphenation_points(
         &story.text,
         &glyphs,
@@ -5305,6 +5309,12 @@ fn is_cjk_char(c: char) -> bool {
                 // so the kinsoku settings apply to a paragraph of supplementary-plane text alone.
                 | 0x20000..=0x3FFFF
         )
+}
+
+/// The character aki grid tracking adds ([`mojikumi::grid_track`]): the story's frame grid's, when
+/// the paragraph has grid tracking on; 0 elsewhere.
+fn grid_tracking_aki(story: &Story, pp: &ParaProps) -> f64 {
+    story.frame_grid.as_ref().filter(|_| pp.cjk_grid_tracking).map_or(0.0, |g| g.sanitized().char_aki)
 }
 
 /// Desired word spacing, letter spacing and glyph scaling apply to every line (any alignment).
