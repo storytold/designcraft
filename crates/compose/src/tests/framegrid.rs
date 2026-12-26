@@ -864,12 +864,13 @@ mod vertical {
 
     /// An upright character of a face without an ideographic em box fills the face's em box, and
     /// so does the mark of an empty paragraph there: it was placed by the face's ascender and
-    /// descender, off the place of a character typed in it (noted in review).
+    /// descender, off the place of a character typed in it. Without Rotate Roman the character is
+    /// turned and keeps those proportions, and so does the mark (noted in review).
     #[test]
-    fn an_empty_paragraph_of_upright_roman_text_sits_where_a_character_typed_in_it_does() {
-        for r in [R::EmTop, R::EmCenter, R::EmBottom] {
+    fn an_empty_paragraph_of_roman_text_sits_where_a_character_typed_in_it_does() {
+        for (r, rotate) in [R::EmTop, R::EmCenter, R::EmBottom].into_iter().flat_map(|r| [(r, true), (r, false)]) {
             let second = |text: &str| {
-                let lines = grid_lines(text, ParaAttrs { rotate_roman: Some(true), ..aligned(r) }, |d, sid| {
+                let lines = grid_lines(text, ParaAttrs { rotate_roman: Some(rotate), ..aligned(r) }, |d, sid| {
                     upright(d, sid);
                     let st = d.story_mut(sid).unwrap();
                     let n = st.text.len();
@@ -877,7 +878,12 @@ mod vertical {
                 });
                 lines.0[1].baseline
             };
-            assert!(close(second("AB\n\nCD"), second("AB\nX\nCD")), "{r:?}: empty {} typed {}", second("AB\n\nCD"), second("AB\nX\nCD"));
+            assert!(
+                close(second("AB\n\nCD"), second("AB\nX\nCD")),
+                "{r:?}, Rotate Roman {rotate}: empty {} typed {}",
+                second("AB\n\nCD"),
+                second("AB\nX\nCD")
+            );
         }
     }
 

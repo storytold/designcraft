@@ -2651,22 +2651,25 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let mut grid_end = None;
     // An empty line has no glyph to measure: in a frame grid its em box is its paragraph mark's,
     // where a glyph of the mark's face has its own ([`em_box`]; InDesign gives an empty 36 pt
-    // paragraph the rows a 36 pt em box needs). In a vertical frame the mark is upright, and lies
-    // across the line by its width about the middle of that box, as an upright character does
-    // ([`grid::reference_offset`]).
+    // paragraph the rows a 36 pt em box needs). In a vertical frame the mark is set as the
+    // characters its face is for: upright, and across the line by its width about the middle of
+    // that box, as an upright character is ([`grid::reference_offset`]); but turned, as in
+    // horizontal text, where the face has no ideographic em box (a roman one) and Rotate Roman is
+    // off.
+    let mark_upright = f.vertical && (pp.rotate_roman || mark_em.face.ideographic_em_box().is_some());
     let mark_box_of = |line: &[Glyph], asc: f64, desc: f64| {
         (f.frame_grid.is_some() && line.iter().all(|g| g.adv <= 0.0))
             .then(|| {
                 // Placed by the proportions the shaper gives the glyphs, as [`line_reference`]
                 // does: upright ones fill the face's em box.
-                let (asc, desc) = if f.vertical {
+                let (asc, desc) = if mark_upright {
                     let (top, bottom) = mark_em.face.em_box();
                     (top, -bottom)
                 } else {
                     (asc, desc)
                 };
                 let (top, bottom) = em_box(&mark_em.face, mark_em.height, asc, desc);
-                if f.vertical && mark_em.width != mark_em.height {
+                if mark_upright && mark_em.width != mark_em.height {
                     let (mid, half) = ((top + bottom) / 2.0, mark_em.width.abs() / 2.0);
                     (mid - half, mid + half)
                 } else {
@@ -6023,8 +6026,8 @@ fn cjk_line_reference(line: &[Glyph]) -> (f64, designcraft_doc::cjk::LeadingMode
 struct MarkEm {
     face: std::sync::Arc<designcraft_fonts::FontFace>,
     height: f64,
-    /// The em's width: what the mark, upright like the characters typed after it, takes across a
-    /// vertical line.
+    /// The em's width: what the mark, where it is upright like the characters typed after it,
+    /// takes across a vertical line.
     width: f64,
     model: designcraft_doc::cjk::LeadingModel,
 }
