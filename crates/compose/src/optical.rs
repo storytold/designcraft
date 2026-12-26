@@ -15,9 +15,10 @@
 //! never comes closer than a small gap between the inks, and never moves by more than part of
 //! the em.
 //!
-//! The constants are fitted to how InDesign sets ten text faces (sans and serif, regular and
-//! bold) under Optical, read from its kerning values: most text pairs, `nn` included, close up a
-//! little, `AV`, `To` and `P.` close up a lot, and pairs whose inks nearly touch (`VW`) open.
+//! The constants are fitted to how InDesign sets text faces (sans and serif, regular and
+//! bold) under Optical: dense lowercase pairs (`am`, `ms`, `da`) stay near neutral or open
+//! mildly, moderate pairs close gently, wide-open pairs (`AV`, `To`, `P.`) close strongly via
+//! `DEEP_CLOSE`, and pairs whose inks nearly touch (`VW`) open to keep `FLOOR`.
 //!
 //! Profiles are cached per (face, glyph), so body text in Optical costs
 //! one outline walk per distinct glyph.
@@ -40,19 +41,20 @@ const BOTTOM: f64 = 0.3;
 const ZONE: (f64, f64) = (-0.868, 0.027);
 /// The white a band counts at most, in em, and the deeper limit of the open-pair term.
 const DEPTH: f64 = 0.218;
-const DEEP: f64 = 0.247;
+const DEEP: f64 = 0.262;
 /// A band where only one glyph has ink counts that glyph's side bearing plus this many `DEEP`.
 const OPEN_SIDE: f64 = 1.26;
 /// The target white in em for a font whose `n` advances `TARGET_N` em; it grows by
-/// `TARGET_WIDTH` per em of a wider `n`.
-const TARGET: f64 = 0.1045;
+/// `TARGET_WIDTH` per em of a wider `n`, with `SERIF_TARGET_BONUS` for serif faces.
+const TARGET: f64 = 0.143;
+const SERIF_TARGET_BONUS: f64 = 0.020;
 const TARGET_N: f64 = 0.55;
-const TARGET_WIDTH: f64 = 0.251;
+const TARGET_WIDTH: f64 = 0.15;
 /// How far a pair moves towards the target: closing an open pair, opening a tight one.
-const CLOSE: f64 = 0.141;
-const OPEN: f64 = 0.289;
+const CLOSE: f64 = 0.23;
+const OPEN: f64 = 0.39;
 /// The extra close-up per em of white the bands hold between `DEPTH` and `DEEP`.
-const DEEP_CLOSE: f64 = 2.0;
+const DEEP_CLOSE: f64 = 1.2;
 /// The ink gap a pair keeps at least, in em.
 const FLOOR: f64 = 0.05;
 /// Tightest and loosest adjustment, in em.
@@ -188,8 +190,15 @@ fn profile_of(db: &ScopedFonts<'_>, face: &FontFace, gid: u32) -> Arc<Profile> {
     w.entry(key).or_insert(p).clone()
 }
 
-/// The white a pair moves towards, in font units: `TARGET` em, wider for a font whose `n` is
-/// wider than `TARGET_N` em.
+/// The white a pair moves towards, in font units: `TARGET` em (plus `SERIF_TARGET_BONUS` for
+/// serif faces whose serifs narrow the baseline/x-height gap while leaving wide mid-stem white),
+/// wider for a font whose `n` is wider than `TARGET_N` em.
+fn target_for_n_width(width: f64, upem: f64, serif: bool) -> f64 {
+    let base = TARGET + if serif { SERIF_TARGET_BONUS } else { 0.0 };
+    (base + TARGET_WIDTH * (width - TARGET_N)) * upem
+}
+
+/// The white a pair moves towards, in font units.
 fn target(face: &FontFace) -> f64 {
     let id = face.id();
     if let Some(t) = TARGETS.read().unwrap_or_else(PoisonError::into_inner).get(&id) {
@@ -197,7 +206,8 @@ fn target(face: &FontFace) -> f64 {
     }
     let n = face.glyph_for('n');
     let width = if n == 0 { TARGET_N } else { face.advance(n) / face.upem };
-    let t = (TARGET + TARGET_WIDTH * (width - TARGET_N)) * face.upem;
+    let serif = matches!(face.kind().class, designcraft_fonts::FontClass::Serif | designcraft_fonts::FontClass::SlabSerif);
+    let t = target_for_n_width(width, face.upem, serif);
     let mut w = TARGETS.write().unwrap_or_else(PoisonError::into_inner);
     if w.len() >= PROFILE_CACHE_MAX {
         w.clear();
@@ -360,5 +370,34 @@ mod tests {
         }
         // Hyphenated and dashed words still kern on their letters.
         assert!(kernable('A') && kernable('.') && kernable('\u{2019}'));
+    }
+
+    #[test]
+    fn width_scaling_and_open_vs_tight_calibration() {
+        // Target scales meaningfully with `n` advance for condensed (0.40), regular (0.55), and wide (0.68) faces.
+        let t_cond = target_for_n_width(0.40, 1000.0, false);
+        let t_reg = target_for_n_width(0.55, 1000.0, false);
+        let t_wide = target_for_n_width(0.68, 1000.0, false);
+        let t_serif = target_for_n_width(0.50, 1000.0, true);
+        let t_sans = target_for_n_width(0.50, 1000.0, false);
+        assert!((t_serif - t_sans - SERIF_TARGET_BONUS * 1000.0).abs() < 1e-9);
+        assert!((0.115 * 1000.0..=0.130 * 1000.0).contains(&t_cond), "condensed target: {t_cond:.1}");
+        assert!((0.138 * 1000.0..=0.148 * 1000.0).contains(&t_reg), "regular target: {t_reg:.1}");
+        assert!((0.155 * 1000.0..=0.170 * 1000.0).contains(&t_wide), "wide target: {t_wide:.1}");
+        assert!(t_cond < t_reg && t_reg < t_wide);
+
+        // On a condensed face (n = 0.40), a normal pair with 0.125 em white closes slightly rather than hitting MAX_LOOSEN.
+        let cond_normal = adjustment(t_cond, 125.0, 125.0, 90.0, 1000.0);
+        assert!(cond_normal <= 0.0 && cond_normal > -5.0, "condensed normal: {cond_normal:.2}");
+
+        // Wide open pairs (`AV`, `To`, `P.`) with deep white (`far = DEEP`) tighten strongly (> 0.065 em).
+        let open_pair = adjustment(t_reg, DEPTH * 1000.0, DEEP * 1000.0, 300.0, 1000.0);
+        assert!((MAX_TIGHTEN * 1000.0..-65.0).contains(&open_pair), "open pair: {open_pair:.2}");
+
+        // Tight lowercase pair (0.11 em, like `am` in serif) opens mildly; moderate pair (0.19 em, like `Ad`) closes gently.
+        let tight = adjustment(t_reg, 110.0, 110.0, 60.0, 1000.0);
+        assert!(tight > 10.0 && tight < MAX_LOOSEN * 1000.0, "tight: {tight:.2}");
+        let moderate = adjustment(t_reg, 190.0, 190.0, 100.0, 1000.0);
+        assert!(moderate < -3.0 && moderate > -15.0, "moderate: {moderate:.2}");
     }
 }
