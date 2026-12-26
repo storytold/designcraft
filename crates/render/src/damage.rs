@@ -171,9 +171,11 @@ fn text_stories(it: &Item) -> Vec<StoryId> {
 
 /// Does the story show text generated from other stories or pages?
 fn shows_other_text(d: &Document, s: &Story) -> bool {
-    !s.xrefs.is_empty()
-        || s.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some_and(|i| !static_variable(d, i)))
-        || d.toc_of_story(s.id).is_some()
+    // Table cells, footnotes and endnotes show variables and cross-references too.
+    d.toc_of_story(s.id).is_some()
+        || designcraft_compose::vars::story_any(s, 0, &|t| {
+            !t.xrefs.is_empty() || t.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some_and(|i| !static_variable(d, i)))
+        })
 }
 
 /// A variable whose value comes only from its definition (compared above), never from other
@@ -528,6 +530,51 @@ mod tests {
         d.item_mut(f).unwrap().xf = designcraft_geom::Affine::translate((50.0, 0.0));
         let dmg = damage(&old, &d).expect("bounded damage");
         assert!(dmg.iter().all(|(r, _)| *r == SpreadRef::Doc(0)), "{dmg:?}");
+    }
+
+    /// A running header in a table cell or a footnote follows text in other stories: editing
+    /// one of those repaints everything.
+    #[test]
+    fn a_running_header_in_a_cell_or_footnote_follows_other_stories() {
+        use designcraft_doc::vars::{TextVariable, Use, VarKind, var_char};
+        for in_cell in [true, false] {
+            let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+            let lid = d.default_layer();
+            let kind = VarKind::RunningHeader { style: designcraft_doc::BASIC_PARAGRAPH.into(), use_: Use::FirstOnPage, character: false };
+            d.text_variables.push(TextVariable::new("Header", kind));
+            let var = var_char(d.text_variables.len() - 1).unwrap().to_string();
+            let frame = Rect::new(72.0, 72.0, 300.0, 200.0);
+            let (_, host) = d.add_text_frame(SpreadRef::Doc(0), frame, lid, "Host", ParaFormat::default()).unwrap();
+            let (_, other) = d.add_text_frame(SpreadRef::Doc(1), frame, lid, "Title", ParaFormat::default()).unwrap();
+            if in_cell {
+                let mut table = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 100.0);
+                table.cells[0].text.insert(0, &var);
+                d.story_mut(host).unwrap().insert_table(0, table);
+            } else {
+                d.story_mut(host).unwrap().insert_note(0, &var, ParaFormat::default()).unwrap();
+            }
+            let old = d.clone();
+            d.story_mut(other).unwrap().insert(0, "New ");
+            assert!(damage(&old, &d).is_none(), "in_cell: {in_cell}");
+        }
+    }
+
+    /// A cross-reference in a table cell follows its destination: editing the destination's
+    /// story repaints everything.
+    #[test]
+    fn a_cross_reference_in_a_cell_follows_its_destination() {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+        let lid = d.default_layer();
+        let frame = Rect::new(72.0, 72.0, 300.0, 200.0);
+        let (_, host) = d.add_text_frame(SpreadRef::Doc(0), frame, lid, "Host", ParaFormat::default()).unwrap();
+        let (_, other) = d.add_text_frame(SpreadRef::Doc(1), frame, lid, "Title", ParaFormat::default()).unwrap();
+        let target = d.story_mut(other).unwrap().insert_anchor(0, "Title");
+        let mut table = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 100.0);
+        table.cells[0].text.insert_xref(0, designcraft_doc::CrossRef { target, ..Default::default() });
+        d.story_mut(host).unwrap().insert_table(0, table);
+        let old = d.clone();
+        d.story_mut(other).unwrap().insert(5, "New ");
+        assert!(damage(&old, &d).is_none());
     }
 
     /// Footnotes are numbered through the document in the order the stories start: moving a
