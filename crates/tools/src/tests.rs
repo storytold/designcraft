@@ -1952,6 +1952,52 @@ fn anchor_tools_show_pen_state_cursors() {
     assert_eq!(cursor("convertDirection"), Cursor::PenConvert);
 }
 
+/// Alt+arrows in a vertical story: Up/Down kern and Left/Right step the leading; horizontal text is unchanged.
+#[test]
+fn type_tool_alt_arrows_follow_the_story_direction() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 400.0, 400.0), layer, "abc", ParaFormat::default()).unwrap();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let s = Selection::text(designcraft_doc::TextSel::caret(sid, 1));
+    let alt = Mods { alt: true, ..Default::default() };
+    let exec = |c: &str, k: &str, v: f64| vec![Action::Exec(c.into(), serde_json::json!({ k: v }))];
+    let mut t = create("type");
+    let cx = ctx(&d, &s, &c, &l);
+    assert_eq!(t.key(&cx, ToolKey::Up, alt), exec("type.leadingStep", "amount", -2.0));
+    assert_eq!(t.key(&cx, ToolKey::Down, alt), exec("type.leadingStep", "amount", 2.0));
+    assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.kernStep", "steps", -1.0));
+    assert_eq!(t.key(&cx, ToolKey::Right, alt), exec("type.kernStep", "steps", 1.0));
+    d.story_mut(sid).unwrap().vertical = true;
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    assert_eq!(t.key(&cx, ToolKey::Up, alt), exec("type.kernStep", "steps", -1.0));
+    assert_eq!(t.key(&cx, ToolKey::Down, alt), exec("type.kernStep", "steps", 1.0));
+    assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.leadingStep", "amount", 2.0));
+    assert_eq!(t.key(&cx, ToolKey::Right, alt), exec("type.leadingStep", "amount", -2.0));
+    // Type on a path is not set vertically, even in a vertical story.
+    let mut on_path = d.clone();
+    let frame = on_path.story(sid).unwrap().frames[0];
+    let designcraft_doc::Content::Text(tf) = &mut on_path.item_mut(frame).unwrap().content else { panic!("not a text frame") };
+    tf.options.path = Some(designcraft_doc::PathType::default());
+    let (c, l) = (Cache::new(), CanvasLayout::new(&on_path, false));
+    let cx = ctx(&on_path, &s, &c, &l);
+    assert_eq!(t.key(&cx, ToolKey::Up, alt), exec("type.leadingStep", "amount", -2.0));
+    assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.kernStep", "steps", -1.0));
+    // Table cell and footnote text stays horizontal in a vertical story.
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let table = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    d.story_mut(sid).unwrap().vertical = true;
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    for cell in [designcraft_doc::CellAddr { table, row: 1, col: 1 }, designcraft_doc::CellAddr::footnote(1)] {
+        let s = Selection::text(designcraft_doc::TextSel { cell: Some(cell), ..designcraft_doc::TextSel::caret(sid, 0) });
+        let cx = ctx(&d, &s, &c, &l);
+        assert_eq!(t.key(&cx, ToolKey::Up, alt), exec("type.leadingStep", "amount", -2.0), "{cell:?}");
+        assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.kernStep", "steps", -1.0), "{cell:?}");
+    }
+}
+
 /// A text frame holding a 3×3 table of 80 pt columns, optionally rotated about its centre.
 fn table_frame(degrees: f64) -> (Document, ItemId) {
     let mut d = Document::new(&NewDocument::default());
