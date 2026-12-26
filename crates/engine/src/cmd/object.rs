@@ -1369,6 +1369,23 @@ pub(super) fn duplicate_from_sharing_names_across(
     duplicate_placed_with_story_map(dst, src, &entries, names, Links::Copy(from)).map(|c| c.items)
 }
 
+/// Deep-copy parent-page items for an override: the copy keeps its form fields' names when no other
+/// visible field in the document holds them, because the overridden parent items are hidden on the
+/// page and are not exported. Names held by any other item stay taken, so the override is renamed
+/// then. `names` carries the form-field names across the calls of one override command, so fields
+/// that shared a name on purpose stay linked.
+pub(super) fn duplicate_from_keeping_field_names(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+    names: &mut CopiedFieldNames,
+) -> Result<Vec<ItemId>> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries, names, Links::Copy(CopyFrom::SameDocument)).map(|c| c.items)
+}
+
 /// What a copy of items made.
 pub(super) struct CopiedItems {
     pub(super) items: Vec<ItemId>,
@@ -1508,13 +1525,36 @@ pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names:
         return;
     }
     let taken = names.taken.get_or_insert_with(|| {
-        let mut names = HashSet::new();
-        for sp in dst.spreads.iter().chain(dst.parents.iter()) {
+        let excluded = &names.excluded;
+        let mut taken = HashSet::new();
+        for sp in &dst.spreads {
             for item in &sp.items {
-                item.walk(&mut |i| names.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+                if !excluded.contains(&item.id) {
+                    item.walk(&mut |i| taken.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+                }
             }
         }
-        names
+        if names.shown_parents_only {
+            // An override reserves only names of parent items that a document page shows: an item
+            // hidden by a page's override, or on a parent page no document page shows, is never
+            // exported.
+            for (si, sp) in dst.spreads.iter().enumerate() {
+                for pi in 0..sp.pages.len() {
+                    for shown in dst.shown_parent_items(SpreadRef::Doc(si), pi) {
+                        if !excluded.contains(&shown.item.id) {
+                            shown.item.walk(&mut |i| taken.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+                        }
+                    }
+                }
+            }
+        } else {
+            for sp in &dst.parents {
+                for item in &sp.items {
+                    item.walk(&mut |i| taken.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+                }
+            }
+        }
+        taken
     });
     rename(it, taken, &mut names.renamed);
 }
@@ -1526,10 +1566,20 @@ pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names:
 pub(in crate::cmd) struct CopiedFieldNames {
     taken: Option<HashSet<String>>,
     renamed: HashMap<String, String>,
+    /// Items in `dst` whose field names do not count as taken (the parent items an override hides).
+    excluded: HashSet<ItemId>,
+    /// Only count names of parent templates that a document page shows (the override path).
+    shown_parents_only: bool,
     buttons: CopiedButtons,
 }
 
 impl CopiedFieldNames {
+    /// Names from `dst` except those of the top-level items `excluded`, counting parent templates
+    /// only when a document page shows them.
+    pub(in crate::cmd) fn excluding(excluded: &[ItemId]) -> Self {
+        Self { excluded: excluded.iter().copied().collect(), shown_parents_only: true, ..Self::default() }
+    }
+
     /// For one copy of objects from `source`.
     pub(in crate::cmd) fn from_source(source: CopySource) -> Self {
         CopiedFieldNames { buttons: CopiedButtons { source, ..CopiedButtons::default() }, ..CopiedFieldNames::default() }
