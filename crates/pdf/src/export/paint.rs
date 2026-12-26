@@ -23,13 +23,25 @@ impl Exporter<'_> {
     /// [`Self::fill_paint`] for a gradient laid out in a space that `xf` maps to the current one
     /// (text runs: the frame's text space under the run's origin).
     pub(crate) fn fill_paint_in(&mut self, fill: &designcraft_doc::Fill, bounds: Rect, xf: Affine) -> Option<krilla::paint::Paint> {
+        self.tinted_fill_paint(fill, bounds, xf, 1.0)
+    }
+
+    /// [`Self::fill_paint_in`] with a gradient's stops at `stop_tint`, for paragraph shading,
+    /// borders and rules.
+    pub(crate) fn tinted_fill_paint(
+        &mut self,
+        fill: &designcraft_doc::Fill,
+        bounds: Rect,
+        xf: Affine,
+        stop_tint: f32,
+    ) -> Option<krilla::paint::Paint> {
         let (swatch, tint) = (fill.swatch.as_str(), fill.tint);
         if let Some(g) = designcraft_color::swatch::resolve_gradient(&self.doc.swatches, swatch) {
             let kind = g.kind;
             let overprint = self.overprints(swatch, tint, fill.overprint);
-            let stops = match self.ink_gradient_stops(g, swatch, overprint) {
+            let stops = match self.ink_gradient_stops(g, swatch, overprint, stop_tint) {
                 Some(stops) => stops,
-                None => self.device_gradient_stops(g, swatch),
+                None => self.device_gradient_stops(g, swatch, stop_tint),
             };
             if stops.is_empty() {
                 return None;
@@ -75,13 +87,13 @@ impl Exporter<'_> {
     }
 
     /// A gradient's stops in device colors: CMYK, RGB or Gray, as one space.
-    fn device_gradient_stops(&mut self, g: &designcraft_color::Gradient, swatch: &str) -> Vec<Stop> {
+    fn device_gradient_stops(&mut self, g: &designcraft_color::Gradient, swatch: &str, stop_tint: f32) -> Vec<Stop> {
         let mut expanded = g.expanded_stops();
         // Output conversion first: RGB stops become the destination's CMYK, so the stops stay in
         // one space.
         let out = self.color_out();
         for (_, c, _) in &mut expanded {
-            *c = out.resolve(c);
+            *c = out.resolve(&designcraft_color::swatch::apply_tint(*c, stop_tint));
         }
         // Gray and CMYK stops blend as inks, so a gray stop beside a CMYK one is the K ink.
         if !self.rgb_only && expanded.iter().any(|(_, c, _)| matches!(c, Color::Cmyk { .. })) {

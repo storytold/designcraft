@@ -3366,3 +3366,38 @@ fn a_fill_level_gets_its_own_group_and_the_stroke_stays_opaque() {
     let strokes: Vec<f32> = ops.iter().filter(|(op, _)| op == "stroke path").map(|(_, a)| *a).collect();
     assert!(!strokes.is_empty() && strokes.iter().all(|a| *a > 0.999), "the stroke stays opaque: {ops:?}");
 }
+
+/// A one-line document with red-to-blue paragraph shading at `tint`, exported uncompressed.
+fn gradient_shaded_paragraph(tint: f32) -> String {
+    let mut d = Document::new(&NewDocument::default());
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = designcraft_color::Color::rgb(1.0, 0.0, 0.0);
+    gradient.stops[1].color = designcraft_color::Color::rgb(0.0, 0.0, 1.0);
+    d.swatches.push(designcraft_color::Swatch {
+        name: "RedBlue".into(),
+        value: designcraft_color::SwatchValue::Gradient { gradient },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let para =
+        designcraft_doc::ParaAttrs { shading_on: Some(true), shading_color: Some("RedBlue".into()), shading_tint: Some(tint), ..Default::default() };
+    let lid = d.default_layer();
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "Heading", ParaFormat { para, ..Default::default() }).unwrap();
+    uncompressed(&d, PdfOptions::default())
+}
+
+#[test]
+fn gradient_paragraph_shading_exports_a_shading() {
+    let pdf = gradient_shaded_paragraph(1.0);
+    assert!(pdf.contains("/ShadingType 2") || pdf.contains("/ShadingType2"), "paragraph shading must export a linear gradient");
+}
+
+#[test]
+fn a_tinted_gradient_paragraph_shading_exports_tinted_stops() {
+    let pdf = gradient_shaded_paragraph(0.2);
+    let first = pdf.find("/C0[").and_then(|i| pdf[i + 4..].split(']').next()).expect("the gradient's first stop");
+    let stop: Vec<f32> = first.split_ascii_whitespace().filter_map(|v| v.parse().ok()).collect();
+    assert_eq!(stop.len(), 3, "{stop:?}");
+    assert!(stop.iter().zip([1.0, 0.8, 0.8]).all(|(a, b)| (a - b).abs() < 0.01), "red at 20%: {stop:?}");
+}

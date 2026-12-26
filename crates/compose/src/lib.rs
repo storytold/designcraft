@@ -305,6 +305,15 @@ pub struct Deco {
     pub paras: Option<Range<usize>>,
     /// What part of its paragraphs it draws: Justify in a table cell moves each by its role.
     pub role: DecoRole,
+    /// The whole border this is a piece of; `None` when it is drawn on its own.
+    pub span: Option<Rect>,
+}
+
+impl Deco {
+    /// The box a gradient on it spans, so that the pieces of one border share one gradient.
+    pub fn gradient_box(&self) -> Rect {
+        self.span.unwrap_or(self.rect)
+    }
 }
 
 /// What part of its paragraphs a [`Deco`] draws.

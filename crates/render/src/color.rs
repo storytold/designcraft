@@ -265,11 +265,21 @@ pub fn color_of(c: &designcraft_color::Color, alpha: f32) -> peniko::Color {
 
 /// Set a swatch fill (solid or gradient) as the paint. Returns false for [None]/unknown.
 pub(crate) fn set_fill_paint(ctx: &mut RenderContext, doc: &Document, fill: &designcraft_doc::Fill, bounds: Rect) -> bool {
+    set_tinted_fill_paint(ctx, doc, fill, bounds, 1.0)
+}
+
+/// [`set_fill_paint`] with a gradient's stops at `stop_tint`, for paragraph shading, borders and
+/// rules.
+pub(crate) fn set_tinted_fill_paint(ctx: &mut RenderContext, doc: &Document, fill: &designcraft_doc::Fill, bounds: Rect, stop_tint: f32) -> bool {
     let (swatch, tint) = (fill.swatch.as_str(), fill.tint);
     if let Some(g) = designcraft_color::swatch::resolve_gradient(&doc.swatches, swatch) {
         // Sampled so process colours blend as inks, as InDesign shows them (and as the PDF's CMYK
         // shading prints).
-        let stops: Vec<peniko::ColorStop> = g.display_stops().iter().map(|(o, c, a)| peniko::ColorStop::from((*o, color_of(c, *a)))).collect();
+        let stops: Vec<peniko::ColorStop> = g
+            .display_stops()
+            .iter()
+            .map(|(o, c, a)| peniko::ColorStop::from((*o, color_of(&designcraft_color::swatch::apply_tint(*c, stop_tint), *a))))
+            .collect();
         if stops.is_empty() {
             return false;
         }

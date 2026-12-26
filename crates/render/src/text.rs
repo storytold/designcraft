@@ -434,13 +434,14 @@ impl Renderer {
             if !rect_overlaps(d.rect, vis) || d.nonprinting && f.opts.printing_only {
                 continue;
             }
-            if let Some(c) = doc.resolve_color(&d.color, d.tint) {
-                ctx.set_transform(m);
-                ctx.set_paint(color_of(&c, 1.0));
+            ctx.set_transform(m);
+            let fill = designcraft_doc::Fill { swatch: d.color.clone(), tint: d.tint, ..designcraft_doc::Fill::none() };
+            if crate::set_tinted_fill_paint(ctx, doc, &fill, d.gradient_box(), d.tint) {
                 match &d.path {
                     Some(p) => ctx.fill_path(p),
                     None => ctx.fill_rect(&d.rect),
                 }
+                ctx.reset_paint_transform();
             }
         }
         if !ft.tables.is_empty() {

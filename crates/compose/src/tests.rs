@@ -11664,6 +11664,26 @@ fn rounded_border_corners_are_curves_and_dotted_borders_paint_their_gap_first() 
     assert_eq!(colors, ["[Paper]", "[Black]"]);
 }
 
+#[test]
+fn the_edges_of_a_border_share_one_gradient_box() {
+    let area = Rect::new(0.0, 0.0, 300.0, 200.0);
+    let shaded = ParaAttrs { shading_on: Some(true), shading_color: Some("[Black]".into()), shading_tint: Some(1.0), ..Default::default() };
+    let cs = bordered("Boxed text", area, shaded);
+    let decos = &cs.frames[0].decos;
+    assert_eq!(decos.len(), 5, "shading and an edge a side");
+    let outer = decos[1..].iter().map(|dc| dc.rect).reduce(|a, b| a.union(b)).unwrap();
+    assert!(decos[1..].iter().all(|dc| dc.gradient_box() == outer), "every edge spans the whole border");
+    assert_eq!(decos[0].gradient_box(), decos[0].rect, "shading in the same swatch keeps its own box");
+    // With no side edges the top and bottom don't touch.
+    let para = ParaAttrs { border_on: Some(true), border_weights: Some([1.0, 0.0, 1.0, 0.0]), ..Default::default() };
+    let (d, sid, _) = doc_with("Boxed text", area, para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let decos = &cs.frames[0].decos;
+    assert_eq!(decos.len(), 2, "top and bottom");
+    let outer = decos[0].rect.union(decos[1].rect);
+    assert!(decos.iter().all(|dc| dc.gradient_box() == outer), "both edges span the whole border");
+}
+
 /// The width of the widest border edge (the top and bottom edges span the box).
 fn border_width(cs: &ComposedStory) -> f64 {
     cs.frames[0].decos.iter().filter(|dc| dc.color == "[Black]").map(|dc| dc.rect.width()).fold(0.0, f64::max)
