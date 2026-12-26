@@ -1025,16 +1025,16 @@ fn break_at(items: &[Item], b: usize, indent: bool) -> Option<(f64, f64, bool)> 
 }
 
 /// The item of the first break opportunity after the first box from item `from` on (or the next
-/// forced break, where no box comes first).
+/// forced break, where no box comes first). Opportunities are those [`break_at`] takes outside the
+/// spaces, so the glue ragged text puts before a hyphen is passed for the hyphen's penalty.
 fn first_word_end(items: &[Item], from: usize) -> usize {
     let mut started = false;
-    for (k, it) in items.iter().enumerate().skip(from) {
-        match it.kind {
-            Kind::Box => started = true,
-            Kind::Penalty if it.p >= INF => {}
-            Kind::Penalty if started || it.p <= -INF => return k,
-            Kind::Glue if started => return k,
-            Kind::Glue | Kind::Penalty => {}
+    for k in from..items.len() {
+        started |= items[k].kind == Kind::Box;
+        if let Some((_, p, _)) = break_at(items, k, false)
+            && (started || p <= -INF)
+        {
+            return k;
         }
     }
     items.len().saturating_sub(1)

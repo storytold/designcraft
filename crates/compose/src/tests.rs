@@ -13876,6 +13876,35 @@ fn justified_text_keeps_a_word_that_fits_after_the_spaces_that_follow_a_forced_l
     assert!(breaks.iter().any(|b| text[byte(b.start)..byte(b.end)].trim_end() == "    mmmmmm"), "{breaks:?}");
 }
 
+/// The first word after the spaces that follow a forced line break is measured to its first real
+/// break opportunity, with the hyphen a break there adds: the glue that ragged text puts before a
+/// hyphen is no break. A word that fits after the spaces only without its hyphen wraps whole.
+#[test]
+fn a_word_that_fits_after_the_spaces_that_follow_a_forced_line_break_only_without_a_hyphen_wraps() {
+    for (text, auto) in [("x\u{2028}    a\u{AD}b", false), ("x\u{2028}    ab", true)] {
+        let glyphs = shape_for_script_test(text);
+        let adv = |s: &str| {
+            let at = text.find(s).unwrap();
+            glyphs.iter().filter(|g| (at..at + s.len()).contains(&g.byte)).map(|g| g.adv).sum::<f64>()
+        };
+        // "    a" fits, "    a-" doesn't; "ab" fits alone.
+        let width = adv("    a") + 0.5;
+        assert!(adv("a") + adv("b") < width);
+        let a = text.find('a').unwrap();
+        let hyph: Vec<bool> = glyphs.iter().map(|g| auto && g.byte == a).collect();
+        let byte = |i: usize| glyphs.get(i).map_or(text.len(), |g| g.byte);
+        for justify in [false, true] {
+            let sp = Spacing { justify, ..Spacing::default() };
+            let paragraph = breaker::knuth_plass(text, &glyphs, &hyph, &sp, &|_| width);
+            let single = breaker::greedy(text, &glyphs, &hyph, &sp, &|_| width, &|_, _, _| 0.0);
+            for breaks in [paragraph, single] {
+                let lines: Vec<String> = breaks.iter().map(|b| text[byte(b.start)..byte(b.end)].replace('\u{AD}', "")).collect();
+                assert!(lines.iter().any(|l| l.trim() == "ab"), "{text:?} justify {justify}: {lines:?}");
+            }
+        }
+    }
+}
+
 /// A story that ends with a return isn't overset when only its empty last paragraph doesn't fit,
 /// as in InDesign (Montilla Design's file: a caption fitted to its three lines, "No errors"). Text
 /// that doesn't fit still is.
