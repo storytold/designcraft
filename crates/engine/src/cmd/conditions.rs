@@ -124,10 +124,11 @@ fn color_param(p: &Value) -> Option<[u8; 3]> {
 }
 
 /// Rename (or with `None`, remove) a condition in every story's text, table cells, footnotes and
-/// endnotes included, and in the paragraph and character styles. Text whose last condition is
-/// removed drops its override. A style left without conditions keeps its empty list, which
-/// overrides the conditions of the style it is based on. A list that was empty already stays, on
-/// text too.
+/// endnotes included, and in the paragraph and character styles. That covers the format emptied
+/// text keeps for typing and a paragraph's own character overrides (left by Break Link to Style).
+/// Text whose last condition is removed drops its override. A style or a paragraph's own overrides
+/// left without conditions keep their empty list, which overrides the conditions of the style
+/// they are based on or follow. A list that was empty already stays, on text too.
 fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
     let fix = |conditions: &mut Option<Vec<String>>| {
         if let Some(v) = conditions {
@@ -137,20 +138,34 @@ fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
             }
         }
     };
-    let holds = |st: &Story| st.chars.iter().any(|r| r.format.over.conditions.as_ref().is_some_and(|v| v.iter().any(|x| x == from)));
+    let has = |c: &Option<Vec<String>>| c.as_ref().is_some_and(|v| v.iter().any(|x| x == from));
+    let holds = |st: &Story| st.chars.iter().any(|r| has(&r.format.over.conditions)) || st.paras.iter().any(|p| has(&p.chars.conditions));
+    let fix_run = |f: &mut designcraft_doc::CharFormat| {
+        if has(&f.over.conditions) {
+            fix(&mut f.over.conditions);
+            if f.over.conditions.as_ref().is_some_and(Vec::is_empty) {
+                f.over.conditions = None;
+            }
+        }
+    };
     for st in d.stories.values_mut() {
         let mut any = false;
         st.for_each_text(&mut |t| any = any || holds(t));
         if any {
             super::style::refs::change_texts(Arc::make_mut(st), &holds, &mut |t| {
-                t.format_chars(0..t.text.len(), |f| {
-                    if f.over.conditions.as_ref().is_some_and(|v| v.iter().any(|x| x == from)) {
-                        fix(&mut f.over.conditions);
-                        if f.over.conditions.as_ref().is_some_and(Vec::is_empty) {
-                            f.over.conditions = None;
-                        }
+                if t.text.is_empty() {
+                    // Emptied text keeps one zero-length run with the format typing takes; `format_chars` skips it.
+                    if let Some(run) = t.chars.first_mut() {
+                        fix_run(&mut run.format);
                     }
-                });
+                } else {
+                    t.format_chars(0..t.text.len(), fix_run);
+                }
+                // A paragraph's own overrides keep an emptied list: it hides its style's conditions.
+                for p in &mut t.paras {
+                    fix(&mut p.chars.conditions);
+                }
+                t.rev = t.rev.wrapping_add(1);
             });
         }
     }
@@ -278,6 +293,49 @@ mod tests {
         assert_eq!(first(&s), names(&[]), "after a rename");
         s.execute("condition.delete", &json!({"name": "Review"})).unwrap();
         assert_eq!(first(&s), names(&[]), "after a delete");
+    }
+
+    /// A paragraph whose link to a style with conditions was broken keeps them as its own
+    /// overrides: a rename or delete reaches them, and an emptied list stays `Some([])`.
+    #[test]
+    fn a_rename_or_delete_reaches_the_overrides_of_an_unlinked_paragraph() {
+        let (mut s, sid) = draft_everywhere();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 1, "focus": 1})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "P"})).unwrap();
+        s.execute("style.breakLink", &json!({"kind": "paragraph"})).unwrap();
+        let own = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().paras[0].chars.conditions.clone();
+        assert_eq!(own(&s), names(&["Draft", "Other"]), "the paragraph owns the conditions");
+        s.execute("condition.options", &json!({"name": "Draft", "to": "Review"})).unwrap();
+        assert_eq!(own(&s), names(&["Review", "Other"]), "after a rename");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(own(&s), names(&["Draft", "Other"]), "undo");
+        s.execute("condition.delete", &json!({"name": "Draft"})).unwrap();
+        s.execute("condition.new", &json!({"name": "Draft"})).unwrap();
+        assert_eq!(own(&s), names(&["Other"]), "after a delete");
+        s.execute("condition.delete", &json!({"name": "Other"})).unwrap();
+        assert_eq!(own(&s), names(&[]), "an emptied list stays");
+    }
+
+    #[test]
+    fn a_rename_or_delete_reaches_the_format_typing_takes_in_emptied_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Body"})).unwrap();
+        let sid = StoryId(frame["story"].as_u64().unwrap());
+        s.execute("condition.new", &json!({"name": "Draft"})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 4})).unwrap();
+        s.execute("condition.apply", &json!({"name": "Draft"})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.story(sid).unwrap().text.is_empty());
+        s.execute("condition.options", &json!({"name": "Draft", "to": "Review"})).unwrap();
+        s.execute("text.insert", &json!({"text": "x"})).unwrap();
+        let typed = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().char_format_at(0).over.conditions.clone();
+        assert_eq!(typed(&s), names(&["Review"]), "typing takes the new name");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 1})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        s.execute("condition.delete", &json!({"name": "Review"})).unwrap();
+        s.execute("text.insert", &json!({"text": "y"})).unwrap();
+        assert_eq!(typed(&s), None, "typing takes no condition after a delete");
     }
 
     #[test]
