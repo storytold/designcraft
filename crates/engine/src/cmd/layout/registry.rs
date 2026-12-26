@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use designcraft_doc::{Item, Story};
@@ -1261,7 +1262,12 @@ fn parse_font_limit(id: &str, p: &Value, key: &str, default: f64) -> Result<f64>
         .ok_or_else(|| bad(id, format!("{key}: font size out of range ({}..={})", designcraft_doc::MIN_TYPE_SIZE, designcraft_doc::MAX_TYPE_SIZE)))
 }
 
-fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designcraft_doc::Spread, dst_ids: &[designcraft_doc::PageId]) {
+fn configure_copied_spread_pages(
+    d: &mut designcraft_doc::Document,
+    sp: &designcraft_doc::Spread,
+    dst_ids: &[designcraft_doc::PageId],
+    copied_ids: &HashSet<designcraft_doc::PageId>,
+) {
     for (src, &dst_id) in sp.pages.iter().zip(dst_ids) {
         let Some((nsi, npi)) = d.spreads.iter().enumerate().find_map(|(si, nsp)| nsp.pages.iter().position(|pg| pg.id == dst_id).map(|pi| (si, pi)))
         else {
@@ -1272,7 +1278,7 @@ fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designc
         // A copy on the other side of the spine has its dragged columns mirrored.
         let columns = pg.columns_from(src);
         (pg.width, pg.height, pg.margins, pg.columns, pg.liquid) = (src.width, src.height, src.margins, columns, src.liquid);
-        nsp.relayout();
+        nsp.relayout_with_items(|p| !copied_ids.contains(&p.id));
     }
 }
 
@@ -1326,8 +1332,9 @@ fn duplicate_spreads(d: &mut designcraft_doc::Document, requested_spreads: &[usi
         copied.push((sp, dst_ids));
     }
     // Pass 2: settle every copied page's dimensions and spread layout first, then offset guides from final `pg.x`.
+    let copied_ids: HashSet<designcraft_doc::PageId> = copied.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
     for (sp, dst_ids) in &copied {
-        configure_copied_spread_pages(d, sp, dst_ids);
+        configure_copied_spread_pages(d, sp, dst_ids, &copied_ids);
     }
     for (sp, dst_ids) in &copied {
         copy_copied_spread_guides(d, sp, dst_ids);

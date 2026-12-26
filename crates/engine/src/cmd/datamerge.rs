@@ -6,11 +6,12 @@
 mod fill;
 mod parse;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use designcraft_doc::{
-    DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, Document, ItemId, MergeOptions, Page, Placeholder, PlaceholderAnchor,
+    DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, Document, ItemId, MergeOptions, Page, PageId, Placeholder, PlaceholderAnchor,
     PlaceholderRole, Selection, SourceStatus, SpreadRef, StoryId,
 };
 use designcraft_geom::{Rect, Vec2};
@@ -332,9 +333,18 @@ fn copy_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
         .filter(|t| t.saturating_add(first_new) <= MAX_MERGED_PAGES)
         .ok_or_else(|| bad("data.merge", format!("the merge would make more than {MAX_MERGED_PAGES} pages")))?;
     let parent = src.page(0).and_then(|p| p.parent);
-    dst.insert_pages(Some(first_new.saturating_sub(1)), total, parent)?;
+    let new_ids: HashSet<PageId> = dst.insert_pages(Some(first_new.saturating_sub(1)), total, parent)?.into_iter().collect();
     let dst_starts = spread_starts(dst);
     let src_starts = spread_starts(src);
+    // Settle every appended page's dimensions before copying record items so existing items move
+    // with their pages and every copy reads final spread coordinates.
+    for k in 0..rest {
+        for i in 0..n {
+            if let Some(pg) = src.page(i) {
+                assign_page(dst, loc_of(dst, &dst_starts, (first_new + k * n).saturating_add(i)), pg, &new_ids);
+            }
+        }
+    }
     for (k, &idx) in selected.iter().skip(1).enumerate() {
         let maps = append_copy(dst, src, first_new + k * n, &dst_starts, &src_starts)?;
         fill_at(dst, table, idx, sources, &maps, sink);
@@ -371,14 +381,8 @@ fn loc_of(d: &Document, starts: &[usize], abs: usize) -> Option<(usize, usize)> 
     (pi < d.spreads.get(si)?.pages.len()).then_some((si, pi))
 }
 
-/// Copy `src`'s pages and items onto the pages of `dst` from absolute page `start`.
+/// Copy `src`'s items onto the already-sized pages of `dst` from absolute page `start`.
 fn append_copy(dst: &mut Document, src: &Document, start: usize, dst_starts: &[usize], src_starts: &[usize]) -> Result<Maps> {
-    let n = src.page_count().max(1);
-    for i in 0..n {
-        if let Some(pg) = src.page(i).cloned() {
-            assign_page(dst, loc_of(dst, dst_starts, start.saturating_add(i)), &pg);
-        }
-    }
     let mut maps = Maps::default();
     for (spi, sp) in src.spreads.iter().enumerate() {
         for it in &sp.items {
@@ -415,11 +419,11 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
     if plan.pages > 1 {
         let parent = src.page(0).and_then(|p| p.parent);
         let template = src.page(0).cloned();
-        dst.insert_pages(Some(0), plan.pages.saturating_sub(1), parent)?;
+        let new_ids: HashSet<PageId> = dst.insert_pages(Some(0), plan.pages.saturating_sub(1), parent)?.into_iter().collect();
         if let Some(pg) = template {
             let starts = spread_starts(dst);
             for i in 1..plan.pages {
-                assign_page(dst, loc_of(dst, &starts, i), &pg);
+                assign_page(dst, loc_of(dst, &starts, i), &pg, &new_ids);
             }
             for i in 1..plan.pages {
                 assign_guides(dst, loc_of(dst, &starts, i), &pg);
@@ -506,12 +510,12 @@ fn block_of(doc: &Document) -> (Rect, Vec<ItemId>) {
     (block.unwrap_or(Rect::ZERO), ids)
 }
 
-fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
+fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page, empty_ids: &HashSet<PageId>) {
     let Some((si, pi)) = loc else { return };
     let Some(sp) = dst.spreads.get_mut(si) else { return };
     let sp = Arc::make_mut(sp);
     let Some(p) = sp.pages.get_mut(pi) else { return };
-    let size_changed = (p.width - from.width).abs() > 0.01 || (p.height - from.height).abs() > 0.01;
+    let size_changed = p.width != from.width || p.height != from.height;
     p.parent = from.parent;
     p.margins = from.margins;
     p.columns = p.columns_from(from);
@@ -519,7 +523,7 @@ fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
     p.width = from.width;
     p.height = from.height;
     if size_changed {
-        sp.relayout();
+        sp.relayout_with_items(|pg| !empty_ids.contains(&pg.id));
     }
 }
 

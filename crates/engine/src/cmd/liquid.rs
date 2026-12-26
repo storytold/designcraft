@@ -362,6 +362,7 @@ fn copy_layout(
         let Some(sp) = d.spreads.get_mut(ti) else { continue };
         let sp = Arc::make_mut(sp);
         let Some(pg) = sp.pages.get_mut(tj) else { continue };
+        let pg_id = pg.id;
         // The copy is the page it copies (size, margins, columns, parent, guides), with the
         // page rule given or its own.
         let dx = pg.x - from_pg.x;
@@ -379,7 +380,7 @@ fn copy_layout(
                 g
             })
             .collect();
-        sp.relayout();
+        sp.relayout_with_items(|p| p.id != pg_id);
         let to = sp.pages.get(tj).map_or(pb, |p| p.bounds());
         let new = super::object::duplicate_from(d, &src, &ids, SpreadRef::Doc(ti), designcraft_geom::Vec2::new(to.x0 - pb.x0, to.y0 - pb.y0))?;
         // The copies' stories stay linked to the originals (Links panel: update when they change).
