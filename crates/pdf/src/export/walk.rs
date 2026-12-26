@@ -716,13 +716,13 @@ impl Exporter<'_> {
     pub(super) fn drawn_widths(&mut self, views: &[(usize, Rect)]) -> HashMap<AssetId, f64> {
         let doc = self.doc;
         let mut out = HashMap::new();
-        self.visit_drawn(views, &mut |it, xf, _| {
+        self.visit_drawn_frames(views, &mut |it, xf, _, frame| {
             if let Content::Graphic(g) = &it.content {
-                let g = drawn_graphic(it, g, doc);
-                let [a, b, ..] = (xf * g.xf).as_coeffs();
-                let w = g.size.0 * a.hypot(b);
-                if w.is_finite() && w > 0.0 {
-                    out.entry(g.asset).and_modify(|v: &mut f64| *v = v.max(w)).or_insert(w);
+                record_width(&drawn_graphic(it, g, doc), xf, &mut out);
+            }
+            if let Some(ft) = frame {
+                for (g, transform) in cell_graphics(ft, xf * doc.text_local(it)) {
+                    record_width(g, transform, &mut out);
                 }
             }
         });
@@ -735,6 +735,11 @@ impl Exporter<'_> {
     /// composed text under the frame's transform. `f` gets the item, its transform (item →
     /// spread) and the ids of the items it is drawn inside, outermost first.
     pub(super) fn visit_drawn(&mut self, views: &[(usize, Rect)], f: &mut dyn FnMut(&Item, Affine, &[ItemId])) {
+        self.visit_drawn_frames(views, &mut |it, xf, stack, _| f(it, xf, stack));
+    }
+
+    /// As visit_drawn, also providing a drawn text item's composed frame.
+    fn visit_drawn_frames(&mut self, views: &[(usize, Rect)], f: &mut dyn FnMut(&Item, Affine, &[ItemId], Option<&designcraft_compose::FrameText>)) {
         let mut stack = Vec::new();
         for &(si, clip) in views {
             for (xf, it, page) in spread_items(self.doc, si) {
@@ -751,25 +756,27 @@ impl Exporter<'_> {
         page: Option<usize>,
         clip: Rect,
         stack: &mut Vec<ItemId>,
-        f: &mut dyn FnMut(&Item, Affine, &[ItemId]),
+        f: &mut dyn FnMut(&Item, Affine, &[ItemId], Option<&designcraft_compose::FrameText>),
     ) {
         if stack.len() >= 64 || stack.contains(&it.id) || !item_exported(it) || !reaches(it, parent, clip) {
             return;
         }
         let xf = parent * it.xf;
-        f(it, xf, stack);
+        let composed = match &it.content {
+            Content::Text(tfr) if it.children().is_empty() => Some(self.composed(tfr.story, page)),
+            _ => None,
+        };
+        let frame = composed.as_ref().and_then(|cs| cs.frame(it.id));
+        f(it, xf, stack, frame);
         stack.push(it.id);
         if !it.children().is_empty() {
             for child in drawn_children(it) {
                 self.visit_item(child, xf, page, clip, stack, f);
             }
-        } else if let Content::Text(tfr) = &it.content {
-            let cs = self.composed(tfr.story, page);
-            if let Some(ft) = cs.frame(it.id) {
-                for (object, transform, _, clips) in anchored_objects(ft, xf * self.doc.text_local(it)) {
-                    if !hidden_by_cells(&clips) {
-                        self.visit_item(object, transform, page, clip, stack, f);
-                    }
+        } else if let Some(ft) = frame {
+            for (object, transform, _, clips) in anchored_objects(ft, xf * self.doc.text_local(it)) {
+                if !hidden_by_cells(&clips) {
+                    self.visit_item(object, transform, page, clip, stack, f);
                 }
             }
         }
@@ -816,6 +823,53 @@ fn reaches(it: &Item, parent: Affine, clip: Rect) -> bool {
 /// The graphic the export draws for `it`'s graphic `g`: a media frame's poster, else `g`.
 fn drawn_graphic(it: &Item, g: &designcraft_doc::Graphic, doc: &Document) -> designcraft_doc::Graphic {
     if it.media.is_some() { it.drawn_graphic(&doc.assets).unwrap_or_else(|| g.clone()) } else { g.clone() }
+}
+
+/// The widest width (points) `g` is drawn at under `xf`, recorded for its asset: the length of
+/// the image's transformed x axis.
+fn record_width(g: &designcraft_doc::Graphic, xf: Affine, out: &mut HashMap<AssetId, f64>) {
+    let [a, b, ..] = (xf * g.xf).as_coeffs();
+    let w = g.size.0 * a.hypot(b);
+    if w.is_finite() && w > 0.0 {
+        out.entry(g.asset).and_modify(|v: &mut f64| *v = v.max(w)).or_insert(w);
+    }
+}
+
+/// The graphic cells of `ft` and of its footnotes' and cells' text, each with its transform
+/// (`xf`: `ft`'s text space → spread; translated to the cell's inset box as `table_cell` draws
+/// it).
+fn cell_graphics(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&designcraft_doc::Graphic, Affine)> {
+    let mut out = Vec::new();
+    let mut pending: Vec<(&designcraft_compose::FrameText, Affine, Vec<BezPath>, Option<BezPath>)> = vec![(ft, xf, Vec::new(), None)];
+    while let Some((frame, transform, clips, container)) = pending.pop() {
+        let mut table_clips = clips.clone();
+        table_clips.extend(container);
+        for cell in frame.tables.iter().flat_map(|t| &t.cells) {
+            let outline = transform * cell.rect.to_path(0.1);
+            let mut cell_clips = table_clips.clone();
+            if cell.clip_contents {
+                cell_clips.push(outline.clone());
+            }
+            if let Some(g) = &cell.graphic {
+                let graphic_xf = transform * Affine::translate((cell.clip.x0, cell.clip.y0));
+                if cell.clip_contents && g.auto_fit == designcraft_doc::Fitting::FillProportionally {
+                    cell_clips.push(transform * cell.clip.to_path(0.1));
+                }
+                cell_clips.push((graphic_xf * g.xf) * Rect::new(0.0, 0.0, g.size.0, g.size.1).to_path(0.1));
+                if !hidden_by_cells(&cell_clips) {
+                    out.push((g, graphic_xf));
+                }
+            } else if let Some(frame) = cell.text.frames.first() {
+                pending.push((frame, transform * cell.text_xf(), cell_clips, Some(outline)));
+            }
+        }
+        for note in &frame.notes {
+            if let Some(frame) = note.text.frames.first() {
+                pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), clips.clone(), None));
+            }
+        }
+    }
+    out
 }
 
 /// The objects anchored in `ft` and in its footnotes' and table cells' text, each with its

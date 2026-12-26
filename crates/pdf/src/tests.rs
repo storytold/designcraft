@@ -2535,6 +2535,82 @@ fn compression_effective_resolution_follows_the_placed_width() {
     assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
 }
 
+/// A raster that is only a table cell's graphic is measured like any other placement, so
+/// compression downsampling applies to it (#4331).
+#[test]
+fn compression_downsamples_table_cell_graphics() {
+    use designcraft_doc::Graphic;
+    use designcraft_geom::Affine;
+    // `visible`: the scale of the same asset in a nested cell whose text cell draws it.
+    let build = |visible: Option<f64>| -> Document {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let asset = designcraft_doc::AssetId(d.alloc());
+        let data = raster(image::ImageFormat::Png, false);
+        let mime = designcraft_images::mime(&data).into();
+        d.assets.insert(
+            asset,
+            std::sync::Arc::new(designcraft_doc::Asset {
+                id: asset,
+                name: "cell.png".into(),
+                mime,
+                data: data.into(),
+                pixels: Some((8, 8)),
+                ..Default::default()
+            }),
+        );
+        let graphic = |scale: f64| Graphic {
+            transparency: Default::default(),
+            layer_options: None,
+            asset,
+            size: (8.0, 8.0),
+            xf: Affine::scale(scale),
+            clip: None,
+            auto_fit: designcraft_doc::Fitting::FitProportionally,
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            color: None,
+        };
+        let mut t = designcraft_doc::Table::new(1, 2, 1, 0, 0, 200.0);
+        for row in &mut t.rows {
+            row.height = 100.0;
+            row.mode = designcraft_doc::RowHeightMode::Exactly;
+        }
+        // A graphic cell does not draw its text, so a wider graphic in a nested table must not
+        // count as a placement.
+        let mut nested = designcraft_doc::Table::new(2, 1, 1, 0, 0, 1600.0);
+        nested.rows[0].height = 40.0;
+        nested.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        nested.cell_mut(0, 0).unwrap().graphic = Some(graphic(200.0));
+        {
+            let cell = t.cell_mut(0, 0).unwrap();
+            cell.graphic = Some(graphic(50.0));
+            cell.text.insert_table(0, nested);
+        }
+        if let Some(scale) = visible {
+            // The second row's cell has no graphic, so its text draws a nested table: the graphic
+            // in that table is a visible nested placement of the same asset.
+            let mut shown = designcraft_doc::Table::new(3, 1, 1, 0, 0, 1000.0);
+            shown.rows[0].height = 20.0;
+            shown.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+            shown.cell_mut(0, 0).unwrap().graphic = Some(graphic(scale));
+            t.cell_mut(1, 0).unwrap().text.insert_table(0, shown);
+        }
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        d
+    };
+    // 8 px over 400 pt at 0.72 ppi: downsampled to 4×4 (without a placed width it stays 8×8,
+    // and the hidden 200× nested graphic, 1600 pt, would keep it at 8×8 if it counted).
+    assert_eq!(compressed(&build(None), colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
+    // The visible nested placement at 56× is 448 pt wide, the largest drawn placement (the 50×
+    // cell graphic is 400 pt; the hidden 200× one is not drawn). 8 px over 448 pt is 1.29 ppi,
+    // above 1.2, downsampled to 5×5: the larger drawn width controls the size.
+    assert_eq!(compressed(&build(Some(56.0)), colour(class(0.72, 1.2, None))), [(5, 5, "FlateDecode".into())]);
+}
+
 /// A greyscale image coloured by a swatch is downsampled as it would be without the swatch: its
 /// coverage gets the grey class's size. A bitmap image (coloured black by default) follows the
 /// monochrome class and stays lossless.
