@@ -61,7 +61,13 @@ impl XrefIndex {
                 get(*sid)
             };
             for ((pos, _), a) in st.text.match_indices(ANCHOR_MARK).zip(&st.anchors) {
-                if let Some((page, ..)) = crate::vars::place(doc, &cs, pos) {
+                let page = crate::vars::place(doc, &cs, pos).map(|p| p.0).or_else(|| {
+                    let (fi, ..) = crate::caret(&cs, pos)?;
+                    let (si, pi) = cs.frames.get(fi)?.embedded_page?;
+                    doc.spreads.get(si)?.pages.get(pi)?;
+                    Some(doc.first_page_of_spread(si) + pi)
+                });
+                if let Some(page) = page {
                     pages.insert(a.id, (page, doc.page_name(page)));
                 }
             }
