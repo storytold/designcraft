@@ -897,11 +897,53 @@ fn form_fields_on_parent_pages_and_in_text_are_set_and_cleared() {
     let made = form_fields(&s, &ids);
     assert_eq!(made.len(), ids.len(), "each frame becomes a field: {made:?}");
     s.execute("form.set", &json!({"ids": ids, "kind": "textField", "value": "Ada"})).unwrap();
-    for (before, after) in made.iter().zip(form_fields(&s, &ids)) {
+    let changed = form_fields(&s, &ids);
+    assert_eq!(changed.len(), ids.len(), "each frame stays a field: {changed:?}");
+    for (before, after) in made.iter().zip(&changed) {
         assert_eq!((after.name.as_str(), after.value.as_str()), (before.name.as_str(), "Ada"));
     }
     s.execute("form.clear", &json!({"ids": ids})).unwrap();
     assert!(form_fields(&s, &ids).is_empty());
+}
+
+/// A frame in groups in groups is set, listed, counted among the taken names and cleared as one on the page is.
+#[test]
+fn form_commands_reach_a_field_nested_deep_in_groups() {
+    // Deeper than the walks over placed items follow.
+    const LEVELS: usize = 80;
+    let field = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().form_field.clone();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let deep = frame(&mut s, 72.0);
+    let mut group = deep;
+    for _ in 0..LEVELS {
+        let other = frame(&mut s, 72.0);
+        group = s.execute("object.group", &json!({"ids": [group, other]})).unwrap()["id"].as_u64().unwrap();
+    }
+
+    let set = s.execute("form.set", &json!({"ids": [deep], "kind": "textField"})).unwrap();
+    assert_eq!(set["fields"], 1, "{set}");
+    let made = field(&s, deep).expect("the deep frame becomes a field");
+    let list = s.execute("form.list", &json!({})).unwrap();
+    assert!(list.as_array().unwrap().iter().any(|f| f["id"] == deep), "the deep field is listed: {list}");
+
+    let top = frame(&mut s, 200.0);
+    s.execute("form.set", &json!({"ids": [top], "kind": "textField"})).unwrap();
+    assert_ne!(field(&s, top).unwrap().name, made.name, "a default name is one the deep field doesn't have");
+
+    s.execute("form.clear", &json!({"ids": [deep]})).unwrap();
+    assert!(field(&s, deep).is_none(), "the deep frame is a plain object again");
+}
+
+/// `form.set` counts the fields it made or changed, not the ids it was given.
+#[test]
+fn form_set_counts_no_field_for_an_id_that_is_gone() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let id = frame(&mut s, 72.0);
+    s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+    let set = s.execute("form.set", &json!({"ids": [id + 1000], "kind": "textField"})).unwrap();
+    assert_eq!(set["fields"], 0, "{set}");
 }
 
 /// Fields of one name are one field in a PDF, so a default name is one that no other field has, wherever that field is.
