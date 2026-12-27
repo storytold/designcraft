@@ -189,6 +189,17 @@ fn fields_that_share_a_name_keep_sharing_it() {
     assert_eq!(e.warnings.len(), 1, "one warning for the shared name: {:?}", e.warnings);
 }
 
+/// A line break or other control character in a field's name reads back as typed, so a Hide action
+/// finds the field and names that differ only in it stay apart. Written as it is, a carriage
+/// return reads back as a line feed, and U+0018 as an accent.
+#[test]
+fn a_control_character_in_a_field_name_is_kept_as_typed() {
+    let names = ["a\r.é", "a\n.é", "b\rc", "d\r\ne", "f\u{18}g"];
+    let e = export(&names, "Toggle");
+    assert_eq!(e.hidden, names, "actions name the fields as typed");
+    assert!(e.warnings.is_empty(), "nothing is renamed: {:?}", e.warnings);
+}
+
 /// A button named like the first part of a field's name, or like a renamed field, gets a name of
 /// its own, or an action naming it would reach those fields.
 #[test]

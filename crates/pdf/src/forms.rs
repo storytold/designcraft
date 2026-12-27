@@ -106,15 +106,16 @@ fn pdf_name(s: &str) -> String {
     o
 }
 
-/// A PDF text string: literal for ASCII, UTF-16BE otherwise.
+/// A PDF text string that reads back as `s`: literal for printable ASCII, tabs and line breaks,
+/// UTF-16BE otherwise. A carriage return is escaped, as a raw one reads back as a line feed.
 fn pdf_string(s: &str) -> String {
-    if s.is_ascii() {
+    if s.chars().all(|c| matches!(c, ' '..='~' | '\n' | '\r' | '\t')) {
         let mut o = String::from("(");
         for c in s.chars() {
-            if matches!(c, '(' | ')' | '\\') {
+            if matches!(c, '(' | ')' | '\\' | '\r') {
                 o.push('\\');
             }
-            o.push(c);
+            o.push(if c == '\r' { 'r' } else { c });
         }
         o.push(')');
         return o;
