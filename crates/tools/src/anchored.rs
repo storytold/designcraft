@@ -15,6 +15,8 @@ pub struct Placed {
     pub spread: SpreadRef,
     pub spread_rect: Rect,
     pub canvas_rect: Rect,
+    /// Maps the object’s parent coordinates into the canvas.
+    pub parent_to_canvas: Affine,
     /// The part of `canvas_rect` a click selects: all of it, except for an object in a cell that
     /// clips its contents or in a nested table, whose part outside those cells is hidden.
     pub hit_rect: Rect,
@@ -78,6 +80,7 @@ pub fn placed(doc: &Document, cache: &Cache, layout: &CanvasLayout, story: Optio
                     spread: loc.spread,
                     spread_rect,
                     canvas_rect: slot.xf.transform_rect_bbox(spread_rect),
+                    parent_to_canvas: slot.xf * xf * at,
                     hit_rect: slot
                         .xf
                         .transform_rect_bbox(clip.map_or(spread_rect, |k| xf.transform_rect_bbox(k.intersect(r)).intersect(spread_rect))),

@@ -7,6 +7,7 @@ use super::{Affine, CanvasLayout, Color32, DesignApp, Document, Overlay, Rect, X
 struct Key {
     document: u64,
     revision: u64,
+    pasteboard_revision: u64,
     images: u64,
     links: u64,
     color_management: u64,
@@ -36,8 +37,11 @@ pub(super) fn paint(
     };
     let Some(original) = anchor.object(doc).map(|object| &object.item) else { return };
     let Some(item) = app.session.anchored_resize_preview(*anchor, *from, *to, *content) else { return };
-    let outset = designcraft_render::effect_outset(original).max(designcraft_render::effect_outset(&item));
-    let rect = xf.rect(area.inflate(outset + 2.0, outset + 2.0)).intersect(painter.clip_rect());
+    let Some(placed) = designcraft_tools::anchored::selected(doc, &app.session.cache, layout, Some(*anchor)) else { return };
+    let bounds = area
+        .union(designcraft_render::preview_item_bounds(original, placed.parent_to_canvas))
+        .union(designcraft_render::preview_item_bounds(&item, placed.parent_to_canvas));
+    let rect = xf.rect(bounds.inflate(2.0, 2.0)).intersect(painter.clip_rect());
     if !rect.is_positive() || !rect.is_finite() {
         return;
     }
@@ -50,6 +54,7 @@ pub(super) fn paint(
     let key = Key {
         document: state.uid,
         revision: state.revision,
+        pasteboard_revision: state.pasteboard_revision,
         images: designcraft_render::images::generation(),
         links: designcraft_doc::asset_data::link_generation(),
         color_management: designcraft_color::cms::generation(),
@@ -66,11 +71,11 @@ pub(super) fn paint(
     let texture = if let Some((_, texture)) = cached.as_ref().filter(|(old, _)| old == &key) {
         texture.clone()
     } else {
-        let placed: Vec<_> = layout.slots.iter().map(|slot| designcraft_render::Placed { spread: slot.spread, xf: slot.xf }).collect();
+        let spreads: Vec<_> = layout.slots.iter().map(|slot| designcraft_render::Placed { spread: slot.spread, xf: slot.xf }).collect();
         let mut options = screen_options(app, layout, false, scale);
         options.background = Some(background.to_array());
-        options.anchored_preview = Some(Arc::new(item));
-        let image = app.canvas.patcher.render(doc, &app.session.cache, &placed, size, view, &options);
+        options.anchored_preview = Some((placed.frame, Arc::new(item)));
+        let image = app.canvas.patcher.render(doc, &app.session.cache, &spreads, size, view, &options);
         let pixels = egui::ColorImage::from_rgba_premultiplied([image.width as usize, image.height as usize], &image.pixels);
         let texture = match cached {
             Some((_, mut texture)) => {

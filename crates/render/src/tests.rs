@@ -1430,3 +1430,39 @@ fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
     let plain = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
     assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }
+
+#[test]
+fn anchored_preview_draws_when_its_host_is_outside_the_crop() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, anchored::AnchorRelative};
+
+    let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let layer = doc.default_layer();
+    let spread = SpreadRef::Doc(0);
+    let (host, story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
+    let id = ItemId(doc.alloc());
+    let mut item = Item::new(id, layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+    item.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    let position = AnchorPosition::Custom {
+        x_relative: AnchorRelative::TextFrame,
+        y_relative: AnchorRelative::TextFrame,
+        x_offset: 300.0,
+        y_offset: 0.0,
+        object_point: 0,
+        ref_point: 0,
+        keep_within_column: false,
+        spine_relative: false,
+    };
+    doc.story_mut(story).unwrap().insert_object(0, AnchoredObject::new(item.clone(), position));
+    let cache = Cache::new();
+    let composed = cache.get(&doc, story, None);
+    let origin = doc.text_xf(doc.item(host).unwrap()) * composed.frame(host).unwrap().objects[0].origin;
+    let view = Affine::translate((-origin.x, -origin.y));
+    let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+    let mut renderer = Renderer::new();
+    let without = renderer.render(&doc, &cache, &spreads, (40, 40), view, &RenderOptions::default());
+    item.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 40.0));
+    let opts = RenderOptions { anchored_preview: Some((host, std::sync::Arc::new(item))), ..Default::default() };
+    let preview = renderer.render(&doc, &cache, &spreads, (40, 40), view, &opts);
+    assert_ne!(preview.pixel(10, 10), without.pixel(10, 10));
+    assert_eq!(preview.pixel(30, 10), without.pixel(30, 10));
+}

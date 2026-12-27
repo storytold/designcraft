@@ -274,7 +274,9 @@ impl Renderer {
         // The levels' effects reach out too.
         let any_effects = it.any_effects() && f.opts.quality != DisplayQuality::Fast && !self.bare;
         let fx_outset = if any_effects { fx::outset_scaled(it, scale) } else { 0.0 };
-        if !rect_overlaps(vb.inflate(margin + fx_outset, margin + fx_outset), f.visible) {
+        if !rect_overlaps(vb.inflate(margin + fx_outset, margin + fx_outset), f.visible)
+            && !f.opts.anchored_preview.as_ref().is_some_and(|(host, _)| *host == it.id)
+        {
             return;
         }
         // A group's silhouette passes draw its objects again: they count once.

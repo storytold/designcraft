@@ -12,6 +12,14 @@ pub fn effect_outset_through(it: &Item, xf: Affine) -> f64 {
     fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0))
 }
 
+/// Conservative canvas bounds of an item's geometry, stroke and soft effects.
+pub fn preview_item_bounds(it: &Item, parent: Affine) -> Rect {
+    let xf = parent * it.xf;
+    let scale = fx::max_scale(xf).unwrap_or(1.0);
+    let extent = it.stroke.extent() * scale + fx::outset_scaled(it, scale);
+    xf.transform_rect_bbox(it.inner_bounds()).inflate(extent, extent)
+}
+
 /// Largest side of a raster the renderer draws. vello_cpu keeps sizes in `u16` and rounds them
 /// up to its tiles (4 px) and depth buckets (128 px), so a side near `u16::MAX` overflows inside
 /// it: stay a few buckets below.
@@ -40,7 +48,7 @@ pub struct RenderOptions {
     /// Items not to draw (live drag previews).
     pub hidden: Vec<designcraft_doc::ItemId>,
     /// A temporary replacement for the anchored item with this ID, drawn in its existing placement.
-    pub anchored_preview: Option<std::sync::Arc<Item>>,
+    pub anchored_preview: Option<(designcraft_doc::ItemId, std::sync::Arc<Item>)>,
     /// Draw text smaller than this many pixels as grey bars ("greeking"); 0 = never.
     pub greek_below_px: f64,
     /// Drop shadow on pages (screen view).

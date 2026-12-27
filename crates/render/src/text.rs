@@ -457,7 +457,7 @@ impl Renderer {
         // a picture whose frame reaches into the next line doesn't hide that line.
         for o in &ft.objects {
             let item = &o.object.item;
-            let item = f.opts.anchored_preview.as_deref().filter(|preview| preview.id == item.id).unwrap_or(item);
+            let item = f.opts.anchored_preview.as_ref().map(|(_, preview)| preview.as_ref()).filter(|preview| preview.id == item.id).unwrap_or(item);
             self.draw_item(ctx, f, item, xf * Affine::translate(o.origin.to_vec2()), ShownOn::Own);
         }
         draw_text_indicators(ctx, f, cs, ft, m);
