@@ -620,7 +620,7 @@ pub fn mip_now(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> Mi
 
 /// [`mip_now`] as `look` reads it.
 pub fn mip_now_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: &Look) -> Mip {
-    match mip_now_entry_as(data, page, width_pt, on_screen, look) {
+    match mip_now_entry_as(data, page, width_pt, on_screen, look, false) {
         MipEntry::Ready(pm, _) => Mip::Ready(pm),
         MipEntry::Pending(stand_in) => Mip::Pending(stand_in.map(|(pm, _)| pm)),
         MipEntry::Failed => Mip::Failed,
@@ -628,7 +628,7 @@ pub fn mip_now_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, lo
 }
 
 /// [`mip_now`] as `look` reads it, returning the 1-bit bitmap flag recorded with the cached pixels.
-pub(crate) fn mip_now_entry_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: &Look) -> MipEntry {
+pub(crate) fn mip_now_entry_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: &Look, preview: bool) -> MipEntry {
     let id = look.key(data.key());
     if is_bad(id, page) || unavailable_now(data.key()).is_some() {
         return MipEntry::Failed;
@@ -643,7 +643,7 @@ pub(crate) fn mip_now_entry_as(data: &AssetData, page: u32, width_pt: f64, on_sc
         return MipEntry::Ready(pm, bitmap);
     }
     let want = Want { bytes: data.clone(), page, width_pt, on_screen, look: look.clone() };
-    match background::queue(want, level) {
+    match background::queue(want, level, preview) {
         background::Queued::Yes | background::Queued::Recent => {}
         background::Queued::InPlace => {
             return mip_with_bitmap_as(data, page, width_pt, on_screen, look).map_or(MipEntry::Failed, |(pm, bitmap)| MipEntry::Ready(pm, bitmap));
@@ -715,8 +715,8 @@ pub(crate) fn deferring<R>(f: impl FnOnce() -> R) -> (R, bool) {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod background {
-    //! A few decode threads, newest request first: what was just scrolled into view decodes
-    //! before what was scrolled past. Their decodes count at [`super::GATE`] as [`super::warm`]'s
+    //! A few decode threads take fallback previews first, then originals. Newer requests run
+    //! first within each group. Their decodes count at [`super::GATE`] as [`super::warm`]'s
     //! do, so they wait while others hold half the budget.
 
     use std::collections::VecDeque;
@@ -744,6 +744,7 @@ mod background {
     pub(super) static WAKER: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
     struct Job {
+        preview: bool,
         want: Want,
         level: Option<u8>,
     }
@@ -813,8 +814,8 @@ mod background {
     }
 
     /// Ask for a background decode of `want`, whose level is `level` when its size is known.
-    pub(super) fn queue(want: Want, level: Option<u8>) -> Queued {
-        let job = Job { want, level };
+    pub(super) fn queue(want: Want, level: Option<u8>, preview: bool) -> Queued {
+        let job = Job { want, level, preview };
         let key = job.key();
         let epoch = super::epoch();
         let mut q = lock();
@@ -839,11 +840,7 @@ mod background {
             }
             return Queued::Recent;
         }
-        q.jobs.retain(|j| j.key() != key);
-        q.jobs.push_back(job);
-        while q.jobs.len() > MAX_QUEUED {
-            q.jobs.pop_front();
-        }
+        push_job(&mut q.jobs, job);
         if q.threads < THREADS {
             if std::thread::Builder::new().name("designcraft-decode".into()).spawn(run).is_ok() {
                 q.threads += 1;
@@ -856,11 +853,33 @@ mod background {
         Queued::Yes
     }
 
+    fn push_job(jobs: &mut VecDeque<Job>, mut job: Job) {
+        let key = job.key();
+        // A thumbnail can request the same bytes as a waiting canvas preview.
+        if let Some(i) = jobs.iter().position(|j| j.key() == key)
+            && let Some(previous) = jobs.remove(i)
+        {
+            job.preview |= previous.preview;
+        }
+        jobs.push_back(job);
+        if jobs.len() > MAX_QUEUED {
+            jobs.pop_front();
+        }
+    }
+
+    // Clear grey frames before refining images. Keep newest-first order within each group.
+    fn pop_job(jobs: &mut VecDeque<Job>) -> Option<Job> {
+        match jobs.iter().rposition(|j| j.preview) {
+            Some(i) => jobs.remove(i),
+            None => jobs.pop_back(),
+        }
+    }
+
     /// The next job, or `None` when [`Queue::wake_at`] has come.
     fn next() -> Option<Job> {
         let mut q = lock();
         loop {
-            if let Some(job) = q.jobs.pop_back() {
+            if let Some(job) = pop_job(&mut q.jobs) {
                 q.busy.push(job.key());
                 // This thread may have been the one waiting for `wake_at`: another takes over.
                 if q.wake_at.is_some() {
@@ -983,6 +1002,20 @@ mod background {
     mod tests {
         use super::*;
 
+        #[test]
+        fn previews_keep_priority_when_requested_again() {
+            let bytes = designcraft_doc::AssetData::embedded(vec![1]);
+            let mut jobs = VecDeque::new();
+            for (page, preview, width_pt) in [(1, false, 100.), (2, true, 100.), (3, true, 100.), (2, false, 20.), (4, false, 100.)] {
+                let want = Want { page, width_pt, ..super::super::tests::want(&bytes) };
+                push_job(&mut jobs, Job { want, level: None, preview });
+            }
+            let first = pop_job(&mut jobs).unwrap().want;
+            assert_eq!((first.page, first.width_pt), (2, 20.0));
+            let rest: Vec<_> = std::iter::from_fn(|| pop_job(&mut jobs)).map(|j| j.want.page).collect();
+            assert_eq!(rest, [3, 4, 1]);
+        }
+
         /// A record counts only for its own image, page, level and cache: new bytes are decoded
         /// in the background, not skipped.
         #[test]
@@ -1020,7 +1053,7 @@ mod background {
     }
 
     /// No threads: always decode in place.
-    pub(super) fn queue(_: Want, _: Option<u8>) -> Queued {
+    pub(super) fn queue(_: Want, _: Option<u8>, _: bool) -> Queued {
         Queued::InPlace
     }
 }
@@ -1478,7 +1511,7 @@ pub(crate) mod tests {
         AssetData::embedded(out)
     }
 
-    fn want(bytes: &AssetData) -> Want {
+    pub(super) fn want(bytes: &AssetData) -> Want {
         Want { bytes: bytes.clone(), page: 0, width_pt: 100.0, on_screen: 1.0, look: Look::STORED }
     }
 

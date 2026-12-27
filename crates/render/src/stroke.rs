@@ -100,12 +100,12 @@ fn pixels<'a>(f: &Frame, want: &'a images::Want, proxy: Option<&'a designcraft_d
             })
             .unwrap_or(Drawn::Nothing);
     }
-    let loading = match images::mip_now_entry_as(&want.bytes, want.page, width_pt, on_screen, &want.look) {
+    let loading = match images::mip_now_entry_as(&want.bytes, want.page, width_pt, on_screen, &want.look, false) {
         images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))) => return Drawn::Pixels(pm, &want.bytes, bitmap),
         images::MipEntry::Pending(None) => true,
         images::MipEntry::Failed => false,
     };
-    match proxy.map(|p| (p, images::mip_now_entry_as(p, 0, width_pt, on_screen, &images::Look::display()))) {
+    match proxy.map(|p| (p, images::mip_now_entry_as(p, 0, width_pt, on_screen, &images::Look::display(), true))) {
         Some((p, images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))))) => Drawn::Pixels(pm, p, bitmap),
         Some((_, images::MipEntry::Pending(None))) => Drawn::Loading,
         _ if loading => Drawn::Loading,
