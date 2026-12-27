@@ -2032,9 +2032,14 @@ fn line_has_wrapping_exclusion(frame: &FrameSpec, range: Range<usize>, column: R
     })
 }
 
+/// The last paragraph before `pi` that tracked changes don't delete.
+fn previous_visible_paragraph(deleted: &[bool], pi: usize) -> Option<usize> {
+    (0..pi).rev().find(|&p| !deleted.get(p).copied().unwrap_or(false))
+}
+
 /// The visible break ending the last placed paragraph before `pi`, which sends `pi` on.
 pub fn previous_visible_break(doc: &Document, story: &Story, ranges: &[Range<usize>], deleted: &[bool], pi: usize) -> Option<StartParagraph> {
-    (0..pi).rev().find(|&p| !deleted.get(p).copied().unwrap_or(false)).and_then(|p| {
+    previous_visible_paragraph(deleted, pi).and_then(|p| {
         let range = ranges.get(p)?;
         let (index, _) = story.text.get(range.clone())?.char_indices().next_back()?;
         visible_break(doc, story, p, range.start + index)
@@ -2100,22 +2105,19 @@ fn named_list_labels<'s>(
     (labels, cell_starts)
 }
 
-fn deleted_paragraph_info(info: &[ParaInfo], cursor: &Cursor) -> ParaInfo {
-    info.last().map_or(
-        ParaInfo {
-            start: (cursor.fi, cursor.col),
-            at_top: cursor.last_baseline.is_none(),
-            end: (cursor.fi, cursor.col),
-            lines: 0,
-            lines_in_end_col: 0,
-            keep_with_next: 0,
-            keep_together: false,
-            keep_all: false,
-            keep_first: 1,
-            keep_last: 1,
-        },
-        |previous| ParaInfo { lines_in_end_col: 0, ..previous.clone() },
-    )
+fn deleted_paragraph_info(cursor: &Cursor) -> ParaInfo {
+    ParaInfo {
+        start: (cursor.fi, cursor.col),
+        at_top: cursor.last_baseline.is_none(),
+        end: (cursor.fi, cursor.col),
+        lines: 0,
+        lines_in_end_col: 0,
+        keep_with_next: 0,
+        keep_together: false,
+        keep_all: false,
+        keep_first: 1,
+        keep_last: 1,
+    }
 }
 
 fn frame_columns_and_text(frames: &[FrameSpec], direction: designcraft_doc::TextDirection) -> (Vec<Vec<Rect>>, Vec<FrameText>) {
@@ -2624,6 +2626,7 @@ struct PlacementShared<'a, 'font> {
     hyph_relays: &'a mut usize,
     restores: &'a mut usize,
     page_relays: &'a mut PageRelays,
+    deleted: &'a [bool],
 }
 
 struct ParagraphLines<'a> {
@@ -3041,6 +3044,7 @@ struct LineFitInput<'a> {
     restores: &'a mut usize,
     paragraph_count: usize,
     info: &'a [ParaInfo],
+    deleted: &'a [bool],
     props: &'a designcraft_doc::ParaProps,
     paragraph: usize,
     line_no: usize,
@@ -3091,6 +3095,7 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         restores,
         paragraph_count,
         info,
+        deleted,
         props: pp,
         paragraph: pi,
         line_no,
@@ -3172,8 +3177,11 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
             remaining: remaining_lines,
             here: (cur.fi, cur.col),
         };
-        let action =
-            if *restores < (4 * paragraph_count + 64) * (*balance_runs + 1) { keep_violation(&ctx, pp, info, force_col, line_cap) } else { None };
+        let action = if *restores < (4 * paragraph_count + 64) * (*balance_runs + 1) {
+            keep_violation(&ctx, pp, info, deleted, force_col, line_cap)
+        } else {
+            None
+        };
         // A balancing trial of this band (after a column break, of its tail) fails, and the band is
         // laid out again lower, when its bottom is what breaks keep options: a text wrap pushed the
         // line below the shortened column, though unpushed it fits there. (The pushed baseline
@@ -3351,6 +3359,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         hyph_relays,
         restores,
         page_relays,
+        deleted,
     } = shared;
     let ParagraphLines {
         paragraph: pi,
@@ -3574,6 +3583,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 restores,
                 paragraph_count: np,
                 info,
+                deleted,
                 props: pp,
                 paragraph: pi,
                 line_no,
@@ -4550,8 +4560,8 @@ fn compose_run(
             ParagraphProgress::Complete => break 'paras,
         }
         if deleted.get(pi).copied().unwrap_or(false) {
-            // A deleted paragraph takes no room; for keeps it stands in for the one before it.
-            info.push(deleted_paragraph_info(&info, &cur));
+            // A deleted paragraph takes no room; keep checks skip it directly.
+            info.push(deleted_paragraph_info(&cur));
             pi += 1;
             continue;
         }
@@ -4830,6 +4840,7 @@ fn compose_run(
                 hyph_relays: &mut hyph_relays,
                 restores: &mut restores,
                 page_relays: &mut page_relays,
+                deleted: &deleted,
             },
             ParagraphLines {
                 paragraph: pi,
@@ -5690,15 +5701,22 @@ enum KeepAction {
 /// Keep Options (plan: typography §8): keep with next, keep all lines together, keep first/last
 /// lines. Returns how to re-lay, or None to just continue in the next column (also when a keep
 /// can't be satisfied, e.g. a paragraph already at the top of a column).
-fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &[bool], line_cap: &[Option<usize>]) -> Option<KeepAction> {
+fn keep_violation(
+    ctx: &KeepCtx,
+    pp: &ParaProps,
+    info: &[ParaInfo],
+    deleted: &[bool],
+    force_col: &[bool],
+    line_cap: &[Option<usize>],
+) -> Option<KeepAction> {
     // The first paragraph of the chain of keep-with-next paragraphs ending in `pi` that sit in this column.
     let chain_start = |pi: usize| {
         let mut j = pi;
-        while j > 0 {
-            let p = &info[j - 1];
+        while let Some(k) = previous_visible_paragraph(deleted, j) {
+            let p = &info[k];
             let starts_here = if j == ctx.pi { ctx.started_here } else { info[j].start == ctx.here };
             if p.keep_with_next > 0 && p.end == ctx.here && starts_here {
-                j -= 1;
+                j = k;
             } else {
                 break;
             }
@@ -5714,12 +5732,14 @@ fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &
     };
     let total_lines = ctx.line_no + ctx.remaining;
     // Keep with next: the previous paragraph's last line must share a column with our first lines.
-    if ctx.started_here && ctx.pi > 0 {
-        let prev = info.get(ctx.pi - 1)?;
+    if ctx.started_here
+        && let Some(prev_pi) = previous_visible_paragraph(deleted, ctx.pi)
+    {
+        let prev = info.get(prev_pi)?;
         let need = (prev.keep_with_next as usize).min(total_lines);
         if prev.keep_with_next > 0 && prev.end == ctx.here && ctx.line_no < need {
             let j = chain_start(ctx.pi);
-            if j == ctx.pi - 1 && prev.lines_in_end_col > 1 && !(prev.keep_together && prev.keep_all) && line_cap[j].is_none() {
+            if j == prev_pi && prev.lines_in_end_col > 1 && !(prev.keep_together && prev.keep_all) && line_cap[j].is_none() {
                 // Move only the previous paragraph's last lines (respecting its widow control).
                 let keep_last = if prev.keep_together { prev.keep_last.max(1) } else { 1 };
                 let stay = prev.lines_in_end_col.saturating_sub(keep_last);
