@@ -67,7 +67,7 @@ pub(super) fn draw_rulers(app: &DesignApp, ui: &egui::Ui, full: Rect, rect: Rect
                 painter.line_segment([pos2(sx, top.max.y - len), pos2(sx, top.max.y)], tick);
                 if s == 0 {
                     let v = unit.from_pt(x);
-                    painter.text(pos2(sx + 2.0, top.min.y + 1.0), egui::Align2::LEFT_TOP, fmt_tick(v, unit), font.clone(), t.ruler_text);
+                    painter.text(pos2(sx + 2.0, top.min.y + 1.0), egui::Align2::LEFT_TOP, fmt_tick(v), font.clone(), t.ruler_text);
                 }
             }
             k += 1;
@@ -94,7 +94,7 @@ pub(super) fn draw_rulers(app: &DesignApp, ui: &egui::Ui, full: Rect, rect: Rect
             painter.line_segment([pos2(left.max.x - len, sy), pos2(left.max.x, sy)], tick);
             if s == 0 {
                 // Stacked digits like InDesign's vertical ruler.
-                let label = fmt_tick(unit.from_pt(y), unit);
+                let label = fmt_tick(unit.from_pt(y));
                 for (j, ch) in label.chars().enumerate() {
                     painter.text(pos2(left.min.x + 3.0, sy + 2.0 + j as f32 * 8.5), egui::Align2::LEFT_TOP, ch, font.clone(), t.ruler_text);
                 }
@@ -241,15 +241,16 @@ fn ruler_units_menu(app: &mut DesignApp, ui: &mut egui::Ui, which: RulerMenu, cu
     }
 }
 
-pub(crate) fn fmt_tick(v: f64, unit: designcraft_geom::Unit) -> String {
+/// A ruler label: whole numbers print bare, anything else keeps up to five decimals (enough for 1/32 in, the finest inch major tick at the
+/// 40x zoom limit) with trailing zeros trimmed, so neighbouring ticks never round to the same label.
+pub(crate) fn fmt_tick(v: f64) -> String {
     let r = v.round();
     if (v - r).abs() < 1e-6 {
-        format!("{}", r as i64)
-    } else if unit == designcraft_geom::Unit::InchesDecimal {
-        format!("{v:.2}").trim_end_matches('0').to_owned()
-    } else {
-        format!("{v:.1}")
+        return format!("{}", r as i64);
     }
+    let s = format!("{v:.5}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".to_owned() } else { s.to_owned() }
 }
 
 /// One device pixel, the width InDesign uses for guides and frame edges.

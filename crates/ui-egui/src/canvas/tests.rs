@@ -6601,3 +6601,33 @@ fn a_new_document_with_short_pages_opens_on_its_first_page() {
     assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)));
     assert_eq!(page_box(h.state()).unwrap().current, 0, "the page box shows the first page");
 }
+
+#[test]
+fn ruler_labels_keep_the_decimals_each_tick_needs() {
+    assert_eq!(fmt_tick(0.0), "0");
+    assert_eq!(fmt_tick(3.0), "3");
+    assert_eq!(fmt_tick(0.25), "0.25");
+    assert_eq!(fmt_tick(0.75), "0.75");
+    assert_eq!(fmt_tick(0.0625), "0.0625");
+    assert_eq!(fmt_tick(0.03125), "0.03125");
+    assert_eq!(fmt_tick(1.25), "1.25");
+    assert_eq!(fmt_tick(-0.000004), "0");
+}
+
+#[test]
+fn neighbouring_major_ticks_get_distinct_labels_matching_their_positions() {
+    for unit in [Unit::Inches, Unit::InchesDecimal, Unit::Millimeters] {
+        for zoom in [1.0, 4.5, 8.0, 17.9, 40.0] {
+            let (major, _) = unit.ruler_ticks(zoom);
+            let mut last = None;
+            for k in 0..6 {
+                let v = unit.from_pt(major * f64::from(k));
+                let label = fmt_tick(v);
+                let parsed: f64 = label.parse().unwrap();
+                assert!((parsed - v).abs() < 1e-5, "{unit:?} {zoom}: {label} vs {v}");
+                assert_ne!(last.as_deref(), Some(label.as_str()), "{unit:?} {zoom}: repeated {label}");
+                last = Some(label);
+            }
+        }
+    }
+}

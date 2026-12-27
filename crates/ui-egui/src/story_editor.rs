@@ -1211,7 +1211,7 @@ fn paint_ruler(
         painter.text(
             pos2(bar.min.x + 2.0, y - 1.0),
             egui::Align2::LEFT_BOTTOM,
-            crate::canvas::fmt_tick(unit.from_pt(depth), unit),
+            crate::canvas::fmt_tick(unit.from_pt(depth)),
             egui::FontId::proportional(RULER_LABEL_SIZE),
             t.ruler_text,
         );

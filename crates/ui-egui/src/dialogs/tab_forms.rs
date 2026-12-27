@@ -315,7 +315,7 @@ fn paint_ruler(content: &craft_ui_widgets::primitives::ContentPainterCx<'_>, r: 
         p.text(
             pos2(g.to_x(m) + 2.0, bar.min.y + 1.0),
             egui::Align2::LEFT_TOP,
-            crate::canvas::fmt_tick(r.unit.from_pt(m), r.unit),
+            crate::canvas::fmt_tick(r.unit.from_pt(m)),
             font.clone(),
             t.ruler_text,
         );
