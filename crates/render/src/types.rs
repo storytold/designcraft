@@ -22,10 +22,28 @@ pub fn preview_item_bounds(it: &Item, parent: Affine) -> Rect {
 
 /// Conservative radial reach of a preview stroke, including acute miter joins and arrowheads.
 pub(crate) fn preview_stroke_extent(it: &Item) -> f64 {
-    use designcraft_doc::{Join, StrokeAlign};
+    use designcraft_doc::{Join, StrokeAlign, StrokeType};
     let st = &it.stroke;
-    let extent = st.extent();
-    if st.is_none() || st.join != Join::Miter {
+    let mut extent = st.extent();
+    if st.is_none() {
+        return extent;
+    }
+    // Stripe bands use their own miter join (limit 4), regardless of the stroke's join.
+    // Named styles may resolve to stripes too.
+    if matches!(
+        st.kind,
+        StrokeType::ThickThin
+            | StrokeType::ThinThick
+            | StrokeType::ThinThin
+            | StrokeType::ThickThick
+            | StrokeType::ThinThickThin
+            | StrokeType::ThickThinThick
+            | StrokeType::Stripes { .. }
+            | StrokeType::Style { .. }
+    ) {
+        extent = extent.max(2.0 * st.weight);
+    }
+    if st.join != Join::Miter {
         return extent;
     }
     let half_width = match (st.align, it.path.is_closed()) {

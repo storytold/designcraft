@@ -122,16 +122,27 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out
     }
 }
 
+/// Groups have no outline of their own; their shown descendants paint through the accumulated
+/// transforms. Bound the walk like draw_item does.
+fn preview_item_intersects(it: &Item, parent: Affine, visible: designcraft_geom::Rect, depth: usize) -> bool {
+    if depth >= 64 {
+        return false;
+    }
+    if it.is_group() {
+        let xf = parent * it.xf;
+        return it.shown_children().any(|c| preview_item_intersects(c, xf, visible, depth + 1));
+    }
+    rect_overlaps(super::types::preview_item_bounds(it, parent), visible)
+}
+
 /// Check composed placements in the same coordinate spaces as text drawing, including cells
 /// and notes. Their actual clipping is still applied by the renderer.
 fn placed_objects_intersect(ft: &designcraft_compose::FrameText, xf: Affine, visible: designcraft_geom::Rect) -> bool {
-    ft.objects.iter().any(|o| {
-        let b = super::types::preview_item_bounds(&o.object.item, xf * Affine::translate(o.origin.to_vec2()));
-        rect_overlaps(b, visible)
-    }) || ft
-        .notes
-        .iter()
-        .any(|n| n.text.frames.first().is_some_and(|ft| placed_objects_intersect(ft, xf * Affine::translate(n.origin.to_vec2()), visible)))
+    ft.objects.iter().any(|o| preview_item_intersects(&o.object.item, xf * Affine::translate(o.origin.to_vec2()), visible, 0))
+        || ft
+            .notes
+            .iter()
+            .any(|n| n.text.frames.first().is_some_and(|ft| placed_objects_intersect(ft, xf * Affine::translate(n.origin.to_vec2()), visible)))
         || ft
             .tables
             .iter()

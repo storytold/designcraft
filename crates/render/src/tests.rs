@@ -1469,17 +1469,35 @@ fn anchored_preview_draws_when_its_host_is_outside_the_crop() {
 
 #[test]
 fn anchored_preview_preserves_overlapping_graphics_from_other_hosts() {
+    overlapping_anchored_preview(false);
+}
+
+#[test]
+fn anchored_preview_preserves_overlapping_group_descendants_from_other_hosts() {
+    overlapping_anchored_preview(true);
+}
+
+fn overlapping_anchored_preview(grouped: bool) {
     use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, anchored::AnchorRelative};
 
     let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
     let layer = doc.default_layer();
     let spread = SpreadRef::Doc(0);
     // Both frames are well outside the patch; their custom-positioned graphics overlap.
-    let mut add = |color: &str| {
+    let mut add = |color: &str, grouped: bool| {
         let (host, story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
         let mut item = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
         item.fill = Fill::swatch(color);
         item.stroke = designcraft_doc::Stroke::none();
+        if grouped {
+            // Pathless groups with nested transforms: only the leaf paints into the crop.
+            item.xf = Affine::translate((-12.0, 0.0));
+            let mut inner = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+            inner.xf = Affine::translate((12.0, 0.0));
+            inner.content = Content::Group { items: vec![Arc::new(item)] };
+            item = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+            item.content = Content::Group { items: vec![Arc::new(inner)] };
+        }
         let position = AnchorPosition::Custom {
             x_relative: AnchorRelative::TextFrame,
             y_relative: AnchorRelative::TextFrame,
@@ -1493,8 +1511,8 @@ fn anchored_preview_preserves_overlapping_graphics_from_other_hosts() {
         doc.story_mut(story).unwrap().insert_object(0, AnchoredObject::new(item.clone(), position));
         (host, story, item)
     };
-    add(designcraft_color::swatch::BLACK);
-    let (host, story, mut item) = add(designcraft_color::swatch::PAPER);
+    add(designcraft_color::swatch::BLACK, grouped);
+    let (host, story, mut item) = add(designcraft_color::swatch::PAPER, false);
     let cache = Cache::new();
     let composed = cache.get(&doc, story, None);
     let origin = doc.text_xf(doc.item(host).unwrap()) * composed.frame(host).unwrap().objects[0].origin;
@@ -1503,10 +1521,11 @@ fn anchored_preview_preserves_overlapping_graphics_from_other_hosts() {
     item.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 40.0));
     let opts = RenderOptions { anchored_preview: Some((host, Arc::new(item))), ..Default::default() };
     let full = renderer.render(&doc, &cache, &spreads, (500, 200), Affine::IDENTITY, &opts);
-    let preview = renderer.render(&doc, &cache, &spreads, (40, 40), Affine::translate((-origin.x, -origin.y)), &opts);
+    // The crop excludes the group's empty path at the placement origin.
+    let preview = renderer.render(&doc, &cache, &spreads, (16, 40), Affine::translate((-origin.x - 24.0, -origin.y)), &opts);
     let revealed = full.pixel((origin.x + 30.0) as u32, (origin.y + 10.0) as u32);
     assert_ne!(revealed, full.pixel((origin.x + 10.0) as u32, (origin.y + 10.0) as u32), "the shrink reveals the rear graphic");
-    assert_eq!(preview.pixel(30, 10), revealed, "the preview must preserve the graphic from the other host");
+    assert_eq!(preview.pixel(6, 10), revealed, "the preview must preserve the graphic from the other host");
 }
 
 #[test]
@@ -1529,6 +1548,30 @@ fn anchored_preview_bounds_cover_acute_miter_tips_with_stroke_alignment_and_tran
             assert!(
                 bounds.y0 <= painted.y0 && bounds.y1 >= painted.y1 && bounds.x0 <= painted.x0 && bounds.x1 >= painted.x1,
                 "{align:?}: preview {bounds:?} must contain painted stroke {painted:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn anchored_preview_bounds_cover_stripe_tips_with_non_miter_joins() {
+    use designcraft_doc::{ItemId, Join, Shape, StrokeType};
+    use designcraft_geom::{PathData, Point, Shape as _, SubPath};
+    let doc = Document::new(&NewDocument::default());
+    let path = PathData::single(SubPath::polyline(&[Point::new(0.0, 35.0), Point::new(10.0, 0.0), Point::new(20.0, 35.0)], true));
+    let mut item = Item::new(ItemId(100), doc.default_layer(), Shape::Rectangle, path);
+    item.stroke = designcraft_doc::Stroke { weight: 3.0, kind: StrokeType::Stripes { bands: vec![(0.0, 1.0)] }, ..Default::default() };
+    let parent = Affine::translate((80.0, 80.0)) * Affine::scale_non_uniform(1.5, 2.0);
+    for join in [Join::Round, Join::Bevel] {
+        item.stroke.join = join;
+        let bounds = preview_item_bounds(&item, parent);
+        let bands = stroke_bands(&doc, &item);
+        assert!(!bands.is_empty());
+        for band in bands {
+            let painted = parent.transform_rect_bbox(band.region.bounding_box());
+            assert!(
+                bounds.y0 <= painted.y0 && bounds.y1 >= painted.y1 && bounds.x0 <= painted.x0 && bounds.x1 >= painted.x1,
+                "{join:?}: preview {bounds:?} must contain painted stripes {painted:?}"
             );
         }
     }
