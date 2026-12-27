@@ -8041,6 +8041,60 @@ fn paragraph_rules_follow_vertical_justification() {
     }
 }
 
+/// A paragraph that runs out of room keeps the rule above its first line, which is there. The rule
+/// below goes with its last line, which isn't.
+#[test]
+fn an_overset_paragraph_keeps_its_rule_above() {
+    use designcraft_doc::Rule;
+    let rule = |offset: f64| Some(Rule { on: true, weight: 2.0, offset, ..Default::default() });
+    let long = [LOREM; 6].join(" ");
+    let composed = |text: &str, height: f64, columns: u32| {
+        let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = columns;
+        for p in &mut d.story_mut(sid).unwrap().paras {
+            p.para.rule_above = rule(14.0);
+            p.para.rule_below = rule(5.0);
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.is_overset(), cs.frame(fid).unwrap().clone())
+    };
+    let above = |ft: &FrameText| ft.decos.iter().filter(|d| d.role == DecoRole::RuleAbove).map(|d| (d.paras.clone(), d.rect)).collect::<Vec<_>>();
+    // The same rule as in a frame with room for all of it, in one column and over two.
+    for columns in [1, 2] {
+        let (overset, all) = composed(&long, 2000.0, columns);
+        assert!(!overset);
+        let (overset, cut) = composed(&long, 60.0, columns);
+        assert!(overset && cut.lines.len() > columns as usize);
+        assert_eq!(above(&all).len(), 1);
+        assert_eq!(above(&cut), above(&all), "{columns} columns");
+        assert_eq!(cut.decos.len(), 1, "no rule below: {:?}", cut.decos);
+    }
+    // After a paragraph that fits; one with no line in the frame has no rule.
+    let (_, cut) = composed(&format!("Title\n{long}\nEnd"), 60.0, 1);
+    assert_eq!(above(&cut).iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), [Some(0..1), Some(1..2)]);
+    let (overset, cut) = composed(&format!("{long}\nEnd"), 4.0, 1);
+    assert!(overset && cut.lines.is_empty() && cut.decos.is_empty(), "{:?}", cut.decos);
+
+    // In threaded frames the rule is in the one with the first line, also when that one is not the
+    // first with room.
+    for (start, rules) in [(None, [1, 0, 0]), (Some(StartParagraph::NextFrame), [0, 1, 0])] {
+        let (mut d, sid, first) = doc_with(&format!("Title\n{long}"), Rect::new(0.0, 0.0, 300.0, 60.0), ParaAttrs::default());
+        let mut frames = vec![first];
+        for x in [400.0, 800.0] {
+            let (rect, layer) = (Rect::new(x, 0.0, x + 300.0, 60.0), d.default_layer());
+            let (next, _) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "", ParaFormat::default()).unwrap();
+            d.thread(*frames.last().unwrap(), next).unwrap();
+            frames.push(next);
+        }
+        let para = &mut d.story_mut(sid).unwrap().paras[1].para;
+        (para.rule_above, para.start_paragraph) = (rule(14.0), start);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(cs.is_overset() && frames.iter().all(|f| !cs.frame(*f).unwrap().lines.is_empty()));
+        let found: Vec<usize> = frames.iter().map(|f| above(cs.frame(*f).unwrap()).len()).collect();
+        assert_eq!(found, rules, "{start:?}");
+    }
+}
+
 /// Keep In Frame leaves a rule above at its offset from the first line, and the text moves down for
 /// it, as InDesign's (#5064).
 #[test]

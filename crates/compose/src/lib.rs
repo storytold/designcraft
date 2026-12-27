@@ -4218,6 +4218,34 @@ enum ParagraphFinish {
     Restart(usize),
 }
 
+/// The rule above paragraph `pi`, from its first line: the frame it is in and its baseline.
+fn draw_rule_above(
+    doc: &Document,
+    out: &mut ComposedStory,
+    pi: usize,
+    pp: &designcraft_doc::ParaProps,
+    (fi, bl): (usize, f64),
+    above: &(String, f32),
+) {
+    let r = &pp.rule_above;
+    let Some(ft) = out.frames.get_mut(fi).filter(|_| r.on) else { return };
+    // The offset runs from the first line's baseline up to the rule's bottom edge.
+    let y = bl - r.offset;
+    let col = ft
+        .lines
+        .iter()
+        .find(|l| l.para == pi && l.first_in_para)
+        .map(|l| if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) })
+        .unwrap_or((0.0, 0.0));
+    let (color, tint) = rule_color(r, above);
+    let rect = Rect::new(col.0 + r.left_indent, y - r.weight, col.1 - r.right_indent, y);
+    ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above).into_iter().map(|d| Deco {
+        paras: Some(pi..pi + 1),
+        role: DecoRole::RuleAbove,
+        ..d
+    }));
+}
+
 fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
     let ParagraphFinishInput {
         doc,
@@ -4282,25 +4310,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
     }
     // Rules and shading for the paragraph.
     if let Some((fi, bl, _, _)) = first_line_rect {
-        let ft = &mut out.frames[fi];
-        if pp.rule_above.on {
-            let r = &pp.rule_above;
-            // The offset runs from the first line's baseline up to the rule's bottom edge.
-            let y = bl - r.offset;
-            let col = ft
-                .lines
-                .iter()
-                .find(|l| l.para == pi && l.first_in_para)
-                .map(|l| if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) })
-                .unwrap_or((0.0, 0.0));
-            let (color, tint) = rule_color(r, above);
-            let rect = Rect::new(col.0 + r.left_indent, y - r.weight, col.1 - r.right_indent, y);
-            ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above).into_iter().map(|d| Deco {
-                paras: Some(pi..pi + 1),
-                role: DecoRole::RuleAbove,
-                ..d
-            }));
-        }
+        draw_rule_above(doc, out, pi, pp, (fi, bl), above);
     }
     if pp.rule_below.on
         && let Some(ft) = out.frames.get_mut(cur.fi.min(frames.len().saturating_sub(1)))
@@ -4865,6 +4875,15 @@ fn compose_run(
                     rewind(h, &snaps, &note_snaps, &mut notes, &mut out, &mut cur, &mut list_counter, &mut force_col, &mut line_cap, &mut no_hyph);
                     pi = h;
                     continue 'paras;
+                }
+                // The lines that fit are there, so the rule above the first one is too. The last
+                // line isn't, nor is the rule below it.
+                let first = out.frames.iter().enumerate().skip(start_at.0).find_map(|(fi, ft)| {
+                    let line = ft.lines.iter().find(|l| l.para == pi && l.first_in_para)?;
+                    Some((fi, line.baseline))
+                });
+                if let Some(first) = first {
+                    draw_rule_above(doc, &mut out, pi, &pp, first, &above);
                 }
                 break 'paras;
             }
