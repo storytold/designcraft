@@ -3152,6 +3152,315 @@ fn deleting_a_whole_caption_paragraph_leaves_the_paragraph_after_it_uncaptioned(
 }
 
 #[test]
+fn typing_over_the_return_after_a_captioned_table_keeps_the_caption() {
+    let setup = |seed: &str, paras: usize| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "CaptionStyle"})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [36, 36, 480, 480], "content": "text", "text": "A\nBlink"})).unwrap();
+        let sid = f["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 1})).unwrap();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        s.execute(
+            "table.options",
+            &json!({"story": sid, "table": tid, "caption": {"paragraphs": paras, "position": "after", "style": "CaptionStyle"}}),
+        )
+        .unwrap();
+        if !seed.is_empty() {
+            let at = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().para_ranges()[2].start;
+            s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+            s.execute("text.insert", &json!({"text": seed})).unwrap();
+        }
+        (s, sid, tid)
+    };
+    let story = |s: &Session, sid: u64| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let caption = |s: &mut Session, sid: u64, tid: u64| {
+        s.execute("table.get", &json!({"story": sid, "table": tid, "cells": false})).unwrap()["caption"]["paragraphs"].clone()
+    };
+
+    // Issue #4780: selecting the return after the table anchor (5..6) and typing "X" keeps the
+    // caption association, its paragraph style, hyperlinks, undo/redo, and native reopen.
+    for seed in ["", "Café"] {
+        let (mut s, sid, tid) = setup(seed, 1);
+        if !seed.is_empty() {
+            s.execute("text.select", &json!({"story": sid, "anchor": 6, "focus": 6 + seed.len()})).unwrap();
+            s.execute("hyperlink.create", &json!({"url": "https://example.test/cap"})).unwrap();
+            let blink = 6 + seed.len() + 1;
+            s.execute("text.select", &json!({"story": sid, "anchor": blink, "focus": blink + 5})).unwrap();
+            s.execute("hyperlink.create", &json!({"url": "https://example.test/blink"})).unwrap();
+        }
+        let before = story(&s, sid);
+        assert_eq!(before.text.as_bytes()[5], b'\n');
+        s.execute("text.select", &json!({"story": sid, "anchor": 5, "focus": 6})).unwrap();
+        let inserted = s.execute("text.insert", &json!({"text": "X"})).unwrap();
+        assert_eq!(inserted["pos"], 7);
+
+        let after = story(&s, sid);
+        assert_eq!(after.text, format!("A\n{}\nX{seed}\nBlink", doc::TABLE_ANCHOR));
+        assert_eq!(caption(&mut s, sid, tid), json!([{"index": 2, "text": format!("X{seed}")}]));
+        assert_eq!(after.paras[2].style, "CaptionStyle");
+        if !seed.is_empty() {
+            let link_texts: Vec<String> = s
+                .doc()
+                .unwrap()
+                .doc
+                .hyperlinks
+                .iter()
+                .filter_map(|h| match h.source {
+                    doc::HyperlinkSource::Text { story: id, start, end } if id.0 == sid => Some(after.text[start..end].to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(link_texts, vec![seed.to_string(), "Blink".to_string()]);
+        }
+        check(&s);
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(story(&s, sid), before);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(story(&s, sid), after);
+        assert_eq!(caption(&mut s, sid, tid), json!([{"index": 2, "text": format!("X{seed}")}]));
+
+        let reopened = crate::cmd::file_from(&crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap()).unwrap();
+        reopened.check().unwrap();
+        let rst = reopened.story(doc::StoryId(sid)).unwrap();
+        assert_eq!(rst.caption_paras(tid), vec![2]);
+        assert_eq!(rst.paras[2].style, "CaptionStyle");
+
+        // Control: Find/Change on the same return also preserves the caption.
+        let (mut fs, fsid, ftid) = setup(seed, 1);
+        fs.execute("text.select", &json!({"story": fsid, "anchor": 5, "focus": 6})).unwrap();
+        let changed = fs.execute("find.change", &json!({"scope": "selection", "find": "^p", "change": "X"})).unwrap();
+        assert_eq!(changed["count"], 1);
+        assert_eq!(caption(&mut fs, fsid, ftid), json!([{"index": 2, "text": format!("X{seed}")}]));
+        check(&fs);
+    }
+
+    // Replacing the return after the table with a return keeps the caption and its style.
+    let (mut s, sid, tid) = setup("Café", 1);
+    s.execute("text.select", &json!({"story": sid, "anchor": 5, "focus": 6})).unwrap();
+    let r = s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+    assert_eq!(r["pos"], 6);
+    assert_eq!(caption(&mut s, sid, tid), json!([{"index": 2, "text": "Café"}]));
+    assert_eq!(story(&s, sid).paras[2].style, "CaptionStyle");
+    check(&s);
+
+    // Extending the selection from the return into part of the caption keeps the caption.
+    let (mut s, sid, tid) = setup("Café", 1);
+    s.execute("text.select", &json!({"story": sid, "anchor": 5, "focus": 8})).unwrap();
+    s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    assert_eq!(caption(&mut s, sid, tid), json!([{"index": 2, "text": "Xfé"}]));
+    assert_eq!(story(&s, sid).paras[2].style, "CaptionStyle");
+    check(&s);
+
+    // Replacing the return and the entire single caption paragraph (including its own return) leaves
+    // the following body paragraph uncaptioned.
+    let (mut s, sid, tid) = setup("Café", 1);
+    s.execute("text.select", &json!({"story": sid, "anchor": 5, "focus": 12})).unwrap();
+    s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    assert_eq!(story(&s, sid).text, format!("A\n{}\nXBlink", doc::TABLE_ANCHOR));
+    assert_eq!(caption(&mut s, sid, tid), json!([]));
+    check(&s);
+
+    // With two caption paragraphs, replacing the return and the first caption paragraph keeps the
+    // surviving second caption paragraph as the table's caption.
+    let (mut s, sid, tid) = setup("Cap1", 2);
+    let second_at = story(&s, sid).para_ranges()[3].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": second_at})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap2"})).unwrap();
+    let end_first = story(&s, sid).para_ranges()[2].end + 1;
+    s.execute("text.select", &json!({"story": sid, "anchor": 5, "focus": end_first})).unwrap();
+    s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    assert_eq!(caption(&mut s, sid, tid), json!([{"index": 2, "text": "XCap2"}]));
+    check(&s);
+}
+
+#[test]
+fn typing_over_the_return_before_a_captioned_table_keeps_the_caption() {
+    let setup = |seed: &str| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "CaptionStyle"})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [36, 36, 480, 480], "content": "text", "text": "A\nBlink"})).unwrap();
+        let sid = f["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 1})).unwrap();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before", "style": "CaptionStyle"}}))
+            .unwrap();
+        if !seed.is_empty() {
+            let at = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().para_ranges()[1].start;
+            s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+            s.execute("text.insert", &json!({"text": seed})).unwrap();
+        }
+        (s, sid, tid)
+    };
+    let story = |s: &Session, sid: u64| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let caption = |s: &mut Session, sid: u64, tid: u64| {
+        s.execute("table.get", &json!({"story": sid, "table": tid, "cells": false})).unwrap()["caption"]["paragraphs"].clone()
+    };
+
+    for seed in ["", "Cap"] {
+        let (mut s, sid, tid) = setup(seed);
+        let before = story(&s, sid);
+        let anchor = before.table_anchor(tid).unwrap();
+        assert_eq!(before.text.as_bytes()[anchor - 1], b'\n');
+        s.execute("text.select", &json!({"story": sid, "anchor": anchor - 1, "focus": anchor})).unwrap();
+        let r = s.execute("text.insert", &json!({"text": "X"})).unwrap();
+        assert_eq!(r["pos"], anchor);
+
+        let after = story(&s, sid);
+        assert_eq!(after.text, format!("A\n{seed}X\n{}\nBlink", doc::TABLE_ANCHOR));
+        assert_eq!(caption(&mut s, sid, tid), json!([{"index": 1, "text": format!("{seed}X")}]));
+        assert_eq!(after.paras[1].style, "CaptionStyle");
+        check(&s);
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(story(&s, sid), before);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(story(&s, sid), after);
+    }
+
+    // Replacing the return before the table with a return leaves the caption intact and puts the
+    // caret right before the table anchor.
+    let (mut s, sid, tid) = setup("Cap");
+    let anchor = story(&s, sid).table_anchor(tid).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": anchor - 1, "focus": anchor})).unwrap();
+    let r = s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+    assert_eq!(r["pos"], anchor);
+    assert_eq!(caption(&mut s, sid, tid), json!([{"index": 1, "text": "Cap"}]));
+    assert_eq!(story(&s, sid).paras[1].style, "CaptionStyle");
+    check(&s);
+
+    // Replacing the whole before-caption paragraph together with the return before the table keeps
+    // the caption paragraph separated from the table anchor.
+    let (mut s, sid, tid) = setup("Cap");
+    let st = story(&s, sid);
+    let cap_start = st.para_ranges()[1].start;
+    let anchor = st.table_anchor(tid).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": cap_start, "focus": anchor})).unwrap();
+    s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    assert_eq!(story(&s, sid).text, format!("A\nX\n{}\nBlink", doc::TABLE_ANCHOR));
+    assert_eq!(caption(&mut s, sid, tid), json!([{"index": 1, "text": "X"}]));
+    assert_eq!(story(&s, sid).paras[1].style, "CaptionStyle");
+    check(&s);
+}
+
+#[test]
+fn typing_over_a_table_return_with_track_changes_nested_and_adjacent_tables() {
+    let story = |s: &Session, sid: u64| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let caption = |s: &mut Session, sid: u64, tid: u64| {
+        s.execute("table.get", &json!({"story": sid, "table": tid, "cells": false})).unwrap()["caption"]["paragraphs"].clone()
+    };
+
+    // Track Changes: typing over the return after or before a captioned table inserts into the
+    // caption without duplicating returns; accepting keeps it and rejecting restores the original.
+    for (position, seed, accept_text) in [("after", "", "X"), ("after", "Cap", "XCap"), ("before", "Cap", "CapX")] {
+        for accept in [true, false] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let f = s.execute("frame.create", &json!({"rect": [36, 36, 480, 480], "content": "text", "text": "A\nBlink"})).unwrap();
+            let sid = f["story"].as_u64().unwrap();
+            s.execute("text.select", &json!({"story": sid, "anchor": 1})).unwrap();
+            let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+            s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": position}})).unwrap();
+            if !seed.is_empty() {
+                let ci = story(&s, sid).caption_paras(tid)[0];
+                let at = story(&s, sid).para_ranges()[ci].start;
+                s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+                s.execute("text.insert", &json!({"text": seed})).unwrap();
+            }
+            s.execute("changes.track", &json!({"on": true})).unwrap();
+            let a = story(&s, sid).table_anchor(tid).unwrap();
+            let (sel_start, sel_end) =
+                if position == "after" { (a + doc::TABLE_ANCHOR.len_utf8(), a + doc::TABLE_ANCHOR.len_utf8() + 1) } else { (a - 1, a) };
+            s.execute("text.select", &json!({"story": sid, "anchor": sel_start, "focus": sel_end})).unwrap();
+            s.execute("text.insert", &json!({"text": "X"})).unwrap();
+            assert_eq!(story(&s, sid).paras.len(), 4, "{position} {seed}: no extra return");
+            s.execute(if accept { "changes.acceptAll" } else { "changes.rejectAll" }, &json!({})).unwrap();
+            let want = if accept { accept_text } else { seed };
+            let want_idx = if position == "after" { 2 } else { 1 };
+            assert_eq!(caption(&mut s, sid, tid), json!([{"index": want_idx, "text": want}]), "{position} {seed} accept={accept}");
+            check(&s);
+        }
+    }
+
+    // Nested table with a caption inside a cell: replacing the return after the nested anchor
+    // keeps its caption in the parent cell.
+    let (mut s, sid, _) = session_with_frame();
+    let outer = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": inner, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    let cell = doc::CellAddr { table: outer, row: 0, col: 0 };
+    let after_inner =
+        s.doc().unwrap().doc.text_story(doc::StoryId(sid), Some(cell)).unwrap().table_anchor(inner).unwrap() + doc::TABLE_ANCHOR.len_utf8();
+    s.doc_mut().unwrap().selection.text = Some(doc::TextSel {
+        story: doc::StoryId(sid),
+        anchor: after_inner,
+        focus: after_inner + 1,
+        frame: s.doc().unwrap().selection.text.and_then(|t| t.frame),
+        cell: Some(cell),
+    });
+    s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    assert_eq!(caption(&mut s, sid, inner), json!([{"index": 1, "text": "X"}]));
+    check(&s);
+
+    // Two adjacent tables: typing over the return between them keeps both tables separated, and
+    // replacing the first table with its trailing return leaves no extra blank paragraph.
+    let make_adjacent = || {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [36, 36, 480, 480], "content": "text", "text": "A\nBlink"})).unwrap();
+        let sid = f["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 1})).unwrap();
+        let t1 = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let after1 = story(&s, sid).table_anchor(t1).unwrap() + doc::TABLE_ANCHOR.len_utf8() + 1;
+        s.execute("text.select", &json!({"story": sid, "anchor": after1})).unwrap();
+        let t2 = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        (s, sid, t1, t2)
+    };
+    let (mut s, sid, t1, _t2) = make_adjacent();
+    let sep = story(&s, sid).table_anchor(t1).unwrap() + doc::TABLE_ANCHOR.len_utf8();
+    s.execute("text.select", &json!({"story": sid, "anchor": sep, "focus": sep + 1})).unwrap();
+    let r = s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    assert_eq!(r["pos"], sep + 2);
+    assert_eq!(story(&s, sid).text, format!("A\n{}\nX\n{}\nBlink", doc::TABLE_ANCHOR, doc::TABLE_ANCHOR));
+    check(&s);
+
+    let (mut s, sid, t1, _t2) = make_adjacent();
+    let sep = story(&s, sid).table_anchor(t1).unwrap() + doc::TABLE_ANCHOR.len_utf8();
+    s.execute("text.select", &json!({"story": sid, "anchor": sep, "focus": sep + 1})).unwrap();
+    s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+    assert_eq!(story(&s, sid).text, format!("A\n{}\n{}\nBlink", doc::TABLE_ANCHOR, doc::TABLE_ANCHOR));
+    check(&s);
+
+    let (mut s, sid, t1, _t2) = make_adjacent();
+    let a1 = story(&s, sid).table_anchor(t1).unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": a1, "focus": a1 + doc::TABLE_ANCHOR.len_utf8() + 1})).unwrap();
+    s.execute("text.insert", &json!({"text": "X"})).unwrap();
+    assert_eq!(story(&s, sid).text, format!("A\nX\n{}\nBlink", doc::TABLE_ANCHOR));
+    check(&s);
+
+    // Track Changes over adjacent tables: replacing `<T1>\n` or `A\n<T1>\n` keeps the insertion
+    // in its own paragraph before `<T2>`, accepting cleanly without an extra blank paragraph.
+    for (start_at_zero, want_accept) in [(false, format!("A\nX\n{}\nBlink", doc::TABLE_ANCHOR)), (true, format!("X\n{}\nBlink", doc::TABLE_ANCHOR))] {
+        for accept in [true, false] {
+            let (mut s, sid, t1, _t2) = make_adjacent();
+            let before_text = story(&s, sid).text.clone();
+            s.execute("changes.track", &json!({"on": true})).unwrap();
+            let a1 = story(&s, sid).table_anchor(t1).unwrap();
+            let start = if start_at_zero { 0 } else { a1 };
+            let end = a1 + doc::TABLE_ANCHOR.len_utf8() + 1;
+            s.execute("text.select", &json!({"story": sid, "anchor": start, "focus": end})).unwrap();
+            s.execute("text.insert", &json!({"text": "X"})).unwrap();
+            assert_eq!(story(&s, sid).text, format!("A\n{}\nX\n{}\nBlink", doc::TABLE_ANCHOR, doc::TABLE_ANCHOR));
+            s.execute(if accept { "changes.acceptAll" } else { "changes.rejectAll" }, &json!({})).unwrap();
+            assert_eq!(story(&s, sid).text, if accept { want_accept.as_str() } else { before_text.as_str() });
+            check(&s);
+        }
+    }
+}
+
+#[test]
 fn moving_a_caption_keeps_its_text_anchor_ids() {
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();

@@ -81,6 +81,69 @@ fn row_start_of(text: &str) -> Option<designcraft_doc::StartParagraph> {
     chars.next().is_none().then_some(start)
 }
 
+/// Keep the paragraph returns that separate a table's paragraph from the text beside it when
+/// typing over a selection, and add any return needed when typing right next to a table anchor.
+/// Returns `(skip_trail, added_trail)` for positioning the caret after the insertion.
+fn adjust_around_table_anchor(st: &designcraft_doc::Story, r: &mut std::ops::Range<usize>, text: &mut String, tracking: bool) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let anchor_in = |pos: usize| {
+        st.table_at(pos)?;
+        let pi = st.para_at(pos);
+        let pr = st.para_ranges()[pi].clone();
+        Some(pr.start + st.text[pr.clone()].find(designcraft_doc::TABLE_ANCHOR).unwrap_or(0))
+    };
+    let mut skip_trail = 0;
+    // A selection starting with the return that ends a table's paragraph keeps that return intact
+    // so the following paragraph (and any table caption flag or style on it) is not merged into
+    // the anchor paragraph and lost.
+    if st.text.get(r.clone()).is_some_and(|del| del.starts_with('\n')) && anchor_in(r.start).is_some_and(|anchor_at| r.start > anchor_at) {
+        r.start += 1;
+        if text.starts_with('\n') {
+            text.remove(0);
+        }
+    }
+    // Symmetrically, a selection ending with the return right before a table's paragraph keeps
+    // that return intact so text before the table (including a before-caption) is not merged into
+    // the anchor paragraph. Under Track Changes, a selection ending at another table's own return
+    // keeps that return marked deleted so the insertion lands past it instead of inside that
+    // table's paragraph.
+    let mut kept_before_table = false;
+    if !text.is_empty()
+        && st.text.get(r.clone()).is_some_and(|del| del.ends_with('\n'))
+        && anchor_in(r.end).is_some_and(|anchor_at| r.end <= anchor_at)
+        && !(tracking && st.table_at(r.end - 1).is_some())
+    {
+        r.end -= 1;
+        kept_before_table = true;
+        if text.ends_with('\n') {
+            text.pop();
+            skip_trail = 1;
+        }
+    }
+    // Typing next to a table anchor (in story text or a cell) starts a paragraph of its own.
+    // Under Track Changes the new text is inserted at `r.end`, so check the insertion point there;
+    // otherwise check `r.start` and skip adding a trailing return when the selection replaces the
+    // anchor and we already kept a return before a following table.
+    let mut added_trail = 0;
+    if !text.is_empty() {
+        let insert_at = if tracking { r.end } else { r.start };
+        if let Some(anchor_at) = anchor_in(insert_at) {
+            if insert_at <= anchor_at {
+                let replaces_anchor = !tracking && r.end > anchor_at;
+                if !(kept_before_table && replaces_anchor) && !text.ends_with('\n') {
+                    text.push('\n');
+                    added_trail = 1;
+                }
+            } else if !text.starts_with('\n') {
+                text.insert(0, '\n');
+            }
+        }
+    }
+    (skip_trail, added_trail)
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
     let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
@@ -115,7 +178,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let footnote_position = d.footnote_options.ref_position;
         let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let r = t.range();
-        let mut r = r.start.min(st.len())..r.end.min(st.len());
+        let a = floor_char_boundary(&st.text, r.start.min(st.len()));
+        let b = floor_char_boundary(&st.text, r.end.min(st.len())).max(a);
+        let mut r = a..b;
         // Between a break character and its return is the end of that paragraph: typing there goes
         // to the start of the next one.
         if r.is_empty()
@@ -154,21 +219,8 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             text.clone()
         };
-        // Typing next to a table anchor (in story text or a cell) starts a paragraph of its own.
-        let mut trail = 0;
-        if !text.is_empty() && st.table_at(r.start).is_some() {
-            let pi = st.para_at(r.start);
-            let pr = st.para_ranges()[pi].clone();
-            let anchor_at = pr.start + st.text[pr.clone()].find(designcraft_doc::TABLE_ANCHOR).unwrap_or(0);
-            if r.start <= anchor_at {
-                if !text.ends_with('\n') {
-                    text.push('\n');
-                    trail = 1;
-                }
-            } else if !text.starts_with('\n') {
-                text.insert(0, '\n');
-            }
-        }
+        let had_text = !text.is_empty();
+        let (skip_trail, trail) = adjust_around_table_anchor(st, &mut r, &mut text, tracking && t.cell.is_none());
         if tracking && t.cell.is_none() {
             // Track Changes: the replaced text is marked deleted, the typing inserted after it.
             let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
@@ -189,7 +241,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(after) = after_ref {
                 raise_after_note_ref(st, at, &text, after);
             }
-            let pos = at + text.len() - trail;
+            let pos = at + text.len() + skip_trail - trail;
             sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
 
             for rr in removed {
@@ -198,8 +250,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             d.adjust_text_ranges(t.story, at..at, text.len());
             return Ok(json!({"pos": pos}));
         }
-        let a = floor_char_boundary(&st.text, r.start.min(st.len()));
-        let b = floor_char_boundary(&st.text, r.end.min(st.len())).max(a);
+        let (a, b) = (r.start, r.end);
         reserve_command_text(st, text.len().saturating_sub(b - a))?;
         let after_ref = after_note_ref(st, r.start, footnote_position);
         follows_ref = after_ref.is_some();
@@ -220,11 +271,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         {
             raise_after_note_ref(st, r.start, &text, after);
         }
-        let pos = r.start + text.len() - trail;
+        let pos = r.start + text.len() + skip_trail - trail;
         sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
         // Typed text goes into the caret's cell; the cells selected before are left, so a
         // following Backspace edits that text instead of emptying them.
-        if !text.is_empty() {
+        if had_text {
             sel.cells = None;
         }
         if t.cell.is_none() {
