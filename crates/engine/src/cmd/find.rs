@@ -989,9 +989,13 @@ fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeC
     Ok(out)
 }
 
-/// `e` with its kept markers' offsets moved from its target's text (which starts at byte `start`
-/// of the story) to the story's.
+/// `e` with its captures and kept markers' offsets moved from its target's text (which starts at
+/// byte `start` of the story) to the story's.
 fn in_story(mut e: Expanded, start: usize) -> Expanded {
+    for (range, _) in &mut e.captures {
+        range.start += start;
+        range.end += start;
+    }
     for k in &mut e.kept {
         k.from += start;
     }
@@ -1410,7 +1414,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             let (mut edits, mut inside) = (Vec::with_capacity(found_edits.len()), Vec::with_capacity(found_edits.len()));
             for (range, e) in found_edits {
                 edits.push((range, e.text));
-                inside.push((e.clip_at, e.kept));
+                inside.push((e.clip_at, e.kept, e.captures));
             }
             // What the edits may remove, so the targets in it are passed over.
             let held = (!format_only && !edits.is_empty()).then(|| Removed::held(d, sid, cell));
@@ -1424,7 +1428,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             let mut edits: Vec<edits::Edit> = edits
                 .into_iter()
                 .zip(inside)
-                .map(|((range, text), (clip_at, kept))| edits::Edit { range, text, clip_at, kept, added: false })
+                .map(|((range, text), (clip_at, kept, captures))| edits::Edit { range, text, clip_at, kept, captures, added: false })
                 .collect();
             // The length of what each edit left; `None` for a match left as it was.
             let new_lens = if format_only {
@@ -1485,7 +1489,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             if cell.is_none() && !format_only {
                 for (e, len) in edits.iter().zip(&new_lens).rev() {
                     if let Some(len) = *len {
-                        d.adjust_text_ranges(sid, e.range.clone(), len);
+                        d.adjust_text_ranges_keeping(sid, e.range.clone(), len, &e.captures);
                     }
                 }
             }

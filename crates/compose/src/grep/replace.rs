@@ -78,6 +78,10 @@ pub struct Expanded {
     pub clip_at: Vec<usize>,
     /// Every bound marker in `text`, each taken from the match, both offsets increasing.
     pub kept: Vec<Kept>,
+    /// Every unchanged, non-overlapping group in a replacement with no case modifiers or
+    /// clipboard insertions: its range in the searched text and its byte offset in the
+    /// replacement. Equal text need not be the same group.
+    pub captures: Vec<(Range<usize>, usize)>,
 }
 
 impl Expanded {
@@ -261,11 +265,16 @@ impl Replacement {
     pub fn expand(&self, caps: Option<&fancy_regex::Captures<'_, str>>, clip: ClipText<'_>, room: usize) -> Result<Expanded, GrepError> {
         let found = caps.and_then(|c| c.get(0)).map(|m| m.range());
         let mut w = Writer { out: Expanded::default(), room, clip_bytes: 0, mode: None, next: None, found };
+        let plain_groups = self.pieces.iter().all(|p| matches!(p, Piece::Lit(_) | Piece::Group(_)));
+        let mut raw_captures: Vec<(Range<usize>, usize)> = Vec::new();
         for p in &self.pieces {
             match p {
                 Piece::Lit(s) => w.push(s, None)?,
                 Piece::Group(n) => {
                     if let Some(m) = caps.and_then(|c| c.get(usize::from(*n))) {
+                        if plain_groups && !m.as_str().is_empty() && w.found.as_ref().is_some_and(|r| r.start <= m.start() && m.end() <= r.end) {
+                            raw_captures.push((m.range(), w.out.text.len()));
+                        }
                         w.push(m.as_str(), Some(m.start()))?;
                     }
                 }
@@ -283,6 +292,12 @@ impl Replacement {
                     }
                     None => w.push(clip.plain, None)?,
                 },
+            }
+        }
+        for (i, (range, at)) in raw_captures.iter().enumerate() {
+            let overlaps = raw_captures.iter().enumerate().any(|(j, (other, _))| j != i && range.start < other.end && other.start < range.end);
+            if !overlaps {
+                w.out.captures.push((range.clone(), *at));
             }
         }
         Ok(w.out)
@@ -481,6 +496,25 @@ mod tests {
         let codes = Replacement::text("^N^x^M^y").unwrap().expand(None, ClipText::default(), usize::MAX).unwrap();
         assert_eq!(codes.text.chars().count(), 4);
         assert!(codes.kept.is_empty());
+    }
+
+    #[test]
+    fn captures_record_disjoint_unchanged_groups_only() {
+        let expand = |pattern: &str, text: &str, template: &str| {
+            let g = Grep::new(pattern, GrepOptions::default()).unwrap();
+            let rep = Replacement::grep(template).unwrap();
+            let out = g.replacements(text, &rep, ClipText { plain: "X", formatted_len: None }, false, usize::MAX, |_| true).unwrap();
+            out.into_iter().next().unwrap().1.captures
+        };
+        assert_eq!(expand("^(.*)$", "See link", "• $1"), vec![(0..8, 4)]);
+        assert_eq!(expand("^(alpha) (beta)$", "alpha beta", "$2 — $1"), vec![(6..10, 0), (0..5, 9)]);
+        // Repeated or nested groups overlap in the source and are excluded to avoid ambiguous remapping.
+        assert_eq!(expand("(link)", "link", "$1 $1"), Vec::new());
+        assert_eq!(expand("((link))", "link", "$0 $1"), Vec::new());
+        // Case modifiers, clipboard insertions, and captures from outside the match (lookbehind) are excluded.
+        assert_eq!(expand("^(.*)$", "link", r"• \U$1"), Vec::new());
+        assert_eq!(expand("^(.*)$", "link", "~C$1"), Vec::new());
+        assert_eq!(expand("(?<=(link) )now", "link now", "$1!"), Vec::new());
     }
 
     #[test]

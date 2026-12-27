@@ -611,6 +611,66 @@ fn adjust_text_ranges_preserves_zero_length_ranges_and_drops_inverted() {
 }
 
 #[test]
+fn adjust_text_ranges_keeping_moves_captured_and_prunes_dropped() {
+    let mut d = doc();
+    let sid = StoryId(1);
+    d.hyperlinks.push(Hyperlink {
+        id: 1,
+        name: "DroppedAtStart".into(),
+        source: HyperlinkSource::Text { story: sid, start: 0, end: 4 },
+        dest: HyperlinkDest::Url("https://example.invalid/drop".into()),
+        visible: false,
+    });
+    d.hyperlinks.push(Hyperlink {
+        id: 2,
+        name: "KeptInSecond".into(),
+        source: HyperlinkSource::Text { story: sid, start: 6, end: 10 },
+        dest: HyperlinkDest::Url("https://example.invalid/keep".into()),
+        visible: false,
+    });
+    d.data_merge.placeholders.push(crate::Placeholder {
+        id: 3,
+        source_id: 1,
+        field: "CaretInside".into(),
+        role: crate::PlaceholderRole::Hyperlink,
+        anchor: crate::PlaceholderAnchor::Text { story: sid, start: 8, end: 8 },
+    });
+
+    // Replace 0..12 with 10 bytes keeping 5..11 at offset 4 (so 6..10 -> 5..9, caret 8..8 -> 7..7, 0..4 pruned).
+    d.adjust_text_ranges_keeping(sid, 0..12, 10, &[(5..11, 4)]);
+    assert_eq!(d.hyperlinks.len(), 1);
+    assert_eq!(d.hyperlinks[0].id, 2);
+    assert_eq!(d.hyperlinks[0].source, HyperlinkSource::Text { story: sid, start: 5, end: 9 });
+    assert_eq!(d.data_merge.placeholders[0].anchor, crate::PlaceholderAnchor::Text { story: sid, start: 7, end: 7 });
+
+    // Out-of-bounds and arithmetic-overflow kept metadata is ignored safely without panicking.
+    d.adjust_text_ranges_keeping(sid, 0..2, 2, &[(0..20, 5)]);
+    assert_eq!(d.hyperlinks[0].source, HyperlinkSource::Text { story: sid, start: 5, end: 9 });
+    d.adjust_text_ranges_keeping(sid, 5..9, usize::MAX, &[(5..9, usize::MAX)]);
+    assert_eq!(d.hyperlinks[0].source, HyperlinkSource::Text { story: sid, start: 5, end: usize::MAX });
+
+    // Boundary zero-length caret placeholders at del_range.start or del_range.end stay at the boundary.
+    let mut d = doc();
+    d.data_merge.placeholders.push(crate::Placeholder {
+        id: 4,
+        source_id: 1,
+        field: "AtStart".into(),
+        role: crate::PlaceholderRole::Hyperlink,
+        anchor: crate::PlaceholderAnchor::Text { story: sid, start: 0, end: 0 },
+    });
+    d.data_merge.placeholders.push(crate::Placeholder {
+        id: 5,
+        source_id: 1,
+        field: "AtEnd".into(),
+        role: crate::PlaceholderRole::Hyperlink,
+        anchor: crate::PlaceholderAnchor::Text { story: sid, start: 10, end: 10 },
+    });
+    d.adjust_text_ranges_keeping(sid, 0..10, 10, &[(6..10, 0), (0..5, 5)]);
+    assert_eq!(d.data_merge.placeholders[0].anchor, crate::PlaceholderAnchor::Text { story: sid, start: 0, end: 0 });
+    assert_eq!(d.data_merge.placeholders[1].anchor, crate::PlaceholderAnchor::Text { story: sid, start: 10, end: 10 });
+}
+
+#[test]
 fn move_text_ranges_tracks_hyperlinks_and_placeholders() {
     let mut d = doc();
     let sid = StoryId(1);
