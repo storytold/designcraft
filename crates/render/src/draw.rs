@@ -95,7 +95,7 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out
     }
     // As draw_item_inner culls: the stroke and the effects' growth stretch with `xf`.
     let scale = fx::max_scale(xf).unwrap_or(1.0);
-    let stroke = it.stroke.extent() * scale;
+    let stroke = if f.opts.anchored_preview.is_some() { super::types::preview_stroke_extent(it) } else { it.stroke.extent() } * scale;
     let vb = xf.transform_rect_bbox(it.inner_bounds()).inflate(stroke + 2.0, stroke + 2.0);
     let fx_outset = if it.any_effects() && f.opts.quality != DisplayQuality::Fast { fx::outset_scaled(it, scale) } else { 0.0 };
     let outset = fx_outset.max(reach);
@@ -120,6 +120,23 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out
         }
         _ => {}
     }
+}
+
+/// Check composed placements in the same coordinate spaces as text drawing, including cells
+/// and notes. Their actual clipping is still applied by the renderer.
+fn placed_objects_intersect(ft: &designcraft_compose::FrameText, xf: Affine, visible: designcraft_geom::Rect) -> bool {
+    ft.objects.iter().any(|o| {
+        let b = super::types::preview_item_bounds(&o.object.item, xf * Affine::translate(o.origin.to_vec2()));
+        rect_overlaps(b, visible)
+    }) || ft
+        .notes
+        .iter()
+        .any(|n| n.text.frames.first().is_some_and(|ft| placed_objects_intersect(ft, xf * Affine::translate(n.origin.to_vec2()), visible)))
+        || ft
+            .tables
+            .iter()
+            .flat_map(|t| &t.cells)
+            .any(|c| c.graphic.is_none() && c.text.frames.first().is_some_and(|ft| placed_objects_intersect(ft, xf * c.text_xf(), visible)))
 }
 
 impl Renderer {
@@ -259,7 +276,7 @@ impl Renderer {
         // The stroke is drawn through `xf`, which stretches it, and the effects' growth is measured
         // with its largest stretch.
         let scale = fx::max_scale(xf).unwrap_or(1.0);
-        let stroke = it.stroke.extent() * scale;
+        let stroke = if f.opts.anchored_preview.is_some() { super::types::preview_stroke_extent(it) } else { it.stroke.extent() } * scale;
         let vb = xf.transform_rect_bbox(it.inner_bounds()).inflate(stroke + 2.0, stroke + 2.0);
         // A frame with items pasted into it draws like any other object (draw_body: fill, the items
         // clipped to the frame, stroke), so its effects apply to all of it.
@@ -274,8 +291,7 @@ impl Renderer {
         // The levels' effects reach out too.
         let any_effects = it.any_effects() && f.opts.quality != DisplayQuality::Fast && !self.bare;
         let fx_outset = if any_effects { fx::outset_scaled(it, scale) } else { 0.0 };
-        if !rect_overlaps(vb.inflate(margin + fx_outset, margin + fx_outset), f.visible)
-            && !f.opts.anchored_preview.as_ref().is_some_and(|(host, _)| *host == it.id)
+        if !rect_overlaps(vb.inflate(margin + fx_outset, margin + fx_outset), f.visible) && !self.preview_host_intersects(f, it, xf, page, fx_outset)
         {
             return;
         }
@@ -300,6 +316,23 @@ impl Renderer {
         if layered {
             ctx.pop_layer();
         }
+    }
+
+    /// A preview replaces an opaque canvas patch. Keep other text hosts whose placed objects
+    /// reach into that patch, even when the host frame itself is outside it.
+    fn preview_host_intersects(&mut self, f: &Frame, it: &Item, xf: Affine, page: ShownOn, fx_outset: f64) -> bool {
+        let Some((host, _)) = &f.opts.anchored_preview else { return false };
+        if *host == it.id {
+            return true;
+        }
+        let Content::Text(tf) = &it.content else { return false };
+        if tf.options.path.is_some() {
+            return false;
+        }
+        let cs = self.story(f, tf.story, page);
+        let text_xf = xf * f.doc.text_local(it);
+        let visible = f.visible.inflate(2.0 + fx_outset, 2.0 + fx_outset);
+        cs.frame(it.id).is_some_and(|ft| placed_objects_intersect(ft, text_xf, visible))
     }
 
     /// The composed story for a frame (memoised for the current render: the cache lookup

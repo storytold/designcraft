@@ -16,8 +16,24 @@ pub fn effect_outset_through(it: &Item, xf: Affine) -> f64 {
 pub fn preview_item_bounds(it: &Item, parent: Affine) -> Rect {
     let xf = parent * it.xf;
     let scale = fx::max_scale(xf).unwrap_or(1.0);
-    let extent = it.stroke.extent() * scale + fx::outset_scaled(it, scale);
+    let extent = preview_stroke_extent(it) * scale + fx::outset_scaled(it, scale);
     xf.transform_rect_bbox(it.inner_bounds()).inflate(extent, extent)
+}
+
+/// Conservative radial reach of a preview stroke, including acute miter joins and arrowheads.
+pub(crate) fn preview_stroke_extent(it: &Item) -> f64 {
+    use designcraft_doc::{Join, StrokeAlign};
+    let st = &it.stroke;
+    let extent = st.extent();
+    if st.is_none() || st.join != Join::Miter {
+        return extent;
+    }
+    let half_width = match (st.align, it.path.is_closed()) {
+        (StrokeAlign::Inside, true) => 0.0,
+        (StrokeAlign::Outside, true) => st.weight,
+        _ => st.weight / 2.0,
+    };
+    extent.max(half_width * st.miter_limit.max(1.0))
 }
 
 /// Largest side of a raster the renderer draws. vello_cpu keeps sizes in `u16` and rounds them
@@ -47,7 +63,8 @@ pub struct RenderOptions {
     pub printing_only: bool,
     /// Items not to draw (live drag previews).
     pub hidden: Vec<designcraft_doc::ItemId>,
-    /// A temporary replacement for the anchored item with this ID, drawn in its existing placement.
+    /// The containing text frame ID and a temporary replacement item (identified by its own ID),
+    /// drawn in the anchored item’s existing placement.
     pub anchored_preview: Option<(designcraft_doc::ItemId, std::sync::Arc<Item>)>,
     /// Draw text smaller than this many pixels as grey bars ("greeking"); 0 = never.
     pub greek_below_px: f64,

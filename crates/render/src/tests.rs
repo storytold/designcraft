@@ -1466,3 +1466,70 @@ fn anchored_preview_draws_when_its_host_is_outside_the_crop() {
     assert_ne!(preview.pixel(10, 10), without.pixel(10, 10));
     assert_eq!(preview.pixel(30, 10), without.pixel(30, 10));
 }
+
+#[test]
+fn anchored_preview_preserves_overlapping_graphics_from_other_hosts() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, anchored::AnchorRelative};
+
+    let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let layer = doc.default_layer();
+    let spread = SpreadRef::Doc(0);
+    // Both frames are well outside the patch; their custom-positioned graphics overlap.
+    let mut add = |color: &str| {
+        let (host, story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
+        let mut item = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+        item.fill = Fill::swatch(color);
+        item.stroke = designcraft_doc::Stroke::none();
+        let position = AnchorPosition::Custom {
+            x_relative: AnchorRelative::TextFrame,
+            y_relative: AnchorRelative::TextFrame,
+            x_offset: 300.0,
+            y_offset: 0.0,
+            object_point: 0,
+            ref_point: 0,
+            keep_within_column: false,
+            spine_relative: false,
+        };
+        doc.story_mut(story).unwrap().insert_object(0, AnchoredObject::new(item.clone(), position));
+        (host, story, item)
+    };
+    add(designcraft_color::swatch::BLACK);
+    let (host, story, mut item) = add(designcraft_color::swatch::PAPER);
+    let cache = Cache::new();
+    let composed = cache.get(&doc, story, None);
+    let origin = doc.text_xf(doc.item(host).unwrap()) * composed.frame(host).unwrap().objects[0].origin;
+    let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+    let mut renderer = Renderer::new();
+    item.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 40.0));
+    let opts = RenderOptions { anchored_preview: Some((host, Arc::new(item))), ..Default::default() };
+    let full = renderer.render(&doc, &cache, &spreads, (500, 200), Affine::IDENTITY, &opts);
+    let preview = renderer.render(&doc, &cache, &spreads, (40, 40), Affine::translate((-origin.x, -origin.y)), &opts);
+    let revealed = full.pixel((origin.x + 30.0) as u32, (origin.y + 10.0) as u32);
+    assert_ne!(revealed, full.pixel((origin.x + 10.0) as u32, (origin.y + 10.0) as u32), "the shrink reveals the rear graphic");
+    assert_eq!(preview.pixel(30, 10), revealed, "the preview must preserve the graphic from the other host");
+}
+
+#[test]
+fn anchored_preview_bounds_cover_acute_miter_tips_with_stroke_alignment_and_transform() {
+    use designcraft_doc::{ItemId, Shape, StrokeAlign};
+    use designcraft_geom::{PathData, Point, Shape as _, SubPath};
+    let doc = Document::new(&NewDocument::default());
+    // An acute apex (about 32 degrees) remains within the default miter limit.
+    let path = PathData::single(SubPath::polyline(&[Point::new(0.0, 35.0), Point::new(10.0, 0.0), Point::new(20.0, 35.0)], true));
+    let mut item = Item::new(ItemId(100), doc.default_layer(), Shape::Rectangle, path);
+    item.stroke = designcraft_doc::Stroke { weight: 3.0, ..Default::default() };
+    let parent = Affine::translate((80.0, 80.0)) * Affine::scale_non_uniform(1.5, 2.0);
+    for align in [StrokeAlign::Center, StrokeAlign::Outside] {
+        item.stroke.align = align;
+        let bounds = preview_item_bounds(&item, parent);
+        let bands = stroke_bands(&doc, &item);
+        assert!(!bands.is_empty());
+        for band in bands {
+            let painted = parent.transform_rect_bbox(band.region.bounding_box());
+            assert!(
+                bounds.y0 <= painted.y0 && bounds.y1 >= painted.y1 && bounds.x0 <= painted.x0 && bounds.x1 >= painted.x1,
+                "{align:?}: preview {bounds:?} must contain painted stroke {painted:?}"
+            );
+        }
+    }
+}
