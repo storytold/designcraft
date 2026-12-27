@@ -1389,6 +1389,8 @@ mod image_content_cache_tests {
     fn exporter<'a>(doc: &'a Document, cache: &'a Cache, opts: &'a PdfOptions) -> Exporter<'a> {
         Exporter {
             drawing_items: Vec::new(),
+            embedded_links: Default::default(),
+            link_clips: Vec::new(),
             inks: crate::inks::ink_set(doc),
             doc,
             cache,
