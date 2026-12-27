@@ -2429,3 +2429,38 @@ fn merge_keeps_copied_guides_when_records_share_a_spread() {
     }
     assert_eq!(at.iter().filter(|(i, _)| *i >= 2).count(), 3, "{at:?}");
 }
+
+/// A merged image follows the colour policy of an ordinary placement: under Convert it takes the
+/// document default profile rather than the embedded one, in a frame and inline in text.
+#[test]
+fn merged_images_take_the_placement_colour_policy() {
+    use designcraft_doc::ImageProfile;
+    let _lock = crate::colormgmt::lock_settings();
+    let dir = scratch("image-colour-policy");
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let img = dir.join("p.png");
+    write_png(&img);
+    write(&data.join("c.csv"), &format!("@Photo\n{}\n", img.display()));
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "color.settings", json!({"rgbPolicy": "convert"}));
+    exec(&mut s, "data.source.select", json!({"path": data.join("c.csv")}));
+    let frame = exec(&mut s, "frame.create", json!({"rect": [36.0, 36.0, 80.0, 80.0], "content": "graphic"}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "item": frame["id"]}));
+    exec(&mut s, "data.merge", json!({}));
+
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    let profiles: Vec<_> = doc
+        .spreads
+        .iter()
+        .flat_map(|sp| &sp.items)
+        .filter_map(|it| match &it.content {
+            Content::Graphic(g) => Some(g.color.as_ref().map(|c| c.profile.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(profiles.len(), 1);
+    assert!(matches!(profiles[0], Some(ImageProfile::DocumentDefault)), "got {:?}", profiles[0]);
+}

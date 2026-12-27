@@ -18,6 +18,8 @@ pub(crate) struct Opening {
     name: String,
     cancel: Arc<AtomicBool>,
     read: Receiver<Result<ReadDocument, String>>,
+    /// The automation roots in force where the open was asked for: the read and the open keep to them.
+    roots: Option<Arc<designcraft_engine::file_access::AutomationRoots>>,
 }
 
 impl Drop for Opening {
@@ -42,9 +44,9 @@ impl DesignApp {
         // The file roots in force here apply on the worker too.
         let roots = designcraft_engine::file_access::current();
         let wake = self.egui_ctx.clone();
-        let (worker_path, worker_cancel) = (path.clone(), Arc::clone(&cancel));
+        let (worker_path, worker_cancel, worker_roots) = (path.clone(), Arc::clone(&cancel), roots.clone());
         let spawned = std::thread::Builder::new().name("designcraft-open".into()).spawn(move || {
-            let read = designcraft_engine::file_access::confine(roots.as_ref(), || {
+            let read = designcraft_engine::file_access::confine(worker_roots.as_ref(), || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| designcraft_engine::cmd::read_document(&worker_path, &worker_cancel)))
             });
             let read = match read {
@@ -61,7 +63,7 @@ impl DesignApp {
             log::warn!("opening {path} without a thread: {e}");
             return self.open_file("file.open", json!({"path": path}));
         }
-        self.opening.push(Opening { path, name, cancel, read });
+        self.opening.push(Opening { path, name, cancel, read, roots });
         self.show_opening();
         Ok(Value::Null)
     }
@@ -108,12 +110,18 @@ impl DesignApp {
             match read {
                 Ok(read) => {
                     self.session.stage_open(read);
-                    let _ = self.open_named_file("file.open", params, o.name.clone());
+                    let roots = o.roots.clone();
+                    let _ = designcraft_engine::file_access::confine(roots.as_ref(), || self.open_named_file("file.open", params, o.name.clone()));
                 }
                 Err(e) => {
                     let alert = json!({"title": "Can't Open the File", "file": o.name, "message": e});
                     self.status(e);
-                    self.ui.dialog = Some(crate::dialogs::Dialog::new("alert", alert));
+                    let alert = crate::dialogs::Dialog::new("alert", alert);
+                    if self.profile_alert_waits() {
+                        self.queued_open_dialogs.push_back((None, alert));
+                    } else {
+                        self.ui.dialog = Some(alert);
+                    }
                 }
             }
         }
@@ -144,7 +152,7 @@ mod tests {
             let cancel = Arc::new(AtomicBool::new(false));
             let read_document = designcraft_engine::cmd::read_document(&path, &cancel).unwrap();
             let (send, read) = std::sync::mpsc::channel();
-            app.opening.push(Opening { path, name: title.into(), cancel, read });
+            app.opening.push(Opening { path, name: title.into(), cancel, read, roots: None });
             sends.push((send, read_document));
         }
         let (second, second_document) = sends.pop().unwrap();

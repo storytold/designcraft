@@ -22,7 +22,7 @@ use crate::story::Story;
 
 /// How deep anchored text frames (and footnotes and cells) are followed into each other: the
 /// nesting [`Document::check`] accepts.
-const NESTING: usize = 64;
+pub(crate) const NESTING: usize = 64;
 
 /// An anchored object's position in the text.
 pub const OBJECT_MARK: char = '\u{E00E}';
@@ -137,18 +137,12 @@ impl Default for AnchoredObject {
 impl Story {
     /// Insert an anchored object at `pos`.
     pub fn insert_object(&mut self, pos: usize, obj: AnchoredObject) {
-        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
-        self.insert(pos, &OBJECT_MARK.to_string());
-        let k = self.text[..pos].matches(OBJECT_MARK).count();
-        self.objects[k] = Arc::new(obj);
+        self.insert_point::<crate::marks::ObjectKind>(pos, obj);
     }
 
     /// The anchored object whose mark is at byte `pos`.
     pub fn object_at(&self, pos: usize) -> Option<&AnchoredObject> {
-        if !self.text[pos.min(self.text.len())..].starts_with(OBJECT_MARK) {
-            return None;
-        }
-        self.objects.get(self.text[..pos].matches(OBJECT_MARK).count()).map(|o| &**o)
+        self.point_at::<crate::marks::ObjectKind>(pos)
     }
 }
 
@@ -236,6 +230,58 @@ fn remap_adopted_captions(st: &mut Story, ids: &HashMap<ItemId, ItemId>, depth: 
     for table in st.tables.values_mut() {
         for cell in &mut Arc::make_mut(table).cells {
             remap_adopted_captions(&mut cell.text, ids, depth + 1);
+        }
+    }
+}
+
+/// Caption links of the anchored objects in `st`'s table cells, at any depth (cells, and the notes
+/// and tables inside them), by item id.
+pub(crate) fn captions_in_tables(st: &Story) -> HashMap<ItemId, ItemId> {
+    fn scope(st: &Story, out: &mut HashMap<ItemId, ItemId>, depth: usize) {
+        out.extend(st.objects.iter().filter_map(|o| Some((o.item.id, o.caption_id?))));
+        if depth >= NESTING {
+            return;
+        }
+        for note in st.notes.iter().chain(&st.endnotes) {
+            scope(&note.text, out, depth + 1);
+        }
+        for cell in st.tables.values().flat_map(|t| &t.cells) {
+            scope(&cell.text, out, depth + 1);
+        }
+    }
+    let mut out = HashMap::new();
+    for cell in st.tables.values().flat_map(|t| &t.cells) {
+        scope(&cell.text, &mut out, 1);
+    }
+    out
+}
+
+/// Give the anchored objects in the cells of `st`'s tables `ids` (at any depth) that have no
+/// caption link the one `links` names for them.
+pub(crate) fn restore_captions_in_tables(st: &mut Story, ids: &HashSet<u64>, links: &HashMap<ItemId, ItemId>) {
+    fn scope(st: &mut Story, links: &HashMap<ItemId, ItemId>, depth: usize) {
+        for obj in &mut st.objects {
+            if obj.caption_id.is_none()
+                && let Some(&caption) = links.get(&obj.item.id)
+            {
+                Arc::make_mut(obj).caption_id = Some(caption);
+            }
+        }
+        if depth >= NESTING {
+            return;
+        }
+        for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+            scope(&mut Arc::make_mut(note).text, links, depth + 1);
+        }
+        for table in st.tables.values_mut() {
+            for cell in &mut Arc::make_mut(table).cells {
+                scope(&mut cell.text, links, depth + 1);
+            }
+        }
+    }
+    for (_, table) in st.tables.iter_mut().filter(|(id, _)| ids.contains(id)) {
+        for cell in &mut Arc::make_mut(table).cells {
+            scope(&mut cell.text, links, 1);
         }
     }
 }
@@ -405,7 +451,7 @@ impl Document {
         copies: &mut HashMap<StoryId, StoryId>,
         ids: &mut HashMap<ItemId, ItemId>,
     ) {
-        let mut next = self.next_id;
+        let mut next = self.id_base();
         let mut frames = Vec::new();
         visit(&mut |i| {
             next = next.saturating_add(1);
@@ -552,7 +598,7 @@ impl Document {
                 seen.extend(ids);
                 continue;
             }
-            let mut next = self.next_id;
+            let mut next = self.id_base();
             let Some(st) = self.stories.get_mut(sid) else { continue };
             let st = Arc::make_mut(st);
             changed += repair_scope_ids(st, &mut seen, &mut next, 0);
@@ -693,7 +739,7 @@ mod tests {
             title_style: None,
             create_bookmarks: false,
         });
-        let sel = |story, index| crate::Selection { anchored: Some(crate::AnchoredSel { story, index }), ..Default::default() };
+        let sel = |story, index| crate::Selection { anchored: Some(crate::AnchoredSel { story, index, cell: None }), ..Default::default() };
         assert_eq!(d.toc_at(&sel(host, 0)), Some(0));
         assert_eq!(d.toc_at(&sel(host, 1)), None);
         assert_eq!(d.toc_at(&crate::Selection::default()), None);
@@ -720,6 +766,7 @@ mod tests {
         let image = ItemId(d.alloc());
         let mut item = Item::new(image, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(999),
             size: (30.0, 20.0),
@@ -730,6 +777,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let mut obj = AnchoredObject::new(item, Default::default());
         obj.caption_id = Some(caption);
@@ -789,6 +837,7 @@ mod tests {
             let id = ItemId(d.alloc());
             let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
             item.content = Content::Graphic(Graphic {
+                transparency: Default::default(),
                 layer_options: None,
                 asset: AssetId(999),
                 size: (30.0, 20.0),
@@ -799,6 +848,7 @@ mod tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                color: None,
             });
             graphics.push(AnchoredObject::new(item, Default::default()));
         }
@@ -831,6 +881,43 @@ mod tests {
     }
 
     #[test]
+    fn moving_image_or_caption_inside_story_keeps_caption_link() {
+        use crate::{Content, Graphic, Shape};
+        for move_caption in [false, true] {
+            let (mut d, sid) = doc();
+            let (_, caption) = anchor(&mut d, sid, "Caption");
+            let image = ItemId(d.alloc());
+            let mut item =
+                Item::new(image, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
+            item.content = Content::Graphic(Graphic {
+                layer_options: None,
+                asset: AssetId(999),
+                size: (30.0, 20.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                transparency: Default::default(),
+                color: None,
+            });
+            let mut obj = AnchoredObject::new(item, Default::default());
+            obj.caption_id = Some(caption);
+            let st = d.story_mut(sid).unwrap();
+            st.insert_object(0, obj);
+            let mark = OBJECT_MARK.len_utf8();
+            let range = if move_caption { st.len() - mark..st.len() } else { 0..mark };
+            let to = if move_caption { 0 } else { st.len() };
+            let moved = st.move_text(range.clone(), to);
+            assert_ne!(moved, range, "the object mark moved");
+            let image_obj = st.objects.iter().find(|o| o.item.id == image).unwrap();
+            assert_eq!(image_obj.caption_id, Some(caption));
+        }
+    }
+
+    #[test]
     fn review4_partial_fragment_before_complete_pair_keeps_caption_identity() {
         for append in [false, true] {
             for linked_partial in [false, true] {
@@ -841,6 +928,7 @@ mod tests {
                 let mut item =
                     Item::new(image, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 30.0, 20.0)));
                 item.content = Content::Graphic(Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: AssetId(999),
                     size: (30.0, 20.0),
@@ -851,6 +939,7 @@ mod tests {
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
                 let mut obj = AnchoredObject::new(item, Default::default());
                 obj.caption_id = Some(caption);
@@ -1106,6 +1195,7 @@ mod tests {
         let mut g =
             Item::new(ItemId(a.alloc()), a.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 20.0)));
         g.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (20.0, 20.0),
@@ -1116,6 +1206,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let st = a.story_mut(inner).unwrap();
         let n = st.len();

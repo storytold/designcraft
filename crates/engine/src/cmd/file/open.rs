@@ -1,7 +1,11 @@
 #[cfg(test)]
 use super::bytes::{PREVIEW_PX, to_bytes};
+use designcraft_color::cms::{self, DocProfile, Policy, ProfileKind};
+
 use super::bytes::{base64_decode, load_bytes, without_native_extension};
-use super::{Arc, DocState, Document, EngineError, Result, Session, Value, bad, json, str_param};
+use super::{Arc, Asset, AssetId, DocState, Document, EngineError, Result, Session, Value, bad, json, str_param};
+use crate::cmd::edit::{ProfileChoice, profile_choices};
+use crate::colormgmt::{Models, convert_document_colors};
 
 pub(super) fn has_recent(s: &Session) -> std::result::Result<(), String> {
     if s.prefs.recent_files.is_empty() { Err("no recent files".into()) } else { Ok(()) }
@@ -65,19 +69,22 @@ pub(super) fn file_open_recent(s: &mut Session, p: &Value) -> Result<Value> {
     if !crate::io::is_file(&path) {
         return Err(EngineError::Other(format!("{path} can't be found: it was moved, renamed or deleted, or its disk isn't connected")));
     }
-    file_open(s, &json!({"path": path}))
+    file_open(s, &json!({"path": path, "askProfiles": p.get("askProfiles"), "profiles": p.get("profiles")}))
 }
 
 /// `file.open`: the document opens and moves to the front of File › Open Recent.
 pub(super) fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
+    // Refused before anything opens.
+    profile_choices(p, "file.open", true)?;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let read = match s.staged_open.take().filter(|r| r.path == path) {
             Some(read) => read,
             None => read_document(path, &std::sync::atomic::AtomicBool::new(false))?,
         };
-        install_document(s, read)
+        let r = install_document(s, read)?;
+        open_profiles(s, p, "file.open", r)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -161,7 +168,7 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
 #[cfg(not(target_arch = "wasm32"))]
 fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
     let ReadDocument { path, disk_version, content } = read;
-    let r = match content {
+    let mut r = match content {
         ReadContent::Interchange(bytes) => crate::cmd::interchange::open_idml_file(s, bytes, &path)?,
         ReadContent::Native { doc, mut warnings, links } => {
             let mut d = *doc;
@@ -179,6 +186,11 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
     // source still needs the version read before import (including a staged worker result).
     s.doc_mut()?.disk_version = Some(disk_version);
     s.prefs.note_recent_file(&path);
+    // Words the document and the user dictionaries hyphenate differently: a window asks which
+    // list should compose the document.
+    if let Some(o) = r.as_object_mut() {
+        o.insert("wordListConflicts".into(), json!(crate::cmd::spelling::word_list_conflicts(&s.doc()?.doc)));
+    }
     Ok(r)
 }
 
@@ -233,7 +245,10 @@ fn document_fonts_folder(dir: &std::path::Path) -> std::path::PathBuf {
 
 pub(super) fn file_open_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let b = base64_decode(str_param(p, "base64").unwrap_or(""));
-    open_bytes(s, str_param(p, "name"), &b, Some(p), true)
+    // Refused before anything opens.
+    profile_choices(p, "file.openBytes", true)?;
+    let r = open_bytes(s, str_param(p, "name"), &b, Some(p), true)?;
+    open_profiles(s, p, "file.openBytes", r)
 }
 
 /// Open the document `bytes` (named `name`) taken out of a package. It isn't looked at as a
@@ -278,6 +293,150 @@ fn open_bytes(s: &mut Session, title: Option<&str>, b: &[u8], params: Option<&Va
     let checks = crate::cmd::native_links::start(&mut st, links);
     let i = s.add_document(st);
     Ok(json!({"index": i, "warnings": warnings, "linkChecks": checks}))
+}
+
+/// How a document's profile of one colour model stands against the working space as it opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagCase {
+    Untagged,
+    /// Tagged with the working space (the same built-in, a name it stands in for, or the same
+    /// ICC bytes).
+    Working,
+    Other,
+    /// Tagged with a name no profile of the model has: the working space stands in, and the
+    /// document keeps the name (reported as missing, never as a mismatch).
+    Unresolved,
+}
+
+/// The colour policies on open, applied to the document just opened (the active one) and added
+/// to `r`, what the open command answers: `colorProfiles` (per model the document's tag, the
+/// working space and what was done), `profileQuestions` when `askProfiles` asks instead of
+/// applying a policy, and a `warnings` line for each change. A model asked about is left as
+/// stored; `profiles` overrides both the policy and the question. Changes are part of the open:
+/// no undo step, and the document is modified only when a tag or colour changed.
+pub(crate) fn open_profiles(s: &mut Session, p: &Value, command: &str, mut r: Value) -> Result<Value> {
+    let choices = profile_choices(p, command, true)?;
+    let ask = crate::cmd::bool_or(p, "askProfiles", false);
+    let working = cms::working();
+    let old = s.doc()?.doc.color_profiles.clone();
+    let mut tags = [old.rgb.clone(), old.cmyk.clone()];
+    let mut convert = Models::default();
+    let mut report = serde_json::Map::new();
+    let mut questions = Vec::new();
+    let mut lines = Vec::new();
+    for (i, (kind, id, label)) in [(ProfileKind::Rgb, "rgb", "RGB"), (ProfileKind::Cmyk, "cmyk", "CMYK")].into_iter().enumerate() {
+        let (working_name, policy) = if kind == ProfileKind::Rgb { (&working.rgb, working.rgb_policy) } else { (&working.cmyk, working.cmyk_policy) };
+        let document = tags[i].as_ref().map(|t| t.name.clone());
+        let case = match &document {
+            None => TagCase::Untagged,
+            Some(name) => match cms::same_profile(kind, name, working_name) {
+                Some(true) => TagCase::Working,
+                Some(false) => TagCase::Other,
+                None => TagCase::Unresolved,
+            },
+        };
+        let question = |what: &str| json!({"model": id, "kind": what, "document": document, "working": working_name});
+        // With colour management off, documents' profiles are ignored: nothing to compare.
+        let action = match (case, choices[i]) {
+            _ if !working.enabled => "none",
+            // Discarding untags even a matching profile: the document then follows the working space.
+            (TagCase::Working, Some(ProfileChoice::Discard)) => {
+                tags[i] = None;
+                lines.push(format!(
+                    "{label}: discarded the document's profile {}; the working space {working_name} applies",
+                    document.as_deref().unwrap_or_default()
+                ));
+                "dropped"
+            }
+            (TagCase::Working, _) => "none",
+            (TagCase::Unresolved, Some(ProfileChoice::Discard)) => {
+                tags[i] = None;
+                "dropped"
+            }
+            (TagCase::Unresolved, _) => "missing",
+            // Nothing to convert from: an untagged document stays untagged.
+            (TagCase::Untagged, Some(_)) => "none",
+            (TagCase::Untagged, None) => {
+                if ask && working.ask_open_missing {
+                    questions.push(question("missing"));
+                }
+                "none"
+            }
+            (TagCase::Other, choice) => {
+                let choice = match choice {
+                    Some(c) => Some(c),
+                    None if ask && working.ask_open_mismatch => {
+                        questions.push(question("mismatch"));
+                        None
+                    }
+                    None => Some(match policy {
+                        Policy::PreserveEmbedded => ProfileChoice::Keep,
+                        Policy::Convert => ProfileChoice::Convert,
+                        Policy::Off | Policy::PreserveNumbers => ProfileChoice::Discard,
+                    }),
+                };
+                let from = document.as_deref().unwrap_or_default();
+                match choice {
+                    None => "none",
+                    Some(ProfileChoice::Keep) => "kept",
+                    Some(ProfileChoice::Discard) => {
+                        tags[i] = None;
+                        lines.push(format!("{label}: discarded the document's profile {from}; the working space {working_name} applies"));
+                        "dropped"
+                    }
+                    Some(ProfileChoice::Convert) => {
+                        // The tag itself is made below, where the document can keep the profile's bytes.
+                        tags[i] = Some(DocProfile { name: working_name.clone(), asset: None });
+                        if kind == ProfileKind::Rgb {
+                            convert.rgb = true;
+                        } else {
+                            convert.cmyk = true;
+                        }
+                        lines.push(format!("{label}: converted from {from} to {working_name}"));
+                        "converted"
+                    }
+                }
+            }
+        };
+        report.insert(id.into(), json!({"document": document, "working": working_name, "action": action}));
+    }
+    let [rgb, cmyk] = tags;
+    if rgb != old.rgb || cmyk != old.cmyk {
+        let from = cms::for_document(&old);
+        let st = s.doc_mut()?;
+        let doc = Arc::make_mut(&mut st.doc);
+        let mut tag = |t: Option<DocProfile>, converted: bool| t.map(|t| if converted { working_tag(doc, &t.name) } else { t });
+        let (rgb, cmyk) = (tag(rgb, convert.rgb), tag(cmyk, convert.cmyk));
+        doc.color_profiles.rgb = rgb;
+        doc.color_profiles.cmyk = cmyk;
+        if convert != Models::default() {
+            let to = cms::for_document(&doc.color_profiles);
+            convert_document_colors(doc, &from, &to, convert);
+        }
+        st.bump_revision();
+    }
+    if let Some(o) = r.as_object_mut() {
+        o.insert("colorProfiles".into(), Value::Object(report));
+        if !questions.is_empty() {
+            o.insert("profileQuestions".into(), Value::Array(questions));
+        }
+        if !lines.is_empty() {
+            let warnings = o.entry("warnings").or_insert_with(|| json!([]));
+            if let Some(w) = warnings.as_array_mut() {
+                w.extend(lines.into_iter().map(Value::String));
+            }
+        }
+    }
+    Ok(r)
+}
+
+/// A tag naming profile `name`, with the profile's ICC bytes kept in `doc` when it is a loaded one.
+fn working_tag(doc: &mut Document, name: &str) -> DocProfile {
+    let asset = crate::cmd::colorsettings::icc_to_embed(name).map(|bytes| {
+        let id = AssetId(doc.alloc());
+        doc.add_asset(Asset::icc_profile(id, name, bytes.to_vec())).0
+    });
+    DocProfile { name: name.to_string(), asset }
 }
 
 #[cfg(test)]
@@ -808,7 +967,11 @@ mod read_install_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("photo.png");
-        std::fs::write(&image, designcraft_render::Rendered { width: 40, height: 20, pixels: [200, 90, 30, 255].repeat(800) }.to_png()).unwrap();
+        std::fs::write(
+            &image,
+            crate::tests::past_auto_embed(&designcraft_render::Rendered { width: 40, height: 20, pixels: [200, 90, 30, 255].repeat(800) }.to_png()),
+        )
+        .unwrap();
         let path = dir.join("Brochure.designcraft").to_string_lossy().to_string();
         let mut writer = Session::new();
         writer.execute("file.new", &json!({})).unwrap();

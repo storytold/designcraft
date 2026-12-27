@@ -4,11 +4,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use designcraft_doc::{Content, Document, Item, ItemId, LayerId, PageId, SpreadId, SpreadRef, Story, StoryId};
+use designcraft_doc::{Content, Document, Item, ItemId, LayerId, PageId, SpreadId, SpreadRef, Story, StoryId, Styles};
 use designcraft_geom::Vec2;
 
 use super::registry::{apply_parent_pages, distinct_pages};
 use super::{CommandSpec, Result, Session, Value, bad, cmd, json};
+use crate::cmd::object::CopiedFieldNames;
 
 const MOVE: &str = "layout.pages.moveToDocument";
 const COPY: &str = "layout.pages.copyFromDocument";
@@ -20,7 +21,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Move Pages to Document…",
             ["Layout", "Pages"],
             None,
-            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is); an undo step in each document",
+            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
             has_other_document,
             move_to_document
         ),
@@ -29,7 +30,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Copy Pages from Document",
             [],
             None,
-            "{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many} — as `layout.pages.moveToDocument` brings them",
+            "{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many, droppedActions?: as `layout.pages.moveToDocument`, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — as `layout.pages.moveToDocument` brings them",
             has_other_document,
             copy_from_document
         ),
@@ -121,7 +122,14 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     });
     s.journal.truncate(journal);
     let copied = done?;
-    Ok(json!({"document": to, "page": copied["page"], "pages": copied["pages"]}))
+    let mut out = json!({"document": to, "page": copied["page"], "pages": copied["pages"]});
+    if let Some(n) = copied.get("droppedActions") {
+        out["droppedActions"] = n.clone();
+    }
+    if let Some(w) = copied.get("warnings") {
+        out["warnings"] = w.clone();
+    }
+    Ok(out)
 }
 
 fn copy_from_document(s: &mut Session, p: &Value) -> Result<Value> {
@@ -140,15 +148,24 @@ fn copy_from_document(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc()?.interaction.is_some() {
         return Err(bad(COPY, "this document has a change in progress: finish or cancel it first"));
     }
+    let source = crate::cmd::object::CopySource::other(&src, s.documents().get(from).and_then(|st| st.path.as_deref()), s.doc()?.path.as_deref());
     s.edit(|d, _| {
-        let page = copy_pages(d, &src, &pages, at)?;
-        Ok(json!({"page": page, "pages": distinct_pages(&pages)}))
+        let mut op = CopiedFieldNames::from_source(source);
+        let (page, warnings) = copy_pages(d, &src, &pages, at, &mut op)?;
+        let mut out = crate::cmd::object::with_dropped_actions(json!({"page": page, "pages": distinct_pages(&pages)}), &op);
+        // Only when a shortcut was not kept.
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     })
 }
 
 /// Copy pages `pages` of `src` (in their order) into `d` before its page `at`, with the objects on
-/// them and what those need; returns the index of the first copy.
-pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize) -> Result<usize> {
+/// them and what those need; returns the index of the first copy and a sentence for each shortcut
+/// of an incoming style that was not kept. `op` names `src` for the copies' button actions and
+/// counts the ones they lost.
+pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize, op: &mut CopiedFieldNames) -> Result<(usize, Vec<String>)> {
     let mut pages = pages.to_vec();
     pages.sort_unstable();
     pages.dedup();
@@ -160,7 +177,10 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     let mut src = src.clone();
     adopt_layers(d, &mut src, &pages, &copied_parents);
     let src = &src;
-    let (parents, parent_items, mut stories) = adopt_parents(d, src, &pages)?;
+    let before = d.styles.clone();
+    let mut dropped = Vec::new();
+    // One operation for the parents and the pages, so a button on one can name an object on the other.
+    let (parents, parent_items, mut stories) = adopt_parents(d, src, &pages, op, &mut dropped)?;
 
     // The pages, one by one in their order, with the size, margins and columns they had.
     let mut copies: Vec<(usize, PageId)> = Vec::with_capacity(pages.len());
@@ -202,9 +222,11 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
             placed.push((it.id, SpreadRef::Doc(si), Vec2::new(dx, 0.0)));
         }
     }
-    let (new, page_stories) = crate::cmd::object::duplicate_from_placed_with_story_map(d, src, &placed)?;
+    let copied = crate::cmd::object::duplicate_from_other_with_story_map(d, src, &placed, op)?;
+    dropped.extend(copied.dropped);
+    let new = copied.items;
     // Cross-references between the pages' text and the parents' follow the copies.
-    stories.extend(page_stories);
+    stories.extend(copied.stories);
     crate::cmd::object::retarget_copied_xrefs(d, src, &stories);
     // A local copy of a parent object follows the copied parent's object, or none.
     for id in &new {
@@ -215,11 +237,12 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     let mut roots = new;
     let copies_of_parents: HashSet<SpreadId> = copied_parents.iter().filter_map(|id| parents.get(id).copied()).collect();
     roots.extend(d.parents.iter().filter(|sp| copies_of_parents.contains(&sp.id)).flat_map(|sp| sp.items.iter().map(|it| it.id)));
-    adopt_styles(d, src, &roots)?;
-    copies
+    adopt_styles(d, src, &roots, &before)?;
+    let first = copies
         .first()
         .and_then(|(_, id)| d.pages().find(|(_, _, pg)| pg.id == *id).map(|(abs, _, _)| abs))
-        .ok_or_else(|| bad(COPY, "inserting a page failed"))
+        .ok_or_else(|| bad(COPY, "inserting a page failed"))?;
+    Ok((first, dropped))
 }
 
 /// Change `it` and its members, down to [`MAX_DEPTH`] groups.
@@ -407,10 +430,11 @@ fn map_parent_items(sp: &designcraft_doc::Spread, same: &designcraft_doc::Spread
 
 /// Give `d` the parents the pages `pages` of `src` use, and the parents those are based on: the
 /// parent of the same name in `d`, or a copy (with its objects) under a free prefix. Returns the
-/// parent each of `src` is in `d`, and the copy of each copied parent object.
+/// parent each of `src` is in `d`, and the copy of each copied parent object. `dropped` gains a
+/// sentence for each shortcut of a style that came with their tables that was not kept.
 type Adopted = (HashMap<SpreadId, SpreadId>, HashMap<ItemId, ItemId>, HashMap<StoryId, StoryId>);
 
-fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<Adopted> {
+fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], op: &mut CopiedFieldNames, dropped: &mut Vec<String>) -> Result<Adopted> {
     let needed = needed_parents(d, src, pages);
     let mut stories = HashMap::new();
     let mut map = HashMap::new();
@@ -463,9 +487,10 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<Ad
         let Some(sp) = src.parent_index(from).and_then(|i| src.parents.get(i)) else { continue };
         let ids: Vec<ItemId> = sp.items.iter().map(|it| it.id).collect();
         let entries: Vec<_> = ids.iter().map(|&id| (id, SpreadRef::Parent(at), Vec2::ZERO)).collect();
-        let (new, copied_stories) = crate::cmd::object::duplicate_from_placed_with_story_map(d, src, &entries)?;
-        items.extend(ids.into_iter().zip(new));
-        stories.extend(copied_stories);
+        let made = crate::cmd::object::duplicate_from_other_with_story_map(d, src, &entries, op)?;
+        items.extend(ids.into_iter().zip(made.items));
+        stories.extend(made.stories);
+        dropped.extend(made.dropped);
     }
     for &(_, at) in &copied {
         let Some(sp) = d.parents.get_mut(at) else { continue };
@@ -486,8 +511,9 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize]) -> Result<Ad
 
 /// The styles the objects `roots` of `d` (copied from `src`) use, with their text, tables and
 /// anchored objects: the ones `d` has no style of that name for come from `src`, with the styles
-/// they are based on or name and the swatches those use.
-fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()> {
+/// they are based on or name and the swatches those use. Table and cell styles came with the
+/// copies. `before`: the styles `d` had before those.
+fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId], before: &Styles) -> Result<()> {
     let mut used = UsedStyles::default();
     let mut stories: Vec<StoryId> = Vec::new();
     for id in roots {
@@ -504,10 +530,9 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
             used.story(st, &mut stories, 0);
         }
     }
-    let (theirs, mine) = (&src.styles, d.styles.clone());
-    let mut styles = (*mine).clone();
-    // Object styles, then table and cell styles, with their bases; the paragraph styles they name
-    // join the text's.
+    let theirs = &src.styles;
+    let mut styles = (*d.styles).clone();
+    // Object styles, with their bases; the paragraph styles they name join the text's.
     let mut todo: Vec<String> = used.object.drain().collect();
     let mut done = HashSet::new();
     while let Some(name) = todo.pop() {
@@ -519,37 +544,17 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId]) -> Result<()
         used.paragraph.extend(o.paragraph_style.iter().cloned());
         styles.object.push(o.clone());
     }
-    let mut todo: Vec<String> = used.table.drain().collect();
-    while let Some(name) = todo.pop() {
-        if styles.table.iter().any(|t| t.name == name) {
-            continue;
-        }
-        let Some(t) = theirs.table.iter().find(|t| t.name == name) else { continue };
-        todo.extend(t.based_on.iter().cloned());
-        used.cell.extend([&t.header, &t.body, &t.footer, &t.left_column, &t.right_column].into_iter().flatten().cloned());
-        styles.table.push(t.clone());
-    }
-    let mut todo: Vec<String> = used.cell.drain().collect();
-    while let Some(name) = todo.pop() {
-        if styles.cell.iter().any(|c| c.name == name) {
-            continue;
-        }
-        let Some(c) = theirs.cell.iter().find(|c| c.name == name) else { continue };
-        todo.extend(c.based_on.iter().cloned());
-        used.paragraph.extend(c.paragraph_style.iter().cloned());
-        styles.cell.push(c.clone());
-    }
-    if styles != *mine {
+    if styles != *d.styles {
         *d.styles_mut() = styles;
     }
     let paragraph: Vec<String> = used.paragraph.into_iter().collect();
     let character: Vec<String> = used.character.into_iter().collect();
-    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, COPY)?;
-    d.adopt_style_swatches(src, &mine);
+    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, &[], &[], COPY)?;
+    d.adopt_style_swatches(src, before);
     // The conditions of the text, and of the paragraph and character styles that came with it.
     let mut conditions = used.conditions;
-    let new_paragraph = d.styles.paragraph.iter().filter(|s| mine.para(&s.name).is_none());
-    let new_character = d.styles.character.iter().filter(|s| mine.char_style(&s.name).is_none());
+    let new_paragraph = d.styles.paragraph.iter().filter(|s| before.para(&s.name).is_none());
+    let new_character = d.styles.character.iter().filter(|s| before.char_style(&s.name).is_none());
     conditions.extend(new_paragraph.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
     conditions.extend(new_character.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
     adopt_conditions(d, src, &conditions);
@@ -572,8 +577,6 @@ struct UsedStyles {
     paragraph: BTreeSet<String>,
     character: BTreeSet<String>,
     object: HashSet<String>,
-    table: HashSet<String>,
-    cell: HashSet<String>,
     conditions: BTreeSet<String>,
 }
 
@@ -600,7 +603,7 @@ impl UsedStyles {
         self.conditions.extend(st.chars.iter().flat_map(|c| c.format.over.conditions.iter().flatten().cloned()));
         self.conditions.extend(st.paras.iter().flat_map(|p| p.chars.conditions.iter().flatten().cloned()));
         // The character styles a paragraph's own settings name.
-        self.character.extend(st.paras.iter().flat_map(|p| crate::cmd::load_styles::para_char_styles(&p.para)).cloned());
+        self.character.extend(st.paras.iter().flat_map(|p| crate::cmd::style::refs::char_refs_in(&p.para)).cloned());
         for o in &st.objects {
             self.item(&o.item, stories);
         }
@@ -608,13 +611,7 @@ impl UsedStyles {
             return;
         }
         for t in st.tables.values() {
-            if !t.style.is_empty() {
-                self.table.insert(t.style.clone());
-            }
             for c in &t.cells {
-                if !c.style.is_empty() {
-                    self.cell.insert(c.style.clone());
-                }
                 self.story(&c.text, stories, depth + 1);
             }
         }

@@ -241,6 +241,12 @@ impl Default for TextFrameOptions {
 }
 
 impl TextFrameOptions {
+    /// Whether a table can be set in the frame. Type on a path sets one line along the path and
+    /// can't hold one: a table in its story goes to the story's next frame that can.
+    pub fn holds_tables(&self) -> bool {
+        self.path.is_none()
+    }
+
     /// The JSON keys of the General options: columns, inset spacing, vertical justification and
     /// Ignore Text Wrap. An object style's Text Frame General Options category sets these only.
     pub const GENERAL_KEYS: [&str; 9] = [

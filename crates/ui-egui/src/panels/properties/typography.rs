@@ -64,7 +64,7 @@ const GRID_BUTTONS: [(&str, &str, bool, &str); 2] =
 /// The Paragraph panel, laid out as InDesign's: the alignment buttons in groups of 3, 4 and 2;
 /// indents, spacing and drop cap fields by their icons in two columns; Shading and Border with
 /// their colours; Hyphenate and the baseline grid buttons. The rest (composer, grid and ragged
-/// lines options, the paragraph dialogs) is in the panel menu.
+/// lines options, the paragraph dialogs) is in the panel menu on the panel's tab strip ([`paragraph_menu_rows`]).
 pub fn paragraph_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::paragraph_panel(app, ui)
 }
@@ -78,8 +78,10 @@ enum ParagraphAction {
     Direction(&'static str),
     /// The menu command with this id.
     Command(&'static str),
-    /// Nothing (a row the app does not do yet).
+    /// Nothing: the row stands for what the paragraph already has (the current direction).
     Nothing,
+    /// A row the app does not do yet.
+    Unsupported,
 }
 
 /// A Paragraph panel menu row: its label, check, whether it can run, its shortcut text and what it does.
@@ -142,7 +144,7 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
     let lists = vec![
         row("Bullets and Numbering…", None, true, ParagraphAction::Command("app.bulletsNumberingDialog")),
         row(restart, None, numbered, ParagraphAction::Attrs(json!({"startAt": if restarts { Value::Null } else { json!(1) }}))),
-        row("Convert Bullets and Numbering to Text", None, false, ParagraphAction::Nothing),
+        row("Convert Bullets and Numbering to Text", None, false, ParagraphAction::Unsupported),
         row("Define Lists…", None, true, ParagraphAction::Command("list.define")),
     ];
     // Paragraph Direction (World-Ready): switching also mirrors each selected paragraph's alignment.
@@ -157,18 +159,134 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
     vec![composers, options, dialogs, lists, direction]
 }
 
-/// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog.
-fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) {
+/// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog. A UI command's dialog opens
+/// by running it, which gives its refusal back (`select text or a text frame`); an engine command's dialog (Define
+/// Lists…) opens through the menus' activation.
+fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) -> Result<Value, String> {
     match action {
-        ParagraphAction::Attrs(attrs) => {
-            let _ = app.run("type.para", json!({"attrs": attrs}));
+        ParagraphAction::Attrs(attrs) => app.run("type.para", json!({"attrs": attrs})),
+        ParagraphAction::Direction(dir) => app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true})),
+        ParagraphAction::Command(id) if crate::menus::ui_label(id).is_some() => app.run(id, json!({})),
+        ParagraphAction::Command(id) => {
+            crate::menus::activate(app, id, &Value::Null);
+            Ok(Value::Null)
         }
-        ParagraphAction::Direction(dir) => {
-            let _ = app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true}));
-        }
-        ParagraphAction::Command(id) => crate::menus::activate(app, id, &Value::Null),
-        ParagraphAction::Nothing => {}
+        ParagraphAction::Nothing => Ok(Value::Null),
+        ParagraphAction::Unsupported => Err("not supported yet".into()),
     }
+}
+
+/// The UI command a Paragraph panel menu row fires: `{row}` runs the row whose English label is `row`. The dock's menu
+/// on the panel's tab strip shows the rows of [`paragraph_menu_rows`] as this command, one parameter per row.
+pub const MENU_COMMAND: &str = "window.paragraphMenu";
+
+/// A Paragraph panel menu row as the dock's menu shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuEntry {
+    /// The English label: the row's `row` parameter.
+    pub(crate) row: &'static str,
+    /// The label in the interface language.
+    pub(crate) title: String,
+    pub(crate) checked: Option<bool>,
+    pub(crate) enabled: bool,
+    pub(crate) shortcut: Option<String>,
+}
+
+impl MenuEntry {
+    fn command(&self) -> craft_keymap::CommandRef {
+        craft_keymap::CommandRef::with_params(MENU_COMMAND, json!({ "row": self.row }))
+    }
+}
+
+/// The Paragraph panel menu rows for the selection. A dialog row can run when its command can in the menus. Without
+/// text, a row that sets paragraph attributes has nothing to act on: it shows no check and is disabled.
+fn menu_rows_for_selection(app: &mut DesignApp) -> Vec<Vec<ParagraphRow>> {
+    let attrs = text_attrs(app);
+    let p = attrs.as_ref().map_or(Value::Null, |a| a["para"].clone());
+    let mut groups = paragraph_menu_rows(app, &p);
+    for row in groups.iter_mut().flatten() {
+        match row.action {
+            ParagraphAction::Command(id) => row.enabled &= crate::menus::menu_enabled(app, id),
+            _ if attrs.is_none() => {
+                row.checked = None;
+                row.enabled = false;
+            }
+            _ => {}
+        }
+    }
+    groups
+}
+
+/// The Paragraph panel menu for the selection, labelled in the interface language, in its groups.
+pub fn panel_menu(app: &mut DesignApp) -> Vec<Vec<MenuEntry>> {
+    let groups = menu_rows_for_selection(app);
+    let lang = app.ui.language.clone();
+    groups
+        .into_iter()
+        .map(|group| {
+            group
+                .into_iter()
+                .map(|r| MenuEntry {
+                    row: r.label,
+                    title: crate::i18n::tr(&lang, r.label).to_owned(),
+                    checked: r.checked,
+                    enabled: r.enabled,
+                    shortcut: r.shortcut,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The dock menu rows of `menu`: a command row each, with the shortcut of the dialog a row opens, and a separator
+/// between groups.
+pub fn panel_menu_rows(menu: &[Vec<MenuEntry>]) -> Vec<craft_ui_widgets::menu::PanelRow> {
+    use craft_ui_widgets::menu::PanelRow;
+    let mut rows = Vec::new();
+    for group in menu.iter().filter(|g| !g.is_empty()) {
+        if !rows.is_empty() {
+            rows.push(PanelRow::Separator);
+        }
+        rows.extend(group.iter().map(|entry| match &entry.shortcut {
+            Some(keys) => PanelRow::Shortcut(entry.command(), keys.clone().into()),
+            None => PanelRow::Command(entry.command()),
+        }));
+    }
+    rows
+}
+
+/// Puts each row of `menu` on the board's command states: its label, check and enabled state.
+pub fn set_menu_states(menu: &[Vec<MenuEntry>], states: &mut craft_ui_widgets::runtime::commands::CommandStates) {
+    use craft_ui_widgets::runtime::commands::CommandState;
+    for entry in menu.iter().flatten() {
+        let state = CommandState::new().enabled(entry.enabled).title(entry.title.as_str());
+        states.set(entry.command(), entry.checked.map_or(state.clone(), |on| state.checked(on)));
+    }
+}
+
+/// The board's definition of [`MENU_COMMAND`], labelled in `lang`; the app runs it when a row fires it.
+pub fn menu_command_def(lang: &str) -> craft_keymap::CommandDef {
+    use craft_keymap::{CommandDef, CommandRef, Dispatch, Scope};
+    CommandDef::new(CommandRef::new(MENU_COMMAND), crate::i18n::tr(lang, "Paragraph Panel Menu"), Scope::app()).with_dispatch(Dispatch::App)
+}
+
+/// Runs [`MENU_COMMAND`]: the row of the Paragraph panel menu whose English label is `params.row`, as the selection
+/// has it now. A row that is disabled, or one the menu does not have, is refused; a row the app does not do yet says so.
+pub fn run_menu_row(app: &mut DesignApp, params: &Value) -> Result<Value, String> {
+    let Some(label) = params.get("row").and_then(Value::as_str) else {
+        return Err("`row` must name a row of the Paragraph panel menu".into());
+    };
+    let groups = menu_rows_for_selection(app);
+    let Some(row) = groups.into_iter().flatten().find(|r| r.label == label) else {
+        return Err(format!("the Paragraph panel menu has no row {label:?} now"));
+    };
+    if row.action == ParagraphAction::Unsupported {
+        return Err(format!("{label} is not supported yet"));
+    }
+    if !row.enabled {
+        return Err(format!("{label} is not available for the selection"));
+    }
+    run_paragraph_action(app, row.action)
 }
 
 /// The axes a slider can show: a malformed font's axis whose minimum lies above its maximum (or
@@ -296,21 +414,26 @@ pub(crate) fn no_drop_cap_chars(app: &DesignApp) -> bool {
 /// The Character and Paragraph panels on the craft UI framework: every control a framework component over the engine commands.
 mod framework {
     use super::{
-        Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
-        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_icon, full_width, json, para_field_min,
-        paragraph_menu_rows, run_paragraph_action, set_drop_cap, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
+        Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, SAME_STYLE_SPACING, Ui,
+        Value, axis_step, block, caption_width, digit_label, direction_icon, full_width, json, para_field_min, set_drop_cap, show_typography_panel,
+        sub, text_attrs, units, usable_axes, variable_font_style,
     };
     use crate::framework_transform::{
-        Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle, letters_button, menu,
-        number_field, swatch_select,
+        Letters, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle, letters_button, number_field,
+        swatch_select,
     };
+    use crate::framework_transform::{icon_tip, text_edit_target};
     use crate::panels::properties::text::framework::{kerning_field, language_select};
+    use crate::panels::properties::text::{SCALES, TRACKING};
     use craft_behavior::EditEvent;
-    use craft_ui_widgets::buttons::IconButton;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
     use craft_ui_widgets::controls::disclosure::Disclosure;
-    use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::value_drag::Slider;
+
+    /// The width an icon and its gap take before the field it names.
+    const ICON_W: f32 = 24.0;
+    /// The room between the size and spacing fields and the scale and shift fields.
+    const GROUP_GAP: f32 = 6.0;
 
     /// The type sizes the Leading list offers.
     const LEADING_SIZES: &[f64] = &[6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 21.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0];
@@ -357,6 +480,8 @@ mod framework {
             let _ = app.run("type.char", json!({"attrs": {"fontStyle": style}}));
         }
         variable_font_axes(app, ui, &fam, &sty);
+        let target = text_edit_target(app);
+        icon_fields(app, ui, &a, target);
         // Language (hyphenation, spelling and typographer's quotes follow it), and Digits (World-Ready): how the
         // figures 0-9 are drawn.
         let label_w = caption_width(app, ui, &["Language", "Digits"]);
@@ -375,48 +500,6 @@ mod framework {
         if let Some(d) = choice(ui, Some(field), id, &tr("Digits"), Some(held), &choices, None) {
             let _ = app.run("type.char", json!({"attrs": {"digits": d}}));
         }
-        // Two columns: Size, Kerning and Baseline on the left, Leading and Tracking on the right; a column's captions
-        // share the width of its widest one.
-        let auto = c["leading"]["kind"].as_str() != Some("points");
-        let lv = if auto { c["size"].as_f64().map(|s| s * a["para"]["autoLeading"].as_f64().unwrap_or(1.2)) } else { c["leading"]["value"].as_f64() };
-        let (left_w, right_w) = (caption_width(app, ui, &["Size", "Kerning", "Baseline"]), caption_width(app, ui, &["Leading", "Tracking"]));
-        let col = (full_width(ui) - 10.0) / 2.0;
-        // Two columns when each field keeps room for its value (automatic leading reads "(14.4 pt)"), else one column of rows.
-        let two = col - left_w.max(right_w) - 6.0 >= 96.0;
-        let wide = left_w.max(right_w);
-        let b = block(ui, if two { 3.0 * row } else { 5.0 * row });
-        let left = |y: f32| if two { cells(b, 0.0, y, col, left_w) } else { cells(b, 0.0, y, b.width().min(wide + 6.0 + 130.0), wide) };
-        let right = |y: f32| if two { cells(b, col + 10.0, y, col, right_w) } else { cells(b, 0.0, y, b.width().min(wide + 6.0 + 130.0), wide) };
-        // The rows' places: the one column puts Leading under Size, and Tracking after Baseline.
-        let (size_y, leading_y, kerning_y, baseline_y, tracking_y) =
-            if two { (0.0, 0.0, row, 2.0 * row, 2.0 * row) } else { (0.0, row, 2.0 * row, 3.0 * row, 4.0 * row) };
-        for (k, (cell, name, value, quantity, attrs)) in [
-            (left(size_y), "Size", c["size"].as_f64(), Quantity::Points, "size"),
-            (left(baseline_y), "Baseline", c["baselineShift"].as_f64(), Quantity::Points, "baselineShift"),
-            (right(leading_y), "Leading", lv, Quantity::Points, "leading"),
-            (right(tracking_y), "Tracking", c["tracking"].as_f64(), Quantity::Plain { decimals: 0 }, "tracking"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (cap, field) = cell;
-            let label = tr(name);
-            cell_label(ui, Some(cap), &label);
-            let id = cid(ui, ("char-field", k, auto));
-            // Automatic leading shows the value it works out to in parentheses, with the type sizes as its list.
-            let n = Number::new(&label, value, quantity);
-            let n = if attrs == "leading" { n.presets(LEADING_SIZES).range(0.0, 5000.0).derived(auto) } else { n };
-            if let Some(Some(v)) = number_field(ui, Some(field), id, n) {
-                let v = if attrs == "leading" { json!({"kind": "points", "value": v}) } else { json!(v) };
-                let _ = app.run("type.char", json!({"attrs": {attrs: v}}));
-            }
-        }
-        // Kerning keeps a row of its own: its Metrics and Optical words need more room than a column's field has.
-        let kerning_label_w = if two { left_w } else { wide };
-        let (cap, field) = cells(b, 0.0, kerning_y, (kerning_label_w + 6.0 + 130.0).min(b.width()), kerning_label_w);
-        cell_label(ui, Some(cap), &tr("Kerning"));
-        let id = cid(ui, "kerning");
-        kerning_field(app, ui, Some(field), id, &c["kerning"]);
         // The text colour.
         if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
             let label_w = caption_width(app, ui, &["Color:"]);
@@ -475,6 +558,88 @@ mod framework {
         }
         // Room under the last row, so the panel does not end at the window's edge.
         ui.add_space(8.0);
+    }
+
+    /// The size, spacing and shape fields, each a number field after its icon (the icon's tooltip and the field's
+    /// accessible name are the field's name), two to a row: size and leading, kerning and tracking, then after a gap
+    /// vertical and horizontal scale, baseline shift and skew. A panel too narrow for two keeps one field to a row in
+    /// the same order. Every field's draft belongs to `target`, the text it was started for.
+    fn icon_fields(app: &mut DesignApp, ui: &mut Ui, a: &Value, target: Option<egui::Id>) {
+        let lang = app.ui.language.clone();
+        let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+        let c = &a["chars"];
+        let row = FIELD_H + 5.0;
+        let col = (full_width(ui) - 10.0) / 2.0;
+        // Two to a row while a field keeps 80 pt. The default dock column gives about 86, where the usual long values
+        // ("(14.75 pt)", "Optical", "1000%", "-1234.5 pt") show whole beside the step arrows and list button; a
+        // narrower field, or a longer value, cuts off the end of the value.
+        let two = col - ICON_W >= 80.0;
+        let rows = if two { 4.0 } else { 8.0 };
+        let b = block(ui, rows * row + GROUP_GAP);
+        let field_w = if two { col - ICON_W } else { (b.width() - ICON_W).clamp(40.0, 160.0) };
+        // The place of the `k`th field (0 to 7, in reading order): its icon's rect and its field's rect.
+        let at = |k: usize| {
+            let (line, right) = if two { (k / 2, k % 2 == 1) } else { (k, false) };
+            let gap = if line >= if two { 2 } else { 4 } { GROUP_GAP } else { 0.0 };
+            let (x, y) = (if right { col + 10.0 } else { 0.0 }, line as f32 * row + gap);
+            (sub(b, x, y + 1.0, 19.0, 19.0), sub(b, x + ICON_W, y, field_w, FIELD_H))
+        };
+        let auto = c["leading"]["kind"].as_str() != Some("points");
+        let lv = if auto { c["size"].as_f64().map(|s| s * a["para"]["autoLeading"].as_f64().unwrap_or(1.2)) } else { c["leading"]["value"].as_f64() };
+        let pct = |key: &str| c[key].as_f64().map(|s| (s * 1000.0).round() / 10.0);
+        let names = ["Font Size", "Leading", "Tracking", "Vertical Scale", "Horizontal Scale", "Baseline Shift", "Skew (False Italic)"].map(tr);
+        let [size_l, leading_l, tracking_l, vscale_l, hscale_l, baseline_l, skew_l] = &names;
+        // Automatic leading shows the value it works out to in parentheses, with the type sizes as its list.
+        let fields = [
+            (0, "size", "font-size", Number::new(size_l, c["size"].as_f64(), Quantity::Points).range(0.1, 1296.0)),
+            (
+                1,
+                "leading",
+                "leading",
+                Number::new(leading_l, lv.map(|v| (v * 100.0).round() / 100.0), Quantity::Points)
+                    .presets(LEADING_SIZES)
+                    .range(0.0, 5000.0)
+                    .derived(auto),
+            ),
+            (
+                3,
+                "tracking",
+                "tracking",
+                Number::new(tracking_l, c["tracking"].as_f64(), Quantity::Plain { decimals: 0 }).presets(TRACKING).step(5.0).range(-1000.0, 10000.0),
+            ),
+            (4, "vScale", "vscale", Number::new(vscale_l, pct("vScale"), Quantity::Percent).presets(SCALES).range(1.0, 1000.0)),
+            (5, "hScale", "hscale", Number::new(hscale_l, pct("hScale"), Quantity::Percent).presets(SCALES).range(1.0, 1000.0)),
+            (6, "baselineShift", "baseline-shift", Number::new(baseline_l, c["baselineShift"].as_f64(), Quantity::Points).range(-5000.0, 5000.0)),
+            (7, "skew", "skew", Number::new(skew_l, c["skew"].as_f64(), Quantity::Degrees).range(-85.0, 85.0)),
+        ];
+        // Kerning, the one field of its own kind, is drawn in its place among the others, so Tab and assistive
+        // technology meet the fields in reading order.
+        const KERNING: usize = 2;
+        let kerning = |app: &mut DesignApp, ui: &mut Ui| {
+            let (icon_at, field_at) = at(KERNING);
+            icon_tip(ui, icon_at, "kerning", &tr("Kerning"), true);
+            let id = cid(ui, "kerning");
+            kerning_field(app, ui, Some(field_at), id, &c["kerning"], target);
+        };
+        let mut kerning_drawn = false;
+        for (k, key, artwork, n) in fields {
+            if k > KERNING && !kerning_drawn {
+                kerning(app, ui);
+                kerning_drawn = true;
+            }
+            let (icon_at, field_at) = at(k);
+            let id = cid(ui, ("char-field", key, key == "leading" && auto));
+            let Some(Some(v)) = icon_number(ui, icon_at, field_at, id, artwork, n.edit_target(target)) else { continue };
+            let v = match key {
+                "leading" => json!({"kind": "points", "value": v}),
+                "vScale" | "hScale" => json!(v / 100.0),
+                _ => json!(v),
+            };
+            let _ = app.run("type.char", json!({"attrs": {key: v}}));
+        }
+        if !kerning_drawn {
+            kerning(app, ui);
+        }
     }
 
     /// The options of the underline or strikethrough `key`, under a disclosure titled `title`: weight, offset and
@@ -612,10 +777,10 @@ mod framework {
         let fw = full_width(ui);
         let half = (fw - 10.0) / 2.0;
         let field_w = half - 24.0;
-        // Alignment in groups of 3, 4 and 2, and the panel menu at the right.
+        // Alignment in groups of 3, 4 and 2.
         let cur: Align = serde_json::from_value(p["align"].clone()).unwrap_or_default();
         const GAP: f32 = 8.0;
-        let pitch = ((fw - 24.0 - 2.0 * GAP) / 9.0).clamp(16.0, 24.0);
+        let pitch = ((fw - 2.0 * GAP) / 9.0).clamp(16.0, 24.0);
         let b = block(ui, 21.0);
         let mut x = 0.0;
         for (i, (al, artwork)) in PARA_ALIGNS.into_iter().enumerate() {
@@ -628,15 +793,6 @@ mod framework {
             }
             x += pitch;
         }
-        let id = cid(ui, "paragraph-menu");
-        let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
-            .id(id)
-            .label(tr("Paragraph"))
-            .tooltip(tr("Paragraph"))
-            .popup(craft_ui_widgets::contract::PopupKind::Menu)
-            .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
-            .show_at(ui, crate::icons::small_button_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0)));
-        paragraph_menu(app, ui, &opener, &p);
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
         // paragraph or one with right-to-left text (the panel menu has it either way).
         let rtl = p["direction"] == "rightToLeft";
@@ -738,27 +894,6 @@ mod framework {
         }
         ui.add_space(4.0);
     }
-
-    /// The Paragraph panel menu hung from `opener`, its rows those of [`paragraph_menu_rows`].
-    fn paragraph_menu(app: &mut DesignApp, ui: &mut Ui, opener: &craft_ui_widgets::buttons::ButtonOutput, p: &Value) {
-        let lang = app.ui.language.clone();
-        let groups = paragraph_menu_rows(app, p);
-        let labels: Vec<Vec<String>> = groups.iter().map(|g| g.iter().map(|r| crate::i18n::tr(&lang, r.label).to_owned()).collect()).collect();
-        let rows: Vec<Vec<MenuRow<'_, ParagraphAction>>> = groups
-            .iter()
-            .zip(&labels)
-            .map(|(g, l)| {
-                g.iter()
-                    .zip(l)
-                    .map(|(r, label)| MenuRow { key: r.action.clone(), label, checked: r.checked, enabled: r.enabled, shortcut: r.shortcut.clone() })
-                    .collect()
-            })
-            .collect();
-        let id = cid(ui, "paragraph-menu-rows");
-        if let Some(action) = menu(ui, id, crate::i18n::tr(&lang, "Paragraph"), opener, &rows) {
-            run_paragraph_action(app, action);
-        }
-    }
 }
 
 /// The Character and Paragraph panels on the framework, driven with real pointer and key events.
@@ -779,7 +914,7 @@ mod framework_tests {
         assert_eq!(journal(&h, "type.char").last(), Some(&json!({"attrs": {"underline": true}})));
         assert_eq!(undo_steps(&h), steps + 1);
         assert!(h.query_all_by_label("Underline Options").next().is_some(), "an underline shows its options");
-        type_into(&mut h, "Size", "18");
+        type_into(&mut h, "Font Size", "18");
         assert_eq!(text_attrs(&mut h)["chars"]["size"].as_f64(), Some(18.0));
         assert_eq!(undo_steps(&h), steps + 2);
     }
@@ -792,9 +927,7 @@ mod framework_tests {
         // Picas: the field reads the app's own spelling.
         type_into(&mut h, "Left Indent", "1p0");
         assert_eq!(text_attrs(&mut h)["para"]["leftIndent"].as_f64(), Some(12.0));
-        click(&mut h, Role::Button, "Paragraph");
-        let at = h.query_all_by_label("Balance Ragged Lines").last().expect("the panel menu lists Balance Ragged Lines").rect().center();
-        click_at(&mut h, at);
+        crate::menus::run_ui(h.state_mut(), super::MENU_COMMAND, &json!({"row": "Balance Ragged Lines"})).unwrap().unwrap();
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"balanceRagged": true}})));
     }
 
@@ -803,10 +936,27 @@ mod framework_tests {
         let mut app = document();
         text_frame(&mut app, "Hello");
         let mut h = open(app, crate::panels::properties::paragraph_panel);
-        click(&mut h, Role::Button, "Paragraph");
-        let at = h.query_all_by_label("Right to Left").last().expect("the panel menu lists Right to Left").rect().center();
-        click_at(&mut h, at);
+        crate::menus::run_ui(h.state_mut(), super::MENU_COMMAND, &json!({"row": "Right to Left"})).unwrap().unwrap();
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})));
+    }
+
+    #[test]
+    fn the_paragraph_menus_dialog_rows_refuse_without_text() {
+        let mut app = document();
+        let menu = super::panel_menu(&mut app);
+        let row = menu.iter().flatten().find(|e| e.row == "Hyphenation…").expect("the menu has Hyphenation…");
+        assert!(!row.enabled, "Hyphenation… has no text to act on");
+        let ran = crate::menus::run_ui(&mut app, super::MENU_COMMAND, &json!({"row": "Hyphenation…"})).expect("a UI command");
+        assert!(ran.is_err() && app.ui.dialog.is_none(), "the row is refused: {ran:?}");
+        // A dialog the menus offer without text gives back its refusal.
+        let ran = crate::menus::run_ui(&mut app, super::MENU_COMMAND, &json!({"row": "Keep Options…"})).expect("a UI command");
+        assert!(ran.is_err() && app.ui.dialog.is_none(), "Keep Options… opens nothing without text: {ran:?}");
+        // A row the app does not do yet says so; the current direction is only unavailable without text.
+        let run = |app: &mut crate::DesignApp, row: &str| {
+            crate::menus::run_ui(app, super::MENU_COMMAND, &json!({"row": row})).expect("a UI command").expect_err("refused without text")
+        };
+        assert!(run(&mut app, "Convert Bullets and Numbering to Text").contains("not supported"));
+        assert!(!run(&mut app, "Left to Right").contains("not supported"));
     }
 
     #[test]

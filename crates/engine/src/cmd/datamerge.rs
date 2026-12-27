@@ -391,6 +391,7 @@ fn append_copy(dst: &mut Document, src: &Document, start: usize, dst_starts: &[u
             copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(dst_x - src_x, 0.0), &mut maps)?;
         }
     }
+    retarget_record_buttons(dst, src, &maps);
     Ok(maps)
 }
 
@@ -443,9 +444,16 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
             let Some(it) = src.item(*id) else { continue };
             copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(hit.dx + dst_x - src_x, hit.dy), &mut maps)?;
         }
+        retarget_record_buttons(dst, src, &maps);
         fill_at(dst, table, idx, sources, &maps, sink);
     }
     Ok(())
+}
+
+/// Point the button actions of one record's copies at that record's copies of the objects they name; an object the
+/// record didn't copy stays named.
+fn retarget_record_buttons(dst: &mut Document, src: &Document, maps: &Maps) {
+    crate::cmd::object::retarget_buttons_of_copies(dst, src, &maps.items, &maps.stories, &std::collections::HashMap::new());
 }
 
 fn fill_at(doc: &mut Document, table: &Table, idx: usize, sources: &Sources, maps: &Maps, sink: &mut Sink) {
@@ -617,7 +625,7 @@ fn add_placeholder(d: &mut Document, sel: &mut Selection, p: &Value, name: &str)
                 ));
             }
             // A position a merged cell covers is the merged cell's: the field goes where it shows.
-            let cell = d.story(t.story).and_then(|st| st.tables.get(&pressed.table)).map_or(pressed, |tab| {
+            let cell = d.story(t.story).and_then(|st| st.find_table(pressed.table)).map_or(pressed, |tab| {
                 let (row, col) = tab.owner(pressed.row, pressed.col);
                 designcraft_doc::CellAddr { row, col, ..pressed }
             });

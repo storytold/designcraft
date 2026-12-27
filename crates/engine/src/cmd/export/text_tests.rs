@@ -460,6 +460,268 @@ fn a_long_shadowed_strip_is_an_image_the_renderer_draws_whole() {
     assert_eq!(Some((img.width(), img.height())), asset.pixels, "the image is the size its frame says");
 }
 
+/// The PDF writer draws a group's items with their level opacity and blend but not their soft
+/// effects, so a group whose only effect is a child's Fill-level shadow is an effects image, and
+/// the image takes in the shadow.
+#[test]
+fn a_group_whose_child_has_a_fill_shadow_is_an_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [300, 100, 400, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [a, b]})).unwrap();
+    s.execute("object.effects", &json!({"ids": [a], "level": "fill", "effects": {"dropShadow": {"on": true, "distance": 30, "size": 10}}})).unwrap();
+    let g = designcraft_doc::ItemId(s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap());
+
+    let d = &s.doc().unwrap().doc;
+    let group = d.item(g).unwrap();
+    assert!(!group.effects.any() && group.levels.is_default(), "only the child has an effect");
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the group is one effects image");
+    let fx = fx.unwrap();
+    assert!(fx.item(g).is_none(), "the image replaces the group");
+    let image = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap().bounds();
+    let margin = designcraft_render::effect_outset(group) + group.stroke.extent() + 2.0;
+    let alone = group.bounds().inflate(margin, margin);
+    assert!(image.union(alone) == image && image.area() > alone.area(), "the image reaches past the group by the child's shadow");
+}
+
+/// Replacing a group that holds a frame of a threaded story would take the frame out of the
+/// thread, so the group stays as it is, as such a frame on its own does.
+#[test]
+fn a_group_holding_a_threaded_frame_is_not_an_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 272, 130], "content": "text", "text": "Words"})).unwrap()["id"].as_u64().unwrap();
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 200, 272, 320], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [300, 72, 400, 130]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [r]})).unwrap();
+    s.execute("object.effects", &json!({"ids": [r], "level": "fill", "effects": {"dropShadow": {"on": true}}})).unwrap();
+    s.execute("object.group", &json!({"ids": [f1, r]})).unwrap();
+
+    let (_, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
+    assert_eq!(n, 0);
+}
+
+/// PowerPoint export keeps a group holding a frame of a threaded story as objects, as it keeps
+/// such a frame on its own, and says which effect inside it it can't draw.
+#[test]
+fn a_group_holding_a_threaded_frame_is_not_rasterised_for_powerpoint() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 272, 130], "content": "text", "text": "Words"})).unwrap()["id"].as_u64().unwrap();
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 200, 272, 320], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [300, 72, 400, 130]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [r]})).unwrap();
+    s.execute("object.effects", &json!({"ids": [r], "level": "fill", "effects": {"dropShadow": {"on": true}}})).unwrap();
+    s.execute("object.group", &json!({"ids": [f1, r]})).unwrap();
+
+    let warnings = s.execute("file.exportPptx", &json!({})).unwrap()["warnings"].to_string();
+    assert!(!warnings.contains("went in as images"), "the group stays objects: {warnings}");
+    assert!(warnings.contains("can't be exported as PowerPoint objects"), "the child's effect is reported: {warnings}");
+}
+
+/// An effect switched off after its settings were edited keeps those settings but draws nothing,
+/// so a frame whose only effect is its drop shadow still gets the PDF's own shadow mask instead of
+/// becoming an image.
+#[test]
+fn a_switched_off_level_effect_keeps_the_native_shadow() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "[Black]"})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 8, "size": 6})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "level": "fill", "effects": {"innerGlow": {"on": true, "size": 17}}})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "level": "fill", "effects": {"innerGlow": {"on": false}}})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let it = d.item(designcraft_doc::ItemId(f)).unwrap();
+    assert!(!it.levels.is_default() && !it.levels.any(), "the fill level keeps the glow's settings, switched off");
+    assert!(super::flatten::shadow_masks(d, &s.cache, 72.0).contains_key(&it.id), "the PDF draws the shadow itself");
+}
+
+/// The renderer moves and blurs a shadow in spread space, so a shadowed object scaled down inside
+/// a group still gets an effects image that takes in the whole shadow.
+#[test]
+fn a_scaled_down_childs_shadow_fits_in_the_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [300, 100, 400, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [a, b]})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [a], "on": true, "distance": 30, "size": 0})).unwrap();
+    {
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let x = d.item_mut(designcraft_doc::ItemId(a)).unwrap();
+        let c = x.bounds().center();
+        x.xf = designcraft_geom::Affine::translate(c.to_vec2())
+            * designcraft_geom::Affine::scale(0.1)
+            * designcraft_geom::Affine::translate(-c.to_vec2())
+            * x.xf;
+    }
+    s.execute("object.group", &json!({"ids": [a, b]})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let child = d.item(designcraft_doc::ItemId(a)).unwrap().bounds();
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the group is one effects image");
+    let image = fx.unwrap().spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap().bounds();
+    let shadow = child.inflate(30.0, 30.0);
+    assert!(image.union(shadow) == image, "the image takes in the shadow, 30 pt away whichever way it falls: {image:?} {shadow:?}");
+}
+
+/// A group's effects image covers what prints: a hidden object far away in the group, inside a
+/// group of its own that then prints nothing, doesn't widen it.
+#[test]
+fn a_hidden_object_in_a_group_does_not_widen_its_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 500, 200, 600]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [a, b]})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [a], "on": true, "distance": 8, "size": 6})).unwrap();
+    let c = s.execute("frame.create", &json!({"rect": [300, 500, 400, 600]})).unwrap()["id"].as_u64().unwrap();
+    let inner = s.execute("object.group", &json!({"ids": [b, c]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.group", &json!({"ids": [a, inner]})).unwrap();
+    {
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        for id in [b, c] {
+            d.item_mut(designcraft_doc::ItemId(id)).unwrap().hidden = true;
+        }
+    }
+
+    let d = &s.doc().unwrap().doc;
+    let hidden = d.item(designcraft_doc::ItemId(b)).unwrap().bounds();
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the group is one effects image");
+    let image = fx.unwrap().spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap().bounds();
+    assert!(image.y1 < hidden.y0, "the image stops above the hidden object: {image:?} {hidden:?}");
+    assert!(image.x0 > 50.0 && image.y0 > 50.0, "the group that prints nothing adds no place of its own: {image:?}");
+}
+
+/// An effects image has no widget, so a group holding a button stays as it is and the PDF keeps
+/// the button.
+#[test]
+fn a_group_holding_a_button_is_not_an_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [300, 100, 400, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [a, b]})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [a], "on": true, "distance": 8, "size": 6})).unwrap();
+    s.execute("button.set", &json!({"ids": [b], "action": "nextPage"})).unwrap();
+    let g = designcraft_doc::ItemId(s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap());
+
+    let (fx, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
+    assert_eq!(n, 0);
+    assert!(fx.is_none_or(|fx| fx.item(g).is_some()), "the group is still there");
+    assert_eq!(super::flatten::interactive_effects_kept(&s.doc().unwrap().doc, &Default::default()), 1, "the export says the effects are left out");
+
+    // On a layer that isn't exported nothing of the group is drawn, so there is nothing to say.
+    let layer = s.doc().unwrap().doc.item(g).unwrap().layer;
+    for (visible, printable, kept) in [(false, true, 0), (true, false, 0), (true, true, 1)] {
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let l = d.layers.iter_mut().find(|l| l.id == layer).unwrap();
+        (l.visible, l.printable) = (visible, printable);
+        let n = super::flatten::interactive_effects_kept(d, &Default::default());
+        assert_eq!(n, kept, "a layer that is visible: {visible}, printable: {printable}");
+    }
+}
+
+/// The backdrop a level blend mode is matted against follows the renderer's order: an object on
+/// a lower layer is behind an object on a layer above, wherever it sits in the spread's items.
+#[test]
+fn a_level_blend_over_a_lower_layer_keeps_its_overlap_colour() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 200, "height": 200, "pages": 1})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [80, 80, 180, 180]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "C=0 M=0 Y=100 K=0"})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "levels": {"fill": {"blend": "multiply"}}})).unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [20, 20, 120, 120]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [b], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
+    s.execute("layer.new", &json!({"name": "Top"})).unwrap();
+    let top = s.doc().unwrap().doc.layers[0].id;
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    d.item_mut(designcraft_doc::ItemId(f)).unwrap().layer = top;
+    let items = &d.spreads[0].items;
+    assert!(items.iter().position(|x| x.id.0 == f) < items.iter().position(|x| x.id.0 == b), "the blended object comes first in the items");
+
+    let d = &s.doc().unwrap().doc;
+    let (copy, n) = super::flatten::rasterize_where(d, &s.cache, 72.0, false, |it| designcraft_pptx::needs_raster(d, it));
+    assert_eq!(n, 1, "only the blended object is an image");
+    let copy = copy.unwrap();
+    let page = d.spreads[0].pages[0].bounds();
+    let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
+    let mut rr = designcraft_render::Renderer::new();
+    let mut colour = |doc: &designcraft_doc::Document, x: f64, y: f64| {
+        let img = rr.render_page(doc, &s.cache, 0, 1.0, false, &opts).unwrap();
+        let i = (((y - page.y0) as usize) * img.width as usize + (x - page.x0) as usize) * 4;
+        [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]]
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 12);
+    let (overlap, alone) = (colour(d, 100.0, 100.0), colour(d, 150.0, 150.0));
+    assert!(!near(overlap, alone), "the overlap is blended: {overlap:?} {alone:?}");
+    assert!(near(colour(&copy, 100.0, 100.0), overlap), "the image keeps the blended overlap");
+    assert!(near(colour(&copy, 150.0, 150.0), alone), "and the object's own colour");
+}
+
+/// An object with a blend mode keeps it as an effects image, so the image blends with what's
+/// behind it as the object did.
+#[test]
+fn a_blended_object_keeps_its_blend_mode_as_an_effects_image() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "C=0 M=100 Y=0 K=0"})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "levels": {"object": {"blend": "multiply"}, "fill": {"effects": {"feather": 6}}}})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let blend = d.item(designcraft_doc::ItemId(f)).unwrap().blend;
+    assert_ne!(blend, designcraft_color::BlendMode::Normal);
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the feathered object is an image");
+    let fx = fx.unwrap();
+    let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
+    assert_eq!(it.blend, blend, "the image has the object's blend mode");
+}
+
+/// A fill level's blend mode blends with the objects behind the object, so the image PowerPoint
+/// export makes of it keeps the blended colour where they overlap.
+#[test]
+fn a_level_blend_rasterised_for_powerpoint_keeps_its_overlap_colour() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 200, "height": 200, "pages": 1})).unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [20, 20, 120, 120]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [b], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
+    // Half opaque, so drawing it a second time inside the image's area would darken it.
+    s.execute("object.opacity", &json!({"ids": [b], "opacity": 0.5})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [80, 80, 180, 180]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "C=0 M=0 Y=100 K=0"})).unwrap();
+    s.execute("object.effects", &json!({"ids": [f], "levels": {"fill": {"blend": "multiply"}}})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let (copy, n) = super::flatten::rasterize_where(d, &s.cache, 72.0, false, |it| designcraft_pptx::needs_raster(d, it));
+    assert_eq!(n, 1, "only the blended object is an image");
+    let copy = copy.unwrap();
+    let page = d.spreads[0].pages[0].bounds();
+    let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
+    let mut rr = designcraft_render::Renderer::new();
+    let mut colour = |doc: &designcraft_doc::Document, x: f64, y: f64| {
+        let img = rr.render_page(doc, &s.cache, 0, 1.0, false, &opts).unwrap();
+        let i = (((y - page.y0) as usize) * img.width as usize + (x - page.x0) as usize) * 4;
+        [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]]
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 12);
+    let (overlap, alone, behind) = (colour(d, 100.0, 100.0), colour(d, 150.0, 150.0), colour(d, 79.0, 100.0));
+    assert!(!near(overlap, alone), "the overlap is blended: {overlap:?} {alone:?}");
+    assert!(near(colour(&copy, 100.0, 100.0), overlap), "the image keeps the blended overlap");
+    assert!(near(colour(&copy, 150.0, 150.0), alone), "and the object's own colour");
+    // Inside the image's margin round the object, over the object behind.
+    assert!(near(colour(&copy, 79.0, 100.0), behind), "the object behind is drawn once");
+}
+
 /// A picture too large to decode, in an object drawn as an effects image, is reported as the PDF
 /// reports it elsewhere, not dropped in silence.
 #[test]
@@ -709,7 +971,6 @@ fn rasterized_links_clear_interactivity_on_frames() {
     let (mut s, id) = linked_effect_frame();
     let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
     let item = d.item_mut(id).unwrap();
-    item.button = Some(designcraft_doc::ButtonAction::GoToFirstPage);
     item.media = Some(Default::default());
     let story = item.text_frame().unwrap().story;
     let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
@@ -723,13 +984,17 @@ fn rasterized_links_clear_interactivity_on_frames() {
 #[test]
 fn rasterized_links_clear_interactivity_in_nested_groups() {
     let (mut s, id) = linked_effect_frame();
-    let other = s.execute("frame.create", &json!({"rect": [35, 10, 45, 20]})).unwrap()["id"].clone();
-    let inner = s.execute("object.group", &json!({"ids": [id.0, other]})).unwrap()["id"].clone();
+    let field = s.execute("frame.create", &json!({"rect": [35, 10, 45, 20]})).unwrap()["id"].as_u64().unwrap();
+    let inner = s.execute("object.group", &json!({"ids": [id.0, field]})).unwrap()["id"].clone();
     let other = s.execute("frame.create", &json!({"rect": [35, 25, 45, 35]})).unwrap()["id"].clone();
     let group = s.execute("object.group", &json!({"ids": [inner, other]})).unwrap()["id"].as_u64().unwrap();
     s.execute("object.feather", &json!({"ids": [group], "width": 2})).unwrap();
     let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
-    let child = d.item_mut(id).unwrap();
+    d.item_mut(id).unwrap().media = Some(Default::default());
+    // A printed button or form field keeps the group out of the effects image; a hidden one
+    // doesn't, and its stand-in copy must not bring it back.
+    let child = d.item_mut(designcraft_doc::ItemId(field)).unwrap();
+    child.hidden = true;
     child.form_field = Some(designcraft_doc::FormField {
         kind: designcraft_doc::FieldKind::TextField,
         name: "Field".into(),
@@ -739,9 +1004,11 @@ fn rasterized_links_clear_interactivity_in_nested_groups() {
         required: false,
         font_size: 0.0,
     });
-    child.button = Some(designcraft_doc::ButtonAction::GoToFirstPage);
-    child.media = Some(Default::default());
-    let story = child.text_frame().unwrap().story;
+    child.button = Some(designcraft_doc::Button::single(
+        designcraft_doc::ButtonEvent::ReleaseOrTap,
+        designcraft_doc::ButtonAction::GoToFirstPage { zoom: Default::default() },
+    ));
+    let story = d.item(id).unwrap().text_frame().unwrap().story;
     let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
     assert_eq!(n, 1);
     let copy = copy.unwrap();
@@ -798,7 +1065,7 @@ fn stand_ins_carry_no_layer_choice_of_their_placed_graphic() {
         let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
         let item = d.item_mut(id).unwrap();
         let designcraft_doc::Content::Graphic(g) = &mut item.content else { panic!("a placed graphic") };
-        g.layer_options = Some(designcraft_doc::GraphicLayerOptions { layers: vec![layer("A", "true", "false")], ..Default::default() });
+        g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions { layers: vec![layer("A", "true", "false")], ..Default::default() }));
         let d = &s.doc().unwrap().doc;
         let (copy, n) = super::rasterize_effects(d, &s.cache, &Default::default());
         assert_eq!(n, 1);

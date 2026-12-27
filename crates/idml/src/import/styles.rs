@@ -10,7 +10,47 @@ use super::{
     names, st, swatch, top_el, unescape_id,
 };
 
-type StyleElements = (Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>);
+type StyleElements =
+    (Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(designcraft_doc::StyleKind, String)>);
+
+/// Our kind for craft-idml's.
+fn doc_kind(kind: craft_idml::model::StyleKind) -> designcraft_doc::StyleKind {
+    match kind {
+        craft_idml::model::StyleKind::Paragraph => designcraft_doc::StyleKind::Paragraph,
+        craft_idml::model::StyleKind::Character => designcraft_doc::StyleKind::Character,
+        craft_idml::model::StyleKind::Object => designcraft_doc::StyleKind::Object,
+        craft_idml::model::StyleKind::Cell => designcraft_doc::StyleKind::Cell,
+        craft_idml::model::StyleKind::Table => designcraft_doc::StyleKind::Table,
+    }
+}
+
+/// Adds to `out` the path (`A/B`) of each group in the root group `root` that holds no style of its own (it is empty
+/// or holds only groups), so such a group survives the import as a stored group, as it was stored when exported.
+/// Groups nested deeper than [`designcraft_doc::MAX_GROUP_DEPTH`] and names that are no group name are left out.
+fn empty_groups(root: &craft_idml::model::StyleGroup, out: &mut Vec<(designcraft_doc::StyleKind, String)>) {
+    use craft_idml::model::StyleNode;
+    let kind = doc_kind(root.kind);
+    let mut stack: Vec<(String, usize, &craft_idml::model::StyleGroup)> = vec![(String::new(), 0, root)];
+    while let Some((path, depth, group)) = stack.pop() {
+        let mut holds = false;
+        for child in &group.children {
+            match child {
+                StyleNode::Style(_) => holds = true,
+                StyleNode::Group(g) => {
+                    let Some(name) = g.values.name() else { continue };
+                    if depth < designcraft_doc::MAX_GROUP_DEPTH {
+                        let inner = if path.is_empty() { name.to_string() } else { format!("{path}/{name}") };
+                        stack.push((inner, depth + 1, g));
+                    }
+                }
+                StyleNode::Other(_) => {}
+            }
+        }
+        if !holds && !path.is_empty() && designcraft_doc::check_group_path(&path).is_ok() && !out.iter().any(|(k, p)| *k == kind && *p == path) {
+            out.push((kind, path));
+        }
+    }
+}
 
 fn style_elements(top: &[TopLevelNode]) -> StyleElements {
     let mut paras = Vec::new();
@@ -18,8 +58,10 @@ fn style_elements(top: &[TopLevelNode]) -> StyleElements {
     let mut objects = Vec::new();
     let mut cell_styles = Vec::new();
     let mut table_styles = Vec::new();
+    let mut empty = Vec::new();
     let model_top: Vec<_> = top.iter().map(TopLevelNode::to_el).collect();
     for group in model_top.iter().filter_map(craft_idml::model::StyleGroup::from_el) {
+        empty_groups(&group, &mut empty);
         for (_, style) in group.styles() {
             let id = style.values.self_id().unwrap_or("").to_string();
             let el = crate::xml::from_craft(style.to_el());
@@ -32,7 +74,7 @@ fn style_elements(top: &[TopLevelNode]) -> StyleElements {
             }
         }
     }
-    (paras, chars, objects, cell_styles, table_styles)
+    (paras, chars, objects, cell_styles, table_styles, empty)
 }
 
 impl<'r> Importer<'r> {
@@ -64,7 +106,7 @@ impl<'r> Importer<'r> {
                 self.lists.push(designcraft_doc::NumberedList { name, continue_across_stories: values.continue_across_stories });
             }
         }
-        let (paras, chars, objects, cell_styles, table_styles) = style_elements(top);
+        let (paras, chars, objects, cell_styles, table_styles, empty) = style_elements(top);
         for (id, e) in &paras {
             let n = names::style_name_in(PARA_BUILTINS, e.get("Name").unwrap_or(""));
             self.para_names.insert(id.clone(), n);
@@ -145,6 +187,7 @@ impl<'r> Importer<'r> {
             cs.first_baseline = values.first_baseline.as_deref().map(names::first_baseline_in);
             cs.first_baseline_min = values.first_baseline_min;
             cs.strokes = values.edge_strokes.map(|stroke| self.map_stroke_values(stroke));
+            read_side_overprints(&mut cs.strokes, e, "Edge");
             if let Some(stroke) = uniform_cell_stroke(&cs.strokes) {
                 cs.stroke = Some(stroke);
                 cs.strokes = Default::default();
@@ -174,6 +217,7 @@ impl<'r> Importer<'r> {
             ts.left_column_same_as_body = values.left_column_same_as_body;
             ts.right_column_same_as_body = values.right_column_same_as_body;
             ts.borders = values.border_strokes.map(|stroke| self.map_stroke_values(stroke));
+            read_side_overprints(&mut ts.borders, e, "Border");
             if let Some(border) = uniform_cell_stroke(&ts.borders) {
                 ts.border = Some(border);
                 ts.borders = Default::default();
@@ -182,6 +226,7 @@ impl<'r> Importer<'r> {
             ts.column_fills = self.map_alt_fill_values(values.column_fills);
             ts.row_strokes = self.map_alt_stroke_values(values.row_strokes);
             ts.column_strokes = self.map_alt_stroke_values(values.column_strokes);
+            read_alt_overprints(&mut ts, e);
             ts.space_before = values.space_before;
             ts.space_after = values.space_after;
             match self.styles.table.iter_mut().find(|c| c.name == name) {
@@ -245,6 +290,12 @@ impl<'r> Importer<'r> {
             match self.styles.object.iter_mut().find(|o| o.name == name) {
                 Some(slot) => *slot = s,
                 None => self.styles.object.push(s),
+            }
+        }
+        for (kind, path) in empty {
+            let stored = self.styles.groups.of_mut(kind);
+            if !stored.contains(&path) {
+                stored.push(path);
             }
         }
     }
@@ -431,6 +482,8 @@ impl<'r> Importer<'r> {
             kind: values.kind.map(|v| names::stroke_type_in(&v)),
             gap_color: values.gap_color.map(|v| self.swatch_ref(&v)),
             gap_tint: tint(values.gap_tint),
+            overprint: None,
+            gap_overprint: None,
         }
     }
 
@@ -453,8 +506,13 @@ impl<'r> Importer<'r> {
     }
 
     pub(super) fn alt_stroke_attrs(&mut self, el: &El, kind: &str) -> designcraft_doc::AltStrokesAttrs {
-        let values = craft_idml::model::Values::of(&crate::xml::to_craft(el)).alternating_stroke_values(kind);
-        self.map_alt_stroke_values(values)
+        let values = craft_idml::model::Values::of(&crate::xml::to_craft(el));
+        let mut attrs = self.map_alt_stroke_values(values.alternating_stroke_values(kind));
+        for (stroke, prefix) in [(&mut attrs.first_stroke, "Start"), (&mut attrs.next_stroke, "End")] {
+            stroke.overprint = values.boolean(&format!("{prefix}{kind}StrokeOverprint"));
+            stroke.gap_overprint = values.boolean(&format!("{prefix}{kind}StrokeGapOverprint"));
+        }
+        attrs
     }
 
     fn map_alt_stroke_values(&mut self, values: craft_idml::model::AlternatingStrokeValues) -> designcraft_doc::AltStrokesAttrs {
@@ -540,4 +598,28 @@ fn based_on_levels<'e>(e: &'e El, objects_by_self: &HashMap<&str, &'e El>) -> Ve
         next = s.prop("BasedOn").map(id);
     }
     levels
+}
+
+/// The overprint flags of a style element's four `Top{kind}`, `Left{kind}`, `Bottom{kind}` and `Right{kind}` strokes.
+fn read_side_overprints(strokes: &mut [designcraft_doc::CellStrokeAttrs; 4], e: &El, kind: &str) {
+    let raw = craft_idml::model::Values::of(&crate::xml::to_craft(e));
+    for (attrs, side) in strokes.iter_mut().zip(["Top", "Left", "Bottom", "Right"]) {
+        read_stroke_overprints(attrs, &raw, &format!("{side}{kind}"));
+    }
+}
+
+/// The overprint flags of a table style element's alternating row and column strokes.
+fn read_alt_overprints(ts: &mut designcraft_doc::TableStyle, e: &El) {
+    let raw = craft_idml::model::Values::of(&crate::xml::to_craft(e));
+    for (strokes, kind) in [(&mut ts.row_strokes, "Row"), (&mut ts.column_strokes, "Column")] {
+        read_stroke_overprints(&mut strokes.first_stroke, &raw, &format!("Start{kind}"));
+        read_stroke_overprints(&mut strokes.next_stroke, &raw, &format!("End{kind}"));
+    }
+}
+
+/// `{prefix}StrokeOverprint` and `{prefix}StrokeGapOverprint` of a style element, into `attrs`; an attribute left out
+/// keeps the value the style inherits.
+fn read_stroke_overprints(attrs: &mut designcraft_doc::CellStrokeAttrs, raw: &craft_idml::model::Values, prefix: &str) {
+    attrs.overprint = raw.boolean(&format!("{prefix}StrokeOverprint"));
+    attrs.gap_overprint = raw.boolean(&format!("{prefix}StrokeGapOverprint"));
 }

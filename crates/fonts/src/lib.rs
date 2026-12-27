@@ -1017,6 +1017,28 @@ mod resolution_tests {
         }
     }
 
+    /// A Mac without the open-source faces has its own Japanese ones: a missing Japanese face takes
+    /// one of those, not the Latin fallback or a Chinese face (#3786).
+    #[test]
+    fn japanese_faces_fall_back_to_the_macs_own_before_a_chinese_or_latin_one() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        for family in ["Hiragino Mincho ProN", "Hiragino Sans", "Songti SC", "PingFang SC"] {
+            db.add_font(testing::font_with(family, &['A']).unwrap());
+        }
+        let scope = db.scoped(0);
+        for (missing, expected) in [
+            ("小塚明朝 Pr6N", "Hiragino Mincho ProN"),
+            ("Ryumin Pr6N", "Hiragino Mincho ProN"),
+            ("小塚ゴシック Pr6N", "Hiragino Sans"),
+            ("Koz Go Pr6N", "Hiragino Sans"),
+        ] {
+            assert_eq!(scope.substitute_family(missing), expected, "{missing}");
+        }
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(testing::font_with("YuMincho", &['A']).unwrap());
+        assert_eq!(db.scoped(0).substitute_family("小塚明朝 Pr6N"), "YuMincho");
+    }
+
     #[test]
     fn known_substitution_preserves_missing_original_status() {
         let db = FontDb::with_font_dirs(Vec::new());

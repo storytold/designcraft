@@ -801,10 +801,10 @@ pub(crate) mod framework {
         ui: &mut Ui,
         id_salt: impl std::hash::Hash + std::fmt::Debug,
         current: &str,
-        width: f32,
+        size: egui::Vec2,
     ) -> Option<FontPick> {
         let id = ui.make_persistent_id(("font_combo", id_salt));
-        let (_, slot) = ui.allocate_space(vec2(width, 24.0));
+        let slot = craft_ui_widgets::layout::place_in_flow(ui, size);
         combo_at(app, ui, id, current, slot)
     }
 
@@ -815,12 +815,15 @@ pub(crate) mod framework {
         let label = crate::i18n::tr(&app.ui.language, "Font Family").to_owned();
         let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
         let width = slot.width();
-        // The field's own look: a boxed well in the field colours with the family at its start and the dropdown arrow at its
-        // end. The button over it is clear, so it only adds the hover, the focus and the click.
+        // The field's own look: the closed box of a dropdown (as the style select beside it has) with the family at its start
+        // and the dropdown arrow at its end. The button over it is clear, so it only adds the hover, the focus and the click.
         let t = Tokens::get(ui.ctx());
         Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
-            cx.painter.rect_filled(rect, 2.0, t.input);
-            cx.painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
+            let look = cx.style_cx().dropdown();
+            cx.painter.rect_filled(rect, look.radius, look.fill.off.rest.egui());
+            if let Some(edge) = &look.border {
+                cx.painter.rect_stroke(rect, look.radius, egui::Stroke::new(look.border_width, edge.off.rest.egui()), egui::StrokeKind::Inside);
+            }
             // The dropdown arrow sits at the field's end, not after the family's name.
             let side = (rect.height() - 6.0).clamp(8.0, 14.0);
             let arrow = Rect::from_center_size(pos2(rect.max.x - 4.0 - side / 2.0, rect.center().y), vec2(side, side));

@@ -1,4 +1,4 @@
-use super::flatten::{rasterize_where, threaded};
+use super::flatten::{rasterize_where, threaded_within};
 use super::pdf::pages_param;
 use super::{Arc, Cow, EngineError, Result, Session, Value, bad, json, str_param};
 
@@ -309,8 +309,9 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
         generic_families: generic_families(&st.doc),
     };
     let paged = with_xref_pages(&st.doc, &st.doc, &s.cache);
-    let (doc, warnings) = eps_previews(&paged);
+    let (doc, mut warnings) = eps_previews(&paged);
     let text = designcraft_epub::export_html(&doc, &opts);
+    warnings.extend(crate::cmd::buttons::export_warnings(&st.doc, designcraft_doc::ExportTarget::Html));
     match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -323,6 +324,7 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "file.exportPptx";
+    let p = &super::settings::page_numbering(s, ID, p)?;
     let st = s.doc()?;
     let line_breaks = match str_param(p, "lineBreaks") {
         None | Some("keep") => designcraft_pptx::LineBreaks::Keep,
@@ -337,11 +339,11 @@ pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
         created: None,
         embed_fonts: p.get("embedFonts").and_then(Value::as_bool).unwrap_or(false),
     };
-    // Object Export Options › Rasterize, and what PowerPoint has no objects for (a threaded frame
-    // stays text: a picture of it would drop the rest of its story).
+    // Object Export Options › Rasterize, and what PowerPoint has no objects for (a threaded frame,
+    // or an object holding one, stays as it is: a picture of it would drop the rest of its story).
     let auto = p.get("rasterize").and_then(Value::as_bool).unwrap_or(true);
     let (raster, rasterized) = rasterize_where(&st.doc, &s.cache, 300.0, true, |it| {
-        !threaded(&st.doc, it) && (it.export_options.rasterize || (auto && designcraft_pptx::needs_raster(&st.doc, it)))
+        !threaded_within(&st.doc, it, 0) && (it.export_options.rasterize || (auto && designcraft_pptx::needs_raster(&st.doc, it)))
     });
     let doc: &designcraft_doc::Document = raster.as_ref().unwrap_or(&st.doc);
     let mut r = designcraft_pptx::export_pptx(doc, &s.cache, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -493,14 +495,15 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let split = p.get("split").map(|v| epub_split_param("file.exportEpub", &st.doc, v)).transpose()?;
     // Object Export Options › Rasterize: those objects go in as images.
-    let (raster, _) = rasterize_where(&st.doc, &s.cache, 144.0, false, |it| it.export_options.rasterize && !threaded(&st.doc, it));
+    let (raster, _) = rasterize_where(&st.doc, &s.cache, 144.0, false, |it| it.export_options.rasterize && !threaded_within(&st.doc, it, 0));
     let epub_doc: &designcraft_doc::Document = raster.as_ref().unwrap_or(&st.doc);
     let fixed = p.get("fixedLayout").and_then(Value::as_bool).unwrap_or(false);
     let want_cover = p.get("cover").and_then(Value::as_bool).unwrap_or(false);
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let ropts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
-    let mut warnings: Vec<String> = Vec::new();
+    let target = if fixed { designcraft_doc::ExportTarget::EpubFixed } else { designcraft_doc::ExportTarget::Epub };
+    let mut warnings: Vec<String> = crate::cmd::buttons::export_warnings(&st.doc, target);
     // A cover image file (PNG or JPEG), else the first page rendered when `cover` asks for it.
     let cover = match p.get("coverImage").and_then(Value::as_str).filter(|_| !fixed) {
         Some(path) => {
@@ -550,9 +553,11 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
         return match p.get("path").and_then(Value::as_str) {
             Some(path) => {
                 write_file(path, &bytes)?;
-                Ok(serde_json::json!({"path": path, "bytes": bytes.len(), "pages": pages.len()}))
+                Ok(serde_json::json!({"path": path, "bytes": bytes.len(), "pages": pages.len(), "warnings": warnings}))
             }
-            None => Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len()})),
+            None => {
+                Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len(), "warnings": warnings}))
+            }
         };
     }
     let paged = with_xref_pages(epub_doc, &st.doc, &s.cache);

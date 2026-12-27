@@ -817,20 +817,23 @@ pub fn nested_until_in(ty: &str, v: &str) -> designcraft_doc::NestedUntil {
 
 pub fn path_align_out(a: designcraft_doc::PathAlign) -> &'static str {
     match a {
-        designcraft_doc::PathAlign::Baseline => "BaselineAlignment",
-        designcraft_doc::PathAlign::Ascender => "AscenderAlignment",
-        designcraft_doc::PathAlign::Descender => "DescenderAlignment",
-        designcraft_doc::PathAlign::Center => "CenterAlignment",
+        designcraft_doc::PathAlign::Baseline => "BaselineTextAlignment",
+        designcraft_doc::PathAlign::Ascender => "AscenderTextAlignment",
+        designcraft_doc::PathAlign::Descender => "DescenderTextAlignment",
+        designcraft_doc::PathAlign::Center => "CenterTextAlignment",
     }
 }
 
-pub fn path_align_in(v: &str) -> designcraft_doc::PathAlign {
-    match v {
-        "AscenderAlignment" => designcraft_doc::PathAlign::Ascender,
-        "DescenderAlignment" => designcraft_doc::PathAlign::Descender,
-        "CenterAlignment" => designcraft_doc::PathAlign::Center,
-        _ => designcraft_doc::PathAlign::Baseline,
-    }
+pub fn path_align_in(v: &str) -> Option<designcraft_doc::PathAlign> {
+    use designcraft_doc::PathAlign as A;
+    // The shorter names are what DesignCraft wrote before.
+    Some(match v {
+        "BaselineTextAlignment" | "BaselineAlignment" => A::Baseline,
+        "AscenderTextAlignment" | "AscenderAlignment" => A::Ascender,
+        "DescenderTextAlignment" | "DescenderAlignment" => A::Descender,
+        "CenterTextAlignment" | "CenterAlignment" => A::Center,
+        _ => return None,
+    })
 }
 
 pub fn digits_out(d: designcraft_doc::Digits) -> &'static str {

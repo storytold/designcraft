@@ -102,6 +102,22 @@ fn parent_delete_preserves_local_copies_cleans_references_and_roundtrips_undo() 
 }
 
 #[test]
+fn parent_delete_last_parent_shows_page_items_past_the_stored_pasteboard() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let id = s.doc().unwrap().doc.parents[0].id;
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    // An item on a page that arrives while the parents are shown (as an override kept as an item
+    // would) is not in the pasteboard snapshot taken when the parents were entered.
+    s.execute("frame.create", &json!({"spread": 0, "rect": [100, 820, 300, 1250], "content": "unassigned"})).unwrap();
+    s.execute("layout.parents.delete", &json!({"id": id.0})).unwrap();
+    let st = s.doc().unwrap();
+    assert!(!st.editing_parents);
+    let item_bottom = st.doc.spreads[0].items.iter().map(|it| it.bounds().y1).fold(0.0, f64::max);
+    assert!(st.canvas_layout().slots[0].pasteboard.y1 >= item_bottom, "the pasteboard reaches the item");
+}
+
+#[test]
 fn parent_delete_last_parent_returns_to_document_pages() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 2})).unwrap();

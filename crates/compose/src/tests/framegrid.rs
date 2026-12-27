@@ -386,11 +386,14 @@ fn centre_leaves_the_odd_row_after_the_lines() {
 #[test]
 fn bottom_keeps_the_descenders_of_lines_off_the_rows_inside_the_frame() {
     // In 300 pt the last of the 17 rows ends on the frame's edge. Lines on the rows end on it,
-    // their descenders below the frame (InDesign, observed). A paragraph with no grid alignment
-    // moves as in a plain frame, where they stay inside.
-    let last_ink = |para: ParaAttrs| {
-        let (mut d, sid, fid) = doc_with("AB\nCD", Rect::new(0.0, 0.0, 400.0, 300.0), para);
-        d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+    // their descenders below the frame (InDesign, observed). A last paragraph with no grid
+    // alignment moves as in a plain frame, where they stay inside: also under a paragraph that is
+    // on the rows, where the lines move by whole rows (in 296 pt a row more would put them out).
+    let last_ink = |extent: f64, first: ParaAttrs, last: ParaAttrs| {
+        let (mut d, sid, fid) = doc_with("AB\nCD", Rect::new(0.0, 0.0, 400.0, extent), first);
+        let st = d.story_mut(sid).unwrap();
+        st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        st.paras[1].para = last;
         let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
         tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
         tf.options.vertical_justification = designcraft_doc::VerticalJustification::Bottom;
@@ -398,9 +401,12 @@ fn bottom_keeps_the_descenders_of_lines_off_the_rows_inside_the_frame() {
         let l = *all_lines(&cs).last().unwrap();
         l.baseline + l.descent
     };
-    let (on, off) = (last_ink(aligned(R::EmCenter)), last_ink(ParaAttrs::default()));
-    assert!(on > 300.0 + 1e-6, "on the rows: {on}");
-    assert!(off <= 300.0 + 1e-6, "off the rows: {off}");
+    let (on, off) = (aligned(R::EmCenter), ParaAttrs::default());
+    let (both_on, both_off) = (last_ink(300.0, on.clone(), on.clone()), last_ink(300.0, off.clone(), off.clone()));
+    assert!(both_on > 300.0 + 1e-6, "on the rows: {both_on}");
+    assert!(both_off <= 300.0 + 1e-6, "off the rows: {both_off}");
+    let last_off = last_ink(296.0, on, off);
+    assert!(last_off <= 296.0 + 1e-6, "the last line off the rows: {last_off}");
 }
 
 #[test]
