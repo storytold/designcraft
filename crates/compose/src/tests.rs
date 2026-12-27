@@ -8058,6 +8058,141 @@ fn an_overset_paragraph_keeps_its_rule_above() {
     }
 }
 
+/// Keep In Frame leaves a rule above at its offset from the first line, and the text moves down for
+/// it, as InDesign's (#5064).
+#[test]
+fn a_rule_kept_in_the_frame_keeps_its_offset_and_moves_the_text_down() {
+    use designcraft_doc::Rule;
+    let frame = Rect::new(0.0, 50.0, 100.0, 400.0);
+    let text = "Several words that take more than one line of a narrow frame\nand a second paragraph";
+    // The first baseline of each paragraph, the second line's, and the rules.
+    let set = |offset: f64, keep: bool, change: &dyn Fn(&mut Document, ItemId)| {
+        let r = Rule { on: true, weight: 2.0, offset, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(text, frame, ParaAttrs { rule_above: Some(r), ..Default::default() });
+        change(&mut d, fid);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let f = cs.frame(fid).unwrap();
+        let firsts: Vec<f64> = f.lines.iter().filter(|l| l.first_in_para).map(|l| l.baseline).collect();
+        (firsts, f.lines[1].baseline, f.decos.iter().map(|d| d.rect).collect::<Vec<_>>())
+    };
+    let plain = |_: &mut Document, _: ItemId| {};
+    let (free, free_second, _) = set(40.0, false, &plain);
+    let (kept, kept_second, rules) = set(40.0, true, &plain);
+    assert!((rules[0].y0 - frame.y0).abs() < 1e-6, "the rule at the frame's top: {rules:?}");
+    assert!((kept[0] - rules[0].y1 - 40.0).abs() < 1e-6, "the text its offset below: {kept:?}");
+    // The rest of the text follows, with the leading it had.
+    assert!((kept_second - kept[0] - (free_second - free[0])).abs() < 1e-6);
+    assert!((kept[1] - kept[0] - (free[1] - free[0])).abs() < 1e-6);
+    // A rule that is in the frame anyway moves nothing.
+    assert_eq!(set(1.0, true, &plain).0, free);
+    // The room a top inset leaves counts.
+    let inset = |d: &mut Document, f: ItemId| {
+        if let Some(tf) = d.item_mut(f).and_then(|it| it.text_frame_mut()) {
+            tf.options.inset = [15.0, 0.0, 0.0, 0.0];
+        }
+    };
+    assert_eq!(set(40.0, true, &inset).0[0], kept[0]);
+    // On a baseline grid, the first line goes on the next grid line that leaves the room.
+    let align = |d: &mut Document| {
+        let sid = d.stories.keys().next().copied().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.text.len(), |p| p.para.grid_align = Some(designcraft_doc::GridAlign::AllLines));
+        sid
+    };
+    let grid = |d: &mut Document, _: ItemId| {
+        d.settings.baseline_grid.increment = 12.0;
+        align(d);
+    };
+    let (on_grid, _, rules) = set(40.0, true, &grid);
+    assert!(on_grid[0] >= kept[0] - 1e-6 && on_grid[0] < kept[0] + 12.0, "{on_grid:?}");
+    assert!((on_grid[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{rules:?}");
+    // So does that of a frame grid, whose first line has a place of its own.
+    let rows = |d: &mut Document, _: ItemId| {
+        let sid = align(d);
+        d.story_mut(sid).unwrap().frame_grid = Some(designcraft_doc::FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+    };
+    let (on_row, _, rules) = set(40.0, true, &rows);
+    assert!((on_row[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{on_row:?} {rules:?}");
+    // Gyoudori set starts the line on the first free row, but not above the room for the rule.
+    let gyoudori = |d: &mut Document, f: ItemId| {
+        rows(d, f);
+        let sid = d.stories.keys().next().copied().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.text.len(), |p| p.para.grid_gyoudori = Some(1));
+    };
+    let (on_row, _, rules) = set(40.0, true, &gyoudori);
+    assert!((on_row[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{on_row:?} {rules:?}");
+    // Text on a path has no frame to keep a rule in: it stays where it is.
+    let along = |keep: bool| {
+        let r = Rule { on: true, weight: 2.0, offset: 40.0, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) = doc_with("Words", frame, ParaAttrs { rule_above: Some(r), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.shape = designcraft_doc::Shape::Path;
+        it.path = designcraft_geom::shapes::line(Point::ZERO, Point::new(100.0, 0.0));
+        it.text_frame_mut().unwrap().options.path =
+            Some(designcraft_doc::PathType { start: 0.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.frame(fid).unwrap().lines.iter().map(|l| l.baseline).collect::<Vec<_>>(), cs.is_overset())
+    };
+    assert_eq!(along(true), along(false));
+    assert!(!along(true).0.is_empty() && !along(true).1);
+}
+
+/// The paragraph's lines at the top of the next column have no rule to make room for, and a rule
+/// that needs more room than the frame has leaves no text in it.
+#[test]
+fn a_rule_kept_in_the_frame_moves_only_the_paragraphs_first_line() {
+    use designcraft_doc::Rule;
+    let set = |offset: f64| {
+        let r = Rule { on: true, weight: 2.0, offset, keep_in_frame: true, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 120.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.columns = 2;
+        compose_story(&d, sid, &ComposeOptions::default()).frame(fid).unwrap().clone()
+    };
+    let tops = |f: &FrameText| {
+        let lines = |right: bool| f.lines.iter().filter(move |l| (l.x0 > 90.0) == right).map(|l| l.baseline).fold(f64::INFINITY, f64::min);
+        (lines(false), lines(true))
+    };
+    let (free, kept) = (tops(&set(0.0)), tops(&set(40.0)));
+    assert!(kept.0 > free.0 + 20.0 && free.1.is_finite(), "{free:?} {kept:?}");
+    assert_eq!(kept.1, free.1, "the second column starts where it did");
+    assert!(set(500.0).lines.is_empty());
+}
+
+/// A vertical frame's room for a kept rule is up to the frame's right edge: the right inset counts.
+#[test]
+fn a_rule_kept_in_a_vertical_frame_counts_the_right_inset() {
+    use designcraft_doc::Rule;
+    let first = |keep: bool, inset: f64| {
+        let r = Rule { on: true, weight: 2.0, offset: 18.0, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) =
+            doc_with("Vertical words", Rect::new(0.0, 0.0, 200.0, 200.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        d.story_mut(sid).unwrap().vertical = true;
+        d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.inset = [0.0, 0.0, 0.0, inset];
+        compose_story(&d, sid, &ComposeOptions::default()).frame(fid).unwrap().lines[0].baseline
+    };
+    // The inset leaves the rule room: nothing moves. Without it the text moves down.
+    assert_eq!(first(true, 30.0), first(false, 30.0));
+    assert!(first(true, 0.0) > first(false, 0.0) + 1.0);
+}
+
+/// Beside a wrap object, the text a kept rule moved down breaks like text that starts there.
+#[test]
+fn text_moved_down_by_a_kept_rule_breaks_like_text_that_starts_there() {
+    use designcraft_doc::Rule;
+    let lines = |ruled: bool| {
+        let r = Rule { on: ruled, weight: 2.0, offset: 20.0, keep_in_frame: true, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 400.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        if !ruled {
+            d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.first_baseline_min = 22.0;
+        }
+        add_wrap_objects(&mut d, &[(Rect::new(110.0, 0.0, 200.0, 80.0), [2.0; 4], WrapMode::BoundingBox)]);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frame(fid).unwrap().lines.iter().map(|l| (l.baseline, l.end_x)).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(true), lines(false));
+}
+
 /// A rule in Text Color takes the colour of the paragraph's text: the first character's for the
 /// rule above, the last character's for the rule below. A swatch colour is used as is.
 #[test]
