@@ -11,6 +11,7 @@ use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::Stack;
 use craft_ui_widgets::text::TextField;
+use designcraft_doc::page_range::{PageNumbering, resolve_page_range};
 use egui::Ui;
 use serde_json::{Value, json};
 
@@ -30,7 +31,13 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     if command == super::MOVE_PAGES {
         // The documentation counts the command's pages from 0, the form from 1.
         let count = app.session.active().map_or(0, |st| st.doc.page_count());
-        fields.iter_mut().for_each(|f| f.hint = format!("1–{count}"));
+        // A group lands at `to` with all its pages, so its last place is the one where the last page still fits.
+        let group =
+            d.fields.get("pages").and_then(|v| resolve_page_range(None, &text_of(v), count, PageNumbering::Absolute).ok()).map_or(0, |p| p.len());
+        for f in &mut fields {
+            let last = if f.key == "to" && (1..=count).contains(&group) { count - group + 1 } else { count };
+            f.hint = format!("1–{last}");
+        }
     }
     let none = Value::Null;
     let a = Attrs::new("", &none);
@@ -263,6 +270,17 @@ mod tests {
         moved.rotate_right(1);
         assert_eq!(order(&h), moved);
         assert_eq!(kit::journal(&h, "layout.pages.move").last().unwrap().1, json!({"from": 18, "to": 0}), "the command still counts from 0");
+    }
+
+    /// In the group form the hint of To is the last place where the whole group fits, as OK checks.
+    #[test]
+    fn move_pages_group_form_hints_the_last_place_of_to() {
+        let mut app = kit::app(5, false);
+        app.ui.dialog = Some(Dialog::new("cmd:layout.pages.move", json!({"pages": "1-2"})));
+        let h = kit::harness(app);
+        let hints: Vec<_> = h.query_all_by_role(Role::TextInput).filter_map(|n| n.accesskit_node().placeholder().map(str::to_owned)).collect();
+        assert_eq!(hints.iter().filter(|s| *s == "1–4").count(), 1, "{hints:?}");
+        assert!(hints.iter().all(|s| s == "1–4" || s == "1–5"), "{hints:?}");
     }
 
     /// The places of a group count from 1 too: after the last page, and "to" up to the place where its last page still fits.
