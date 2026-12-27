@@ -2775,10 +2775,12 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         carry.drain(..=i);
     } else {
         carry.clear();
-        baseline = cur.next_baseline(f, col, advance, asc, tops, pp);
+        baseline = cur.next_baseline(f, col, advance, asc, tops);
         if cur.last_baseline.is_some() {
             baseline += cur.last_reference - reference;
         }
+        let rule_floor = kept_rule_baseline(f, pp, line_no);
+        baseline = baseline.max(rule_floor);
         // A frame grid's first line, under an Ascent or Em Box Height first baseline, starts with
         // its own em box at the column top, so it goes on the first row whatever the face's
         // ascender (InDesign, observed black-box: Ascent sets as Em Box Height there).
@@ -2898,6 +2900,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                         .or_else(|| (f.frame_grid.is_some() && cur.last_baseline.is_none()).then_some(g_start));
                     let band = grid::Band {
                         natural: em_start.unwrap_or(baseline) + r,
+                        floor: rule_floor + r,
                         free,
                         pending: cur.pending,
                         fixed: n > 0,
@@ -3432,7 +3435,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         // Estimate slots for the breaker with the paragraph's base leading.
         let (est_asc, est_band) = estimate_line_extent(f, &glyphs[g0..], base_chars, mark_leading, mark_chars, db, styles_tab);
         let est_tops = Tops { typo_ascent: est_asc, cap: est_asc * 0.72, xh: est_asc * 0.5, em: base_chars.size * 0.88 };
-        let est_first = estimate_first_baseline(&carry, carry_baseline, base_leading, cur.next_baseline(f, col, base_leading, est_asc, est_tops, pp));
+        let est_next = cur.next_baseline(f, col, base_leading, est_asc, est_tops).max(kept_rule_baseline(f, pp, line_no));
+        let est_first = estimate_first_baseline(&carry, carry_baseline, base_leading, est_next);
         let est_jump = cur.jump(f, base_leading, est_asc, est_tops);
         let floor = base_chars.size * 1.5;
         // The pass's lines keep the minimum from its first beside the drop cap (see `position_line`).
@@ -4287,10 +4291,6 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
                 .map(|l| if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) })
                 .unwrap_or((0.0, 0.0));
             let (color, tint) = rule_color(r, above);
-            // Keep In Frame: not above the frame, as InDesign's (its top, not the text area's
-            // below the top inset).
-            let top = frames.get(fi).map_or(f64::NEG_INFINITY, |f| f.area.y0 - if f.vertical { 0.0 } else { f.opts.inset[0] });
-            let y = if r.keep_in_frame && y - r.weight < top { top + r.weight } else { y };
             let rect = Rect::new(col.0 + r.left_indent, y - r.weight, col.1 - r.right_indent, y);
             ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above).into_iter().map(|d| Deco {
                 paras: Some(pi..pi + 1),
@@ -6156,7 +6156,7 @@ impl Cursor {
     }
     /// Baseline for the next line with leading `lead`, ascent `asc` and first baseline heights
     /// `tops`.
-    fn next_baseline(&self, f: &FrameSpec, col: Rect, lead: f64, asc: f64, tops: Tops, _pp: &ParaProps) -> f64 {
+    fn next_baseline(&self, f: &FrameSpec, col: Rect, lead: f64, asc: f64, tops: Tops) -> f64 {
         match self.last_baseline {
             Some(b) => b + lead + self.pending,
             None => col.y0 + first_baseline_offset(f, lead, asc, tops),
@@ -6170,6 +6170,19 @@ impl Cursor {
             None => Jump { top: first_baseline_offset(f, lead, asc, tops), step: 0.0 },
         }
     }
+}
+
+/// The highest baseline of a paragraph's line `line_no` that leaves its rule above in the frame
+/// (Keep In Frame): the rule keeps its offset from the first line, which moves down for it, as in
+/// InDesign. The frame's top counts, not the text area's below the top inset. Text on a path has
+/// no frame to keep the rule in.
+fn kept_rule_baseline(f: &FrameSpec, pp: &ParaProps, line_no: usize) -> f64 {
+    let r = &pp.rule_above;
+    if line_no > 0 || !r.on || !r.keep_in_frame || f.opts.path.is_some() {
+        return f64::NEG_INFINITY;
+    }
+    let top = f.area.y0 - if f.vertical { 0.0 } else { f.opts.inset[0] };
+    Some(top + r.weight + r.offset).filter(|y| y.is_finite()).unwrap_or(f64::NEG_INFINITY)
 }
 
 /// The frame's first baseline offset below the top of a column, for a line with leading `lead`,
