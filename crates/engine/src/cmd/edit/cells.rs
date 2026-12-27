@@ -185,6 +185,7 @@ fn paste_over_with<T>(
     let CellTarget { story, table, r0, c0 } = *target;
     let cache = Arc::clone(&s.cache);
     s.edit(|d, sel| {
+        let before = crate::cmd::object::anchored_in(d, story);
         let ready = prep(d)?;
         let styles = Arc::clone(&d.styles);
         let st = d.story_mut(story).ok_or_else(|| bad("no story"))?;
@@ -212,7 +213,7 @@ fn paste_over_with<T>(
         let cells = written.len();
         let area = t.expand_range(CellRange::new(r0, c0, r0 + rows - 1, c0 + cols - 1));
         let (row, col) = t.owner(area.r0, area.c0);
-        crate::cmd::object::put_cells_on_layers(d, &cache, story, table, written);
+        crate::cmd::object::put_new_on_layers(d, &cache, story, &before);
         let frame = sel.text.filter(|x| x.story == story).and_then(|x| x.frame);
         *sel = Selection {
             cells: Some(TableSel { story, table, range: area }),

@@ -239,7 +239,7 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here:
 /// what cells of `slice` that the caller settles come from. Its anchored objects go on `layer`;
 /// with `None` the caller puts them on layers once they have landed
-/// ([`put_cells_on_layers`](super::object::put_cells_on_layers)).
+/// ([`put_new_on_layers`](super::object::put_new_on_layers)).
 pub(crate) fn adopt_text(
     d: &mut designcraft_doc::Document,
     slice: &mut designcraft_doc::Story,
@@ -316,9 +316,9 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 return Err(super::bad("edit.paste", "this cell holds a graphic; convert it to a text cell first"));
             }
             let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
-            // The objects become part of the text, so they take the layer of its frame.
-            let layer = super::object::text_layer(s, &t)?;
+            let cache = Arc::clone(&s.cache);
             return s.edit(|d, sel| {
+                let before = super::object::anchored_in(d, t.story);
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let del = r.start.min(st.len())..r.end.min(st.len());
@@ -334,7 +334,6 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, &mut ids, from) {
                     return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
                 }
-                super::object::put_copies_on_layer(d, &mut fresh, layer);
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
                 let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh)?;
@@ -344,6 +343,8 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 let end = super::anchored::anchor_items(d, t.story, t.cell, r.start, fresh, &Default::default())?;
                 // Once anchored, the copies can take their retargeted button actions.
                 super::object::retarget_pasted_buttons(d, &items, &copies, &ids, &stories, &mut copy);
+                // They are part of the text now, so they take the layer of its frame.
+                super::object::put_new_on_layers(d, &cache, t.story, &before);
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
                 // A caret, as after a text paste: Delete must not clear a cell selected before.
                 sel.cells = None;
@@ -389,9 +390,10 @@ fn paste_slice(
 ) -> Result<Value> {
     let tables_as_text = slice_for_story(&s.doc()?.doc, t.story, &mut slice);
     check_paste_depth(&s.doc()?.doc, t.story, t.cell, &slice, "edit.paste")?;
-    let layer = super::object::text_layer(s, &t)?;
+    let cache = Arc::clone(&s.cache);
     s.edit(|d, sel| {
-        adopt_text(d, &mut slice, source, tables, Some(layer))?;
+        let anchored = super::object::anchored_in(d, t.story);
+        adopt_text(d, &mut slice, source, tables, None)?;
         let (end, r, at, slice_len, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
@@ -442,6 +444,7 @@ fn paste_slice(
             }
         }
         fresh_pasted_tables(d, t.story, t.cell, &before)?;
+        super::object::put_new_on_layers(d, &cache, t.story, &anchored);
         sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
         // The paste went in at the caret, as typing does: the cells are no longer selected, so the
         // next Backspace edits text instead of clearing them.

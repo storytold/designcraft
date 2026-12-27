@@ -335,6 +335,275 @@ fn objects_in_a_pasted_cell_without_room_follow_the_last_frame() {
     assert!(grown > 25.0, "the frame grew for the row: {grown}");
 }
 
+/// A 2 × 1 table with a text frame anchored in each cell, which has another anchored in it, on the clipboard.
+fn copy_table_of_boxes(s: &mut Session) {
+    let source = run(s, "frame.create", json!({"rect": [40, 40, 300, 300], "content": "text"}));
+    let table = run(s, "table.insert", json!({"rows": 2, "cols": 1}))["table"].clone();
+    for row in [0, 1] {
+        anchor_box_in_box(s, json!({"story": source["story"], "table": table, "row": row, "col": 0, "pos": 0}));
+    }
+    run(s, "table.select", json!({"story": source["story"], "table": table, "what": "table"}));
+    run(s, "edit.copy", json!({}));
+}
+
+/// Two threaded frames on two layers, the first with room for one line of pasted boxes, and the caret in it. Returns the
+/// story and the two layers.
+fn text_over_two_frames(s: &mut Session, text: &str, second: f64) -> (Value, [LayerId; 2]) {
+    let first = run(s, "frame.create", json!({"rect": [40, 40, 300, 100], "content": "text", "text": text}));
+    let below = doc(s).item(ItemId(id(&first))).unwrap().layer;
+    let above = id(&run(s, "layer.new", json!({"name": "Second frame"})));
+    let second = id(&run(s, "frame.create", json!({"rect": [40, 320, 300, 320.0 + second], "content": "text"})));
+    run(s, "text.thread", json!({"from": id(&first), "to": second}));
+    let story = doc(s).item(ItemId(id(&first))).unwrap().text_frame().unwrap().story.0;
+    run(s, "text.select", json!({"story": story, "anchor": 0, "focus": 0}));
+    (json!(story), [below, LayerId(above)])
+}
+
+/// Put the caret in a cell, with no cell selected.
+fn caret_in_cell(s: &mut Session, story: &Value, table: &Value, row: usize) {
+    run(s, "table.select", json!({"story": story, "table": table, "rows": [row, row], "cols": [0, 0]}));
+    s.doc_mut().unwrap().selection.cells = None;
+}
+
+fn story<'a>(s: &'a Session, id: &Value) -> &'a designcraft_doc::Story {
+    doc(s).story(designcraft_doc::StoryId(id.as_u64().unwrap())).unwrap()
+}
+
+/// A table goes where the text does: its rows can start in the frame of the caret and go on in the next one.
+#[test]
+fn objects_in_a_table_put_into_text_follow_the_frame_each_row_lands_in() {
+    for (cmd, p) in [("edit.paste", json!({})), ("find.change", json!({"find": "Here", "change": "^c", "scope": "document"}))] {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({}));
+        copy_table_of_boxes(&mut s);
+        run(&mut s, "file.new", json!({}));
+        let (sid, [below, above]) = text_over_two_frames(&mut s, "Here", 380.0);
+        run(&mut s, cmd, p);
+        let table = json!(story(&s, &sid).tables.keys().next().unwrap());
+        assert_eq!(cell_layers(&s, &sid, &table), [(0, 0, vec![below; 2]), (1, 0, vec![above; 2])], "{cmd}");
+        doc(&s).check().unwrap();
+        run(&mut s, "edit.undo", json!({}));
+        assert!(story(&s, &sid).tables.is_empty(), "{cmd}: one undo step");
+    }
+}
+
+/// Two copies in one story show the same inner stories until each gets its own: then each follows its own frame.
+#[test]
+fn objects_in_two_copies_changed_into_one_story_follow_the_frame_of_each() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let source = run(&mut s, "frame.create", json!({"rect": [40, 40, 300, 300], "content": "text"}));
+    let table = run(&mut s, "table.insert", json!({"rows": 1, "cols": 1}))["table"].clone();
+    anchor_box_in_box(&mut s, json!({"story": source["story"], "table": table, "row": 0, "col": 0, "pos": 0}));
+    run(&mut s, "table.select", json!({"story": source["story"], "table": table, "what": "table"}));
+    run(&mut s, "edit.copy", json!({}));
+    run(&mut s, "file.new", json!({}));
+    let (sid, [below, above]) = text_over_two_frames(&mut s, "Here\nHere", 380.0);
+    let r = run(&mut s, "find.change", json!({"find": "Here", "change": "^c", "scope": "document"}));
+    assert_eq!(r["count"], 2);
+    let mut tables: Vec<(usize, u64)> = story(&s, &sid).tables.keys().map(|t| (story(&s, &sid).table_anchor(*t).unwrap(), *t)).collect();
+    tables.sort_unstable();
+    let on: Vec<_> = tables.iter().flat_map(|(_, t)| cell_layers(&s, &sid, &json!(t))).collect();
+    assert_eq!(on, [(0, 0, vec![below; 2]), (0, 0, vec![above; 2])]);
+    doc(&s).check().unwrap();
+}
+
+/// The last row has no room yet, and its place in its own cell says nothing about where the story is.
+#[test]
+fn objects_in_a_row_without_room_after_text_follow_the_last_frame() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    copy_table_of_boxes(&mut s);
+    run(&mut s, "file.new", json!({}));
+    let (sid, [below, above]) = text_over_two_frames(&mut s, "Intro", 25.0);
+    run(&mut s, "text.select", json!({"story": sid, "anchor": 5, "focus": 5}));
+    run(&mut s, "edit.paste", json!({}));
+    let table = json!(story(&s, &sid).tables.keys().next().unwrap());
+    let cs = s.cache.get(doc(&s), designcraft_doc::StoryId(sid.as_u64().unwrap()), None);
+    assert!(designcraft_compose::find_cell(&cs, table.as_u64().unwrap(), 1, 0).is_none(), "the row has no room");
+    assert_eq!(cell_layers(&s, &sid, &table), [(0, 0, vec![below; 2]), (1, 0, vec![above; 2])]);
+}
+
+/// A thread can go from a frame in the pasted text to one anchored deeper: its text waits until both have their layers.
+#[test]
+fn objects_in_a_thread_into_a_deeper_frame_follow_the_frame_that_shows_them() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    run(&mut s, "layer.new", json!({"name": "Of the source"}));
+    let source = run(&mut s, "frame.create", json!({"rect": [40, 40, 300, 300], "content": "text"}));
+    let mut text_frame = |w: f64, h: f64| run(&mut s, "frame.create", json!({"rect": [400, 40, 400.0 + w, 40.0 + h], "content": "text"}));
+    let (outer, a, b) = (text_frame(200.0, 45.0), id(&text_frame(200.0, 40.0)), id(&text_frame(130.0, 40.0)));
+    run(&mut s, "text.thread", json!({"from": a, "to": b}));
+    let thread = doc(&s).item(ItemId(a)).unwrap().text_frame().unwrap().story.0;
+    // Each frame of the thread has room for one of these.
+    for pos in [0, 3] {
+        let dot = id(&run(&mut s, "frame.create", json!({"rect": [0, 0, 120, 30]})));
+        run(&mut s, "anchored.insert", json!({"ids": [dot], "story": thread, "pos": pos}));
+    }
+    run(&mut s, "anchored.insert", json!({"ids": [b], "story": outer["story"], "pos": 0}));
+    run(&mut s, "anchored.insert", json!({"ids": [id(&outer)], "story": source["story"], "pos": 0}));
+    run(&mut s, "anchored.insert", json!({"ids": [a], "story": source["story"], "pos": 3}));
+    run(&mut s, "text.select", json!({"story": source["story"], "anchor": 0, "focus": 6}));
+    run(&mut s, "edit.copy", json!({}));
+
+    run(&mut s, "file.new", json!({}));
+    let (sid, [below, above]) = text_over_two_frames(&mut s, "", 380.0);
+    run(&mut s, "edit.paste", json!({}));
+    let on = |st: &designcraft_doc::Story| st.objects.iter().map(|o| o.item.layer).collect::<Vec<_>>();
+    let shown = |st: &designcraft_doc::Story, i: usize| doc(&s).story(st.objects[i].item.text_frame().unwrap().story).unwrap().clone();
+    let host = story(&s, &sid);
+    assert_eq!(on(host), [below, above], "the outer frame, then the first of the thread");
+    assert_eq!(on(&shown(host, 0)), [below], "the second of the thread");
+    assert_eq!(on(&shown(host, 1)), [above, below], "the first shows in the frame in the text, the second in the deeper one");
+}
+
+/// The second object can have no room in its frame yet: it still belongs there, where the story goes on.
+#[test]
+fn objects_pasted_into_text_follow_the_frame_each_lands_in() {
+    for second in [380.0, 30.0] {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({}));
+        let boxes: Vec<u64> = [40, 100].iter().map(|y| id(&run(&mut s, "frame.create", json!({"rect": [40, y, 240, y + 40]})))).collect();
+        run(&mut s, "selection.set", json!({"ids": boxes}));
+        run(&mut s, "edit.copy", json!({}));
+        run(&mut s, "file.new", json!({}));
+        let (sid, [below, above]) = text_over_two_frames(&mut s, "", second);
+        run(&mut s, "edit.paste", json!({}));
+        let on: Vec<LayerId> = story(&s, &sid).objects.iter().map(|o| o.item.layer).collect();
+        assert_eq!(on, [below, above], "second frame {second}");
+        let cs = s.cache.get(doc(&s), designcraft_doc::StoryId(sid.as_u64().unwrap()), None);
+        assert_eq!(cs.is_overset(), second < 40.0);
+    }
+}
+
+/// Two pasted cells can hold text frames threaded to each other: what is anchored in their text follows these frames.
+#[test]
+fn objects_in_a_thread_over_two_pasted_cells_follow_the_cell_that_shows_them() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let source = run(&mut s, "frame.create", json!({"rect": [40, 40, 300, 300], "content": "text"}));
+    let table = run(&mut s, "table.insert", json!({"rows": 2, "cols": 1}))["table"].clone();
+    let [a, b] = [400, 460].map(|x| id(&run(&mut s, "frame.create", json!({"rect": [x, 40, x + 50, 70], "content": "text"}))));
+    run(&mut s, "text.thread", json!({"from": a, "to": b}));
+    let thread = doc(&s).item(ItemId(a)).unwrap().text_frame().unwrap().story.0;
+    let dot = id(&run(&mut s, "frame.create", json!({"rect": [0, 0, 10, 10]})));
+    run(&mut s, "anchored.insert", json!({"ids": [dot], "story": thread, "pos": 0}));
+    for (row, frame) in [a, b].into_iter().enumerate() {
+        run(&mut s, "anchored.insert", json!({"ids": [frame], "story": source["story"], "table": table, "row": row, "col": 0, "pos": 0}));
+    }
+    run(&mut s, "table.select", json!({"story": source["story"], "table": table, "what": "table"}));
+    run(&mut s, "edit.copy", json!({}));
+    run(&mut s, "file.new", json!({}));
+    let (sid, [below, above]) = text_over_two_frames(&mut s, "", 380.0);
+    run(&mut s, "edit.paste", json!({}));
+    let table = json!(story(&s, &sid).tables.keys().next().unwrap());
+    // Each cell's frame, then the dot in the text of both, which the first shows.
+    assert_eq!(cell_layers(&s, &sid, &table), [(0, 0, vec![below, below]), (1, 0, vec![above, below])]);
+}
+
+/// The paste makes the row too tall for the frame its caret was in, so the cell moves to the next one.
+#[test]
+fn objects_pasted_at_a_caret_in_a_cell_follow_the_cell_to_its_new_frame() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let source = run(&mut s, "frame.create", json!({"rect": [40, 40, 300, 140], "content": "text", "text": "Words"}));
+    anchor_box_in_box(&mut s, json!({"story": source["story"], "pos": 2}));
+    run(&mut s, "text.select", json!({"story": source["story"], "anchor": 1, "focus": 6}));
+    run(&mut s, "edit.copy", json!({}));
+    run(&mut s, "file.new", json!({}));
+    let (_, sid, table, [_, above]) = table_over_two_frames(&mut s, [45.0, 380.0]);
+    caret_in_cell(&mut s, &sid, &table, 1);
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(cell_layers(&s, &sid, &table), [(1, 0, vec![above; 2])]);
+}
+
+/// A row of a set height cuts off the table in it: no frame shows its cells, but the story doesn't go on with them in
+/// the last frame either. They belong to the frame that shows the cell around them.
+#[test]
+fn objects_in_a_cut_off_nested_table_follow_the_cell_around_it() {
+    for cmd in ["edit.paste", "table.pasteAfter"] {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({}));
+        copy_table_of_boxes(&mut s);
+        run(&mut s, "file.new", json!({}));
+        let (_, sid, outer, [below, _]) = table_over_two_frames(&mut s, [120.0, 380.0]);
+        run(&mut s, "table.setRowHeight", json!({"table": outer, "row": 0, "height": 15, "mode": "exactly"}));
+        caret_in_cell(&mut s, &sid, &outer, 0);
+        run(&mut s, "edit.paste", json!({}));
+        let find = |s: &Session| {
+            let cell = story(s, &sid).find_table(outer.as_u64().unwrap()).unwrap().cell(0, 0).unwrap();
+            json!(cell.text.tables.keys().next().unwrap())
+        };
+        let nested = find(&s);
+        if cmd == "table.pasteAfter" {
+            run(&mut s, "table.select", json!({"story": sid, "table": nested, "rows": [0, 0], "cols": [0, 0], "what": "row"}));
+            run(&mut s, "edit.copy", json!({}));
+            run(&mut s, cmd, json!({}));
+        }
+        let cs = s.cache.get(doc(&s), designcraft_doc::StoryId(sid.as_u64().unwrap()), None);
+        assert!(designcraft_compose::find_cell(&cs, nested.as_u64().unwrap(), 1, 0).is_none(), "the nested table is cut off");
+        let on = cell_layers(&s, &sid, &nested);
+        assert_eq!(on.len(), if cmd == "edit.paste" { 2 } else { 3 });
+        assert!(on.iter().all(|(_, _, on)| *on == [below; 2]), "{cmd}: {on:?}");
+    }
+}
+
+/// A table with a text frame that holds plain text anchored in its cell, on the clipboard.
+fn copy_table_with_a_label(s: &mut Session) {
+    let source = run(s, "frame.create", json!({"rect": [40, 40, 300, 300], "content": "text"}));
+    let table = run(s, "table.insert", json!({"rows": 1, "cols": 1}))["table"].clone();
+    let label = run(s, "frame.create", json!({"rect": [0, 0, 60, 30], "content": "text", "text": "In"}));
+    run(s, "anchored.insert", json!({"ids": [id(&label)], "story": source["story"], "table": table, "row": 0, "col": 0, "pos": 0}));
+    run(s, "table.select", json!({"story": source["story"], "table": table, "what": "table"}));
+    run(s, "edit.copy", json!({}));
+}
+
+/// The endnote frame's text is made from the endnotes after each edit, which drops the table and the frame in it.
+#[test]
+fn a_table_changed_into_an_endnote_leaves_no_stories_behind() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    copy_table_with_a_label(&mut s);
+    run(&mut s, "file.new", json!({}));
+    let host = run(&mut s, "frame.create", json!({"rect": [40, 40, 400, 700], "content": "text", "text": "Some words"}));
+    run(&mut s, "text.select", json!({"story": host["story"], "anchor": 4, "focus": 4}));
+    run(&mut s, "endnote.insert", json!({"text": "Here"}));
+    let r = run(&mut s, "find.change", json!({"find": "Here", "change": "^c", "scope": "document"}));
+    assert_eq!(r["count"], 1);
+    doc(&s).check().unwrap();
+}
+
+/// Footnotes take no tables, so what the copied one holds comes into the document for none of them.
+#[test]
+fn a_table_changed_into_footnotes_leaves_no_stories_behind() {
+    for in_text in [false, true] {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({}));
+        copy_table_with_a_label(&mut s);
+        run(&mut s, "file.new", json!({}));
+        let host = run(&mut s, "frame.create", json!({"rect": [40, 40, 400, 700], "content": "text", "text": "Some words"}));
+        s.edit(|d, _| {
+            let st = d.story_mut(designcraft_doc::StoryId(host["story"].as_u64().unwrap())).unwrap();
+            for at in [10, 4] {
+                st.insert_note(at, "Here", designcraft_doc::ParaFormat::default()).unwrap();
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+        if in_text {
+            run(&mut s, "frame.create", json!({"rect": [420, 40, 560, 700], "content": "text", "text": "Here"}));
+        }
+        let before = doc(&s).stories.len();
+        let r = run(&mut s, "find.change", json!({"find": "Here", "change": "^c", "scope": "document"}));
+        assert_eq!(r["count"], if in_text { 3 } else { 2 });
+        doc(&s).check().unwrap();
+        assert_eq!(doc(&s).stories.len(), before + usize::from(in_text), "the label in the table of the text frame");
+        let frame = id(&run(&mut s, "frame.create", json!({"rect": [0, 0, 10, 10]})));
+        run(&mut s, "anchored.insert", json!({"ids": [frame], "story": host["story"], "pos": 1}));
+        doc(&s).check().unwrap();
+    }
+}
+
 /// Pasted text leaves a graphic cell alone, so the objects anchored in its hidden text stay where they are too.
 #[test]
 fn objects_in_a_cell_the_paste_skips_keep_their_layer() {
