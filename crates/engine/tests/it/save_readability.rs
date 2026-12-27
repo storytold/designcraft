@@ -186,16 +186,46 @@ fn deleting_type_from_a_threaded_path_keeps_the_text_in_the_other_frame() {
     assert_eq!(shown.map(|story| story.text.as_str()), Some("Along the path and into the frame"));
 }
 
-/// An image or QR field put on a text frame replaces its text in the merged document's records.
+/// An image or QR field put on a text frame replaces its text in the merged document's records. An
+/// image on the web counts as missing and leaves the frame empty; one in a file is placed in it.
 #[test]
 fn merging_a_picture_field_into_a_text_frame_makes_a_document_that_reopens() {
-    let csv = base64_encode(b"Web\nhttps://example.com/a\nhttps://example.com/b\n");
-    for role in ["qr", "image"] {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("photo.png");
+    std::fs::write(&photo, designcraft_render::Rendered { width: 4, height: 3, pixels: vec![200; 4 * 3 * 4] }.to_png()).unwrap();
+    let photo = photo.display().to_string();
+    let web = "https://example.com/a";
+    for (role, cell, placed) in [("qr", web, false), ("image", web, false), ("image", photo.as_str(), true)] {
+        let case = format!("{role} {cell}");
+        let csv = base64_encode(format!("Web\n{cell}\n{cell}\n").as_bytes());
         let (mut session, frame) = document_with_text();
         session.execute("data.source.select", &json!({"bytes": csv, "name": "people.csv"})).unwrap();
         session.execute("data.placeholder.add", &json!({"field": "Web", "role": role, "item": frame})).unwrap();
-        session.execute("data.merge", &json!({})).unwrap();
-        assert_eq!(session.documents().len(), 2, "{role}: the merged document is a new one");
+        let records = session.execute("data.merge", &json!({})).unwrap()["records"].as_u64().unwrap();
+        assert_eq!(session.documents().len(), 2, "{case}: the merged document is a new one");
+        let items = session.doc().unwrap().doc.spreads.iter().flat_map(|spread| spread.items.iter());
+        let graphics = items.filter(|item| item.graphic().is_some()).count();
+        assert_eq!(graphics as u64, if placed { records } else { 0 }, "{case}: the frames that show an image");
+        assert_reopens_as_saved(&session, &case);
+    }
+}
+
+/// A text frame anchored in the text a merged picture replaces goes with that text, and its story
+/// goes with it. The merged document used to keep that story, threading the frame that was gone.
+#[test]
+fn merging_a_picture_over_text_that_holds_an_anchored_text_frame_makes_a_document_that_reopens() {
+    let csv = base64_encode(b"Web\nhttps://example.com/a\nhttps://example.com/b\n");
+    for role in ["qr", "image"] {
+        let (mut session, frame) = document_with_text();
+        let story = session.doc().unwrap().doc.item(ItemId(frame.as_u64().unwrap())).and_then(|item| item.text_frame()).unwrap().story;
+        let note = session
+            .execute("frame.create", &json!({"rect": [0, 200, 40, 220], "content": "text", "text": "Anchored", "caret": false}))
+            .unwrap()["id"]
+            .clone();
+        session.execute("anchored.insert", &json!({"ids": [note], "story": story.0, "pos": 4})).unwrap();
+        session.execute("data.source.select", &json!({"bytes": csv, "name": "people.csv"})).unwrap();
+        session.execute("data.placeholder.add", &json!({"field": "Web", "role": role, "item": frame})).unwrap();
+        assert_eq!(session.execute("data.merge", &json!({})).unwrap()["records"], 2, "{role}");
         assert_reopens_as_saved(&session, role);
     }
 }

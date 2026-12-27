@@ -1,6 +1,6 @@
 //! Document structure: Add Untagged Items, structure elements and their XML export.
 
-use designcraft_doc::ItemId;
+use designcraft_doc::{Document, ItemId};
 use designcraft_engine::{Session, cmd::base64_encode};
 use serde_json::{Value, json};
 
@@ -151,6 +151,86 @@ fn a_wrapped_text_frame_made_unassigned_keeps_its_place_and_attributes() {
     s.execute("object.content", &json!({"type": "unassigned", "ids": [id]})).unwrap();
     let x = export(&mut s);
     assert!(at(&x, "<Article>") < at(&x, "kind=\"lead\"") && at(&x, "kind=\"lead\"") < at(&x, "</Article>"), "{x}");
+}
+
+/// The structure without what each element stands for: depth, stored element, tag, frame and
+/// attributes, in pre-order.
+fn outline(doc: &Document) -> Vec<(usize, Option<u64>, String, Option<ItemId>, Vec<(String, String)>)> {
+    let nodes = doc.structure();
+    let mut out = Vec::new();
+    let mut todo: Vec<_> = nodes.iter().rev().map(|node| (0, node)).collect();
+    while let Some((depth, node)) = todo.pop() {
+        out.push((depth, node.element, node.tag.clone(), node.frame, node.attrs.clone()));
+        todo.extend(node.children.iter().rev().map(|child| (depth + 1, child)));
+    }
+    out
+}
+
+/// Wrap `id` in an Article, with an attribute on its element, and tag a frame after it.
+fn wrap_with_attribute(s: &mut Session, id: u64) {
+    tagged(s, 300.0, "Story", "After");
+    s.execute("xml.newElement", &json!({"wrap": [{"item": id}]})).unwrap();
+    s.execute("xml.setAttribute", &json!({"node": {"item": id}, "name": "kind", "value": "lead"})).unwrap();
+}
+
+/// Putting something else into a tagged text frame deletes its story. The element that stood for
+/// the story stands for the frame from then on, so it keeps its place and attributes.
+#[test]
+fn a_tagged_text_frame_given_other_contents_keeps_its_element() {
+    let png = base64_encode(&designcraft_render::Rendered { width: 4, height: 3, pixels: vec![200; 4 * 3 * 4] }.to_png());
+    let clip = base64_encode(b"clip");
+    let cases: [(&str, &dyn Fn(u64) -> Value); 4] = [
+        ("file.place", &|id| json!({"base64": png, "name": "photo.png", "frame": id})),
+        ("file.place", &|id| json!({"base64": clip, "name": "clip.mp4", "frame": id})),
+        ("place.drop", &|id| json!({"frame": id})),
+        ("math.insert", &|id| json!({"latex": "x^2", "id": id})),
+    ];
+    for (command, params) in cases {
+        let mut s = session();
+        let id = tagged(&mut s, 72.0, "Story", "Text");
+        wrap_with_attribute(&mut s, id);
+        if command == "place.drop" {
+            s.execute("file.place", &json!({"base64": png, "name": "photo.png", "loadCursor": true, "append": true})).unwrap();
+        }
+        let params = params(id);
+        let case = format!("{command} {params}");
+        let before = outline(&s.doc().unwrap().doc);
+
+        s.execute(command, &params).unwrap_or_else(|error| panic!("{case}: {error}"));
+        let doc = &s.doc().unwrap().doc;
+        assert!(doc.item(ItemId(id)).unwrap().text_frame().is_none(), "{case}: the text is replaced");
+        assert_eq!(outline(doc), before, "{case}");
+        assert_eq!(doc.check(), Ok(()), "{case}");
+        let reopened = designcraft_format::load(&designcraft_format::save(doc).unwrap()).unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(outline(&reopened), before, "{case}: reopened");
+    }
+}
+
+#[test]
+fn a_tagged_path_whose_type_is_deleted_keeps_its_element() {
+    let mut s = session();
+    let id = s.execute("line.create", &json!({"a": [72, 72], "b": [400, 72]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("type.onPath", &json!({"id": id, "text": "Along the path"})).unwrap();
+    s.execute("xml.tag", &json!({"tag": "Story", "ids": [id]})).unwrap();
+    wrap_with_attribute(&mut s, id);
+    let before = outline(&s.doc().unwrap().doc);
+    s.execute("type.pathOptions", &json!({"id": id, "delete": true})).unwrap();
+    assert_eq!(outline(&s.doc().unwrap().doc), before);
+}
+
+/// The element stays with a story that another frame still shows.
+#[test]
+fn replacing_one_frame_of_a_threaded_story_leaves_the_element_to_the_story() {
+    let mut s = session();
+    let id = tagged(&mut s, 72.0, "Story", "Text");
+    wrap_with_attribute(&mut s, id);
+    let next = s.execute("text.thread", &json!({"from": id, "rect": [72, 400, 400, 440]})).unwrap()["to"].as_u64().unwrap();
+    let element = |s: &Session| outline(&s.doc().unwrap().doc).into_iter().find(|(.., attrs)| !attrs.is_empty()).unwrap();
+    let before = element(&s);
+    s.execute("math.insert", &json!({"latex": "x^2", "id": id})).unwrap();
+    let after = element(&s);
+    assert_eq!((after.0, after.1), (before.0, before.1), "the same element in the same place");
+    assert_eq!((before.3, after.3), (Some(ItemId(id)), Some(ItemId(next))), "it shows the first frame of its story");
 }
 
 #[test]

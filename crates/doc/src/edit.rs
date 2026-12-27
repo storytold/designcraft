@@ -279,7 +279,9 @@ impl Document {
     }
 
     /// Remove an item (and its descendants) from the document. Text frames leave their threads;
-    /// stories that lose their last frame are deleted.
+    /// stories that lose their last frame are deleted. The stories shown by text frames anchored in
+    /// a deleted story are left to [`Document::fix_anchored_text_frames`], so a caller can put the
+    /// item and its story back.
     pub fn remove_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
         let removed = self.take_item(id)?;
         self.leave_threads(&removed)?;
@@ -288,23 +290,34 @@ impl Document {
 
     /// Put `content` into item `id` in place of what the item holds, which goes as
     /// [`Document::remove_item`] removes items: text frames (the item itself, or ones pasted into
-    /// it) leave their threads, and stories that lose their last frame are deleted.
+    /// it) leave their threads, and stories that lose their last frame are deleted. The text frames
+    /// anchored in a deleted story leave their threads the same way. A tagged text frame that was
+    /// the last of its story takes over the story's structure element, which keeps its place and
+    /// attributes.
     pub fn replace_content(&mut self, id: ItemId, content: Content) -> Result<()> {
         let it = self.item_mut(id).ok_or(DocError::NoItem(id))?;
         let before = it.clone();
         it.content = content;
-        self.leave_threads(&before)
+        if let Some(t) = before.text_frame()
+            && self.story(t.story).is_some_and(|st| st.frames.iter().all(|f| *f == id))
+        {
+            self.story_element_to_item(t.story, id);
+        }
+        let gone = self.leave_threads(&before)?;
+        self.leave_anchored_threads(gone);
+        Ok(())
     }
 
     /// Take the text frames of `removed` (the item and its descendants) out of their stories'
-    /// threads, and delete the stories left without a frame.
-    fn leave_threads(&mut self, removed: &Item) -> Result<()> {
+    /// threads, and delete the stories left without a frame. Returns the deleted stories.
+    fn leave_threads(&mut self, removed: &Item) -> Result<Vec<Arc<Story>>> {
         let mut frames = Vec::new();
         removed.walk(&mut |i| {
             if let Some(t) = i.text_frame() {
                 frames.push((i.id, t.story));
             }
         });
+        let mut gone = Vec::new();
         for (fid, sid) in frames {
             let empty = {
                 let st = self.story_mut(sid).ok_or(DocError::NoStory(sid))?;
@@ -312,10 +325,10 @@ impl Document {
                 st.frames.is_empty()
             };
             if empty {
-                self.stories.remove(&sid);
+                gone.extend(self.stories.remove(&sid));
             }
         }
-        Ok(())
+        Ok(gone)
     }
 
     /// The column direction a new story starts with: right to left in a document whose binding is
