@@ -8004,6 +8004,43 @@ fn paragraph_rules_have_a_type_a_gap_colour_and_keep_in_frame() {
     assert!((rule.y0 - 50.0).abs() < 1e-6, "kept at the frame's top, in the inset: {rule:?}");
 }
 
+/// Vertical justification moves a paragraph's rules with its lines: the rule above with the first
+/// line and the rule below with the last, each by its own line's move.
+#[test]
+fn paragraph_rules_follow_vertical_justification() {
+    use designcraft_doc::{Rule, StrokeType, VerticalJustification};
+    let rule = |offset: f64, kind: StrokeType| Some(Rule { on: true, weight: 2.0, offset, kind, ..Default::default() });
+    for columns in [1, 2] {
+        for vj in [VerticalJustification::Top, VerticalJustification::Center, VerticalJustification::Bottom, VerticalJustification::Justify] {
+            let (mut d, sid, fid) = doc_with(&format!("Title\n{LOREM}\nEnd"), Rect::new(0.0, 0.0, 400.0, 300.0), ParaAttrs::default());
+            let options = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+            options.vertical_justification = vj;
+            options.columns = columns;
+            for p in &mut d.story_mut(sid).unwrap().paras {
+                p.para.rule_above = rule(14.0, StrokeType::Solid);
+                p.para.rule_below = rule(5.0, StrokeType::Wavy);
+            }
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let ft = cs.frame(fid).unwrap();
+            assert_eq!(ft.decos.len(), 6, "{vj:?}");
+            for deco in &ft.decos {
+                let of: Vec<&Line> = ft.lines.iter().filter(|l| deco.paras.as_ref().unwrap().contains(&l.para)).collect();
+                let (from_line, offset) = match deco.role {
+                    DecoRole::RuleAbove => (of[0].baseline - deco.rect.y1, 14.0),
+                    _ => (deco.rect.y0 - of[of.len() - 1].baseline, 5.0),
+                };
+                assert!((from_line - offset).abs() < 1e-6, "{vj:?}, {columns} columns, {:?}: {from_line}", deco.role);
+                if let Some(path) = &deco.path {
+                    let drawn = designcraft_geom::Shape::bounding_box(path);
+                    assert!(drawn.y0 >= deco.rect.y0 - 1.0 && drawn.y1 <= deco.rect.y1 + 1.0, "{vj:?}: {drawn:?} in {:?}", deco.rect);
+                }
+            }
+            let moved = ft.lines[ft.lines.len() - 1].baseline;
+            assert!(vj == VerticalJustification::Top || moved > 100.0, "{vj:?} moves the lines: {moved}");
+        }
+    }
+}
+
 /// A rule in Text Color takes the colour of the paragraph's text: the first character's for the
 /// rule above, the last character's for the rule below. A swatch colour is used as is.
 #[test]

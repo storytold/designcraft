@@ -4966,7 +4966,18 @@ fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
         } else {
             marks.get_or_insert_with(|| story.text.match_indices(designcraft_doc::OBJECT_MARK).map(|(i, _)| i).collect())
         };
+        let baselines: Vec<f64> = if ft.decos.is_empty() { Vec::new() } else { ft.lines.iter().map(|l| l.baseline).collect() };
         vertical_justify(ft, f, spanned, &doc.footnote_options, grid_paras, anchors);
+        // Paragraph rules follow their lines; shading and borders are drawn below, once the lines
+        // are in place.
+        let shift: Vec<f64> = ft.lines.iter().zip(&baselines).map(|(l, b)| l.baseline - b).collect();
+        if shift.iter().any(|dy| *dy != 0.0) {
+            for d in &mut ft.decos {
+                if let Some(spread) = d.paras.as_ref().and_then(|paras| table::Spread::of(&ft.lines, &shift, paras)) {
+                    spread.apply(d);
+                }
+            }
+        }
         for (t, b) in ft.tables.iter_mut().zip(before) {
             let now = ft.lines.get(t.line).map_or(b, |l| l.baseline);
             t.shift(now - b);
