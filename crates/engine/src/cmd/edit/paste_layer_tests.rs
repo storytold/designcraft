@@ -147,6 +147,34 @@ fn objects_pasted_into_a_frame_or_text_take_its_layer() {
     assert!(on.len() > 1 && on.iter().all(|l| *l == middle), "{on:?}");
 }
 
+/// The frame the text is pasted into can be anchored itself, and the pasted text can hold a group with a text frame that
+/// has objects of its own.
+#[test]
+fn a_group_pasted_into_the_text_of_an_anchored_frame_takes_its_layer() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let text = run(&mut s, "frame.create", json!({"rect": [300, 40, 400, 80], "content": "text", "text": "In a group"}));
+    anchor_box_in_box(&mut s, json!({"story": text["story"], "pos": 2}));
+    let beside = id(&run(&mut s, "frame.create", json!({"rect": [410, 40, 430, 80]})));
+    let group = id(&run(&mut s, "object.group", json!({"ids": [id(&text), beside]})));
+    let source = run(&mut s, "frame.create", json!({"rect": [40, 40, 240, 240], "content": "text", "text": "Words"}));
+    run(&mut s, "anchored.insert", json!({"ids": [group], "story": source["story"], "pos": 2}));
+    run(&mut s, "text.select", json!({"story": source["story"], "anchor": 0, "focus": 6}));
+    run(&mut s, "edit.copy", json!({}));
+
+    let middle = locked_below(&mut s);
+    let host = run(&mut s, "frame.create", json!({"rect": [0, 0, 150, 100], "content": "text", "text": "Host"}));
+    let around = run(&mut s, "frame.create", json!({"rect": [40, 300, 300, 500], "content": "text", "text": "Around"}));
+    run(&mut s, "anchored.insert", json!({"ids": [id(&host)], "story": around["story"], "pos": 3}));
+    let top = doc(&s).layers[0].id;
+    run(&mut s, "layer.activate", json!({"id": top.0}));
+    run(&mut s, "text.select", json!({"story": host["story"], "anchor": 2, "focus": 2}));
+    run(&mut s, "edit.paste", json!({}));
+    let on = layers(&s, &json!({"ids": [id(&around)]}));
+    assert_eq!(on.len(), 7, "both frames, the group, its two members, the frame anchored in one and the one in it");
+    assert!(on.iter().all(|l| *l == middle), "{on:?}");
+}
+
 #[test]
 fn a_placed_snippet_and_a_placed_page_go_to_the_active_layer() {
     let mut s = Session::new();

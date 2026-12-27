@@ -3260,6 +3260,7 @@ pub(crate) fn put_new_on_layers(d: &mut Document, cache: &designcraft_compose::C
     // story follows its frames, so all of them get their layers first.
     let mut plan: HashMap<StoryId, HashSet<ItemId>> = HashMap::new();
     let mut waits: HashMap<StoryId, usize> = HashMap::new();
+    let mut known = FrameLayers::default();
     let mut open = vec![story];
     while let Some(sid) = open.pop() {
         if plan.contains_key(&sid) {
@@ -3272,6 +3273,7 @@ pub(crate) fn put_new_on_layers(d: &mut Document, cache: &designcraft_compose::C
                     new.insert(it.id);
                     it.walk(&mut |i| {
                         if let Some(tf) = i.text_frame() {
+                            known.objects.insert(i.id, it.id);
                             *waits.entry(tf.story).or_default() += 1;
                             open.push(tf.story);
                         }
@@ -3285,7 +3287,7 @@ pub(crate) fn put_new_on_layers(d: &mut Document, cache: &designcraft_compose::C
     while let Some(sid) = open.pop() {
         let Some(new) = plan.remove(&sid).filter(|new| !new.is_empty()) else { continue };
         let mut shown = Vec::new();
-        put_on_layers_of_frames(d, cache, sid, &new, &mut shown);
+        put_on_layers_of_frames(d, cache, sid, &new, &mut known, &mut shown);
         for inner in shown {
             let left = waits.entry(inner).or_default();
             *left = left.saturating_sub(1);
@@ -3296,11 +3298,43 @@ pub(crate) fn put_new_on_layers(d: &mut Document, cache: &designcraft_compose::C
     }
 }
 
+/// The layers of text frames while [`put_new_on_layers`] works. Looking up an anchored frame in the document walks all
+/// its anchored items, which a paste of many frames would do for each.
+#[derive(Default)]
+struct FrameLayers {
+    /// The new object that each new text frame is, or is in.
+    objects: HashMap<ItemId, ItemId>,
+    /// The layers the new objects got so far.
+    placed: HashMap<ItemId, designcraft_doc::LayerId>,
+    /// The layers of all anchored items, taken when the first frame needs them. Those that changed since are in `placed`.
+    anchored: Option<HashMap<ItemId, designcraft_doc::LayerId>>,
+}
+
+impl FrameLayers {
+    fn layer(&mut self, d: &Document, frame: ItemId) -> designcraft_doc::LayerId {
+        if let Some(layer) = self.objects.get(&frame).and_then(|object| self.placed.get(object)) {
+            return *layer;
+        }
+        if let Some(it) = d.item(frame) {
+            return it.layer;
+        }
+        let anchored = self.anchored.get_or_insert_with(|| d.anchored_items().into_iter().map(|(_, it)| (it.id, it.layer)).collect());
+        anchored.get(&frame).copied().unwrap_or_else(|| d.default_layer())
+    }
+}
+
 /// Put the objects `new` anchored in `story` on the layers of the frames that show them. `shown` takes the stories of the
 /// text frames in them.
-fn put_on_layers_of_frames(d: &mut Document, cache: &designcraft_compose::Cache, story: StoryId, new: &HashSet<ItemId>, shown: &mut Vec<StoryId>) {
+fn put_on_layers_of_frames(
+    d: &mut Document,
+    cache: &designcraft_compose::Cache,
+    story: StoryId,
+    new: &HashSet<ItemId>,
+    known: &mut FrameLayers,
+    shown: &mut Vec<StoryId>,
+) {
     let Some(st) = d.story(story) else { return };
-    let frames: HashMap<ItemId, designcraft_doc::LayerId> = st.frames.iter().map(|f| (*f, frame_layer(d, Some(*f)))).collect();
+    let frames: HashMap<ItemId, designcraft_doc::LayerId> = st.frames.iter().map(|f| (*f, known.layer(d, *f))).collect();
     let last = st.frames.last().and_then(|f| frames.get(f)).copied().unwrap_or_else(|| d.default_layer());
     let mut layers: HashMap<ItemId, designcraft_doc::LayerId> = new.iter().map(|id| (*id, last)).collect();
     // Most stories are on one layer: these need no layout.
@@ -3313,6 +3347,7 @@ fn put_on_layers_of_frames(d: &mut Document, cache: &designcraft_compose::Cache,
     if let Some(st) = d.story_mut(story) {
         put_objects_on_layers(st, &layers, 0, shown);
     }
+    known.placed.extend(layers);
 }
 
 /// Does `text` hold one of the objects `ids`, also in a cell or note?
@@ -3389,10 +3424,6 @@ impl Landed<'_> {
             }
         }
     }
-}
-
-fn frame_layer(d: &Document, frame: Option<ItemId>) -> designcraft_doc::LayerId {
-    frame.and_then(|id| d.item(id).or_else(|| d.anchored_item(id))).map_or_else(|| d.default_layer(), |it| it.layer)
 }
 
 /// `object.setLayer`: moves the objects, or the top-level groups of group members, to a layer.
