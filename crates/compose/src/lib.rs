@@ -3113,7 +3113,17 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
     let col_w = notes.area(&cols[cur.fi], cur.col).map_or(0.0, |r| r.width());
     let note_column = NoteColumn { frame_index: cur.fi, column_index: cur.col, width: col_w, frame: f };
     let reserve = notes.reserve(doc, note_column, &line_notes, opts);
-    let reserve = if cur.last_baseline.is_none() { notes.reserve(doc, note_column, &[], opts) } else { reserve };
+    let mut reserve = if cur.last_baseline.is_none() { notes.reserve(doc, note_column, &[], opts) } else { reserve };
+    // A spanning heading starts in the first column, but it must also clear notes
+    // in the other columns it covers.
+    if notes.active() && spans_columns(pp) && !doc.footnote_options.span_columns {
+        for (i, c) in cols[cur.fi].iter().enumerate() {
+            if i != cur.col && c.x0 < col.x1 && c.x1 > col.x0 {
+                let other = NoteColumn { column_index: i, width: c.width(), ..note_column };
+                reserve = reserve.max(notes.reserve(doc, other, &[], opts));
+            }
+        }
+    }
     // A line's text descenders may hang below the frame; an inline object on it may not. Only the
     // part of an inline object below the baseline counts, so an inline graphic as tall as its
     // frame sits on the bottom edge instead of oversetting the whole story (#2369). An above-line
@@ -3124,10 +3134,13 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         let below = if o.y_offset.is_some() { g.descent - g.shift.min(0.0) } else { 0.0 };
         Some(d.map_or(below, |d| d.max(below)))
     });
-    let fit_descent = if f.opts.path.is_some() || f.vertical || reserve > 0.0 { desc } else { object_descent.unwrap_or(0.0) };
+    let fit_descent = if f.opts.path.is_some() || f.vertical { desc } else { object_descent.unwrap_or(0.0) };
+    // A balancing trial shortens the text column, but footnotes still stack up from
+    // the frame bottom. Only the real note area needs clearance for text descenders.
+    let fits_at = |y: f64| y + fit_descent <= col.y1 + 0.01 && (reserve <= 0.0 || y + desc <= f.area.y1 - reserve + 0.01);
     // A text area with no height (insets that fill the frame) holds no line, even one whose first
     // baseline is on its top.
-    let fits = f.area.height() > 0.0 && baseline + fit_descent <= col.y1 - reserve + 0.01 && !capped;
+    let fits = f.area.height() > 0.0 && fits_at(baseline) && !capped;
     if !fits
         && !pp.hyph_across_column
         && line_no > col_first_line
@@ -3179,7 +3192,7 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         // line below the shortened column, though unpushed it fits there. (The pushed baseline
         // says nothing more: past the shortened bottom it is always set 1 pt below it.) A line
         // that doesn't fit for want of room moves on with its keep chain, as without balancing.
-        let trial_bottom_pushes = natural + fit_descent <= col.y1 - reserve + 0.01;
+        let trial_bottom_pushes = fits_at(natural);
         if action.is_some()
             && trial_bottom_pushes
             && trial.as_ref().is_some_and(|t| cur.in_band_trial(t.key))
