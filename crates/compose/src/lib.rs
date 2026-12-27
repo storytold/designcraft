@@ -2780,7 +2780,6 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
             baseline += cur.last_reference - reference;
         }
         let rule_floor = kept_rule_baseline(f, pp, line_no);
-        baseline = baseline.max(rule_floor);
         // A frame grid's first line, under an Ascent or Em Box Height first baseline, starts with
         // its own em box at the column top, so it goes on the first row whatever the face's
         // ascender (InDesign, observed black-box: Ascent sets as Em Box Height there).
@@ -2825,7 +2824,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         .filter(|b| b.is_finite());
         // A step so small that the column holds more steps than an f64 can count is no grid: the
         // line is placed as it is without one.
-        let countable = |g_start: f64, inc: f64| [baseline, col.y0, col.y1].iter().all(|y| ((y - g_start) / inc).is_finite());
+        let countable = |g_start: f64, inc: f64| [baseline, rule_floor.max(col.y0), col.y0, col.y1].iter().all(|y| ((y - g_start) / inc).is_finite());
         let aligned = pp.grid_align == GridAlign::AllLines || (pp.grid_align == GridAlign::FirstLineOnly && line_no == 0);
         // A frame grid's rows replace the baseline grid; its ICF references take the line's em box.
         let line_ref = if f.frame_grid.is_some() { grid::frame_line_reference(pp.grid_reference) } else { pp.grid_reference };
@@ -2917,6 +2916,10 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                     }
                 }
             }
+        } else {
+            // Without a grid the rule's room is the line's own; on a grid `grid::Band::floor` keeps
+            // it, so a line whose rule fits stays on its grid line.
+            baseline = baseline.max(rule_floor);
         }
         let on_grid = baseline;
         natural = baseline;
@@ -6174,14 +6177,16 @@ impl Cursor {
 
 /// The highest baseline of a paragraph's line `line_no` that leaves its rule above in the frame
 /// (Keep In Frame): the rule keeps its offset from the first line, which moves down for it, as in
-/// InDesign. The frame's top counts, not the text area's below the top inset. Text on a path has
+/// InDesign. The frame's top counts, not the text area's below the top inset (a vertical
+/// frame's right edge, not the text area's inside the right inset). Text on a path has
 /// no frame to keep the rule in.
 fn kept_rule_baseline(f: &FrameSpec, pp: &ParaProps, line_no: usize) -> f64 {
     let r = &pp.rule_above;
     if line_no > 0 || !r.on || !r.keep_in_frame || f.opts.path.is_some() {
         return f64::NEG_INFINITY;
     }
-    let top = f.area.y0 - if f.vertical { 0.0 } else { f.opts.inset[0] };
+    // A vertical frame's turned box starts at the text area's right edge: the frame's is the right inset further out.
+    let top = f.area.y0 - if f.vertical { f.opts.inset[3] } else { f.opts.inset[0] };
     Some(top + r.weight + r.offset).filter(|y| y.is_finite()).unwrap_or(f64::NEG_INFINITY)
 }
 

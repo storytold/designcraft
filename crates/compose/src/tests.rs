@@ -8105,6 +8105,23 @@ fn a_rule_kept_in_the_frame_moves_only_the_paragraphs_first_line() {
     assert!(set(500.0).lines.is_empty());
 }
 
+/// A vertical frame's room for a kept rule is up to the frame's right edge: the right inset counts.
+#[test]
+fn a_rule_kept_in_a_vertical_frame_counts_the_right_inset() {
+    use designcraft_doc::Rule;
+    let first = |keep: bool, inset: f64| {
+        let r = Rule { on: true, weight: 2.0, offset: 18.0, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) =
+            doc_with("Vertical words", Rect::new(0.0, 0.0, 200.0, 200.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        d.story_mut(sid).unwrap().vertical = true;
+        d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.inset = [0.0, 0.0, 0.0, inset];
+        compose_story(&d, sid, &ComposeOptions::default()).frame(fid).unwrap().lines[0].baseline
+    };
+    // The inset leaves the rule room: nothing moves. Without it the text moves down.
+    assert_eq!(first(true, 30.0), first(false, 30.0));
+    assert!(first(true, 0.0) > first(false, 0.0) + 1.0);
+}
+
 /// Beside a wrap object, the text a kept rule moved down breaks like text that starts there.
 #[test]
 fn text_moved_down_by_a_kept_rule_breaks_like_text_that_starts_there() {

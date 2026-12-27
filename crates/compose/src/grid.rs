@@ -179,6 +179,9 @@ mod tests {
         assert_eq!(place((0.0, 12.0), Reference::EmCenter, fixed).0, 54.0);
         // But not above the floor, which its reference point keeps to: the second of the two lines.
         assert_eq!(place((0.0, 12.0), Reference::Baseline, Band { floor: 70.0, ..fixed }), (72.0, 84.0));
+        // The floor is no natural position: the last of two lines, held 12 pt below the first,
+        // takes the first grid line from which it reaches the floor, not the one below it.
+        assert_eq!(place((0.0, 12.0), Reference::Baseline, Band { natural: 12.0, floor: 20.0, ..two }), (24.0, 36.0));
         // A block of two lines 14 pt apart in three grid lines: centred in the room left.
         let block = Band { lines: lines_for(14.0, 12.0, 3), span: 14.0, ..band };
         assert_eq!(block.lines, 3);
