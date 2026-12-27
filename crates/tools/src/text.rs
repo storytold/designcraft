@@ -549,17 +549,18 @@ fn clip_segment(a: Point, b: Point, k: Rect) -> Option<(Point, Point)> {
 /// space, with the clip of a nested table's cell; `None` when `pos` isn't composed (overset).
 fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<TextSeg> {
     let cs = cx.cache.get(cx.doc, ts.story, None);
+    let side = cx.selection.text_variable_side().filter(|_| pos == ts.focus);
     // A cell's caret runs across its line, which turned text turns with it.
     if let Some(c) = ts.cell.filter(|c| c.footnote_id().is_none()) {
         let f = compose::find_cell_placed(&cs, c.table, c.row, c.col)?;
         let m = text_canvas_xf(cx, cs.frames.get(f.frame)?.frame)?;
-        let (top, bottom) = f.cell.caret_line(pos);
+        let (top, bottom) = f.cell.caret_line_with_variable_side(pos, side);
         // A cell of a nested table shows only inside its container cells.
         return Some(TextSeg { a: f.xf * top, b: f.xf * bottom, m, clip: f.clip });
     }
     let (fi, x, bl, asc, desc) = match ts.cell {
-        Some(c) => compose::note_caret(&cs, c.footnote_id()?, pos)?,
-        None => compose::caret(&cs, pos)?,
+        Some(c) => compose::note_caret_with_variable_side(&cs, c.footnote_id()?, pos, side)?,
+        None => compose::caret_with_variable_side(&cs, pos, side)?,
     };
     let ft = cs.frames.get(fi)?;
     let m = text_canvas_xf(cx, ft.frame)?;
