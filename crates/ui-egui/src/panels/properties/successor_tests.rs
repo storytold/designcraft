@@ -1532,6 +1532,42 @@ fn transform_flips_and_rotates_from_properties() {
     );
 }
 
+#[test]
+fn properties_rounds_a_placed_pdf_scale_only_for_display() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("file.new", json!({})).unwrap();
+    // The PDF is generated in memory by exporting the blank document before adding the frame.
+    let pdf = app.run("file.exportPdf", json!({})).unwrap()["base64"].clone();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 272]})).unwrap()["id"].clone();
+    app.run("file.place", json!({"base64": pdf, "name": "scale.pdf", "frame": id})).unwrap();
+    app.run("selection.set", json!({"ids": [id], "content": true})).unwrap();
+    let mut h = panel(app);
+    let (i18n, _) = craft_i18n::I18n::from_owned([], &[]);
+    i18n.set_region(&craft_i18n::Region::from_tag("de-DE"), craft_i18n::Digits::Locale);
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "designcraft", name: "DesignCraft", version: "0" })
+        .i18n(std::sync::Arc::new(i18n))
+        .build();
+    let input = h.state().frame_input().host(std::sync::Arc::new(host));
+    craft_ui_widgets::runtime::frame::set_input(&h.ctx, input);
+    h.run_steps(2);
+    let name = "Scale Y Percentage";
+    let before = h.state_mut().run("transform.info", json!({})).unwrap();
+    press_more_below(&mut h, "Transform");
+    let at = named_field(&h, name).rect();
+    // Rounding to four decimals before formatting would incorrectly display 69.568%.
+    type_in_field(&mut h, at, "69,56749%");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+
+    let shown = named_field(&h, name).value().unwrap();
+    assert_eq!(shown, "69,567%");
+    let after = h.state_mut().run("transform.info", json!({})).unwrap();
+    let scale = after["scaleY"].as_f64().unwrap();
+    assert!((scale - 69.56749).abs() < 1e-9, "the PDF scale is {scale}%");
+    assert!((after["scaleX"].as_f64().unwrap() - before["scaleX"].as_f64().unwrap()).abs() < 1e-9);
+}
+
 /// The vertical extent of Properties › Text Frame: from its heading (the last "Text Frame" label;
 /// the selection band above may say "Text Frame" too) to the Quick Actions heading.
 fn text_frame_band(h: &Harness<'_, DesignApp>) -> (f32, f32) {

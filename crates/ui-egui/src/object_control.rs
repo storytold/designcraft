@@ -255,6 +255,8 @@ pub(crate) mod framework {
         });
         separator(ui);
         let transform = if selected { app.session.execute("transform.info", &json!({})).ok() } else { None };
+        let placement = app.session.active().is_some_and(|d| d.selection.content) && transform.as_ref().is_some_and(|v| v.get("content").is_some());
+        let scale_quantity = if placement { Quantity::PlacementScale } else { Quantity::Percent };
         let get = |key: &str| transform.as_ref().and_then(|v| v.get(key)).and_then(Value::as_f64);
         group(ui, "transform", 214.0, |ui, rect| {
             let constrain = link(ui, rect, 102.0, "ctl_constrain_scale", &tr("Constrain proportions"));
@@ -262,7 +264,7 @@ pub(crate) mod framework {
                 let scale_label = tr(if row == 0 { "Scale X Percentage" } else { "Scale Y Percentage" });
                 cell(ui, rect, 0.0, row, 16.0, selected, |ui, at| kit::icon(ui, at, "tool-scale", Some(scale_label.as_str()), selected));
                 if let Some(v) = cell(ui, rect, 20.0, row, 78.0, selected, |ui, at| {
-                    number(ui, at, scale, Number::new(&scale_label, get(scale), Quantity::Percent).enabled(selected).edit_target(object_target))
+                    number(ui, at, scale, Number::new(&scale_label, get(scale), scale_quantity).enabled(selected).edit_target(object_target))
                 }) {
                     let mut set = json!({scale: v, "ref": reference});
                     if constrain && let Some(old) = get(scale).filter(|v| v.abs() > 0.01) {

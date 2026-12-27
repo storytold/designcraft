@@ -54,6 +54,34 @@ fn control_bar_height_field_steps_the_selection_height() {
     assert!((after - before - 1.0).abs() < 1e-6, "the height spinner reaches transform.set: {before} -> {after}");
 }
 
+#[test]
+fn control_bar_keeps_a_fractional_scale_for_a_placed_image() {
+    let mut h = window(true, vec2(1440.0, 900.0));
+    let app = &mut h.state_mut().app;
+    let id = app.session.active().unwrap().selection.items[0];
+    // Generate the image in memory from solid pixels.
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    let base64 = designcraft_engine::cmd::base64_encode(&png);
+    app.run("file.place", json!({"base64": base64, "name": "scale.png", "frame": id.0})).unwrap();
+    app.run("selection.set", json!({"ids": [id.0], "content": true})).unwrap();
+    h.run_steps(3);
+
+    let name = "Scale X Percentage";
+    let at = field(&h, name).rect().center();
+    test_window::click_at(&mut h, at);
+    h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    h.event(egui::Event::Text("69.5%".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+
+    let shown = field(&h, name).value().unwrap();
+    assert_eq!(shown, "69.5%");
+    let scale = h.state_mut().app.run("transform.info", json!({})).unwrap()["scaleX"].as_f64().unwrap();
+    assert!((scale - 69.5).abs() < 1e-9, "the image scale is {scale}%");
+}
+
 /// Successor of `empty_selection_keeps_numeric_controls_inactive`: with nothing selected the Control bar's number fields are disabled,
 /// and a click on one does not attempt a transform.
 #[test]

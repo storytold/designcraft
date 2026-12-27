@@ -207,11 +207,15 @@ pub(crate) enum Quantity {
     Points,
     /// A percentage.
     Percent,
+    /// The scale of a placed graphic, with display precision independent of the edit.
+    PlacementScale,
     /// An angle in degrees.
     Degrees,
     /// A plain number written with at most `decimals` decimals (a count, tracking in 1/1000 em).
     Plain { decimals: usize },
 }
+
+pub(crate) const PLACEMENT_SCALE_DECIMALS: usize = 3;
 
 /// A number field: its name, value, quantity and limits.
 pub(crate) struct Number<'a> {
@@ -482,6 +486,9 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
         }
         Quantity::Points => NumberField::length(label.to_owned(), Bind::given(value), LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0)),
         Quantity::Percent => NumberField::new(label.to_owned(), Bind::given(value)).unit_kind(UnitKind::Percent),
+        Quantity::PlacementScale => {
+            NumberField::new(label.to_owned(), Bind::given(value)).unit_kind(UnitKind::Percent).display_max_decimals(PLACEMENT_SCALE_DECIMALS)
+        }
         Quantity::Degrees => NumberField::new(label.to_owned(), Bind::given(value)).unit_kind(UnitKind::Degrees),
         Quantity::Plain { decimals } => NumberField::new(label.to_owned(), Bind::given(value)).commit_decimals(decimals),
     };
@@ -543,6 +550,7 @@ fn preset_label(quantity: Quantity, v: f64) -> String {
         Quantity::Length(unit) => format_measure(v, unit),
         Quantity::Points => crate::widgets::NumKind::Points { decimals: 3 }.format(v),
         Quantity::Percent => crate::widgets::NumKind::Number { suffix: "%", decimals: 2 }.format(v),
+        Quantity::PlacementScale => crate::widgets::NumKind::Number { suffix: "%", decimals: PLACEMENT_SCALE_DECIMALS }.format(v),
         Quantity::Degrees => crate::widgets::NumKind::Number { suffix: "°", decimals: 2 }.format(v),
         Quantity::Plain { decimals } => crate::widgets::NumKind::Number { suffix: "", decimals }.format(v),
     }
