@@ -218,20 +218,33 @@ pub fn drop_frame(app: &DesignApp, screen: Option<Pos2>) -> Option<designcraft_d
     (!it.locked && it.path.encloses_area() && it.takes_graphic()).then_some(id)
 }
 
-/// Wheel, pinch and Alt/Ctrl/Cmd + wheel over the canvas: zoom at the pointer, else scroll.
+/// Wheel, pinch and Alt + wheel over the canvas: zoom at the pointer, else pan. egui folds
+/// Ctrl/Cmd + wheel (and Shift + wheel) into a sideways scroll before this runs, so Ctrl pans;
+/// only Alt and a pinch reach the zoom below.
 fn wheel_navigate(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, xf: &Xf) {
     let alt = wheel_alt(ui);
     if resp.hovered() {
-        let (scroll, zoom_delta, m, hover) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.pointer.hover_pos()));
+        let (scroll, zoom_delta, hover) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
         if let Some(hp) = hover {
+            let alt_zoom = |scroll: egui::Vec2| {
+                let speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
+                (speed * (scroll.x + scroll.y)).exp() as f64
+            };
             if zoom_delta != 1.0 {
                 zoom_at(app, hp, zoom_delta as f64);
-            } else if m.command && scroll.y != 0.0 {
-                zoom_at(app, hp, (1.0 + scroll.y as f64 * 0.003).clamp(0.5, 2.0));
+                // A Ctrl/Cmd pan or Alt zoom that is still smoothing has a residual on this frame
+                // too; egui has already taken it out of the wheel state, so apply it as that key means.
+                if scroll != egui::Vec2::ZERO {
+                    if alt {
+                        zoom_at(app, hp, alt_zoom(scroll));
+                    } else {
+                        pan(app, xf, scroll);
+                    }
+                }
             } else if alt && scroll != egui::Vec2::ZERO {
-                // Alt + wheel zooms by as much as Ctrl/Cmd + wheel, which egui turns into `zoom_delta`.
-                let speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
-                zoom_at(app, hp, (speed * (scroll.x + scroll.y)).exp() as f64);
+                // Alt + wheel is the wheel zoom; egui keeps Alt vertical, so a mouse wheel's delta
+                // is in scroll.y (and a sideways trackpad swipe is in scroll.x).
+                zoom_at(app, hp, alt_zoom(scroll));
             } else if scroll != egui::Vec2::ZERO
                 && let Some(v) = app.view_mut()
             {
