@@ -82,6 +82,9 @@ pub(crate) struct Exporter<'a> {
     pub clip: Rect,
     pub warnings: Vec<String>,
     drawing_items: Vec<designcraft_doc::ItemId>,
+    /// Spread-space bounds of linked embedded items drawn on this sheet, including repeated parent items.
+    embedded_links: HashMap<designcraft_doc::ItemId, Vec<Rect>>,
+    link_clips: Vec<BezPath>,
     images: HashMap<AssetId, Option<OrientedImage>>,
     /// Each asset's output bytes, read once per export (`None`: nothing to export, warned once).
     outputs: HashMap<AssetId, Option<Output>>,

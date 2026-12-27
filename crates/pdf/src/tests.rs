@@ -1648,6 +1648,159 @@ fn page_links(bytes: Vec<u8>) -> Vec<Vec<(String, Vec<f32>)>> {
         .collect()
 }
 
+#[test]
+fn anchored_link_covers_the_drawn_object_only_where_it_shows() {
+    use designcraft_doc::{AnchoredObject, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    let mut d = doc_with_text("Before after");
+    let host = d.spreads[0].items[0].id;
+    let story = d.item(host).unwrap().text_frame().unwrap().story;
+    let id = ItemId(d.alloc());
+    let rect = Rect::new(0.0, 0.0, 45.0, 18.0);
+    let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+    item.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    d.story_mut(story).unwrap().insert_object("Before ".len(), AnchoredObject::new(item, Default::default()));
+    let url = "https://example.com/inline";
+    d.hyperlinks.push(Hyperlink {
+        id: 1,
+        name: "Inline".into(),
+        source: HyperlinkSource::Item { id },
+        dest: HyperlinkDest::Url(url.into()),
+        visible: false,
+    });
+    d.check().unwrap();
+    let export = |d: &Document| export_pdf(d, &Cache::new(), &PdfOptions::default()).unwrap();
+    let bytes = export(&d);
+    let (_, paths) = drawn(&bytes);
+    let ink = paths.iter().find(|p| (p.width() - rect.width()).abs() < 0.01 && (p.height() - rect.height()).abs() < 0.01).expect("drawn box");
+    let links = page_links(bytes);
+    assert!(links[1].is_empty());
+    let [(uri, bounds)] = links[0].as_slice() else { panic!("expected one link over the box: {links:?}") };
+    assert_eq!(uri, url);
+    assert_eq!(bounds.len(), 4);
+    for (&actual, expected) in bounds.iter().zip([ink.x0, ink.y0, ink.x1, ink.y1]) {
+        assert!((f64::from(actual) - expected).abs() < 0.01, "{bounds:?} over {ink:?}");
+    }
+    d.item_mut(host).unwrap().hidden = true;
+    assert!(page_links(export(&d)).concat().is_empty(), "a hidden host leaves no clickable box");
+}
+
+#[test]
+fn anchored_link_on_a_group_uses_only_the_children_inside_the_frame() {
+    use designcraft_doc::{AnchoredObject, Content, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    use std::sync::Arc;
+    // The frame falls in the gap between two boxes until the right box moves partway in.
+    for angle in [0.0, std::f64::consts::FRAC_PI_4] {
+        for x in [50.0, 35.0] {
+            let mut d = doc_with_text("Before after");
+            let host = d.spreads[0].items[0].text_frame().unwrap().story;
+            let layer = d.default_layer();
+            let rect = |id, x0, x1| {
+                let mut item = Item::new(id, layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(x0, 0.0, x1, 18.0)));
+                item.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+                item
+            };
+            let mut frame = rect(ItemId(d.alloc()), 0.0, 45.0);
+            frame.xf = designcraft_geom::Affine::rotate(angle);
+            let id = ItemId(d.alloc());
+            let mut group = Item::new(id, layer, Shape::Group, Default::default());
+            let left = rect(ItemId(d.alloc()), -30.0, -5.0);
+            let right = rect(ItemId(d.alloc()), x, x + 20.0);
+            let mut hidden = rect(ItemId(d.alloc()), 5.0, 25.0);
+            hidden.hidden = true;
+            group.content = Content::Group { items: vec![Arc::new(left), Arc::new(hidden), Arc::new(right)] };
+            frame.content = Content::Group { items: vec![Arc::new(group)] };
+            d.story_mut(host).unwrap().insert_object("Before ".len(), AnchoredObject::new(frame, Default::default()));
+            let link = d.alloc();
+            d.hyperlinks.push(Hyperlink {
+                id: link,
+                name: "Group".into(),
+                source: HyperlinkSource::Item { id },
+                dest: HyperlinkDest::Url("https://example.com/group".into()),
+                visible: false,
+            });
+            d.check().unwrap();
+            let links = page_links(export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+            if x > 45.0 {
+                assert!(links.is_empty(), "only the gap between the boxes is in the frame: {links:?}");
+            } else {
+                let [(_, bounds)] = links.as_slice() else { panic!("expected one clipped group link: {links:?}") };
+                let width = (45.0 - x) * angle.cos() + 18.0 * angle.sin();
+                assert!((f64::from(bounds[2] - bounds[0]) - width).abs() < 0.01, "{bounds:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn anchored_link_stops_at_the_containing_frames_edge() {
+    use designcraft_doc::{AnchoredObject, Content, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    // In a tilted frame the off-frame child's bounding box still overlaps the frame's.
+    for (angle, width) in [(0.0, 10.0_f32), (std::f64::consts::FRAC_PI_4, 28.0 * std::f32::consts::FRAC_1_SQRT_2)] {
+        let mut d = doc_with_text("Before after");
+        let host = d.spreads[0].items[0].text_frame().unwrap().story;
+        let layer = d.default_layer();
+        let rect = |id, x0, x1| Item::new(id, layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(x0, 0.0, x1, 18.0)));
+        let mut frame = rect(ItemId(d.alloc()), 0.0, 45.0);
+        frame.xf = designcraft_geom::Affine::rotate(angle);
+        let mut items = Vec::new();
+        for (name, x) in [("partial", 35.0), ("outside", 46.0), ("bevel", 43.0)] {
+            let id = ItemId(d.alloc());
+            let mut child = rect(id, x, x + 20.0);
+            if name == "bevel" {
+                use designcraft_geom::corners::{CornerOptions, CornerShape};
+                // Only the upper left corner would reach the frame, and the bevel cuts it off.
+                child.xf = designcraft_geom::Affine::translate((0.0, 16.0));
+                child.corners = CornerOptions::uniform(CornerShape::Bevel, 8.0);
+            }
+            child.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+            items.push(std::sync::Arc::new(child));
+            let link = d.alloc();
+            d.hyperlinks.push(Hyperlink {
+                id: link,
+                name: name.into(),
+                source: HyperlinkSource::Item { id },
+                dest: HyperlinkDest::Url(format!("https://example.com/{name}")),
+                visible: false,
+            });
+        }
+        frame.content = Content::Group { items };
+        d.story_mut(host).unwrap().insert_object("Before ".len(), AnchoredObject::new(frame, Default::default()));
+        d.check().unwrap();
+        let links = page_links(export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+        let [(uri, bounds)] = links.as_slice() else { panic!("expected only the partially visible link: {links:?}") };
+        assert_eq!(uri, "https://example.com/partial");
+        assert!((bounds[2] - bounds[0] - width).abs() < 0.01);
+    }
+}
+
+#[test]
+fn anchored_link_destination_follows_the_embedded_text_frame() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource};
+    let mut d = doc_with_text("Jump");
+    let source = d.spreads[0].items[0].id;
+    let (_, host) =
+        d.add_text_frame(SpreadRef::Doc(1), Rect::new(36.0, 36.0, 576.0, 300.0), d.default_layer(), "Host", ParaFormat::default()).unwrap();
+    let inner = anchor_text_frame(&mut d, host, 0, "Chapter", 60.0);
+    let anchor = d.story_mut(inner).unwrap().insert_anchor(0, "Chapter");
+    d.hyperlinks.push(Hyperlink {
+        id: 1,
+        name: "Jump".into(),
+        source: HyperlinkSource::Item { id: source },
+        dest: HyperlinkDest::Anchor(anchor),
+        visible: false,
+    });
+    d.check().unwrap();
+    let cache = Cache::new();
+    let bytes = export_pdf(&d, &cache, &PdfOptions::default()).unwrap();
+    assert!(extract_text(&bytes)[1].contains("Chapter"));
+    assert_eq!(cache.xref_index(&d).page_index(anchor), Some(1));
+    let links = page_links(bytes);
+    assert_eq!(links[0].len(), 1);
+    assert!(links[1].is_empty());
+    let first_only = PdfOptions { pages: Some(vec![0]), ..Default::default() };
+    assert!(page_links(export_pdf(&d, &cache, &first_only).unwrap())[0].is_empty(), "the target page was left out");
+}
+
 /// A multi-state object draws only its active state, so only a link in that state goes into
 /// the PDF: a link in another state would be a clickable area over nothing (#2913 review).
 #[test]
