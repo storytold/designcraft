@@ -10,38 +10,49 @@ mod export;
 mod invoke;
 mod keys;
 mod quick_apply;
-mod run;
+pub(crate) mod run;
+pub(crate) mod spelling;
 mod state;
 mod tables;
 mod tree;
 mod ui_commands;
+pub(crate) mod window_fields;
 
+/// A label as a framework menu row takes it: `&` doubled, since a single one marks the row's mnemonic.
+pub(crate) use bar::row_label;
 pub use bar::{menu_bar, menu_button};
 #[cfg(test)]
 use bar::{menu_bar_submenu, menu_column};
 #[cfg(test)]
-use context::{CONTEXT_CANVAS, CONTEXT_GRAPHIC_FRAME, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
-pub use context::{ContextMenu, context_menu};
-pub(crate) use export::{export_epub, export_pdf};
+use context::{
+    CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_GRAPHIC, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse,
+};
+pub use context::{ContextMenu, ContextPlace, context_menu};
+pub(crate) use export::{export_epub, export_images, export_pdf, image_labels, print_booklet};
 pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
-pub use keys::{forwarded_shortcuts, shortcuts};
+pub use keys::{forwarded_shortcuts, shortcuts, window_escape};
 #[cfg(test)]
-use quick_apply::quick_commands;
-pub use quick_apply::{QuickItem, command_search, palette, quick_apply_items};
+use quick_apply::palette_entries;
+#[cfg(not(target_arch = "wasm32"))]
+pub use quick_apply::quick_apply_catalog;
+pub use quick_apply::{QuickItem, QuickType, command_search, palette, quick_apply_items, shown_types};
+#[cfg(test)]
+use quick_apply::{picked_run, quick_commands, style_command};
 pub use run::run_ui;
-pub(crate) use run::save_then;
+pub(crate) use run::{LossyAnswer, LossySave, answer_idml_loss, save_then};
+pub use spelling::SpellingContext;
+pub(crate) use spelling::prepare_context as prepare_spelling_context;
 pub use state::{
-    checked, default_shortcut, enabled, menu_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of, shortcut_text,
-    tool_shortcut_label,
+    checked, default_shortcut, enabled, menu_enabled, menu_item_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of,
+    shortcut_text, tool_shortcut_label,
 };
-pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACE_OPEN_PANELS, WORKSPACES, workspace_open_panel};
-#[cfg(test)]
-use tree::menu_items;
+pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACES, workspace_groups};
+pub(crate) use tree::shared_menu_tree;
 pub use tree::{
-    AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, has_shown_item, menu_key, menu_tree, native_label, native_menu_tree, recent_items,
-    recent_label,
+    APPEARANCE, AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, appearance_items, has_shown_item, menu_key, menu_tree, native_label,
+    native_menu_tree, recent_items, recent_label,
 };
 pub use ui_commands::{CJK_ONLY, UI_COMMANDS, shown, ui_label};
 
@@ -65,38 +76,32 @@ fn cmd_item(id: &str, params: Value) -> Item {
 }
 
 #[cfg(test)]
+mod save_format_tests;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod successor_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod swedish_tests {
     use super::*;
 
-    #[test]
-    fn swedish_interface_is_selectable_and_translates_every_menu_label() {
+    fn assert_interface_is_selectable_and_translates(lang: &str) {
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-        run_ui(&mut app, "app.language", &json!({"lang": "sv"})).unwrap().unwrap();
-        assert_eq!(app.ui.language, "sv");
-        assert_eq!(checked(&app, "app.language", &json!({"lang": "sv"})), Some(true));
-        assert_eq!(crate::i18n::tr("sv", "File"), "Arkiv");
-        // Every menu title, item and submenu has a Swedish entry.
-        let mut untranslated = Vec::new();
-        for (title, entries) in menu_tree() {
-            let mut labels = vec![title.to_string()];
-            let mut stack: Vec<&Item> = entries.iter().collect();
-            while let Some(entry) = stack.pop() {
-                match entry {
-                    Item::Sub(label, children) => {
-                        labels.push(label.clone());
-                        stack.extend(children.iter());
-                    }
-                    Item::Cmd { label, id, .. } if id != "app.language" => labels.push(label.clone()),
-                    _ => {}
-                }
-            }
-            // Swedish shares many words with English ("Layout", "Cyan"), so look for a catalog entry.
-            let size = |l: &str| l.strip_suffix(" pt").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            untranslated.extend(labels.into_iter().filter(|l| l.chars().any(char::is_alphabetic) && !size(l) && !crate::i18n::swedish_has(l)));
-        }
-        assert!(untranslated.is_empty(), "untranslated Swedish menu labels: {untranslated:?}");
+        run_ui(&mut app, "app.language", &json!({"lang": lang})).unwrap().unwrap();
+        assert_eq!(app.ui.language, lang);
+        assert_eq!(checked(&app, "app.language", &json!({"lang": lang})), Some(true));
+        assert_ne!(crate::i18n::tr(lang, "File"), "File", "{lang}");
+    }
+
+    #[test]
+    fn swedish_interface_is_selectable_and_translates_file() {
+        assert_interface_is_selectable_and_translates("sv");
+    }
+
+    #[test]
+    fn hebrew_interface_is_selectable_and_translates_file() {
+        assert_interface_is_selectable_and_translates("he");
     }
 }

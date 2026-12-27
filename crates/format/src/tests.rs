@@ -26,6 +26,7 @@ fn place(d: &mut Document, asset: AssetId, crop: f64) -> designcraft_doc::ItemId
     let id = ItemId(d.alloc());
     let mut it = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 50.0, 50.0)));
     it.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (1.0, 1.0),
@@ -36,6 +37,7 @@ fn place(d: &mut Document, asset: AssetId, crop: f64) -> designcraft_doc::ItemId
         crop: [crop; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     id
@@ -43,7 +45,7 @@ fn place(d: &mut Document, asset: AssetId, crop: f64) -> designcraft_doc::ItemId
 
 fn asset_entries(bytes: &[u8]) -> usize {
     let z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    z.file_names().filter(|n| n.starts_with("assets/")).count()
+    z.file_names().map(Result::unwrap).filter(|n| n.starts_with("assets/")).count()
 }
 
 /// Zip `d` the way files were saved with one asset per placement (nothing merged or pruned).
@@ -126,7 +128,7 @@ fn one_version_4_reader_keeps_both_explicit_all_on_and_graphic_layer_options() {
     let options = GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() };
     let set_options = |d: &mut Document, value: Option<GraphicLayerOptions>| {
         let Some(Content::Graphic(g)) = d.item_mut(layered).map(|it| &mut it.content) else { panic!("placed graphic") };
-        g.layer_options = value;
+        g.layer_options = value.map(Box::new);
     };
     set_options(&mut d, Some(options.clone()));
     d.item_mut(all_on).unwrap().pdf_layer_override = true;
@@ -138,7 +140,7 @@ fn one_version_4_reader_keeps_both_explicit_all_on_and_graphic_layer_options() {
     let reopened = load(&bytes).unwrap();
     let it = reopened.item(all_on).unwrap();
     assert!(it.pdf_layer_override && it.pdf_hidden_layers.is_empty(), "explicit all-on survives");
-    assert_eq!(reopened.item(layered).unwrap().graphic().unwrap().layer_options.as_ref(), Some(&options), "graphic layer options survive");
+    assert_eq!(reopened.item(layered).unwrap().graphic().unwrap().layer_options.as_deref(), Some(&options), "graphic layer options survive");
     assert_eq!(required_version(&reopened), 4);
     // Either feature alone needs version 4; dropping both restores the older requirement.
     set_options(&mut d, None);
@@ -211,7 +213,7 @@ fn one_place_picks_the_oldest_reader_that_keeps_the_document() {
     let id = place(&mut d, aid, 0.0);
     assert_eq!(required_version(&d), 3, "EPS sources alone keep the version 3 reader");
     let Some(Content::Graphic(g)) = d.item_mut(id).map(|it| &mut it.content) else { panic!("placed graphic") };
-    g.layer_options = Some(GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() });
+    g.layer_options = Some(Box::new(GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() }));
     assert_eq!(required_version(&d), 4, "retained graphic layer options need version 4 even with EPS");
     assert_eq!(required_version(&load(&save(&d).unwrap()).unwrap()), 4);
 }
@@ -239,6 +241,30 @@ fn save_v1(doc: &Document) -> Vec<u8> {
     z.start_file("document.json", zip::write::SimpleFileOptions::default()).unwrap();
     z.write_all(&serde_json::to_vec(doc).unwrap()).unwrap();
     z.finish().unwrap().into_inner()
+}
+
+#[test]
+fn older_native_document_without_anchored_style_options_still_loads() {
+    let mut d = Document::new(&NewDocument::default());
+    d.styles_mut().object.push(designcraft_doc::ObjectStyle {
+        name: "Legacy anchored style".into(),
+        anchored_options: Some(designcraft_doc::AnchoredObjectStyleOptions { enabled: Some(true), settings: Some(Default::default()) }),
+        ..Default::default()
+    });
+    let mut json = serde_json::to_value(&d).unwrap();
+    let object_styles = json["styles"]["object"].as_array_mut().unwrap();
+    let legacy_style = object_styles.iter_mut().find(|style| style["name"] == "Legacy anchored style").unwrap();
+    assert!(legacy_style.as_object_mut().unwrap().remove("anchoredOptions").is_some());
+
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    archive.start_file("meta.json", zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(br#"{"format":"designcraft","version":4}"#).unwrap();
+    archive.start_file("document.json", zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(&serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let opened = load(&archive.finish().unwrap().into_inner()).unwrap();
+    let style = opened.styles.object_style("Legacy anchored style").unwrap();
+    assert_eq!(style.anchored_options, None, "an older document defaults the added optional field");
 }
 
 fn para_style(name: &str, based_on: Option<&str>, keep_all_lines: Option<bool>) -> designcraft_doc::ParagraphStyle {
@@ -641,6 +667,7 @@ fn r7a_nullable_document(local_clear: bool, style_clear: bool) -> Document {
         para: if local_clear { clear_para } else { ParaAttrs::default() },
         chars: if local_clear { clear_chars } else { CharAttrs::default() },
         table: None,
+        caption_of: None,
     };
     // Pin legacy paragraph defaults so both formats isolate nullable overrides.
     for style in &mut d.styles_mut().paragraph {
@@ -786,6 +813,40 @@ fn too_many_entries_are_refused() {
     assert!(err.to_string().contains("entries"), "{err}");
 }
 
+#[test]
+fn toc_scope_legacy_defaults_native_roundtrip_and_required_version() {
+    use designcraft_doc::{Toc, TocEntry, TocScope};
+    let mut d = Document::new(&NewDocument::default());
+    let (_, story) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 400.0), d.default_layer(), "Contents", ParaFormat::default()).unwrap();
+    let legacy = json!({"story": story.0, "title": "Contents", "entries": [{"style": "Head", "level": 1}], "pageNumbers": true});
+    let toc: Toc = serde_json::from_value(legacy).unwrap();
+    assert_eq!(toc.scope, TocScope::CurrentDocument);
+    assert_eq!(toc.idml_include_book_documents, None);
+    assert!(serde_json::to_value(&toc).unwrap().get("idmlIncludeBookDocuments").is_none());
+    d.tocs = vec![toc];
+    let local = required_version(&d);
+    for scope in [TocScope::CurrentDocument, TocScope::EntireBook] {
+        d.tocs[0].scope = scope;
+        for preference in [None, Some(false), Some(true)] {
+            d.tocs[0].idml_include_book_documents = preference;
+            let version = required_version(&d);
+            // Readers without `tocs` see no table at all, so scope needs no newer reader.
+            assert_eq!(version, local, "a TOC's scope and IDML preference need no newer reader");
+            let bytes = save(&d).unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+            let mut meta = String::new();
+            zip.by_name("meta.json").unwrap().read_to_string(&mut meta).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&meta).unwrap()["version"], version);
+            let back = load(&bytes).unwrap();
+            assert_eq!(back.tocs, d.tocs);
+            assert_eq!(back.tocs[0].entries, [TocEntry::new("Head", 1)]);
+        }
+    }
+    d.tocs[0].scope = TocScope::CurrentDocument;
+    assert_eq!(required_version(&d), 2, "a local TOC does not require a new reader");
+}
+
 /// Every item id in `d` (spreads, parents, anchored), in walk order.
 fn all_item_ids(d: &Document) -> Vec<u64> {
     let mut ids = Vec::new();
@@ -888,6 +949,41 @@ fn duplicate_ids_at_the_top_of_the_range_do_not_overflow() {
     assert!(d.check().is_err());
 }
 
+/// #2364: a story whose thread names a frame the document no longer holds (deleted while the
+/// story kept its id) made the whole file refuse to open. It opens; the story keeps its text,
+/// unplaced, and the other stories are untouched.
+#[test]
+fn a_story_whose_frame_is_gone_opens_with_its_text_unplaced() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (gone, back_cover) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "Back Cover", ParaFormat::default()).unwrap();
+    let (kept, spine) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 210.0, 200.0, 400.0), lid, "Spine", ParaFormat::default()).unwrap();
+    // The frame leaves the spread, but its story still threads it.
+    Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id != gone);
+    assert!(d.check().is_err(), "the file's state");
+    let back = load(&save(&d).unwrap()).unwrap();
+    back.check().unwrap();
+    assert!(back.stories[&back_cover].frames.is_empty());
+    assert_eq!(back.stories[&back_cover].text, "Back Cover");
+    assert_eq!(back.stories[&spine].frames, vec![kept]);
+    assert_eq!(back.stories[&spine].text, "Spine");
+}
+
+/// A thread that names another story's frame drops it; that frame stays in its own story.
+#[test]
+fn a_frame_threaded_into_another_story_stays_with_its_own() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (a, sa) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "first", ParaFormat::default()).unwrap();
+    let (b, sb) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 210.0, 200.0, 400.0), lid, "second", ParaFormat::default()).unwrap();
+    d.story_mut(sa).unwrap().frames.push(b);
+    let back = load(&save(&d).unwrap()).unwrap();
+    back.check().unwrap();
+    assert_eq!(back.stories[&sa].frames, vec![a]);
+    assert_eq!(back.stories[&sb].frames, vec![b]);
+}
+
 fn zip_version(bytes: &[u8]) -> u32 {
     let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut s = String::new();
@@ -935,4 +1031,148 @@ fn embedded_documents_keep_their_older_version_and_version_5_loads() {
     assert_eq!(VERSION, 5);
     let loaded = load(&save(&d).unwrap()).unwrap();
     assert_eq!(loaded.assets.len(), d.assets.len());
+}
+
+/// A document nested deeper than the reader accepts is refused before anything is written,
+/// while a moderately nested one still saves and reopens.
+#[test]
+fn an_over_deep_document_is_refused_before_writing() {
+    use designcraft_doc::geom::shapes;
+    use designcraft_doc::{Content, Item, ItemId, Shape};
+    fn nested(depth: usize) -> Document {
+        let mut d = Document::new(&NewDocument::default());
+        let layer = d.default_layer();
+        let square = || shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0));
+        let mut item = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, square());
+        for _ in 0..depth {
+            let mut group = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, square());
+            group.content = Content::Group { items: vec![Arc::new(item)] };
+            item = group;
+        }
+        d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+        d
+    }
+
+    let shallow = nested(8);
+    load(&save(&shallow).expect("a moderately nested document saves")).expect("and reopens");
+
+    let deep = nested(64);
+    let mut out = Cursor::new(Vec::new());
+    match write(&mut out, &deep, None) {
+        Err(FormatError::Unsaveable(message)) => assert!(message.starts_with("the document would not reopen"), "{message}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(out.get_ref().is_empty(), "nothing is written before the refusal");
+}
+
+#[test]
+fn entire_book_toc_survives_duplicate_frame_ids_on_load() {
+    use designcraft_doc::{Toc, TocEntry, TocScope};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (first, source) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "Heading", ParaFormat::default()).unwrap();
+    let (_, toc_story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 210.0, 200.0, 400.0), lid, "Contents", ParaFormat::default()).unwrap();
+    d.tocs = vec![Toc {
+        story: toc_story,
+        scope: TocScope::EntireBook,
+        idml_include_book_documents: None,
+        style: None,
+        create_bookmarks: false,
+        entries: vec![TocEntry::new("Head", 1)],
+        title: "Contents".into(),
+        page_numbers: true,
+        title_style: None,
+    }];
+    set_item_id(&mut d, 1, first);
+    d.story_mut(toc_story).unwrap().frames[0] = first;
+    for bytes in [save(&d).unwrap(), serde_json::to_vec(&d).unwrap()] {
+        let back = load(&bytes).unwrap();
+        back.check().unwrap();
+        assert_eq!(back.tocs, d.tocs);
+        assert_eq!(back.stories[&source].frames, vec![first]);
+        let repaired = back.stories[&toc_story].frames[0];
+        assert_ne!(repaired, first);
+        assert_eq!(back.item(repaired).and_then(|i| i.text_frame()).map(|f| f.story), Some(toc_story));
+        let roundtrip = load(&save(&back).unwrap()).unwrap();
+        assert_eq!(roundtrip.tocs, back.tocs);
+        assert_eq!(roundtrip.stories[&toc_story].frames, vec![repaired]);
+    }
+}
+
+/// A button saved as one On Release action opens as one On Release or Tap action, and a save
+/// keeps the old field for older readers while the button fits it.
+#[test]
+fn legacy_buttons_open_on_release_or_tap_and_stay_readable_by_older_versions() {
+    use designcraft_doc::geom::shapes;
+    use designcraft_doc::{ActionEntry, Button, ButtonAction, ButtonEvent, EventActions, Item, ItemId, LegacyButtonAction, Shape, Zoom};
+    fn add(d: &mut Document, y: f64) -> ItemId {
+        let id = ItemId(d.alloc());
+        let it = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(72.0, y, 200.0, y + 40.0)));
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        id
+    }
+    let mut d = Document::new(&NewDocument::default());
+    let old = add(&mut d, 72.0);
+    let two = add(&mut d, 150.0);
+    d.item_mut(two).unwrap().button = Some(Button {
+        events: vec![EventActions {
+            event: ButtonEvent::ReleaseOrTap,
+            actions: vec![
+                ActionEntry::new(ButtonAction::GoToNextPage { zoom: Zoom::Inherit }),
+                ActionEntry::new(ButtonAction::GoToUrl { url: "https://example.com".into() }),
+            ],
+        }],
+    });
+    let mut v = serde_json::to_value(&d).unwrap();
+    item_json(&mut v, old.0).unwrap()["button"] = json!({"kind": "goToNextPage"});
+    let back = load(&serde_json::to_vec(&v).unwrap()).unwrap();
+    let migrated = back.item(old).unwrap();
+    assert_eq!(migrated.button, Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToNextPage { zoom: Zoom::Inherit })));
+    assert!(migrated.legacy_button.is_none());
+
+    let saved = save(&back).unwrap();
+    let mut json = String::new();
+    zip::ZipArchive::new(Cursor::new(&saved)).unwrap().by_name("document.json").unwrap().read_to_string(&mut json).unwrap();
+    let mut saved_v: Value = serde_json::from_str(&json).unwrap();
+    let old_field = item_json(&mut saved_v, old.0).unwrap().get("button").cloned().expect("a single action keeps the old field");
+    assert_eq!(serde_json::from_value::<LegacyButtonAction>(old_field).unwrap(), LegacyButtonAction::GoToNextPage);
+    assert!(item_json(&mut saved_v, two.0).unwrap().get("button").is_none(), "two actions don't fit the old field");
+    let again = load(&saved).unwrap();
+    assert_eq!(again.item(old).unwrap().button, migrated.button);
+    assert_eq!(again.item(two).unwrap().button, d.item(two).unwrap().button);
+}
+
+#[test]
+fn fill_text_and_graphic_levels_survive_a_save_and_need_no_newer_reader() {
+    use designcraft_doc::color::BlendMode;
+    use designcraft_doc::{Content, Item};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (text, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "levels", ParaFormat::default()).unwrap();
+    let aid = png_asset(&mut d, &[1, 2, 3, 4]);
+    let pic = place(&mut d, aid, 0.0);
+    let plain = save(&d).unwrap();
+    let plain_doc = load(&plain).unwrap();
+    assert!(plain_doc.item(text).is_some_and(|it| !it.involves_transparency()), "a file without level keys opens with default levels");
+    let item_json = serde_json::to_value(plain_doc.item(text).unwrap()).unwrap();
+    let graphic_json = serde_json::to_value(plain_doc.item(pic).unwrap().graphic().unwrap()).unwrap();
+    assert!(item_json.get("levels").is_none() && graphic_json.get("transparency").is_none(), "default levels write no keys");
+    let before = required_version(&d);
+
+    let it = d.item_mut(text).unwrap();
+    it.levels.fill.opacity = 0.4;
+    it.levels.text.blend = BlendMode::Multiply;
+    let it = d.item_mut(pic).unwrap();
+    it.levels.stroke.opacity = 0.7;
+    if let Content::Graphic(g) = &mut it.content {
+        g.transparency.effects.drop_shadow.on = true;
+    }
+    assert!(Item::involves_transparency(d.item(pic).unwrap()));
+    assert_eq!(required_version(&d), before, "older readers ignore the level keys, so no newer format is required");
+
+    let back = load(&save(&d).unwrap()).unwrap();
+    for id in [text, pic] {
+        assert_eq!(back.item(id).unwrap().levels, d.item(id).unwrap().levels);
+    }
+    assert_eq!(back.item(pic).unwrap().graphic().unwrap().transparency, d.item(pic).unwrap().graphic().unwrap().transparency);
 }

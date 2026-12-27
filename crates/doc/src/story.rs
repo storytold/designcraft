@@ -105,11 +105,15 @@ pub struct ParaFormat {
     /// The table anchored in this paragraph (key into [`Story::tables`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<u64>,
+    /// The table (key into [`Story::tables`]) this paragraph is a caption of. Valid only while the paragraph is
+    /// in the contiguous run beside that table's anchor paragraph; `fix_tables` clears it otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_of: Option<u64>,
 }
 
 impl Default for ParaFormat {
     fn default() -> Self {
-        ParaFormat { style: BASIC_PARAGRAPH.into(), para: ParaAttrs::default(), chars: CharAttrs::default(), table: None }
+        ParaFormat { style: BASIC_PARAGRAPH.into(), para: ParaAttrs::default(), chars: CharAttrs::default(), table: None, caption_of: None }
     }
 }
 
@@ -157,6 +161,10 @@ pub struct Story {
     /// Story ▸ Optical Margin Alignment.
     #[serde(default, skip_serializing_if = "OpticalMargin::is_default")]
     pub optical_margin: OpticalMargin,
+    /// The story is a frame grid: its frames show this grid of character cells, and its
+    /// grid-aligned paragraphs set their lines on the grid's rows ([`crate::framegrid`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_grid: Option<crate::FrameGrid>,
     /// Bumped on every edit (composition cache key).
     #[serde(default)]
     pub rev: u64,
@@ -244,9 +252,13 @@ pub struct TextFileLink {
     /// source: while size and time are unchanged, the Links panel doesn't read the file.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub mtime: i64,
-    /// Imported style name → document style (`styleMap`), including the names Auto Rename chose.
+    /// Imported style name → document style (`styleMap`), including the names Auto Rename chose: for paragraph styles,
+    /// and for character styles too while `char_style_map` is absent. Read it through [`Self::mapped`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub style_map: BTreeMap<String, String>,
+    /// The same for character styles, when it differs from the paragraph styles' map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_style_map: Option<BTreeMap<String, String>>,
     /// `styleConflicts`: useExisting, redefine or autoRename.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style_conflicts: String,
@@ -256,6 +268,143 @@ pub struct TextFileLink {
     /// was edited in the layout (an update replaces those edits).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub story_hash: String,
+    /// The Spreadsheet Import Options a spreadsheet was placed with (absent for other files and
+    /// for links made before they existed, which update with the defaults). Boxed: stories sit
+    /// on the stack of recursive importers, and the options would make every one larger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<Box<SheetImport>>,
+    /// The id of the story's table a spreadsheet became, which Update Link of a table placed
+    /// Formatted on First Import writes into. Absent for other files and for links made before
+    /// it was kept, which refresh the story's first table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<u64>,
+}
+
+impl TextFileLink {
+    /// Imported paragraph (or `character`) style name → document style. An entry counts only while the document has a
+    /// style of that kind under the name: one map can hold both kinds' names.
+    pub fn mapped(&self, character: bool) -> &BTreeMap<String, String> {
+        self.char_style_map.as_ref().filter(|_| character).unwrap_or(&self.style_map)
+    }
+
+    /// Keep `para` and `chars` as the two kinds' maps, stored as one while they are equal.
+    pub fn set_mapped(&mut self, para: BTreeMap<String, String>, chars: BTreeMap<String, String>) {
+        self.char_style_map = (chars != para).then_some(chars);
+        self.style_map = para;
+    }
+}
+
+/// Spreadsheet Import Options: which cells of a workbook File › Place brings in and how. The
+/// defaults give one plain table of the first worksheet's used range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SheetImport {
+    /// A worksheet by its exact name; `None`: the first worksheet in workbook order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// `A1:G15`, `B3` or a range name; `None`: the sheet's used range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// Hidden rows and columns come along.
+    pub hidden: bool,
+    pub table: SheetTable,
+    /// The table style of an unformatted table; `None`: [Basic Table].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_style: Option<String>,
+    pub align: SheetAlign,
+    /// Pictures in or over cells become graphic cells.
+    pub pictures: bool,
+    /// Numbers shown in General form keep at most this many fraction digits (0 to 15).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
+    /// Straight quotes in text cells become typographer's quotes.
+    pub quotes: bool,
+}
+
+impl Default for SheetImport {
+    fn default() -> Self {
+        SheetImport {
+            sheet: None,
+            range: None,
+            hidden: true,
+            table: SheetTable::default(),
+            table_style: None,
+            align: SheetAlign::default(),
+            pictures: false,
+            decimals: None,
+            quotes: false,
+        }
+    }
+}
+
+impl SheetImport {
+    /// The largest `decimals`.
+    pub const MAX_DECIMALS: u8 = 15;
+}
+
+/// How a placed worksheet lands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SheetTable {
+    /// A table with the spreadsheet's fills, fonts, alignment, borders and sizes.
+    Formatted,
+    /// A plain table with a table style.
+    #[default]
+    Unformatted,
+    /// No table: one paragraph per row, cells joined by tabs.
+    TabbedText,
+    /// Formatted when placed; Update Link changes only the cell texts.
+    FormattedOnce,
+}
+
+impl SheetTable {
+    pub const ALL: [SheetTable; 4] = [SheetTable::Formatted, SheetTable::Unformatted, SheetTable::TabbedText, SheetTable::FormattedOnce];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SheetTable::Formatted => "formatted",
+            SheetTable::Unformatted => "unformatted",
+            SheetTable::TabbedText => "tabbedText",
+            SheetTable::FormattedOnce => "formattedOnce",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == s)
+    }
+
+    /// Does the table carry the spreadsheet's cell formatting?
+    pub fn formatted(self) -> bool {
+        matches!(self, SheetTable::Formatted | SheetTable::FormattedOnce)
+    }
+}
+
+/// The horizontal alignment of placed cells: the spreadsheet's own, or one for every cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SheetAlign {
+    #[default]
+    Current,
+    Left,
+    Center,
+    Right,
+}
+
+impl SheetAlign {
+    pub const ALL: [SheetAlign; 4] = [SheetAlign::Current, SheetAlign::Left, SheetAlign::Center, SheetAlign::Right];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SheetAlign::Current => "current",
+            SheetAlign::Left => "left",
+            SheetAlign::Center => "center",
+            SheetAlign::Right => "right",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.name() == s)
+    }
 }
 
 fn is_zero_i64(v: &i64) -> bool {
@@ -273,6 +422,7 @@ impl Story {
             direction: crate::TextDirection::LeftToRight,
             vertical: false,
             optical_margin: OpticalMargin::default(),
+            frame_grid: None,
             rev: 0,
             tables: BTreeMap::new(),
             notes: Vec::new(),
@@ -372,6 +522,34 @@ impl Story {
         self.chars.last().map_or(&NO_FORMAT, |r| &r.format)
     }
 
+    /// Paragraphs that tracked changes delete (`ranges` are the paragraphs): all their text is
+    /// deleted, and so is their return or the return before them (then they join a paragraph and
+    /// add nothing to it). Composing skips them, and list numbering counts none of them.
+    pub fn deleted_paras(&self, ranges: &[std::ops::Range<usize>]) -> Vec<bool> {
+        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+        for (r, f) in self.runs() {
+            if f.over.change != Some(crate::ChangeMark::Deleted) {
+                continue;
+            }
+            match spans.last_mut() {
+                Some(l) if l.end == r.start => l.end = r.end,
+                _ => spans.push(r),
+            }
+        }
+        if spans.is_empty() {
+            return vec![false; ranges.len()];
+        }
+        let covered = |r: std::ops::Range<usize>| {
+            r.is_empty() || spans.get(spans.partition_point(|s| s.end <= r.start)).is_some_and(|s| s.start <= r.start && s.end >= r.end)
+        };
+        let return_deleted = |r: &std::ops::Range<usize>| r.end < self.text.len() && covered(r.end..r.end + 1);
+        ranges
+            .iter()
+            .enumerate()
+            .map(|(i, r)| covered(r.clone()) && (return_deleted(r) || i.checked_sub(1).and_then(|p| ranges.get(p)).is_some_and(return_deleted)))
+            .collect()
+    }
+
     /// Iterate `(range, format)` of character runs.
     pub fn runs(&self) -> impl Iterator<Item = (std::ops::Range<usize>, &CharFormat)> {
         let mut start = 0;
@@ -415,25 +593,7 @@ impl Story {
             return;
         }
         let pos = floor_char_boundary(&self.text, pos);
-        let refs = text.matches(crate::notes::FOOTNOTE_REF).count();
-        if refs > 0 {
-            let k = self.notes_before(pos);
-            self.notes_inserted(k, refs);
-        }
-        let erefs = text.matches(crate::endnotes::ENDNOTE_REF).count();
-        if erefs > 0 {
-            let k = self.endnotes_before(pos);
-            self.endnotes_inserted(k, erefs);
-        }
-        if text.contains([
-            crate::xref::ANCHOR_MARK,
-            crate::xref::XREF_MARK,
-            crate::index::INDEX_MARK,
-            crate::anchored::OBJECT_MARK,
-            crate::endnotes::NOTE_MARK,
-        ]) {
-            self.marks_inserted(pos, text);
-        }
+        self.points_inserted(pos, text);
         // Paragraph formats: each new '\n' splits the current paragraph; the new paragraphs copy it.
         // An append (an import building a story piece by piece) is in the last paragraph: no prefix count.
         let at_end = pos == self.text.len();
@@ -477,22 +637,19 @@ impl Story {
 
     /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's format.
     pub fn delete(&mut self, range: std::ops::Range<usize>) {
+        self.delete_with_returns(range);
+    }
+
+    /// [`Story::delete`], returning the byte offsets (in the text after the deletion, before the
+    /// returns, ascending) where the table fix-up inserted paragraph returns: a merged paragraph
+    /// holding two table anchors is split again before the later one.
+    pub(crate) fn delete_with_returns(&mut self, range: std::ops::Range<usize>) -> Vec<usize> {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));
         let b = floor_char_boundary(&self.text, range.end.min(self.text.len())).max(a);
         if a == b {
-            return;
+            return Vec::new();
         }
-        let refs = self.text[a..b].matches(crate::notes::FOOTNOTE_REF).count();
-        if refs > 0 {
-            let k = self.notes_before(a);
-            self.notes.drain(k..(k + refs).min(self.notes.len()));
-        }
-        let erefs = self.text[a..b].matches(crate::endnotes::ENDNOTE_REF).count();
-        if erefs > 0 {
-            let k = self.endnotes_before(a);
-            self.endnotes.drain(k..(k + erefs).min(self.endnotes.len()));
-        }
-        self.marks_deleted(a, b);
+        self.points_deleted(a, b);
         let pi = self.para_at(a);
         let removed = self.text[a..b].bytes().filter(|c| *c == b'\n').count();
         // Merged paragraphs keep the tables whose anchors survive the deletion (the fix-up gives
@@ -509,12 +666,21 @@ impl Story {
             self.paras[pi].table = first.or(last).map(|(_, id)| id);
             claims.extend(first.into_iter().chain(last));
         }
+        // When only the last paragraph's text survives, it stays the caption it was, or stays no
+        // caption (rejecting a return typed before a caption gives the caption back).
+        if removed > 0
+            && let Some(last) = self.paras.get(pi + removed).map(|p| p.caption_of)
+            && self.para_ranges().get(pi).is_some_and(|r| r.start == a)
+        {
+            self.paras[pi].caption_of = last;
+        }
         self.paras.drain(pi + 1..pi + 1 + removed);
         self.text.replace_range(a..b, "");
         self.remove_run_bytes(a, b - a);
         self.normalize();
-        self.fix_tables_with(&claims);
+        let returns = self.fix_tables_with(&claims);
         self.rev = self.rev.wrapping_add(1);
+        returns
     }
 
     /// Replace a range with text (delete + insert using the format at the start of the range).
@@ -558,6 +724,54 @@ impl Story {
         self.rev = self.rev.wrapping_add(1);
     }
 
+    /// [`Story::format_chars`] over many ranges in one pass: `pieces` ascend and don't overlap, and
+    /// `f` gets each piece's own value. Splitting and merging the runs happens once, not per range.
+    pub fn format_pieces<T>(&mut self, pieces: &[(std::ops::Range<usize>, T)], mut f: impl FnMut(&mut CharFormat, &T)) {
+        // Each piece's ends floor to character boundaries, as in `format_chars`, so no run splits a char.
+        let pieces: Vec<(std::ops::Range<usize>, &T)> =
+            pieces.iter().map(|(p, v)| (floor_char_boundary(&self.text, p.start)..floor_char_boundary(&self.text, p.end), v)).collect();
+        let mut out: Vec<CharRun> = Vec::with_capacity(self.chars.len() + pieces.len());
+        let (mut j, mut start) = (0, 0);
+        for r in std::mem::take(&mut self.chars) {
+            let end = start + r.len;
+            let mut pos = start;
+            if r.len == 0 {
+                out.push(r);
+                continue;
+            }
+            while pos < end {
+                while pieces.get(j).is_some_and(|(p, _)| p.end <= pos) {
+                    j += 1;
+                }
+                let (cut, piece) = match pieces.get(j) {
+                    Some((p, v)) if p.start <= pos => (p.end.min(end), Some(v)),
+                    Some((p, _)) => (p.start.min(end), None),
+                    None => (end, None),
+                };
+                let mut format = r.format.clone();
+                if let Some(v) = piece {
+                    f(&mut format, v);
+                }
+                out.push(CharRun { len: cut - pos, format });
+                pos = cut;
+            }
+            start = end;
+        }
+        self.chars = out;
+        self.normalize();
+        self.rev = self.rev.wrapping_add(1);
+    }
+
+    /// Apply `f` to paragraph `index` (as [`Story::format_paras`] does, keeping its table).
+    pub fn format_para(&mut self, index: usize, f: impl FnOnce(&mut ParaFormat)) {
+        if let Some(p) = self.paras.get_mut(index) {
+            let table = p.table;
+            f(p);
+            p.table = table;
+            self.rev = self.rev.wrapping_add(1);
+        }
+    }
+
     /// Apply `f` to every paragraph intersecting `range` (an empty range = the paragraph at it).
     pub fn format_paras(&mut self, range: std::ops::Range<usize>, mut f: impl FnMut(&mut ParaFormat)) {
         let a = self.para_at(range.start);
@@ -567,6 +781,17 @@ impl Story {
             f(p);
             p.table = table;
         }
+        self.rev = self.rev.wrapping_add(1);
+    }
+
+    /// Give every paragraph the format at its index of `formats`. Tables stay where they are
+    /// anchored, and a caption flag is dropped where its paragraph doesn't stand next to its table
+    /// or to more of that table's caption.
+    pub fn set_para_formats(&mut self, formats: Vec<ParaFormat>) {
+        for (p, f) in self.paras.iter_mut().zip(formats) {
+            *p = ParaFormat { table: p.table, ..f };
+        }
+        self.fix_captions();
         self.rev = self.rev.wrapping_add(1);
     }
 
@@ -601,9 +826,8 @@ impl Story {
             }
         }
         self.check_tables()?;
-        self.check_notes()?;
-        self.check_endnotes()?;
-        self.check_marks()
+        self.check_points()?;
+        self.check_notes()
     }
 
     // ---------- run helpers ----------
@@ -898,5 +1122,35 @@ last");
         let at = s.len();
         s.insert_with(at, "c", bold);
         assert_eq!(s.chars.len(), 3000);
+    }
+
+    /// `format_pieces` gives the same runs as one `format_chars` per piece.
+    #[test]
+    fn format_pieces_matches_format_chars() {
+        let mut a = st("one two\nthree four five\n\nsix");
+        let mut b = a.clone();
+        a.format_chars(4..9, |f| f.style = "X".into());
+        b.format_chars(4..9, |f| f.style = "X".into());
+        let n = a.len();
+        let pieces = [(0..2, 1u32), (2..4, 2), (6..11, 3), (11..n, 4)];
+        for (r, v) in &pieces {
+            a.format_chars(r.clone(), |f| f.style = format!("S{v}"));
+        }
+        b.format_pieces(&pieces, |f, v| f.style = format!("S{v}"));
+        assert_eq!(a.chars, b.chars);
+    }
+
+    /// A piece that ends inside a multi-byte char floors to its boundary, like `format_chars`.
+    #[test]
+    fn format_pieces_floors_to_char_boundaries() {
+        let mut a = st("é");
+        let mut b = a.clone();
+        a.format_chars(1..2, |f| f.style = "X".into());
+        b.format_pieces(&[(1..2, ())], |f, ()| f.style = "X".into());
+        assert_eq!(a.chars, b.chars);
+        assert!(b.check().is_ok(), "{:?}", b.check());
+        let mut c = st("aé");
+        c.format_pieces(&[(0..2, ())], |f, ()| f.style = "X".into());
+        assert!(c.check().is_ok(), "{:?}", c.check());
     }
 }

@@ -17,8 +17,8 @@ use super::{Arc, AtomicU32, BezPath, FontDb, HashMap, Mutex, PoisonError, RwLock
 
 pub(super) static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
-/// Scopes are never reused: a closed document's scope finds no fonts ever after.
-#[cfg(not(target_arch = "wasm32"))]
+/// Scopes are never reused: a closed document's scope finds no fonts ever after. The web build
+/// numbers them too: its documents' fonts come as file contents (`load_document_font_files`).
 pub(super) static NEXT_SCOPE: AtomicU32 = AtomicU32::new(1);
 
 const OUTLINE_CACHE_MAX: usize = 50_000;
@@ -56,6 +56,8 @@ impl FontDb {
             catalog: RwLock::new(Vec::new()),
             #[cfg(not(target_arch = "wasm32"))]
             installed_files: Mutex::new(HashMap::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            styles_tried: RwLock::new(HashMap::new()),
             font_dirs,
             font_files: Vec::new,
             #[cfg(not(target_arch = "wasm32"))]
@@ -207,6 +209,10 @@ impl FontDb {
     /// The box drawn for `face`'s missing glyph (.notdef) when the font's own has no outline, in
     /// font units, y-down: a hollow rectangle across the glyph's advance, cap height tall. `None`
     /// when the font draws its own.
+    ///
+    /// Contract: `Some` means exactly that the font's .notdef (glyph 0) has an empty outline, so
+    /// callers may test `missing_box(face).is_some()` for "this font's .notdef is empty" (PDF export
+    /// prints such a glyph as nothing, while [`FontDb::outline`] and the screen show this box).
     pub fn missing_box(&self, face: &FontFace) -> Option<BezPath> {
         if !font_outline(face, 0).elements().is_empty() {
             return None;

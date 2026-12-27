@@ -5,7 +5,7 @@ Choose **File > Place** (Cmd+D on macOS) and select several images, or drop a se
 - Click to place the next image at its natural size.
 - Drag to draw its frame: it keeps the image's proportions, and shows the scale beside the pointer.
 - Click an existing graphic frame to replace its contents.
-- While drawing, Right/Left add/remove columns and Up/Down add/remove rows. Release to place a grid in row order with 6-point gutters. Extra images remain in the cursor; unused grid cells create no empty frames. A drag too small for the grid's cells shows and places one frame instead, as an ordinary drag does.
+- While drawing, Right/Left add/remove columns and Up/Down add/remove rows; hold Cmd (macOS) or Ctrl (Windows/Linux) with Right/Left or Up/Down to adjust the column or row gap (add Shift for 10× steps). Release to place a grid in row order with 6-point default gutters. Extra images remain in the cursor; unused grid cells create no empty frames. A drag too small for the grid's cells shows and places one frame instead, as an ordinary drag does.
 - Press Escape to drop the current image and load the next one; Escape on the last image ends placing. Selecting another tool cancels the remaining placement.
 - When no drag is in progress, Right/Down and Left/Up cycle the loaded images: the next or previous one becomes the current one.
 - Switching to or opening a document, or closing the active one, also cancels it, and goes back to the Selection tool.
@@ -16,10 +16,10 @@ A single selected file retains the normal Place behavior, including filling a se
 
 ## Dropping files
 
-- One image dropped on an empty or graphic frame fills it, or replaces the image in it.
-- One image dropped anywhere else is placed at once where it lands, at its natural size.
+- When the drop position is known, one image dropped on an empty or graphic frame fills it or replaces its image. A drop elsewhere on the canvas places the image at its natural size, unless images are already queued.
+- If you drop just one of the supported images below on the main window and the app receives no position (as can happen with Explorer on Windows), it loads the place cursor instead. Click the intended frame to fill it, or click the page to make a new frame.
 - Several images dropped together load into the place cursor in the order they came, wherever they are dropped.
-- Images dropped while the cursor already holds some queue after them, a single one included.
+- Images that load the place cursor queue after any images it already holds.
 - DesignCraft, IDML and InDesign documents open; text files (.txt, .docx, .rtf, .md) and spreadsheets go into a new frame where they are dropped; a PDF is placed where it is dropped (or fills the frame under it); swatch exchange (.ase) files load their swatches.
 
 Each placed image links to its file (see [linked-artwork.md](linked-artwork.md)). Images supplied as `base64` bytes are embedded, as on the web.
@@ -34,6 +34,7 @@ All placement behavior is available through the engine, CLI, control channel and
 {"command":"place.load","params":{"files":[{"path":"/images/one.png"},{"path":"/images/two.jpg"}]}}
 {"command":"place.load","params":{"files":[{"path":"/images/three.png"}],"append":true}}
 {"command":"place.grid","params":{"rect":[36,36,576,756],"columns":3,"rows":4,"gutter":6}}
+{"command":"place.grid","params":{"rect":[36,36,576,756],"columns":3,"rows":4,"columnGutter":12,"rowGutter":4}}
 {"command":"place.contactSheet","params":{"columns":3,"rows":4,"gutter":6,"margin":36}}
 {"command":"place.skip","params":{}}
 {"command":"place.cycle","params":{"dir":1}}

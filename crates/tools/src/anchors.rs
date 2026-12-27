@@ -1,11 +1,13 @@
 //! Add Anchor Point (=), Delete Anchor Point (-) and Convert Direction Point (Shift+C): they act on
-//! the selected paths, or the path under the pointer when nothing is selected.
+//! the selected paths, or the path under the pointer when nothing is selected. Add and Delete
+//! Anchor Point also work on the selected objects' text wrap outlines.
 
 use designcraft_doc::ItemId;
 use designcraft_geom::Point;
 use serde_json::json;
 
 use crate::select::anchor_at_in;
+use crate::wrap_anchors::{spread_point_of_item, wrap_anchor_at, wrap_params, wrap_segment_at};
 use crate::{Action, Cursor, Mods, PointerEvent, PointerKind, Tool, ToolContext};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,16 +61,33 @@ impl Tool for AnchorTool {
         match (self.kind, ev.kind) {
             (Kind::Add | Kind::Scissors, PointerKind::Down) => {
                 let Some((_, sp)) = cx.layout.spread_at(p) else { return vec![] };
-                let Some(id) = segment_at(cx, &targets(cx, p), p) else { return vec![] };
-                vec![if self.kind == Kind::Scissors {
-                    Action::Exec("path.split".into(), json!({"id": id.0, "at": [sp.x, sp.y]}))
-                } else {
-                    Action::Exec("path.addAnchor".into(), json!({"id": id.0, "at": [sp.x, sp.y], "tolerance": cx.tol(5.0)}))
-                }]
+                let ids = targets(cx, p);
+                let params = |id: ItemId| json!({"id": id.0, "at": [sp.x, sp.y], "tolerance": cx.tol(5.0)});
+                if let Some(id) = segment_at(cx, &ids, p) {
+                    return vec![if self.kind == Kind::Scissors {
+                        Action::Exec("path.split".into(), json!({"id": id.0, "at": [sp.x, sp.y]}))
+                    } else {
+                        Action::Exec("path.addAnchor".into(), params(id))
+                    }];
+                }
+                // A selected object's text wrap outline takes points too (the Scissors don't cut it).
+                match wrap_segment_at(cx, &cx.selection.items, p).filter(|_| self.kind == Kind::Add) {
+                    Some(id) => {
+                        let at = spread_point_of_item(cx, id, p).unwrap_or(sp);
+                        let params = json!({"id": id.0, "at": [at.x, at.y], "tolerance": cx.tol(5.0)});
+                        vec![Action::Exec("path.addAnchor".into(), wrap_params(cx, params))]
+                    }
+                    None => vec![],
+                }
             }
             (Kind::Delete, PointerKind::Down) => match anchor_at_in(cx, &targets(cx, p), p) {
                 Some((id, si, ai, None)) => vec![Action::Exec("path.deleteAnchor".into(), json!({"id": id, "subpath": si, "anchor": ai}))],
-                _ => vec![],
+                _ => match wrap_anchor_at(cx, &cx.selection.items, p) {
+                    Some((id, si, ai, None)) => {
+                        vec![Action::Exec("path.deleteAnchor".into(), wrap_params(cx, json!({"id": id, "subpath": si, "anchor": ai})))]
+                    }
+                    _ => vec![],
+                },
             },
             (Kind::Convert, PointerKind::Down) => {
                 if let Some((id, si, ai, None)) = anchor_at_in(cx, &targets(cx, p), p) {

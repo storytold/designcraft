@@ -170,8 +170,8 @@ fn grep_in_the_documents_dialect() {
     let m = s.execute("find.find", &json!({"find": r"\u\l+", "grep": true, "caseSensitive": true})).unwrap();
     let words: Vec<&str> = m.as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
     assert_eq!(words, ["Москва", "Paris"]);
-    // `~=` en dash, `\h` space, `\r` paragraph end; the change uses groups, `~S` and `\r`.
-    let r = s.execute("find.change", &json!({"find": r"(\d)~=(\d)\h(\l+)\.\r", "change": r"$1~=$2~S$3!\r", "grep": true})).unwrap();
+    // `~=` en dash, `\h` space, `\r` paragraph end; the change uses groups, `~s` and `\r`.
+    let r = s.execute("find.change", &json!({"find": r"(\d)~=(\d)\h(\l+)\.\r", "change": r"$1~=$2~s$3!\r", "grep": true})).unwrap();
     assert_eq!(r["count"], 1);
     let sid = s.execute("document.inspect", &json!({})).unwrap()["stories"][0]["id"].as_u64().unwrap();
     let text = s.execute("story.get", &json!({"story": sid})).unwrap()["text"].as_str().unwrap().to_string();
@@ -692,8 +692,8 @@ fn find_scope_children_error_atomically_and_parent_requests_stay_top_level() {
                     p["story"] = json!(sid.0);
                     p["scope"] = json!("selection");
                 }
-                // Document scope also covers table cells (#1624); an explicit story and footnotes stay top-level.
-                let in_cell = if explicit || note { 0 } else { child.matches("red").count() };
+                // Document scope also covers table cells (#1624) and footnotes; an explicit story stays top-level.
+                let in_cell = if explicit { 0 } else { child.matches("red").count() };
                 let changed = if in_cell > 0 { child.replace("red", "blue") } else { child.to_string() };
                 s.doc_mut().unwrap().selection = selection.clone();
                 assert_eq!(s.execute("find.find", &p).unwrap().as_array().unwrap().len(), 1 + in_cell);
@@ -736,9 +736,11 @@ fn find_scope_zero_width_story_explicit_and_document_endpoints_terminate() {
     for scope in ["story", "explicit", "document"] {
         let (mut s, sid) = scope_session("é🙂");
         scope_select(&mut s, sid, 0, 0);
-        let mut p = json!({"find": "(?:)", "grep": true, "scope": scope});
+        let mut p = json!({"find": "(?:)", "grep": true});
         if scope == "explicit" {
             p["story"] = json!(sid.0);
+        } else {
+            p["scope"] = json!(scope);
         }
         for pos in [0, 2, 6] {
             scope_hit(&mut s, &p, sid, pos, pos);
@@ -960,6 +962,109 @@ fn change_takes_any_selection_find_next_made() {
     }
 }
 
+/// Find Next then Change, up to the last match, gives what Change All gives, for patterns that match from before the
+/// text they select or look at the text around it, in a story, a selection of it, a table cell and a footnote.
+#[test]
+fn change_one_match_at_a_time_gives_what_change_all_gives() {
+    let texts = |s: &Session| -> Vec<String> {
+        let d = &s.doc().unwrap().doc;
+        super::document_targets(d).into_iter().map(|(sid, cell, r)| super::target_text(d, sid, cell, &r).unwrap().to_string()).collect()
+    };
+    let session = |text: &str, scope: &str| {
+        let (mut s, sid) = scope_session(if scope == "document" { "body" } else { text });
+        match scope {
+            "document" => {
+                scope_select(&mut s, sid, 0, 0);
+                s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+                s.execute("table.setCell", &json!({"row": 0, "col": 1, "text": text})).unwrap();
+                let end = s.doc().unwrap().doc.story(sid).unwrap().len();
+                scope_select(&mut s, sid, end, end);
+                s.execute("footnote.insert", &json!({"text": text})).unwrap();
+                scope_select(&mut s, sid, 0, 0);
+            }
+            "selection" => scope_select(&mut s, sid, 1, text.len()),
+            _ => scope_select(&mut s, sid, 0, 0),
+        }
+        s
+    };
+    for (find, text) in [
+        (r"(\d+)\K%", "50% off 60%"),
+        (r"(\d+)\K%", "50% 60%%"),
+        (r"(\d*)\K%", "%50%"),
+        (r"(?<=(\d))%", "50% off 60%"),
+        (r"^(\w)", "50% off\n60%"),
+        (r"^\K(%)", "%%\n%"),
+        (r"\b(\d)", "50% off 60%"),
+        (r"\G(\d)", "500% 6"),
+        (r"(one)\n\K\w+", "one\ntwo\none\ntwo"),
+        (r"(o)(?=\w)", "oo one"),
+    ] {
+        for scope in ["story", "selection", "document"] {
+            // Letters around the change, so it makes no word boundary that wasn't there.
+            let p = json!({"find": find, "change": "x$1x", "grep": true, "scope": scope});
+            let mut all = session(text, scope);
+            let count = all.execute("find.change", &p).unwrap()["count"].as_u64().unwrap();
+            let mut one = session(text, scope);
+            let mut change = p.clone();
+            change["found"] = json!(true);
+            let mut changed = 0;
+            while !one.execute("find.next", &p).unwrap().is_null() {
+                assert_eq!(one.execute("find.change", &change).unwrap()["count"], 1, "{find} in {text:?}, {scope}, match {changed}");
+                changed += 1;
+                assert!(changed <= count, "{find} in {text:?}, {scope}");
+            }
+            assert_eq!((changed, texts(&one)), (count, texts(&all)), "{find} in {text:?}, {scope}");
+        }
+    }
+}
+
+/// A selection Find Next didn't just make (selected by hand, or back after Undo) is changed while it is a match of its
+/// paragraph, with what the match holds before it, and not once the text before it no longer matches.
+#[test]
+fn change_takes_a_match_whose_text_before_it_is_not_selected() {
+    let (mut s, sid) = scope_session("x% 50% y");
+    let text = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+    let p = json!({"find": r"(\d+)\K%", "change": " of $1", "grep": true, "scope": "story"});
+    let mut change = p.clone();
+    change["found"] = json!(true);
+    let count = |s: &mut Session| s.execute("find.change", &change).unwrap()["count"].clone();
+    scope_select(&mut s, sid, 1, 2);
+    assert_eq!(count(&mut s), 0, "no digits before this one");
+    scope_select(&mut s, sid, 5, 6);
+    assert_eq!(count(&mut s), 1);
+    assert_eq!(text(&s), "x% 50 of 50 y");
+    s.execute("edit.undo", &json!({})).unwrap();
+    scope_select(&mut s, sid, 0, 0);
+    scope_hit(&mut s, &p, sid, 5, 6);
+    assert_eq!(count(&mut s), 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.text.unwrap().range(), 5..6, "Undo gives the found text back, selected");
+    assert_eq!(count(&mut s), 1);
+    assert_eq!(text(&s), "x% 50 of 50 y");
+    s.execute("edit.undo", &json!({})).unwrap();
+
+    // The digits go: what was found is no longer a match.
+    scope_select(&mut s, sid, 0, 0);
+    scope_hit(&mut s, &p, sid, 5, 6);
+    scope_select(&mut s, sid, 3, 5);
+    s.execute("text.insert", &json!({"text": "ab"})).unwrap();
+    scope_select(&mut s, sid, 5, 6);
+    assert_eq!(count(&mut s), 0);
+    assert_eq!(text(&s), "x% ab% y");
+
+    // Only text with the Find Format counts, though the pattern also matches before it.
+    let (mut s, sid) = scope_session("5% 6%");
+    s.execute("style.character.create", &json!({"name": "Strong", "chars": {"fontStyle": "Bold"}})).unwrap();
+    scope_select(&mut s, sid, 3, 5);
+    s.execute("style.character.apply", &json!({"name": "Strong"})).unwrap();
+    scope_select(&mut s, sid, 0, 0);
+    let mut p = json!({"find": r"(\d)\K%", "change": "$1", "grep": true, "scope": "story", "findFormat": {"charStyle": "Strong"}});
+    scope_hit(&mut s, &p, sid, 4, 5);
+    p["found"] = json!(true);
+    assert_eq!(s.execute("find.change", &p).unwrap()["count"], 1);
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "5% 66");
+}
+
 /// Change All with a long change and many matches is refused before any copy of the change is
 /// made, not after the memory for all of them has gone.
 #[test]
@@ -976,4 +1081,280 @@ fn change_all_is_bounded_by_what_it_would_put_in() {
     assert!(e.contains("would put more than"), "{e}");
     let r = s.execute("find.change", &json!({"find": "x", "change": "yy"})).unwrap();
     assert_eq!(r["count"], 2048);
+}
+
+/// Changing the found GREP match to a replacement past the limit is refused with the limit's
+/// error, not reported as a selection that is no longer a match.
+#[test]
+fn change_found_grep_match_over_the_limit_is_an_error() {
+    let (mut s, sid) = scope_session("x");
+    scope_select(&mut s, sid, 0, 1);
+    let huge = "y".repeat(super::MAX_CHANGE_BYTES + 1);
+    let e = s.execute("find.change", &json!({"find": "x", "change": huge, "grep": true, "found": true})).unwrap_err().to_string();
+    assert!(e.contains("would put more than"), "{e}");
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "x");
+    // Within the limit, the same Change is made.
+    assert_eq!(s.execute("find.change", &json!({"find": "x", "change": "yy", "grep": true, "found": true})).unwrap()["count"], 1);
+}
+
+#[test]
+fn change_all_budget_counts_break_normalization_growth() {
+    let initial = "x ".repeat(2048);
+    for (grep, token) in [(false, "^P"), (true, "~P")] {
+        let (mut s, sid) = scope_session(&initial);
+        let e = s.execute("find.change", &json!({"find": "x", "change": token.repeat(10_000), "grep": grep})).unwrap_err().to_string();
+        assert!(e.contains("would put more than"), "grep={grep}: {e}");
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        assert_eq!(st.doc.story(sid).unwrap().text, initial);
+    }
+
+    let brk = designcraft_doc::PAGE_BREAK.to_string();
+    let two_breaks = vec![(0..1, brk.clone()), (2..3, brk.clone())];
+    assert!(super::check_normalized_budget("x x", &two_breaks, 8).is_ok());
+    let e = super::check_normalized_budget("x x", &two_breaks, 7).unwrap_err().to_string();
+    assert!(e.contains("would put more than"), "{e}");
+    assert!(super::check_normalized_budget("x\nx\n", &two_breaks, 6).is_ok());
+    assert!(super::check_normalized_budget("x\nx\n", &two_breaks, 5).is_err());
+
+    let adj_return = vec![(0..1, brk.clone()), (1..2, "\n".to_string())];
+    assert!(super::check_normalized_budget("xy", &adj_return, 4).is_ok());
+    assert!(super::check_normalized_budget("xy", &adj_return, 3).is_err());
+
+    let adj_delete = vec![(0..1, brk), (1..2, String::new())];
+    assert!(super::check_normalized_budget("xy\n", &adj_delete, 3).is_ok());
+    assert!(super::check_normalized_budget("xy\n", &adj_delete, 2).is_err());
+}
+
+#[test]
+fn text_and_grep_target_forced_line_breaks_and_paragraph_returns_independently() {
+    for (grep, forced_break, para_return) in [(false, "^n", "^p"), (true, r"\n", r"\r")] {
+        let (mut s, sid) = scope_session(&format!("Para 1\nLine 1{}Line 2", designcraft_doc::FORCED_LINE_BREAK));
+        let hits = s.execute("find.find", &json!({"find": forced_break, "grep": grep})).unwrap();
+        assert_eq!(hits.as_array().map(Vec::len), Some(1), "grep={grep}: matches only forced line break");
+        let changed = s.execute("find.change", &json!({"find": forced_break, "change": para_return, "grep": grep})).unwrap();
+        assert_eq!(changed["count"], 1);
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, "Para 1\nLine 1\nLine 2");
+        assert_eq!(story.paras.len(), 3);
+
+        let (mut s, sid) = scope_session(&format!("Para 1\nPara 2{}Line 2", designcraft_doc::FORCED_LINE_BREAK));
+        let hits = s.execute("find.find", &json!({"find": para_return, "grep": grep})).unwrap();
+        assert_eq!(hits.as_array().map(Vec::len), Some(1), "grep={grep}: matches only paragraph return");
+        let changed = s.execute("find.change", &json!({"find": para_return, "change": forced_break, "grep": grep})).unwrap();
+        assert_eq!(changed["count"], 1);
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, format!("Para 1{}Para 2{}Line 2", designcraft_doc::FORCED_LINE_BREAK, designcraft_doc::FORCED_LINE_BREAK));
+        assert_eq!(story.paras.len(), 1);
+    }
+}
+
+#[test]
+fn text_metachars_parse_single_pass_and_extended_codes() {
+    use designcraft_doc::story;
+    let metachars = |t: &str| designcraft_compose::grep::Replacement::text(t).unwrap().expand(None, Default::default(), usize::MAX).unwrap().text;
+    assert_eq!(metachars("^^p"), "^p");
+    assert_eq!(metachars("^^^p"), "^\n");
+    assert_eq!(metachars("a^"), "a^");
+    assert_eq!(metachars("^q"), "^q");
+
+    let cases = [
+        ("^p", '\n'),
+        ("^n", story::FORCED_LINE_BREAK),
+        ("^t", '\t'),
+        ("^y", story::RIGHT_INDENT_TAB),
+        ("^i", story::INDENT_HERE),
+        ("^#", story::PAGE_NUMBER),
+        ("^N", story::PAGE_NUMBER),
+        ("^X", story::NEXT_PAGE_NUMBER),
+        ("^V", story::PREV_PAGE_NUMBER),
+        ("^x", story::SECTION_MARKER),
+        ("^M", story::COLUMN_BREAK),
+        ("^R", story::FRAME_BREAK),
+        ("^P", story::PAGE_BREAK),
+        ("^L", story::ODD_PAGE_BREAK),
+        ("^E", story::EVEN_PAGE_BREAK),
+        ("^k", '\u{200B}'),
+        ("^j", '\u{200C}'),
+        ("^_", '\u{2014}'),
+        ("^=", '\u{2013}'),
+        ("^-", '\u{AD}'),
+        ("^~", '\u{2011}'),
+        ("^S", '\u{202F}'),
+        ("^s", '\u{A0}'),
+        ("^m", '\u{2003}'),
+        ("^>", '\u{2002}'),
+        ("^f", '\u{2001}'),
+        ("^|", '\u{200A}'),
+        ("^%", '\u{2006}'),
+        ("^<", '\u{2009}'),
+        ("^4", '\u{2005}'),
+        ("^3", '\u{2004}'),
+        ("^.", '\u{2008}'),
+        ("^/", '\u{2007}'),
+        ("^8", '\u{2022}'),
+        ("^2", '\u{A9}'),
+        ("^e", '\u{2026}'),
+        ("^7", '\u{B6}'),
+        ("^r", '\u{AE}'),
+        ("^6", '\u{A7}'),
+        ("^d", '\u{2122}'),
+        ("^{", '\u{201C}'),
+        ("^}", '\u{201D}'),
+        ("^[", '\u{2018}'),
+        ("^]", '\u{2019}'),
+        ("^^", '^'),
+    ];
+    for (token, ch) in cases {
+        assert_eq!(metachars(token), ch.to_string(), "token {token}");
+    }
+
+    let (mut s, sid) = scope_session("a\u{2003}b\u{E006}c\u{2014}d");
+    assert_eq!(s.execute("find.find", &json!({"find": "^m"})).unwrap().as_array().map(Vec::len), Some(1));
+    assert_eq!(s.execute("find.change", &json!({"find": "^y", "change": "^>"})).unwrap()["count"], 1);
+    assert_eq!(s.execute("find.change", &json!({"find": "^_", "change": "^="})).unwrap()["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, "a\u{2003}b\u{2002}c\u{2013}d");
+}
+
+#[test]
+fn grep_find_format_only_decodes_grep_change_escapes_without_capture_expansion() {
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+
+    let r = s.execute("find.change", &json!({"find": "", "change": r"\r", "grep": true, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    let story = st.doc.story(sid).unwrap();
+    assert_eq!(story.text, "Keep \n End");
+    assert_eq!(story.paras.len(), 2);
+
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+    let r = s.execute("find.change", &json!({"find": "", "change": r"a~m\n\$1\\b", "grep": true, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, format!("Keep a\u{2003}{}$1\\b End", designcraft_doc::FORCED_LINE_BREAK));
+
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+    let r = s.execute("find.change", &json!({"find": "", "change": "^p", "grep": false, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, "Keep \n End");
+}
+
+#[test]
+fn find_change_break_codes_end_paragraphs_without_duplicating_existing_returns() {
+    use designcraft_doc::story::{COLUMN_BREAK, EVEN_PAGE_BREAK, FRAME_BREAK, ODD_PAGE_BREAK, PAGE_BREAK};
+    let cases = [
+        ("^M", "~M", COLUMN_BREAK),
+        ("^R", "~R", FRAME_BREAK),
+        ("^P", "~P", PAGE_BREAK),
+        ("^L", "~L", ODD_PAGE_BREAK),
+        ("^E", "~E", EVEN_PAGE_BREAK),
+    ];
+    for (text_code, grep_code, ch) in cases {
+        for (grep, code, find_pat) in [(false, text_code, "|"), (true, grep_code, r"\|")] {
+            for (input, expected_tail) in [("Alpha|Beta", "Beta"), ("Alpha|\nBeta", "Beta"), ("Alpha|", "")] {
+                let (mut s, sid) = scope_session(input);
+                assert_eq!(s.execute("find.change", &json!({"find": find_pat, "change": code, "grep": grep})).unwrap()["count"], 1);
+                let st = s.doc().unwrap();
+                st.doc.check().unwrap();
+                let story = st.doc.story(sid).unwrap();
+                assert_eq!(story.text, format!("Alpha{ch}\n{expected_tail}"), "grep={grep}, code={code}, input={input:?}");
+                assert_eq!(story.paras.len(), 2);
+
+                let hits = s.execute("find.find", &json!({"find": code, "grep": grep})).unwrap();
+                let hits = hits.as_array().unwrap();
+                assert_eq!(hits.len(), 1);
+                assert_eq!((hits[0]["start"].as_u64(), hits[0]["end"].as_u64()), (Some(5), Some(5 + ch.len_utf8() as u64)));
+            }
+        }
+    }
+
+    for (grep, from_code, to_code) in [(false, "^M", "^P"), (true, "~M", "~P")] {
+        let (mut s, sid) = scope_session(&format!("Alpha{COLUMN_BREAK}\nBeta"));
+        assert_eq!(s.execute("find.change", &json!({"find": from_code, "change": to_code, "grep": grep})).unwrap()["count"], 1);
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, format!("Alpha{PAGE_BREAK}\nBeta"));
+        assert_eq!(story.paras.len(), 2);
+    }
+
+    let (mut s, sid) = scope_session("Alpha|Beta|Gamma");
+    scope_select(&mut s, sid, 0, 0);
+    let p = json!({"find": "|", "change": "^P", "scope": "story"});
+    scope_hit(&mut s, &p, sid, 5, 6);
+    let mut found = p.clone();
+    found["found"] = json!(true);
+    assert_eq!(s.execute("find.change", &found).unwrap()["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    let end = 5 + PAGE_BREAK.len_utf8() + 1;
+    assert_eq!(st.doc.story(sid).unwrap().text, format!("Alpha{PAGE_BREAK}\nBeta|Gamma"));
+    assert_eq!(st.selection.text.unwrap().range(), 5..end);
+    scope_hit(&mut s, &p, sid, end + 4, end + 5);
+}
+
+/// A param of the wrong type is refused, not read as its default: each of these would otherwise
+/// change more than asked (the whole document, "concatenate", "Cat") or delete the matches.
+#[test]
+fn change_refuses_params_of_the_wrong_type() {
+    let (mut s, sid) = scope_session("Cat cat concatenate");
+    let wrong = [
+        json!({"scope": "Selection"}),
+        json!({"scope": 5}),
+        json!({"story": sid.0.to_string()}),
+        json!({"wholeWord": "true"}),
+        json!({"caseSensitive": "true"}),
+        json!({"grep": 1}),
+        json!({"change": 5}),
+        json!({"charStyle": true}),
+        json!({"attrs": "Bold"}),
+        json!({"clipboard": 1}),
+    ];
+    for extra in wrong {
+        let mut p = json!({"find": "cat", "change": "dog"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert!(s.execute("find.change", &p).is_err(), "{extra}");
+        if !extra.as_object().unwrap().keys().any(|k| ["change", "charStyle", "attrs", "clipboard"].contains(&k.as_str())) {
+            assert!(s.execute("find.find", &p).is_err(), "find.find {extra}");
+            assert!(s.execute("find.next", &p).is_err(), "find.next {extra}");
+        }
+    }
+    let text = s.execute("story.get", &json!({"story": sid.0})).unwrap()["text"].as_str().unwrap().to_string();
+    assert_eq!(text, "Cat cat concatenate", "nothing changed");
+    // The right types still work.
+    let r = s
+        .execute("find.change", &json!({"find": "cat", "change": "dog", "wholeWord": true, "caseSensitive": true, "story": sid.0, "scope": "story"}));
+    assert_eq!(r.unwrap()["count"], 1);
+}
+
+/// The Change All limit counts the returns a table anchor next to a replacement may get.
+#[test]
+fn the_change_budget_counts_returns_beside_table_anchors() {
+    let a = designcraft_doc::TABLE_ANCHOR;
+    let text = format!("A\n{a}\nB");
+    let after_anchor = 2 + a.len_utf8();
+    // Text put in right after the anchor gets a return before it: two bytes, not one.
+    let edits = vec![(after_anchor..after_anchor, "y".to_string())];
+    assert!(super::check_normalized_budget(&text, &edits, 1).is_err());
+    assert!(super::check_normalized_budget(&text, &edits, 2).is_ok());
+    // A kept anchor with text before it: the anchor, the text and a return.
+    let kept = format!("x{a}");
+    let edits = vec![(2..after_anchor, kept.clone())];
+    assert!(super::check_normalized_budget(&text, &edits, kept.len()).is_err());
 }

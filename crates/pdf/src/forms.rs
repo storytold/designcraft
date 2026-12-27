@@ -8,7 +8,9 @@ use std::fmt::Write as _;
 use designcraft_doc::{Document, FieldKind, FormField, Item, MediaOptions};
 
 use crate::export::Sheet;
-use crate::transitions::{bracketed, int_after, object, rfind};
+use crate::transitions::{Xref, int_after, object, page_kids, rfind};
+
+pub(crate) mod actions;
 
 /// A field placed on an output page: (page index, PDF rectangle, field, border width, 0 when the
 /// item has no stroke).
@@ -20,7 +22,7 @@ pub(crate) type PlacedMedia = (usize, [f64; 4], String, String, std::sync::Arc<V
 
 /// Every item of the exported pages that goes into the PDF, with its PDF rectangle (origin bottom
 /// left).
-fn visit(doc: &Document, sheets: &[Sheet], mut f: impl FnMut(usize, [f64; 4], &Item)) {
+fn visit<'d>(doc: &'d Document, sheets: &[Sheet], mut f: impl FnMut(usize, [f64; 4], &'d Item)) {
     for (pi, sh) in sheets.iter().enumerate() {
         for (xf, it) in crate::export::exported_items(doc, sh.spread) {
             let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.bleed);
@@ -33,6 +35,19 @@ fn visit(doc: &Document, sheets: &[Sheet], mut f: impl FnMut(usize, [f64; 4], &I
     }
 }
 
+/// The frames that get a form-field widget in this export: the page must not draw their text as
+/// well, or it stays in the file to be read out from under the widget (#2810). The same items
+/// [`collect`] turns into fields, so a frame's text and its widget are always decided together.
+pub(crate) fn field_items(doc: &Document, sheets: &[Sheet]) -> std::collections::HashSet<designcraft_doc::ItemId> {
+    let mut out = std::collections::HashSet::new();
+    visit(doc, sheets, |_, _, it| {
+        if it.form_field.is_some() {
+            out.insert(it.id);
+        }
+    });
+    out
+}
+
 /// The form fields of every exported page.
 pub(crate) fn collect(doc: &Document, sheets: &[Sheet]) -> Vec<Placed> {
     let mut out = Vec::new();
@@ -40,6 +55,17 @@ pub(crate) fn collect(doc: &Document, sheets: &[Sheet]) -> Vec<Placed> {
         if let Some(f) = &it.form_field {
             let bw = if it.stroke.is_none() || !it.stroke.weight.is_finite() { 0.0 } else { it.stroke.weight };
             out.push((pi, r, f.clone(), bw));
+        }
+    });
+    out
+}
+
+/// The item of each field [`collect`] returns, in the same order.
+pub(crate) fn field_ids(doc: &Document, sheets: &[Sheet]) -> Vec<designcraft_doc::ItemId> {
+    let mut out = Vec::new();
+    visit(doc, sheets, |_, _, it| {
+        if it.form_field.is_some() {
+            out.push(it.id);
         }
     });
     out
@@ -110,11 +136,74 @@ fn checkbox_border(bw: f64, w: f64, h: f64) -> String {
     }
 }
 
-/// Add `fields` and `media` to `pdf` (page indices in output order). `None` when the file's
-/// structure isn't the simple kind this understands.
-pub(crate) fn add_fields(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option<Vec<u8>> {
+/// Test-only fault injection: a file structure this can't read, which the export must survive
+/// with the field's frame text drawn instead of its widget.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod unreadable_tests {
+    use std::cell::Cell;
+
+    thread_local! {
+        static UNREADABLE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT: Cell<bool> = const { Cell::new(false) };
+        static FAIL_BUTTONS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Clears the fault when dropped, so a failing assertion can't leak it into another test.
+    pub(crate) struct Unreadable;
+
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            UNREADABLE.set(false);
+            FAIL_NEXT.set(false);
+            FAIL_BUTTONS.set(false);
+        }
+    }
+
+    /// Make form-field insertion fail as it does on a PDF whose structure it can't read.
+    pub(crate) fn unreadable() -> Unreadable {
+        UNREADABLE.set(true);
+        Unreadable
+    }
+
+    /// Make only the next form-field insertion fail; later calls read the file as written.
+    pub(crate) fn fail_next() -> Unreadable {
+        FAIL_NEXT.set(true);
+        Unreadable
+    }
+
+    /// Make only the button actions fail, after the form fields went in.
+    pub(crate) fn unreadable_for_buttons() -> Unreadable {
+        FAIL_BUTTONS.set(true);
+        Unreadable
+    }
+
+    pub(super) fn failing_buttons() -> bool {
+        FAIL_BUTTONS.get()
+    }
+
+    pub(super) fn failing() -> bool {
+        UNREADABLE.get() || FAIL_NEXT.replace(false)
+    }
+}
+
+/// The object number of each field's widget, in the order of the fields given; `None` for a field
+/// that wasn't written (its page isn't in the file).
+pub(crate) type Widgets = Vec<Option<u32>>;
+
+/// Add `fields` and `media` to `pdf` (page indices in output order), with the widget written for
+/// each field. `None` when the file's structure isn't the simple kind this understands.
+pub(crate) fn add_fields(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option<(Vec<u8>, Widgets)> {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if unreadable_tests::failing() {
+        return None;
+    }
+    add_fields_to(pdf, fields, media)
+}
+
+/// [`add_fields`], with the file's structure read as written.
+fn add_fields_to(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option<(Vec<u8>, Widgets)> {
     if fields.is_empty() && media.is_empty() {
-        return Some(pdf.to_vec());
+        return Some((pdf.to_vec(), Vec::new()));
     }
     let t_at = rfind(pdf, b"trailer")?;
     let trailer = String::from_utf8_lossy(&pdf[t_at..]).to_string();
@@ -123,13 +212,9 @@ pub(crate) fn add_fields(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -
     let prev = int_after(&trailer, "startxref")?;
     let info = int_after(&trailer, "/Info");
     let id = trailer.find("/ID").and_then(|i| trailer[i..].find(']').map(|j| trailer[i..i + j + 1].to_string()));
-    let cat = String::from_utf8_lossy(&pdf[object(pdf, root)?]).to_string();
-    let pages_id = int_after(&cat, "/Pages")?;
-    let pages = String::from_utf8_lossy(&pdf[object(pdf, pages_id)?]).to_string();
-    let kids_str = &pages[pages.find("/Kids")? + 5..];
-    let kids_str = bracketed(kids_str)?;
-    let nums: Vec<usize> = kids_str.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-    let kids: Vec<usize> = nums.chunks(2).map(|c| c[0]).collect();
+    let xref = Xref::read(pdf)?;
+    let cat = String::from_utf8_lossy(&pdf[object(pdf, &xref, root)?]).to_string();
+    let kids = page_kids(pdf, &xref, root)?;
 
     let mut out = pdf.to_vec();
     if !out.ends_with(b"\n") {
@@ -199,8 +284,12 @@ pub(crate) fn add_fields(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -
         put(&mut out, font, b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>");
     }
     let mut all = Vec::new();
+    let mut widgets = Vec::with_capacity(fields.len());
     for (page, r, f, bw) in fields {
-        let Some(&page_ref) = kids.get(*page) else { continue };
+        let Some(&page_ref) = kids.get(*page) else {
+            widgets.push(None);
+            continue;
+        };
         let rect = format!("[{:.2} {:.2} {:.2} {:.2}]", r[0], r[1], r[2], r[3]);
         let (w, h) = (r[2] - r[0], r[3] - r[1]);
         let fs = if f.font_size > 0.0 { f.font_size } else { 0.0 };
@@ -253,6 +342,7 @@ pub(crate) fn add_fields(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -
         put(&mut out, fid, body.as_bytes());
         per_page[*page].push(fid);
         all.push(fid);
+        widgets.push(u32::try_from(fid).ok());
     }
     // Pages list their widgets.
     for (k, ids) in per_page.iter().enumerate() {
@@ -260,13 +350,13 @@ pub(crate) fn add_fields(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -
             continue;
         }
         let refs: String = ids.iter().map(|i| format!(" {i} 0 R")).collect();
-        let body = String::from_utf8_lossy(&pdf[object(pdf, kids[k])?]).to_string();
+        let body = String::from_utf8_lossy(&pdf[object(pdf, &xref, kids[k])?]).to_string();
         let new = if let Some(a) = body.find("/Annots[") {
             let close = a + body[a..].find(']')?;
             format!("{}{refs}{}", &body[..close], &body[close..])
         } else if let Some(arr_id) = int_after(&body, "/Annots") {
             // An indirect array: re-state it with the widgets added.
-            let arr = String::from_utf8_lossy(&pdf[object(pdf, arr_id)?]).to_string();
+            let arr = String::from_utf8_lossy(&pdf[object(pdf, &xref, arr_id)?]).to_string();
             let close = arr.rfind(']')?;
             put(&mut out, arr_id, format!("{}{refs}{}", arr[..close].trim(), &arr[close..]).trim().as_bytes());
             body.clone()
@@ -295,7 +385,7 @@ pub(crate) fn add_fields(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -
     let id = id.unwrap_or_default();
     let _ = write!(x, "trailer\n<</Size {next}/Root {root} 0 R{info}{id}/Prev {prev}>>\nstartxref\n{xref_at}\n%%EOF\n");
     out.extend_from_slice(x.as_bytes());
-    Some(out)
+    Some((out, widgets))
 }
 
 #[cfg(test)]
@@ -321,16 +411,25 @@ mod tests {
     /// Placements of one asset share one embedded file (`/EmbeddedFile`), each with its own screen annotation.
     #[test]
     fn placements_of_one_asset_embed_it_once() {
-        let mut pdf = b"%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>\nendobj\n".to_vec();
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+        for (id, body) in
+            ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>"]
+                .iter()
+                .enumerate()
+        {
+            table.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", id + 1).as_bytes());
+        }
         let xref = pdf.len();
-        pdf.extend_from_slice(format!("xref\n0 4\n0000000000 65535 f \ntrailer\n<</Size 4/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        pdf.extend_from_slice(format!("{table}trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
         let data = std::sync::Arc::new(vec![7u8; 5000]);
         let other = std::sync::Arc::new(vec![9u8; 3000]);
         let m = |d: &std::sync::Arc<Vec<u8>>| {
             (0, [0.0, 0.0, 10.0, 10.0], "a.mp4".to_string(), "video/mp4".to_string(), d.clone(), MediaOptions::default())
         };
         let media = [m(&data), m(&data), m(&data), m(&other)];
-        let out = add_fields(&pdf, &[], &media).unwrap();
+        let (out, _) = add_fields(&pdf, &[], &media).unwrap();
         let count = |needle: &[u8]| out.windows(needle.len()).filter(|w| *w == needle).count();
         assert_eq!(count(b"/Type/EmbeddedFile"), 2);
         assert_eq!(count(b"/Subtype/Screen"), 4);

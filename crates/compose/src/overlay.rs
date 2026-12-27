@@ -49,9 +49,11 @@ fn with_pattern<R>(pattern: &str, f: impl FnOnce(&mut Option<Grep>) -> R) -> R {
 
 /// Whether `c` ends one unit of `u`. `delims` is the character set of a [`NestedUntil::Chars`]
 /// delimiter, indexed once per nested style.
-fn is_event(u: &NestedUntil, delims: &HashSet<char>, c: char, prev: Option<char>, next: Option<char>) -> bool {
+fn is_event(u: &NestedUntil, delims: &HashSet<char>, c: char, prev: Option<char>) -> bool {
     match u {
-        NestedUntil::Sentences => matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace),
+        // The delimiter of a sentence is the space after its end mark, so the mark belongs to the
+        // sentence and "through" takes the space too (measured in InDesign 2026).
+        NestedUntil::Sentences => c.is_whitespace() && prev.is_some_and(|p| matches!(p, '.' | '!' | '?')),
         NestedUntil::Words => c.is_whitespace() && prev.is_some_and(|p| !p.is_whitespace()),
         NestedUntil::Characters => !matches!(c, '\n'),
         NestedUntil::Letters => c.is_alphabetic(),
@@ -83,18 +85,16 @@ pub(crate) fn overlays(text: &str, range: Range<usize>, nested: &[NestedStyle], 
             // Through the drop cap runs to its end; up to it (it starts the paragraph) is nothing.
             stop = if ns.through { drop_end.max(pos).min(end) } else { pos };
         } else {
-            // Streamed up to the delimiter, with one character of lookahead: copying the rest of
-            // the paragraph for every nested style multiplied its length by the number of styles.
+            // Streamed up to the delimiter: copying the rest of the paragraph for every nested style
+            // multiplied its length by the number of styles.
             let delims: HashSet<char> = match &ns.until {
                 NestedUntil::Chars(s) => s.chars().collect(),
                 _ => HashSet::new(),
             };
             let mut count = 0;
             let mut prev = None;
-            let mut chars = text[pos..end].char_indices().map(|(i, c)| (pos + i, c)).peekable();
-            while let Some((i, c)) = chars.next() {
-                let next = chars.peek().map(|x| x.1);
-                if is_event(&ns.until, &delims, c, prev, next) {
+            for (i, c) in text[pos..end].char_indices().map(|(i, c)| (pos + i, c)) {
+                if is_event(&ns.until, &delims, c, prev) {
                     count += 1;
                     if count >= ns.count.max(1) {
                         stop = if ns.through { i + c.len_utf8() } else { i };
@@ -207,6 +207,29 @@ mod tests {
         assert!(overlays(&text, 0..text.len(), &[d(true)], &[], 0).is_empty());
         // A bad pattern is ignored.
         assert!(overlays(&text, 0..text.len(), &[], &[GrepStyle { style: "X".into(), pattern: "(".into() }], 0).is_empty());
+    }
+
+    /// The delimiter of a sentence is the space after its end mark: "through" a sentence takes the
+    /// space too, "up to" it stops with the mark inside (measured in InDesign 2026 with a 30 pt style
+    /// on a 12 pt paragraph: the word after it moved by the 30 pt space's extra width).
+    #[test]
+    fn a_sentence_ends_at_the_space_after_its_end_mark() {
+        let text = "Alpha beta. Gamma delta! Fine? Last.\n".to_string();
+        let n = |through: bool, count: u32| NestedStyle { style: "S".into(), through, count, until: NestedUntil::Sentences };
+        let styled = |through: bool, count: u32| {
+            let o = overlays(&text, 0..text.len(), &[n(through, count)], &[], 0);
+            text[o[0].0.clone()].to_string()
+        };
+        assert_eq!(styled(true, 1), "Alpha beta. ");
+        assert_eq!(styled(false, 1), "Alpha beta.");
+        assert_eq!(styled(true, 2), "Alpha beta. Gamma delta! ");
+        assert_eq!(styled(false, 3), "Alpha beta. Gamma delta! Fine?");
+        // A sentence with no space after it runs to the paragraph's end.
+        assert_eq!(styled(true, 9), "Alpha beta. Gamma delta! Fine? Last.");
+        // A full stop inside a word ends nothing.
+        let text = "Version 3.5 is out. Next".to_string();
+        let o = overlays(&text, 0..text.len(), &[n(true, 1)], &[], 0);
+        assert_eq!(&text[o[0].0.clone()], "Version 3.5 is out. ");
     }
 
     #[test]

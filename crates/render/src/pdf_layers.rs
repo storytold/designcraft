@@ -163,10 +163,16 @@ fn has_non_null_entry(dict: &Dict<'_>, key: &[u8]) -> bool {
 pub fn pdf_hide_layers(bytes: &[u8], hidden: &[String]) -> Option<Vec<u8>> {
     crate::check_pdf_input_size(bytes.len()).ok()?;
     let pdf = craft_pdf::open_slice(bytes, None).ok()?;
-    let layers = ocgs(&pdf);
+    rewrite_layer_visibility(&pdf, hidden)
+}
+
+/// Append a layer configuration to the bytes of an already opened PDF.
+pub(crate) fn rewrite_layer_visibility(pdf: &Pdf, hidden: &[String]) -> Option<Vec<u8>> {
+    let layers = ocgs(pdf);
     if layers.is_empty() {
         return None;
     }
+    let bytes = pdf.data().as_ref();
     let tail = String::from_utf8_lossy(bytes.get(bytes.len().saturating_sub(1024)..)?);
     let prev = tail.rsplit_once("startxref")?.1.split_whitespace().next()?.parse::<usize>().ok()?;
     let trailer = trailer_at(bytes, prev)?;

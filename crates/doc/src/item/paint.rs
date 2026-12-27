@@ -13,6 +13,10 @@ pub struct Fill {
     /// centre and radius point of a radial one (`None` = fit to bounds at `gradient_angle`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gradient_vector: Option<[f64; 4]>,
+    /// A radial gradient's ellipse height over its width (`None` = the object's box, as InDesign
+    /// stretches a radial gradient). A pasted SVG gradient keeps the ellipse it was drawn with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radial_aspect: Option<f64>,
     pub overprint: bool,
 }
 
@@ -23,13 +27,27 @@ impl Default for Fill {
 }
 
 impl Fill {
+    /// The proportions a stored [`Fill::radial_aspect`] may take: a finite ratio of at least
+    /// `1e-6` and at most `1e6`. Anything else is ignored and the box's proportions are used.
+    pub const RADIAL_ASPECT_RANGE: std::ops::RangeInclusive<f64> = 1e-6..=1e6;
+
+    /// Whether `k` is an ellipse height over width [`Fill::radial_ellipse`] takes as it is: the
+    /// one cut-off for what a document stores and what a paste may store.
+    pub fn is_usable_radial_aspect(k: f64) -> bool {
+        Self::RADIAL_ASPECT_RANGE.contains(&k)
+    }
+
     /// A radial gradient's ellipse on an object whose bounds (in its own space) are `b`: centre and
     /// horizontal and vertical radii. As in InDesign, a radial gradient stretches with the object's
     /// box: by default it's centred and reaches the box's sides (an ellipse in a non-square box);
     /// with a Gradient Swatch tool vector it's centred at the vector's start, and the vector's
-    /// length, measured with the box made square, sets its size.
+    /// length, measured with the box made square, sets its size. A [`Fill::radial_aspect`] takes the
+    /// box's place for the ellipse's proportions, when [`Fill::is_usable_radial_aspect`].
     pub fn radial_ellipse(&self, b: designcraft_geom::Rect) -> (designcraft_geom::Point, f64, f64) {
-        let k = if b.width() > 1e-9 && b.height() > 1e-9 { b.height() / b.width() } else { 1.0 };
+        let box_aspect = if b.width() > 1e-9 && b.height() > 1e-9 { b.height() / b.width() } else { 1.0 };
+        // A document is input too: a nonsense aspect (not finite, or so extreme that a radius
+        // overflows) falls back to the box's.
+        let k = self.radial_aspect.filter(|k| Self::is_usable_radial_aspect(*k)).unwrap_or(box_aspect);
         match self.gradient_vector {
             Some([x0, y0, x1, y1]) => {
                 let r = designcraft_geom::Vec2::new(x1 - x0, (y1 - y0) / k).hypot();
@@ -41,7 +59,8 @@ impl Fill {
                 let r = b.width().max(b.height()).max(1e-3) / 2.0;
                 (b.center(), r, r)
             }
-            None => (b.center(), b.width() / 2.0, b.height() / 2.0),
+            // Fitted to the box: the box's own proportions, or the paint's.
+            None => (b.center(), b.width() / 2.0, b.width() / 2.0 * k),
         }
     }
 
@@ -61,7 +80,14 @@ impl Fill {
     }
 
     pub fn none() -> Self {
-        Fill { swatch: designcraft_color::swatch::NONE.into(), tint: 1.0, gradient_angle: None, gradient_vector: None, overprint: false }
+        Fill {
+            swatch: designcraft_color::swatch::NONE.into(),
+            tint: 1.0,
+            gradient_angle: None,
+            gradient_vector: None,
+            radial_aspect: None,
+            overprint: false,
+        }
     }
     pub fn swatch(name: &str) -> Self {
         Fill { swatch: name.into(), ..Fill::none() }
@@ -191,6 +217,27 @@ impl StrokeType {
             && length / period <= MAX_DASH_PERIODS
     }
 
+    /// The dash pattern to draw for a dashed stroke `weight` points wide, or `None` for a type
+    /// that is not dashed.
+    ///
+    /// A dashed stroke with no pattern of its own is drawn three weights on, two off: that is
+    /// what `type: "dashed"` on a table cell stroke and a dashed paragraph border have always
+    /// resolved to, and it is the only pattern an IDML `StrokeStyle/$ID/Dashed` carries (the
+    /// built-in dashed styles name no array). Without it such a stroke drew solid (#1467).
+    pub fn dashes(&self, weight: f64) -> Option<Vec<f64>> {
+        let StrokeType::Dashed { pattern } = self else { return None };
+        let kept: Vec<f64> = pattern.iter().copied().filter(|v| v.is_finite() && *v >= 0.0).collect();
+        // No pattern at all (or only zeros, which no command accepts and only a file can carry):
+        // the dashes come from the weight. A pattern that is there but degenerate is left alone,
+        // so [`StrokeType::expandable_dashes`] still draws it solid rather than expanding 10^8
+        // dashes along an edge.
+        if kept.iter().all(|v| *v == 0.0) {
+            let w = weight.max(1.0);
+            return Some(vec![w * 3.0, w * 2.0]);
+        }
+        Some(kept)
+    }
+
     /// The bands of a striped type (start, width as fractions of the weight).
     pub fn bands(&self) -> Option<Vec<(f64, f64)>> {
         Some(match self {
@@ -304,6 +351,9 @@ pub struct Stroke {
     /// The Gradient Swatch tool's vector on the stroke, as [`Fill::gradient_vector`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gradient_vector: Option<[f64; 4]>,
+    /// A radial gradient's ellipse proportions on the stroke, as [`Fill::radial_aspect`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radial_aspect: Option<f64>,
 }
 
 impl Default for Stroke {
@@ -326,6 +376,7 @@ impl Default for Stroke {
             gap_overprint: false,
             gradient_angle: None,
             gradient_vector: None,
+            radial_aspect: None,
         }
     }
 }
@@ -339,6 +390,7 @@ impl Stroke {
             tint: self.tint,
             gradient_angle: self.gradient_angle,
             gradient_vector: self.gradient_vector,
+            radial_aspect: self.radial_aspect,
             overprint: self.overprint,
         }
     }
@@ -354,4 +406,28 @@ impl Stroke {
     pub fn is_none(&self) -> bool {
         self.swatch == designcraft_color::swatch::NONE || self.weight <= 0.0
     }
+}
+
+/// A dashed stroke with no pattern of its own — an IDML `StrokeStyle/$ID/Dashed`, or
+/// `type: "dashed"` with no array — dashes by its weight instead of drawing solid (#1467).
+#[test]
+fn a_dashed_stroke_without_a_pattern_dashes_by_its_weight() {
+    let dashed = |p: Vec<f64>| StrokeType::Dashed { pattern: p };
+    assert_eq!(dashed(vec![]).dashes(1.0), Some(vec![3.0, 2.0]));
+    assert_eq!(dashed(vec![]).dashes(4.0), Some(vec![12.0, 8.0]));
+    // A hairline still dashes visibly: the weight counts as at least a point.
+    assert_eq!(dashed(vec![]).dashes(0.25), Some(vec![3.0, 2.0]));
+    // Only zeros is nothing specified too (no command accepts such a pattern).
+    assert_eq!(dashed(vec![0.0, 0.0]).dashes(2.0), Some(vec![6.0, 4.0]));
+    // A pattern of its own is kept, as are the entries of a degenerate one, which
+    // `expandable_dashes` then refuses so that it draws solid rather than expanding forever.
+    assert_eq!(dashed(vec![6.0, 3.0]).dashes(2.0), Some(vec![6.0, 3.0]));
+    assert_eq!(dashed(vec![1e-6, 1e-6]).dashes(2.0), Some(vec![1e-6, 1e-6]));
+    assert!(!StrokeType::expandable_dashes(&[1e-6, 1e-6], 200.0));
+    // Negative and non-finite entries are dropped, as every drawing site did before.
+    assert_eq!(dashed(vec![6.0, -1.0, f64::NAN, 3.0]).dashes(1.0), Some(vec![6.0, 3.0]));
+    // Nothing else has dashes.
+    assert_eq!(StrokeType::Solid.dashes(1.0), None);
+    assert_eq!(StrokeType::Dotted.dashes(1.0), None);
+    assert_eq!(StrokeType::Style { name: "x".into() }.dashes(1.0), None);
 }

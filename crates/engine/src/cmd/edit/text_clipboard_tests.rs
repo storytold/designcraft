@@ -54,16 +54,15 @@ fn paste_at_a_caret_prefers_other_apps_text_to_copied_objects() {
     let rect = s.execute("frame.create", &json!({"rect": [72, 400, 200, 480]})).unwrap()["id"].clone();
     s.execute("selection.set", &json!({"ids": [rect]})).unwrap();
     s.execute("edit.copy", &json!({})).unwrap();
-    let marker = copied_objects_text(&s);
     s.execute("text.select", &json!({"story": story.0, "anchor": 2, "focus": 2})).unwrap();
     let r = s.execute("edit.paste", &json!({"text": "From elsewhere"})).unwrap();
     assert!(r.get("anchored").is_none(), "{r}");
     assert_eq!(s.doc().unwrap().doc.story(story).unwrap().text, "abFrom elsewhere");
-    // What the object copy put on the system clipboard still pastes the objects.
-    assert_eq!(s.execute("edit.paste", &json!({"text": marker})).unwrap()["anchored"], 1);
-    // With no insertion point too: the rectangle, not a text frame holding the marker.
+    // While the system clipboard still holds the object copy, Paste comes without its text and pastes the objects.
+    assert_eq!(s.execute("edit.paste", &json!({})).unwrap()["anchored"], 1);
+    // With no insertion point too: the rectangle, not a text frame.
     s.execute("edit.deselectAll", &json!({})).unwrap();
-    let r = s.execute("edit.paste", &json!({"text": marker})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
     let id = ItemId(r["ids"][0].as_u64().unwrap());
     assert!(s.doc().unwrap().doc.item(id).unwrap().text_frame().is_none());
     s.doc().unwrap().doc.check().unwrap();
@@ -72,31 +71,48 @@ fn paste_at_a_caret_prefers_other_apps_text_to_copied_objects() {
     assert!(s.execute("edit.pasteWithoutFormatting", &json!({"text": ""})).is_err());
 }
 
-/// Text frames, and groups holding one, can't be anchored: at a caret their copy pastes as text.
+/// Text frames, and groups holding one, paste at a caret as anchored objects. Other apps' text
+/// still wins when the system clipboard holds it instead.
 #[test]
-fn copied_text_frames_paste_at_a_caret_as_their_text() {
+fn copied_text_frames_paste_at_a_caret_as_anchored_objects() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let target = frame(&mut s, "ab");
-    let copy_and_paste = |s: &mut Session, ids: Value, text: Value| {
+    let copy_and_paste = |s: &mut Session, target: designcraft_doc::StoryId, ids: Value, text: Value| {
         s.execute("selection.set", &json!({"ids": ids})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
         s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
         s.execute("edit.paste", &json!({"text": text})).unwrap()
     };
     let chapter = s.execute("frame.create", &json!({"rect": [72, 400, 300, 480], "content": "text", "text": "Chapter 1"})).unwrap()["id"].clone();
-    // The same text copied in another app, and the system clipboard read back as absent.
-    let r = copy_and_paste(&mut s, json!([chapter]), json!("Chapter 1"));
+    // Text from another app wins over the copied text frame.
+    let r = copy_and_paste(&mut s, target, json!([chapter]), json!("From elsewhere"));
     assert!(r.get("anchored").is_none(), "{r}");
-    s.execute("edit.paste", &json!({})).unwrap();
-    assert_eq!(s.doc().unwrap().doc.story(target).unwrap().text, "Chapter 1Chapter 1ab");
-    // A group with a text frame inside, its own placeholder on the system clipboard.
+    assert_eq!(s.doc().unwrap().doc.story(target).unwrap().text, "From elsewhereab");
+    // What the object copy put on the system clipboard still pastes the anchored frame.
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    assert_eq!(r["anchored"], 1);
+    let d = s.doc().unwrap().doc.clone();
+    assert_eq!(d.story(target).unwrap().text, format!("From elsewhere{}ab", designcraft_doc::OBJECT_MARK));
+    let anchored = &d.story(target).unwrap().objects[0].item;
+    let inner = anchored.text_frame().unwrap();
+    assert_eq!(d.story(inner.story).unwrap().text, "Chapter 1");
+    assert_eq!(d.story(inner.story).unwrap().frames, [anchored.id]);
+    d.check().unwrap();
+
+    // A group with a text frame inside, its copy still on the system clipboard.
+    let target2 = frame(&mut s, "xy");
+    let chapter2 = s.execute("frame.create", &json!({"rect": [72, 400, 300, 480], "content": "text", "text": "Chapter 2"})).unwrap()["id"].clone();
     let rect = s.execute("frame.create", &json!({"rect": [72, 500, 200, 560]})).unwrap()["id"].clone();
-    let group = s.execute("object.group", &json!({"ids": [chapter, rect]})).unwrap()["id"].clone();
-    let r = copy_and_paste(&mut s, json!([group]), Value::Null);
-    assert!(r.get("anchored").is_none(), "{r}");
-    assert_eq!(s.doc().unwrap().doc.story(target).unwrap().text, "Chapter 1Chapter 1Chapter 1ab");
-    s.doc().unwrap().doc.check().unwrap();
+    let group = s.execute("object.group", &json!({"ids": [chapter2, rect]})).unwrap()["id"].clone();
+    let r = copy_and_paste(&mut s, target2, json!([group]), Value::Null);
+    assert_eq!(r["anchored"], 1);
+    let d = s.doc().unwrap().doc.clone();
+    assert_eq!(d.story(target2).unwrap().text, format!("{}xy", designcraft_doc::OBJECT_MARK));
+    let group = &d.story(target2).unwrap().objects[0].item;
+    let inner = group.children().iter().find_map(|i| i.text_frame()).unwrap();
+    assert_eq!(d.story(inner.story).unwrap().text, "Chapter 2");
+    d.check().unwrap();
 }
 
 #[test]
@@ -332,4 +348,57 @@ fn change_case_leaves_georgian_without_initial_capitals() {
     assert_eq!(s.doc().unwrap().doc.story(a).unwrap().text, "გამარჯობა მსოფლიო. ახალი word");
     s.execute("type.changeCase", &json!({"case": "upper"})).unwrap();
     assert_eq!(s.doc().unwrap().doc.story(a).unwrap().text, "ᲒᲐᲛᲐᲠᲯᲝᲑᲐ ᲛᲡᲝᲤᲚᲘᲝ. ᲐᲮᲐᲚᲘ WORD");
+}
+
+/// A footnote's or endnote's reference cut on its own pastes back with its note, as the system clipboard carries it: the
+/// copy puts text there (an empty clipboard gives no paste at all), and pasting that text back restores the reference
+/// and the note's text.
+#[test]
+fn a_note_reference_cut_on_its_own_pastes_back_with_its_note() {
+    for (insert, mark) in [("footnote.insert", designcraft_doc::FOOTNOTE_REF), ("endnote.insert", designcraft_doc::ENDNOTE_REF)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let sid = frame(&mut s, "Alpha beta.");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        s.execute(insert, &json!({"text": "The note."})).unwrap();
+        let notes = |s: &Session| {
+            let st = &s.doc().unwrap().doc.stories[&sid];
+            st.notes.iter().chain(st.endnotes.iter()).map(|n| n.text.text.clone()).collect::<Vec<_>>()
+        };
+        let body = |s: &Session| s.doc().unwrap().doc.stories[&sid].text.clone();
+        let at = body(&s).find(mark).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at + mark.len_utf8()})).unwrap();
+        let cut = s.execute("edit.cut", &json!({})).unwrap();
+        assert_eq!(body(&s), "Alpha beta.", "{insert}: the reference is cut");
+        assert!(notes(&s).is_empty(), "{insert}: and its note with it");
+        let text = cut["text"].as_str().unwrap().to_string();
+        assert!(!text.is_empty(), "{insert}: the system clipboard gets text, or Paste never comes");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        s.execute("edit.paste", &json!({"text": text})).unwrap();
+        assert!(body(&s).contains(mark), "{insert}: the reference is back: {:?}", body(&s));
+        assert_eq!(notes(&s), vec!["The note.".to_string()], "{insert}: with its note's text");
+    }
+}
+
+/// A copied note reference puts U+FFFC on the system clipboard as its stand-in, since it has no
+/// plain text. Paste Without Formatting has nothing to insert: the stand-in is not text (#4146).
+#[test]
+fn paste_without_formatting_inserts_nothing_for_a_copied_note_reference() {
+    for (insert, mark) in [("footnote.insert", designcraft_doc::FOOTNOTE_REF), ("endnote.insert", designcraft_doc::ENDNOTE_REF)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let sid = frame(&mut s, "Alpha beta.");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        s.execute(insert, &json!({"text": "The note."})).unwrap();
+        let at = s.doc().unwrap().doc.stories[&sid].text.find(mark).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at + mark.len_utf8()})).unwrap();
+        let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        let before = s.doc().unwrap().doc.stories[&sid].text.clone();
+        assert!(s.execute("edit.pasteWithoutFormatting", &json!({"text": text})).is_err(), "{insert}: the stand-in is no text");
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, before, "{insert}: the story is unchanged");
+        // Other text on the system clipboard still pastes.
+        s.execute("edit.pasteWithoutFormatting", &json!({"text": "Gamma"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, format!("AlphaGamma{mark} beta."), "{insert}: plain text from elsewhere pastes");
+    }
 }

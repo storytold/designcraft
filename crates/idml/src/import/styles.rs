@@ -10,7 +10,47 @@ use super::{
     names, st, swatch, top_el, unescape_id,
 };
 
-type StyleElements = (Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>);
+type StyleElements =
+    (Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(designcraft_doc::StyleKind, String)>);
+
+/// Our kind for craft-idml's.
+fn doc_kind(kind: craft_idml::model::StyleKind) -> designcraft_doc::StyleKind {
+    match kind {
+        craft_idml::model::StyleKind::Paragraph => designcraft_doc::StyleKind::Paragraph,
+        craft_idml::model::StyleKind::Character => designcraft_doc::StyleKind::Character,
+        craft_idml::model::StyleKind::Object => designcraft_doc::StyleKind::Object,
+        craft_idml::model::StyleKind::Cell => designcraft_doc::StyleKind::Cell,
+        craft_idml::model::StyleKind::Table => designcraft_doc::StyleKind::Table,
+    }
+}
+
+/// Adds to `out` the path (`A/B`) of each group in the root group `root` that holds no style of its own (it is empty
+/// or holds only groups), so such a group survives the import as a stored group, as it was stored when exported.
+/// Groups nested deeper than [`designcraft_doc::MAX_GROUP_DEPTH`] and names that are no group name are left out.
+fn empty_groups(root: &craft_idml::model::StyleGroup, out: &mut Vec<(designcraft_doc::StyleKind, String)>) {
+    use craft_idml::model::StyleNode;
+    let kind = doc_kind(root.kind);
+    let mut stack: Vec<(String, usize, &craft_idml::model::StyleGroup)> = vec![(String::new(), 0, root)];
+    while let Some((path, depth, group)) = stack.pop() {
+        let mut holds = false;
+        for child in &group.children {
+            match child {
+                StyleNode::Style(_) => holds = true,
+                StyleNode::Group(g) => {
+                    let Some(name) = g.values.name() else { continue };
+                    if depth < designcraft_doc::MAX_GROUP_DEPTH {
+                        let inner = if path.is_empty() { name.to_string() } else { format!("{path}/{name}") };
+                        stack.push((inner, depth + 1, g));
+                    }
+                }
+                StyleNode::Other(_) => {}
+            }
+        }
+        if !holds && !path.is_empty() && designcraft_doc::check_group_path(&path).is_ok() && !out.iter().any(|(k, p)| *k == kind && *p == path) {
+            out.push((kind, path));
+        }
+    }
+}
 
 fn style_elements(top: &[TopLevelNode]) -> StyleElements {
     let mut paras = Vec::new();
@@ -18,8 +58,10 @@ fn style_elements(top: &[TopLevelNode]) -> StyleElements {
     let mut objects = Vec::new();
     let mut cell_styles = Vec::new();
     let mut table_styles = Vec::new();
+    let mut empty = Vec::new();
     let model_top: Vec<_> = top.iter().map(TopLevelNode::to_el).collect();
     for group in model_top.iter().filter_map(craft_idml::model::StyleGroup::from_el) {
+        empty_groups(&group, &mut empty);
         for (_, style) in group.styles() {
             let id = style.values.self_id().unwrap_or("").to_string();
             let el = crate::xml::from_craft(style.to_el());
@@ -32,11 +74,21 @@ fn style_elements(top: &[TopLevelNode]) -> StyleElements {
             }
         }
     }
-    (paras, chars, objects, cell_styles, table_styles)
+    (paras, chars, objects, cell_styles, table_styles, empty)
 }
 
 impl<'r> Importer<'r> {
     // ---------- styles ----------
+
+    /// The paragraph attributes of paragraph style `name`. `[No paragraph style]` without a composer
+    /// has InDesign's default, the Paragraph Composer, which isn't World-Ready.
+    fn para_style_attrs(&mut self, e: &El, name: &str) -> designcraft_doc::ParaAttrs {
+        let mut para = self.para_attrs(e);
+        if name == designcraft_doc::NO_PARA_STYLE {
+            para.world_ready.get_or_insert(false);
+        }
+        para
+    }
 
     pub(super) fn styles(&mut self, top: &[TopLevelNode]) {
         for e in top.iter().filter(|node| node.kind == TopKind::Condition).map(top_el) {
@@ -54,7 +106,7 @@ impl<'r> Importer<'r> {
                 self.lists.push(designcraft_doc::NumberedList { name, continue_across_stories: values.continue_across_stories });
             }
         }
-        let (paras, chars, objects, cell_styles, table_styles) = style_elements(top);
+        let (paras, chars, objects, cell_styles, table_styles, empty) = style_elements(top);
         for (id, e) in &paras {
             let n = names::style_name_in(PARA_BUILTINS, e.get("Name").unwrap_or(""));
             self.para_names.insert(id.clone(), n);
@@ -76,7 +128,13 @@ impl<'r> Importer<'r> {
             let name = names::style_name_in(PARA_BUILTINS, e.get("Name").unwrap_or(""));
             let based_on = if name == designcraft_doc::NO_PARA_STYLE { None } else { self.based_on(e, true) };
             let next_style = e.get("NextStyle").map(|n| self.para_style_ref(n)).filter(|n| *n != name);
-            let para = self.para_attrs(e);
+            self.bullet_warning = None;
+            let para = self.para_style_attrs(e, &name);
+            // A later definition of the same name replaces the style, and so its warnings.
+            match self.bullet_warning.take() {
+                Some(w) => self.style_warnings.insert(name.clone(), vec![w]),
+                None => self.style_warnings.remove(&name),
+            };
             let chars = self.char_attrs(e);
             let s = ParagraphStyle { name: name.clone(), based_on, next_style, para, chars, shortcut: String::new() };
             match self.styles.para_mut(&name) {
@@ -129,6 +187,7 @@ impl<'r> Importer<'r> {
             cs.first_baseline = values.first_baseline.as_deref().map(names::first_baseline_in);
             cs.first_baseline_min = values.first_baseline_min;
             cs.strokes = values.edge_strokes.map(|stroke| self.map_stroke_values(stroke));
+            read_side_overprints(&mut cs.strokes, e, "Edge");
             if let Some(stroke) = uniform_cell_stroke(&cs.strokes) {
                 cs.stroke = Some(stroke);
                 cs.strokes = Default::default();
@@ -158,6 +217,7 @@ impl<'r> Importer<'r> {
             ts.left_column_same_as_body = values.left_column_same_as_body;
             ts.right_column_same_as_body = values.right_column_same_as_body;
             ts.borders = values.border_strokes.map(|stroke| self.map_stroke_values(stroke));
+            read_side_overprints(&mut ts.borders, e, "Border");
             if let Some(border) = uniform_cell_stroke(&ts.borders) {
                 ts.border = Some(border);
                 ts.borders = Default::default();
@@ -166,6 +226,7 @@ impl<'r> Importer<'r> {
             ts.column_fills = self.map_alt_fill_values(values.column_fills);
             ts.row_strokes = self.map_alt_stroke_values(values.row_strokes);
             ts.column_strokes = self.map_alt_stroke_values(values.column_strokes);
+            read_alt_overprints(&mut ts, e);
             ts.space_before = values.space_before;
             ts.space_after = values.space_after;
             match self.styles.table.iter_mut().find(|c| c.name == name) {
@@ -184,30 +245,57 @@ impl<'r> Importer<'r> {
                     .unwrap_or_else(|| names::style_name_in(OBJECT_BUILTINS, &unescape_id(b.trim_start_matches("ObjectStyle/"))))
             });
             let based_on = based_on.filter(|b| *b != designcraft_doc::NO_OBJECT_STYLE && *b != name);
-            let fill = values.fill_enabled.then(|| {
-                let sw = values.fill_color.as_deref().map(|r| self.swatch_ref(r)).unwrap_or_else(|| swatch::NONE.into());
-                Fill { swatch: sw, tint: tint(values.fill_tint).unwrap_or(1.0), ..Fill::none() }
-            });
-            let stroke = values.stroke_enabled.then(|| self.stroke_from(e, None));
-            let paragraph_style = values.paragraph_style_enabled.then(|| values.paragraph_style.as_deref().map(|r| self.para_style_ref(r))).flatten();
             let levels = based_on_levels(e, &objects_by_self);
+            // Fill, stroke and paragraph style: each category as the nearest style that gives its
+            // flag (or, without one, its value) sets it, and each value from the nearest style that
+            // gives it, up to the first style that turns the category off.
+            let fill = category_on(&levels, "EnableFill", |l| l.get("FillColor").is_some()).then(|| {
+                let on = category_levels(&levels, "EnableFill");
+                let sw = on.iter().find_map(|l| l.get("FillColor")).map(|r| self.swatch_ref(r)).unwrap_or_else(|| swatch::NONE.into());
+                Fill { swatch: sw, tint: tint(on.iter().find_map(|l| l.num("FillTint"))).unwrap_or(1.0), ..Fill::none() }
+            });
+            let stroke = category_on(&levels, "EnableStroke", |l| l.get("StrokeColor").is_some())
+                .then(|| self.stroke_in(&category_levels(&levels, "EnableStroke")));
+            let para_levels = category_levels(&levels, "EnableParagraphStyle");
+            let paragraph_style = category_on(&levels, "EnableParagraphStyle", |l| l.get("AppliedParagraphStyle").is_some())
+                .then(|| para_levels.iter().find_map(|l| l.get("AppliedParagraphStyle")).map(|r| self.para_style_ref(r)))
+                .flatten();
             let text_frame = if category_on(&levels, "EnableTextFrameGeneralOptions", |_| false) {
-                let prefs: Vec<&El> = levels
-                    .iter()
-                    .filter(|l| l.get("EnableTextFrameGeneralOptions") != Some("false"))
-                    .filter_map(|l| l.find("TextFramePreference"))
-                    .collect();
+                let prefs: Vec<&El> =
+                    category_levels(&levels, "EnableTextFrameGeneralOptions").into_iter().filter_map(|l| l.find("TextFramePreference")).collect();
                 (!prefs.is_empty()).then(|| self.frame_options(&prefs))
             } else {
                 None
             };
+            let anchored_options = {
+                let enabled = e.get("EnableAnchoredObjectOptions").map(|value| value == "true");
+                let settings = e.find("AnchoredObjectSetting").map(|settings| settings.attrs.iter().cloned().collect());
+                (enabled.is_some() || settings.is_some()).then_some(designcraft_doc::AnchoredObjectStyleOptions { enabled, settings })
+            };
             let effects = self.style_effects(e);
             let corners = style_corners(&levels);
-            let apply_next_style = paragraph_style.is_some() && e.get("ApplyNextParagraphStyle") == Some("true");
-            let s = ObjectStyle { name: name.clone(), based_on, fill, stroke, paragraph_style, apply_next_style, text_frame, effects, corners };
+            let apply_next_style = paragraph_style.is_some() && para_levels.iter().find_map(|l| l.get("ApplyNextParagraphStyle")) == Some("true");
+            let s = ObjectStyle {
+                name: name.clone(),
+                based_on,
+                fill,
+                stroke,
+                paragraph_style,
+                apply_next_style,
+                text_frame,
+                anchored_options,
+                effects,
+                corners,
+            };
             match self.styles.object.iter_mut().find(|o| o.name == name) {
                 Some(slot) => *slot = s,
                 None => self.styles.object.push(s),
+            }
+        }
+        for (kind, path) in empty {
+            let stored = self.styles.groups.of_mut(kind);
+            if !stored.contains(&path) {
+                stored.push(path);
             }
         }
     }
@@ -224,8 +312,12 @@ impl<'r> Importer<'r> {
     }
 
     fn based_on(&self, e: &El, para: bool) -> Option<String> {
-        let b = e.prop("BasedOn")?;
-        let b = b.trim();
+        let raw = e.prop("BasedOn")?;
+        // Style names may end in a space: use the reference as written, or without the line
+        // breaks and indentation an indented file puts around it, when that names a style; only
+        // otherwise trim it.
+        let names = if para { &self.para_names } else { &self.char_names };
+        let b = [raw.as_str(), unindented(&raw)].into_iter().find(|r| names.contains_key(*r)).unwrap_or_else(|| raw.trim());
         if para {
             if let Some(n) = self.para_names.get(b) {
                 return Some(n.clone());
@@ -323,20 +415,45 @@ impl<'r> Importer<'r> {
 
     /// Paragraph setting `k` of `e` (a paragraph style or a range): its own, else from its
     /// paragraph style chain (`BasedOn` of a style, the applied style of a range).
-    fn para_setting(&self, e: &El, k: &str) -> Option<String> {
+    pub(super) fn para_setting(&self, e: &El, k: &str) -> Option<String> {
         if let Some(v) = e.prop(k) {
             return Some(v);
         }
-        let style_ref = |r: String| if r.starts_with("ParagraphStyle/") { r } else { format!("ParagraphStyle/{}", names::escape_id(&r)) };
+        self.para_chain(e).into_iter().find_map(|s| s.prop(k))
+    }
+
+    /// The paragraph styles `e` (a paragraph style or a range) inherits from: the `BasedOn` chain
+    /// of a style, the applied style of a range and its own `BasedOn` chain, nearest first (at
+    /// most 16, a style whose `BasedOn` names no style ends the chain).
+    fn para_chain<'a>(&'a self, e: &'a El) -> Vec<&'a El> {
+        // As `based_on` reads it: the reference as written, or without the line breaks and
+        // indentation an indented file puts around it, when that names a style; else trimmed.
+        let id = |r: &str| if r.starts_with("ParagraphStyle/") { r.to_string() } else { format!("ParagraphStyle/{}", names::escape_id(r)) };
+        let style_ref =
+            |r: String| [r.as_str(), unindented(&r)].into_iter().map(id).find(|i| self.para_els.contains_key(i)).unwrap_or_else(|| id(r.trim()));
         let mut next =
             if e.local() == "ParagraphStyle" { e.prop("BasedOn") } else { e.get("AppliedParagraphStyle").map(str::to_string) }.map(style_ref);
+        let mut chain = Vec::new();
         for _ in 0..16 {
-            let Some(id) = next else { break };
-            let s = self.para_els.get(&id)?;
-            if let Some(v) = s.prop(k) {
-                return Some(v);
-            }
+            let Some(id) = next.take() else { break };
+            let Some(s) = self.para_els.get(&id) else { break };
+            chain.push(s);
             next = s.prop("BasedOn").map(style_ref);
+        }
+        chain
+    }
+
+    /// The glyph of the `GlyphWithFont` bullet `e` inherits, when that is what it inherits: the
+    /// nearest `BulletChar` of its paragraph style chain. A style that names a bullet font but no
+    /// bullet character keeps the character it inherits, and InDesign keeps a glyph one as the
+    /// glyph id it was stored as, drawn in the font the inheriting style names (#2620).
+    pub(super) fn inherited_bullet_glyph(&self, e: &El) -> Option<u32> {
+        for s in self.para_chain(e) {
+            let Some(bullet) = s.prop_el("BulletChar") else { continue };
+            if bullet.get("BulletCharacterType") != Some("GlyphWithFont") {
+                return None;
+            }
+            return bullet.get("BulletCharacterValue").and_then(|value| value.trim().parse::<u32>().ok());
         }
         None
     }
@@ -365,6 +482,8 @@ impl<'r> Importer<'r> {
             kind: values.kind.map(|v| names::stroke_type_in(&v)),
             gap_color: values.gap_color.map(|v| self.swatch_ref(&v)),
             gap_tint: tint(values.gap_tint),
+            overprint: None,
+            gap_overprint: None,
         }
     }
 
@@ -387,8 +506,13 @@ impl<'r> Importer<'r> {
     }
 
     pub(super) fn alt_stroke_attrs(&mut self, el: &El, kind: &str) -> designcraft_doc::AltStrokesAttrs {
-        let values = craft_idml::model::Values::of(&crate::xml::to_craft(el)).alternating_stroke_values(kind);
-        self.map_alt_stroke_values(values)
+        let values = craft_idml::model::Values::of(&crate::xml::to_craft(el));
+        let mut attrs = self.map_alt_stroke_values(values.alternating_stroke_values(kind));
+        for (stroke, prefix) in [(&mut attrs.first_stroke, "Start"), (&mut attrs.next_stroke, "End")] {
+            stroke.overprint = values.boolean(&format!("{prefix}{kind}StrokeOverprint"));
+            stroke.gap_overprint = values.boolean(&format!("{prefix}{kind}StrokeGapOverprint"));
+        }
+        attrs
     }
 
     fn map_alt_stroke_values(&mut self, values: craft_idml::model::AlternatingStrokeValues) -> designcraft_doc::AltStrokesAttrs {
@@ -405,25 +529,35 @@ impl<'r> Importer<'r> {
     }
 }
 
+/// `r` without the whitespace an indented file puts around an element's text: all of it before
+/// (a style reference never starts with a space), and after it from the first line break on (a
+/// name's own trailing spaces come before that).
+fn unindented(r: &str) -> &str {
+    let r = r.trim_start();
+    let text = r.trim_end().len();
+    match r.get(text..).and_then(|tail| tail.find(['\n', '\r'])) {
+        Some(i) => r.get(..text + i).unwrap_or(r),
+        None => r,
+    }
+}
+
 /// The corner options (Stroke & Corner Options) of the object style that starts `levels` (the
 /// style, then the styles it is based on), by name, when it sets them. A style that sets some
 /// corners, or turns the category on (itself or through the style it is based on), takes the
-/// others from the styles in `levels` that don't turn the category off.
+/// others from the styles in `levels` before the first one that turns the category off.
 fn style_corners(levels: &[&El]) -> Option<CornerOptions> {
     if !category_on(levels, "EnableStrokeAndCornerOptions", |l| corners(l, "").is_some()) {
         return None;
     }
-    let on: Vec<&El> = levels.iter().copied().filter(|l| l.get("EnableStrokeAndCornerOptions") != Some("false")).collect();
-    corners_in(&on, "").map(|c| CornerOptions { corners: c })
+    corners_in(&category_levels(levels, "EnableStrokeAndCornerOptions"), "").map(|c| CornerOptions { corners: c })
 }
 
 /// Whether the style chain `levels` (a style, then the styles it is based on) turns the category
 /// whose flag is `flag` on. The nearest style that gives the flag decides; a style without it
 /// turns the category on when `own` finds settings of its own. A `[None]` after the first style
-/// ends the chain, as a `BasedOn` of `[None]` names no style.
+/// ends the chain ([`chain`]).
 fn category_on(levels: &[&El], flag: &str, own: impl Fn(&El) -> bool) -> bool {
-    let none = |l: &&El| l.get("Self") == Some("ObjectStyle/$ID/[None]");
-    for l in levels.iter().take(1).chain(levels.iter().skip(1).take_while(|l| !none(l))) {
+    for l in chain(levels) {
         match l.get(flag) {
             Some(v) => return v == "true",
             None if own(l) => return true,
@@ -431,6 +565,19 @@ fn category_on(levels: &[&El], flag: &str, own: impl Fn(&El) -> bool) -> bool {
         }
     }
     false
+}
+
+/// The styles in `levels` (a style, then the styles it is based on) that give the values of the
+/// category whose flag is `flag`, nearest first: those before the first one that turns it off, and
+/// before a `[None]` after the first style.
+fn category_levels<'e>(levels: &[&'e El], flag: &str) -> Vec<&'e El> {
+    chain(levels).take_while(|l| l.get(flag) != Some("false")).collect()
+}
+
+/// `levels` up to a `[None]` after the first style, as a `BasedOn` of `[None]` names no style.
+fn chain<'a, 'e>(levels: &'a [&'e El]) -> impl Iterator<Item = &'e El> + 'a {
+    let more = levels.iter().skip(1).take_while(|l| l.get("Self") != Some("ObjectStyle/$ID/[None]"));
+    levels.iter().take(1).chain(more).copied()
 }
 
 /// Object style `e`, then the styles it is based on, nearest first (cycle-safe, at most 16). A
@@ -451,4 +598,28 @@ fn based_on_levels<'e>(e: &'e El, objects_by_self: &HashMap<&str, &'e El>) -> Ve
         next = s.prop("BasedOn").map(id);
     }
     levels
+}
+
+/// The overprint flags of a style element's four `Top{kind}`, `Left{kind}`, `Bottom{kind}` and `Right{kind}` strokes.
+fn read_side_overprints(strokes: &mut [designcraft_doc::CellStrokeAttrs; 4], e: &El, kind: &str) {
+    let raw = craft_idml::model::Values::of(&crate::xml::to_craft(e));
+    for (attrs, side) in strokes.iter_mut().zip(["Top", "Left", "Bottom", "Right"]) {
+        read_stroke_overprints(attrs, &raw, &format!("{side}{kind}"));
+    }
+}
+
+/// The overprint flags of a table style element's alternating row and column strokes.
+fn read_alt_overprints(ts: &mut designcraft_doc::TableStyle, e: &El) {
+    let raw = craft_idml::model::Values::of(&crate::xml::to_craft(e));
+    for (strokes, kind) in [(&mut ts.row_strokes, "Row"), (&mut ts.column_strokes, "Column")] {
+        read_stroke_overprints(&mut strokes.first_stroke, &raw, &format!("Start{kind}"));
+        read_stroke_overprints(&mut strokes.next_stroke, &raw, &format!("End{kind}"));
+    }
+}
+
+/// `{prefix}StrokeOverprint` and `{prefix}StrokeGapOverprint` of a style element, into `attrs`; an attribute left out
+/// keeps the value the style inherits.
+fn read_stroke_overprints(attrs: &mut designcraft_doc::CellStrokeAttrs, raw: &craft_idml::model::Values, prefix: &str) {
+    attrs.overprint = raw.boolean(&format!("{prefix}StrokeOverprint"));
+    attrs.gap_overprint = raw.boolean(&format!("{prefix}StrokeGapOverprint"));
 }
