@@ -630,8 +630,8 @@ fn every_style_reference_follows_rename_and_delete() {
             what: "TOC entry style",
             kind: "paragraph",
             set: |s| edit(s, |d| toc(d, json!({"style": "S"}))),
-            get: |d| Some(toc_entry(d).style.clone()),
-            deleted: Some(NO_PARA_STYLE),
+            get: |d| d.toc_styles[0].entries.first().map(|e| e.style.clone()),
+            deleted: None,
             lost: "",
         },
         Reference {
@@ -799,7 +799,7 @@ fn every_style_reference_follows_rename_and_delete() {
                 designcraft_doc::EpubSplit::Style(n) => Some(n.clone()),
                 _ => None,
             },
-            deleted: Some(NO_PARA_STYLE),
+            deleted: None,
             lost: "",
         },
         Reference {
@@ -807,7 +807,7 @@ fn every_style_reference_follows_rename_and_delete() {
             kind: "paragraph",
             set: |s| edit(s, running_headers),
             get: |d| running_header(d, false),
-            deleted: Some(NO_PARA_STYLE),
+            deleted: Some(designcraft_doc::vars::NO_HEADER_STYLE),
             lost: "",
         },
         Reference {
@@ -943,6 +943,75 @@ fn every_style_reference_follows_rename_and_delete() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A paragraph style deleted for [No Paragraph Style] leaves nothing to pick up: the tables of contents, running headers
+/// and EPUB split that named it don't take the document's unstyled paragraphs instead.
+#[test]
+fn a_paragraph_style_deleted_for_none_picks_up_no_unstyled_paragraphs() {
+    let mut s = new_doc();
+    for name in ["Head", "Sub"] {
+        s.execute("style.paragraph.create", &json!({"name": name})).unwrap();
+    }
+    let sid = text(&mut s, "One\nTwo\nPlain\nMore");
+    apply(&mut s, "paragraph", sid, 0..3, "Head");
+    apply(&mut s, "paragraph", sid, 4..7, "Sub");
+    apply(&mut s, "paragraph", sid, 8..18, NO_PARA_STYLE);
+    s.execute("toc.generate", &json!({"title": "", "entries": [{"style": "Head", "level": 1}, {"style": "Sub", "level": 2}]})).unwrap();
+    s.execute("variables.define", &json!({"name": "Header", "type": "runningHeader", "style": "Head"})).unwrap();
+    edit(&mut s, |d| d.settings.epub_split = designcraft_doc::EpubSplit::Style("Head".into()));
+    let shown = |s: &mut Session| {
+        s.execute("toc.update", &json!({})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let contents = d.story(d.tocs[0].story).unwrap().text.clone();
+        let headers = designcraft_compose::vars::values(&d, Some(0), Some(&s.cache.running_index(&d)));
+        (["One", "Two", "Plain", "More"].map(|t| contents.contains(t)), headers[d.variable("Header").unwrap()].clone())
+    };
+    assert_eq!(shown(&mut s), ([true, true, false, false], "One".into()), "set up");
+
+    s.execute("style.delete", &json!({"kind": "paragraph", "name": "Head", "replaceWith": NO_PARA_STYLE})).unwrap();
+    assert_eq!(shown(&mut s), ([false, true, false, false], String::new()));
+    assert_eq!(s.doc().unwrap().doc.settings.epub_split, designcraft_doc::EpubSplit::Off);
+
+    s.execute("style.delete", &json!({"kind": "paragraph", "name": "Sub", "replaceWith": NO_PARA_STYLE})).unwrap();
+    assert_eq!(shown(&mut s), ([false; 4], String::new()), "no entry left");
+    let file = s.execute("file.exportIdml", &json!({})).unwrap();
+    s.execute("file.openBytes", &json!({"name": "a.idml", "base64": file["base64"]})).unwrap();
+    assert_eq!(shown(&mut s), ([false; 4], String::new()), "still a table of contents after IDML");
+}
+
+/// A style can have an empty name: a Running Header left without a style doesn't pick it up or follow its rename, and
+/// settings that name it stay when another style is renamed or deleted.
+#[test]
+fn a_style_with_an_empty_name_is_not_taken_for_a_deleted_one() {
+    let mut s = new_doc();
+    for name in ["", "Head"] {
+        s.execute("style.paragraph.create", &json!({"name": name})).unwrap();
+    }
+    let sid = text(&mut s, "One\nTwo");
+    apply(&mut s, "paragraph", sid, 0..3, "Head");
+    edit(&mut s, |d| {
+        let sid = first_story(d).id;
+        d.story_mut(sid).unwrap().paras[1].style = String::new();
+        toc(d, json!({"style": ""}));
+        d.settings.epub_split = designcraft_doc::EpubSplit::Style(String::new());
+    });
+    for (name, style) in [("Cleared", "Head"), ("Unnamed", "")] {
+        s.execute("variables.define", &json!({"name": name, "type": "runningHeader", "style": style})).unwrap();
+    }
+    s.execute("style.paragraph.edit", &json!({"name": "Head", "rename": "Title"})).unwrap();
+    s.execute("style.delete", &json!({"kind": "paragraph", "name": "Title", "replaceWith": NO_PARA_STYLE})).unwrap();
+    let d = s.doc().unwrap().doc.clone();
+    assert_eq!(toc_entry(&d).style, "");
+    assert_eq!(d.settings.epub_split, designcraft_doc::EpubSplit::Style(String::new()));
+    let headers = |s: &Session| {
+        let d = s.doc().unwrap().doc.clone();
+        let values = designcraft_compose::vars::values(&d, Some(0), Some(&s.cache.running_index(&d)));
+        ["Cleared", "Unnamed"].map(|n| values[d.variable(n).unwrap()].clone())
+    };
+    assert_eq!(headers(&s), ["", "Two"]);
+    s.execute("style.paragraph.edit", &json!({"name": "", "rename": "Named"})).unwrap();
+    assert_eq!(headers(&s), ["", "Two"]);
 }
 
 /// Lists with one entry per style keep one when styles move into another: the replacement's own, else the one that came

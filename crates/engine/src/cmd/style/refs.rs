@@ -110,13 +110,16 @@ struct Visit<'a> {
 }
 
 impl Visit<'_> {
-    /// A reference stored as a name: `f` sees it as `Some`, and `None` back leaves it empty.
-    fn name(&mut self, site: impl FnOnce() -> Site, r: &mut String) {
-        if r == self.name {
-            let mut slot = Some(std::mem::take(r));
-            (self.f)(&site(), &mut slot);
-            *r = slot.unwrap_or_default();
+    /// A reference stored as a name: `f` sees it as `Some`, and `None` back leaves it empty. False when it was left so.
+    fn name(&mut self, site: impl FnOnce() -> Site, r: &mut String) -> bool {
+        if r != self.name {
+            return true;
         }
+        let mut slot = Some(std::mem::take(r));
+        (self.f)(&site(), &mut slot);
+        let kept = slot.is_some();
+        *r = slot.unwrap_or_default();
+        kept
     }
 
     /// A reference stored as an optional name.
@@ -136,7 +139,9 @@ impl Visit<'_> {
 }
 
 /// Call `f` with every stored reference to style `name` of `kind`, and where it sits; what `f` leaves in the slot is
-/// stored (`None` clears an optional reference). The style's own entry is not a reference.
+/// stored (`None` clears an optional reference, removes a table of contents' entry, turns the EPUB split off and leaves a
+/// Running Header with [`NO_HEADER_STYLE`](designcraft_doc::vars::NO_HEADER_STYLE)). The style's own entry is not a
+/// reference.
 pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn FnMut(&Site, &mut Option<String>)) {
     let mut v = Visit { name, f };
     let (para, chars) = (kind == StyleKind::Paragraph, kind == StyleKind::Character);
@@ -147,8 +152,10 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
         for r in [&mut eo.para_style, &mut eo.heading_style] {
             v.name(|| Site::EndnoteFormat(frame), r);
         }
-        if let designcraft_doc::EpubSplit::Style(n) = &mut d.settings.epub_split {
-            v.name(|| Site::EpubSplit, n);
+        if let designcraft_doc::EpubSplit::Style(n) = &mut d.settings.epub_split
+            && !v.name(|| Site::EpubSplit, n)
+        {
+            d.settings.epub_split = designcraft_doc::EpubSplit::Off;
         }
         for (style, _) in &mut d.xml.style_map {
             v.name(|| Site::XmlMap, style);
@@ -165,10 +172,10 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
             let site = || Site::TocFormat(story);
             if para {
                 v.or(site, title, "TOC Title");
+                entries.retain_mut(|e| v.name(|| Site::TocEntry, &mut e.style));
             }
             for e in entries {
                 if para {
-                    v.name(|| Site::TocEntry, &mut e.style);
                     v.or(site, &mut e.entry_style, &format!("TOC Level {}", e.level.max(1)));
                 } else {
                     for n in [&mut e.page_number_style, &mut e.separator_style] {
@@ -182,8 +189,9 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
             // A variable of the other kind keeps its style, even under the same name.
             if let designcraft_doc::vars::VarKind::RunningHeader { style, character, .. } = &mut var.kind
                 && *character == chars
+                && !v.name(|| Site::RunningHeader, style)
             {
-                v.name(|| Site::RunningHeader, style);
+                *style = designcraft_doc::vars::NO_HEADER_STYLE.into();
             }
         }
         text(d, para, &mut v);
