@@ -952,6 +952,8 @@ pub struct Session {
     /// it needs from its document: a copy holding only the stories its anchored text frames show
     /// (and theirs) and the graphics the text and those stories place.
     pub text_clipboard: Option<clipboard::TextClip>,
+    /// Where the text copied last in this session came from; it tells whether `text_clipboard` holds that copy.
+    pub(crate) text_copy_origin: Option<clipboard::TextClipOrigin>,
     /// The last text copy, when it was exactly one table: other apps get the table as objects.
     pub(crate) copied_table: Option<clipboard::TableCopy>,
     /// The last copy, when it was whole rows or columns of a table (Table › Paste Before/After).
@@ -1066,6 +1068,7 @@ impl Session {
             recovery_dir: None,
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
+            text_copy_origin: None,
             copied_table: None,
             copied_tracks: None,
             link_checks: Default::default(),

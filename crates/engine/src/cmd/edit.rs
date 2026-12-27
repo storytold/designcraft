@@ -5,6 +5,7 @@ use std::sync::Arc;
 use designcraft_doc::{CellRange, CopiedTables, ItemId, Selection, SpreadRef, TABLE_ANCHOR, TextSel};
 use serde_json::{Value, json};
 
+use self::text_links::Adopted;
 use super::table::landing::{Copied, TableLanding};
 use super::{CommandSpec, bool_or, cmd, has_doc, has_selection, ids_param, ok};
 use crate::{Result, Session};
@@ -98,7 +99,13 @@ fn track_copy(st: &crate::DocState) -> Option<crate::clipboard::TrackCopy> {
     let part = table.extract_tracks(cols, lo, hi);
     let regions = st.doc.styles.region_names(table, table.track_range(cols, lo, hi - lo + 1));
     let source = track_source(&st.doc, &part);
-    Some(crate::clipboard::TrackCopy { kind, table: Arc::new(part), source: Arc::new(source), regions: Arc::new(regions) })
+    Some(crate::clipboard::TrackCopy {
+        kind,
+        table: Arc::new(part),
+        source: Arc::new(source),
+        origin: (st.uid, st.identity_epoch),
+        regions: Arc::new(regions),
+    })
 }
 
 fn copy_tracks(s: &mut Session) -> Result<Option<String>> {
@@ -126,17 +133,20 @@ pub(crate) fn track_source(doc: &designcraft_doc::Document, table: &designcraft_
 
 /// Copied tracks `table` pasted into `d`: their cells' content adopted as a text paste's is
 /// ([`adopt_text`]), so graphics, anchored objects, styles and swatches come over with fresh ids.
-/// Also returns `src`'s styles with their swatches named as here, which the cells come from.
+/// Also returns `src`'s styles with their swatches named as here, which the cells come from. The
+/// objects bring their hyperlinks, as `from` says.
 pub(crate) fn adopt_tracks(
     d: &mut designcraft_doc::Document,
     table: designcraft_doc::Table,
     src: &designcraft_doc::Document,
+    from: super::object::CopyFrom,
 ) -> Result<(designcraft_doc::Table, Arc<designcraft_doc::Styles>)> {
     let id = table.id;
     let mut slice = track_slice(table);
-    let from = adopt_text(d, &mut slice, src, CopiedTables::Cells)?;
+    let adopted = adopt_text(d, &mut slice, src, CopiedTables::Cells)?;
+    text_links::paste(d, src, &adopted, None, from);
     let table = slice.tables.remove(&id).map(Arc::unwrap_or_clone).unwrap_or_else(|| designcraft_doc::Table::new(id, 1, 1, 0, 0, 0.0));
-    Ok((table, from))
+    Ok((table, adopted.styles))
 }
 
 /// The text Copy and Cut take: the selected text or, with every cell of a table selected (Table ›
@@ -194,8 +204,12 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
         .or_else(|| Some(plain(&slice)).filter(|t| !t.is_empty() || slice.text.is_empty()))
         .unwrap_or_else(|| '\u{FFFC}'.to_string());
     // Anchored text frames take their stories along, and graphics their files.
-    let source = text_source(&st.doc, &slice);
+    let mut source = text_source(&st.doc, &slice);
+    if t.cell.is_none() {
+        source.hyperlinks.extend(text_links::on_slice(&st.doc, t.story, &t.range(), &slice));
+    }
     let slice = Arc::new(slice);
+    let origin = Some((Arc::downgrade(&slice), (st.uid, st.identity_epoch)));
     s.copied_table = lone.filter(|_| t.cell.is_none()).map(|table| crate::clipboard::TableCopy {
         slice: slice.clone(),
         doc: st.doc.clone(),
@@ -205,6 +219,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
         cut_out: false,
     });
     s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
+    s.text_copy_origin = origin;
     s.copied_tracks = None;
     Ok(Some(text))
 }
@@ -235,14 +250,15 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// [`text_source`]) under `d`'s ids, since `src`'s may name other files in another document;
 /// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
 /// styles, swatches and text variables it names that `d` lacks. Its tables land on the styles
-/// here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here:
-/// what cells of `slice` that the caller settles come from.
+/// here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here (what
+/// cells of `slice` that the caller settles come from) and the copies made, for their hyperlinks
+/// ([`text_links::paste`]).
 pub(crate) fn adopt_text(
     d: &mut designcraft_doc::Document,
     slice: &mut designcraft_doc::Story,
     src: &designcraft_doc::Document,
     top: CopiedTables,
-) -> Result<Arc<designcraft_doc::Styles>> {
+) -> Result<Adopted> {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
     for a in refs {
@@ -254,11 +270,11 @@ pub(crate) fn adopt_text(
     }
     designcraft_doc::remap_story_assets(slice, &map);
     let landing = TableLanding::begin(d, src, &Copied { slice: Some(slice), ..Default::default() });
-    d.adopt_anchored_from(slice, src);
+    let anchored = text_links::adopt(d, slice, src);
     let adopted = d.adopt_text_styles_and_swatches(src, slice)?;
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
     let stories: Vec<designcraft_doc::StoryId> = d.anchored_stories(slice).into_keys().collect();
-    Ok(landing.settle(d, adopted, Some((slice, top)), stories))
+    Ok(Adopted { styles: landing.settle(d, adopted, Some((slice, top)), stories), ..anchored })
 }
 
 /// The region style names the cells of `slice` had where they were copied from, when it is the
@@ -351,6 +367,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
     // footnotes, and tables cannot be pasted into footnotes.
     if use_clip && let Some((slice, _, source)) = clip {
         let cut_out = cut_out_regions(s, &slice);
+        let from = text_links::copied_from(s, &slice);
         let slice = match t.cell {
             Some(c) => strip_objects(&slice, c.footnote_id().is_some()),
             None => (*slice).clone(),
@@ -359,7 +376,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
             Ok(clip) => clip,
             Err(question) => return Ok(question),
         };
-        return paste_slice(s, t, slice, &source, copied_tables(&cut_out));
+        return paste_slice(s, t, slice, &source, copied_tables(&cut_out), from);
     }
     // A text copy with no plain text (a footnote or endnote reference alone) puts U+FFFC on the
     // system clipboard as its stand-in. Without formatting there is no text to paste (#4146).
@@ -374,22 +391,24 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
 }
 
 /// Formatted text `slice` (copied from `source`, its [`text_source`]) pasted at the insertion
-/// point `t`, replacing the selected text; `tables` says how its tables were copied.
+/// point `t`, replacing the selected text; `tables` says how its tables were copied, `from` where.
 fn paste_slice(
     s: &mut Session,
     t: TextSel,
     mut slice: designcraft_doc::Story,
     source: &designcraft_doc::Document,
     tables: CopiedTables,
+    from: super::object::CopyFrom,
 ) -> Result<Value> {
     let tables_as_text = slice_for_story(&s.doc()?.doc, t.story, &mut slice);
     check_paste_depth(&s.doc()?.doc, t.story, t.cell, &slice, "edit.paste")?;
     s.edit(|d, sel| {
-        adopt_text(d, &mut slice, source, tables)?;
-        let (end, r, at, slice_len, before) = {
+        let adopted = adopt_text(d, &mut slice, source, tables)?;
+        let (end, r, inserted, lead, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(st.len())..r.end.min(st.len());
+            let len = st.len();
             st.delete(r.clone());
             // The tables still anchored once the selection is gone: a deleted table's id may
             // be handed to a pasted one.
@@ -400,8 +419,12 @@ fn paste_slice(
             let at = st.table_insert_point(r.start);
             let (past_before, past_after) = (at < r.start, at > r.start);
             let caption = past_before.then(|| st.paras.get(st.para_at(at)).cloned()).flatten();
+            let copied = slice.text.len();
             let padded_last = pad_end_tables(&mut slice, &caret, past_after, past_before);
             let mut end = st.insert_story(at, &slice);
+            let inserted = at..at + (st.len() + r.len()).saturating_sub(len);
+            // A paragraph that the paste starts with comes before the copied text.
+            let lead = slice.text.len() - copied - usize::from(padded_last);
             if let Some(caption) = caption {
                 // The paste's first paragraph takes the format the caret's paragraph gives it,
                 // and the caption's first paragraph keeps its own.
@@ -425,16 +448,19 @@ fn paste_slice(
             if pasted.strip_suffix('\n').is_some_and(|t| t.ends_with(TABLE_ANCHOR)) && st.table_at(end - 1).is_some() {
                 end -= 1;
             }
-            (end, r, at, slice.text.len(), before)
+            (end, r, inserted, lead, before)
         };
         if t.cell.is_none() {
+            let at = inserted.start;
             if at == r.start {
-                d.adjust_text_ranges(t.story, r, slice_len);
+                d.adjust_text_ranges(t.story, r, inserted.len());
             } else {
                 d.adjust_text_ranges(t.story, r, 0);
-                d.adjust_text_ranges(t.story, at..at, slice_len);
+                d.adjust_text_ranges(t.story, at..at, inserted.len());
             }
         }
+        let placed = text_links::Placed { slice: &slice, story: t.story, text: inserted, lead, tables: &tables_as_text };
+        text_links::paste(d, source, &adopted, t.cell.is_none().then_some(placed), from);
         fresh_pasted_tables(d, t.story, t.cell, &before)?;
         sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
         // The paste went in at the caret, as typing does: the cells are no longer selected, so the
@@ -447,7 +473,7 @@ fn paste_slice(
                 result["warnings"] = json!([warning]);
             }
         }
-        report_tables_as_text(&mut result, tables_as_text);
+        report_tables_as_text(&mut result, tables_as_text.len());
         Ok(result)
     })
 }
@@ -517,7 +543,7 @@ fn paste_imported(s: &mut Session, t: TextSel, imp: designcraft_textimport::Impo
             });
         }
     }
-    let mut r = paste_slice(s, t, imp.story, &source, CopiedTables::Whole)?;
+    let mut r = paste_slice(s, t, imp.story, &source, CopiedTables::Whole, super::object::CopyFrom::OtherDocument)?;
     add_warnings(&mut r, &imp.warnings);
     Ok(r)
 }
@@ -700,6 +726,7 @@ fn paste_text_frame(
     use designcraft_geom::{Point, Rect, shapes};
     const LIMIT: f64 = 1.0e5;
     let cut_out = slice.and_then(|(sl, _)| cut_out_regions(s, sl));
+    let from = slice.map_or(super::object::CopyFrom::OtherDocument, |(sl, _)| text_links::copied_from(s, sl));
     let slice = match slice {
         Some((sl, source)) => match text_clip_in_profiles(s, p, (**sl).clone(), source)? {
             Ok(clip) => Some(clip),
@@ -731,7 +758,7 @@ fn paste_text_frame(
         };
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;
         if let Some((mut sl, source)) = slice {
-            adopt_text(d, &mut sl, &source, copied_tables(&cut_out))?;
+            let adopted = adopt_text(d, &mut sl, &source, copied_tables(&cut_out))?;
             let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             st.insert_story(0, &sl);
             // A first paragraph that captions a pasted table follows that table to its new id. Into
@@ -743,6 +770,8 @@ fn paste_text_frame(
             if let (Some(new), Some(p)) = (pasted, st.paras.first_mut()) {
                 p.caption_of = Some(new);
             }
+            let placed = text_links::Placed { slice: &sl, story: sid, text: 0..sl.len(), lead: 0, tables: &[] };
+            text_links::paste(d, &source, &adopted, Some(placed), from);
         }
         // Shrink to the composed text unless it already fills the frame.
         let composed = cache.get(d, sid, None);
@@ -776,10 +805,14 @@ pub(crate) fn tables_as_text_warning(n: usize) -> String {
 
 /// `slice` made fit to go into story `sid` of `doc`: a story only on paths can't hold a table
 /// ([`story_on_path`]), so there its tables become their text. Every insert of a story slice into a story goes through this.
-/// Returns how many tables became text; the operation reports that as `tablesAsText` with
-/// [`tables_as_text_warning`].
-pub(crate) fn slice_for_story(doc: &designcraft_doc::Document, sid: designcraft_doc::StoryId, slice: &mut designcraft_doc::Story) -> usize {
-    if story_on_path(doc, sid) { slice.tables_to_text().len() } else { 0 }
+/// Returns the tables that became text, as [`designcraft_doc::Story::tables_to_text`] does; the
+/// operation reports their number as `tablesAsText` with [`tables_as_text_warning`].
+pub(crate) fn slice_for_story(
+    doc: &designcraft_doc::Document,
+    sid: designcraft_doc::StoryId,
+    slice: &mut designcraft_doc::Story,
+) -> Vec<(usize, usize)> {
+    if story_on_path(doc, sid) { slice.tables_to_text() } else { Vec::new() }
 }
 
 /// `result` with the `tablesAsText` count and its warning, when `n` tables became text.
@@ -1048,10 +1081,11 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection_or_text,
             |s, p| {
                 // Each kind of Cut copies, then removes: one that fails leaves the clipboard as it was.
-                let before = (s.clipboard.clone(), s.text_clipboard.clone(), s.copied_table.clone(), s.copied_tracks.clone());
+                let before =
+                    (s.clipboard.clone(), s.text_clipboard.clone(), s.text_copy_origin.clone(), s.copied_table.clone(), s.copied_tracks.clone());
                 let result = cut(s, p);
                 if result.is_err() {
-                    (s.clipboard, s.text_clipboard, s.copied_table, s.copied_tracks) = before;
+                    (s.clipboard, s.text_clipboard, s.text_copy_origin, s.copied_table, s.copied_tracks) = before;
                 }
                 result
             }
@@ -1473,6 +1507,7 @@ fn graphic_alone(frame: &designcraft_doc::Item, g: &designcraft_doc::Graphic, pa
 mod cells;
 mod cells_copy;
 mod copy_formats;
+pub(crate) mod text_links;
 pub(crate) use copy_formats::spread_png;
 pub use copy_formats::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 
@@ -1482,6 +1517,8 @@ mod cells_paste_tests;
 mod object_cut_clipboard_tests;
 #[cfg(test)]
 mod text_clipboard_tests;
+#[cfg(test)]
+mod text_links_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     use super::object::RemoveKeep;

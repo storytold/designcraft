@@ -284,7 +284,7 @@ pub(crate) fn reimport(
     }
     // A story only on paths holds no tables, on update as on the first placement.
     let on_path = crate::cmd::edit::story_on_path(d, sid);
-    let n = crate::cmd::edit::slice_for_story(d, sid, &mut imp.story);
+    let n = crate::cmd::edit::slice_for_story(d, sid, &mut imp.story).len();
     if n > 0 {
         imp.warnings.push(crate::cmd::edit::tables_as_text_warning(n));
     }
@@ -692,7 +692,7 @@ pub(super) fn place_text(
         }),
     };
     if let Some(sid) = into {
-        let n = crate::cmd::edit::slice_for_story(&st.doc, sid, &mut imp.story);
+        let n = crate::cmd::edit::slice_for_story(&st.doc, sid, &mut imp.story).len();
         if n > 0 {
             warnings.push(crate::cmd::edit::tables_as_text_warning(n));
         }

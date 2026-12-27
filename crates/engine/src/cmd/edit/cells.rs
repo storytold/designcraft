@@ -318,6 +318,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
     // The copied cells' regions where they were copied from: a cut-out range's cells had those of their place in the table it was cut from; a whole table's cells have its own.
     let own = s.copied_table.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice) && c.regions.len() == copy.cells.len());
     let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
+    let copied_from = super::text_links::copied_from(s, slice);
     let (mut slice, source) = ((**slice).clone(), source.clone());
     let story = target.story;
     paste_over_with(
@@ -335,10 +336,11 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
                     Arc::make_mut(t).style.clear();
                 }
             }
-            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
+            let adopted = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
+            super::text_links::paste(d, &source, &adopted, None, copied_from);
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
-            let chains = from.copied_chains(&regions, &copy.cells);
+            let chains = adopted.styles.copied_chains(&regions, &copy.cells);
             Ok((copy, chains))
         },
         |(pasted, chains): &(Arc<Table>, Vec<CellChain>), cell, i, j, landing: &Landing| write_copied(cell, pasted, chains, i, j, landing),

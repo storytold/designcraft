@@ -4,6 +4,7 @@
 use super::target::{in_table, target};
 use super::{CellAddr, Result, Selection, Session, TableSel, TextSel, Value, bad, json};
 use crate::clipboard::TrackKind;
+use crate::cmd::object::CopyFrom;
 
 /// Paste Before / Paste After: in a table, with a track copy to paste.
 pub(super) fn has_track_copy(s: &Session) -> std::result::Result<(), String> {
@@ -50,8 +51,10 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let (at, nb) = if after { (last + 1, last) } else { (first, first) };
     let (story, table) = (g.story, g.table);
     let frame = s.doc()?.selection.text.filter(|t| t.story == story).and_then(|t| t.frame);
+    let here = s.doc().map(|st| (st.uid, st.identity_epoch))?;
+    let copied_from = if copy.origin == here { CopyFrom::SameDocument } else { CopyFrom::OtherDocument };
     s.edit(|d, sel| {
-        let (mut src, from) = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source)?;
+        let (mut src, from) = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source, copied_from)?;
         // The copied cells' chains where they were copied from.
         let chains = from.copied_chains(&copy.regions, &src.cells);
         d.fresh_cell_table_ids(story, &mut src);

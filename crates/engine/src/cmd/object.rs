@@ -2030,7 +2030,7 @@ pub(crate) fn retarget_copied_xrefs(dst: &mut Document, src: &Document, stories:
 }
 
 /// The anchor ids of the stories of `src` that `stories` maps, each to the id of its copy's anchor in `dst`.
-fn copied_anchors(dst: &Document, src: &Document, stories: &HashMap<StoryId, StoryId>) -> HashMap<u64, u64> {
+pub(crate) fn copied_anchors(dst: &Document, src: &Document, stories: &HashMap<StoryId, StoryId>) -> HashMap<u64, u64> {
     let mut anchors = HashMap::new();
     for (old, new) in stories {
         if let (Some(o), Some(n)) = (src.story(*old), dst.story(*new)) {

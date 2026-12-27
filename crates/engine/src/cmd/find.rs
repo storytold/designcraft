@@ -1049,7 +1049,7 @@ fn fit_clip(d: &Document, sid: StoryId, cell: Option<CellAddr>, sl: &Story) -> R
         return Ok((Some(super::edit::strip_objects(sl, true)), 0));
     }
     let mut copy = sl.clone();
-    let as_text = super::edit::slice_for_story(d, sid, &mut copy);
+    let as_text = super::edit::slice_for_story(d, sid, &mut copy).len();
     if as_text > 0 {
         return Ok((Some(copy), as_text));
     }
