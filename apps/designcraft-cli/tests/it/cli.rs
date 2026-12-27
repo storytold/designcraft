@@ -40,6 +40,13 @@ fn validate_pdf_selects_a_supported_standard_or_reports_why_it_cannot() {
     validate(&plain, &[], None, Some("no PDF/X standard declared"));
     let x1a = export(Standard::PdfX1a);
     validate(&x1a, &[], Some("PDF/X-1a:2003"), None);
+    let x3 = export(Standard::PdfX3);
+    validate(&x3, &[], Some("PDF/X-3:2002"), None);
+    validate(&x1a, &["--standard", "x3"], Some("PDF/X-3:2002"), Some("the document information doesn't name PDF/X-3:2002"));
+    // A PDF/X-3 file with PDF 1.4 in its header.
+    let mut later = x3.clone();
+    later[..8].copy_from_slice(b"%PDF-1.4");
+    validate(&later, &[], Some("PDF/X-3:2002"), Some("the PDF version must be 1.3 or lower"));
     let x4 = export(Standard::PdfX4);
     validate(&x4, &[], Some("PDF/X-4"), None);
     validate(&x1a, &["--standard", "x4"], Some("PDF/X-4"), Some("the document information doesn't name PDF/X-4"));

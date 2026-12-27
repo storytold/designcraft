@@ -83,7 +83,7 @@ fn marks_and_bleeds_group(ui: &mut Ui, d: &mut Dialog, lang: &str, id_prefix: &s
 fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
-    let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4"), ("a2b", "PDF/A-2b")]);
+    let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x3", "PDF/X-3:2002"), ("x4", "PDF/X-4"), ("a2b", "PDF/A-2b")]);
     let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
     // Each layout's name and its pages as range text, written in the numbering the dialog sends as `pageNumbering`.
     let numbering = super::typed_page_numbering(app);

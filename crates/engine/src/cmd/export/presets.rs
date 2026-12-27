@@ -13,15 +13,16 @@ struct Preset {
     marks: bool,
     /// Screen and Email: screen resolutions, JPEG at low quality, every colour converted to sRGB.
     screen: bool,
-    /// The flattener preset, for PDF/X-1a; the others keep transparency live.
+    /// The flattener preset, for PDF/X-1a and PDF/X-3; the others keep transparency live.
     flatten: Option<&'static str>,
 }
 
-const PRESETS: [Preset; 6] = [
+const PRESETS: [Preset; 7] = [
     Preset { name: "Desktop Printing", standard: "none", marks: false, screen: false, flatten: None },
     Preset { name: "Commercial Printing", standard: "none", marks: true, screen: false, flatten: None },
     Preset { name: "Screen and Email", standard: "none", marks: false, screen: true, flatten: None },
     Preset { name: "PDF/X-1a:2003", standard: "x1a", marks: true, screen: false, flatten: Some("high") },
+    Preset { name: "PDF/X-3:2002", standard: "x3", marks: true, screen: false, flatten: Some("high") },
     Preset { name: "PDF/X-4", standard: "x4", marks: true, screen: false, flatten: None },
     Preset { name: "PDF/A-2b", standard: "a2b", marks: false, screen: false, flatten: None },
 ];

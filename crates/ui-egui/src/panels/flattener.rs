@@ -134,7 +134,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let lang = app.ui.language.clone();
     let mode = app.ui.flattener_highlight;
     let current_preset = preset(app).to_owned();
-    let live = app.ui.pdf_export.resolved_flatten(&app.ui.flattener).is_empty() || app.ui.pdf_export.standard == "x1a";
+    let live = app.ui.pdf_export.resolved_flatten(&app.ui.flattener).is_empty() || matches!(app.ui.pdf_export.standard.as_str(), "x1a" | "x3");
     let summary = (mode != H::None).then(|| summary(app, ui.ctx(), &lang)).flatten();
     // The summary changes away from the focused choice (after a pick, or as the view moves on).
     let said = egui::Id::unique("flattener_summary_said");
@@ -176,6 +176,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         if live && mode != H::None {
             let text = if app.ui.pdf_export.standard == "x1a" {
                 "PDF/X-1a export flattens in its inks instead, so its result can differ."
+            } else if app.ui.pdf_export.standard == "x3" {
+                "PDF/X-3 export flattens in its inks instead, so its result can differ."
             } else {
                 "PDF export keeps transparency with the current settings; this shows what the preset would rasterize."
             };

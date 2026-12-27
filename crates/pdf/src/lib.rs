@@ -68,6 +68,7 @@ mod forms;
 mod optional_content;
 mod pdfx;
 mod pdfx1a;
+mod pdfx3;
 mod svg_options;
 mod transitions;
 pub use export::{
@@ -76,6 +77,7 @@ pub use export::{
 };
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
+pub use pdfx3::check_pdfx3;
 pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions, first_page_ref};
 
 /// PDF standard to target.
@@ -88,19 +90,23 @@ pub enum Standard {
     PdfX4,
     /// PDF/X-1a:2003 (PDF 1.4, CMYK and spot only, no transparency): the PDF/X-4 file flattened.
     PdfX1a,
+    /// PDF/X-3:2002 (PDF 1.3, an ICC v2 output profile): the PDF/X-1a page content, flattened the
+    /// same way, identified as PDF/X-3.
+    PdfX3,
     /// PDF/A-2b (archival; validated by krilla).
     PdfA2b,
 }
 
 impl Standard {
-    /// `none`, `x4` / `pdfx4` / `PDF/X-4`, `x1a` / `pdfx1a` / `PDF/X-1a:2003`, `a2b` / `pdfa2b` /
-    /// `PDF/A-2b`.
+    /// `none`, `x4` / `pdfx4` / `PDF/X-4`, `x1a` / `pdfx1a` / `PDF/X-1a:2003`, `x3` / `pdfx3` /
+    /// `PDF/X-3:2002`, `a2b` / `pdfa2b` / `PDF/A-2b`.
     pub fn parse(s: &str) -> Option<Self> {
         let k: String = s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
         match k.as_str() {
             "" | "none" => Some(Self::None),
             "x4" | "pdfx4" | "pdfx42008" | "pdfx42010" => Some(Self::PdfX4),
             "x1a" | "pdfx1a" | "pdfx1a2003" => Some(Self::PdfX1a),
+            "x3" | "pdfx3" | "pdfx32002" => Some(Self::PdfX3),
             "a2b" | "pdfa2b" => Some(Self::PdfA2b),
             _ => None,
         }
@@ -108,7 +114,12 @@ impl Standard {
 
     /// PDF/X: a CMYK output intent, trim boxes, no interpolation.
     pub fn is_pdfx(self) -> bool {
-        matches!(self, Self::PdfX4 | Self::PdfX1a)
+        matches!(self, Self::PdfX4 | Self::PdfX1a | Self::PdfX3)
+    }
+
+    /// The standards without transparency: craft-prepress flattens the print file in its inks.
+    pub fn flattens_in_inks(self) -> bool {
+        matches!(self, Self::PdfX1a | Self::PdfX3)
     }
 
     /// The standard's name as a warning says it.
@@ -117,6 +128,7 @@ impl Standard {
             Self::None => "PDF",
             Self::PdfX4 => "PDF/X-4",
             Self::PdfX1a => "PDF/X-1a",
+            Self::PdfX3 => "PDF/X-3",
             Self::PdfA2b => "PDF/A-2b",
         }
     }

@@ -1,4 +1,4 @@
-//! PDF/X-1a export, read back from the exported PDF: no transparency left, only process and spot
+//! PDF/X-1a and PDF/X-3 export, read back from the exported PDF: no transparency left, only process and spot
 //! color, overprint and live text kept, the identification; and the checks refusing what X-1a
 //! doesn't allow.
 
@@ -14,7 +14,7 @@ use designcraft_doc::{Content, Document, Fill, Item, ItemId, ParaFormat, SpreadR
 use designcraft_geom::Rect;
 
 use crate::tests::extract_text;
-use crate::{PdfOptions, ShadowMask, Standard, check_pdfx1a, export_pdf_with_report};
+use crate::{PdfOptions, ShadowMask, Standard, check_pdfx1a, check_pdfx3, export_pdf_with_report};
 
 fn add(d: &mut Document, r: Rect, swatch: &str, edit: impl FnOnce(&mut Item)) -> ItemId {
     let lid = d.default_layer();
@@ -138,6 +138,72 @@ fn x1a_export_flattens_transparency_into_inks() {
         .collect();
     assert!(states.iter().any(|(op, _, opm)| *op && *opm == 1), "overprint survives: {states:?}");
     assert!(extract_text(bytes).concat().contains("Live text"), "{:?}", extract_text(bytes));
+}
+
+/// PDF/X-3:2002 is PDF 1.3 and named so in the document information and the XMP, with no
+/// PDF/X-1a conformance left; the page is the flattened one, its text live.
+#[test]
+fn x3_export_is_pdf_1_3_with_live_text_and_its_own_identification() {
+    let (d, opts) = transparent_doc();
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX3, ..opts }).unwrap();
+    let text = String::from_utf8_lossy(&r.bytes);
+    assert!(r.bytes.starts_with(b"%PDF-1.3"), "{:?}", text.get(..8));
+    let pdf = Pdf::new(r.bytes.clone()).unwrap();
+    let info = pdf.info().unwrap();
+    assert_eq!(info.get::<craft_pdf::syntax::object::String<'_>>(b"GTS_PDFXVersion").unwrap().as_bytes(), b"PDF/X-3:2002");
+    assert!(info.contains_key(b"Creator") && info.contains_key(b"Title") && info.contains_key(b"ModDate"));
+    assert!(!text.contains("GTS_PDFXConformance") && !text.contains("PDF/X-1"), "nothing names PDF/X-1a");
+    assert!(text.contains("<pdfx:GTS_PDFXVersion>PDF/X-3:2002</pdfx:GTS_PDFXVersion>"), "the identification in XMP");
+    assert!(!text.contains("/DisplayDocTitle"), "PDF 1.4's viewer preference");
+    assert!(!r.warnings.iter().any(|w| w.contains("PDF/X-1a")), "{:?}", r.warnings);
+    pdfx_intent(&pdf);
+    for f in families(&r.bytes) {
+        assert!(["DeviceCMYK", "DeviceGray", "Separation", "DeviceN", "Indexed", "Pattern"].contains(&f.as_str()), "color space {f}");
+    }
+    for gone in ["/SMask", "/S/Transparency", "/ca 0.5", "/CA 0.5", "/BM/Multiply", "/ObjStm", "/JBIG2Decode"] {
+        assert!(!text.contains(gone), "{gone}");
+    }
+    assert!(text.contains("/FontFile"), "the font is embedded");
+    assert!(extract_text(&r.bytes).concat().contains("Live text"), "{:?}", extract_text(&r.bytes));
+}
+
+/// A title that holds PDF/X-1a's version name stays as it is, in the document information and the
+/// XMP: only the identification is rewritten.
+#[test]
+fn x3_identification_leaves_the_title_alone() {
+    let (mut d, opts) = transparent_doc();
+    d.title = "Notes on PDF/X-1:2003".into();
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX3, ..opts }).unwrap();
+    let text = String::from_utf8_lossy(&r.bytes);
+    assert!(text.matches("Notes on PDF/X-1:2003").count() >= 2, "the title in both places");
+    assert!(!text.contains("Notes on PDF/X-3:2002") && !text.contains("GTS_PDFXVersion>PDF/X-1") && !text.contains("GTS_PDFXVersion(PDF/X-1"));
+    assert_eq!(check_pdfx3(&r.bytes), Vec::<String>::new());
+}
+
+/// A title with the word that ends a PDF object doesn't hide the identification behind it.
+#[test]
+fn x3_identification_is_complete_after_a_title_with_endobj() {
+    let (mut d, opts) = transparent_doc();
+    d.title = "What endobj means".into();
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX3, ..opts }).unwrap();
+    let text = String::from_utf8_lossy(&r.bytes);
+    assert!(text.contains("GTS_PDFXVersion>PDF/X-3:2002</") && !text.contains("PDF/X-1"), "XMP");
+    assert_eq!(check_pdfx3(&r.bytes), Vec::<String>::new());
+}
+
+/// The check reports image compression PDF 1.3 lacks, in a file that is fine otherwise.
+#[test]
+fn x3_check_reports_image_filters_newer_than_pdf_1_3() {
+    let (d, opts) = transparent_doc();
+    let mut bytes = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX3, ..opts }).unwrap().bytes;
+    assert_eq!(check_pdfx3(&bytes), Vec::<String>::new());
+    let at = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let image = at(&bytes, b"/Subtype/Image").expect("a flattened region is an image");
+    let start = bytes[..image].windows(4).rposition(|w| w == b" obj").unwrap();
+    let filter = start + at(&bytes[start..], b"/FlateDecode").unwrap();
+    bytes[filter..filter + 12].copy_from_slice(b"/JBIG2Decode");
+    let issues = check_pdfx3(&bytes);
+    assert!(issues.iter().any(|i| i.contains("JBIG2Decode")), "{issues:?}");
 }
 
 /// The catalog's `GTS_PDFX` output intent.

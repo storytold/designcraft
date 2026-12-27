@@ -1946,7 +1946,7 @@ fn book_chapter_counts(d: &Dialog) -> Vec<usize> {
     d.fields.get("chapterPages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|n| n as usize).collect()
 }
 
-/// What a merge keeps off: the standard and tagging, and a preset that sets a standard (PDF/X-1a, PDF/X-4, PDF/A-2b),
+/// What a merge keeps off: the standard and tagging, and a preset that sets a standard (PDF/X-1a, PDF/X-3, PDF/X-4, PDF/A-2b),
 /// which goes to Custom. The other presets set no standard, which a merge takes. Whether anything changed.
 pub(super) fn keep_merge_options_off(d: &mut Dialog) -> bool {
     let before = d.fields.clone();
@@ -2217,7 +2217,7 @@ fn set_epub_cover(app: &mut DesignApp, path: String) -> Result<Value, String> {
 /// (`file.pdfPresets`), then Custom, which the dialog alone has. The stored value is the English
 /// name; the caption is translated.
 const PDF_EXPORT_PRESETS: &[&str] =
-    &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-4", "PDF/A-2b", "Custom"];
+    &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-3:2002", "PDF/X-4", "PDF/A-2b", "Custom"];
 
 /// The image classes of Export PDF › Compression: field prefix and caption.
 const PDF_IMAGE_CLASSES: [(&str, &str); 3] = [("color", "Color Images"), ("gray", "Grayscale Images"), ("mono", "Monochrome Images")];
