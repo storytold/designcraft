@@ -39,8 +39,8 @@ pub(super) fn paint(
     let Some(item) = app.session.anchored_resize_preview(*anchor, *from, *to, *content) else { return };
     let Some(placed) = designcraft_tools::anchored::selected(doc, &app.session.cache, layout, Some(*anchor)) else { return };
     let bounds = area
-        .union(designcraft_render::preview_item_bounds(original, placed.parent_to_canvas))
-        .union(designcraft_render::preview_item_bounds(&item, placed.parent_to_canvas));
+        .union(designcraft_render::preview_item_bounds(doc, original, placed.parent_to_canvas))
+        .union(designcraft_render::preview_item_bounds(doc, &item, placed.parent_to_canvas));
     let rect = xf.rect(bounds.inflate(2.0, 2.0)).intersect(painter.clip_rect());
     if !rect.is_positive() || !rect.is_finite() {
         return;

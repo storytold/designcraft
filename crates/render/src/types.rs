@@ -13,35 +13,33 @@ pub fn effect_outset_through(it: &Item, xf: Affine) -> f64 {
 }
 
 /// Conservative canvas bounds of an item's geometry, stroke and soft effects.
-pub fn preview_item_bounds(it: &Item, parent: Affine) -> Rect {
+pub fn preview_item_bounds(doc: &Document, it: &Item, parent: Affine) -> Rect {
     let xf = parent * it.xf;
     let scale = fx::max_scale(xf).unwrap_or(1.0);
-    let extent = preview_stroke_extent(it) * scale + fx::outset_scaled(it, scale);
+    let extent = preview_stroke_extent(doc, it) * scale + fx::outset_scaled(it, scale);
     xf.transform_rect_bbox(it.inner_bounds()).inflate(extent, extent)
 }
 
 /// Conservative radial reach of a preview stroke, including acute miter joins and arrowheads.
-pub(crate) fn preview_stroke_extent(it: &Item) -> f64 {
-    use designcraft_doc::{Join, StrokeAlign, StrokeType};
+pub(crate) fn preview_stroke_extent(doc: &Document, it: &Item) -> f64 {
+    use designcraft_doc::{Join, StrokeAlign};
     let st = &it.stroke;
     let mut extent = st.extent();
     if st.is_none() {
         return extent;
     }
-    // Stripe bands use their own miter join (limit 4), regardless of the stroke's join.
-    // Named styles may resolve to stripes too.
-    if matches!(
-        st.kind,
-        StrokeType::ThickThin
-            | StrokeType::ThinThick
-            | StrokeType::ThinThin
-            | StrokeType::ThickThick
-            | StrokeType::ThinThickThin
-            | StrokeType::ThickThinThick
-            | StrokeType::Stripes { .. }
-            | StrokeType::Style { .. }
-    ) {
-        extent = extent.max(2.0 * st.weight);
+    // Stripe bands use their own miter join, independent of the selected stroke join.
+    // The limit is a multiple of the band's half-width. Add its centre-line offset and
+    // the offset approximation tolerance; imported bands need not stay within the stroke.
+    if let Some(bands) = doc.stroke_kind(&st.kind).bands() {
+        let limit = designcraft_geom::kurbo::Stroke::default().miter_limit;
+        for (start, width) in bands.into_iter().take(designcraft_geom::stroke_style::MAX_STRIPE_BANDS) {
+            if width > 0.0 && start.is_finite() && width.is_finite() {
+                let centre = (0.5 - start - width / 2.0) * st.weight;
+                let half_width = width * st.weight / 2.0;
+                extent = extent.max(centre.abs() + half_width * limit + 0.05);
+            }
+        }
     }
     if st.join != Join::Miter {
         return extent;
