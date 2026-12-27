@@ -1248,10 +1248,15 @@ fn a_button_that_comes_in_stores_paths_as_the_document_does() {
         if matches!(entry, "snippet.place" | "library.place") {
             let pdf = s.execute("file.exportPdf", &json!({"media": true})).unwrap();
             let bytes = designcraft_engine::cmd::base64_decode(pdf["base64"].as_str().unwrap());
-            let linked = String::from_utf8_lossy(&bytes).contains(&format!("({})", named("full.pdf")));
+            // Relative paths and Windows drive-absolute paths have a PDF file specification.
+            // An absolute path without a drive is unsupported.
+            let full = named("full.pdf").replace('\\', "/");
+            let drive = full.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && full.get(1..3) == Some(":/");
+            let expected_path = if drive { format!("/{}/{}", &full[..1], &full[3..]) } else { full };
+            let expected_link = target != "never saved" || drive;
+            let linked = String::from_utf8_lossy(&bytes).contains(&format!("({expected_path})"));
             let warned = pdf["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("Open File"));
-            // A full path on this system has no form in a PDF.
-            assert_eq!((linked, warned), (target != "never saved", target == "never saved"), "{label}: {}", pdf["warnings"]);
+            assert_eq!((linked, warned), (expected_link, !expected_link), "{label}: {}", pdf["warnings"]);
         }
     }
 }
