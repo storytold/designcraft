@@ -248,6 +248,8 @@ mod framework {
         locked: bool,
         /// The row is on a hidden layer, or is hidden itself.
         dim: bool,
+        /// Left out of print and PDF: a nonprinting layer or object, or anything inside one.
+        nonprinting: bool,
         color: Color32,
     }
 
@@ -264,6 +266,7 @@ mod framework {
         active: LayerId,
         layer: LayerId,
         dim: bool,
+        nonprinting: bool,
         color: Color32,
     }
 
@@ -285,11 +288,12 @@ mod framework {
                     on: l.visible,
                     locked: l.locked,
                     dim: false,
+                    nonprinting: !l.printable,
                     color,
                 });
                 if open {
                     let items: Vec<Arc<Item>> = spread.iter().filter(|i| i.layer == l.id).cloned().collect();
-                    let walk = Walk { doc, memory, active, layer: l.id, dim: !l.visible, color };
+                    let walk = Walk { doc, memory, active, layer: l.id, dim: !l.visible, nonprinting: !l.printable, color };
                     walk.push_objects(&mut rows, &items, None, 1);
                 }
             }
@@ -309,6 +313,7 @@ mod framework {
                 let key = LayerKey::Object(it.id);
                 let expandable = !it.children().is_empty() && it.states.is_empty() && depth <= MAX_DEPTH;
                 let open = expandable && self.memory.is_open(&key, self.active);
+                let nonprinting = self.nonprinting || it.nonprinting;
                 rows.push(Line {
                     key,
                     layer: self.layer,
@@ -320,10 +325,11 @@ mod framework {
                     on: !it.hidden,
                     locked: it.locked,
                     dim: self.dim || it.hidden,
+                    nonprinting,
                     color: self.color,
                 });
                 if open {
-                    self.push_objects(rows, it.children(), Some(it.id), depth + 1);
+                    Walk { nonprinting, ..*self }.push_objects(rows, it.children(), Some(it.id), depth + 1);
                 }
             }
         }
@@ -376,6 +382,7 @@ mod framework {
         select_drag: String,
         badge: String,
         active: String,
+        nonprinting: String,
     }
 
     impl Words {
@@ -390,6 +397,7 @@ mod framework {
                 select_drag: tr("Select; drag to move the selection to another layer"),
                 badge: tr("Move Selection Here"),
                 active: tr("Active Layer"),
+                nonprinting: tr("Nonprinting"),
             }
         }
     }
@@ -656,6 +664,9 @@ mod framework {
         }
         if line.dim {
             row = row.ink(RowInk::Dimmed);
+        }
+        if line.nonprinting {
+            row = row.italic(true).description(words.nonprinting.clone());
         }
         if is_layer {
             let color = DataColor::new(line.color);
@@ -1760,6 +1771,36 @@ mod framework_tests {
         let at = center(&h, "Lock A");
         click_at(&mut h, at);
         assert!(doc(&h).item(a).unwrap().locked);
+    }
+
+    #[test]
+    fn rows_that_do_not_print_say_so_with_everything_inside_them() {
+        let mut app = app();
+        let ids = ["A", "B", "C"].map(|label| {
+            let id = frame(&mut app);
+            name(&mut app, id, label);
+            id
+        });
+        let layer = app.session.active().unwrap().doc.item(ids[0]).unwrap().layer;
+        let group = ItemId(app.run("object.group", json!({"ids": [ids[0].0, ids[1].0]})).unwrap()["id"].as_u64().unwrap());
+        name(&mut app, group, "Pair");
+        app.run("layer.new", json!({"name": "Art"})).unwrap();
+        app.run("selection.set", json!({"ids": [ids[2].0]})).unwrap();
+        let mut h = open(app);
+        let at = center(&h, "Expand Pair");
+        click_at(&mut h, at);
+        let marked = |h: &Window| -> Vec<&str> {
+            let says_so =
+                |label: &&str| h.query_all_by_label(label).any(|n| n.accesskit_node().description().is_some_and(|d| d.contains("Nonprinting")));
+            ["Art", "Layer 1", "Pair", "A", "B", "C"].into_iter().filter(says_so).collect()
+        };
+        assert_eq!(marked(&h), Vec::<&str>::new());
+        h.state_mut().run("object.attributes", json!({"ids": [group.0], "nonprinting": true})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(marked(&h), ["Pair", "A", "B"]);
+        h.state_mut().run("layer.set", json!({"id": layer.0, "printable": false})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(marked(&h), ["Layer 1", "Pair", "A", "B", "C"]);
     }
 
     #[test]
