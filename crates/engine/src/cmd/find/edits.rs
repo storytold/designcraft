@@ -70,6 +70,18 @@ fn found_after(text: &str, at: usize) -> Option<char> {
     text.get(at..).and_then(|t| t.chars().next())
 }
 
+fn apart(a: Option<char>, b: Option<char>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| (a == TABLE_ANCHOR && b != '\n') || (b == TABLE_ANCHOR && a != '\n'))
+}
+
+/// Would deleting this one return make `place` put it straight back?
+pub(super) fn protected_return(text: &str, range: &Range<usize>, out: &designcraft_compose::grep::Expanded) -> bool {
+    out.text.is_empty()
+        && out.clip_at.is_empty()
+        && text.get(range.clone()) == Some("\n")
+        && apart(text[..range.start].chars().next_back(), found_after(text, range.end))
+}
+
 /// Finish the text of the sorted `edits` of `text`: a paragraph return ends the paragraph after a
 /// break, and stands between each table anchor and anything that comes next to it: new text, a
 /// formatted clipboard copy (`clip`) or story text. That covers the anchors the edits keep, the ones
@@ -78,8 +90,6 @@ fn found_after(text: &str, at: usize) -> Option<char> {
 /// once every edit is made, so two edits that meet at a table put no paragraph in between. A return
 /// between a copy and the text before it goes before the copy.
 fn place(text: &str, edits: &mut [Edit], clip: Option<&str>) -> Vec<Placed> {
-    let apart =
-        |a: Option<char>, b: Option<char>| a.zip(b).is_some_and(|(a, b)| (a == TABLE_ANCHOR && b != '\n') || (b == TABLE_ANCHOR && a != '\n'));
     let (clip_first, clip_last) = clip.map_or((None, None), |c| (c.chars().next(), c.chars().next_back()));
     let mut placed: Vec<Placed> = Vec::with_capacity(edits.len());
     let (mut start, mut first) = (usize::MAX, None);

@@ -58,6 +58,42 @@ fn scope_hit(s: &mut Session, p: &serde_json::Value, sid: designcraft_doc::Story
     assert_eq!((selected.story, selected.range(), selected.cell), (sid, a..b, None));
 }
 
+#[test]
+fn change_first_skips_the_returns_that_keep_a_table_apart() {
+    for (find, grep, change) in [(r"\r", true, ""), ("^p", false, ""), (r"()\r", true, "$1")] {
+        let (mut s, sid) = scope_session("AB\nC\nD");
+        scope_select(&mut s, sid, 1, 1);
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let p = json!({"find": find, "grep": grep, "change": change, "first": true});
+        assert_eq!(s.execute("find.change", &p).unwrap(), json!({"count": 1, "returnsKept": 2}));
+        let doc = &s.doc().unwrap().doc;
+        assert_eq!(doc.story(sid).unwrap().text, format!("A\n{}\nBC\nD", designcraft_doc::TABLE_ANCHOR));
+        doc.check().unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid), before.story(sid));
+    }
+}
+
+#[test]
+fn change_first_reaches_the_next_document_when_only_table_returns_match() {
+    let (mut s, sid) = scope_session("AB");
+    scope_select(&mut s, sid, 1, 1);
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    s.execute("file.new", &json!({})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "C\nD\nE"})).unwrap();
+    let other = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
+    let active = s.doc().unwrap().uid;
+    let p = json!({"find": r"\r", "grep": true, "change": "", "first": true, "scope": "allDocuments"});
+    assert_eq!(s.execute("find.change", &p).unwrap(), json!({"count": 1, "returnsKept": 2}));
+    assert_eq!(s.documents()[0].doc.story(sid), before.story(sid));
+    assert_eq!(s.doc().unwrap().uid, active);
+    assert_eq!(s.doc().unwrap().doc.story(other).unwrap().text, "CD\nE");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(other).unwrap().text, "C\nD\nE");
+}
+
 fn assert_document_change_scenarios() {
     for (texts, first, explicit, grep, expected, count) in [
         (vec!["red red", "red"], Some(true), false, false, vec!["blue red", "red"], 1),
@@ -1341,6 +1377,26 @@ fn change_refuses_params_of_the_wrong_type() {
     let r = s
         .execute("find.change", &json!({"find": "cat", "change": "dog", "wholeWord": true, "caseSensitive": true, "story": sid.0, "scope": "story"}));
     assert_eq!(r.unwrap()["count"], 1);
+}
+
+#[test]
+fn change_reports_an_empty_find_next_match_at_either_edge_of_a_table() {
+    let end = 2 + designcraft_doc::TABLE_ANCHOR.len_utf8();
+    for (pattern, edge, next) in [("^", 2, end + 1), ("$", end, end + 2)] {
+        let (mut s, sid) = scope_session("AB");
+        scope_select(&mut s, sid, 1, 1);
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let find = json!({"find": pattern, "grep": true});
+        let change = json!({"find": pattern, "grep": true, "found": true, "change": "X"});
+        scope_select(&mut s, sid, edge, edge);
+        let before = s.doc().unwrap().doc.clone();
+        assert_eq!(s.execute("find.change", &change).unwrap(), json!({"count": 0}));
+        scope_hit(&mut s, &find, sid, edge, edge);
+        assert_eq!(s.execute("find.change", &change).unwrap(), json!({"count": 0, "tablesSkipped": 1}));
+        scope_hit(&mut s, &find, sid, next, next);
+        assert_eq!(s.execute("find.change", &change).unwrap(), json!({"count": 0}));
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    }
 }
 
 /// The Change All limit counts the returns a table anchor next to a replacement may get.

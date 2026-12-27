@@ -411,20 +411,29 @@ impl Search {
         first_only: bool,
         max_bytes: usize,
         skip: &dyn Fn(&Range<usize>) -> bool,
+        accept: impl Fn(&Range<usize>, &Expanded) -> bool,
     ) -> Result<Vec<(Range<usize>, Expanded)>> {
         match (&self.re, self.spans(d, sid, cell, r)) {
             (Some(re), spans) if grep => re
-                .replacements(text, rep, clip, first_only, max_bytes, |m| spans.as_ref().is_none_or(|s| within(s, m)) && !skip(m))
+                .replacements_filtered(
+                    text,
+                    rep,
+                    clip,
+                    max_bytes,
+                    |m| spans.as_ref().is_none_or(|s| within(s, m)) && !skip(m),
+                    first_only.then_some(accept),
+                )
                 .map_err(|e| grep_change_err(e, max_bytes)),
             _ => {
                 let most = if first_only { 1 } else { usize::MAX };
                 // Without tables nothing is skipped, so the first match is the one.
                 let limit = if d.text_story(sid, cell).is_some_and(|st| st.tables.is_empty()) { most } else { usize::MAX };
-                let found: Vec<_> = self.find_all(d, sid, cell, r, text, limit)?.into_iter().filter(|m| !skip(m)).take(most).collect();
-                if found.is_empty() {
+                let mut matches = self.find_all(d, sid, cell, r, text, limit)?.into_iter().filter(|m| !skip(m)).peekable();
+                if matches.peek().is_none() {
                     return Ok(Vec::new());
                 }
                 let one = rep.expand(None, clip, max_bytes).map_err(|e| grep_change_err(e, max_bytes))?;
+                let found: Vec<_> = matches.filter(|m| !first_only || accept(m, &one)).take(most).collect();
                 // Every match gets its own copy of the change: bounded before any is made.
                 let text_len =
                     if one.text.contains(designcraft_doc::is_break_char) { normalized_break_len(&one.text, Some('\n')) } else { one.text.len() };
@@ -1214,7 +1223,8 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<b
     let grep = bool_or(p, "grep", false) && re.re.is_some();
     let rep = replacement(p, re.re.is_some())?;
     let first_only = objects::bool_param(p, "first", "find.change")?.unwrap_or(false);
-    let format_only = format_only(p)?;
+    let formats = has_change_format(p)?;
+    let format_only = formats && str_param(p, "change").unwrap_or("").is_empty();
     let deep = clip.slice.as_ref().map(|(sl, _)| sl).filter(|sl| sl.table_tree_depth() > 0);
     let clip_cost = clip.formatted_cost();
     let mut built = 0usize;
@@ -1225,7 +1235,9 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<b
         let Some(story) = d.text_story(sid, cell) else { continue };
         let table = only_a_table(story);
         let skip = |m: &Range<usize>| !format_only && table(&(r.start + m.start..r.start + m.end));
-        let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, budget, &skip)?;
+        let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, budget, &skip, |m, e| {
+            formats || !edits::protected_return(&story.text, &(r.start + m.start..r.start + m.end), e)
+        })?;
         let clips = edits.iter().map(|(_, e)| e.clip_at.len()).sum::<usize>();
         let matched = !edits.is_empty();
         any |= matched;
@@ -1249,15 +1261,14 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<b
     Ok(any)
 }
 
-/// Whether a Change only formats the found text: a Change Format with nothing in Change to, as
-/// InDesign does.
-fn format_only(p: &Value) -> Result<bool> {
+/// Applying a format counts as a change even if the matched text stays in place.
+fn has_change_format(p: &Value) -> Result<bool> {
     let attrs = p.get("attrs");
     let formats = !char_overrides(attrs)?.is_empty()
         || attrs.and_then(Value::as_object).is_some_and(|o| o.values().any(Value::is_null))
         || str_param(p, "charStyle").is_some()
         || str_param(p, "paraStyle").is_some();
-    Ok(str_param(p, "change").unwrap_or("").is_empty() && formats)
+    Ok(formats)
 }
 
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1286,15 +1297,24 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         .unwrap_or_default();
     let char_style = str_param(p, "charStyle").map(str::to_string);
     let para_style = str_param(p, "paraStyle").map(str::to_string);
-    let format_only = format_only(p)?;
     // Whether the new text gets a format, so that putting back the same text is still a change.
     let formats = !over.is_empty() || !cleared.is_empty() || char_style.is_some() || para_style.is_some();
+    let format_only = formats && str_param(p, "change").unwrap_or("").is_empty();
     let context = scope(s, p)?;
     let targets = context.targets.clone();
     // Change: only the text Find Next found, the selection, while it is still a match (as Find
     // Next defines one), with its replacement.
     let (found, found_out) = if found_only {
         let st = s.doc()?;
+        // Find Next already advanced past an empty match. Report a skipped table without
+        // resetting its cursor or treating a bare caret as a replacement target.
+        if !format_only
+            && context.found_from.is_some()
+            && let Some(t) = st.selection.text.filter(|t| t.is_caret())
+            && st.doc.text_story(t.story, t.cell).is_some_and(|story| only_a_table(story)(&t.range()))
+        {
+            return Ok(Outcome { tables_skipped: 1, ..Outcome::default() }.json());
+        }
         let selected = st.selection.text.filter(|t| st.selection.cells.is_none() && !t.is_caret()).map(|t| (t.story, t.cell, t.range()));
         // A selection that is no longer a match changes nothing; a replacement that can't be made
         // (over the Change All limit, a failed search) is an error, not "no match".
@@ -1362,12 +1382,18 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             let text = story.text.get(r.clone()).ok_or_else(|| bad("find", "invalid selection bounds or UTF-8 boundary"))?;
             let budget = MAX_CHANGE_BYTES.saturating_sub(built);
             let skipped = std::cell::Cell::new(0usize);
+            let kept = std::cell::Cell::new(0usize);
             let mut found_edits: Vec<(Range<usize>, Expanded)> = {
                 let table = only_a_table(story);
                 let skip = |m: &Range<usize>| {
                     let skip = !format_only && table(&(r.start + m.start..r.start + m.end));
                     skipped.set(skipped.get() + usize::from(skip));
                     skip
+                };
+                let accept = |m: &Range<usize>, e: &Expanded| {
+                    let protected = !formats && edits::protected_return(&story.text, &(r.start + m.start..r.start + m.end), e);
+                    kept.set(kept.get() + usize::from(protected));
+                    !protected
                 };
                 match (&found, &found_out) {
                     // Change: the found text alone, in the target it lies in.
@@ -1379,13 +1405,14 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                     }
                     _ => re
-                        .replacements(d, sid, cell, &r, text, &rep, clip_text, grep, first_only, budget, &skip)?
+                        .replacements(d, sid, cell, &r, text, &rep, clip_text, grep, first_only, budget, &skip, accept)?
                         .into_iter()
                         .map(|(m, out)| (r.start + m.start..r.start + m.end, in_story(out, r.start)))
                         .collect(),
                 }
             };
             done.tables_skipped += skipped.get();
+            done.returns_kept += kept.get();
             found_edits.sort_by_key(|(range, _)| range.start);
             let captions = if format_only { Vec::new() } else { captions(story) };
             let matches = found_edits.len();
