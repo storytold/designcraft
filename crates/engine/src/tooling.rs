@@ -526,6 +526,26 @@ impl Session {
         let gesture = st.interaction.as_ref().and_then(|it| crate::cmd::table::gesture_change(&st.doc, it));
         let Some(it) = st.interaction.take() else { return Ok(()) };
         if !Arc::ptr_eq(&it.doc, &st.doc) {
+            // A resize preview leaves the page count alone. Reflow the final size before
+            // refreshing captions and recording the resize as a single undo step.
+            if self.prefs.smart_text_reflow && it.preview.as_ref().is_some_and(|(cmd, _)| cmd == "transform.resize") {
+                self.smart_reflow(Some(&it.doc));
+                // Reflow can remove a selected frame along with its empty trailing page.
+                // Keep the rest of the selection, and leave the undo snapshot intact.
+                let st = self.doc_mut()?;
+                if st.doc.page_count() < it.doc.page_count() {
+                    let live = |id| st.doc.item(id).is_some();
+                    let sel = &mut st.selection;
+                    sel.items.retain(|&id| live(id));
+                    sel.anchors.retain(|&(id, ..)| live(id));
+                    sel.wrap_anchors.retain(|&(id, ..)| live(id));
+                    sel.key = sel.key.filter(|id| sel.items.len() >= 2 && sel.items.contains(id));
+                    if sel.items.is_empty() {
+                        sel.content = false;
+                    }
+                }
+            }
+            let st = self.doc_mut()?;
             // Previews skip the live caption refresh, so the committed change brings captions up
             // to date here, in the same undo step, and auto-sizes the caption frames it changed.
             if crate::cmd::captions::has_live(&st.doc) {
