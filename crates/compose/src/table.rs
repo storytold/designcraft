@@ -76,7 +76,12 @@ impl PlacedCell {
     /// turned line in turned text. A position that isn't composed
     /// (overset) gets a caret at the text's start.
     pub fn caret_line(&self, pos: usize) -> (Point, Point) {
-        let (x, bl, a, d) = text_caret(&self.text, pos);
+        self.caret_line_with_variable_side(pos, None)
+    }
+
+    /// The transformed caret at the chosen visual edge of a variable.
+    pub fn caret_line_with_variable_side(&self, pos: usize, side: Option<designcraft_doc::TextVariableSide>) -> (Point, Point) {
+        let (x, bl, a, d) = text_caret(&self.text, pos, side);
         let m = self.text_xf();
         (m * Point::new(x, bl - a), m * Point::new(x, bl + d))
     }
@@ -84,8 +89,8 @@ impl PlacedCell {
 
 /// The caret at byte `pos` of a cell's composed text, in its own space: (x, baseline, ascent,
 /// descent). An overset position gets a caret at the text's start.
-fn text_caret(text: &ComposedStory, pos: usize) -> (f64, f64, f64, f64) {
-    crate::caret(text, pos).map_or((0.0, 10.0, 9.0, 3.0), |(_, x, bl, a, d)| (x, bl, a, d))
+fn text_caret(text: &ComposedStory, pos: usize, side: Option<designcraft_doc::TextVariableSide>) -> (f64, f64, f64, f64) {
+    crate::caret_with_variable_side(text, pos, side).map_or((0.0, 10.0, 9.0, 3.0), |(_, x, bl, a, d)| (x, bl, a, d))
 }
 
 /// Where a cell's text space starts (its top left) in the content box `clip`, turned by `rotation`
@@ -1822,22 +1827,22 @@ pub fn hit_cell(cs: &ComposedStory, fi: usize, p: Point) -> Option<(u64, usize, 
 ///
 /// The innermost cell under `p` wins, and a nested table counts only where it shows: the part
 /// outside its container cell is clipped, so a point there hits the cell drawn there instead.
-pub fn hit_cell_with(
+pub fn hit_cell_with<T: Default>(
     cs: &ComposedStory,
     fi: usize,
     p: Point,
-    hit: fn(&ComposedStory, usize, Point) -> Option<usize>,
-) -> Option<(u64, usize, usize, usize)> {
+    hit: fn(&ComposedStory, usize, Point) -> Option<T>,
+) -> Option<(u64, usize, usize, T)> {
     hit_in_frame(cs, fi, p, hit, 0)
 }
 
-fn hit_in_frame(
+fn hit_in_frame<T: Default>(
     cs: &ComposedStory,
     fi: usize,
     p: Point,
-    hit: fn(&ComposedStory, usize, Point) -> Option<usize>,
+    hit: fn(&ComposedStory, usize, Point) -> Option<T>,
     depth: usize,
-) -> Option<(u64, usize, usize, usize)> {
+) -> Option<(u64, usize, usize, T)> {
     let ft = cs.frames.get(fi)?;
     for t in &ft.tables {
         if !t.rect.contains(p) {
@@ -1853,7 +1858,7 @@ fn hit_in_frame(
                 {
                     return Some(inner);
                 }
-                let b = hit(&c.text, 0, local).unwrap_or(0);
+                let b = hit(&c.text, 0, local).unwrap_or_default();
                 return Some((t.table, c.row, c.col, b));
             }
         }
@@ -2252,7 +2257,7 @@ pub fn find_cell(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Opti
 /// shows; see [`find_cell_placed`]'s `clip`.
 pub fn cell_caret(cs: &ComposedStory, table: u64, row: usize, col: usize, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
     let f = find_cell_placed(cs, table, row, col)?;
-    let (x, bl, a, d) = text_caret(&f.cell.text, pos);
+    let (x, bl, a, d) = text_caret(&f.cell.text, pos, None);
     let p = f.text_xf() * Point::new(x, bl);
     Some((f.frame, p.x, p.y, a, d))
 }
@@ -3342,6 +3347,12 @@ mod height_tests {
         let g = &line.glyphs[2];
         let p = placed.text_xf() * Point::new(g.x + g.adv / 2.0, line.baseline - line.ascent / 2.0);
         assert_eq!(hit_cell_with(&composed, 0, p, crate::hit_char).map(|h| h.3), Some(g.byte), "a hit finds the turned glyph");
+
+        let near_start = placed.text_xf() * Point::new(g.x + g.adv * 0.1, line.baseline - line.ascent / 2.0);
+        let hit = hit_cell_with(&composed, 0, near_start, crate::hit_with_variable_side).unwrap().3;
+        assert_eq!(hit.byte, g.byte);
+        let (top, bottom) = placed.caret_line_with_variable_side(hit.byte, hit.variable_side);
+        assert!((top.y - at(g).y).abs() < 0.01 && (bottom.y - at(g).y).abs() < 0.01, "the caret follows the turned glyph");
 
         let deep = (1..=20).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
         assert!(turned(&deep, VerticalJustification::Top).0.overset, "text deeper than the column's width is overset");
