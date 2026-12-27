@@ -10587,21 +10587,19 @@ fn cross_reference_text_breaks_at_its_spaces() {
 /// is no break between digits (`3/4`).
 #[test]
 fn a_dash_ends_a_line_only_between_the_parts_of_a_word() {
-    // `fits`: only measures at least as wide as the whole token, where no emergency break is needed.
-    let breaks_after_dash = |text: &str, composer: designcraft_doc::attrs::Composer, fits: bool| {
+    // Only measures at least as wide as the whole token are swept, where no emergency break is
+    // needed, so a line ending in a dash is a natural break.
+    let breaks_after_dash = |text: &str, composer: designcraft_doc::attrs::Composer| {
         let para = ParaAttrs { align: Some(Align::Left), hyphenate: Some(false), composer: Some(composer), ..Default::default() };
         let text = format!("aaa {text} bbb");
         let token = 4..text.len() - 4;
-        let mut width = 6.0;
-        if fits {
-            let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 2000.0, 900.0), para.clone());
-            let cs = compose_story(&d, sid, &ComposeOptions::default());
-            let inside = |g: &&PlacedGlyph| token.contains(&g.byte);
-            let line = &all_lines(&cs)[0];
-            let start = line.glyphs.iter().filter(inside).map(|g| g.x).fold(f64::MAX, f64::min);
-            let end = line.glyphs.iter().filter(inside).map(|g| g.x + g.adv).fold(0.0, f64::max);
-            width = (end - start).max(width);
-        }
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 2000.0, 900.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let inside = |g: &&PlacedGlyph| token.contains(&g.byte);
+        let line = &all_lines(&cs)[0];
+        let start = line.glyphs.iter().filter(inside).map(|g| g.x).fold(f64::MAX, f64::min);
+        let end = line.glyphs.iter().filter(inside).map(|g| g.x + g.adv).fold(0.0, f64::max);
+        let mut width = (end - start).max(6.0);
         while width < 400.0 {
             let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, width, 900.0), para.clone());
             let cs = compose_story(&d, sid, &ComposeOptions::default());
@@ -10640,7 +10638,7 @@ fn a_dash_ends_a_line_only_between_the_parts_of_a_word() {
             "abcd\u{A0}-4",
             "\u{661}\u{662}/\u{663}\u{664}",
         ] {
-            assert!(!breaks_after_dash(whole, composer, true), "{whole:?} stays whole ({composer:?})");
+            assert!(!breaks_after_dash(whole, composer), "{whole:?} stays whole ({composer:?})");
         }
         for broken in [
             "well-known",
@@ -10660,7 +10658,7 @@ fn a_dash_ends_a_line_only_between_the_parts_of_a_word() {
             "staff-room",
             "abc/fi",
         ] {
-            assert!(breaks_after_dash(broken, composer, false), "{broken:?} may break after its dash ({composer:?})");
+            assert!(breaks_after_dash(broken, composer), "{broken:?} may break after its dash ({composer:?})");
         }
     }
 }
