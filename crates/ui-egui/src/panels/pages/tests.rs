@@ -1478,7 +1478,8 @@ mod framework_path {
     /// right-clicking an unselected page duplicates only that page's spread.
     #[test]
     fn context_menu_duplicate_spreads_duplicates_all_selected_spreads_in_one_undo_step() {
-        let mut h = open(app_with(8, true), vec2(300.0, 900.0));
+        // Room for the whole menu below the pointer: a menu under it opens a submenu, which Escape closes first.
+        let mut h = open(app_with(8, true), vec2(300.0, 1500.0));
         // Spread 1 = [Page 2, Page 3], Spread 4 = [Page 8] -> 2 + 1 = 3 pages added.
         click(&mut h, "Page 2");
         click_mods(&mut h, "Page 8", Modifiers::COMMAND);
