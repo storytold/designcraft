@@ -1721,6 +1721,23 @@ mod tests {
     }
 
     #[test]
+    fn push_in_looks_for_the_overflow_on_the_line_and_not_on_the_one_before() {
+        // Six boxes with no place to break between them. The line starts at the fourth, after an emergency break; the
+        // second ran past this line's measure before the third, of negative width, ran back.
+        let sw = [0.0, 10.0, 40.0, 5.0, 10.0, 15.0, 25.0];
+        let push_in = |held: [bool; 6]| PushIn {
+            sw: &sw,
+            shrink: vec![0.0; 7],
+            previous: vec![PreviousBreak { first: 0, first_end: 10.0, last: 5 }; 6],
+            next_box: (0..6).collect(),
+            held: held.to_vec(),
+        };
+        // The sixth box overflows. Kinsoku holding the second says nothing about it.
+        assert!(push_in([false, true, false, false, false, false]).squeeze(5, 3, 20.0) == Squeeze::Rated);
+        assert!(push_in([false, false, false, false, false, true]).squeeze(5, 3, 20.0) == Squeeze::Free);
+    }
+
+    #[test]
     fn tiers_are_used_in_order() {
         // Word stretch alone.
         let (r, ok) = tiered_ratio(5.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0);
