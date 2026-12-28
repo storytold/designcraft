@@ -2389,8 +2389,7 @@ fn union_bounds(d: &Document, ids: &[ItemId]) -> Rect {
     ids.iter().filter_map(|i| d.item(*i)).map(Item::bounds).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
 }
 
-/// Transform an item's geometry in its own space: the path and the gradient vectors (fill and
-/// stroke) with it, and a radial gradient's ellipse proportions with the scaling.
+/// Transform the path, custom wrap and drawn gradients together in item space.
 pub(crate) fn bake(it: &mut Item, inner: Affine) {
     it.path.transform(inner);
     if let Some(w) = &mut it.wrap.path {
@@ -2398,11 +2397,22 @@ pub(crate) fn bake(it: &mut Item, inner: Affine) {
     }
     let [a, b, c, d, _, _] = inner.as_coeffs();
     let (sx, sy) = (a.hypot(b), c.hypot(d));
-    for (v, aspect) in [(&mut it.fill.gradient_vector, &mut it.fill.radial_aspect), (&mut it.stroke.gradient_vector, &mut it.stroke.radial_aspect)] {
+    let transform = |v: &mut Option<[f64; 4]>| {
         if let Some([x0, y0, x1, y1]) = *v {
             let (a, b) = (inner * Point::new(x0, y0), inner * Point::new(x1, y1));
-            *v = Some([a.x, a.y, b.x, b.y]);
+            if a.is_finite() && b.is_finite() {
+                *v = Some([a.x, a.y, b.x, b.y]);
+            }
         }
+    };
+    // A manual resize can be followed by a second, automatic fit in the same edit.
+    if it.is_text_frame() {
+        for fx in [&mut it.effects, &mut it.levels.fill.effects, &mut it.levels.stroke.effects, &mut it.levels.text.effects] {
+            transform(&mut fx.gradient_feather.vector);
+        }
+    }
+    for (v, aspect) in [(&mut it.fill.gradient_vector, &mut it.fill.radial_aspect), (&mut it.stroke.gradient_vector, &mut it.stroke.radial_aspect)] {
+        transform(v);
         // The vector gives the horizontal radius; the ellipse's height must scale with the
         // transform's own.
         if let Some(k) = *aspect
