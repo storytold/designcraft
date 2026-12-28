@@ -1137,9 +1137,8 @@ mod framework_tests {
         assert_eq!(layer_of(&h, x), art, "one Undo returns X to its original layer");
     }
 
-    fn send_row_to_back(h: &mut Window) {
-        let modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
-        let key = |pressed| Event::Key { key: Key::OpenBracket, physical_key: None, pressed, repeat: false, modifiers };
+    fn stacking_key(h: &mut Window, key: Key, modifiers: Modifiers) {
+        let key = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         h.input_mut().events.extend([Event::ModifiersChanged(modifiers), key(true)]);
         steps(h, 1);
         event(h, key(false));
@@ -1147,54 +1146,94 @@ mod framework_tests {
         steps(h, 3);
     }
 
+    fn send_row_to_back(h: &mut Window) {
+        stacking_key(h, Key::OpenBracket, Modifiers::COMMAND | Modifiers::SHIFT);
+    }
+
+    /// As InDesign's Arrange commands, which work within a layer; a drag with Cmd held is the way onto such a layer.
     #[test]
-    fn stacking_key_moves_the_focused_object_row_onto_a_locked_layer() {
-        let (mut h, a, x, art, l1) = objects_on_two_layers();
-        h.state_mut().run("layer.set", json!({"id": l1.0, "locked": true})).unwrap();
-        steps(&mut h, 3);
-        let at = center(&h, "X");
-        click_at(&mut h, at);
-        assert_eq!(layer_of(&h, x), art);
-
-        send_row_to_back(&mut h);
-
-        assert_eq!(layer_of(&h, x), l1, "the focused row takes the stacking chord with Cmd held");
-        let order: Vec<ItemId> = doc(&h).spreads[0].items.iter().map(|i| i.id).collect();
-        assert_eq!(order, [x, a], "the chord sends X behind A");
+    fn a_stacking_key_never_moves_the_focused_object_row_onto_a_locked_or_hidden_layer() {
+        for flag in [json!({"locked": true}), json!({"visible": false})] {
+            for (label, key) in [("X", Key::OpenBracket), ("A", Key::CloseBracket)] {
+                for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+                    let (mut h, a, x, art, l1) = objects_on_two_layers();
+                    let mut set = flag.clone();
+                    set["id"] = json!(if label == "X" { l1.0 } else { art.0 });
+                    h.state_mut().run("layer.set", set).unwrap();
+                    steps(&mut h, 3);
+                    let at = center(&h, label);
+                    click_at(&mut h, at);
+                    stacking_key(&mut h, key, mods);
+                    assert_eq!((layer_of(&h, a), layer_of(&h, x)), (l1, art), "{label} with {key:?}, {mods:?} and {flag}");
+                    assert_eq!(journal(&h, "object.reorder"), 0, "no undo step for {label} with {key:?}, {mods:?} and {flag}");
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_deferred_row_drop_and_stacking_key_keep_their_own_modifiers() {
-        let (mut h, _, x, art, l1) = objects_on_two_layers();
+    fn a_stacking_key_restacks_an_object_inside_its_own_locked_layer() {
+        let (mut h, _, _, art, _) = objects_on_two_layers();
         let y = frame(h.state_mut());
         name(h.state_mut(), y, "Y");
-        h.state_mut().run("layer.set", json!({"id": l1.0, "locked": true})).unwrap();
+        h.state_mut().run("layer.set", json!({"id": art.0, "locked": true})).unwrap();
         steps(&mut h, 3);
-        let at = center(&h, "X");
+        assert_eq!(stacks(&h)[0], ["Y", "X"]);
+        let at = center(&h, "Y");
         click_at(&mut h, at);
-        let art_order = |h: &Window| doc(h).spreads[0].items.iter().filter(|item| item.layer == art).map(|item| item.id).collect::<Vec<_>>();
-        let before = art_order(&h);
-        let y_row = rect_of(&h, "Y");
-        let to = egui::pos2(y_row.center().x, if at.y < y_row.top() { y_row.bottom() - 1.0 } else { y_row.top() + 1.0 });
-        event(&mut h, Event::PointerMoved(at));
-        steps(&mut h, 2);
-        event(&mut h, button(at, PointerButton::Primary, true, Modifiers::NONE));
-        steps(&mut h, 1);
-        for k in 1..=8 {
-            event(&mut h, Event::PointerMoved(at.lerp(to, k as f32 / 8.0)));
-        }
-        steps(&mut h, 2);
-        event(&mut h, button(to, PointerButton::Primary, false, Modifiers::NONE));
-        assert_eq!(art_order(&h), before, "the release has not delivered the row drop yet");
-
-        // The chord targets X too, but arrives in the pass that delivers its modifier-free drop.
         send_row_to_back(&mut h);
+        assert_eq!(stacks(&h)[0], ["X", "Y"]);
+    }
 
-        assert_eq!(layer_of(&h, x), l1, "the keyboard reorder uses its own held Cmd");
+    /// The release of a drag delivers its drop one pass later, so a stacking key can arrive in the same pass.
+    #[test]
+    fn a_deferred_row_drop_and_stacking_key_keep_their_own_modifiers() {
+        let drop_and_key = |h: &mut Window, from: egui::Pos2, to: egui::Pos2| {
+            event(h, Event::PointerMoved(from));
+            steps(h, 2);
+            event(h, button(from, PointerButton::Primary, true, Modifiers::NONE));
+            steps(h, 1);
+            for k in 1..=8 {
+                event(h, Event::PointerMoved(from.lerp(to, k as f32 / 8.0)));
+            }
+            steps(h, 2);
+            let before = stacks(h);
+            event(h, button(to, PointerButton::Primary, false, Modifiers::NONE));
+            assert_eq!(stacks(h), before, "the release has not delivered the row drop yet");
+            send_row_to_back(h);
+        };
+        let window = || {
+            let (mut h, _, _, _, l1) = objects_on_two_layers();
+            for label in ["Y", "Z"] {
+                let id = frame(h.state_mut());
+                name(h.state_mut(), id, label);
+            }
+            h.state_mut().run("layer.set", json!({"id": l1.0, "locked": true})).unwrap();
+            steps(&mut h, 3);
+            assert_eq!(stacks(&h), [&["Z", "Y", "X"][..], &["A"]]);
+            h
+        };
+
+        // The drop puts Y above Z, then the key sends it to the back: two undo steps, in that order.
+        let mut h = window();
+        let at = center(&h, "Y");
+        click_at(&mut h, at);
+        let to = rect_of(&h, "Z").center_top() + egui::vec2(0.0, 1.0);
+        drop_and_key(&mut h, at, to);
+        assert_eq!(stacks(&h), [&["Z", "X", "Y"][..], &["A"]]);
         h.state_mut().run("edit.undo", json!({})).unwrap();
-        assert_eq!(art_order(&h), before.iter().rev().copied().collect::<Vec<_>>(), "the pointer reorder landed before the keyboard move");
+        assert_eq!(stacks(&h), [&["Y", "Z", "X"][..], &["A"]], "the row drop landed before the key");
         h.state_mut().run("edit.undo", json!({})).unwrap();
-        assert_eq!(art_order(&h), before, "the second Undo restores the original order");
+        assert_eq!(stacks(&h), [&["Z", "Y", "X"][..], &["A"]]);
+
+        // The key's Cmd doesn't force the drop onto the locked layer, and the refused drop doesn't stop the key.
+        let mut h = window();
+        let at = center(&h, "Y");
+        click_at(&mut h, at);
+        let to = center(&h, "Layer 1");
+        drop_and_key(&mut h, at, to);
+        assert_eq!(stacks(&h), [&["Z", "X", "Y"][..], &["A"]]);
+        assert_eq!(journal(&h, "object.reorder"), 1);
     }
 
     #[test]
@@ -1324,8 +1363,8 @@ mod framework_tests {
                 assert_eq!(order(&h), [a, group], "A moves behind the group");
                 assert_eq!(members, [m1, m2], "M2 stays where it is");
             } else {
-                assert_eq!(order(&h), [m2, group, a], "M2 leaves the group for the back of the layer, and A stays");
-                assert_eq!(members, [m1]);
+                assert_eq!(order(&h), [group, a], "M2 stays in the group, and A where it is");
+                assert_eq!(members, [m2, m1], "M2 moves behind M1");
             }
         }
     }
@@ -1842,14 +1881,19 @@ mod framework_tests {
         doc(h).layers.iter().map(|layer| on(layer.id).collect()).collect()
     }
 
+    /// Cmd+[ and Cmd+], with or without Shift, stop at the edge of the object's own layer or group.
     #[test]
     fn stacking_keys_at_a_layers_edge() {
         let far = Modifiers::COMMAND | Modifiers::SHIFT;
         for (row, key, mods, upper, lower) in [
-            ("X", Key::OpenBracket, Modifiers::COMMAND, &["Y"][..], &["X", "B", "A"][..]),
-            ("Y", Key::OpenBracket, far, &["X"], &["B", "A", "Y"]),
+            ("X", Key::OpenBracket, Modifiers::COMMAND, &["Y", "X"][..], &["B", "A"][..]),
+            ("Y", Key::OpenBracket, Modifiers::COMMAND, &["X", "Y"], &["B", "A"]),
+            ("X", Key::OpenBracket, far, &["Y", "X"], &["B", "A"]),
+            ("Y", Key::OpenBracket, far, &["X", "Y"], &["B", "A"]),
             ("B", Key::CloseBracket, Modifiers::COMMAND, &["Y", "X"], &["B", "A"]),
-            ("A", Key::CloseBracket, far, &["A", "Y", "X"], &["B"]),
+            ("A", Key::CloseBracket, Modifiers::COMMAND, &["Y", "X"], &["A", "B"]),
+            ("B", Key::CloseBracket, far, &["Y", "X"], &["B", "A"]),
+            ("A", Key::CloseBracket, far, &["Y", "X"], &["A", "B"]),
         ] {
             let mut app = app();
             for label in ["A", "B"] {
@@ -1865,16 +1909,49 @@ mod framework_tests {
             let mut h = open(app);
             let at = center(&h, "Expand Layer 1");
             click_at(&mut h, at);
-            assert_eq!(stacks(&h), [["Y", "X"], ["B", "A"]]);
+            let start = stacks(&h);
+            assert_eq!(start, [["Y", "X"], ["B", "A"]]);
             let at = center(&h, row);
             click_at(&mut h, at);
-            event(&mut h, Event::ModifiersChanged(mods));
-            for pressed in [true, false] {
-                event(&mut h, Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: mods });
-            }
-            event(&mut h, Event::ModifiersChanged(Modifiers::NONE));
-            steps(&mut h, 3);
+            stacking_key(&mut h, key, mods);
             assert_eq!(stacks(&h), [upper, lower], "{row} with {key:?} and {mods:?}");
+            assert_eq!(journal(&h, "object.reorder"), usize::from(stacks(&h) != start), "{row} with {key:?} and {mods:?}");
+        }
+    }
+
+    #[test]
+    fn stacking_keys_keep_a_group_member_in_its_group() {
+        let far = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (row, key, mods, order) in [
+            ("P", Key::OpenBracket, Modifiers::COMMAND, ["P", "Q"]),
+            ("Q", Key::CloseBracket, Modifiers::COMMAND, ["P", "Q"]),
+            ("P", Key::OpenBracket, far, ["P", "Q"]),
+            ("Q", Key::CloseBracket, far, ["P", "Q"]),
+            ("P", Key::CloseBracket, far, ["Q", "P"]),
+        ] {
+            let mut app = app();
+            let below = frame(&mut app);
+            let members = ["P", "Q"].map(|label| {
+                let id = frame(&mut app);
+                name(&mut app, id, label);
+                id.0
+            });
+            app.run("selection.set", json!({"ids": members})).unwrap();
+            app.run("object.group", json!({})).unwrap();
+            let group = app.session.active().unwrap().selection.items[0];
+            name(&mut app, group, "G");
+            let above = frame(&mut app);
+            app.run("selection.set", json!({"ids": []})).unwrap();
+            let mut h = open(app);
+            let at = center(&h, "Expand G");
+            click_at(&mut h, at);
+            let at = center(&h, row);
+            click_at(&mut h, at);
+            stacking_key(&mut h, key, mods);
+            let top: Vec<ItemId> = doc(&h).spreads[0].items.iter().map(|item| item.id).collect();
+            assert_eq!(top, [below, group, above], "{row} with {key:?} and {mods:?}");
+            let inside: Vec<String> = doc(&h).item(group).unwrap().children().iter().map(|item| item.name.clone()).collect();
+            assert_eq!(inside, order, "{row} with {key:?} and {mods:?}");
         }
     }
 }
