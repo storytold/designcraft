@@ -210,10 +210,19 @@ mod tests {
             named: true,
             hidden: false,
         });
+        let gradient = Gradient::default();
+        list.push(Swatch {
+            name: "Fade".into(),
+            value: SwatchValue::Gradient { gradient: gradient.clone() },
+            locked: false,
+            named: true,
+            hidden: false,
+        });
         let index = SwatchIndex::new(&list);
+        assert_eq!(index.gradient("Fade"), Some(&gradient));
         for s in &list {
             assert_eq!(index.resolve(&s.name, 0.8), resolve(&list, &s.name, 0.8), "{}", s.name);
-            assert_eq!(index.gradient(&s.name).is_some(), resolve_gradient(&list, &s.name).is_some());
+            assert_eq!(index.gradient(&s.name), resolve_gradient(&list, &s.name));
         }
         assert_eq!(index.resolve("Missing", 1.0), None);
     }
