@@ -152,7 +152,7 @@ mod framework {
         let left = out.submitted || out.left_by_tab.is_some();
         // The next keys are the document's again.
         if out.submitted || out.escaped {
-            out.response.surrender_focus();
+            craft_ui_widgets::runtime::focus::release_keyboard(ui.ctx());
         }
         let typed = out.events.committed().filter(|text| left && !text.trim().is_empty() && text.as_str() != b.current_name()).cloned();
         let button = IconButton::new(IconSpec::svg(crate::icons::id("chevron-down")))

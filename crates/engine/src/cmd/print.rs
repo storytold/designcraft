@@ -752,7 +752,7 @@ mod tests {
         s.execute("file.new", &json!({"pages": 3, "facingPages": false, "title": "Mag"})).unwrap();
         let hide = |s: &mut Session, pages: &[usize]| s.execute("layout.spreadVisibility", &json!({"pages": pages, "hidden": true})).unwrap();
         hide(&mut s, &[2]);
-        let mut print = |s: &mut Session, p: Value| {
+        let print = |s: &mut Session, p: Value| {
             let mut sent = Vec::new();
             let r = print_with(s, &p, |pdf, job| {
                 sent.push((designcraft_render::pdf_page_count(pdf), job.title.clone()));
