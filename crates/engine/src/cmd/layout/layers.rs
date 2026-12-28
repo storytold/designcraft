@@ -451,6 +451,25 @@ mod layer_tests {
     }
 
     #[test]
+    fn a_layer_move_that_changes_nothing_adds_no_undo_step() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for _ in 0..2 {
+            s.execute("layer.new", &json!({})).unwrap();
+        }
+        let order = |s: &crate::Session| s.doc().unwrap().doc.layers.iter().map(|l| l.id.0).collect::<Vec<_>>();
+        let undo_steps = |s: &crate::Session| s.doc().unwrap().history.undo.len();
+        let (start, steps) = (order(&s), undo_steps(&s));
+        for (ids, to) in [(vec![start[0]], 0), (vec![start[2]], 2), (vec![start[1], start[0]], 0), (vec![start[1], start[2]], 1), (start.clone(), 0)]
+        {
+            s.execute("layer.move", &json!({"ids": ids, "to": to})).unwrap();
+            assert_eq!((order(&s), undo_steps(&s)), (start.clone(), steps), "{ids:?} to {to}");
+        }
+        s.execute("layer.move", &json!({"ids": [start[0]], "to": 1})).unwrap();
+        assert_eq!(undo_steps(&s), steps + 1);
+    }
+
+    #[test]
     fn duplicate_layer_copies_settings_and_objects_above_the_original() {
         let mut s = crate::Session::new();
         s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();

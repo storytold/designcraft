@@ -935,14 +935,17 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let ids = layer_ids_param("layer.move", p)?;
                 let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad("layer.move", "missing to"))?;
+                let d = &s.doc_mut()?.doc;
+                if ids.iter().any(|id| d.layer(*id).is_none()) {
+                    return Err(bad("layer.move", "no such layer"));
+                }
+                let (moved, mut layers): (Vec<Layer>, Vec<Layer>) = d.layers.iter().cloned().partition(|l| ids.contains(&l.id));
+                let to = usize::try_from(to).ok().filter(|to| *to <= layers.len()).ok_or_else(|| bad("layer.move", "to out of range"))?;
+                layers.splice(to..to, moved);
+                if layers.iter().map(|l| l.id).eq(d.layers.iter().map(|l| l.id)) {
+                    return ok();
+                }
                 s.edit(|d, _| {
-                    if ids.iter().any(|id| d.layer(*id).is_none()) {
-                        return Err(bad("layer.move", "no such layer"));
-                    }
-                    let stay = d.layers.iter().filter(|l| !ids.contains(&l.id)).count();
-                    let to = usize::try_from(to).ok().filter(|to| *to <= stay).ok_or_else(|| bad("layer.move", "to out of range"))?;
-                    let (moved, mut layers): (Vec<Layer>, Vec<Layer>) = std::mem::take(&mut d.layers).into_iter().partition(|l| ids.contains(&l.id));
-                    layers.splice(to..to, moved);
                     d.layers = layers;
                     ok()
                 })
