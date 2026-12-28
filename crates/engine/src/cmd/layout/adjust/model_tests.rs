@@ -1,4 +1,4 @@
-//! Layout Adjustment checked against a small model of its own, on generated documents.
+//! Adjust Layout checked against a small model of its own, on generated documents.
 //!
 //! The model reads the pages before and after a command, lists each page's lines as (kind, old,
 //! new) and searches that list for every edge. It shares no code with the adjustment. Where the
@@ -11,9 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use designcraft_doc::build::NewDocument;
-use designcraft_doc::{
-    Content, Document, Guide, Item, ItemId, Layer, LayerId, LayoutAdjustment, Margins, Orientation, PageId, PageSide, Shape, StoryId,
-};
+use designcraft_doc::{Content, Document, Guide, Item, ItemId, Layer, LayerId, Margins, Orientation, PageId, PageSide, Shape, StoryId};
 use designcraft_geom::{Affine, PathData, Point, Rect, shapes};
 use serde_json::{Value, json};
 
@@ -34,6 +32,8 @@ const HAIR: f64 = 0.0004;
 /// Just within [`ON_EDGE`] and just outside it.
 const WITHIN: f64 = 0.008;
 const OUTSIDE: f64 = 0.012;
+/// How near a line an edge must be to keep to it (rule 2).
+const ZONE: f64 = 3.0;
 
 // ---- The generator ----
 
@@ -222,7 +222,7 @@ fn recounted(j: usize, n: usize, m: usize) -> usize {
     (j * m / n).min(m - 1)
 }
 
-fn table(old: &Geo, new: &Geo, axis: usize, rules: &LayoutAdjustment) -> Table {
+fn table(old: &Geo, new: &Geo, axis: usize, ignore_locks: bool) -> Table {
     let (o, n) = (old.axes[axis], new.axes[axis]);
     // A bleed of zero is no line.
     let mut lines = Vec::new();
@@ -259,15 +259,13 @@ fn table(old: &Geo, new: &Geo, axis: usize, rules: &LayoutAdjustment) -> Table {
     lines.extend(replaced);
     let origin = if axis == 0 { (old.x, new.x) } else { (0.0, 0.0) };
     let mut t = Table { origin, size: (o.size, n.size), lines, knots, recount, new_columns: new.columns.clone() };
-    if !rules.ignore_guide_alignments {
-        let mut guides = Vec::new();
-        for (was, is) in old.rulers.iter().zip(&new.rulers).filter(|(was, _)| was.axis == axis) {
-            // The guides are checked on their own; where the model can't tell, objects go by where
-            // the guide went.
-            guides.push(Line::new(Kind::Guide, Side::Lo, was.at, ruler_target(&t, was, rules).unwrap_or(is.at)));
-        }
-        t.lines.extend(guides);
+    let mut guides = Vec::new();
+    for (was, is) in old.rulers.iter().zip(&new.rulers).filter(|(was, _)| was.axis == axis) {
+        // The guides are checked on their own; where the model can't tell, objects go by where
+        // the guide went.
+        guides.push(Line::new(Kind::Guide, Side::Lo, was.at, ruler_target(&t, was, ignore_locks).unwrap_or(is.at)));
     }
+    t.lines.extend(guides);
     t
 }
 
@@ -299,8 +297,8 @@ fn on_page_edge(by: f64) -> Option<bool> {
 }
 
 /// Where a ruler guide goes on its page (rule 11). A locked one stays, unless locks are ignored.
-fn ruler_target(t: &Table, r: &Ruler, rules: &LayoutAdjustment) -> Option<f64> {
-    if !rules.allow_guides_move || (r.locked && !rules.ignore_locks) {
+fn ruler_target(t: &Table, r: &Ruler, ignore_locks: bool) -> Option<f64> {
+    if r.locked && !ignore_locks {
         return Some(r.at);
     }
     // A guide on a page edge stays on it, as far off it as it was.
@@ -329,13 +327,13 @@ enum Near {
 }
 
 /// The line an object's edge on `side` keeps to (rule 10).
-fn nearest(lines: &[Line], x: f64, side: Side, zone: f64) -> Near {
+fn nearest(lines: &[Line], x: f64, side: Side) -> Near {
     let mut within = Vec::new();
     for l in lines {
         let d = (x - l.old).abs();
-        if d <= zone + EQUAL {
+        if d <= ZONE + EQUAL {
             within.push((d, *l));
-        } else if d < zone + VAGUE {
+        } else if d < ZONE + VAGUE {
             return Near::Unsure;
         }
     }
@@ -405,9 +403,8 @@ fn mapped(t: &Table, x: f64) -> Option<f64> {
 type Edges = (Option<f64>, Option<f64>, (bool, bool));
 
 /// Where rules 10 and 18 put the edges of an extent. An edge without an answer is `None` in it.
-fn aligned(at: (f64, f64), edges: [&Table; 2], zone: f64) -> Option<Edges> {
-    let near =
-        [nearest(&edges[0].lines, at.0 - edges[0].origin.0, Side::Lo, zone), nearest(&edges[1].lines, at.1 - edges[1].origin.0, Side::Hi, zone)];
+fn aligned(at: (f64, f64), edges: [&Table; 2]) -> Option<Edges> {
+    let near = [nearest(&edges[0].lines, at.0 - edges[0].origin.0, Side::Lo), nearest(&edges[1].lines, at.1 - edges[1].origin.0, Side::Hi)];
     let along = |t: &Table, n: &Near, x: f64| match n {
         Near::Unsure => None,
         Near::Free => mapped(t, x),
@@ -446,17 +443,17 @@ fn aligned(at: (f64, f64), edges: [&Table; 2], zone: f64) -> Option<Edges> {
 
 /// Where rules 10, 12 and 18 put an extent `at`, in spread coordinates. `edges` are the tables its
 /// two edges go by, when the rules say which; `centre` is its page's.
-fn place(at: (f64, f64), fills: &Fills, edges: [Option<&Table>; 2], centre: &Table, zone: f64, resize: bool) -> Option<Placed> {
+fn place(at: (f64, f64), fills: &Fills, edges: [Option<&Table>; 2], centre: &Table) -> Option<Placed> {
     let (lo, hi, on) = match *fills {
         Fills::Open => return None,
         Fills::At(lo, hi) => (Some(lo), Some(hi), (true, true)),
-        Fills::No => aligned(at, [edges[0]?, edges[1]?], zone)?,
+        Fills::No => aligned(at, [edges[0]?, edges[1]?])?,
     };
     let size = at.1 - at.0;
     let middle = (at.0 + at.1) / 2.0;
-    if !resize || size < LEAST {
+    if size < LEAST {
         let lo = match on {
-            (true, true) if size < LEAST && (lo? - (hi? - size)).abs() > EQUAL => return None,
+            (true, true) if (lo? - (hi? - size)).abs() > EQUAL => return None,
             (true, _) => lo?,
             (false, true) => hi? - size,
             (false, false) => mapped(centre, middle)? - size / 2.0,
@@ -616,7 +613,7 @@ fn text_sizes(d: &Document, story: StoryId) -> Vec<f64> {
 struct Check<'a> {
     before: &'a Document,
     after: &'a Document,
-    rules: &'a LayoutAdjustment,
+    ignore_locks: bool,
     fonts: Fonts,
     old: Vec<Geo>,
     /// The same pages after the command, in the order of `old`.
@@ -639,21 +636,21 @@ struct Check<'a> {
 }
 
 impl<'a> Check<'a> {
-    fn new(before: &'a Document, after: &'a Document, rules: &'a LayoutAdjustment, fonts: Fonts) -> Result<Self, String> {
+    fn new(before: &'a Document, after: &'a Document, ignore_locks: bool, fonts: Fonts) -> Result<Self, String> {
         let old = geos(before);
         let mut by_id: HashMap<PageId, Geo> = geos(after).into_iter().map(|g| (g.id, g)).collect();
         let new: Vec<Geo> = old.iter().filter_map(|g| by_id.remove(&g.id)).collect();
         if new.len() != old.len() || !by_id.is_empty() || old.iter().zip(&new).any(|(a, b)| a.rulers.len() != b.rulers.len()) {
             return Err("pages or guides came or went".into());
         }
-        let tables = old.iter().zip(&new).map(|(a, b)| [table(a, b, 0, rules), table(a, b, 1, rules)]).collect();
+        let tables = old.iter().zip(&new).map(|(a, b)| [table(a, b, 0, ignore_locks), table(a, b, 1, ignore_locks)]).collect();
         let changed = old.iter().zip(&new).map(|(a, b)| !same_lines(a, b)).collect();
         let touched = old.iter().zip(&new).map(|(a, b)| touched(a, b)).collect();
         let now = after.spreads.iter().enumerate().flat_map(|(si, sp)| sp.items.iter().map(move |it| (it.id, (si, it.clone())))).collect();
         Ok(Check {
             before,
             after,
-            rules,
+            ignore_locks,
             fonts,
             old,
             new,
@@ -851,7 +848,7 @@ impl<'a> Check<'a> {
                 if was.axis != is.axis || !is.at.is_finite() {
                     return Err(format!("page {i}: guide {was:?} became {is:?}"));
                 }
-                if let Some(want) = ruler_target(&self.tables[i][was.axis], was, self.rules)
+                if let Some(want) = ruler_target(&self.tables[i][was.axis], was, self.ignore_locks)
                     && (want - is.at).abs() > TOLERANCE
                 {
                     return Err(format!("page {i}: guide {was:?} belongs at {want}, is at {}", is.at));
@@ -902,7 +899,7 @@ impl<'a> Check<'a> {
             return self.pasteboard(si, spread, from, to, &was, &is);
         }
         let page = page.filter(|_| on);
-        let locks = !self.rules.ignore_locks;
+        let locks = !self.ignore_locks;
         let reached = page.and_then(|i| self.reached(&self.touched, i, from));
         if locks {
             self.kept_locked.add(reached, if locked { 1 } else { locked_members(it) });
@@ -960,10 +957,13 @@ impl<'a> Check<'a> {
         let Some(frame) = it.text_frame() else { return Ok(()) };
         let by = self.fonts.factor(&self.old[page], &self.new[page]);
         let (was, is) = (text_sizes(self.before, frame.story), text_sizes(self.after, frame.story));
-        if was.is_empty() || was.len() != is.len() || was.iter().zip(&is).any(|(a, b)| (a * by - b).abs() > TOLERANCE) {
+        // Rule 12b: to a tenth of a point.
+        let tenth = |b: f64| (b * 10.0 - (b * 10.0).round()).abs() < TOLERANCE;
+        let took = |(a, b): (&f64, &f64)| (a * by - b).abs() <= 0.05 + TOLERANCE && (tenth(*b) || a == b);
+        if was.is_empty() || was.len() != is.len() || !was.iter().zip(&is).all(took) {
             return Err(format!("holds text of {was:?} pt that became {is:?}, not {by} times as large"));
         }
-        self.scaled_text.add(Some((by - 1.0).abs() > EQUAL), 1);
+        self.scaled_text.add(Some(was != is), 1);
         Ok(())
     }
 
@@ -1020,11 +1020,11 @@ impl<'a> Check<'a> {
     }
 
     fn stays(&self, l: &Leaf) -> bool {
-        l.locked && !self.rules.ignore_locks
+        l.locked && !self.ignore_locks
     }
 
     /// The scale and translation of an object along each axis: one for all its free members, with
-    /// no shear, in proportion where its shape asks for it, and none where it may not resize.
+    /// no shear, in proportion where it keeps its shape.
     fn one_scale(&self, it: &Item, from: Rect, was: &[Leaf], is: &[Leaf]) -> Result<[(f64, f64); 2], String> {
         let stays = |l: &Leaf| self.stays(l);
         let free = |of: &[Leaf], axis: usize| -> Vec<f64> {
@@ -1039,19 +1039,10 @@ impl<'a> Check<'a> {
             }
         }
         let sizes = [from.width(), from.height()];
-        let (resize, proportional) = self.freedom(it, was);
-        if proportional && (scale[0].0 - scale[1].0).abs() * sizes[0].max(sizes[1]) > TOLERANCE {
+        if proportional(it, was) && (scale[0].0 - scale[1].0).abs() * sizes[0].max(sizes[1]) > TOLERANCE {
             return Err(format!("lost its proportions: {} across, {} down", scale[0].0, scale[1].0));
         }
-        if !resize && (0..2).any(|k| (scale[k].0 - 1.0).abs() * sizes[k] > TOLERANCE) {
-            return Err(format!("may not resize and was scaled {scale:?}"));
-        }
         Ok(scale)
-    }
-
-    /// Whether an object may resize, and whether it keeps its proportions.
-    fn freedom(&self, it: &Item, was: &[Leaf]) -> (bool, bool) {
-        (self.rules.allow_resize || it.is_text_frame(), was.iter().any(|l| l.name == "turned" || l.name == "oval"))
     }
 
     /// Rules 9 to 12 and 16 to 18, for an object free to follow the lines of `page`.
@@ -1060,10 +1051,9 @@ impl<'a> Check<'a> {
             return Err("has a locked member that moved".into());
         }
         let scale = self.one_scale(it, from, was, is)?;
-        let (resize, proportional) = self.freedom(it, was);
+        let proportional = proportional(it, was);
         let extents = [(from.x0, from.x1), (from.y0, from.y1)];
         let sizes = extents.map(|e| e.1 - e.0);
-        let zone = self.rules.snap_zone;
         let down = &self.tables[page][1];
         let across = match self.fills_parted(page, extents[0]) {
             Fills::No => fills(extents[0], &self.page_edges(page, 0)),
@@ -1071,14 +1061,11 @@ impl<'a> Check<'a> {
         };
         let filled = [across, fills(extents[1], &self.page_edges(page, 1))];
         let edges = [(from.x0, Side::Lo), (from.x1, Side::Hi)].map(|(x, side)| self.edge_table(page, x, side));
-        let want = [
-            place(extents[0], &filled[0], edges, &self.tables[page][0], zone, resize),
-            place(extents[1], &filled[1], [Some(down); 2], down, zone, resize),
-        ];
+        let want = [place(extents[0], &filled[0], edges, &self.tables[page][0]), place(extents[1], &filled[1], [Some(down); 2], down)];
         let got = [0, 1].map(|k| (scale[k].0 * extents[k].0 + scale[k].1, scale[k].0 * extents[k].1 + scale[k].1));
         for (axis, (want, (lo, hi))) in want.iter().zip(got).enumerate() {
             let Some(w) = want else { continue };
-            let miss = if !proportional || !resize {
+            let miss = if !proportional {
                 (lo - w.lo).abs().max((hi - w.hi).abs())
             } else {
                 match w.on {
@@ -1089,11 +1076,10 @@ impl<'a> Check<'a> {
                 }
             };
             if miss > TOLERANCE {
-                return Err(format!("axis {axis}: went to {lo}..{hi}, belongs at {w:?} (proportional: {proportional}, may resize: {resize})"));
+                return Err(format!("axis {axis}: went to {lo}..{hi}, belongs at {w:?} (proportional: {proportional})"));
             }
         }
         if proportional
-            && resize
             && let [Some(x), Some(y)] = want
             && !x.collapsed
             && !y.collapsed
@@ -1150,6 +1136,11 @@ impl<'a> Check<'a> {
     }
 }
 
+/// Whether an object keeps its proportions (rules 16 and 17).
+fn proportional(it: &Item, was: &[Leaf]) -> bool {
+    it.is_group() || was.iter().any(|l| l.name == "turned" || l.name == "oval")
+}
+
 // ---- Running commands ----
 
 fn current(s: &Session) -> Arc<Document> {
@@ -1176,37 +1167,29 @@ fn pages_took(d: &Document, cmd: &str, params: &Value) -> bool {
     })
 }
 
-/// Runs a change under `rules`, checks every guide and object, and undoes it. Returns how many
-/// extents the model placed.
-fn run(s: &mut Session, case: &str, cmd: &str, params: &Value, rules: &LayoutAdjustment) -> usize {
-    s.execute("layout.adjustment", &json!(rules)).unwrap();
+/// Runs a change, checks every guide and object, and undoes it. `ignore_locks` sends Adjust Locked
+/// Content with the commands that have it. Returns how many extents the model placed.
+fn run(s: &mut Session, case: &str, cmd: &str, params: &Value, ignore_locks: bool) -> usize {
+    let ignore_locks = ignore_locks && cmd != "layout.pageSize";
+    let mut params = params.clone();
+    if ignore_locks {
+        params["adjustLockedContent"] = json!(true);
+    }
     let before = current(s);
-    let result = s.execute(cmd, params).unwrap_or_else(|e| panic!("{case}: {cmd} {params} was refused: {e}"));
+    let result = s.execute(cmd, &params).unwrap_or_else(|e| panic!("{case}: {cmd} {params} was refused: {e}"));
     let after = current(s);
-    assert!(pages_took(&after, cmd, params), "{case}: {cmd} {params} left the pages {:#?}", geos(&after));
-    let fonts = Fonts::asked(cmd, params);
-    let exact = Check::new(&before, &after, rules, fonts).and_then(|c| c.all(&result)).unwrap_or_else(|e| {
-        panic!("{case}: {cmd} {params}\nrules {rules:?}\n{e}\npages before {:#?}\npages after {:#?}", geos(&before), geos(&after))
-    });
+    assert!(pages_took(&after, cmd, &params), "{case}: {cmd} {params} left the pages {:#?}", geos(&after));
+    let fonts = Fonts::asked(cmd, &params);
+    let exact = Check::new(&before, &after, ignore_locks, fonts)
+        .and_then(|c| c.all(&result))
+        .unwrap_or_else(|e| panic!("{case}: {cmd} {params}\n{e}\npages before {:#?}\npages after {:#?}", geos(&before), geos(&after)));
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(same_document(&before, &current(s)), "{case}: one undo after {cmd} {params} doesn't restore the document");
     exact
 }
 
-fn rules(rng: &mut Rng, zone: f64) -> LayoutAdjustment {
-    LayoutAdjustment {
-        enabled: false,
-        snap_zone: zone,
-        allow_resize: rng.chance(70),
-        allow_guides_move: rng.chance(80),
-        ignore_guide_alignments: rng.chance(25),
-        ignore_locks: rng.chance(25),
-    }
-}
-
 // ---- Generated documents ----
 
-const ZONES: [f64; 3] = [0.0, 3.0, 72.0];
 const ANGLES: [f64; 5] = [15.0, 30.0, 45.0, -20.0, 77.0];
 
 fn some_margins(rng: &mut Rng) -> Margins {
@@ -1310,7 +1293,7 @@ fn whole(rng: &mut Rng, size: f64) -> (f64, f64) {
     (on_or_by(rng, 0.0), on_or_by(rng, size))
 }
 
-/// A place for an edge, from the page's origin: on a line, at the edge of a snap zone or anywhere.
+/// A place for an edge, from the page's origin: on a line, at the edge of the snap zone or anywhere.
 fn edge(rng: &mut Rng, g: &Geo, axis: usize) -> f64 {
     let a = g.axes[axis];
     if rng.chance(10) {
@@ -1320,8 +1303,7 @@ fn edge(rng: &mut Rng, g: &Geo, axis: usize) -> f64 {
     if rng.chance(35) {
         return rng.grid(-a.bleed.0, a.size + a.bleed.1);
     }
-    let zone = rng.pick(&ZONES);
-    let off = rng.pick(&[0.0, 0.0, 0.0, 0.0, zone, (zone - 0.01).max(0.0), zone + 0.01, 1.0]);
+    let off = rng.pick(&[0.0, 0.0, 0.0, 0.0, ZONE, ZONE - 0.01, ZONE + 0.01, 1.0]);
     let spots = g.spots(axis);
     rng.pick(&spots) + if rng.chance(50) { off } else { -off }
 }
@@ -1500,7 +1482,6 @@ fn fill_document(rng: &mut Rng, mut d: Document, objects: usize) -> Session {
     }
     let mut s = Session::new();
     s.add_document(DocState::new(d, None));
-    // Text frames resize whatever the rules say.
     for _ in 0..4 {
         let g = &pages[rng.below(pages.len())];
         let (x, y) = (extent(rng, g, 0, 40.0), extent(rng, g, 1, 40.0));
@@ -1586,10 +1567,10 @@ fn single_pages_follow_the_model() {
         let mut rng = Rng::new(seed);
         let new = some_document(&mut rng, 1, false);
         let mut s = fill(&mut rng, &new, 50);
-        for (k, zone) in ZONES.into_iter().chain([3.0]).enumerate() {
+        for k in 0..4 {
             let (cmd, params) = change(&mut rng, 1, false);
-            let rules = rules(&mut rng, zone);
-            exact += run(&mut s, &format!("single pages, document {seed}, change {k}"), cmd, &params, &rules);
+            let ignore_locks = rng.chance(25);
+            exact += run(&mut s, &format!("single pages, document {seed}, change {k}"), cmd, &params, ignore_locks);
         }
     }
     assert!(exact > 2000, "the model placed only {exact} extents");
@@ -1605,10 +1586,10 @@ fn facing_pages_follow_the_model() {
             uneven(&mut rng, &mut d);
         }
         let mut s = fill_document(&mut rng, d, 80);
-        for (k, zone) in ZONES.into_iter().chain([3.0]).enumerate() {
+        for k in 0..4 {
             let (cmd, params) = change(&mut rng, 3, true);
-            let rules = rules(&mut rng, zone);
-            exact += run(&mut s, &format!("facing pages, document {seed}, change {k}"), cmd, &params, &rules);
+            let ignore_locks = rng.chance(25);
+            exact += run(&mut s, &format!("facing pages, document {seed}, change {k}"), cmd, &params, ignore_locks);
         }
     }
     assert!(exact > 1500, "the model placed only {exact} extents");
@@ -1625,13 +1606,13 @@ fn pages_that_change_places_follow_the_model() {
             uneven(&mut rng, &mut d);
         }
         let mut s = fill_document(&mut rng, d, 60);
-        for zone in [0.0, 3.0] {
+        for new_margins in [false, true] {
             let mut params = json!({"binding": "rightToLeft", "adjustLayout": true});
-            if zone > 0.0 {
+            if new_margins {
                 params["margins"] = json!(some_margins(&mut rng));
             }
-            let rules = rules(&mut rng, zone);
-            exact += run(&mut s, &format!("binding turned, document {seed}"), "layout.documentSetup", &params, &rules);
+            let ignore_locks = rng.chance(25);
+            exact += run(&mut s, &format!("binding turned, document {seed}"), "layout.documentSetup", &params, ignore_locks);
         }
     }
     assert!(exact > 300, "the model placed only {exact} extents");
@@ -1646,13 +1627,13 @@ fn regrouped_pages_keep_their_objects_and_clear_the_pasteboard() {
         // No bleed at the spine, before or after.
         let new = NewDocument { bleed: some_bleed(&mut rng, true), ..some_document(&mut rng, 3, facing) };
         let mut s = fill(&mut rng, &new, 60);
-        for (k, zone) in ZONES.into_iter().enumerate() {
+        for k in 0..3 {
             let mut params = json!({"facingPages": !facing, "adjustLayout": true});
             if k > 0 {
                 params["margins"] = json!(some_margins(&mut rng));
             }
-            let rules = rules(&mut rng, zone);
-            run(&mut s, &format!("regrouped pages, document {seed}, change {k}"), "layout.documentSetup", &params, &rules);
+            let ignore_locks = rng.chance(25);
+            run(&mut s, &format!("regrouped pages, document {seed}, change {k}"), "layout.documentSetup", &params, ignore_locks);
         }
     }
 }
@@ -1681,13 +1662,12 @@ fn recounted_columns_take_their_objects_along() {
         })
         .unwrap();
         for m in 1..=5u32 {
-            for zone in ZONES {
+            for _ in 0..3 {
                 let mut params = json!({"columns": m, "adjustLayout": true});
                 if m % 2 == 0 {
                     params["gutter"] = json!(rng.pick(&[6.0, 18.0]));
                 }
-                let rules = LayoutAdjustment { snap_zone: zone, allow_resize: rng.chance(80), ..Default::default() };
-                exact += run(&mut s, &format!("{n} to {m} columns, zone {zone}"), "layout.marginsAndColumns", &params, &rules);
+                exact += run(&mut s, &format!("{n} to {m} columns"), "layout.marginsAndColumns", &params, false);
             }
         }
     }
@@ -1712,9 +1692,9 @@ fn margins_without_a_box_are_no_lines() {
                 ("layout.documentSetup", json!({"width": 900, "height": 1100, "adjustLayout": true})),
                 ("layout.adjust", json!({"width": 500, "margins": wide(20.0, 30.0)})),
             ];
-            for (k, (cmd, params)) in changes.iter().enumerate() {
-                let rules = rules(&mut rng, ZONES[k % 3]);
-                run(&mut s, &format!("margins {inside} across, {top} down, facing {facing}"), cmd, params, &rules);
+            for (cmd, params) in &changes {
+                let ignore_locks = rng.chance(25);
+                run(&mut s, &format!("margins {inside} across, {top} down, facing {facing}"), cmd, params, ignore_locks);
             }
         }
     }
@@ -1792,10 +1772,10 @@ fn spreads_of_three_and_four_pages_follow_the_model() {
         let n = 3 + kind % 2;
         let d = long_spread(&mut rng, n, kind & 2 != 0, kind & 4 != 0, kind & 8 != 0, gaps);
         let mut s = fill_document(&mut rng, d, 70);
-        for zone in [0.0, rng.pick(&[3.0, 72.0])] {
+        for _ in 0..2 {
             let (cmd, params) = change(&mut rng, n, true);
-            let rules = rules(&mut rng, zone);
-            exact += run(&mut s, &case, cmd, &params, &rules);
+            let ignore_locks = rng.chance(25);
+            exact += run(&mut s, &case, cmd, &params, ignore_locks);
         }
     }
     assert!(exact > 700, "the model placed only {exact} extents");

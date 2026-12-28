@@ -22,9 +22,6 @@ impl<'a> Ex<'a> {
         if !d.color_profiles.is_empty() {
             self.warnings.push("the document's colour profiles and intents (Edit › Assign Profiles) are not written to IDML".to_string());
         }
-        if !d.settings.layout_adjustment.is_default() {
-            self.warnings.push("the document's Layout Adjustment rules are not written to IDML".to_string());
-        }
         // Settings InDesign has no place for, kept as document labels it carries along.
         if let Some(c) = d.footnote_options.custom()
             && let Some(json) = footnote_marks_label(c, d.footnote_options.style)

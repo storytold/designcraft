@@ -29,7 +29,6 @@ pub mod ids;
 pub mod index;
 pub mod item;
 pub mod items;
-pub mod layout_adjustment;
 pub mod marks;
 pub mod mojikumi;
 pub mod notes;
@@ -78,7 +77,6 @@ pub use ids::*;
 pub use index::{INDEX_MARK, IndexRef};
 pub use item::*;
 pub use items::{ItemFlags, ItemList};
-pub use layout_adjustment::LayoutAdjustment;
 pub use marks::{
     AttrSpan, POINT_MARKS, PointAt, PointKind, PointPath, TextMove, is_bound_marker, is_standalone_marker, is_story_marker, without_markers,
 };
@@ -809,9 +807,6 @@ pub struct DocSettings {
     /// document.
     #[serde(skip_serializing_if = "ComposeUsing::is_both")]
     pub compose_using: ComposeUsing,
-    /// Layout › Layout Adjustment.
-    #[serde(skip_serializing_if = "LayoutAdjustment::is_default")]
-    pub layout_adjustment: LayoutAdjustment,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -995,7 +990,6 @@ impl Default for DocSettings {
             epub_split: EpubSplit::Off,
             output: DocOutput::default(),
             compose_using: ComposeUsing::Both,
-            layout_adjustment: LayoutAdjustment::default(),
         }
     }
 }

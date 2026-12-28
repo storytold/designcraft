@@ -170,11 +170,15 @@ struct FontScaling<'a> {
     resized: std::cell::Cell<bool>,
 }
 
-/// `cur` times `scale`, within the limits and the type size range. A size already outside the
-/// limits is held, not pulled across them, so the text never moves against the direction of the
-/// scale.
+/// `cur` times `scale` to a tenth of a point, within the limits and the type size range. Neither
+/// the rounding nor the limits move the text against the direction of the scale: a size already
+/// outside the limits is held, not pulled across them.
 fn scaled_size(cur: f64, scale: f64, limits: Option<(f64, f64)>) -> f64 {
-    let mut next = cur * scale;
+    if (scale - 1.0).abs() <= 1e-9 {
+        return cur;
+    }
+    let rounded = (cur * scale * 10.0).round() / 10.0;
+    let mut next = if scale > 1.0 { rounded.max(cur) } else { rounded.min(cur) };
     if let Some((min, max)) = limits {
         next = next.clamp(min.min(cur), max.max(cur));
     }
@@ -888,10 +892,14 @@ mod adjust_tests {
             .unwrap();
 
         let d = &s.doc().unwrap().doc;
-        let sx: f64 = 1152.0 / 540.0;
+        // The group keeps its proportions: the smaller of the two ratios of the margin box.
+        let k: f64 = 1512.0 / 720.0;
         let font_scale: f64 = ((1224.0_f64 / 612.0) * (1584.0_f64 / 792.0)).sqrt();
         let ub = d.item(u_id).unwrap().bounds();
-        assert!((ub.x0 - 36.0).abs() < 1e-6 && (ub.x1 - (36.0 + sx * 264.0)).abs() < 1e-6, "unlocked child moves: {ub:?}");
+        assert!(
+            (ub.x0 - 36.0).abs() < 1e-6 && (ub.width() - k * 264.0).abs() < 1e-6 && (ub.height() - k * 264.0).abs() < 1e-6,
+            "unlocked child grows: {ub:?}"
+        );
         assert!((d.story(u_sid).unwrap().char_format_of(0).over.size.unwrap() - 20.0 * font_scale).abs() < 1e-6);
 
         let lb = d.item(l_id).unwrap().bounds();
@@ -1101,6 +1109,24 @@ mod adjust_tests {
         assert!(size(&s, big_sid) >= before, "enlarging the page never shrinks text");
     }
 
+    /// Rounded to a tenth of a point, but never so that text grows on a smaller page or shrinks on a larger one, and
+    /// not at all when the scale is 1.
+    #[test]
+    fn scaled_sizes_are_rounded_in_the_direction_of_the_scale() {
+        for (cur, scale, limits, want) in [
+            (12.0, 1.234, None, 14.8),
+            (10.04, 1.0, None, 10.04),
+            (10.04, 1.0001, None, 10.04),
+            (10.06, 0.9999, None, 10.06),
+            (10.06, 0.99, None, 10.0),
+            (12.0, 2.0, Some((6.0, 18.25)), 18.25),
+            (5.0, 0.5, Some((6.0, 324.0)), 5.0),
+        ] {
+            let size = scaled_size(cur, scale, limits);
+            assert!((size - want).abs() < 1e-9, "{cur} pt by {scale}, limits {limits:?}: {size}");
+        }
+    }
+
     #[test]
     fn adjust_layout_scales_every_paragraph_of_a_long_story() {
         let mut s = Session::new();
@@ -1257,8 +1283,8 @@ mod adjust_tests {
         assert_eq!(d.story(sid_a).unwrap().char_format_of(0).over.size, Some(20.0), "first frame on unchanged 1224 pt page keeps unit scale");
         let scaled_b = d.story(sid_b).unwrap().char_format_of(0).over.size.unwrap();
         assert!(
-            (scaled_b - 20.0 * 2.0_f64.sqrt()).abs() < 1e-6,
-            "first frame in thread order on resized page 2 scales story once by sqrt(2), got {scaled_b}"
+            (scaled_b - 20.0 * 2.0_f64.sqrt()).abs() <= 0.05,
+            "first frame in thread order on resized page 2 scales story once by sqrt(2), to a tenth of a point, got {scaled_b}"
         );
     }
 

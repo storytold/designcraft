@@ -94,8 +94,7 @@ mod tests {
     fn a_command_that_adjusts_says_so_and_its_preview_does_not() {
         let mut app = kit::app(1, false);
         app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap();
-        app.run("layout.adjustment", json!({"enabled": true})).unwrap();
-        let margins = json!({"pages": [0], "margins": 72});
+        let margins = json!({"pages": [0], "margins": 72, "adjustLayout": true});
         app.run("edit.preview", json!({"label": "Margins", "command": "layout.marginsAndColumns", "params": margins})).unwrap();
         assert_eq!(app.ui.status_announce, None);
         app.run("edit.cancelPreview", json!({})).unwrap();

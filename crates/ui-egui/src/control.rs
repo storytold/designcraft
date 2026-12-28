@@ -700,7 +700,6 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
                     d
                 }
-                crate::dialogs::layout_adjustment_form::ID => crate::dialogs::layout_adjustment_form::dialog(app, fields),
                 "preferences" => crate::dialogs::preferences_dialog(app, fields),
                 _ => crate::dialogs::Dialog::new(id, fields),
             };

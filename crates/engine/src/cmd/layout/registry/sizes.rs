@@ -11,7 +11,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Page Size",
             [],
             None,
-            "{pages: [1-based page numbers], width?, height?, preset?: \"A4\"|\"Letter\"|…, anchor?: 0–8 (reference point that stays put, row-major from the top-left; default 0), adjustLayout?: bool (objects and ruler guides follow the page's lines by the rules of layout.adjustment, whatever the anchor and the page's liquid rule; default: whether those are enabled, except on pages with a liquid rule)} → {pages: how many, adjusted? (as for layout.adjust)} — pages of their own size (Page tool); without an adjustment objects keep their place relative to the anchor, or follow the page's liquid rule",
+            "{pages: [1-based page numbers], width?, height?, preset?: \"A4\"|\"Letter\"|…, anchor?: 0–8 (reference point that stays put, row-major from the top-left; default 0), adjustLayout?: bool (objects and ruler guides follow the page's lines, whatever the anchor and the page's liquid rule; default false)} → {pages: how many, adjusted? (as for layout.adjust)} — pages of their own size (Page tool); without an adjustment objects keep their place relative to the anchor, or follow the page's liquid rule",
             has_doc,
             page_size
         ),

@@ -271,14 +271,12 @@ fn around(centre: f64, size: f64) -> (f64, f64) {
 }
 
 /// How an object is placed along one axis. Its edges can lie over different pages of a spread, so
-/// each has its own surroundings; `own` is the page the object belongs to.
+/// each has its own surroundings.
 pub(crate) struct AxisRule<'a> {
-    pub own: &'a AxisMap,
     pub low: Near<'a>,
     pub high: Near<'a>,
     /// How near a line an edge must be to keep to it.
     pub zone: f64,
-    pub resize: bool,
 }
 
 impl AxisRule<'_> {
@@ -306,15 +304,7 @@ impl AxisRule<'_> {
             to_hi = Some(last.new + (hi - last.old));
         }
         let held = (to_lo.is_some(), to_hi.is_some());
-        if self.resize {
-            let (lo, hi) = (to_lo.unwrap_or_else(|| self.low.map.at(lo)), to_hi.unwrap_or_else(|| self.high.map.at(hi)));
-            return Span { lo, hi, held }.at_least_minimum(size);
-        }
-        let (lo, hi) = match (to_lo, to_hi) {
-            (Some(l), _) => (l, l + size),
-            (None, Some(h)) => (h - size, h),
-            (None, None) => around(self.own.at((lo + hi) / 2.0), size),
-        };
-        Span { lo, hi, held }
+        let (lo, hi) = (to_lo.unwrap_or_else(|| self.low.map.at(lo)), to_hi.unwrap_or_else(|| self.high.map.at(hi)));
+        Span { lo, hi, held }.at_least_minimum(size)
     }
 }

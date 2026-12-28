@@ -118,35 +118,22 @@ fn ruler_guides_keep_to_their_line_or_their_place_between_two() {
     assert_eq!(r["adjusted"]["guidesMoved"], 2);
 }
 
-/// S16 and rule 11.
+/// Rule 10 with a ruler guide: within the snap zone an edge goes with it, beyond it doesn't.
 #[test]
-fn guide_alignments_can_be_ignored_and_guides_can_be_kept() {
+fn edges_near_a_ruler_guide_go_with_it() {
     let mut s = page();
     guide(&mut s, "vertical", 200.0);
     guide(&mut s, "vertical", 400.0);
     let on = frame(&mut s, [201.0, 100.0, 400.0, 200.0]);
     let off = frame(&mut s, [204.0, 300.0, 390.0, 400.0]);
-    let run = |s: &mut Session, rules: Value| {
-        s.execute("layout.adjustment", &rules).unwrap();
-        s.execute("layout.marginsAndColumns", &json!({"margins": 72, "adjustLayout": true})).unwrap();
-        let out = (guides(s), bounds(s, on), bounds(s, off));
-        undo(s);
-        out
-    };
+    s.execute("layout.marginsAndColumns", &json!({"margins": 72, "adjustLayout": true})).unwrap();
     // From the margin box 36..564 to 72..528.
     let by_margins = |x: f64| 72.0 + (x - 36.0) * 456.0 / 528.0;
-    let (g, a, b) = run(&mut s, json!({}));
+    let g = guides(&s);
     near(g[0], by_margins(200.0));
-    near(a.x0, g[0] + 1.0);
-    near(a.x1, g[1]);
-    near(b.x0, by_margins(204.0));
-    let (_, a, _) = run(&mut s, json!({"ignoreGuideAlignments": true}));
-    near(a.x0, by_margins(201.0));
-    let (g, a, b) = run(&mut s, json!({"ignoreGuideAlignments": false, "allowGuidesMove": false}));
-    assert_eq!(g, [200.0, 400.0]);
-    near(a.x0, 201.0);
-    near(a.x1, 400.0);
-    near(b.x0, by_margins(204.0));
+    near(bounds(&s, on).x0, g[0] + 1.0);
+    near(bounds(&s, on).x1, g[1]);
+    near(bounds(&s, off).x0, by_margins(204.0));
 }
 
 fn place_image(s: &mut Session, id: ItemId, size: (f64, f64), xf: Affine) {
@@ -186,12 +173,6 @@ fn an_image_scales_by_one_factor_that_keeps_it_filling_or_inside_its_frame() {
     let centre = big * Point::new(200.0, 100.0);
     assert!((centre - bounds(&s, filled).center()).hypot() < 1e-6, "{centre:?}");
     near(little.as_coeffs()[0], 1.0);
-    undo(&mut s);
-
-    s.execute("layout.adjustment", &json!({"allowResize": false})).unwrap();
-    s.execute("layout.marginsAndColumns", &wider).unwrap();
-    near(bounds(&s, filled).width(), 200.0);
-    near(scale_of(&s, filled).as_coeffs()[0], 0.5);
 }
 
 #[test]
@@ -236,10 +217,12 @@ fn a_group_moves_as_one_around_its_locked_member() {
     change(&mut s, ids[2], |it| it.locked = true);
     change(&mut s, hidden, |it| it.hidden = true);
     let (a, b, kept, h) = (bounds(&s, ids[0]), bounds(&s, ids[1]), bounds(&s, ids[2]), bounds(&s, hidden));
-    let r = s.execute("layout.adjust", &json!({"width": 900})).unwrap();
+    let r = s.execute("layout.adjust", &json!({"width": 900, "height": 1000})).unwrap();
     let (a2, b2, h2) = (bounds(&s, ids[0]), bounds(&s, ids[1]), bounds(&s, hidden));
     let k = a2.width() / a.width();
     assert!(k > 1.1);
+    // The width grows more than the height: a group keeps its proportions.
+    near(a2.height() / a.height(), k);
     near((b2.x0 - a2.x1) / (b.x0 - a.x1), k);
     near((h2.x0 - b2.x1) / (h.x0 - b.x1), k);
     near_rect(bounds(&s, ids[2]), kept);
@@ -249,13 +232,12 @@ fn a_group_moves_as_one_around_its_locked_member() {
 #[test]
 fn pasteboard_objects_leave_a_page_that_reaches_them_and_are_not_pulled_back() {
     let mut s = open(json!({"pages": 3, "facingPages": true, "width": 600, "height": 800, "margins": 36}));
-    s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
     // The left page of the spread grows to the left, away from the spine.
     let note = frame_on(&mut s, 1, [-120.0, 100.0, -20.0, 200.0]);
     let far = frame_on(&mut s, 1, [-700.0, 100.0, -500.0, 200.0]);
     s.execute("object.lock", &json!({"ids": [note.0]})).unwrap();
     let was = bounds(&s, far);
-    let r = s.execute("layout.pageSize", &json!({"pages": [2], "width": 660})).unwrap();
+    let r = s.execute("layout.pageSize", &json!({"pages": [2], "width": 660, "adjustLayout": true})).unwrap();
     assert_eq!(r["adjusted"]["pasteboardCleared"], 1);
     let d = &s.doc().unwrap().doc;
     let page = d.spreads[1].pages[0].bounds();
@@ -265,7 +247,7 @@ fn pasteboard_objects_leave_a_page_that_reaches_them_and_are_not_pulled_back() {
     near(bounds(&s, note).width(), 100.0);
     near_rect(bounds(&s, far), was);
     let then = bounds(&s, note);
-    s.execute("layout.pageSize", &json!({"pages": [2], "width": 600})).unwrap();
+    s.execute("layout.pageSize", &json!({"pages": [2], "width": 600, "adjustLayout": true})).unwrap();
     near_rect(bounds(&s, note), then);
 }
 
@@ -301,7 +283,8 @@ fn margins_and_columns_scales_text_by_the_margin_box() {
     s.execute("type.char", &json!({"attrs": {"size": 20.0}})).unwrap();
     s.execute("layout.marginsAndColumns", &json!({"margins": 72, "adjustLayout": true, "adjustFontSize": true})).unwrap();
     let size = s.doc().unwrap().doc.story(story).unwrap().char_format_of(0).over.size.unwrap();
-    near(size, 20.0 * ((456.0 / 528.0) * (656.0 / 728.0_f64)).sqrt());
+    // 17.643 pt, to a tenth.
+    assert_eq!(size, 17.6);
 }
 
 #[test]
@@ -332,58 +315,28 @@ fn an_object_filling_a_page_of_one_column_goes_on_filling_the_margins() {
     near_rect(bounds(&s, id), Rect::new(36.0, 100.0, 564.0, 200.0));
 }
 
-/// Rules 22 and 23: which commands adjust with the setting on and off, and the parameter over it.
+/// Rules 22 and 23: a command adjusts when `adjustLayout` is on, in its own undo step, and then says so.
 #[test]
-fn the_setting_decides_unless_the_command_says_otherwise() {
+fn commands_adjust_only_when_asked() {
     let mut s = page();
     let id = frame(&mut s, [36.0, 100.0, 564.0, 200.0]);
     let was = bounds(&s, id);
-    let run = |s: &mut Session, command: &str, params: Value| {
-        let r = s.execute(command, &params).unwrap();
-        let moved = bounds(s, id) != was;
-        assert_eq!(moved, r.get("adjusted").is_some(), "{command} {params}: {r}");
-        undo(s);
-        assert_eq!(bounds(s, id), was, "{command} {params}: one undo step");
-        moved
-    };
-    let size = |adjust: Value| json!({"pages": [1], "width": 700, "adjustLayout": adjust});
-    assert!(!run(&mut s, "layout.pageSize", size(Value::Null)));
-    assert!(run(&mut s, "layout.pageSize", size(json!(true))));
-    s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
-    assert!(!run(&mut s, "layout.pageSize", size(json!(false))));
     for (command, params) in [
-        ("layout.pageSize", size(Value::Null)),
+        ("layout.pageSize", json!({"pages": [1], "width": 700})),
         ("layout.documentSetup", json!({"width": 700})),
         ("layout.documentSetup", json!({"margins": 72, "pages": 1, "startPage": 1})),
         ("layout.marginsAndColumns", json!({"margins": 72})),
     ] {
-        assert!(run(&mut s, command, params.clone()), "{command} {params}");
+        for asked in [None, Some(false), Some(true)] {
+            let mut params = params.clone();
+            params["adjustLayout"] = json!(asked);
+            let r = s.execute(command, &params).unwrap();
+            let adjusts = asked == Some(true);
+            assert_eq!((bounds(&s, id) != was, r.get("adjusted").is_some()), (adjusts, adjusts), "{command} {params}: {r}");
+            undo(&mut s);
+            assert_eq!(bounds(&s, id), was, "{command} {params}: one undo step");
+        }
     }
-    for (command, params) in [
-        ("layout.documentSetup", json!({"width": 600, "height": 800, "margins": 36, "facingPages": false, "bleed": 9, "slug": 18, "pages": 3})),
-        ("layout.createGuides", json!({"rows": 2, "columns": 2})),
-    ] {
-        assert!(!run(&mut s, command, params.clone()), "{command} {params}");
-    }
-}
-
-#[test]
-fn dragging_guides_never_adjusts() {
-    let mut s = page();
-    s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
-    s.execute("layout.marginsAndColumns", &json!({"columns": 2})).unwrap();
-    s.edit(|d, _| {
-        d.settings.column_guides_locked = false;
-        Ok(())
-    })
-    .unwrap();
-    guide(&mut s, "vertical", 200.0);
-    let edge = s.doc().unwrap().doc.page(0).unwrap().column_rects()[0].x1;
-    let id = frame(&mut s, [200.0, 100.0, edge, 200.0]);
-    let was = bounds(&s, id);
-    s.execute("layout.moveColumnGuide", &json!({"spread": 0, "page": 0, "gutter": 0, "position": edge + 40.0})).unwrap();
-    s.execute("guide.move", &json!({"spread": 0, "page": 0, "index": 0, "position": 250})).unwrap();
-    assert_eq!(bounds(&s, id), was);
 }
 
 #[test]
@@ -394,8 +347,7 @@ fn another_parent_adjusts_the_pages_that_take_its_margins() {
     s.execute("layout.marginsAndColumns", &json!({"pages": [1], "margins": 36})).unwrap();
     let ids = [0, 1].map(|sp| frame_on(&mut s, sp, [36.0, 36.0, 564.0, 764.0]));
     let was = bounds(&s, ids[1]);
-    s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
-    s.execute("layout.pages.applyParent", &json!({"pages": [0, 1], "parent": "B"})).unwrap();
+    s.execute("layout.pages.applyParent", &json!({"pages": [0, 1], "parent": "B", "adjustLayout": true})).unwrap();
     near_rect(bounds(&s, ids[0]), Rect::new(72.0, 72.0, 528.0, 728.0));
     near_rect(bounds(&s, ids[1]), was);
     undo(&mut s);
@@ -406,13 +358,13 @@ fn another_parent_adjusts_the_pages_that_take_its_margins() {
 #[test]
 fn a_page_with_a_page_rule_follows_it_unless_an_adjustment_is_asked_for() {
     let mut s = open(json!({"pages": 2, "facingPages": false, "width": 600, "height": 800, "margins": 36}));
-    s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
     let ids = [0, 1].map(|sp| frame_on(&mut s, sp, [36.0, 36.0, 564.0, 764.0]));
+    let was = bounds(&s, ids[0]);
     s.execute("liquid.pageRule", &json!({"rule": "reCenter", "pages": [2]})).unwrap();
     let centred = Rect::new(86.0, 36.0, 614.0, 764.0);
     for (command, params) in [("layout.pageSize", json!({"pages": [1, 2], "width": 700})), ("layout.documentSetup", json!({"width": 700}))] {
         s.execute(command, &params).unwrap();
-        near_rect(bounds(&s, ids[0]), Rect::new(36.0, 36.0, 664.0, 764.0));
+        near_rect(bounds(&s, ids[0]), was);
         near_rect(bounds(&s, ids[1]), centred);
         undo(&mut s);
     }
@@ -436,7 +388,7 @@ fn without_an_adjustment_objects_and_guides_keep_their_place_on_their_page() {
     }
 }
 
-/// With the setting off: resizing before regrouping gave the object to the page that moved under it.
+/// Without an adjustment: resizing before regrouping gave the object to the page that moved under it.
 #[test]
 fn splitting_a_spread_into_narrower_pages_leaves_each_object_with_its_page() {
     let mut s = open(json!({"pages": 3, "facingPages": true, "width": 612, "height": 792, "margins": 36}));
@@ -452,7 +404,7 @@ fn splitting_a_spread_into_narrower_pages_leaves_each_object_with_its_page() {
 }
 
 #[test]
-fn locks_hold_unless_ignored_by_the_rule_or_the_command() {
+fn locks_hold_unless_the_command_adjusts_locked_content() {
     let mut s = page();
     let id = frame(&mut s, [36.0, 100.0, 300.0, 200.0]);
     s.execute("object.lock", &json!({"ids": [id.0]})).unwrap();
@@ -464,54 +416,35 @@ fn locks_hold_unless_ignored_by_the_rule_or_the_command() {
         out
     };
     assert_eq!(run(&mut s, json!({"margins": 72})), (false, Some(1)));
-    s.execute("layout.adjustment", &json!({"ignoreLocks": true})).unwrap();
-    assert_eq!(run(&mut s, json!({"margins": 72})), (true, Some(0)));
+    assert_eq!(run(&mut s, json!({"margins": 72, "adjustLockedContent": true})), (true, Some(0)));
     assert_eq!(run(&mut s, json!({"margins": 72, "adjustLockedContent": false})), (false, Some(1)));
-}
-
-#[test]
-fn the_rules_are_stored_in_one_step_and_bad_ones_refused() {
-    let mut s = page();
-    let defaults = s.execute("layout.adjustment", &json!({})).unwrap();
-    let r = s.execute("layout.adjustment", &json!({"enabled": true, "snapZone": 100, "allowResize": false})).unwrap();
-    assert_eq!((&r["enabled"], &r["snapZone"], &r["allowResize"], &r["allowGuidesMove"]), (&json!(true), &json!(72.0), &json!(false), &json!(true)));
-    let steps = s.doc().unwrap().history.undo.len();
-    for bad in [json!({"snapZone": -2}), json!({"snapZone": "abc"}), json!({"snapZone": null}), json!({"enabled": 1, "ignoreLocks": true})] {
-        assert!(s.execute("layout.adjustment", &bad).is_err(), "{bad}");
-    }
-    assert_eq!(s.execute("layout.adjustment", &json!({})).unwrap(), r);
-    assert_eq!(s.doc().unwrap().history.undo.len(), steps);
-    undo(&mut s);
-    assert_eq!(s.execute("layout.adjustment", &json!({})).unwrap(), defaults);
 }
 
 #[test]
 fn margins_that_stop_fitting_refuse_the_command_and_change_nothing() {
     let mut s = page();
     let id = frame(&mut s, [36.0, 100.0, 564.0, 200.0]);
-    s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
     let before = s.doc().unwrap().doc.clone();
     for (command, params) in [
-        ("layout.pageSize", json!({"pages": [1], "width": 72})),
-        ("layout.documentSetup", json!({"width": 60})),
-        ("layout.marginsAndColumns", json!({"margins": 400})),
+        ("layout.pageSize", json!({"pages": [1], "width": 72, "adjustLayout": true})),
+        ("layout.documentSetup", json!({"width": 60, "adjustLayout": true})),
+        ("layout.marginsAndColumns", json!({"margins": 400, "adjustLayout": true})),
     ] {
         assert!(s.execute(command, &params).is_err(), "{command}");
         assert_eq!(s.doc().unwrap().doc, before, "{command}");
     }
-    // Switched off for the command, the size is free.
-    s.execute("layout.pageSize", &json!({"pages": [1], "width": 60, "adjustLayout": false})).unwrap();
+    // Without an adjustment the size is free.
+    s.execute("layout.pageSize", &json!({"pages": [1], "width": 60})).unwrap();
     near(bounds(&s, id).x0, 36.0);
 }
 
-/// Groups nested past the depth that is walked, with a huge snap zone from a file.
+/// Groups nested past the depth that is walked.
 #[test]
 fn a_very_deep_group_stays_whole() {
     let mut s = page();
     let ids = [[50.0, 100.0, 150.0, 200.0], [200.0, 100.0, 300.0, 200.0]].map(|r| frame(&mut s, r));
     let mut group = s.execute("object.group", &json!({"ids": [ids[0].0, ids[1].0]})).unwrap()["id"].as_u64().unwrap();
     s.edit(|d, _| {
-        d.settings.layout_adjustment.snap_zone = 1e300;
         for _ in 0..70 {
             let id = ItemId(d.alloc());
             let inner = std::sync::Arc::new(d.item(ItemId(group)).unwrap().clone());
@@ -707,15 +640,14 @@ fn a_new_bleed_leaves_page_edge_guides_and_frames_on_the_edge() {
 #[test]
 fn a_full_page_background_stays_full_page_when_margins_start_at_the_edge() {
     let mut s = open(json!({"pages": 1, "facingPages": false, "width": 600, "height": 800, "margins": 0}));
-    guide(&mut s, "vertical", 0.0);
+    guide(&mut s, "vertical", 600.0);
     let page = Rect::new(0.0, 0.0, 600.0, 800.0);
     let background = frame(&mut s, [0.0, 0.0, 600.0, 800.0]);
     // On one page edge only, rule 10 still prefers the margin there.
     let side = frame(&mut s, [0.0, 100.0, 200.0, 300.0]);
-    s.execute("layout.adjustment", &json!({"ignoreGuideAlignments": true})).unwrap();
     s.execute("layout.marginsAndColumns", &json!({"margins": 36, "adjustLayout": true})).unwrap();
     near_rect(bounds(&s, background), page);
-    near(guides(&s)[0], 0.0);
+    near(guides(&s)[0], 600.0);
     near(bounds(&s, side).x0, 36.0);
 }
 
@@ -727,7 +659,6 @@ fn a_full_page_background_stays_full_page_on_a_page_size_from_the_list() {
     let (w, h) = (210.0 * 72.0 / 25.4, 297.0 * 72.0 / 25.4);
     let background = frame(&mut s, [0.0, 0.0, w, h]);
     guide(&mut s, "vertical", w);
-    s.execute("layout.adjustment", &json!({"ignoreGuideAlignments": true})).unwrap();
     s.execute("layout.marginsAndColumns", &json!({"margins": 36, "adjustLayout": true})).unwrap();
     let (b, g) = (bounds(&s, background), guides(&s)[0]);
     let off = [b.x0, b.y0, b.x1 - w, b.y1 - h, g - w];
@@ -777,8 +708,6 @@ fn a_new_page_size_in_parent_options_adjusts_like_the_page_tool() {
     let (asked, said) = run(&mut s, json!({"parent": "A", "width": 700, "adjustLayout": true}));
     near_rect(asked, wide);
     assert!(said);
-    s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
-    near_rect(run(&mut s, json!({"parent": "A", "width": 700})).0, wide);
     assert_eq!(run(&mut s, json!({"parent": "A", "width": 700, "adjustLayout": false})), (was, false));
     assert_eq!(run(&mut s, json!({"parent": "A", "name": "Other"})), (was, false));
 }
@@ -800,18 +729,15 @@ fn parent_options_refuses_a_bad_adjust_layout_whatever_else_it_is_given() {
 /// Document Setup runs a parent page's own page rule on the parent's objects, as the Page tool does.
 #[test]
 fn a_parent_page_with_a_page_rule_follows_it_in_document_setup() {
-    for enabled in [false, true] {
-        let mut s = page();
-        s.execute("layout.adjustment", &json!({"enabled": enabled})).unwrap();
-        s.edit(|d, _| {
-            std::sync::Arc::make_mut(&mut d.parents[0]).pages[0].liquid = designcraft_doc::LiquidRule::ReCenter;
-            Ok(())
-        })
-        .unwrap();
-        let made = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [36, 36, 564, 100]})).unwrap();
-        s.execute("layout.documentSetup", &json!({"width": 700})).unwrap();
-        near_rect(bounds(&s, ItemId(made["id"].as_u64().unwrap())), Rect::new(86.0, 36.0, 614.0, 100.0));
-    }
+    let mut s = page();
+    s.edit(|d, _| {
+        std::sync::Arc::make_mut(&mut d.parents[0]).pages[0].liquid = designcraft_doc::LiquidRule::ReCenter;
+        Ok(())
+    })
+    .unwrap();
+    let made = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [36, 36, 564, 100]})).unwrap();
+    s.execute("layout.documentSetup", &json!({"width": 700})).unwrap();
+    near_rect(bounds(&s, ItemId(made["id"].as_u64().unwrap())), Rect::new(86.0, 36.0, 614.0, 100.0));
 }
 
 #[test]
@@ -962,7 +888,7 @@ fn anchored_objects_keep_their_offsets() {
 }
 
 /// Five pages with a parent spread; on every page a frame, one over its right edge, and a page guide.
-fn off_fixture(facing: bool, liquid: bool, enabled: bool) -> Session {
+fn off_fixture(facing: bool) -> Session {
     let mut s = open(json!({"pages": 5, "facingPages": facing, "width": 600, "height": 800, "margins": 36}));
     let doc = s.doc().unwrap().doc.clone();
     let spreads = doc.spreads.iter().enumerate().map(|(i, sp)| (json!(i), sp));
@@ -974,13 +900,6 @@ fn off_fixture(facing: bool, liquid: bool, enabled: bool) -> Session {
             }
             s.execute("guide.add", &json!({"spread": at, "page": pi, "orientation": "vertical", "position": pg.x + 150.0})).unwrap();
         }
-    }
-    if liquid {
-        s.execute("liquid.pageRule", &json!({"rule": "scale", "pages": [2]})).unwrap();
-        s.execute("liquid.pageRule", &json!({"rule": "reCenter", "pages": [5]})).unwrap();
-    }
-    if enabled {
-        s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
     }
     s
 }
@@ -1003,15 +922,15 @@ fn off_commands(s: &Session) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// Rule 25: with the setting off every object and page guide keeps its size and its distance from its own page.
+/// Rule 25: without an adjustment every object and page guide keeps its size and its distance from its own page.
 #[test]
 fn off_keeps_every_object_and_guide_at_its_place_on_its_page() {
     type Places = std::collections::BTreeMap<u64, (u64, Rect)>;
     let all = |s: &Session| s.doc().unwrap().doc.clone();
     for facing in [true, false] {
-        let commands = off_commands(&off_fixture(facing, false, false));
+        let commands = off_commands(&off_fixture(facing));
         for (command, params) in commands {
-            let mut s = off_fixture(facing, false, false);
+            let mut s = off_fixture(facing);
             let before = all(&s);
             let mut items = Places::new();
             let mut guides = std::collections::BTreeMap::new();
@@ -1061,26 +980,6 @@ fn off_keeps_every_object_and_guide_at_its_place_on_its_page() {
     }
 }
 
-/// Rule 23: `adjustLayout: false` over an enabled setting gives exactly what the setting off gives, liquid pages included.
-#[test]
-fn off_by_the_command_equals_off_by_the_setting() {
-    for facing in [true, false] {
-        for liquid in [true, false] {
-            for (command, params) in off_commands(&off_fixture(facing, liquid, false)) {
-                let mut off = off_fixture(facing, liquid, false);
-                let mut on = off_fixture(facing, liquid, true);
-                off.execute(command, &params).unwrap();
-                let mut refused = params.clone();
-                refused["adjustLayout"] = json!(false);
-                on.execute(command, &refused).unwrap();
-                let (a, b) = (off.doc().unwrap().doc.clone(), on.doc().unwrap().doc.clone());
-                assert!(a.spreads == b.spreads && a.parents == b.parents, "facing {facing}, liquid {liquid}: {command} {params}");
-            }
-        }
-    }
-}
-
-/// Pages 2, 3 and 4 in one spread, each 600 x 800 pt, bleed 9 pt.
 fn three_pages(margins: f64) -> Session {
     let mut s = open(json!({"pages": 5, "facingPages": true, "width": 600, "height": 800, "margins": margins}));
     s.execute("layout.pages.toSpread", &json!({"page": 4, "spread": 1})).unwrap();
@@ -1162,7 +1061,6 @@ fn an_edge_counts_as_on_the_page_edge_up_to_a_hundredth_of_a_point() {
         let mut s = open(json!({"pages": 1, "facingPages": false, "width": 600, "height": 800, "margins": 0}));
         guide(&mut s, "horizontal", 800.0 + off);
         let id = frame(&mut s, [off, 0.0, 600.0, 800.0]);
-        s.execute("layout.adjustment", &json!({"ignoreGuideAlignments": true})).unwrap();
         s.execute("layout.marginsAndColumns", &json!({"margins": 36, "adjustLayout": true})).unwrap();
         // On the edge it goes on filling the page; beside it, it keeps to the margin that was there.
         near(bounds(&s, id).x0, if on { off } else { 36.0 + off });
@@ -1343,7 +1241,6 @@ fn an_object_beside_its_page_in_a_gap_keeps_its_size() {
 fn a_page_rule_beside_an_objects_page_counts_the_same_on_either_side() {
     for (resized, rect) in [(3, [100.0, 100.0, 900.0, 200.0]), (2, [300.0, 100.0, 1100.0, 200.0])] {
         let mut s = spread_of_two(json!(36));
-        s.execute("layout.adjustment", &json!({"enabled": true})).unwrap();
         s.execute("liquid.pageRule", &json!({"rule": "reCenter", "pages": [resized]})).unwrap();
         let id = frame_on(&mut s, 1, rect);
         let was = bounds(&s, id);
@@ -1399,8 +1296,12 @@ fn a_hidden_object_goes_exactly_as_far_as_its_page() {
             });
         }
         s.execute("layer.set", &json!({"id": layer.0, "visible": false})).unwrap();
-        s.execute("layout.adjustment", &json!({"ignoreLocks": ignore_locks})).unwrap();
         for (cmd, params) in &changes {
+            let mut params = params.clone();
+            if *cmd != "layout.pageSize" {
+                params["adjustLockedContent"] = json!(ignore_locks);
+            }
+            let params = &params;
             let was = objects.map(|(page, _)| page_place(&s, page).1);
             let from = ids.map(|id| bounds(&s, id));
             s.execute(cmd, params).unwrap();

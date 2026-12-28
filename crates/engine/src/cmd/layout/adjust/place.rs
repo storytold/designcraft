@@ -57,22 +57,17 @@ fn offset(lo: f64, hi: f64, to: Span, scale: f64, proportional: bool) -> f64 {
     }
 }
 
-/// Whether an object keeps its proportions when its box changes: one that is turned or skewed, or
-/// whose outline is not an upright rectangle, and a group holding one. A level or upright straight
-/// line stretches.
+/// Whether an object keeps its proportions when its box changes: a group, and an object that is
+/// turned or skewed or whose outline is not an upright rectangle. A level or upright straight line
+/// stretches.
 pub(crate) fn keeps_proportions(it: &Item) -> bool {
-    has_odd_shape(it, Affine::IDENTITY, 0)
-}
-
-fn has_odd_shape(it: &Item, outer: Affine, depth: usize) -> bool {
-    let xf = outer * it.xf;
     if it.is_group() {
-        return depth < MAX_DEPTH && it.children().iter().any(|c| has_odd_shape(c, xf, depth + 1));
+        return true;
     }
-    if it.path.transformed(xf).bounds().is_none_or(|b| b.width() < MIN_SIZE || b.height() < MIN_SIZE) {
+    if it.path.transformed(it.xf).bounds().is_none_or(|b| b.width() < MIN_SIZE || b.height() < MIN_SIZE) {
         return false;
     }
-    let [a, b, c, d, ..] = xf.as_coeffs();
+    let [a, b, c, d, ..] = it.xf.as_coeffs();
     b.abs().max(c.abs()) > 1e-9 * a.abs().max(d.abs()) || !is_rectangle(&it.path)
 }
 

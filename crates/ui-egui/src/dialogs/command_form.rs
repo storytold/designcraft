@@ -27,10 +27,8 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     let lang = lang.as_str();
     let command = d.id.strip_prefix("cmd:").unwrap_or_default().to_owned();
     let fields = dialog_command_fields(&command, d, designcraft_engine::find_command(&command).map_or("", |c| c.params));
-    // Adjust Layout shows the document's Layout Adjustment setting, which decides while the box is left alone: OK sends
-    // it only once clicked.
-    let shown = json!({"adjustLayout": app.session.active().is_some_and(|st| st.doc.settings.layout_adjustment.enabled)});
-    let a = Attrs::new("", &shown);
+    let none = Value::Null;
+    let a = Attrs::new("", &none);
     // The document's layouts, for a parameter that names one: it is picked from them, not typed.
     let layouts: Vec<(String, (f64, f64))> = app
         .session

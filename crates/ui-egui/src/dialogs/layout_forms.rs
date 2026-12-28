@@ -357,20 +357,21 @@ mod tests {
         assert_eq!(h.state().session.doc().unwrap().doc, before);
     }
 
-    /// Guards Adjust Layout on Margins and Columns: the box starts in the state of the document's Layout Adjustment
-    /// setting, and turning it off reaches the command, which would otherwise adjust.
+    /// Guards Adjust Layout on Margins and Columns: the box starts off each time, and reaches the command when ticked.
     #[test]
-    fn margins_form_shows_the_layout_adjustment_setting_and_sends_a_box_turned_off() {
+    fn margins_form_adjusts_the_layout_only_when_the_box_is_ticked() {
         let mut app = kit::app(1, false);
-        app.run("layout.adjustment", json!({"enabled": true})).unwrap();
         kit::open(&mut app, "layout.marginsAndColumns");
         let mut h = kit::harness(app);
-        assert!(kit::draft(&h).b("adjustLayout"));
-        kit::type_and_commit(&mut h, "Top:", 0, "20 pt");
         kit::click(&mut h, &[Role::CheckBox], "Adjust Layout", 0);
+        kit::type_and_commit(&mut h, "Top:", 0, "20 pt");
         kit::click(&mut h, &[Role::Button], "OK", 0);
-        assert!(h.state().ui.dialog.is_none());
-        assert_eq!(kit::journal(&h, "layout.marginsAndColumns")[0].1["adjustLayout"], false);
+        kit::open(h.state_mut(), "layout.marginsAndColumns");
+        h.run();
+        assert!(!kit::draft(&h).b("adjustLayout"));
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        let sent: Vec<Value> = kit::journal(&h, "layout.marginsAndColumns").iter().map(|c| c.1["adjustLayout"].clone()).collect();
+        assert_eq!(sent, [json!(true), json!(false)]);
     }
 
     /// Guards Create Guides: Rows and Columns are separate groups, the fit and the target choose what the native form

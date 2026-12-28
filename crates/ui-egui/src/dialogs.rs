@@ -24,7 +24,6 @@ pub(crate) mod find_missing;
 pub(crate) mod frame_forms;
 pub(crate) mod framework;
 pub(crate) mod import_forms;
-pub(crate) mod layout_adjustment_form;
 mod layout_forms;
 pub(crate) mod link_forms;
 #[cfg(test)]
@@ -3255,8 +3254,7 @@ pub fn open_margins_and_columns(app: &mut DesignApp) {
         "columns": pg.columns.count, "gutter": fm(pg.columns.gutter),
         "marginTop": fm(pg.margins.top), "marginBottom": fm(pg.margins.bottom),
         "marginInside": fm(pg.margins.inside), "marginOutside": fm(pg.margins.outside),
-        "adjustLayout": st.doc.settings.layout_adjustment.enabled, "layoutAdjustment": st.doc.settings.layout_adjustment.enabled,
-        "page": cur, "spreadPages": spread_pages,
+        "adjustLayout": false, "page": cur, "spreadPages": spread_pages,
         "target": if parent.is_some() { "spread" } else { "page" }, "where": where_,
     });
     if let Some((pi, qi)) = parent {
@@ -3315,12 +3313,8 @@ fn layout_dialog_params(d: &Dialog) -> Result<Value, String> {
         v.insert(k.into(), json!(measure(key, &format!("{k} value"))?));
     }
     let gutter = measure("gutter", "gutter value")?;
-    let mut p = json!({"margins": v, "columns": d.n("columns").unwrap_or(1.0).max(1.0) as u64, "gutter": gutter});
-    // Left on where Layout Adjustment is enabled, the box asks for nothing more than that: pages with a page rule keep to it.
-    let adjust = d.b("adjustLayout");
-    if !(adjust && d.b("layoutAdjustment")) {
-        p["adjustLayout"] = json!(adjust);
-    }
+    let mut p =
+        json!({"margins": v, "columns": d.n("columns").unwrap_or(1.0).max(1.0) as u64, "gutter": gutter, "adjustLayout": d.b("adjustLayout")});
     let spread_pages: Vec<u64> =
         d.fields.get("spreadPages").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
     if let Some(pi) = d.fields.get("parent").and_then(Value::as_u64) {
@@ -3507,7 +3501,7 @@ fn confirm_document_setup(app: &mut DesignApp, d: &Dialog) -> Result<Value, Stri
     let edited = SETUP_EDGES.iter().enumerate().any(|(i, e)| shown.and_then(|s| s.get(i)) != d.fields.get(&format!("margin{e}")));
     let mut p = json!({"intent": d.s("intent"), "pages": count("pages")?, "startPage": count("startPage")?, "facingPages": d.b("facingPages"),
         "binding": d.s("binding"), "bleed": edges("bleed")?, "slug": edges("slug")?});
-    // Only the Adjust Layout button asks for an adjustment; OK leaves it to the document's Layout Adjustment setting.
+    // Only the Adjust Layout button asks for an adjustment.
     if let Some(adjust) = d.fields.get("adjustLayout").and_then(Value::as_bool) {
         p["adjustLayout"] = json!(adjust);
     }
@@ -3522,6 +3516,9 @@ fn confirm_document_setup(app: &mut DesignApp, d: &Dialog) -> Result<Value, Stri
     }
     app.run("layout.documentSetup", p)
 }
+
+/// Whether Adjust Locked Content is on when the Adjust Layout dialog opens. The command's own default is off.
+const ADJUST_LOCKED_CONTENT: bool = true;
 
 /// Seed and open the Adjust Layout dialog from the active document's setup.
 pub fn open_adjust_layout(app: &mut DesignApp) {
@@ -3554,8 +3551,7 @@ pub fn open_adjust_layout(app: &mut DesignApp) {
         "fontSizeLimits": false,
         "minFontSize": 6.0,
         "maxFontSize": 324.0,
-        // OK always sends this box, so it opens on the document's own rule about locks.
-        "adjustLockedContent": app.session.active().is_some_and(|s| s.doc.settings.layout_adjustment.ignore_locks),
+        "adjustLockedContent": ADJUST_LOCKED_CONTENT,
     });
     for (k, values) in [("margin", [mt, mb, mi, mo]), ("bleed", [0, 1, 2, 3].map(|i| cur["bleed"][i].as_f64().unwrap_or(0.0)))] {
         for (e, v) in SETUP_EDGES.iter().zip(values) {
@@ -3738,7 +3734,6 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         table_sort_form::ID => crate::i18n::tr(&app.ui.language, "Sort"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
-        layout_adjustment_form::ID => crate::i18n::tr(&app.ui.language, "Layout Adjustment…").trim_end_matches('…').trim_end(),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Color Theme"),
         "documentSetup" => crate::i18n::tr(&app.ui.language, "Document Setup"),
@@ -4497,7 +4492,6 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        layout_adjustment_form::ID => layout_adjustment_form::confirm(app, d),
         "newDocument" => crate::new_document::create(app, d),
         "frameSize" => {
             let x = d.fields.get("x").and_then(Value::as_f64).unwrap_or(0.0);

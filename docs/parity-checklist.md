@@ -8,7 +8,7 @@ the feature-breadth question only. Depth, fidelity and readiness for real work a
 Formerly `docs/parity.md`.
 
 Edit a row's status, then run `cargo xtask parity` to regenerate the summary; don't edit the
-summary by hand. Each row of the InDesign feature catalogue is scored **D** (done), **P** (partial: works but lacks options or UI) or **M** (missing), weighted by priority (**P0** core = 3, **P1** = 2, **P2** = 1). Out-of-scope rows (Adobe cloud services, plug-ins, Typekit, Flash) are excluded.
+summary by hand. Each row of the InDesign feature catalogue is scored **D** (done), **P** (partial: works but lacks options or UI) or **M** (missing), weighted by priority (**P0** core = 3, **P1** = 2, **P2** = 1). Out-of-scope rows (Adobe cloud services, plug-ins, Typekit, Flash) are excluded. So is Layout Adjustment, left out on purpose: Adjust Layout makes the same changes when asked, and nothing adjusts the layout by itself.
 
 Caveat (2026-10-10 review): rows were graded by the agents that built the features, at a coarse
 grain. A measured match of InDesign 21.6's own menu dump against DesignCraft's labels finds 69%
@@ -90,7 +90,6 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Documents, pages, spreads | Parent item overrides | P0 | D |
 | Documents, pages, spreads | Page transitions | P2 | D |
 | Documents, pages, spreads | Spread view rotation | P2 | D |
-| Documents, pages, spreads | Layout Adjustment | P2 | D |
 | Documents, pages, spreads | Adjust Layout | P2 | D |
 | Documents, pages, spreads | Liquid layout | P2 | D |
 | Documents, pages, spreads | Alternate layouts | P2 | D |

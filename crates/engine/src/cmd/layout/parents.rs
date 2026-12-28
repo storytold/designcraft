@@ -1,4 +1,4 @@
-use super::adjust::{AdjustMode, AdjustOptions, LayoutSnapshot, adjust_layout, adjust_mode, with_report};
+use super::adjust::{AdjustOptions, LayoutSnapshot, adjust_layout, adjusts_layout, with_report};
 use super::{Result, SpreadId, Value, bad, json};
 
 /// A parent spread named by prefix, label (`A-Parent`) or index.
@@ -185,7 +185,7 @@ fn resolved_parent_page_size(
 /// A base that would make a cycle is refused.
 pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layout.parents.options";
-    let asked = adjust_mode(CMD, p, &s.doc()?.doc)?;
+    let asked = adjusts_layout(CMD, p)?;
     let prefix = parent_prefix_param(CMD, p)?;
     let name = parent_name_param(CMD, p)?;
     let pages = parent_pages_param(CMD, p)?;
@@ -234,7 +234,7 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
     if new == info && !pages_changed && !size_changed {
         return Ok(out);
     }
-    let mode = if size_changed { asked } else { AdjustMode::Off };
+    let adjusts = asked && size_changed;
     if new != info && parent_label_taken(d, &new.label(), Some(pi)) {
         return Err(bad(CMD, format!("a parent named {} exists", new.label())));
     }
@@ -269,7 +269,7 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
         if has_size_param {
             let mut resized = false;
             let sr = designcraft_doc::SpreadRef::Parent(pi);
-            let before = (mode != AdjustMode::Off).then(|| LayoutSnapshot::take(d, mode));
+            let before = adjusts.then(|| LayoutSnapshot::take(d));
             // The size of a page, where it differs.
             let to = |pg: &designcraft_doc::Page| {
                 let (tw, th) = resolved_parent_page_size(pg, preset, width, height, orientation);
@@ -287,11 +287,10 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
             }
             if resized {
                 d.sync_parent_margins();
-                let opts = AdjustOptions::from(&d.settings.layout_adjustment);
-                adjusted = before.map(|b| adjust_layout(CMD, d, &b, &opts)).transpose()?;
+                adjusted = before.map(|b| adjust_layout(CMD, d, &b, &AdjustOptions::default())).transpose()?;
             }
         }
-        Ok(with_report(out, mode, adjusted))
+        Ok(with_report(out, adjusted))
     })
 }
 
@@ -325,14 +324,13 @@ pub(super) fn parent_page_size(s: &mut crate::Session, p: &Value) -> Result<Valu
         None => 0,
         Some(v) => v.as_u64().filter(|n| *n <= 8).ok_or_else(|| bad(ID, "anchor: 0–8"))? as usize,
     };
-    let mode = adjust_mode(ID, p, &s.doc()?.doc)?;
+    let adjusts = adjusts_layout(ID, p)?;
     s.edit(|d, _| {
-        let before = (mode != AdjustMode::Off).then(|| LayoutSnapshot::take(d, mode));
+        let before = adjusts.then(|| LayoutSnapshot::take(d));
         super::pages::resize_spread_page(d, designcraft_doc::SpreadRef::Parent(si), pi, (w, h), anchor, &Default::default(), before.as_ref());
         d.sync_parent_margins();
-        let opts = AdjustOptions::from(&d.settings.layout_adjustment);
-        let adjusted = before.map(|b| adjust_layout(ID, d, &b, &opts)).transpose()?;
-        Ok(with_report(json!({"parent": d.parents[si].id.0, "page": pi}), mode, adjusted))
+        let adjusted = before.map(|b| adjust_layout(ID, d, &b, &AdjustOptions::default())).transpose()?;
+        Ok(with_report(json!({"parent": d.parents[si].id.0, "page": pi}), adjusted))
     })
 }
 

@@ -124,7 +124,6 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "<",
             "cmd:layout.marginsAndColumns",
             "cmd:layout.createGuides",
-            "cmd:layout.adjustment",
             "cmd:layout.createAlternate",
             "ui:app.alternateLayoutOptions",
             "-",

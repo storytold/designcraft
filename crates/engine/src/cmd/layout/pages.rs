@@ -1,4 +1,4 @@
-use super::adjust::{AdjustMode, AdjustOptions, LayoutSnapshot, adjust_layout, adjust_mode, with_report};
+use super::adjust::{AdjustOptions, LayoutSnapshot, adjust_layout, adjusts_layout, with_report};
 use super::margins::set_page_width;
 use super::{Result, Value, bad, json, str_param};
 
@@ -28,14 +28,13 @@ pub(super) fn page_size(s: &mut crate::Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => 0,
         Some(v) => v.as_u64().filter(|a| *a <= 8).ok_or_else(|| bad(ID, "`anchor`: 0–8"))? as usize,
     };
-    let mode = adjust_mode(ID, p, &s.doc()?.doc)?;
+    let adjusts = adjusts_layout(ID, p)?;
     s.edit(|d, _| {
-        let before = (mode != AdjustMode::Off).then(|| LayoutSnapshot::take(d, mode));
+        let before = adjusts.then(|| LayoutSnapshot::take(d));
         let owners = d.page_owners();
         resize_pages_from(d, &owners, &pages, (w, h), anchor, before.as_ref());
-        let opts = AdjustOptions::from(&d.settings.layout_adjustment);
-        let adjusted = before.map(|b| adjust_layout(ID, d, &b, &opts)).transpose()?;
-        Ok(with_report(json!({"pages": pages.len()}), mode, adjusted))
+        let adjusted = before.map(|b| adjust_layout(ID, d, &b, &AdjustOptions::default())).transpose()?;
+        Ok(with_report(json!({"pages": pages.len()}), adjusted))
     })
 }
 

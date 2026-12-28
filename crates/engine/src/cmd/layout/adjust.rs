@@ -1,11 +1,11 @@
-//! Adjust Layout and Layout Adjustment: objects and ruler guides follow a change of their page's
-//! size, bleed, margins or columns.
+//! Adjust Layout: objects and ruler guides follow a change of their page's size, bleed, margins or
+//! columns.
 //!
 //! A command takes a [`LayoutSnapshot`], changes the pages and calls [`adjust_layout`] in the same
 //! edit. [`lines`] says where a page's lines went, [`place`] puts objects there; page rules that
 //! place objects themselves use the same helpers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use designcraft_doc::{AutoSize, Document, Guide, Item, ItemId, Orientation, PageId, PageSide, SpreadRef, StoryId};
@@ -22,14 +22,17 @@ mod model_tests;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use options::{AdjustMode, AdjustOptions, Adjusted, FontBasis};
-pub(super) use options::{adjust_mode, adjust_options, adjustment_command, parse_bool_param, with_report};
+pub(crate) use options::{AdjustOptions, Adjusted, FontBasis};
+pub(super) use options::{adjust_options, adjusts_layout, parse_bool_param, with_report};
 
 use lines::{AxisMap, AxisRule, Line, LineKind, Near, PageAxis, SAME, Side, Span, on_page_edge};
 use place::{Held, Placement, clear_of, keeps_proportions, transform_item, visible_extent};
 
 /// Position and size changes smaller than this, in points, are not reported; see [`noticeable`].
 const NOTICEABLE: f64 = 1e-4;
+
+/// How near a line, in points, an edge must be to keep to it.
+const SNAP_ZONE: f64 = 3.0;
 
 /// One page's place and lines, in spread coordinates.
 #[derive(Clone, Debug)]
@@ -142,8 +145,6 @@ pub(crate) struct LayoutSnapshot {
     doc: Document,
     pages: Vec<PageBox>,
     items: HashMap<ItemId, Placed>,
-    /// Pages whose own page rule moves their objects.
-    ruled: HashSet<PageId>,
 }
 
 struct Placed {
@@ -156,19 +157,9 @@ struct Placed {
 }
 
 impl LayoutSnapshot {
-    /// The document as it is. An automatic adjustment leaves pages with a page rule to it.
-    pub fn take(d: &Document, mode: AdjustMode) -> LayoutSnapshot {
+    /// The document as it is.
+    pub fn take(d: &Document) -> LayoutSnapshot {
         let pages = margin_boxes(d);
-        let mut ruled = HashSet::new();
-        if mode == AdjustMode::Automatic {
-            for r in d.spread_refs() {
-                for (pi, pg) in d.spread(r).into_iter().flat_map(|sp| sp.pages.iter().enumerate()) {
-                    if crate::cmd::liquid::effective_rule(d, r, pi) != designcraft_doc::LiquidRule::Off {
-                        ruled.insert(pg.id);
-                    }
-                }
-            }
-        }
         let page_of: HashMap<ItemId, PageId> = assign_items(d, &pages).into_iter().map(|(page, id)| (id, page)).collect();
         let boxes = by_spread(&pages);
         let mut items = HashMap::new();
@@ -181,19 +172,19 @@ impl LayoutSnapshot {
                 items.insert(it.id, Placed { page, pasteboard, at: it.xf.translation() });
             }
         }
-        LayoutSnapshot { doc: d.clone(), pages, items, ruled }
+        LayoutSnapshot { doc: d.clone(), pages, items }
     }
 
     /// Whether [`adjust_layout`] moves this page's objects. A resize must not run the page's rule
     /// or anchor for them then.
     pub fn adjusts(&self, page: PageId) -> bool {
-        !self.ruled.contains(&page) && self.pages.iter().any(|p| p.id == page)
+        self.pages.iter().any(|p| p.id == page)
     }
 
     /// Whether `id` is on the pasteboard beside a page this adjusts. A resize leaves it where it is;
     /// [`adjust_layout`] then takes a hidden one along with its page.
     pub fn leaves_on_pasteboard(&self, id: ItemId) -> bool {
-        self.items.get(&id).is_some_and(|p| p.pasteboard && !self.ruled.contains(&p.page))
+        self.items.get(&id).is_some_and(|p| p.pasteboard)
     }
 }
 
@@ -212,9 +203,7 @@ struct PageChange<'a> {
     new: &'a PageBox,
     x: AxisMap,
     y: AxisMap,
-    /// Not left to its page rule.
-    adjusted: bool,
-    /// Adjusted, and its lines are at other places on it.
+    /// Its lines are at other places on it.
     changed: bool,
 }
 
@@ -239,15 +228,14 @@ pub(crate) fn adjust_layout(id: &str, d: &mut Document, before: &LayoutSnapshot,
     let mut pages: Pages<'_> = HashMap::new();
     for old in &before.pages {
         let Some(&new) = after_by_id.get(&old.id) else { continue };
-        let adjusted = !before.ruled.contains(&old.id);
-        let changed = adjusted && !old.same_lines(new);
+        let changed = !old.same_lines(new);
         let (x, y) = match (AxisMap::new(&old.x(), &new.x()), AxisMap::new(&old.y(), &new.y())) {
             (Some(x), Some(y)) => (x, y),
             _ if changed => return Err(bad(id, "margins must fit within the page size")),
             _ => (AxisMap::moved(new.bounds.x0 - old.bounds.x0), AxisMap::moved(new.bounds.y0 - old.bounds.y0)),
         };
         report.pages += usize::from(changed);
-        pages.insert(old.id, PageChange { old, new, x, y, adjusted, changed });
+        pages.insert(old.id, PageChange { old, new, x, y, changed });
     }
     let held = Held::new(d, opts.ignore_locks);
     let guides = adjust_guides(d, &before.pages, &pages, opts, &mut report);
@@ -268,17 +256,14 @@ pub(crate) fn adjust_layout(id: &str, d: &mut Document, before: &LayoutSnapshot,
             if placed.pasteboard {
                 // A hidden one goes with its page like any hidden object; `clear_pasteboard` sees to
                 // the others.
-                if page.adjusted && held.hides(it) {
+                if held.hides(it) {
                     moves.push((i, follow, follow));
                 }
                 continue;
             }
             if opts.adjust_font_size {
-                let scale = if page.adjusted { opts.font_basis.scale(page.old, page.new) } else { 1.0 };
+                let scale = opts.font_basis.scale(page.old, page.new);
                 super::margins::collect_story_frames(it, &held, scale, &mut frames);
-            }
-            if !page.adjusted {
-                continue;
             }
             let from = it.bounds() - carried;
             let neighbours = spreads.get(&page.old.spread).map(Vec::as_slice).unwrap_or_default();
@@ -297,10 +282,9 @@ pub(crate) fn adjust_layout(id: &str, d: &mut Document, before: &LayoutSnapshot,
                 continue;
             }
             report.kept_locked += locked_members(it, &held);
-            let resize = opts.allow_resize || it.is_text_frame();
-            let mut place = placement(from, page, edges, &guides, opts, resize);
+            let mut place = placement(from, page, edges, &guides);
             if let Some((lo, hi)) = refill {
-                place.x = Span { lo, hi: if resize { hi } else { lo + from.width() }, held: (true, true) };
+                place.x = Span { lo, hi, held: (true, true) };
             }
             let m = place.transform(from, keeps_proportions(it));
             if !m.is_finite() {
@@ -426,9 +410,6 @@ fn refilled(from: Rect, page: &PageChange<'_>, neighbours: &[&PageBox], pages: &
     let first = if bleeds_low { 0 } else { first? };
     let last = if bleeds_high { run.len() - 1 } else { last? };
     let run = run.get(first..=last)?;
-    if run.iter().any(|p| !p.adjusted) {
-        return None;
-    }
     let stay: Vec<&PageChange<'_>> = run.iter().copied().filter(|p| p.new.spread == page.new.spread).collect();
     if stay.len() == run.len() && stay.iter().map(|p| p.new.bounds.x0).is_sorted() {
         return None;
@@ -459,14 +440,13 @@ fn page_at_edge<'a>(pages: &[&'a PageBox], x: f64, side: Side) -> Option<&'a Pag
 
 /// Where an object of `page` with bounds `from` goes; `edges` are the pages its left and right
 /// edges go by.
-fn placement(from: Rect, page: &PageChange<'_>, edges: [&PageChange<'_>; 2], guides: &GuideLines, opts: &AdjustOptions, resize: bool) -> Placement {
+fn placement(from: Rect, page: &PageChange<'_>, edges: [&PageChange<'_>; 2], guides: &GuideLines) -> Placement {
     let (low, _) = near(edges[0], guides);
     let (high, _) = near(edges[1], guides);
     let (_, level) = near(page, guides);
-    let zone = opts.snap_zone;
     Placement {
-        x: AxisRule { own: &page.x, low, high, zone, resize }.place(from.x0, from.x1),
-        y: AxisRule { own: &page.y, low: level, high: level, zone, resize }.place(from.y0, from.y1),
+        x: AxisRule { low, high, zone: SNAP_ZONE }.place(from.x0, from.x1),
+        y: AxisRule { low: level, high: level, zone: SNAP_ZONE }.place(from.y0, from.y1),
     }
 }
 
@@ -479,10 +459,11 @@ fn near<'a>(page: &'a PageChange<'_>, guides: &'a GuideLines) -> (Near<'a>, Near
 /// Move the pasteboard objects a page or its bleed has reached off it, by the shortest way. A
 /// locked one goes too; a hidden one is left where its page took it.
 fn clear_pasteboard(d: &mut Document, before: &LayoutSnapshot, pages: &Pages<'_>, held: &Held, report: &mut Adjusted) {
+    // Per spread, whether it holds a page from before the change, and its pages with their bleed.
     let mut areas: HashMap<SpreadRef, (bool, Vec<Rect>)> = HashMap::new();
     for p in margin_boxes(d) {
-        let (adjusted, rects) = areas.entry(p.spread).or_default();
-        *adjusted |= pages.get(&p.id).is_some_and(|c| c.adjusted);
+        let (known, rects) = areas.entry(p.spread).or_default();
+        *known |= pages.contains_key(&p.id);
         rects.push(p.bleed);
     }
     let refs: Vec<SpreadRef> = d.spread_refs().collect();
@@ -547,13 +528,13 @@ fn guide_before(
         .unwrap_or(with_its_page)
 }
 
-/// Moves the ruler guides of the adjusted pages, and returns where every guide was and is, by the
+/// Moves the ruler guides with their pages' lines, and returns where every guide was and is, by the
 /// page whose objects can keep to it.
 fn adjust_guides(d: &mut Document, before: &[PageBox], pages: &Pages<'_>, opts: &AdjustOptions, report: &mut Adjusted) -> GuideLines {
     // Hidden guides move like visible ones.
     let locked_layers: Vec<designcraft_doc::LayerId> =
         if opts.ignore_locks { Vec::new() } else { d.layers.iter().filter(|l| l.locked || l.lock_guides).map(|l| l.id).collect() };
-    let stays = |g: &Guide| !opts.allow_guides_move || (!opts.ignore_locks && (g.locked || g.layer.is_some_and(|l| locked_layers.contains(&l))));
+    let stays = |g: &Guide| !opts.ignore_locks && (g.locked || g.layer.is_some_and(|l| locked_layers.contains(&l)));
     let spreads = by_spread(before);
     let mut lines = GuideLines::new();
     let refs: Vec<SpreadRef> = d.spread_refs().collect();
@@ -578,13 +559,7 @@ fn adjust_guides(d: &mut Document, before: &[PageBox], pages: &Pages<'_>, opts: 
                 let over = if g.spread && upright { page_for_x(old_pages, was).and_then(|p| pages.get(&p.id)) } else { Some(stored) };
                 let owner = over.unwrap_or(stored);
                 let (shift, map) = if upright { (owner.shift().x, &owner.x) } else { (owner.shift().y, &owner.y) };
-                let now = if !owner.adjusted {
-                    g.position
-                } else if stays(g) {
-                    was + shift
-                } else {
-                    map.guide_at(was)
-                };
+                let now = if stays(g) { was + shift } else { map.guide_at(was) };
                 if !now.is_finite() {
                     continue;
                 }
@@ -593,9 +568,6 @@ fn adjust_guides(d: &mut Document, before: &[PageBox], pages: &Pages<'_>, opts: 
                 }
                 if now != g.position {
                     moves.push((pi, gi, now));
-                }
-                if opts.ignore_guide_alignments {
-                    continue;
                 }
                 let line = Line { kind: LineKind::RulerGuide, side: None, old: was, new: now };
                 if upright {
