@@ -49,7 +49,7 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let entries: Vec<_> = ids.iter().map(|&id| (id, sr, off)).collect();
         let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
-        let had = d.swatches.len();
+        let had = Held::of(d);
         let from = crate::cmd::object::CopyFrom::OtherDocument;
         let copied = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, from)?;
         let new = copied.items;
@@ -64,8 +64,8 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
 /// dropping taken shortcuts); the styles added here follow the same rules. `renamed` is what that
 /// copy brought under new names (the source's hidden swatch → its name here), so a style added
 /// here follows the swatch the copied objects use rather than getting another copy of it. `had` is
-/// how many swatches `d` held before that copy: the ones after it are put in `src`'s order.
-pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, had: usize, mut renamed: std::collections::BTreeMap<String, String>) {
+/// how many swatches and styles `d` held before that copy: the ones after it are put in `src`'s order.
+pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, had: Held, mut renamed: std::collections::BTreeMap<String, String>) {
     let missing_p: Vec<_> = src.styles.paragraph.iter().filter(|ps| d.styles.para(&ps.name).is_none()).cloned().collect();
     let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
     if !missing_p.is_empty() || !missing_c.is_empty() {
@@ -86,14 +86,40 @@ pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, 
     d.adopt_missing_swatches(src, &mut renamed);
     // The swatches came in three groups (the objects', the styles', the rest); the Swatches panel lists the new ones in
     // the source's order, a renamed one where its source swatch stands.
-    let had = had.min(d.swatches.len());
-    let mut arrived = d.swatches.split_off(had);
+    let swatches = had.swatches.min(d.swatches.len());
+    let mut arrived = d.swatches.split_off(swatches);
     let there = |name: &String| {
         let source = renamed.iter().find(|(_, here)| *here == name).map_or(name, |(there, _)| there);
         src.swatches.iter().position(|w| &w.name == source).unwrap_or(usize::MAX)
     };
     arrived.sort_by_cached_key(|w| there(&w.name));
     d.swatches.extend(arrived);
+    // The styles likewise: the copy brought those the objects use, base styles after the styles built on them, and
+    // the rest came after those.
+    let (paragraph, character) = (had.paragraph.min(d.styles.paragraph.len()), had.character.min(d.styles.character.len()));
+    if d.styles.paragraph.len() - paragraph > 1 || d.styles.character.len() - character > 1 {
+        let st = d.styles_mut();
+        let mut arrived = st.paragraph.split_off(paragraph);
+        arrived.sort_by_cached_key(|s| src.styles.paragraph.iter().position(|p| p.name == s.name).unwrap_or(usize::MAX));
+        st.paragraph.extend(arrived);
+        let mut arrived = st.character.split_off(character);
+        arrived.sort_by_cached_key(|s| src.styles.character.iter().position(|c| c.name == s.name).unwrap_or(usize::MAX));
+        st.character.extend(arrived);
+    }
+}
+
+/// How many swatches, paragraph styles and character styles a document holds, taken before objects are copied into it.
+#[derive(Clone, Copy)]
+pub(super) struct Held {
+    swatches: usize,
+    paragraph: usize,
+    character: usize,
+}
+
+impl Held {
+    pub(super) fn of(d: &Document) -> Self {
+        Self { swatches: d.swatches.len(), paragraph: d.styles.paragraph.len(), character: d.styles.character.len() }
+    }
 }
 
 #[cfg(test)]
@@ -142,12 +168,16 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        // Two styles the text uses and, between and after them, two it does not.
+        style(&mut source, "Body", "", "Unnamed");
         style(&mut source, "Used", "Cmd+Alt+4", "Unnamed");
         style(&mut source, "Spare", "Cmd+Alt+5", "Unnamed");
         style(&mut source, "Tinted", "Cmd+Alt+6", "Half");
-        let made = run(&mut source, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "AB"}));
-        run(&mut source, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 2}));
+        let made = run(&mut source, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "A\nB"}));
+        run(&mut source, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 1}));
         run(&mut source, "style.paragraph.apply", json!({"name": "Used"}));
+        run(&mut source, "text.select", json!({"story": made["story"], "anchor": 2, "focus": 3}));
+        run(&mut source, "style.paragraph.apply", json!({"name": "Body"}));
         run(&mut source, "selection.set", json!({"ids": [made["id"]]}));
         let snippet = run(&mut source, "snippet.export", json!({}))["base64"].clone();
         let whole = crate::cmd::base64_encode(&designcraft_format::save(&source.doc().unwrap().doc).unwrap());
@@ -169,6 +199,10 @@ mod tests {
             let order: Vec<&str> =
                 d.swatches.iter().map(|w| w.name.as_str()).filter(|n| ["Early", used.as_str(), "Half", "Loose"].contains(n)).collect();
             assert_eq!(order, ["Early", used.as_str(), "Half", "Loose"], "{id}");
+            // The styles follow the source's order, the used ones among the others.
+            let styles: Vec<&str> =
+                d.styles.paragraph.iter().map(|p| p.name.as_str()).filter(|n| ["Body", "Used", "Spare", "Tinted"].contains(n)).collect();
+            assert_eq!(styles, ["Body", "Used", "Spare", "Tinted"], "{id}");
             for (name, mine) in [("Used", "First"), ("Spare", "Second"), ("Tinted", "Third")] {
                 let arrived = d.styles.para(name).unwrap();
                 assert_eq!(arrived.shortcut, "", "{id} {name}");
