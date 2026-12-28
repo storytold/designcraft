@@ -1020,7 +1020,7 @@ fn export_pdf_inner(s: &Session, p: &Value, fonts: bool, mut read: impl FnMut(&s
         files.push((r.bytes, r.pages));
     }
     if !merge && let Some((bytes, pages)) = files.pop() {
-        return Ok((bytes, pages, warnings));
+        return Ok((bytes, pages, warnings, skipped));
     }
     // Every page's size from one opening of each chapter's PDF (not one per page).
     let files: Vec<(Vec<u8>, Vec<(f32, f32)>)> = files
