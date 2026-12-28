@@ -246,13 +246,14 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
 pub(crate) fn resize(d: &mut Document, fid: ItemId, to: Rect) -> bool {
     let Some(it) = d.item_mut(fid) else { return false };
     let r = it.inner_bounds();
-    if r.width() < EPS || r.height() < EPS {
+    // An empty Width Only frame is EPS wide, possibly rounded down. Only a flat path needs replacing.
+    if r.width() < 1e-9 || r.height() < 1e-9 {
         it.path = shapes::rectangle(to);
     } else {
         let xf = Affine::translate((to.x0, to.y0))
             * Affine::scale_non_uniform(to.width() / r.width(), to.height() / r.height())
             * Affine::translate((-r.x0, -r.y0));
-        it.path.transform(xf);
+        crate::cmd::bake(it, xf);
     }
     true
 }
