@@ -1256,8 +1256,8 @@ fn properties_text_wrap_shows_and_sets_the_offsets() {
         let egui::Shape::Text(text) = &s.shape else { return false };
         let bounds = text.visual_bounding_rect();
         let y = bounds.center().y;
-        // Painted inside its clip rectangle: nearly all of it survives the clip (glyph overshoot may poke out by a pixel).
-        let shown = s.clip_rect.intersects(bounds) && s.clip_rect.intersect(bounds).area() >= 0.9 * bounds.area();
+        // Painted inside its clip rectangle, allowing 1 px of glyph overshoot.
+        let shown = s.clip_rect.expand(1.0).contains_rect(bounds);
         text.galley.job.text == "Invert" && !text.galley.elided && y > top && y < bottom && shown
     });
     assert!(label_visible, "the Invert label is visible in Text Wrap");
