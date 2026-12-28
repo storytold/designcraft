@@ -255,10 +255,10 @@ pub(crate) fn adopt_text(
     designcraft_doc::remap_story_assets(slice, &map);
     let landing = TableLanding::begin(d, src, &Copied { slice: Some(slice), ..Default::default() });
     d.adopt_anchored_from(slice, src);
-    let adopted = d.adopt_text_styles_and_swatches(src, slice)?;
+    let mut adopted = d.adopt_text_styles_and_swatches(src, slice)?;
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
     let stories: Vec<designcraft_doc::StoryId> = d.anchored_stories(slice).into_keys().collect();
-    Ok(landing.settle(d, adopted, Some((slice, top)), stories))
+    Ok(landing.settle(d, &mut adopted, Some((slice, top)), stories))
 }
 
 /// The region style names the cells of `slice` had where they were copied from, when it is the
@@ -332,9 +332,9 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 }
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
-                let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh)?;
+                let mut adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh)?;
                 super::style::drop_adopted_taken_shortcuts(d, &adopted);
-                landing.settle(d, adopted, None, stories.values().copied());
+                landing.settle(d, &mut adopted, None, stories.values().copied());
                 let copies = fresh.clone();
                 let end = super::anchored::anchor_items(d, t.story, t.cell, r.start, fresh, &Default::default())?;
                 // Once anchored, the copies can take their retargeted button actions.
