@@ -10803,7 +10803,9 @@ fn mojikumi_push_in_reduces_middle_dots_first_and_never_a_full_stop() {
     let family = "Mojikumi Reduction";
     let font = designcraft_fonts::testing::font_mapping(family, &[('漢', '‰'), ('・', '‰'), ('、', '‰'), ('。', '‰'), ('」', '‰')]).unwrap();
     designcraft_fonts::FontDb::global().add_font(font);
-    let first = "漢・漢、漢。漢漢」";
+    // Two brackets, so that the last ideograph still fits: a line that may end before the character that
+    // overflows closes up nothing.
+    let first = "漢・漢、漢。漢漢」」";
     let para = ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), kinsoku_type: Some("KinsokuPushInFirst".into()), ..Default::default() };
     let compose = |text: &str, width: f64| {
         let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 300.0), para.clone());
@@ -17116,9 +17118,9 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
 fn spacing_the_mojikumi_table_closes_up_costs_nothing_when_a_line_fits_by_squeezing() {
     use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
     // Every gap between two ideographs is half an em that may close up. A measure that holds the
-    // text only with the gaps most of the way closed is still one line: squeezing within the table
-    // is free, so the composer doesn't give the line up for two looser ones.
-    let text = "漢漢漢漢漢";
+    // brackets only with the gaps most of the way closed is still one line: squeezing within the table
+    // to keep them off the next line is free, so the composer doesn't give the line up for two looser ones.
+    let text = "漢漢漢」」";
     let (mut d, sid, fid) =
         doc_with(text, Rect::new(0.0, 0.0, 600.0, 100.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..Default::default() });
     Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
@@ -17139,7 +17141,7 @@ fn spacing_the_mojikumi_table_closes_up_costs_nothing_when_a_line_fits_by_squeez
     let natural = width(&d);
     d.story_mut(sid).unwrap().paras[0].para.mojikumi = None;
     let gaps = natural - width(&d);
-    assert!(gaps > 1.0, "the four gaps are in the advances: {gaps}");
+    assert!(gaps > 1.0, "the two gaps are in the advances: {gaps}");
     d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/Gaps".into());
     // The measure leaves room for a hundredth of the gaps.
     let measure = natural - 0.99 * gaps;
@@ -18963,4 +18965,45 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
     assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
     assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
     assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
+}
+
+/// Japanese text with every character an em wide, set by the paragraph composer with InDesign's Japanese defaults
+/// (justified, push in first, half-width punctuation at the line end), in a measure of `ems`.
+fn em_wide_lines(text: &str, ems: f64, attrs: ParaAttrs) -> Vec<usize> {
+    let family = "DC Test Push In Em";
+    let chars: Vec<char> = "国あいうえおかきくけこさしすせそた、。「」".chars().collect();
+    designcraft_fonts::FontDb::global()
+        .add_font(designcraft_fonts::testing::font_mapping(family, &chars.iter().map(|&c| (c, '\u{2014}')).collect::<Vec<_>>()).unwrap());
+    let face = designcraft_fonts::FontDb::global().face(family, "Regular");
+    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 20.0;
+    let (mut d, sid, _) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, ems * em + 0.001, 400.0),
+        ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), align: Some(Align::LeftJustified), ..attrs },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some(family.into());
+        f.over.size = Some(20.0);
+    });
+    all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.glyphs.len()).collect()
+}
+
+#[test]
+fn push_in_first_closes_up_only_where_kinsoku_forbids_the_break() {
+    // InDesign 2026 (observed, issue #4661): where the text overflows at a character a line may start with, the line
+    // ends there and the comma keeps its half em, as under push out only (which never closes up).
+    let push_out_only = || ParaAttrs { kinsoku_type: Some("KinsokuPushOutOnly".into()), ..Default::default() };
+    let free_to_break = "あいう、えおかきくけこさし、すせそたあいう、えおかきくけこ";
+    for tenth in [95, 98, 100, 105, 108] {
+        let ems = f64::from(tenth) / 10.0;
+        assert_eq!(em_wide_lines(free_to_break, ems, ParaAttrs::default()), em_wide_lines(free_to_break, ems, push_out_only()), "{ems} em");
+    }
+    // A comma fits only by closing up the first: さ, which may start a line, does not follow it.
+    let comma = "あいう、えおかきくけ、さしすせそた";
+    assert_eq!(em_wide_lines(comma, 11.0, ParaAttrs::default())[0], "あいう、えおかきくけ、".chars().count());
+    // Where the break would leave a closing mark at the line start, or an opening bracket at the line end, the line
+    // closes up to take the character in.
+    for text in [comma, "国国国、国国国国国国。国国国国", "あいう、えおかきく「けこ」さしすせそた"] {
+        assert!(em_wide_lines(text, 10.0, ParaAttrs::default())[0] > em_wide_lines(text, 10.0, push_out_only())[0], "{text}");
+    }
 }
