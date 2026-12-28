@@ -906,20 +906,25 @@ fn form_fields_on_parent_pages_and_in_text_are_set_and_cleared() {
     assert!(form_fields(&s, &ids).is_empty());
 }
 
+/// Nests `id` in more groups than the walks over placed items follow, and returns the outermost group.
+fn nest_deep(s: &mut Session, id: u64) -> u64 {
+    const LEVELS: usize = 80;
+    let mut group = id;
+    for _ in 0..LEVELS {
+        let other = frame(s, 72.0);
+        group = s.execute("object.group", &json!({"ids": [group, other]})).unwrap()["id"].as_u64().unwrap();
+    }
+    group
+}
+
 /// A frame in groups in groups is set, listed, counted among the taken names and cleared as one on the page is.
 #[test]
 fn form_commands_reach_a_field_nested_deep_in_groups() {
-    // Deeper than the walks over placed items follow.
-    const LEVELS: usize = 80;
     let field = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().form_field.clone();
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1})).unwrap();
     let deep = frame(&mut s, 72.0);
-    let mut group = deep;
-    for _ in 0..LEVELS {
-        let other = frame(&mut s, 72.0);
-        group = s.execute("object.group", &json!({"ids": [group, other]})).unwrap()["id"].as_u64().unwrap();
-    }
+    nest_deep(&mut s, deep);
 
     let set = s.execute("form.set", &json!({"ids": [deep], "kind": "textField"})).unwrap();
     assert_eq!(set["fields"], 1, "{set}");
@@ -935,15 +940,52 @@ fn form_commands_reach_a_field_nested_deep_in_groups() {
     assert!(field(&s, deep).is_none(), "the deep frame is a plain object again");
 }
 
-/// `form.set` counts the fields it made or changed, not the ids it was given.
+/// A field anchored in text deeper in groups than the form commands change is listed, and a call that names it fails
+/// and changes none of the objects it names.
 #[test]
-fn form_set_counts_no_field_for_an_id_that_is_gone() {
+fn form_commands_refuse_a_field_anchored_too_deep_in_groups() {
+    let anchored = |s: &Session, id: u64| s.doc().unwrap().doc.anchored_item(designcraft_doc::ItemId(id)).unwrap().form_field.clone();
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1})).unwrap();
-    let id = frame(&mut s, 72.0);
-    s.execute("selection.set", &json!({"ids": [id]})).unwrap();
-    let set = s.execute("form.set", &json!({"ids": [id + 1000], "kind": "textField"})).unwrap();
-    assert_eq!(set["fields"], 0, "{set}");
+    let story = s.execute("frame.create", &json!({"rect": [72, 200, 400, 600], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    let (shallow, deep) = (frame(&mut s, 200.0), frame(&mut s, 72.0));
+    s.execute("form.set", &json!({"ids": [shallow, deep], "kind": "textField", "value": "Ada"})).unwrap();
+    let group = nest_deep(&mut s, deep);
+    s.execute("anchored.insert", &json!({"ids": [group], "story": story, "pos": 0})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let (on_page, in_text) = (form_fields(&s, &[shallow]), anchored(&s, deep));
+    assert!(on_page.len() == 1 && in_text.is_some(), "both are fields: {on_page:?} {in_text:?}");
+    let list = s.execute("form.list", &json!({})).unwrap();
+    assert!(list.as_array().unwrap().iter().any(|f| f["id"] == deep), "the deep field is listed: {list}");
+
+    let clear = s.execute("form.clear", &json!({"ids": [shallow, deep]}));
+    assert!(clear.is_err(), "form.clear: {clear:?}");
+    assert_eq!((form_fields(&s, &[shallow]), anchored(&s, deep)), (on_page, in_text.clone()), "both stay fields");
+    let set = s.execute("form.set", &json!({"ids": [deep], "kind": "textField", "value": "Grace"}));
+    assert!(set.is_err(), "form.set: {set:?}");
+    assert_eq!(anchored(&s, deep), in_text, "the deep field keeps its value");
+}
+
+/// A call that names an id the document doesn't have fails and changes none of the objects it names, in any order.
+#[test]
+fn form_commands_that_name_a_gone_id_change_nothing() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let field = frame(&mut s, 72.0);
+    s.execute("form.set", &json!({"ids": [field], "kind": "textField", "value": "Ada"})).unwrap();
+    let before = form_fields(&s, &[field]);
+    assert_eq!(before.len(), 1, "the frame is a field: {before:?}");
+    // With an object selected, only the command itself checks the ids it is given.
+    s.execute("selection.set", &json!({"ids": [field]})).unwrap();
+    let gone = field + 1000;
+    for ids in [[field, gone], [gone, field]] {
+        let set = s.execute("form.set", &json!({"ids": ids, "kind": "textField", "value": "Grace"}));
+        assert!(set.is_err(), "form.set {ids:?}: {set:?}");
+        assert_eq!(form_fields(&s, &[field]), before, "form.set {ids:?} leaves the field as it was");
+        let clear = s.execute("form.clear", &json!({"ids": ids}));
+        assert!(clear.is_err(), "form.clear {ids:?}: {clear:?}");
+        assert_eq!(form_fields(&s, &[field]), before, "form.clear {ids:?} leaves the field as it was");
+    }
 }
 
 /// Fields of one name are one field in a PDF, so a default name is one that no other field has, wherever that field is.

@@ -104,15 +104,17 @@ fn every_item(d: &Document) -> Vec<&Item> {
     out
 }
 
-/// Changes item `id` with `f`, on a spread or anchored in a story, and returns how many items it changed.
-fn update_item(d: &mut Document, id: ItemId, mut f: impl FnMut(&mut Item)) -> usize {
-    match d.item_mut(id) {
+/// Changes item `id` with `f` for `cmd`, on a spread or anchored in a story, and returns how many items it changed. It is
+/// an error when it changed none: `id` is gone, or anchored deeper than [`Document::update_placed_items`] goes.
+fn update_item(d: &mut Document, cmd: &str, id: ItemId, mut f: impl FnMut(&mut Item)) -> Result<usize> {
+    let changed = match d.item_mut(id) {
         Some(it) => {
             f(it);
             1
         }
         None => d.update_placed_items(|it| it.id == id, f),
-    }
+    };
+    if changed == 0 { Err(bad(cmd, format!("no object with id {} that can be changed", id.0))) } else { Ok(changed) }
 }
 
 /// The numbers taken by items named "Button N".
@@ -890,8 +892,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let mut taken: Vec<String> = every_item(d).into_iter().filter_map(|it| it.form_field.as_ref().map(|f| f.name.clone())).collect();
                     let mut written = 0;
                     for (k, id) in ids.iter().enumerate() {
-                        let Some(it) = find_item(d, *id) else { continue };
-                        let mut f = it.form_field.clone().unwrap_or(designcraft_doc::FormField {
+                        let mut f = find_item(d, *id).and_then(|it| it.form_field.clone()).unwrap_or(designcraft_doc::FormField {
                             kind,
                             name: String::new(),
                             value: String::new(),
@@ -936,7 +937,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             f.font_size = v.max(0.0);
                         }
                         // A button's events stay: they become the field's.
-                        written += update_item(d, *id, |it| it.form_field = Some(f.clone()));
+                        written += update_item(d, "form.set", *id, |it| it.form_field = Some(f.clone()))?;
                     }
                     Ok(json!({"fields": written}))
                 })
@@ -953,10 +954,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 let ids = targets(s, p)?;
                 s.edit(|d, _| {
                     for id in &ids {
-                        update_item(d, *id, |it| {
+                        update_item(d, "form.clear", *id, |it| {
                             it.form_field = None;
                             it.button = None;
-                        });
+                        })?;
                     }
                     Ok(Value::Null)
                 })
