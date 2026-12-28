@@ -230,3 +230,117 @@ fn the_view_follows_the_targeted_page_when_its_spread_is_split() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(current_page(app), Some(4), "the view went with page 4");
 }
+
+fn selection(app: &DesignApp) -> designcraft_doc::Selection {
+    app.session.active().unwrap().selection.clone()
+}
+
+/// A text frame saying `text` on spread `si`.
+fn frame(app: &mut DesignApp, si: usize, text: &str) -> u64 {
+    let made = app.run("frame.create", json!({"spread": si, "rect": [100, 100, 300, 300], "content": "text", "text": text})).unwrap();
+    made["id"].as_u64().unwrap()
+}
+
+/// A search or a panel selects what it goes to. When that is on a hidden spread and the alert is closed without an answer,
+/// what was selected before is again, Delete can't reach what nobody sees, and the next search goes on from there.
+#[test]
+fn what_an_action_selected_on_a_hidden_spread_goes_with_the_alert() {
+    let jumps = [("find.next", json!({"find": "needle"})), ("find.nextObject", json!({"kind": "text"})), ("preflight", json!({}))];
+    for (jump, params) in jumps {
+        for close in ["Cancel", "Escape", "Show Hidden Spreads", "Unhide Spread"] {
+            let mut h = zoomed_out(8);
+            let app = h.state_mut();
+            let shape = app.run("frame.create", json!({"spread": 0, "rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+            let (hidden, later) = (frame(app, 2, "a needle"), frame(app, 3, "a needle"));
+            app.run("layout.spreadVisibility", json!({"spreads": [2], "hidden": true})).unwrap();
+            app.run("selection.set", json!({"ids": [shape]})).unwrap();
+            h.run_steps(2);
+            let before = selection(h.state());
+            let act = |app: &mut DesignApp| match jump {
+                // As a Preflight row goes to its object.
+                "preflight" => {
+                    app.run("selection.set", json!({"ids": [hidden]})).unwrap();
+                    go_to_page(app, 3);
+                }
+                _ => drop(app.run(jump, params.clone()).unwrap()),
+            };
+            act(h.state_mut());
+            assert!(h.state().hidden_spreads.alert_open(), "{jump}");
+            let hit = selection(h.state());
+            assert_ne!(hit, before, "{jump}");
+            h.run_steps(3);
+            assert_eq!(selection(h.state()), hit, "{jump}: the selection waits for the answer");
+            if close == "Escape" {
+                h.key_press(egui::Key::Escape);
+                h.run_steps(3);
+                assert!(!h.state().hidden_spreads.alert_open());
+            } else {
+                answer(&mut h, close);
+            }
+            if matches!(close, "Show Hidden Spreads" | "Unhide Spread") {
+                assert_eq!((selection(h.state()), current_page(h.state())), (hit, Some(3)), "{jump}, {close}");
+                continue;
+            }
+            assert_eq!(selection(h.state()), before, "{jump}, {close}");
+            if jump != "preflight" {
+                act(h.state_mut());
+                assert!(!h.state().hidden_spreads.alert_open(), "{jump}: the next one is in sight");
+                let doc = h.state().session.active().unwrap().doc.clone();
+                let made = selection(h.state());
+                let found = made.items.first().map(|id| id.0).or_else(|| made.text.map(|t| doc.story(t.story).unwrap().frames[0].0));
+                assert_eq!(found, Some(later), "{jump}");
+                h.state_mut().run("selection.set", json!({"ids": [shape]})).unwrap();
+            }
+            h.key_press(egui::Key::Delete);
+            h.run_steps(3);
+            let doc = &h.state().session.active().unwrap().doc;
+            assert!(doc.item(designcraft_doc::ItemId(hidden)).is_some(), "{jump}, {close}");
+            assert!(doc.item(designcraft_doc::ItemId(shape)).is_none(), "{jump}, {close}: Delete took what was selected");
+        }
+    }
+}
+
+/// Whatever selects it or takes it out of sight, an object no view shows doesn't stay selected; automation can still
+/// select it.
+#[test]
+fn objects_out_of_sight_are_not_selected() {
+    type Case = (&'static str, fn(&mut DesignApp, u64, u64));
+    let cases: [Case; 4] = [
+        ("Find All", |app, _, _| drop(app.run("find.objects", json!({"kind": "text"})).unwrap())),
+        ("Unlock All", |app, seen, unseen| {
+            app.run("selection.set", json!({"ids": [seen, unseen]})).unwrap();
+            app.run("object.lock", json!({})).unwrap();
+            app.run("object.unlockAll", json!({})).unwrap();
+        }),
+        ("Undo", |app, seen, unseen| {
+            app.run("view.showHiddenSpreads", json!({"show": true})).unwrap();
+            app.run("selection.set", json!({"ids": [seen, unseen]})).unwrap();
+            app.run("transform.move", json!({"dx": 10, "dy": 0})).unwrap();
+            app.run("view.showHiddenSpreads", json!({"show": false})).unwrap();
+            app.run("edit.undo", json!({})).unwrap();
+        }),
+        ("Go To Link", |app, seen, unseen| drop(app.run("selection.set", json!({"ids": [seen, unseen]})).unwrap())),
+    ];
+    for (case, select) in cases {
+        let mut h = with_hidden_spread(1);
+        let (seen, unseen) = (frame(h.state_mut(), 0, "seen"), frame(h.state_mut(), 2, "unseen"));
+        h.run_steps(2);
+        assert!(selection(h.state()).is_empty(), "made where no view shows it");
+        select(h.state_mut(), seen, unseen);
+        h.run_steps(2);
+        assert_eq!(selection(h.state()).items, [designcraft_doc::ItemId(seen)], "{case}");
+        assert!(!h.state().hidden_spreads.alert_open(), "{case}");
+
+        let (reply, _answers) = std::sync::mpsc::channel();
+        let request = crate::control::ControlRequest {
+            method: "engine.execute".into(),
+            params: json!({"id": "selection.set", "params": {"ids": [unseen]}}),
+            reply,
+            agent: None,
+        };
+        let ctx = h.ctx.clone();
+        crate::control::handle(h.state_mut(), &ctx, &request);
+        h.run_steps(2);
+        assert_eq!(selection(h.state()).items, [designcraft_doc::ItemId(unseen)], "{case}, then automation");
+    }
+}

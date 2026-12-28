@@ -105,11 +105,11 @@ struct Held {
     in_middle: bool,
 }
 
-/// The targeted page, while it holds: as long as its spread is in the middle of the view, or the
-/// view has not gone to another spread since the page was targeted and still shows part of it. A
-/// press on a page away from the middle so keeps its target, and scrolling on gives it up. A page
-/// picked in the panel holds wherever the view is, and so does the parent page the Page tool
-/// selected, which comes first.
+/// The targeted page, while it holds: as long as the view shows part of it, and its spread is in the
+/// middle or the view has not gone to another spread since the page was targeted. A press on a page
+/// away from the middle so keeps its target, and scrolling on gives it up. A page picked in the
+/// panel holds wherever the view is, and so does the parent page the Page tool selected, which comes
+/// first.
 fn held_target(app: &DesignApp, layout: &CanvasLayout) -> Option<Held> {
     let st = app.session.active()?;
     let doc = &st.doc;
@@ -130,7 +130,7 @@ fn held_target(app: &DesignApp, layout: &CanvasLayout) -> Option<Held> {
         let Some(page) = doc.spread(slot.spread).and_then(|sp| sp.pages.get(pi)) else { return false };
         part_in_view(view, rect, slot.xf.transform_rect_bbox(page.bounds())).is_some()
     };
-    (target.kept || in_middle || (unmoved() && seen())).then_some(Held { slot: i, page: pi, in_middle })
+    (target.kept || (seen() && (in_middle || unmoved()))).then_some(Held { slot: i, page: pi, in_middle })
 }
 
 /// The part of canvas rectangle `b` that `view` shows. `rect` is the unrotated view, as `Xf::new`

@@ -819,3 +819,49 @@ fn a_parent_gone_to_is_given_up_by_a_zoom_that_leaves_it_out_of_view() {
     h.run_steps(2);
     assert_eq!(current_spread(h.state()), Some(SpreadRef::Parent(1)), "the only parent in view");
 }
+
+fn centre_view_on(h: &mut Harness<'_, DesignApp>, abs: usize) {
+    let (si, page) = page_bounds(h.state(), abs);
+    let to = canvas_point(h.state(), si, page.center());
+    let (r, zoom) = (h.state().canvas_rect.unwrap(), h.state().view().unwrap().zoom);
+    let half = designcraft_geom::Vec2::new(r.width() as f64 / 2.0 / zoom, r.height() as f64 / 2.0 / zoom);
+    h.state_mut().view_mut().unwrap().origin = to - half;
+    h.run_steps(2);
+}
+
+/// Zoomed in on page 2, however it became the current one, the view goes on to another page of its spread.
+#[test]
+fn a_target_out_of_view_is_given_up_though_its_spread_is_in_the_middle() {
+    for (together, to) in [(false, 2), (true, 4)] {
+        for how in ["press", "go", "step"] {
+            let mut h = zoomed_out(8);
+            if together {
+                // Pages 1 | 2-3-4-5 | 6-7 | 8.
+                h.state_mut().run("layout.spreadShuffle", json!({"spreads": [1], "allow": false})).unwrap();
+                for page in [4, 5] {
+                    h.state_mut().run("layout.pages.toSpread", json!({"page": page, "spread": 1})).unwrap();
+                }
+            }
+            go_to_page(h.state_mut(), 0);
+            h.state_mut().run("view.zoom", json!({"zoom": 4.0})).unwrap();
+            match how {
+                "press" => {
+                    centre_view_on(&mut h, 1);
+                    let (si, page) = page_bounds(h.state(), 1);
+                    press(&mut h, si, page.center());
+                }
+                "go" => go_to_page(h.state_mut(), 1),
+                _ => drop(h.state_mut().run("view.nextPage", json!({})).unwrap()),
+            }
+            h.run_steps(2);
+            assert_eq!(current_page(h.state()), Some(1), "{how}");
+            centre_view_on(&mut h, to);
+            let (si, page) = page_bounds(h.state(), to);
+            assert_eq!((si, current_page(h.state())), (1, Some(to)), "{how}, together: {together}");
+            h.state_mut().run("edit.paste", json!({"text": "pasted"})).unwrap();
+            let doc = h.state().session.active().unwrap().doc.clone();
+            let pasted = doc.spreads[si].items.last().unwrap().bounds();
+            assert!(page.x0 < pasted.center().x && pasted.center().x < page.x1, "{how}, together: {together}: {pasted:?} on {page:?}");
+        }
+    }
+}

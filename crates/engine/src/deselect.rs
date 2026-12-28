@@ -1,6 +1,7 @@
-//! Taking what a view no longer shows out of the selection.
+//! Taking what a view doesn't show out of the selection. Find Next goes on after what it found all the
+//! same.
 
-use designcraft_doc::{ItemId, SpreadId, SpreadRef, StoryId};
+use designcraft_doc::{ItemId, Selection, SpreadId, SpreadRef, StoryId};
 
 use crate::Session;
 
@@ -33,9 +34,35 @@ impl Session {
         if caret && let Err(e) = self.end_composition() {
             log::warn!("ending the IME composition: {e}");
         }
-        let Some(st) = self.active_mut() else { return false };
+        if let Some(i) = self.active {
+            self.put_selection(i, next);
+        }
+        true
+    }
+
+    /// Give document `uid` back the selection `before`, in place of what a command selected that the
+    /// window then didn't go to.
+    pub fn give_back_selection(&mut self, uid: u64, before: Selection) {
+        let Some(i) = self.docs.iter().position(|st| st.uid == uid) else { return };
+        if self.active == Some(i)
+            && let Err(e) = self.end_composition()
+        {
+            log::warn!("ending the IME composition: {e}");
+        }
+        self.put_selection(i, before);
+    }
+
+    fn put_selection(&mut self, i: usize, next: Selection) {
+        let Some(st) = self.docs.get_mut(i) else { return };
+        let text = self.find_context.as_mut().filter(|c| c.is_current(st));
+        let object = self.object_found.as_mut().filter(|f| f.is_current(st));
         st.selection = next;
         st.bump_revision();
-        true
+        if let Some(context) = text {
+            context.selection_replaced(st);
+        }
+        if let Some(found) = object {
+            found.selection_replaced(st);
+        }
     }
 }

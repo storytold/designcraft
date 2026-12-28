@@ -5200,8 +5200,13 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                         .inspect(|result| {
                             // As file import: the engine's warnings, as it wrote them, in the status line.
                             let warnings: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                            if !warnings.is_empty() {
-                                app.status(format!("{}: {}", crate::i18n::tr(&app.ui.language, "Book"), warnings.join("; ")));
+                            let said = match warnings.as_slice() {
+                                [] => String::new(),
+                                _ => format!("{}: {}", crate::i18n::tr(&app.ui.language, "Book"), warnings.join("; ")),
+                            };
+                            let said = app.with_hidden_note(&said, result);
+                            if !said.is_empty() {
+                                app.status(said);
                             }
                         })
                         // As the Book panel's other actions: the status line keeps the "Book" prefix, and the failure is

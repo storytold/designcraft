@@ -1385,7 +1385,15 @@ fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
             // Edit page size: InDesign's presets for the selected page(s), or Custom Page Size….
             let lead = fallback_targets.first().copied().unwrap_or(cur);
             let one_based: Vec<usize> = fallback_targets.iter().map(|&p| p + 1).collect();
-            let size = footer_button(ui, "panel-pages", false, true, &tr("Edit page size"), footer_id.with("panel-pages"), true);
+            let size = footer_button(
+                ui,
+                "panel-pages",
+                false,
+                !super::selection::no_page(app, doc),
+                &tr("Edit page size"),
+                footer_id.with("panel-pages"),
+                true,
+            );
             let picked = Menu::new(tr("Edit page size"))
                 .id(footer_id.with("size-menu"))
                 .opened_by(&size, Trigger::Click)

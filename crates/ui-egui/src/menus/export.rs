@@ -7,6 +7,10 @@ pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, S
         return app.ask_save("Book.pdf", Bound::App, |app, path| export_book_pdf(app, &json!({"path":path})));
     };
     let result = app.run("book.exportPdf", json!({"path":path}));
+    if let Ok(done) = &result {
+        let said = app.with_hidden_note(&app.ui.status, done);
+        app.status(said);
+    }
     if let Err(error) = &result {
         app.ui.dialog = Some(crate::dialogs::Dialog::new(
             "alert",

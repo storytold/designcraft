@@ -62,6 +62,11 @@ pub(crate) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Documen
     picked_pages(app, st, doc).or_else(|| st.editing_parents.then(Vec::new))
 }
 
+/// Whether no page is there for a page command to act on: parents are edited, and no page is picked.
+pub(super) fn no_page(app: &DesignApp, doc: &designcraft_doc::Document) -> bool {
+    app.session.active().is_some_and(|st| st.editing_parents) && explicit_selection(app, doc).is_none_or(|pages| pages.is_empty())
+}
+
 /// The page selection as it was left: `None` when there is none for this document or its pages were all deleted.
 fn picked_pages(app: &DesignApp, st: &designcraft_engine::DocState, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
     let sel = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch)?;

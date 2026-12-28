@@ -94,6 +94,32 @@ pub(super) enum Act {
 }
 
 impl Act {
+    /// Whether it acts on a page, a spread or its layout, and no dialog asks which.
+    fn needs_page(&self) -> bool {
+        match self {
+            Act::DuplicateSpread { .. }
+            | Act::DeletePages(_)
+            | Act::PageCommand { .. }
+            | Act::DuplicateAlternate(_)
+            | Act::AlternateOptions(_)
+            | Act::DeleteAlternate(_)
+            | Act::Section(_)
+            | Act::ColorLabel { target: LabelTarget::Pages(_), .. } => true,
+            Act::Spread(act) => !matches!(act, SpreadAct::DocumentShuffle(_) | SpreadAct::ShowHidden),
+            Act::InsertPages(_)
+            | Act::MovePages(_)
+            | Act::MovePagesToDocument(_)
+            | Act::NewParent
+            | Act::Parent(..)
+            | Act::ApplyParent(_)
+            | Act::CreateAlternate(_)
+            | Act::ExportLayout(_)
+            | Act::ColorLabel { target: LabelTarget::Parent(_), .. }
+            | Act::PanelOptions
+            | Act::SelectByName(_) => false,
+        }
+    }
+
     /// Does it. `layouts` are the document's layouts, for the layout commands.
     pub(super) fn run(self, app: &mut DesignApp, doc: &designcraft_doc::Document, layouts: &[designcraft_doc::LayoutRange]) {
         match self {
@@ -405,6 +431,26 @@ pub(super) fn page_entries(
     entries.push(MenuEntry::Sep);
     entries.push(MenuEntry::item(tr("Panel Options…"), Act::PanelOptions));
     entries
+}
+
+/// Disables what acts on a page, a spread or its layout without asking which, `reason` saying why.
+pub(super) fn disable_page_rows(entries: &mut [MenuEntry], reason: &str) {
+    for entry in entries {
+        match entry {
+            MenuEntry::Item { enabled, check, hint, act, .. } if act.needs_page() => {
+                *enabled = false;
+                *check = check.map(|_| Checked::Off);
+                *hint = Some(reason.to_owned());
+            }
+            MenuEntry::Choice { enabled, chosen, act, .. } if act.needs_page() => (*enabled, *chosen) = (false, false),
+            MenuEntry::Sub { enabled, items, .. } => {
+                disable_page_rows(items, reason);
+                let runs = |item: &MenuEntry| matches!(item, MenuEntry::Item { enabled: true, .. } | MenuEntry::Choice { enabled: true, .. });
+                *enabled &= items.iter().any(runs);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The pages Delete Page, the first of `entries` that deletes any, acts on.

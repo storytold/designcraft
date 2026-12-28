@@ -426,7 +426,8 @@ pub fn panel_menu(app: &mut DesignApp, ui: &mut egui::Ui) {
 }
 
 /// The panel menu's entries: for the selected pages, else the current one. Apply Parent to Pages… targets the Pages
-/// panel's selected pages, falling back to the Page tool's page, then the current page.
+/// panel's selected pages, falling back to the Page tool's page, then the current page. With no page to act on, what
+/// acts on one is disabled, and the dialogs that ask for the pages start from the first.
 fn panel_entries(app: &DesignApp, doc: &designcraft_doc::Document, layouts: &[designcraft_doc::LayoutRange]) -> Option<Vec<MenuEntry>> {
     let editing_parents = app.session.active()?.editing_parents;
     let cur = crate::canvas::current_page(app).unwrap_or(0);
@@ -437,7 +438,11 @@ fn panel_entries(app: &DesignApp, doc: &designcraft_doc::Document, layouts: &[de
     let lead = selected.first().copied().unwrap_or(cur);
     let (si, _) = doc.page_loc(lead).or_else(|| doc.page_loc(cur))?;
     let apply_parent_pages = unselected.then(|| vec![crate::dialogs::apply_parent_target_page(app)]);
-    Some(page_entries(app, (doc, layouts), &selected, (lead, si), !explicit_empty, apply_parent_pages))
+    let mut entries = page_entries(app, (doc, layouts), &selected, (lead, si), !explicit_empty, apply_parent_pages);
+    if selection::no_page(app, doc) {
+        menu::disable_page_rows(&mut entries, crate::i18n::tr(&app.ui.language, "Select a document page first"));
+    }
+    Some(entries)
 }
 
 /// The parents the panel menu's commands act on.

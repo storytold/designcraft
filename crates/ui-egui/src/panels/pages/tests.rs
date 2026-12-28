@@ -1217,6 +1217,69 @@ mod framework_path {
         assert_eq!(parents[1..4], [Some(b_id), Some(b_id), Some(b_id)]);
     }
 
+    /// While parents are edited no page is the current one: without a page picked, the panel menu's page and spread
+    /// rows and Edit page size are off, and what asks for its pages stays on.
+    #[test]
+    fn page_rows_are_off_while_parents_are_edited_and_no_page_is_picked() {
+        let mut app = app_with(6, true);
+        app.run("layout.createAlternate", json!({"name": "Second", "width": 400, "height": 300})).unwrap();
+        app.run("layout.parents.edit", json!({"on": true})).unwrap();
+        let mut h = open(app, vec2(300.0, 900.0));
+        steps(&mut h, 3);
+        fn rows(entries: &[super::super::MenuEntry], out: &mut Vec<(String, bool)>) {
+            for entry in entries {
+                match entry {
+                    super::super::MenuEntry::Item { label, enabled, .. } => out.push((label.clone(), *enabled)),
+                    super::super::MenuEntry::Sub { label, enabled, items } => {
+                        out.push((label.clone(), *enabled));
+                        rows(items, out);
+                    }
+                    super::super::MenuEntry::Choice { .. } | super::super::MenuEntry::Sep => {}
+                }
+            }
+        }
+        let on = |h: &Installed| {
+            let doc = document(h);
+            let mut out = Vec::new();
+            rows(&super::super::panel_entries(h.state(), &doc, &doc.layouts()).unwrap(), &mut out);
+            out
+        };
+        let find = |rows: &[(String, bool)], label: &str| rows.iter().find(|(l, _)| l == label).unwrap_or_else(|| panic!("{label}")).1;
+        let page_rows = [
+            "Duplicate Spread",
+            "Duplicate Spread at End of Document",
+            "Delete Page",
+            "Override All Parent Page Items",
+            "Parent Pages",
+            "Remove All Local Overrides",
+            "Numbering & Section Options…",
+            "Allow Selected Spread to Shuffle",
+            "Hide Spread",
+        ];
+        let asking =
+            ["Insert Pages…", "Move Pages…", "Apply Parent to Pages…", "Allow Document Pages to Shuffle", "Show Hidden Spreads", "Panel Options…"];
+        let none = on(&h);
+        for label in page_rows {
+            assert!(!find(&none, label), "{label} without a page");
+        }
+        for label in asking {
+            assert!(find(&none, label), "{label} asks, or needs no page");
+        }
+        assert!(h.get_by_label("Edit page size").accesskit_node().is_disabled());
+        // Pages 2 and 3 are a whole spread.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        assert!(h.state().session.active().unwrap().editing_parents);
+        let picked = on(&h);
+        for label in page_rows.map(|l| match l {
+            "Delete Page" => "Delete Pages",
+            other => other,
+        }) {
+            assert!(find(&picked, label), "{label} with pages picked");
+        }
+        assert!(!h.get_by_label("Edit page size").accesskit_node().is_disabled());
+    }
+
     /// With several pages selected, the menu of one of them opens Apply Parent to Pages… on all of them.
     #[test]
     fn apply_parent_to_pages_opens_on_the_selected_pages() {
