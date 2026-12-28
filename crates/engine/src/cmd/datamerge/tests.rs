@@ -1768,7 +1768,8 @@ fn select_records_keeps_first_seen_order_for_overlapping_ranges() {
 #[test]
 fn select_records_does_not_rewalk_repeated_ranges() {
     let range = vec!["1-100000"; 200_000].join(",");
-    let idx = parse::select_records(100_000, "range", 1, &range, None).unwrap();
+    // Leave one unselected record so the early exit at the selection limit cannot skip the repeats.
+    let idx = parse::select_records(100_001, "range", 1, &range, None).unwrap();
     assert_eq!(idx.len(), 100_000);
     let staggered: Vec<String> = (1..=50_000).map(|i| format!("{i}-{}", i + 50_000)).collect();
     let idx = parse::select_records(100_000, "range", 1, &staggered.join(","), None).unwrap();
