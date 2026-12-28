@@ -4,9 +4,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use designcraft_doc::{
-    Cell, CellAddr, CellChain, CellRange, CopiedTables, Document, Selection, Story, StoryId, Table, TableSel, TextSel, restyle_cell,
-};
+use designcraft_doc::{Cell, CellAddr, CellChain, CellRange, Document, Selection, Story, StoryId, Table, TableSel, TextSel, restyle_cell};
 use serde_json::{Value, json};
 
 use crate::{Result, Session};
@@ -318,32 +316,72 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
     // The copied cells' regions where they were copied from: a cut-out range's cells had those of their place in the table it was cut from; a whole table's cells have its own.
     let own = s.copied_table.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice) && c.regions.len() == copy.cells.len());
     let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
-    let (mut slice, source) = ((**slice).clone(), source.clone());
-    let story = target.story;
+    let source = source.clone();
+    let CellTarget { story, table, r0, c0 } = target;
     paste_over_with(
         s,
         &target,
         rows,
         cols,
-        // The swatches, styles and graphics the copied cells name, and fresh ids for the objects
-        // anchored in their text and the tables nested in them, as a text paste brings them; the
-        // copy may come from another document.
+        // The swatches, styles, conditions and graphics the landing cells name, and fresh ids for
+        // the objects anchored in their text and the tables nested in them, as a text paste brings
+        // them; the copy may come from another document.
         move |d| {
-            // Only the cells land: the target keeps its table style, so the copy's doesn't come along.
-            for t in slice.tables.values_mut() {
-                if !t.style.is_empty() {
-                    Arc::make_mut(t).style.clear();
-                }
-            }
-            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
-            let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
-            d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
-            let chains = from.copied_chains(&regions, &copy.cells);
-            Ok((copy, chains))
+            let into = d.story(story).and_then(|st| st.find_table(table)).ok_or_else(|| bad("no table"))?;
+            let landing = landing_cells(&copy, into, r0, c0);
+            let (mut pasted, from) = super::adopt_tracks(d, landing, &source)?;
+            d.fresh_cell_table_ids(story, &mut pasted);
+            let chains = from.copied_chains(&regions, &pasted.cells);
+            Ok((pasted, chains))
         },
-        |(pasted, chains): &(Arc<Table>, Vec<CellChain>), cell, i, j, landing: &Landing| write_copied(cell, pasted, chains, i, j, landing),
+        |(pasted, chains): &(Table, Vec<CellChain>), cell, i, j, landing: &Landing| write_copied(cell, pasted, chains, i, j, landing),
     )
     .map(Some)
+}
+
+/// `copy` holding only what [`write_copied`] puts into `into` from `(r0, c0)`, so that nothing
+/// comes from the other document for what is left out: a copied cell landing on a position a merge
+/// of `into` covers, and the text of a cell that a merge of `copy` covers. A copied merge's owner
+/// that is left out while cells it covers land keeps its formatting, which those take. Spans stay,
+/// and the table style and options go: only the cells land, and `into` keeps its own.
+fn landing_cells(copy: &Table, into: &Table, r0: usize, c0: usize) -> Table {
+    /// What of a copied cell lands.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Lands {
+        Nothing,
+        Format,
+        Whole,
+    }
+    let (owners, nc) = (into.owners(), into.ncols());
+    let cols = copy.ncols();
+    let mut lands = vec![Lands::Nothing; copy.cells.len()];
+    for (k, (r, c)) in copy.owners().into_iter().enumerate() {
+        let (i, j) = (k / cols.max(1), k % cols.max(1));
+        let at = (r0 + i, c0 + j);
+        if owners.get(at.0 * nc + at.1) != Some(&at) {
+            continue;
+        }
+        let owner = r * cols + c;
+        if let Some(l) = lands.get_mut(owner) {
+            if owner == k {
+                *l = Lands::Whole;
+            } else if *l == Lands::Nothing {
+                *l = Lands::Format;
+            }
+        }
+    }
+    let mut out = copy.clone();
+    out.style.clear();
+    out.options = Default::default();
+    for (cell, lands) in out.cells.iter_mut().zip(lands) {
+        let left = match lands {
+            Lands::Whole => continue,
+            Lands::Format => Cell { graphic: None, ..cell.blank_like() },
+            Lands::Nothing => Cell::default(),
+        };
+        *cell = Cell { row_span: cell.row_span, col_span: cell.col_span, ..left };
+    }
+    out
 }
 
 /// P4-4: copied cell `(i, j)` of `copy` replaces `cell` whole (text, fill, strokes, insets, style,

@@ -1343,6 +1343,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let unedited = s.doc()?.doc.clone();
     let (done, changed, removed) = s.edit(|d, sel| {
         let styles = d.styles.clone();
+        let conditions = d.conditions.clone();
         let mut done = Outcome::default();
         let mut built = 0usize;
         let mut changed = None;
@@ -1504,6 +1505,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         done.left_out = clipped && left_out;
+        // Footnote text takes no tables of the clipboard copy, and some matches stay as they are:
+        // a condition only what was left out carries doesn't stay.
+        d.drop_unused_conditions_since(&conditions);
         Ok((done, changed, removed))
     })?;
     if done.count == 0 {

@@ -56,6 +56,11 @@ impl<'a> TableLanding<'a> {
         landing
     }
 
+    /// The styles `d` had before [`Self::begin`] brought any.
+    pub(crate) fn styles_before(&self, d: &Document) -> Arc<Styles> {
+        Arc::clone(self.before.as_ref().unwrap_or(&d.styles))
+    }
+
     /// Moves the copied tables, in `slice` (its own tables as `top` says) and in the stories
     /// `stories` of `d` made for the copy, to the styles here. `adopted` is what the copy's text
     /// and objects brought. Returns `src`'s styles with their swatches named as here, for a caller
