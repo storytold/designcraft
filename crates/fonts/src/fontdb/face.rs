@@ -1,5 +1,5 @@
 use super::db::NEXT_ID;
-use super::names::{aliases, face_names, legacy_family_differs, name, norm, style_italic, style_weight, wws_names};
+use super::names::{aliases, face_names, legacy_family_differs, legacy_style_aliases, name, norm, style_italic, style_weight, wws_names};
 use super::outline::has_serifs;
 use super::{Arc, DrawSettings, FileRef, FontGroup, GlyphId, Location, LocationRef, MetadataProvider, Ordering, OutlinePen, Size, StringId};
 
@@ -196,8 +196,9 @@ impl FontFace {
             let bits = self.bmp.get_or_init(|| {
                 let mut b = vec![0u64; 1024].into_boxed_slice();
                 if let Some(f) = self.skrifa() {
+                    let glyf = glyf_tables(&f);
                     for (cp, gid) in f.charmap().mappings() {
-                        if cp < 0x1_0000 && gid.to_u32() != 0 {
+                        if cp < 0x1_0000 && gid.to_u32() != 0 && has_non_empty_outline(glyf.as_ref(), cp, gid) {
                             b[(cp / 64) as usize] |= 1 << (cp % 64);
                         }
                     }
@@ -206,7 +207,15 @@ impl FontFace {
             });
             return bits[(cp / 64) as usize] & (1 << (cp % 64)) != 0;
         }
-        self.skrifa().is_some_and(|f| f.charmap().map(c).is_some_and(|gid| gid.to_u32() != 0))
+        self.skrifa().is_some_and(|f| {
+            f.charmap().map(c).is_some_and(|gid| {
+                if gid.to_u32() == 0 {
+                    return false;
+                }
+                let glyf = glyf_tables(&f);
+                has_non_empty_outline(glyf.as_ref(), cp, gid)
+            })
+        })
     }
 
     /// Units per em.
@@ -462,14 +471,21 @@ pub(super) fn make_face(
     // A legacy subfamily (name ID 2) names the face within its RIBBI family (ID 1). When that
     // family isn't the typographic one ("Legacy Sans Black" in "Legacy Sans"), its "Regular" is
     // no style of this family: a document asking for a Regular the family lacks must see it missing.
+    // Even when the family names match, a legacy RIBBI subfamily is only kept as an alias when it
+    // names the same style as the typographic subfamily ([`legacy_style_aliases`]).
     let ribbi_family_differs = legacy_family_differs(&f);
     let has_typographic_subfamily = name(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]).is_some();
-    let style_ids: &[StringId] = if ribbi_family_differs && has_typographic_subfamily {
-        &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]
+    let style_aliases = if has_typographic_subfamily {
+        let mut out = aliases(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]);
+        if !ribbi_family_differs {
+            out.extend(legacy_style_aliases(&f, &style));
+            out.sort();
+            out.dedup();
+        }
+        out
     } else {
-        &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]
+        aliases(&f, &[StringId::SUBFAMILY_NAME])
     };
-    let style_aliases = aliases(&f, style_ids);
     Some(FontFace {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         family,
@@ -506,6 +522,75 @@ pub(super) fn make_face(
         kind: std::sync::OnceLock::new(),
         postscript: std::sync::OnceLock::new(),
     })
+}
+
+/// Whether a PostScript name carries a PDF subset prefix (`^[A-Z]{6}\+`), returning the
+/// unprefixed PostScript name.
+pub(super) fn pdf_subset_unprefixed(ps: &str) -> Option<&str> {
+    let bytes = ps.as_bytes();
+    (bytes.len() > 7 && bytes[6] == b'+' && bytes[..6].iter().all(u8::is_ascii_uppercase)).then(|| &ps[7..])
+}
+
+fn glyf_tables<'a>(f: &skrifa::FontRef<'a>) -> Option<(skrifa::raw::tables::loca::Loca<'a>, skrifa::raw::tables::glyf::Glyf<'a>)> {
+    use skrifa::raw::TableProvider;
+    // Colour/bitmap fonts (sbix, CBDT, COLR, SVG) legitimately carry empty `glyf` outlines.
+    if f.sbix().is_ok() || f.cbdt().is_ok() || f.colr().is_ok() || f.svg().is_ok() {
+        return None;
+    }
+    f.loca(None).ok().zip(f.glyf().ok())
+}
+
+/// Whether `c` draws nothing by design: whitespace, a control, the Braille blank, or one of
+/// Unicode's Default_Ignorable_Code_Point characters (DerivedCoreProperties.txt), in code point
+/// order.
+fn is_intentionally_blank(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c as u32,
+            0x00AD
+                | 0x034F
+                | 0x061C
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x206F
+                | 0x2800
+                | 0x3164
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xFFA0
+                | 0xFFF0..=0xFFF8
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF
+        )
+}
+
+/// TrueType `glyf` subsetted fonts keep a full `cmap` where unembedded glyphs point to non-zero
+/// GIDs with empty outlines (`numberOfContours == 0`). Whitespace, control, and default-ignorable /
+/// format characters are legitimately empty; visible characters with an empty `glyf` outline are
+/// treated as uncovered so per-glyph fallback can supply a real glyph.
+fn has_non_empty_outline(
+    glyf_tables: Option<&(skrifa::raw::tables::loca::Loca<'_>, skrifa::raw::tables::glyf::Glyf<'_>)>,
+    cp: u32,
+    gid: GlyphId,
+) -> bool {
+    use skrifa::raw::tables::glyf::Glyph;
+    if char::from_u32(cp).is_some_and(is_intentionally_blank) {
+        return true;
+    }
+    let Some((loca, glyf)) = glyf_tables else {
+        return true;
+    };
+    match loca.get_glyf(gid, glyf) {
+        Ok(None) => false,
+        Ok(Some(Glyph::Simple(s))) => s.number_of_contours() != 0,
+        Ok(Some(Glyph::Composite(_))) => true,
+        Err(_) => false,
+    }
 }
 
 /// A font's height above the baseline (font units) if it is plausible: above 0 and at most 4 em.

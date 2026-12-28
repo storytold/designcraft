@@ -7908,3 +7908,44 @@ fn export_warns_about_next_and_previous_page_number_markers() {
     let warnings = export(&format!("Page {}", st::PAGE_NUMBER));
     assert!(!warnings.iter().any(|w| w.contains("page number marker")), "{warnings:?}");
 }
+
+#[test]
+fn a_font_family_keeps_its_trailing_space_in_the_postscript_map() {
+    let fonts = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <FontFamily Self="f" Name="Spaced ">
+    <Font Self="f1" FontFamily="Spaced " PostScriptName="SpacedPS" FontStyleName="Regular"/>
+  </FontFamily>
+</idPkg:Fonts>"#;
+    let designmap = DESIGNMAP.replace("<idPkg:Graphic", r#"<idPkg:Fonts src="Resources/Fonts.xml"/><idPkg:Graphic"#);
+    let bytes = zip_files(&[
+        ("designmap.xml", &designmap),
+        ("Resources/Fonts.xml", fonts),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let report = import_idml_report(&bytes, &|_| None).unwrap();
+    let key = ("Spaced ".to_string(), "Regular".to_string());
+    assert_eq!(report.font_postscript.get(&key).map(String::as_str), Some("SpacedPS"), "{:?}", report.font_postscript);
+}
+
+#[test]
+fn ruby_kenten_and_bullet_fonts_keep_the_trailing_space_of_their_postscript_key() {
+    let story = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="s1">
+      <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]">
+        <Properties><BulletsFont type="string">Spaced </BulletsFont></Properties>
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" KentenFont="Spaced ">
+          <Properties><RubyFont type="string">Spaced </RubyFont></Properties><Content>Text</Content>
+        </CharacterStyleRange>
+      </ParagraphStyleRange></Story></idPkg:Story>"#;
+    let doc = import_idml(&fixture_with_story(story)).unwrap();
+    let para = &doc.stories.values().find(|s| s.text.contains("Text")).unwrap().paras[0];
+    let run = &doc.stories.values().find(|s| s.text.contains("Text")).unwrap().runs().next().unwrap().1.over;
+    assert_eq!(para.para.bullet_font.as_deref(), Some("Spaced "), "bullet");
+    assert_eq!(run.kenten_font.as_deref(), Some("Spaced "), "kenten");
+    assert_eq!(run.ruby_font.as_deref(), Some("Spaced "), "ruby");
+}

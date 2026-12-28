@@ -350,6 +350,8 @@ pub(super) fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Va
     let result = s.edit(|d, _| {
         if paragraph {
             let before = d.styles.resolve_para_style(&name).0;
+            let mut para_changes = para_changes.clone();
+            d.styles.authored_rules(&name, &mut para_changes);
             let style = d.styles_mut().para_mut(&name).ok_or_else(|| bad(command, "paragraph style no longer exists"))?;
             style.para.merge(&para_changes);
             style.chars.merge(&char_changes);
@@ -782,6 +784,12 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
         explicit_default_kinsoku(&mut para, p.get("para"));
         check_grep_styles("style.paragraph.edit", &para)?;
         crate::cmd::text::validate_para_values(&para, "style.paragraph.edit")?;
+        d.styles.authored_rules(&name, &mut para);
+        // Reset To Base: the stand-ins were for what the style set. They go only now, the edit's
+        // rules having been read through them.
+        if reset {
+            d.styles_mut().rule_names.remove(&name);
+        }
         let st = d.styles_mut().para_mut(&name).ok_or_else(|| bad("style.paragraph.edit", format!("no style `{name}`")))?;
         st.para.merge(&para);
         st.chars.merge(&chars);
@@ -883,6 +891,22 @@ pub(super) fn delete_text_style(
         let children = st.character.iter().filter(|x| x.based_on.as_deref() == Some(name));
         children.map(|x| (x.name.clone(), ParaAttrs::default(), st.char_style_attrs(&x.name))).collect()
     };
+    // The stand-ins each such child resolved through its chain: based on nothing, it holds them itself.
+    let pinned_names: Vec<(String, designcraft_doc::RuleNames)> = if para {
+        pins.iter()
+            .map(|(child, ..)| {
+                let mut names = designcraft_doc::RuleNames::default();
+                // Root first: the nearest entry wins.
+                for n in st.para_chain(child).iter().filter_map(|link| st.rule_names.get(&link.name)) {
+                    names.chars.extend(n.chars.clone());
+                    names.bullet.extend(n.bullet.clone());
+                }
+                (child.clone(), names)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let kind = if para { designcraft_doc::StyleKind::Paragraph } else { designcraft_doc::StyleKind::Character };
     // The text whose look the style gives, before it takes that look as its own.
     let used = if differs { super::refs::stories_using(d, kind, name) } else { Default::default() };
@@ -915,6 +939,15 @@ pub(super) fn delete_text_style(
         *r = Some(repl.to_string());
         sites.push(site.clone());
     });
+    // The rule stand-ins are a side table the walk doesn't cover.
+    let st = d.styles_mut();
+    if para {
+        st.rule_names.remove(name);
+        st.rule_names.extend(pinned_names.into_iter().filter(|(_, names)| *names != designcraft_doc::RuleNames::default()));
+    } else {
+        st.rule_names.values_mut().for_each(|names| names.forget(name, repl));
+        st.stand_ins.remove(name);
+    }
     // New text needs a paragraph style (as `style.setDefault` holds), so the default doesn't follow to the plain one.
     if para && d.styles.default_paragraph == designcraft_doc::NO_PARA_STYLE {
         d.styles_mut().default_paragraph = designcraft_doc::BASIC_PARAGRAPH.into();

@@ -758,10 +758,35 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
             // The source's styles replace the chapter's of the same names and go last, in the
             // source's order (one pass over each list, not one per style).
             let st = d.styles_mut();
+            let stand_ins = st.stand_ins.clone();
             st.paragraph.retain(|x| !paragraph_names.contains(x.name.as_str()));
             st.paragraph.extend(paragraph.iter().map(|x| (*x).clone()));
             st.character.retain(|x| !character_names.contains(x.name.as_str()));
             st.character.extend(character.iter().map(|x| (*x).clone()));
+            for &name in &character_names {
+                if styles.stand_ins.contains(name) {
+                    st.stand_ins.insert(name.to_string());
+                } else {
+                    st.stand_ins.remove(name);
+                }
+            }
+            // Before the source's entries go in: they may name an ordinary style that was a
+            // stand-in in the chapter.
+            st.drop_lost_stand_ins(&stand_ins);
+            // Their rules' stand-ins go with them, and a replaced style's old ones go.
+            for &name in &paragraph_names {
+                match styles.rule_names.get(name) {
+                    Some(names) => {
+                        // A source stand-in the chapter didn't get can be an ordinary style here.
+                        let mut names = names.clone();
+                        names.retain_held(&styles.stand_ins, &st.stand_ins);
+
+                        st.rule_names.insert(name.to_string(), names)
+                    }
+                    None => st.rule_names.remove(name),
+                };
+            }
+            st.prune_rule_names();
         }
         // First index per name, as Document::swatch resolves colours.
         let mut at: HashMap<String, usize> = HashMap::new();

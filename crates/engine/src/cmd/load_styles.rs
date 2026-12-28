@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use designcraft_color::{Swatch, SwatchValue};
 use designcraft_doc::{
     AltFillsAttrs, AltStrokesAttrs, CellStroke, CellStrokeAttrs, CellStyle, CharAttrs, CharacterStyle, Document, Effects, MAX_GROUP_DEPTH,
-    NO_CELL_STYLE, NO_CHAR_STYLE, NO_OBJECT_STYLE, NO_PARA_STYLE, NO_TABLE_STYLE, NumberedList, ObjectStyle, ParaAttrs, ParagraphStyle,
+    NO_CELL_STYLE, NO_CHAR_STYLE, NO_OBJECT_STYLE, NO_PARA_STYLE, NO_TABLE_STYLE, NumberedList, ObjectStyle, ParaAttrs, ParagraphStyle, RuleNames,
     StrokeStyleDef, StrokeType, StyleKind, Styles, Table, TableStyle, group_of, leaf_of, resolve_cell_style, restyle_table, restyle_table_cells,
     style_settings,
 };
@@ -330,12 +330,16 @@ fn table_swatches(t: &TableStyle) -> Vec<&String> {
 
 /// Do the styles define the same thing? A shortcut isn't part of the definition: the file's copy often has none (IDML
 /// import never sets one), and the document's own would be lost to a replace for no other difference.
-fn same_para(mine: &ParagraphStyle, theirs: &ParagraphStyle) -> bool {
+/// The stand-ins of a style's rules ([`Styles::rule_names`]) and its being one
+/// ([`Styles::stand_ins`]) are part of the definition.
+fn same_para(ours: &Styles, src: &Styles, mine: &ParagraphStyle, theirs: &ParagraphStyle) -> bool {
     ParagraphStyle { shortcut: theirs.shortcut.clone(), ..mine.clone() } == *theirs
+        && ours.rule_names.get(&mine.name) == src.rule_names.get(&theirs.name)
 }
 
-fn same_char(mine: &CharacterStyle, theirs: &CharacterStyle) -> bool {
+fn same_char(ours: &Styles, src: &Styles, mine: &CharacterStyle, theirs: &CharacterStyle) -> bool {
     CharacterStyle { shortcut: theirs.shortcut.clone(), ..mine.clone() } == *theirs
+        && ours.stand_ins.contains(&mine.name) == src.stand_ins.contains(&theirs.name)
 }
 
 fn same_cell(mine: &CellStyle, theirs: &CellStyle) -> bool {
@@ -371,11 +375,15 @@ fn compare(mine: &Styles, theirs: &Styles, kind: StyleKind, name: &str) -> Optio
     Some(match kind {
         StyleKind::Paragraph => {
             let s = theirs.para(name)?;
-            (mine.para(name).map(|m| same_para(m, s)), para_refs(s))
+            // The stand-ins for its rules are named by the style too.
+            let stand_ins = theirs.rule_names.get(name).into_iter().flat_map(|n| n.chars.values().chain(n.bullet.values()));
+            let mut refs = para_refs(s);
+            refs.extend(stand_ins.map(|n| (StyleKind::Character, n.clone())));
+            (mine.para(name).map(|m| same_para(mine, theirs, m, s)), refs)
         }
         StyleKind::Character => {
             let s = theirs.char_style(name)?;
-            (mine.char_style(name).map(|m| same_char(m, s)), s.based_on.iter().map(|b| (StyleKind::Character, b.clone())).collect())
+            (mine.char_style(name).map(|m| same_char(mine, theirs, m, s)), s.based_on.iter().map(|b| (StyleKind::Character, b.clone())).collect())
         }
         // An object style has no shortcut: its whole definition counts.
         StyleKind::Object => {
@@ -803,6 +811,7 @@ fn merge(
     let mut m = Merge::new(src, kinds, (*doc.styles).clone());
     m.paragraphs(&style_warnings);
     m.characters();
+    m.stand_ins(&doc.styles.stand_ins);
     m.objects();
     m.cells();
     m.tables();
@@ -874,6 +883,8 @@ struct Merge<'a> {
     /// What the import warned about the paragraph styles that come in, and not about the others.
     warnings: Vec<String>,
     redefined: Vec<(ObjectStyle, ObjectStyle)>,
+    /// The stand-ins for the rules of the paragraph styles that come in, under their names here.
+    rule_names: Vec<(String, RuleNames)>,
 }
 
 impl<'a> Merge<'a> {
@@ -891,6 +902,7 @@ impl<'a> Merge<'a> {
             claiming: Vec::new(),
             warnings: Vec::new(),
             redefined: Vec::new(),
+            rule_names: Vec::new(),
         }
     }
 
@@ -916,6 +928,10 @@ impl<'a> Merge<'a> {
             carry_export_tag(&src.styles, &mut self.styles, StyleKind::Paragraph, &theirs.name, &style.name);
             let name = style.name.clone();
             self.loaded.push((StyleKind::Paragraph, name.clone()));
+            // The stand-ins for its rules come with it.
+            let mut names = src.styles.rule_names.get(&theirs.name).cloned().unwrap_or_default();
+            names.follow(|n| chars.follow(n));
+            self.rule_names.push((name.clone(), names));
             if put(&mut self.styles.paragraph, style, action) {
                 self.claiming.push((StyleKind::Paragraph, name));
             }
@@ -935,12 +951,40 @@ impl<'a> Merge<'a> {
             self.fonts.extend(style.chars.font_family.iter().cloned());
             carry_export_tag(&src.styles, &mut self.styles, StyleKind::Character, &theirs.name, &style.name);
             let name = style.name.clone();
+            if src.styles.stand_ins.contains(&theirs.name) {
+                self.styles.stand_ins.insert(name.clone());
+            } else {
+                self.styles.stand_ins.remove(&name);
+            }
             self.loaded.push((StyleKind::Character, name.clone()));
             if put(&mut self.styles.character, style, action) {
                 self.claiming.push((StyleKind::Character, name));
             }
             chars.record(&theirs.name, action);
         }
+    }
+
+    /// Settles the rule stand-ins once the paragraph and character styles are in; `before` are the document's.
+    fn stand_ins(&mut self, before: &BTreeSet<String>) {
+        let [_, chars, ..] = &self.kinds;
+        let theirs = self.src.styles.stand_ins.iter().map(|n| {
+            let mut n = n.clone();
+            chars.follow(&mut n);
+            n
+        });
+        let theirs = theirs.collect();
+        // A style of the document that did not load may show a stand-in that just stopped being one.
+        // Before the incoming entries go in: they may name the ordinary style that took its place.
+        self.styles.drop_lost_stand_ins(before);
+        for (name, mut names) in std::mem::take(&mut self.rule_names) {
+            names.retain_held(&theirs, &self.styles.stand_ins);
+            if names == RuleNames::default() {
+                self.styles.rule_names.remove(&name);
+            } else {
+                self.styles.rule_names.insert(name, names);
+            }
+        }
+        self.styles.prune_rule_names();
     }
 
     fn objects(&mut self) {

@@ -41,6 +41,18 @@ pub(super) fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<Strin
     ids.iter().find_map(|id| font.localized_strings(*id).english_or_first().map(capped).filter(|s| !s.is_empty()))
 }
 
+/// The legacy subfamily names (name ID 2) that also name a face whose typographic subfamily is
+/// `style`: "Regular" names a "Roman" or "Book" face and "Italic" an "Oblique" one, but "Regular"
+/// does not name "Medium". The legacy subfamily is one style in every language, and only its
+/// English name can be read for weight and slant ("Gras" says nothing to English keywords), so
+/// that record decides for its translations too. A record spelled as `style` always counts.
+pub(super) fn legacy_style_aliases(font: &skrifa::FontRef<'_>, style: &str) -> Vec<String> {
+    let same_traits = |legacy: &str| (style_weight(legacy) - style_weight(style)).abs() < 1.0 && style_italic(legacy) == style_italic(style);
+    let same_style = name(font, &[StringId::SUBFAMILY_NAME]).is_some_and(|english| same_traits(&english));
+    let style_norm = norm(style);
+    aliases(font, &[StringId::SUBFAMILY_NAME]).into_iter().filter(|legacy| same_style || norm(legacy) == style_norm).collect()
+}
+
 /// Only discard legacy style aliases when comparable family names disagree.
 /// Missing translations cannot establish that the name IDs describe different families.
 pub(super) fn legacy_family_differs(font: &skrifa::FontRef<'_>) -> bool {
