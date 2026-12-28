@@ -44,7 +44,7 @@ impl Placement {
 
 /// How much a length grows; `None` when it is too short to say, as the height of a level line is.
 fn ratio(old: f64, new: f64) -> Option<f64> {
-    (old >= MIN_SIZE).then(|| new / old).filter(|k| k.is_finite() && *k > 0.0)
+    (old >= MIN_SIZE).then_some(new / old).filter(|k| k.is_finite() && *k > 0.0)
 }
 
 /// The translation that goes with `scale` to put `lo..hi` into `to`.
