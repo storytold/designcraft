@@ -41,6 +41,8 @@ pub(super) fn paint(
     let bounds = area
         .union(designcraft_render::preview_item_bounds(doc, original, placed.parent_to_canvas))
         .union(designcraft_render::preview_item_bounds(doc, &item, placed.parent_to_canvas));
+    let Some(slot) = layout.slot(placed.spread) else { return };
+    let bounds = designcraft_render::preview_host_bounds(doc, placed.frame, slot.xf, bounds);
     let rect = xf.rect(bounds.inflate(2.0, 2.0)).intersect(painter.clip_rect());
     if !rect.is_positive() || !rect.is_finite() {
         return;

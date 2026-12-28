@@ -1659,3 +1659,126 @@ fn anchored_preview_only_replaces_the_selected_host_not_repeated_headers() {
     assert_ne!(preview.pixel(ax, ay), original.pixel(ax, ay), "editable placement changes");
     assert_eq!(preview.pixel(bx, by), original.pixel(bx, by), "repeated placement remains committed");
 }
+
+#[test]
+fn anchored_preview_preserves_graphic_in_nested_anchored_text_frame() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, Story, TextFrame, anchored::AnchorRelative};
+    let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let layer = doc.default_layer();
+    let spread = SpreadRef::Doc(0);
+    let (rear, rear_story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
+    let position = |x_offset| AnchorPosition::Custom {
+        x_relative: AnchorRelative::TextFrame,
+        y_relative: AnchorRelative::TextFrame,
+        x_offset,
+        y_offset: 0.0,
+        object_point: 0,
+        ref_point: 0,
+        keep_within_column: false,
+        spine_relative: false,
+    };
+    let (nested_id, nested_story) = (ItemId(doc.alloc()), StoryId(doc.alloc()));
+    let mut story = Story::with_text(nested_story, "", ParaFormat::default());
+    story.frames.push(nested_id);
+    let mut graphic = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+    graphic.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    graphic.stroke = designcraft_doc::Stroke::none();
+    story.insert_object(0, AnchoredObject::new(graphic, position(200.0)));
+    doc.stories.insert(nested_story, Arc::new(story));
+    let mut nested = Item::new(nested_id, layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 50.0, 80.0)));
+    nested.content = Content::Text(TextFrame { story: nested_story, options: Default::default() });
+    let mut group = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+    group.content = Content::Group { items: vec![Arc::new(nested)] };
+    doc.story_mut(rear_story).unwrap().insert_object(0, AnchoredObject::new(group, position(100.0)));
+    let (front, front_story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
+    let mut dragged = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+    dragged.fill = Fill::swatch(designcraft_color::swatch::PAPER);
+    dragged.stroke = designcraft_doc::Stroke::none();
+    doc.story_mut(front_story).unwrap().insert_object(0, AnchoredObject::new(dragged.clone(), position(300.0)));
+    let cache = Cache::new();
+    let root = cache.get(&doc, rear_story, None);
+    let outer = &root.frame(rear).unwrap().objects[0];
+    let inside = cache.get(&doc, nested_story, None);
+    let inner = &inside.frame(nested_id).unwrap().objects[0];
+    let origin = doc.text_xf(doc.item(rear).unwrap())
+        * Affine::translate(outer.origin.to_vec2())
+        * outer.object.item.xf
+        * doc.text_xf(doc.anchored_item(nested_id).unwrap())
+        * inner.origin;
+    dragged.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 40.0));
+    let opts = RenderOptions { anchored_preview: Some((front, Arc::new(dragged))), ..Default::default() };
+    let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+    let mut renderer = Renderer::new();
+    let full = renderer.render(&doc, &cache, &spreads, (500, 200), Affine::IDENTITY, &opts);
+    let x = origin.x.round() + 30.0;
+    let y = origin.y.round() + 10.0;
+    let expected = full.pixel(x as u32, y as u32);
+    assert!(expected[0] < 100, "full render shows the rear graphic");
+    let patch = renderer.render(&doc, &cache, &spreads, (16, 16), Affine::translate((6.0 - x, 6.0 - y)), &opts);
+    assert_eq!(patch.pixel(6, 6), expected, "the cropped preview must preserve the nested graphic");
+}
+
+#[test]
+fn anchored_preview_patch_covers_host_and_ancestor_shadows() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, anchored::AnchorRelative};
+    for grouped in [false, true] {
+        let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let layer = doc.default_layer();
+        let spread = SpreadRef::Doc(0);
+        let (host, story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 200.0, 180.0), layer, "", ParaFormat::default()).unwrap();
+        let mut original =
+            Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+        original.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+        original.stroke = designcraft_doc::Stroke::none();
+        let position = AnchorPosition::Custom {
+            x_relative: AnchorRelative::TextFrame,
+            y_relative: AnchorRelative::TextFrame,
+            x_offset: 20.0,
+            y_offset: 20.0,
+            object_point: 0,
+            ref_point: 0,
+            keep_within_column: false,
+            spine_relative: false,
+        };
+        doc.story_mut(story).unwrap().insert_object(0, AnchoredObject::new(original.clone(), position));
+        let shadow = |it: &mut Item| {
+            it.effects.drop_shadow.on = true;
+            it.effects.drop_shadow.angle = 180.0;
+            it.effects.drop_shadow.distance = 50.0;
+            it.effects.drop_shadow.size = 2.0;
+        };
+        if grouped {
+            let child = doc.take_item(host).unwrap();
+            let mut group = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+            group.content = Content::Group { items: vec![child] };
+            shadow(&mut group);
+            doc.insert_item(spread, group, None).unwrap();
+        } else {
+            shadow(doc.item_mut(host).unwrap());
+        }
+        let cache = Cache::new();
+        let composed = cache.get(&doc, story, None);
+        let origin = composed.frame(host).unwrap().objects[0].origin;
+        let parent = doc.parent_xf(&doc.find(host).unwrap()) * doc.text_xf(doc.item(host).unwrap()) * Affine::translate(origin.to_vec2());
+        let mut shrunk = original.clone();
+        shrunk.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 12.0, 40.0));
+        let item_bounds = preview_item_bounds(&doc, &original, parent).union(preview_item_bounds(&doc, &shrunk, parent));
+        let patch = preview_host_bounds(&doc, host, Affine::IDENTITY, item_bounds).inflate(2.0, 2.0);
+        let opts = RenderOptions { anchored_preview: Some((host, Arc::new(shrunk))), ..Default::default() };
+        let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+        let mut renderer = Renderer::new();
+        let before = renderer.render(&doc, &cache, &spreads, (300, 240), Affine::IDENTITY, &RenderOptions::default());
+        let after = renderer.render(&doc, &cache, &spreads, (300, 240), Affine::IDENTITY, &opts);
+        let mut changed_shadow = false;
+        for y in 0..before.height {
+            for x in 0..before.width {
+                let p = designcraft_geom::Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                if before.pixel(x, y)[0].abs_diff(after.pixel(x, y)[0]) > 5 {
+                    changed_shadow |= !item_bounds.inflate(2.0, 2.0).contains(p);
+                    assert!(patch.contains(p), "grouped={grouped}: changed pixel {p:?} lies outside the patch {patch:?}");
+                }
+            }
+        }
+        assert!(changed_shadow, "the fixture must affect the shadow outside the graphic's own bounds");
+    }
+}

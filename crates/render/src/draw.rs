@@ -122,39 +122,62 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out
     }
 }
 
-/// Groups have no outline of their own; their shown descendants paint through the accumulated
-/// transforms. Bound the walk like draw_item does.
-fn preview_item_intersects(doc: &Document, it: &Item, parent: Affine, visible: designcraft_geom::Rect, depth: usize) -> bool {
-    if depth >= 64 {
-        return false;
-    }
-    if it.is_group() {
-        let xf = parent * it.xf;
-        // The group casts shadows and glows from its descendants; include their reach
-        // before descending, so nested group effects accumulate.
-        let outset = fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0));
-        let visible = visible.inflate(outset, outset);
-        return it.shown_children().any(|c| preview_item_intersects(doc, c, xf, visible, depth + 1));
-    }
-    rect_overlaps(super::types::preview_item_bounds(doc, it, parent), visible)
-}
-
-/// Check composed placements in the same coordinate spaces as text drawing, including cells
-/// and notes. Their actual clipping is still applied by the renderer.
-fn placed_objects_intersect(doc: &Document, ft: &designcraft_compose::FrameText, xf: Affine, visible: designcraft_geom::Rect) -> bool {
-    ft.objects.iter().any(|o| preview_item_intersects(doc, &o.object.item, xf * Affine::translate(o.origin.to_vec2()), visible, 0))
-        || ft
-            .notes
-            .iter()
-            .any(|n| n.text.frames.first().is_some_and(|ft| placed_objects_intersect(doc, ft, xf * Affine::translate(n.origin.to_vec2()), visible)))
-        || ft
-            .tables
-            .iter()
-            .flat_map(|t| &t.cells)
-            .any(|c| c.graphic.is_none() && c.text.frames.first().is_some_and(|ft| placed_objects_intersect(doc, ft, xf * c.text_xf(), visible)))
-}
-
 impl Renderer {
+    /// Groups have no outline of their own; their shown descendants paint through the accumulated
+    /// transforms. A placed text frame can itself hold objects outside its geometry.
+    fn preview_item_intersects(&mut self, f: &Frame, it: &Item, parent: Affine, visible: designcraft_geom::Rect, depth: usize) -> bool {
+        if depth >= 64 || skipped(f, it) || self.drawing_items.contains(&it.id) {
+            return false;
+        }
+        let xf = parent * it.xf;
+        let outset = fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0));
+        if it.is_group() {
+            // Group shadows and glows reach beyond descendants, including nested groups.
+            let visible = visible.inflate(outset, outset);
+            return it.shown_children().any(|c| self.preview_item_intersects(f, c, xf, visible, depth + 1));
+        }
+        if rect_overlaps(super::types::preview_item_bounds(f.doc, it, parent), visible) {
+            return true;
+        }
+        self.preview_text_intersects(f, it, xf, ShownOn::Own, visible.inflate(2.0 + outset, 2.0 + outset), depth + 1)
+    }
+
+    /// Check composed placements in the same coordinate spaces as text drawing, including cells
+    /// and notes. Their actual clipping is still applied by the renderer.
+    fn placed_objects_intersect(
+        &mut self,
+        f: &Frame,
+        ft: &designcraft_compose::FrameText,
+        xf: Affine,
+        visible: designcraft_geom::Rect,
+        depth: usize,
+    ) -> bool {
+        if depth >= 64 {
+            return false;
+        }
+        ft.objects.iter().any(|o| self.preview_item_intersects(f, &o.object.item, xf * Affine::translate(o.origin.to_vec2()), visible, depth))
+            || ft.notes.iter().any(|n| {
+                n.text
+                    .frames
+                    .first()
+                    .is_some_and(|ft| self.placed_objects_intersect(f, ft, xf * Affine::translate(n.origin.to_vec2()), visible, depth + 1))
+            })
+            || ft.tables.iter().flat_map(|t| &t.cells).any(|c| {
+                c.graphic.is_none()
+                    && c.text.frames.first().is_some_and(|ft| self.placed_objects_intersect(f, ft, xf * c.text_xf(), visible, depth + 1))
+            })
+    }
+
+    fn preview_text_intersects(&mut self, f: &Frame, it: &Item, xf: Affine, page: ShownOn, visible: designcraft_geom::Rect, depth: usize) -> bool {
+        let Content::Text(tf) = &it.content else { return false };
+        if tf.options.path.is_some() || depth >= 64 {
+            return false;
+        }
+        let cs = self.story(f, tf.story, page);
+        let text_xf = xf * f.doc.text_local(it);
+        cs.frame(it.id).is_some_and(|ft| self.placed_objects_intersect(f, ft, text_xf, visible, depth))
+    }
+
     /// Spread `sr`: paper, then layer by layer the parent items its pages show and its own items.
     pub(crate) fn draw_spread(&mut self, ctx: &mut RenderContext, f: &Frame, sr: SpreadRef) {
         let doc = f.doc;
@@ -340,14 +363,8 @@ impl Renderer {
         if *host == it.id {
             return true;
         }
-        let Content::Text(tf) = &it.content else { return false };
-        if tf.options.path.is_some() {
-            return false;
-        }
-        let cs = self.story(f, tf.story, page);
-        let text_xf = xf * f.doc.text_local(it);
         let visible = f.visible.inflate(2.0 + fx_outset, 2.0 + fx_outset);
-        cs.frame(it.id).is_some_and(|ft| placed_objects_intersect(f.doc, ft, text_xf, visible))
+        self.preview_text_intersects(f, it, xf, page, visible, self.drawing_items.len())
     }
 
     /// The composed story for a frame (memoised for the current render: the cache lookup

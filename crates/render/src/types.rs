@@ -20,6 +20,18 @@ pub fn preview_item_bounds(doc: &Document, it: &Item, parent: Affine) -> Rect {
     xf.transform_rect_bbox(it.inner_bounds()).inflate(extent, extent)
 }
 
+/// Expand an anchored graphic's old and new visual bounds for effects cast by its text host
+/// and enclosing groups. Each level can extend the silhouette painted by the level inside it.
+pub fn preview_host_bounds(doc: &Document, host: designcraft_doc::ItemId, spread_xf: Affine, bounds: Rect) -> Rect {
+    let Some(mut loc) = doc.find(host) else { return bounds };
+    let mut outset = 0.0;
+    while let Some(it) = doc.item_at(&loc) {
+        outset += effect_outset_through(it, spread_xf * doc.parent_xf(&loc) * it.xf);
+        loc.path.pop();
+    }
+    bounds.inflate(outset, outset)
+}
+
 /// Conservative radial reach of a preview stroke, including acute miter joins and arrowheads.
 pub(crate) fn preview_stroke_extent(doc: &Document, it: &Item) -> f64 {
     use designcraft_doc::{Join, StrokeAlign};
