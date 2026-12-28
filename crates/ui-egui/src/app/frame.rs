@@ -28,7 +28,7 @@ impl DesignApp {
         // A linked image loaded in the background (to draw it): text wraps around its outline.
         self.session.refresh_outlines_after_image_loads();
         self.drain_control(ctx);
-        canvas::hidden::settle(self);
+        canvas::hidden::settle_between(self);
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_copy();

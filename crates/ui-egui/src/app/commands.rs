@@ -90,7 +90,7 @@ impl DesignApp {
         }
         Self::ask_paste_profiles(id, &mut params, !self.in_control);
         // How the views stand before the command, for what it hides or unhides.
-        canvas::hidden::settle(self);
+        canvas::hidden::settle_between(self);
         let selections = canvas::hidden::before_command(self);
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         canvas::hidden::note_replaced(self, selections);

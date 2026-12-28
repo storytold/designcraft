@@ -214,6 +214,12 @@ pub(crate) fn settle(app: &mut DesignApp) {
         }
     }
     app.hidden_spreads.laid.insert(uid, new);
+}
+
+/// Between two actions, so once a pass and before each command: [`settle`], and what no view shows is deselected.
+/// Not within one: what a command selected on a hidden spread is what the alert asks about.
+pub(crate) fn settle_between(app: &mut DesignApp) {
+    settle(app);
     deselect_unseen_objects(app);
 }
 
