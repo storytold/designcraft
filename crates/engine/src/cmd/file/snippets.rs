@@ -49,10 +49,11 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let entries: Vec<_> = ids.iter().map(|&id| (id, sr, off)).collect();
         let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
+        let had = d.swatches.len();
         let from = crate::cmd::object::CopyFrom::OtherDocument;
         let copied = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, from)?;
         let new = copied.items;
-        add_missing_styles_and_swatches(d, &src, copied.swatches);
+        add_missing_styles_and_swatches(d, &src, had, copied.swatches);
         *sel = Selection::items(new.clone());
         Ok(crate::cmd::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &op))
     })
@@ -62,8 +63,9 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
 /// after the placed objects are copied, which adopts what they use (following renamed swatches and
 /// dropping taken shortcuts); the styles added here follow the same rules. `renamed` is what that
 /// copy brought under new names (the source's hidden swatch → its name here), so a style added
-/// here follows the swatch the copied objects use rather than getting another copy of it.
-pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, mut renamed: std::collections::BTreeMap<String, String>) {
+/// here follows the swatch the copied objects use rather than getting another copy of it. `had` is
+/// how many swatches `d` held before that copy: the ones after it are put in `src`'s order.
+pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, had: usize, mut renamed: std::collections::BTreeMap<String, String>) {
     let missing_p: Vec<_> = src.styles.paragraph.iter().filter(|ps| d.styles.para(&ps.name).is_none()).cloned().collect();
     let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
     if !missing_p.is_empty() || !missing_c.is_empty() {
@@ -82,6 +84,16 @@ pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, 
     }
     // After the styles: the remaining tints and gradients follow the renamed swatches they are built from.
     d.adopt_missing_swatches(src, &mut renamed);
+    // The swatches came in three groups (the objects', the styles', the rest); the Swatches panel lists the new ones in
+    // the source's order, a renamed one where its source swatch stands.
+    let had = had.min(d.swatches.len());
+    let mut arrived = d.swatches.split_off(had);
+    let there = |name: &String| {
+        let source = renamed.iter().find(|(_, here)| *here == name).map_or(name, |(there, _)| there);
+        src.swatches.iter().position(|w| &w.name == source).unwrap_or(usize::MAX)
+    };
+    arrived.sort_by_cached_key(|w| there(&w.name));
+    d.swatches.extend(arrived);
 }
 
 #[cfg(test)]
@@ -124,6 +136,9 @@ mod tests {
                 // A tint no style or object uses.
                 let value = SwatchValue::Tint { base: "Unnamed".into(), tint: 0.25 };
                 d.swatches.push(Swatch { name: "Loose".into(), value, locked: false, named: true, hidden: false });
+                // A colour listed first that nothing uses.
+                let value = SwatchValue::Color { color: Color::rgb(0.0, 1.0, 0.0), color_type: ColorType::Process };
+                d.swatches.insert(0, Swatch { name: "Early".into(), value, locked: false, named: true, hidden: false });
                 Ok(())
             })
             .unwrap();
@@ -149,6 +164,11 @@ mod tests {
             assert_eq!(fill("Used"), fill("Spare"), "{id}");
             assert_ne!(fill("Used"), Some("Unnamed".to_string()), "{id}");
             assert_eq!(d.resolve_color("Loose", 1.0), source.doc().unwrap().doc.resolve_color("Loose", 1.0), "{id}");
+            // The new swatches follow the source's order, the renamed one where its source swatch stands.
+            let used = fill("Used").unwrap();
+            let order: Vec<&str> =
+                d.swatches.iter().map(|w| w.name.as_str()).filter(|n| ["Early", used.as_str(), "Half", "Loose"].contains(n)).collect();
+            assert_eq!(order, ["Early", used.as_str(), "Half", "Loose"], "{id}");
             for (name, mine) in [("Used", "First"), ("Spare", "Second"), ("Tinted", "Third")] {
                 let arrived = d.styles.para(name).unwrap();
                 assert_eq!(arrived.shortcut, "", "{id} {name}");
