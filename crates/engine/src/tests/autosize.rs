@@ -263,3 +263,62 @@ fn fit_frame_to_content_leaves_an_auto_size_frame_as_auto_size_set_it() {
     s.execute("object.fit", &json!({"ids": [id.0], "mode": "fitFrameToContent"})).unwrap();
     assert_eq!(bounds(&s, id), fitted);
 }
+
+#[test]
+fn drawn_gradients_and_custom_wrap_follow_height_edits() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [36.0, 300.0, 186.0, 320.0], json!({"autoSize": "heightOnly", "autoSizeReference": "bottomLeft"}));
+    let inner = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().inner_bounds();
+    let empty = inner(&s);
+    s.edit(|d, _| {
+        let it = d.item_mut(id).unwrap();
+        let line = Some([empty.x0, empty.y0, empty.x1, empty.y1]);
+        it.fill.gradient_vector = line;
+        it.stroke.gradient_vector = line;
+        it.effects.gradient_feather.vector = line;
+        it.levels.text.effects.gradient_feather.vector = line;
+        let top = Rect::new(empty.x0, empty.y0, empty.x1, empty.center().y);
+        it.wrap.path = Some(Box::new(designcraft_geom::shapes::rectangle(top)));
+        Ok(())
+    })
+    .unwrap();
+    let check = |s: &Session| {
+        let r = inner(s);
+        let it = s.doc().unwrap().doc.item(id).unwrap();
+        for line in
+            [it.fill.gradient_vector, it.stroke.gradient_vector, it.effects.gradient_feather.vector, it.levels.text.effects.gradient_feather.vector]
+        {
+            let [x0, y0, x1, y1] = line.unwrap();
+            assert!((Point::new(x0, y0) - r.origin()).hypot() < 1e-6, "{line:?} in {r:?}");
+            assert!((Point::new(x1, y1) - Point::new(r.x1, r.y1)).hypot() < 1e-6);
+        }
+        let wrap = it.wrap.path.as_ref().unwrap().bounds().unwrap();
+        assert!((wrap.y0 - r.y0).abs() < 1e-6 && (wrap.y1 - r.center().y).abs() < 1e-6);
+    };
+    s.execute("text.insert", &json!({"text": LONG})).unwrap();
+    assert!(inner(&s).height() > empty.height());
+    check(&s);
+    // The fit undoes a temporary height change without moving the feather a second time.
+    let b = bounds(&s, id);
+    s.execute("transform.resize", &json!({"ids": [id.0], "from": [b.x0, b.y0, b.x1, b.y1], "to": [b.x0, b.center().y, b.x1, b.y1]})).unwrap();
+    check(&s);
+    clear(&mut s, sid);
+    assert!((inner(&s).height() - empty.height()).abs() < 1e-6);
+    check(&s);
+}
+
+#[test]
+fn a_drawn_gradient_survives_an_empty_width_only_frame() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [36.0, 36.0, 56.0, 120.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    s.execute("text.insert", &json!({"text": "Headline"})).unwrap();
+    let b = bounds(&s, id);
+    s.execute("object.gradient", &json!({"ids": [id.0], "from": [b.x0, b.y0], "to": [b.x1, b.y0]})).unwrap();
+    clear(&mut s, sid);
+    assert!(bounds(&s, id).width() < 1.0);
+    s.execute("text.insert", &json!({"text": "A much wider headline"})).unwrap();
+    let it = s.doc().unwrap().doc.item(id).unwrap();
+    let [left, _, right, _] = it.fill.gradient_vector.unwrap();
+    assert!(it.inner_bounds().width() > b.width());
+    assert!((right - left - it.inner_bounds().width()).abs() < 1e-6);
+}
