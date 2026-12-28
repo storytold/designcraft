@@ -10497,7 +10497,9 @@ fn cross_reference_text_breaks_at_its_spaces() {
 #[test]
 fn a_one_word_last_line_of_a_fully_justified_paragraph_follows_single_word_justification() {
     use designcraft_doc::TextDirection as D;
-    for (text, direction) in [("Word", D::LeftToRight), ("وأموالهم", D::RightToLeft), ("بسم", D::RightToLeft)] {
+    for (text, direction) in
+        [("Word", D::LeftToRight), ("A", D::LeftToRight), ("وأموالهم", D::RightToLeft), ("بسم", D::RightToLeft), ("بـسم", D::RightToLeft)]
+    {
         let compose = |single: Align| {
             let para = ParaAttrs {
                 direction: Some(direction),
@@ -10528,16 +10530,44 @@ fn a_one_word_last_line_of_a_fully_justified_paragraph_follows_single_word_justi
         let full = compose(Align::FullyJustified);
         let (before, after) = ink(&full);
         // A word whose letters all join has nowhere to spread: it stays at the starting edge.
-        let spreads = text.chars().zip(text.chars().skip(1)).any(|(a, b)| !(joins_next(a) && joins_prev(b)));
-        if spreads {
-            assert!(before.abs() < 0.5 && after.abs() < 0.5, "{text} Full: {before} before, {after} after");
-        } else {
-            assert!(after.abs() < 0.5 && before > 50.0, "{text} Full: {before} before, {after} after");
-        }
+        let spreads = text.chars().zip(text.chars().skip(1)).any(|(a, b)| !joins(a, b));
+        let at_start = if direction == D::RightToLeft { after.abs() < 0.5 && before > 50.0 } else { before.abs() < 0.5 && after > 50.0 };
+        let full_ok = if spreads { before.abs() < 0.5 && after.abs() < 0.5 } else { at_start };
+        assert!(full_ok, "{text} Full: {before} before, {after} after");
         for (j, (a, b)) in full.glyphs.iter().zip(full.glyphs.iter().skip(1)).enumerate() {
-            if a.byte != b.byte && joins_next(a.rendered_char) && joins_prev(b.rendered_char) {
+            if a.byte != b.byte && joins(a.rendered_char, b.rendered_char) {
                 assert!((pen(b) + right.glyphs[j + 1].adv - pen(a)).abs() < 0.01, "{text}: the join after {} opened", a.rendered_char);
             }
         }
     }
+}
+
+/// Right to left after a tab, a one-word last line with nowhere to spread sits against the tab,
+/// its starting edge, and the text and tab before it stay where a word that spreads leaves them.
+#[test]
+fn a_right_to_left_word_with_nowhere_to_spread_stays_against_its_tab() {
+    let compose = |text: &str| {
+        let para = ParaAttrs {
+            direction: Some(designcraft_doc::TextDirection::RightToLeft),
+            align: Some(Align::FullyJustified),
+            single_word_justify: Some(Align::FullyJustified),
+            kashidas: Some(false),
+            tabs: Some(vec![designcraft_doc::TabStop { position: 60.0, align: TabAlign::Left, leader: String::new(), align_on: String::new() }]),
+            ..Default::default()
+        };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        d.settings.glyph_fallback = true;
+        compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].clone()
+    };
+    let (stuck, spread) = (compose("بدر\tبسم"), compose("بدر\tوأد"));
+    if stuck.glyphs.iter().chain(&spread.glyphs).any(|g| g.gid == 0) {
+        return;
+    }
+    let tab = |l: &Line| l.glyphs.iter().position(|g| g.rendered_char == '\t').unwrap_or(0);
+    let (t, s) = (tab(&stuck), tab(&spread));
+    for (a, b) in stuck.glyphs[..=t].iter().zip(&spread.glyphs[..=s]) {
+        assert!((a.x - b.x).abs() < 0.01, "{:?} moved from {} to {}", a.rendered_char, b.x, a.x);
+    }
+    let word_end = stuck.glyphs[t + 1..].iter().map(|g| g.x - g.dx + g.adv).fold(f64::NEG_INFINITY, f64::max);
+    assert!((word_end - stuck.glyphs[t].x).abs() < 0.5, "the word ends at {word_end}, the tab starts at {}", stuck.glyphs[t].x);
 }

@@ -5280,7 +5280,7 @@ fn layout_line(
     let mut scale = vec![1.0; line.len()];
     let mut offset = 0.0;
     // A line of one word, including the last line under Justify All Lines.
-    let lone_word = justify_this && spaces.is_empty() && line.len() > seg + 1 && (!last || align == Align::FullyJustified);
+    let lone_word = justify_this && spaces.is_empty() && line.len() > seg && (!last || align == Align::FullyJustified);
     // Kashidas: in justified Arabic, the joins of words take the extra length first.
     let kashidas = if justify_this { allocate_kashidas(&line, &mut add, pp, seg, &mut extra) } else { Vec::new() };
     if (justify_this || squeeze_last) && (extra >= 0.0 || !sp.push_out_only()) {
@@ -5307,7 +5307,7 @@ fn layout_line(
                     .skip(seg)
                     .filter(|(_, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)))
                     // Spreading the letters never opens an Arabic join.
-                    .filter(|&(i, g)| !(joins_next(g.ch) && line.get(i + 1).is_some_and(|n| n.byte != g.byte && joins_prev(n.ch))))
+                    .filter(|&(i, g)| !line.get(i + 1).is_some_and(|n| n.byte != g.byte && joins(g.ch, n.ch)))
                     // Right to left, a gap goes on the last glyph of the next cluster, whose box
                     // is drawn to the left of this one: the space falls between the two letters,
                     // not after the first one at the line's right edge.
@@ -5412,6 +5412,12 @@ fn joins_prev(c: char) -> bool {
         || matches!(c as u32,
             0x0622..=0x0625 | 0x0627 | 0x0629 | 0x062F..=0x0632 | 0x0648 | 0x0671..=0x0673 | 0x0675..=0x0677 | 0x0688..=0x0699
             | 0x06C0 | 0x06C3..=0x06CB | 0x06CD | 0x06CF | 0x06D2 | 0x06D3)
+}
+
+/// Whether `a` joins `b` after it. A tatweel or a zero width joiner joins on both sides.
+fn joins(a: char, b: char) -> bool {
+    let causing = |c: char| matches!(c, '\u{0640}' | '\u{200D}');
+    (joins_next(a) || causing(a)) && (joins_prev(b) || causing(b))
 }
 
 /// Where kashidas go on a line: one join per word, after a seen or sad when there is one, else the
