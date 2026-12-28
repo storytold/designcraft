@@ -246,8 +246,9 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
 pub(crate) fn resize(d: &mut Document, fid: ItemId, to: Rect) -> bool {
     let Some(it) = d.item_mut(fid) else { return false };
     let r = it.inner_bounds();
-    // An empty Width Only frame is EPS wide, possibly rounded down. Only a flat path needs replacing.
-    if r.width() < 1e-9 || r.height() < 1e-9 {
+    // An empty Width Only frame is EPS wide, possibly rounded down. Only a flat source or target
+    // path needs replacing (avoid baking a singular zero scale into gradients or custom wrap).
+    if r.width() < 1e-9 || r.height() < 1e-9 || to.width() < 1e-9 || to.height() < 1e-9 {
         it.path = shapes::rectangle(to);
     } else {
         let xf = Affine::translate((to.x0, to.y0))

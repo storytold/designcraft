@@ -322,3 +322,46 @@ fn a_drawn_gradient_survives_an_empty_width_only_frame() {
     assert!(it.inner_bounds().width() > b.width());
     assert!((right - left - it.inner_bounds().width()).abs() < 1e-6);
 }
+
+#[test]
+fn threaded_tail_flat_target_preserves_gradients_and_custom_wrap() {
+    let mut s = session();
+    let r = s.execute("frame.create", &json!({"rect": [36.0, 36.0, 186.0, 56.0], "content": "text"})).unwrap();
+    let (a, sid) = (ItemId(r["id"].as_u64().unwrap()), StoryId(r["story"].as_u64().unwrap()));
+    let b =
+        ItemId(s.execute("frame.create", &json!({"rect": [36.0, 200.0, 186.0, 260.0], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap());
+    s.edit(|d, _| Ok(d.thread(a, b)?)).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("text.insert", &json!({"text": format!("{LONG} {LONG}")})).unwrap();
+    s.execute("object.textFrameOptions", &json!({"ids": [b.0], "autoSize": "heightOnly", "autoSizeReference": "topLeft"})).unwrap();
+    let filled = s.doc().unwrap().doc.item(b).unwrap().inner_bounds();
+    assert!(filled.height() > 20.0, "tail frame should have text: {filled:?}");
+    let orig_line = [filled.x0, filled.y0, filled.x1, filled.y1];
+    let orig_wrap = Rect::new(filled.x0, filled.y0, filled.x1, filled.center().y);
+    s.edit(|d, _| {
+        let it = d.item_mut(b).unwrap();
+        it.fill.gradient_vector = Some(orig_line);
+        it.stroke.gradient_vector = Some(orig_line);
+        it.effects.gradient_feather.vector = Some(orig_line);
+        it.levels.text.effects.gradient_feather.vector = Some(orig_line);
+        it.wrap.path = Some(Box::new(designcraft_geom::shapes::rectangle(orig_wrap)));
+        Ok(())
+    })
+    .unwrap();
+    // Emptying the story collapses the threaded tail frame to zero height; gradients and wrap must not collapse.
+    clear(&mut s, sid);
+    assert!(s.doc().unwrap().doc.item(b).unwrap().inner_bounds().height() < 1e-9);
+    // Refilling restores the tail frame height while keeping original gradient/wrap vertical geometry intact.
+    s.execute("text.insert", &json!({"text": format!("{LONG} {LONG}")})).unwrap();
+    let it = s.doc().unwrap().doc.item(b).unwrap();
+    assert!((it.inner_bounds().height() - filled.height()).abs() < 1e-6);
+    for line in
+        [it.fill.gradient_vector, it.stroke.gradient_vector, it.effects.gradient_feather.vector, it.levels.text.effects.gradient_feather.vector]
+    {
+        let [x0, y0, x1, y1] = line.unwrap();
+        assert!((x0 - orig_line[0]).abs() < 1e-6 && (y0 - orig_line[1]).abs() < 1e-6);
+        assert!((x1 - orig_line[2]).abs() < 1e-6 && (y1 - orig_line[3]).abs() < 1e-6);
+    }
+    let wb = it.wrap.path.as_ref().unwrap().bounds().unwrap();
+    assert!((wb.y0 - orig_wrap.y0).abs() < 1e-6 && (wb.y1 - orig_wrap.y1).abs() < 1e-6);
+}
