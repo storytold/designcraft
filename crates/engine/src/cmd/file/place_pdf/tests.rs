@@ -189,7 +189,7 @@ fn a_drag_with_the_cursor_fits_what_the_inset_leaves() {
     let pdf = three_pages();
     let mut s = session(1);
     place(&mut s, &pdf, json!({"pdfPages": [1, 2], "pdfPlace": "cursor", "pdfCrop": "trim", "pdfCropInset": [10, 20, 30, 40]})).unwrap();
-    let loaded = s.loaded.unwrap();
+    let loaded = s.loaded.as_ref().unwrap();
     assert_eq!(loaded.inset, [10.0, 20.0, 30.0, 40.0]);
     // 70 × 300 holds the 140 × 60 that shows at half size.
     let r = s.execute("place.drop", &json!({"x": 0, "y": 0, "rect": [0, 0, 70, 300]})).unwrap();
@@ -215,7 +215,7 @@ fn escape_skips_the_page_in_the_cursor_and_unload_all_empties_it() {
     let view = crate::ViewInfo::at_zoom(1.0);
     assert!(s.tool_key(ToolKey::Escape, Mods::default(), view).unwrap());
     assert_eq!(s.tool_id(), "placeGun", "two pages still wait");
-    let asset = s.loaded.unwrap().asset;
+    let asset = s.loaded.as_ref().unwrap().asset;
     assert_eq!(s.doc().unwrap().doc.assets[&asset].page, 1);
     let r = s.execute("place.drop", &json!({"x": 0, "y": 0})).unwrap();
     assert_eq!(placed(&s.doc().unwrap().doc, ItemId(r["id"].as_u64().unwrap())).0.page, 1);
@@ -268,6 +268,38 @@ fn with_a_frame_selected_the_first_page_fills_it_and_the_rest_wait() {
     assert_eq!(r["loaded"], 0);
     assert!(s.loaded.is_none() && s.queued.is_empty());
     assert_eq!(s.tool_id(), "selection");
+}
+
+/// Another document's assets can have the same ids: the cursor's pages are placed only in the
+/// document they were loaded in, and wait for it.
+#[test]
+fn the_pages_in_the_cursor_wait_for_their_own_document() {
+    let pdf = three_pages();
+    let mut s = session(1);
+    place(&mut s, &pdf, json!({"pdfPages": "all", "loadCursor": true})).unwrap();
+    let own = s.active_index().unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    place(&mut s, &pdf, json!({"pdfPages": "all", "x": 0, "y": 0, "pdfPlace": "pages"})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    assert!(s.execute("place.drop", &json!({"x": 0, "y": 0})).is_err());
+    assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing lands in the other document");
+    s.execute("file.activate", &json!({"index": own})).unwrap();
+    let r = s.execute("place.drop", &json!({"x": 0, "y": 0})).unwrap();
+    assert_eq!(r["loaded"], 2);
+}
+
+/// Undo frees the ids of the loaded pages for whatever is placed next: that isn't placed for them.
+#[test]
+fn an_id_reused_after_undo_is_not_the_loaded_page() {
+    let pdf = three_pages();
+    let mut s = session(1);
+    place(&mut s, &pdf, json!({"pdfPages": "all", "loadCursor": true})).unwrap();
+    let asset = s.loaded.as_ref().unwrap().asset;
+    s.execute("edit.undo", &json!({})).unwrap();
+    place(&mut s, &pdf, json!({"pdfPage": 3, "x": 0, "y": 0})).unwrap();
+    assert!(s.doc().unwrap().doc.assets.contains_key(&asset), "the id is taken again");
+    assert!(s.execute("place.drop", &json!({"x": 0, "y": 0})).is_err());
+    assert!(s.loaded.is_none() && s.queued.is_empty());
 }
 
 #[test]

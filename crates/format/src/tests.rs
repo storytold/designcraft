@@ -972,3 +972,27 @@ fn hostile_shared_asset_names_are_ignored() {
         assert!(back.assets.get(id).is_none_or(|a| a.data.is_empty()), "{id:?}");
     }
 }
+
+/// An asset given its bytes by `sharedAssets` has no entry of its own to hand on to a third,
+/// whatever order the names are read in.
+#[test]
+fn a_shared_asset_is_not_a_holder_for_another() {
+    let mut d = Document::new(&NewDocument::default());
+    let data = Arc::new(b"%PDF-1.4 x".to_vec());
+    let pages = pdf_pages(&mut d, &data, 3);
+    let bytes = save(&d).unwrap();
+    let shared = json!({pages[1].0.to_string(): pages[0].0, pages[2].0.to_string(): pages[1].0});
+    let mut z = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i).unwrap();
+        if f.name() != "meta.json" {
+            w.raw_copy_file(f).unwrap();
+        }
+    }
+    w.start_file("meta.json", zip::write::SimpleFileOptions::default()).unwrap();
+    w.write_all(json!({"version": 5, "sharedAssets": shared}).to_string().as_bytes()).unwrap();
+    let back = load(&w.finish().unwrap().into_inner()).unwrap();
+    assert_eq!(*back.assets[&pages[1]].data, *data);
+    assert!(back.assets.get(&pages[2]).is_none_or(|a| a.data.is_empty()));
+}

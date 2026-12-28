@@ -281,24 +281,35 @@ fn load_cursor(s: &mut Session, mut asset: Asset, size: (f64, f64), inset: [f64;
         asset.id = AssetId(d.alloc());
         Ok(d.add_asset(asset))
     })?;
-    load_queue(s, [crate::LoadedGraphic { asset: aid, size, inset }]);
+    load_queue(s, [(aid, size, inset)]);
     Ok(json!({"asset": aid.0, "name": name, "width": pw, "height": ph, "loaded": true}))
 }
 
-/// Loads `graphics` into the place cursor (their assets already in the document), replacing
-/// whatever it held: the first is ready to place, the rest wait their turn in order.
-pub(super) fn load_queue(s: &mut Session, graphics: impl IntoIterator<Item = crate::LoadedGraphic>) {
+/// Loads `graphics` (asset, natural size, crop inset; the assets already in the active
+/// document) into the place cursor, replacing whatever it held: the first is ready to place, the
+/// rest wait their turn in order.
+pub(super) fn load_queue(s: &mut Session, graphics: impl IntoIterator<Item = (AssetId, (f64, f64), [f64; 4])>) {
     s.set_tool("placeGun");
-    s.queued = graphics.into_iter().collect();
+    let queued = s.active().map(|st| {
+        graphics
+            .into_iter()
+            .filter_map(|(asset, size, inset)| {
+                let a = st.doc.assets.get(&asset)?;
+                Some(crate::LoadedGraphic { asset, size, inset, doc: st.uid, file: Arc::downgrade(&a.data), page: a.page })
+            })
+            .collect()
+    });
+    s.queued = queued.unwrap_or_default();
     s.loaded = s.queued.pop_front();
 }
 
-/// Moves the place cursor on to the next graphic waiting in it whose asset the document still
-/// has (undo can take them out). False when none is left: the cursor is empty.
+/// Moves the place cursor on to the next graphic waiting in it whose document still has its asset
+/// (undo can take them out, and closing the document does). False when none is left: the cursor
+/// is empty.
 fn load_next(s: &mut Session) -> bool {
     s.loaded = None;
     while let Some(next) = s.queued.pop_front() {
-        if s.doc().is_ok_and(|st| st.doc.assets.contains_key(&next.asset)) {
+        if s.loaded_asset(&next).is_some() {
             s.loaded = Some(next);
             return true;
         }
@@ -324,11 +335,15 @@ pub(super) fn place_unload(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
-    let loaded = s.loaded.ok_or_else(|| bad("place.drop", "nothing loaded in the place cursor"))?;
-    let crate::LoadedGraphic { asset: aid, size: (nw, nh), inset } = loaded;
+    let loaded = s.loaded.clone().ok_or_else(|| bad("place.drop", "nothing loaded in the place cursor"))?;
+    let crate::LoadedGraphic { asset: aid, size: (nw, nh), inset, doc, .. } = loaded;
     let [top, left, ..] = inset;
-    // Undo can remove the loaded graphic's asset.
-    if !s.doc()?.doc.assets.contains_key(&aid) {
+    // Asset ids mean nothing in another document: the cursor keeps the graphic for its own.
+    if s.doc()?.uid != doc && s.documents().iter().any(|d| d.uid == doc) {
+        return Err(bad("place.drop", "the loaded graphic belongs to another document: switch to that document to place it"));
+    }
+    // Undo can remove the loaded graphic's asset, and closing its document takes it too.
+    if s.loaded_asset(&loaded).is_none() {
         load_next(s);
         return Err(bad("place.drop", "the loaded graphic is no longer in the document"));
     }

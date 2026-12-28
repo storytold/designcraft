@@ -7,8 +7,6 @@ use designcraft_doc::{PageSide, Spread, SpreadRef};
 
 use super::place::{fill_xf, graphic, graphic_frame, load_queue, pdf_crop_param, place_unload, shown_size, target_frame, validate_placement};
 use super::{Affine, Arc, Asset, AssetId, Content, ItemId, PdfCrop, Rect, Result, Selection, Session, Value, bad, json};
-use crate::LoadedGraphic;
-
 const ID: &str = "file.place";
 
 /// Most pages one File › Place takes: each is a frame, and onto pages perhaps a page of its own.
@@ -233,8 +231,7 @@ fn into_cursor(s: &mut Session, p: &Value, assets: Vec<(Asset, (f64, f64))>, ins
         };
         Ok((ids, filled))
     })?;
-    let waiting: Vec<LoadedGraphic> =
-        ids.iter().skip(usize::from(filled.is_some())).map(|&(asset, size)| LoadedGraphic { asset, size, inset }).collect();
+    let waiting: Vec<_> = ids.iter().skip(usize::from(filled.is_some())).map(|&(asset, size)| (asset, size, inset)).collect();
     let loaded = waiting.len();
     if loaded > 0 {
         load_queue(s, waiting);

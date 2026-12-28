@@ -184,8 +184,12 @@ Y: {pct}"
     fn key(&mut self, _cx: &ToolContext, key: crate::ToolKey, _mods: Mods) -> Vec<Action> {
         match key {
             // Escape unloads the graphic in the place cursor: the next one waiting (another page
-            // of a PDF) takes its place, or with none the Selection tool comes back.
-            crate::ToolKey::Escape => vec![Action::Exec("place.unload".into(), json!({}))],
+            // of a PDF) takes its place, or with none the Selection tool comes back. A drag under
+            // way ends with it, so its release doesn't place the next one.
+            crate::ToolKey::Escape => {
+                self.start = None;
+                vec![Action::Exec("place.unload".into(), json!({}))]
+            }
             _ => vec![],
         }
     }

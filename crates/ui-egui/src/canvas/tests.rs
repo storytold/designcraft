@@ -2960,3 +2960,30 @@ fn leaving_parent_editing_for_the_left_page_of_a_spread_keeps_that_page_selected
     h.run_steps(3);
     assert_eq!(current_page(h.state()), Some(1));
 }
+
+/// Escape in the window, during a place-cursor drag with another PDF page waiting, skips the page
+/// in the cursor and ends the drag: the release places nothing.
+#[test]
+fn escape_during_a_place_drag_skips_one_page_and_places_nothing() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 3})).unwrap();
+    let pdf = app.run("file.exportPdf", json!({})).unwrap()["base64"].clone();
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.place", json!({"base64": pdf, "name": "three.pdf", "pdfPages": "all", "loadCursor": true})).unwrap();
+    let mut h = harness(app);
+    let at = screen_of(&h, 100.0, 100.0);
+    let to = at + vec2(80.0, 80.0);
+    h.hover_at(at);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    h.hover_at(to);
+    h.step();
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    let s = &h.state().session;
+    assert_eq!((s.tool_id(), s.loaded.iter().chain(&s.queued).count()), ("placeGun", 2), "one page skipped");
+    assert!(s.active().unwrap().doc.spreads.iter().all(|sp| sp.items.is_empty()), "the release places nothing");
+}

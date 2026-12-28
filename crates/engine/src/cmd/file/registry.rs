@@ -132,7 +132,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Loaded Graphic",
             [],
             None,
-            "{spread?, x, y, rect?: [x0,y0,x1,y1], frame?: id} → {id, loaded: graphics still in the place cursor (the next PDF page is ready for the next click)}",
+            "{spread?, x, y, rect?: [x0,y0,x1,y1], frame?: id} → {id, loaded: graphics still in the place cursor (the next PDF page is ready for the next click)}; only in the document the graphic was loaded in",
             has_doc,
             place_drop
         ),

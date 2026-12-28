@@ -122,8 +122,9 @@ pub struct DocState {
 #[derive(Debug)]
 pub struct FontScope(pub u32);
 
-/// A graphic loaded in the place cursor (`place.load`, File › Place with no frame to fill).
-#[derive(Clone, Copy, Debug)]
+/// A graphic loaded in the place cursor (`place.load`, File › Place with no frame to fill). It
+/// belongs to the document it was loaded in: see [`Session::loaded_asset`].
+#[derive(Clone, Debug)]
 pub struct LoadedGraphic {
     pub asset: designcraft_doc::AssetId,
     /// Natural size in points: the Image Import Options › Crop to box for a PDF page (the asset's
@@ -132,6 +133,11 @@ pub struct LoadedGraphic {
     /// How far the frame it lands in is cut into it from each side (top, left, bottom, right), in
     /// points of `size`: the custom crop of a placed PDF (`file.place {pdfCropInset}`).
     pub inset: [f64; 4],
+    /// The document it was loaded in ([`DocState::uid`]): asset ids mean nothing in another.
+    pub doc: u64,
+    /// The asset's file and page when it was loaded: undo can give its id to another.
+    file: std::sync::Weak<Vec<u8>>,
+    page: u32,
 }
 
 impl Drop for FontScope {
@@ -523,6 +529,13 @@ impl Session {
             return Some(i);
         }
         pos(s)
+    }
+
+    /// The asset of loaded graphic `g`, in the document it was loaded in, while that document is
+    /// open and still holds the same file under its id.
+    pub fn loaded_asset(&self, g: &LoadedGraphic) -> Option<&designcraft_doc::Asset> {
+        let a = self.docs.iter().find(|d| d.uid == g.doc)?.doc.assets.get(&g.asset)?;
+        (a.page == g.page && std::ptr::eq(Arc::as_ptr(&a.data), g.file.as_ptr())).then_some(a)
     }
 
     pub fn active(&self) -> Option<&DocState> {

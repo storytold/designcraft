@@ -93,20 +93,19 @@ fn required_version(doc: &Document) -> u32 {
 /// The assets whose bytes another asset's entry holds, each with that asset (the first in id
 /// order with the same bytes): the pages of a placed PDF are assets of their own sharing one file,
 /// which the file holds once. Buffers are compared by address, and by content only between files
-/// of the same length.
+/// of the same length, in an ordered map: many files of one length don't compare each with every
+/// other.
 fn shared_entries(doc: &Document) -> BTreeMap<AssetId, AssetId> {
-    let mut written: HashMap<usize, Vec<(AssetId, &Arc<Vec<u8>>)>> = HashMap::new();
+    let mut buffers: HashMap<*const Vec<u8>, AssetId> = HashMap::new();
+    let mut files: BTreeMap<(usize, &[u8]), AssetId> = BTreeMap::new();
     let mut shared = BTreeMap::new();
     for (id, a) in &doc.assets {
         if a.data.is_empty() {
             continue;
         }
-        let same_length = written.entry(a.data.len()).or_default();
-        match same_length.iter().find(|(_, data)| Arc::ptr_eq(data, &a.data) || data.as_slice() == a.data.as_slice()) {
-            Some((holder, _)) => {
-                shared.insert(*id, *holder);
-            }
-            None => same_length.push((*id, &a.data)),
+        let holder = *buffers.entry(Arc::as_ptr(&a.data)).or_insert_with(|| *files.entry((a.data.len(), a.data.as_slice())).or_insert(*id));
+        if holder != *id {
+            shared.insert(*id, holder);
         }
     }
     shared
@@ -278,13 +277,19 @@ fn load_zip(bytes: &[u8]) -> Result<Document, FormatError> {
             Arc::make_mut(a).data = data;
         }
     }
-    // Assets whose bytes another's entry holds (version 5). One pass, from assets that have their
-    // bytes: a name that is no asset, or one without bytes, leaves the asset as it is.
+    // Assets whose bytes another's entry holds (version 5). Every holder's bytes are taken before
+    // any are handed on, so only an asset with an entry of its own holds them: a name that is no
+    // asset, or one without an entry, leaves the asset as it is.
     if let Some(shared) = meta.as_ref().and_then(|m| m.get("sharedAssets")).and_then(Value::as_object) {
-        for (id, holder) in shared {
-            let (Ok(id), Some(holder)) = (id.parse::<u64>(), holder.as_u64()) else { continue };
-            let Some(data) = doc.assets.get(&AssetId(holder)).map(|a| a.data.clone()).filter(|d| !d.is_empty()) else { continue };
-            if let Some(a) = doc.assets.get_mut(&AssetId(id)).filter(|a| a.data.is_empty()) {
+        let held: Vec<(AssetId, Arc<Vec<u8>>)> = shared
+            .iter()
+            .filter_map(|(id, holder)| {
+                let data = doc.assets.get(&AssetId(holder.as_u64()?)).map(|a| a.data.clone()).filter(|d| !d.is_empty())?;
+                Some((AssetId(id.parse().ok()?), data))
+            })
+            .collect();
+        for (id, data) in held {
+            if let Some(a) = doc.assets.get_mut(&id).filter(|a| a.data.is_empty()) {
                 Arc::make_mut(a).data = data;
             }
         }

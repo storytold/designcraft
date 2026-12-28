@@ -393,7 +393,9 @@ const LOADED_THUMB: f32 = 128.0;
 /// hanging from the pointer, with an image badge in its corner and, with more graphics loaded
 /// (the pages of a PDF), how many.
 fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2, t: &Tokens) {
-    let (Some(l), Ok(st)) = (app.session.loaded.as_ref(), app.session.doc()) else { return };
+    let Some(l) = app.session.loaded.as_ref() else { return };
+    // From the document it was loaded in, which may not be the one shown.
+    let asset = app.session.loaded_asset(l);
     let [top, left, bottom, right] = l.inset;
     let (w, h) = ((l.size.0 - left - right) as f32, (l.size.1 - top - bottom) as f32);
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
@@ -401,9 +403,9 @@ fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2, t: &
     }
     let k = LOADED_THUMB / w.max(h);
     let r = Rect::from_min_size(p + vec2(2.0, 2.0), vec2(w * k, h * k));
-    if let Some(tex) = loaded_thumb_texture(painter.ctx(), &st.doc, l.asset, l.size) {
+    if let Some((a, tex)) = asset.and_then(|a| Some((a, loaded_thumb_texture(painter.ctx(), a, l.size)?))) {
         // The texture is the whole page: show the part of it that lands.
-        let [bl, bt, br, bb] = st.doc.assets.get(&l.asset).and_then(|a| a.shown_box()).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let [bl, bt, br, bb] = a.shown_box().unwrap_or([0.0, 0.0, 1.0, 1.0]);
         let (fx, fy) = ((br - bl) / l.size.0, (bb - bt) / l.size.1);
         let uv = Rect::from_min_max(pos2((bl + left * fx) as f32, (bt + top * fy) as f32), pos2((br - right * fx) as f32, (bb - bottom * fy) as f32));
         painter.image(tex.id(), r, uv, Color32::from_white_alpha(225));
@@ -430,8 +432,7 @@ fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2, t: &
 }
 
 /// The loaded graphic's thumbnail texture, cached per image data.
-fn loaded_thumb_texture(ctx: &egui::Context, doc: &Document, asset: designcraft_doc::AssetId, size: (f64, f64)) -> Option<egui::TextureHandle> {
-    let a = doc.assets.get(&asset)?;
+fn loaded_thumb_texture(ctx: &egui::Context, a: &designcraft_doc::Asset, size: (f64, f64)) -> Option<egui::TextureHandle> {
     let key = egui::Id::unique(("loaded_thumb", std::sync::Arc::as_ptr(&a.data) as usize, a.data.len(), a.page));
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
         return Some(t);

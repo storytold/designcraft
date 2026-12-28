@@ -111,7 +111,7 @@ impl Session {
             snap: view.snap,
             unit: view.unit,
             stroke_in_front: view.stroke_in_front,
-            loaded: self.loaded.map(|l| crate::cmd::shown_size(l.size, l.inset)),
+            loaded: self.loaded.as_ref().map(|l| crate::cmd::shown_size(l.size, l.inset)),
         };
         Some(f(self, &cx))
     }
