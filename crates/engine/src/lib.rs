@@ -102,6 +102,16 @@ pub struct Interaction {
     pub id: u64,
     /// A tool's gesture opened it, not a dialog's preview.
     pub tool: bool,
+    /// The selection a cancel puts back when it is not `selection`: the one at the press, which a
+    /// tool may have changed (selecting what was pressed) before its gesture began.
+    pub cancel_selection: Option<Selection>,
+}
+
+impl Interaction {
+    /// The selection a cancel restores.
+    fn cancel_selection(&self) -> &Selection {
+        self.cancel_selection.as_ref().unwrap_or(&self.selection)
+    }
 }
 
 /// Item bounds per spread (spread coordinates) that pasteboards are laid out from.
@@ -169,6 +179,8 @@ pub struct DocState {
     pub pasteboard_bounds: PasteboardBounds,
     /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
     pub pasteboard_revision: u64,
+    /// The canvas layouts last computed from this state (see [`Self::canvas_layout_for`]).
+    layouts: LayoutCache,
     /// Ephemeral print options travel with a desktop worker's document snapshot.
     #[cfg(windows)]
     staged_print_driver_settings: StagedPrintDriverSettings,
@@ -182,6 +194,51 @@ struct StagedPrintDriverSettings(Option<craft_print::DriverSettings>);
 impl std::fmt::Debug for StagedPrintDriverSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StagedPrintDriverSettings").field("configured", &self.0.is_some()).finish_non_exhaustive()
+    }
+}
+
+/// The canvas layouts of the document spreads with the hidden ones, of those without them, and of the
+/// parent spreads, each with the document and pasteboard extents it was computed from. A layout depends on nothing else, and an entry
+/// is used only while both are the same allocations: the `Weak`s keep a freed allocation from
+/// coming back at the same address, and stop `Arc::get_mut` and make `Arc::make_mut` move the value
+/// to a new allocation, so a document changed in place never matches an old entry.
+#[derive(Default)]
+struct LayoutCache(std::sync::Mutex<[Option<CachedLayout>; 3]>);
+
+struct CachedLayout {
+    doc: std::sync::Weak<Document>,
+    pasteboards: std::sync::Weak<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    layout: Arc<designcraft_tools::CanvasLayout>,
+}
+
+impl LayoutCache {
+    /// Parent spreads are never hidden, so they have one layout.
+    fn slot(parents: bool, hidden: bool) -> usize {
+        match (parents, hidden) {
+            (false, true) => 0,
+            (false, false) => 1,
+            (true, _) => 2,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, [Option<CachedLayout>; 3]> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Clone for LayoutCache {
+    fn clone(&self) -> Self {
+        let entries = self.lock();
+        let copy = |e: &Option<CachedLayout>| {
+            e.as_ref().map(|c| CachedLayout { doc: c.doc.clone(), pasteboards: c.pasteboards.clone(), layout: Arc::clone(&c.layout) })
+        };
+        LayoutCache(std::sync::Mutex::new(entries.each_ref().map(copy)))
+    }
+}
+
+impl std::fmt::Debug for LayoutCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayoutCache").finish_non_exhaustive()
     }
 }
 
@@ -277,6 +334,7 @@ impl DocState {
             page_removed_at: Arc::new(std::collections::HashMap::new()),
             pasteboard_bounds,
             pasteboard_revision: 0,
+            layouts: LayoutCache::default(),
             #[cfg(windows)]
             staged_print_driver_settings: Default::default(),
         }
@@ -284,12 +342,12 @@ impl DocState {
 
     /// Canvas layout for the currently shown spreads (document or parent) in a window, using the
     /// snapshotted pasteboard extents. [`Session::layout`] is right without a window too.
-    pub fn canvas_layout(&self) -> designcraft_tools::CanvasLayout {
+    pub fn canvas_layout(&self) -> Arc<designcraft_tools::CanvasLayout> {
         self.canvas_layout_for(self.editing_parents)
     }
 
     /// Canvas layout for either parent spreads (`parents == true`) or document spreads.
-    pub fn canvas_layout_for(&self, parents: bool) -> designcraft_tools::CanvasLayout {
+    pub fn canvas_layout_for(&self, parents: bool) -> Arc<designcraft_tools::CanvasLayout> {
         self.canvas_layout_with(parents, self.lay_out_hidden)
     }
 
@@ -300,13 +358,27 @@ impl DocState {
     }
 
     /// Canvas layout of the document spreads that aren't hidden: the ones Presentation shows.
-    pub fn canvas_layout_visible(&self) -> designcraft_tools::CanvasLayout {
+    pub fn canvas_layout_visible(&self) -> Arc<designcraft_tools::CanvasLayout> {
         self.canvas_layout_with(false, false)
     }
 
     /// Canvas layout for parent or document spreads, with the hidden document spreads or without.
-    pub fn canvas_layout_with(&self, parents: bool, hidden: bool) -> designcraft_tools::CanvasLayout {
-        designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds), hidden)
+    /// Computed once per document and pasteboard state: the canvas, rulers and panels ask for it
+    /// many times a frame, and laying out every spread of a long document each time showed in the
+    /// frame time.
+    pub fn canvas_layout_with(&self, parents: bool, hidden: bool) -> Arc<designcraft_tools::CanvasLayout> {
+        let mut entries = self.layouts.lock();
+        let entry = &mut entries[LayoutCache::slot(parents, hidden)];
+        if let Some(c) = entry
+            && std::ptr::eq(c.doc.as_ptr(), Arc::as_ptr(&self.doc))
+            && std::ptr::eq(c.pasteboards.as_ptr(), Arc::as_ptr(&self.pasteboard_bounds))
+        {
+            return Arc::clone(&c.layout);
+        }
+        let layout = Arc::new(designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds), hidden));
+        *entry =
+            Some(CachedLayout { doc: Arc::downgrade(&self.doc), pasteboards: Arc::downgrade(&self.pasteboard_bounds), layout: Arc::clone(&layout) });
+        layout
     }
 
     /// Recompute each spread's pasteboard extent from the document's committed items (called when
@@ -442,6 +514,7 @@ impl DocState {
             page_removed_at: Arc::clone(&self.page_removed_at),
             pasteboard_bounds: Arc::clone(&self.pasteboard_bounds),
             pasteboard_revision: self.pasteboard_revision,
+            layouts: self.layouts.clone(),
             #[cfg(windows)]
             staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
@@ -909,12 +982,18 @@ pub struct Session {
     pub(crate) refused_gesture: bool,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
+    /// The active document's selection (by its uid) when the pointer last went down, until the
+    /// release: a tool gesture that begins during the press cancels back to it.
+    pub(crate) press_selection: Option<(u64, Selection)>,
+    /// The document (by its uid) the tool's last gesture began in: a tool's Cancel ends the
+    /// gesture there, also when another document has become active since.
+    pub(crate) gesture_doc: Option<u64>,
     pub journal: Vec<(String, Value)>,
     /// A document read ahead of `file.open` ([`Session::stage_open`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) staged_open: Option<cmd::ReadDocument>,
     pub(crate) find_context: Option<cmd::find::FindContext>,
-    /// The objects copied last, or pasted last from another process's copy.
+    /// The objects copied last, or, with no copy made here, pasted last from another process's copy.
     pub clipboard: Option<clipboard::ClipSnapshot>,
     /// Where the objects copied last in this session came from; it tells whether `clipboard` holds that copy.
     pub(crate) clip_origin: Option<clipboard::ClipOrigin>,
@@ -947,6 +1026,9 @@ pub struct Session {
     /// Again), with the selection they were applied to and whether the last one came from a
     /// tool interaction (its previews replace each other).
     pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, bool),
+    /// The document (by its uid) whose interaction recorded the last of `transforms` while it was
+    /// live: only that document's cancel takes it back out.
+    pub(crate) transforms_doc: Option<u64>,
     /// Drag and drop text editing: the press landed in the selected text.
     pub(crate) text_drag: bool,
     /// The word, line, paragraph or story the last `text.selectAt` selected: a drag that follows a
@@ -1029,6 +1111,8 @@ impl Session {
             refused_gesture: false,
             committed_table_gesture: None,
             last_selection_tool: "selection",
+            press_selection: None,
+            gesture_doc: None,
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]
             staged_open: None,
@@ -1050,6 +1134,7 @@ impl Session {
             loaded: None,
             loaded_queue: Default::default(),
             transforms: Default::default(),
+            transforms_doc: None,
             text_drag: false,
             text_unit: None,
             typing_format: None,
@@ -1087,51 +1172,47 @@ impl Session {
     pub(crate) fn sync_user_dictionaries(&mut self) {
         let user = &self.user_dictionaries;
         for st in self.docs.iter_mut() {
-            // Identities are taken before anything is replaced: the template, the interaction's
-            // snapshot and the saved document may be one document, and stay one.
-            let saved_doc = Arc::as_ptr(&st.saved_doc);
-            // A data-merge preview's unfilled template gets them too, since ending the preview
-            // puts it back. A template that is the saved document stays the saved document.
-            let mut new_stash = None;
-            if let Some(stash) = st.preview_stash.as_mut().filter(|d| d.dictionaries.generation != user.generation) {
-                let old = Arc::as_ptr(stash);
-                Arc::make_mut(stash).dictionaries = user.clone();
-                if old == saved_doc {
-                    st.saved_doc = stash.clone();
-                    st.saved_revision = next_revision();
+            // The document, a data-merge preview's unfilled template (ending the preview puts it
+            // back) and an open interaction's snapshot (a preview or cancel puts it back) all get
+            // them. Several of these and the saved document may be one document, and stay one:
+            // each document replaced is kept here with its replacement until all are done.
+            let mut replaced: Vec<(Arc<Document>, Arc<Document>)> = Vec::new();
+            let mut replace = |held: &mut Arc<Document>| {
+                if held.dictionaries.generation == user.generation {
+                    return false;
                 }
-                new_stash = Some((old, stash.clone()));
+                let known = replaced.iter().find(|(old, _)| Arc::ptr_eq(old, held)).map(|(_, new)| new.clone());
+                let new = known.unwrap_or_else(|| {
+                    let mut doc = (**held).clone();
+                    doc.dictionaries = user.clone();
+                    let new = Arc::new(doc);
+                    replaced.push((held.clone(), new.clone()));
+                    new
+                });
+                *held = new;
+                true
+            };
+            let began_here = st.interaction.as_ref().is_some_and(|it| Arc::ptr_eq(&it.doc, &st.doc));
+            if let Some(stash) = st.preview_stash.as_mut() {
+                replace(stash);
             }
-            if st.doc.dictionaries.generation == user.generation {
-                continue;
+            if replace(&mut st.doc) {
+                st.revision = next_revision();
             }
-            let saved = !st.is_dirty();
-            // An open interaction's snapshot gets them too, else a preview or cancel brings the
-            // old ones back. A snapshot of the saved document stays the saved document, and one
-            // with no preview over it stays the current document.
-            if let Some(it) = st.interaction.as_mut() {
-                let snapshot = Arc::as_ptr(&it.doc);
-                let (snapshot_saved, current) = (snapshot == saved_doc, Arc::ptr_eq(&it.doc, &st.doc));
-                match &new_stash {
-                    Some((old, stash)) if *old == snapshot => it.doc = stash.clone(),
-                    _ => Arc::make_mut(&mut it.doc).dictionaries = user.clone(),
-                }
-                it.revision = next_revision();
-                if snapshot_saved {
-                    st.saved_doc = it.doc.clone();
-                    st.saved_revision = it.revision;
-                }
-                if current {
-                    st.doc = it.doc.clone();
-                    st.revision = it.revision;
-                    continue;
-                }
+            if let Some(it) = st.interaction.as_mut()
+                && replace(&mut it.doc)
+            {
+                it.revision = if began_here { st.revision } else { next_revision() };
             }
-            Arc::make_mut(&mut st.doc).dictionaries = user.clone();
-            st.bump_revision();
-            if saved {
-                st.saved_doc = st.doc.clone();
-                st.saved_revision = st.revision;
+            // A saved document that is none of these is left as it is: it only says that the
+            // document has changed since.
+            if let Some((_, new)) = replaced.iter().find(|(old, _)| Arc::ptr_eq(old, &st.saved_doc)) {
+                st.saved_doc = new.clone();
+                st.saved_revision = match &st.interaction {
+                    _ if Arc::ptr_eq(new, &st.doc) => st.revision,
+                    Some(it) if Arc::ptr_eq(new, &it.doc) => it.revision,
+                    _ => next_revision(),
+                };
             }
         }
     }
@@ -1413,6 +1494,19 @@ impl Session {
         {
             self.settle_selection_gesture();
         }
+        // A command that changes the document while a tool's drag is open (its own arrow-key nudge,
+        // a menu command) would run on the drag's preview with no undo step of its own, and
+        // Escape would put the drag's snapshot back over it: the drag ends first, as it would on
+        // release, and the command is a step of its own.
+        if id != "file.recovery.save"
+            && self.guard_history.is_empty()
+            && let Some(c) = spec
+            && c.undoable
+            && self.has_tool_gesture()
+            && self.check_enabled(c, id, params).is_ok()
+        {
+            self.settle_tool_gesture()?;
+        }
         self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
 
@@ -1464,8 +1558,8 @@ impl Session {
         if self.tool_id() == "freeTransform" && self.active().is_some_and(|st| st.selection.content) {
             self.free_transform_frame();
         }
-        // Most commands retain all existing success passes. The typed opt-in is used only
-        // by combined numbering: a genuine handler edit still runs EVERY pass in order,
+        // Most commands retain all existing success passes. With the typed opt-in,
+        // a genuine handler edit still runs EVERY pass in order,
         // while a true no-op cannot accidentally settle unrelated pending document work.
         let run_success_passes = match spec.success_passes {
             cmd::SuccessPasses::Always => true,
@@ -1799,6 +1893,7 @@ impl Session {
         let Some(st) = self.active() else { return };
         let sel = st.selection.items.clone();
         let live = st.interaction.is_some();
+        let uid = st.uid;
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
@@ -1819,6 +1914,7 @@ impl Session {
         }
         list.push((id.to_string(), p));
         *was_live = live;
+        self.transforms_doc = live.then_some(uid);
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {

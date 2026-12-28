@@ -64,13 +64,22 @@ fn first_table(doc: &Document, sid: StoryId) -> Option<u64> {
     doc.story(sid).and_then(|x| x.paras.iter().find_map(|p| p.table))
 }
 
-fn pair(p: &Value, many: &str, one: &str) -> Option<(usize, usize)> {
-    if let Some(a) = p.get(many).and_then(Value::as_array) {
-        let a0 = a.first()?.as_u64()? as usize;
-        let a1 = a.get(1).and_then(Value::as_u64).map_or(a0, |v| v as usize);
-        return Some((a0.min(a1), a0.max(a1)));
-    }
-    p.get(one).and_then(Value::as_u64).map(|v| (v as usize, v as usize))
+/// A `many` pair (`[a, b]`, either end first) or a `one` index as an inclusive range; `None` when
+/// both are missing or null, and an error when either is anything else. `many` wins over `one`.
+fn pair(p: &Value, many: &str, one: &str, cmd: &str) -> Result<Option<(usize, usize)>> {
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let index = |v: &Value| v.as_u64().and_then(|n| usize::try_from(n).ok());
+    let one = match given(one) {
+        None => None,
+        Some(v) => Some(index(v).ok_or_else(|| bad(cmd, format!("`{one}` must be a non-negative integer")))?),
+    };
+    let Some(v) = given(many) else { return Ok(one.map(|n| (n, n))) };
+    let ends = match v.as_array().map(Vec::as_slice) {
+        Some([a, b]) => index(a).zip(index(b)),
+        _ => None,
+    };
+    let (a, b) = ends.ok_or_else(|| bad(cmd, format!("`{many}` must be a pair [a, b] of non-negative integers")))?;
+    Ok(Some((a.min(b), a.max(b))))
 }
 
 pub(super) fn target(s: &Session, p: &Value, cmd: &str) -> Result<Tgt> {
@@ -105,11 +114,11 @@ pub(super) fn target(s: &Session, p: &Value, cmd: &str) -> Result<Tgt> {
     let t = doc.story(story).and_then(|x| x.find_table(table)).ok_or_else(|| bad(cmd, format!("no table {table}")))?;
     let (nr, nc) = (t.nrows(), t.ncols());
     let mut range = range.unwrap_or(CellRange { r0: 0, c0: 0, r1: nr - 1, c1: nc - 1 });
-    if let Some((a, b)) = pair(p, "rows", "row") {
+    if let Some((a, b)) = pair(p, "rows", "row", cmd)? {
         range.r0 = a;
         range.r1 = b;
     }
-    if let Some((a, b)) = pair(p, "cols", "col") {
+    if let Some((a, b)) = pair(p, "cols", "col", cmd)? {
         range.c0 = a;
         range.c1 = b;
     }
@@ -230,4 +239,40 @@ pub(super) fn para_direction(d: &Document, story: StoryId, cell: Option<CellAddr
     d.text_story(story, cell)
         .and_then(|st| st.paras.get(st.para_at(offset)))
         .map_or(designcraft_doc::TextDirection::LeftToRight, |pf| d.styles.resolve_para(pf).0.direction)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A malformed row or column was ignored, so the command acted on the whole table (#4769).
+    #[test]
+    fn a_malformed_row_or_column_is_refused_and_only_a_missing_one_means_all() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("frame.create", &json!({"rect": [36, 36, 336, 300], "content": "text"})).unwrap();
+        let table = s.execute("table.insert", &json!({"rows": 3, "cols": 4})).unwrap()["table"].clone();
+        let range = |p: Value| target(&s, &crate::cmd::with_param(&p, "table", table.clone()), "table.setCell").map(|g| g.range);
+        let index = [json!(-1), json!(0.5), json!("0"), json!(true), json!([0]), json!({}), json!(1e30)];
+        let pairs = [json!(1), json!("all"), json!([]), json!([0]), json!([0, 1, 2]), json!([-1, 1]), json!([0, 0.5]), json!([0, null]), json!({})];
+        for (keys, values) in [(["row", "col"], index.as_slice()), (["rows", "cols"], pairs.as_slice())] {
+            for (key, value) in keys.iter().flat_map(|k| values.iter().map(move |v| (*k, v))) {
+                let got = range(json!({key: value}));
+                assert!(matches!(got, Err(crate::EngineError::BadParams { .. })), "{key} {value}: {got:?}");
+            }
+        }
+        assert!(range(json!({"rows": [0, 1], "row": -1})).is_err(), "the one that doesn't count is checked too");
+        assert!(range(json!({"row": 3})).is_err() && range(json!({"cols": [0, 4]})).is_err(), "past the table");
+        let all = CellRange::new(0, 0, 2, 3);
+        for (p, want) in [
+            (json!({}), all),
+            (json!({"rows": null, "row": null, "cols": null, "col": null}), all),
+            (json!({"row": 1}), CellRange::new(1, 0, 1, 3)),
+            (json!({"rows": [2, 1], "row": 0, "col": 3}), CellRange::new(1, 3, 2, 3)),
+            (json!({"rows": null, "row": 2, "cols": [1, 1]}), CellRange::new(2, 1, 2, 1)),
+        ] {
+            assert_eq!(range(p.clone()).unwrap(), want, "{p}");
+        }
+    }
 }

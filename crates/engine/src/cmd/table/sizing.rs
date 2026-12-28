@@ -364,13 +364,7 @@ pub(super) fn distribute_rows(s: &mut Session, p: &Value) -> Result<Value> {
     if !p.is_object() {
         return Err(bad(ID, "parameters must be an object"));
     }
-    if let Some(rows) = p.get("rows") {
-        let valid = rows.as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|v| v.as_u64().is_some_and(|n| usize::try_from(n).is_ok())));
-        if !valid {
-            return Err(bad(ID, "rows must be two non-negative row indices"));
-        }
-    }
-    for key in ["row", "story", "table"] {
+    for key in ["story", "table"] {
         if let Some(v) = p.get(key)
             && v.as_u64().is_none_or(|n| usize::try_from(n).is_err())
         {

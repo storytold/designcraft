@@ -99,6 +99,7 @@ pub(crate) fn rename_style_of(doc: &mut Document, kind: StyleKind, from: &str, t
     if let Some(tag) = st.export_tags.remove(&key(from)) {
         st.export_tags.insert(key(to), tag);
     }
+    super::refs::one_entry_each(doc, kind, &std::iter::once((from, to)).collect(), false);
     super::refs::walk(doc, kind, from, &mut |_, r| *r = Some(to.to_string()));
     Ok(())
 }

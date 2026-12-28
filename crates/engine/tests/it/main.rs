@@ -25,6 +25,7 @@ mod find_codes;
 mod find_footnotes;
 mod find_objects;
 mod find_scope;
+mod find_tables;
 #[cfg(not(target_arch = "wasm32"))]
 mod hidden_spreads;
 mod hyperlink_cell_text;

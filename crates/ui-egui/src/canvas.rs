@@ -374,7 +374,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let doc = st.doc.clone();
     let mut layout = st.canvas_layout();
     if presenting && let Some(cur) = current_slot(app, &layout) {
-        layout.slots = layout.slots.get(cur).copied().into_iter().collect();
+        layout = std::sync::Arc::new(CanvasLayout { slots: layout.slots.get(cur).copied().into_iter().collect(), pasteboard: layout.pasteboard });
     }
     let painter = ui.painter_at(screen);
     // Preview, Bleed, Slug and Presentation are all preview modes: guides, frame edges and the
@@ -462,7 +462,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     ime_canvas_pass(app, ui.ctx(), &xf);
     if rulers {
         draw_rulers(app, ui, full, rect, &xf, &doc, &layout, &t);
-        ruler_units_menus(app, &resp, full, rect, &doc);
+        ruler_units_menus(app, ui, &resp, full, rect, &doc);
     }
     context_menu(app, ui, &resp);
     // The task bar hangs in an area of its own, shown from the drawn run only (a measuring run returned above): from a

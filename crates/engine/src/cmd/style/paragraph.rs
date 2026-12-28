@@ -883,6 +883,9 @@ pub(super) fn delete_text_style(
         let children = st.character.iter().filter(|x| x.based_on.as_deref() == Some(name));
         children.map(|x| (x.name.clone(), ParaAttrs::default(), st.char_style_attrs(&x.name))).collect()
     };
+    let kind = if para { designcraft_doc::StyleKind::Paragraph } else { designcraft_doc::StyleKind::Character };
+    // The text whose look the style gives, before it takes that look as its own.
+    let used = if differs { super::refs::stories_using(d, kind, name) } else { Default::default() };
     if keep_look {
         super::delete::unlink_text_uses(d, para, name);
     }
@@ -906,10 +909,7 @@ pub(super) fn delete_text_style(
             x.chars = ca;
         }
     }
-    // The replacement keeps its own Export Tagging.
-    st.export_tags.remove(&export_tag_key(para, name));
     // Every other use takes the replacement.
-    let kind = if para { designcraft_doc::StyleKind::Paragraph } else { designcraft_doc::StyleKind::Character };
     let mut sites = Vec::new();
     super::refs::walk(d, kind, name, &mut |site, r| {
         *r = Some(repl.to_string());
@@ -919,7 +919,7 @@ pub(super) fn delete_text_style(
     if para && d.styles.default_paragraph == designcraft_doc::NO_PARA_STYLE {
         d.styles_mut().default_paragraph = designcraft_doc::BASIC_PARAGRAPH.into();
     }
-    Ok(differs.then(|| LostLook::of(d, name, repl, &sites, &looks)).filter(|l| !l.is_empty()))
+    Ok(differs.then(|| LostLook::of(d, name, repl, &sites, &looks, &used)).filter(|l| !l.is_empty()))
 }
 
 /// What a deletion with Preserve Formatting couldn't keep: the references that hold only a style name and give text
@@ -935,19 +935,24 @@ pub(crate) struct LostLook {
     pub(crate) paragraph_settings: usize,
     pub(crate) footnote_reference: bool,
     pub(crate) footnote_marks: bool,
-    /// A table of contents' or TOC style's entry, title, page number or separator style: an update gives the
-    /// replacement's look.
+    /// The lines of a table of contents: an update rebuilds them in the replacement's look.
     pub(crate) toc: bool,
+    /// The endnote frame's text, which is rebuilt in the replacement's look.
+    pub(crate) endnotes: bool,
+    /// Text or tables from linked files: Update Link rebuilds them in the replacement's look.
+    pub(crate) linked_files: bool,
 }
 
 impl LostLook {
-    /// From the references the delete changed (`sites`) and each paragraph style's look before it (`looks`).
+    /// From the references the delete changed (`sites`), each paragraph style's look before it (`looks`) and the
+    /// stories whose text the style gave its look (`used`).
     fn of(
         d: &designcraft_doc::Document,
         style: &str,
         replacement: &str,
         sites: &[super::refs::Site],
         looks: &[(String, designcraft_doc::ParaProps)],
+        used: &std::collections::HashSet<designcraft_doc::StoryId>,
     ) -> Self {
         use super::refs::Site;
         let mut out = LostLook { style: style.into(), replacement: replacement.into(), ..Default::default() };
@@ -958,11 +963,15 @@ impl LostLook {
             .map(|(n, _)| n.clone())
             .collect();
         for site in sites {
+            // Text the style gives its look now and that is rebuilt from the setting loses the look then.
+            let rebuilt = site.rebuilds().is_some_and(|story| used.contains(&story));
             match site {
                 Site::ParaSetting => out.paragraph_settings += 1,
                 Site::FootnoteReference => out.footnote_reference = true,
                 Site::FootnoteMark => out.footnote_marks = true,
-                Site::TocFormat | Site::TocCharFormat => out.toc = true,
+                Site::TocFormat(_) => out.toc |= rebuilt,
+                Site::EndnoteFormat(_) => out.endnotes |= rebuilt,
+                Site::Link(_) => out.linked_files |= rebuilt,
                 // Counted through the paragraph styles' looks above.
                 Site::ParaStyleSetting(_) => {}
                 // Text kept its look as local formatting, and child styles theirs, before the redirect.
@@ -972,7 +981,7 @@ impl LostLook {
                 | Site::ObjectStyleParagraph(_)
                 | Site::CellStyleParagraph(_)
                 | Site::Default
-                | Site::NoteParagraph
+                | Site::FootnoteParagraph
                 | Site::TocEntry
                 | Site::RunningHeader
                 | Site::EpubSplit
@@ -984,8 +993,21 @@ impl LostLook {
         out
     }
 
+    /// What deleting table style `style` for [Basic Table] can't keep: the tables of linked spreadsheets.
+    pub(super) fn of_table(d: &mut designcraft_doc::Document, style: &str) -> Option<Self> {
+        use designcraft_doc::{BASIC_TABLE, StyleKind};
+        let look = |name: &str| designcraft_doc::TableStyle { name: String::new(), based_on: None, ..d.styles.resolve_table_style(name) };
+        if look(style) == look(BASIC_TABLE) {
+            return None;
+        }
+        let used = super::refs::stories_using(d, StyleKind::Table, style);
+        let mut sites = Vec::new();
+        super::refs::walk(d, StyleKind::Table, style, &mut |site, _| sites.push(site.clone()));
+        Some(Self::of(d, style, BASIC_TABLE, &sites, &[], &used)).filter(|l| !l.is_empty())
+    }
+
     fn is_empty(&self) -> bool {
-        self.paragraph_styles.is_empty() && self.paragraph_settings == 0 && !self.footnote_reference && !self.footnote_marks && !self.toc
+        self.places().is_empty()
     }
 
     /// The places, in English.
@@ -1002,6 +1024,12 @@ impl LostLook {
         }
         if self.toc {
             out.push("tables of contents".into());
+        }
+        if self.endnotes {
+            out.push("the endnotes".into());
+        }
+        if self.linked_files {
+            out.push("linked files".into());
         }
         out
     }

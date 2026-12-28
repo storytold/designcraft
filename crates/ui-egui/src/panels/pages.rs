@@ -18,7 +18,7 @@ pub(crate) use self::selection::{explicit_selection, follow_parent, reconcile_se
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use self::thumbs::{MAX_IN_FLIGHT, begin, ended};
 #[cfg(test)]
-use self::thumbs::{THUMB_QUIET_SECS, THUMB_REFRESHES_PER_FRAME, THUMB_RENDERS, THUMBS, ThumbClock, ThumbKey};
+use self::thumbs::{THUMB_COMPARISONS, THUMB_QUIET_SECS, THUMB_REFRESHES_PER_FRAME, THUMB_RENDERS, THUMBS, ThumbClock, ThumbKey};
 use self::thumbs::{ThumbOf, thumb};
 #[cfg(not(target_arch = "wasm32"))]
 use self::thumbs::{inline, worker};

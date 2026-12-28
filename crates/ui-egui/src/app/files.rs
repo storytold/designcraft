@@ -1940,7 +1940,7 @@ pub(crate) mod browser_import_tests {
             app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request: request.clone(), name: name.into(), bytes: png(200) });
         }
         app.drain_inbox();
-        assert_eq!(app.ui.status, "Bildimport bei geöffnetem Dialog abgebrochen");
+        assert_eq!(app.ui.status, crate::i18n::tr("de", "Image import cancelled while a dialog is open"));
         assert!(app.ui.dialog.is_some());
         assert!(app.session.loaded.is_none());
     }

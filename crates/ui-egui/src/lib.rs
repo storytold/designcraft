@@ -223,6 +223,12 @@ pub struct DesignApp {
     /// The context the dialogs' wake-up repaints, once the first frame has run.
     #[cfg(not(target_arch = "wasm32"))]
     dialog_wake: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+    /// The id of the dialog open at the last [`DesignApp::show_file_dialogs`].
+    #[cfg(not(target_arch = "wasm32"))]
+    last_dialog: Option<String>,
+    /// The frame a dialog last closed or was replaced in: native dialogs wait until its window has gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    dialog_closed_frame: Option<u64>,
     pub session: Session,
     pub ui: UiState,
     pub services: Services,
@@ -393,6 +399,9 @@ pub struct DesignApp {
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
+    /// The session's clipboards hold what a paste brought from another process, not a copy made here
+    /// ([`DesignApp::keeping_copies`]).
+    copy_from_elsewhere: bool,
     /// The last copy's rendered clipboard formats, being made on a worker thread; they are written
     /// when they arrive ([`DesignApp::poll_copy`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -459,6 +468,7 @@ pub struct DesignApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
     pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
+    pub(crate) clipboard_size_status: Option<app::clipboard::BitmapSizeStatus>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.

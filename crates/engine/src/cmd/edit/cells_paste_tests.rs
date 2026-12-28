@@ -62,6 +62,40 @@ fn tabbed_text_over_one_cell_fills_right_and_down_and_keeps_cell_formatting() {
     s.doc().unwrap().doc.check().unwrap();
 }
 
+/// #4901: Paste without Formatting put all the text into the first cell, with the cells selected or
+/// with the caret in that cell.
+#[test]
+fn paste_without_formatting_fills_each_cell() {
+    for selected in [true, false] {
+        let (mut s, sid, tid) = table(2, 2);
+        s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+        if !selected {
+            s.active_mut().unwrap().selection.cells = None;
+        }
+        s.execute("edit.pasteWithoutFormatting", &json!({"text": "a\tb\nc\td"})).unwrap();
+        assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "cells selected: {selected}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+}
+
+/// A table copied by selecting its anchor alone still fills cells when no text is given.
+#[test]
+fn a_table_copied_by_its_anchor_pastes_without_formatting_into_cells() {
+    let (mut s, sid, tid) = table(2, 2);
+    for (r, c, text) in [(0, 0, "a"), (0, 1, "b"), (1, 0, "c"), (1, 1, "d")] {
+        s.execute("table.setCell", &json!({"table": tid, "row": r, "col": c, "text": text})).unwrap();
+    }
+    let anchor = s.doc().unwrap().doc.story(sid).unwrap().table_anchor(tid).unwrap();
+    let end = anchor + designcraft_doc::TABLE_ANCHOR.len_utf8();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": anchor, "focus": end})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.setCell", &json!({"table": tid, "rows": [0, 1], "cols": [0, 1], "text": "old"})).unwrap();
+    s.execute("table.select", &json!({"table": tid, "rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("edit.pasteWithoutFormatting", &json!({})).unwrap();
+    assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]]);
+    s.doc().unwrap().doc.check().unwrap();
+}
+
 #[test]
 fn a_grid_that_does_not_fit_changes_nothing() {
     let (mut s, sid, tid) = table(3, 3);
@@ -204,6 +238,53 @@ fn a_quoted_field_with_tab_and_line_feed_stays_in_one_cell() {
     s.doc().unwrap().doc.check().unwrap();
 }
 
+/// A field is quoted only when its closing quote ends it; any other `"` is text.
+#[test]
+fn a_quote_that_opens_no_quoted_field_is_text() {
+    let cases: [(&str, &[&[&str]]); 16] = [
+        ("\"Big\" one\tA", &[&["\"Big\" one", "A"]]),
+        ("\"Small\tB\nPlain\tC", &[&["\"Small", "B"], &["Plain", "C"]]),
+        ("\"Big\" one\tA\r\n\"Small\tB\r\nPlain\tC\r\n", &[&["\"Big\" one", "A"], &["\"Small", "B"], &["Plain", "C"]]),
+        ("\"a\rb\tc\r", &[&["\"a", ""], &["b", "c"]]),
+        ("\"a\nb\"\tc", &[&["a\nb", "c"]]),
+        ("\"a\r\nb\"\r\n\"c", &[&["a\nb"], &["\"c"]]),
+        ("x\t\"a\tb\"", &[&["x", "a\tb"]]),
+        ("x\ty\"", &[&["x", "y\""]]),
+        ("x\t\"", &[&["x", "\""]]),
+        ("\"\"\tx\n", &[&["", "x"]]),
+        ("\"\"\"x\"\"\"\t\"\"\"\"", &[&["\"x\"", "\""]]),
+        ("\"\"a\t\"\"\"", &[&["\"\"a", "\"\"\""]]),
+        ("5\" pipe\tsay \"hi\"", &[&["5\" pipe", "say \"hi\""]]),
+        ("\"a \"\"b\"\"\tc\n\"d\"\te", &[&["\"a \"\"b\"\"", "c"], &["d", "e"]]),
+        ("\"é\" ü\t\"é\"", &[&["\"é\" ü", "é"]]),
+        ("\"lone\"", &[&["\"lone\""]]),
+    ];
+    for (text, want) in cases {
+        assert_eq!(cells::grid_from_text(text, 10, 10).unwrap(), want, "{text:?}");
+    }
+    // Rows and columns past the caps are not read, whatever quotes they hold.
+    let grid = cells::grid_from_text("\"a\tb\t\"c\n\"d\te\n\"f\tg\n", 2, 2).unwrap();
+    assert_eq!(grid, [["\"a", "b"], ["\"d", "e"]]);
+    // Many unclosed quotes: each field is itself.
+    let many = "\"\"\"a\t".repeat(200_000);
+    assert!(cells::grid_from_text(&many, 3, 300_000).unwrap()[0][..200_000].iter().all(|f| f == "\"\"\"a"));
+}
+
+/// The cells next to and below a field with a stray quote get their own values.
+#[test]
+fn a_stray_quote_pasted_over_cells_or_at_a_caret_in_a_cell_stays_in_its_cell() {
+    let text = "\"Big\" one\tA\r\n\"Small\tB\r\nPlain\tC\r\n";
+    for caret in [false, true] {
+        let (mut s, sid, tid) = table(3, 2);
+        if !caret {
+            select(&mut s, 0, 0);
+        }
+        s.execute("edit.paste", &json!({"text": text})).unwrap();
+        assert_eq!(texts(&tbl(&s, sid, tid)), [["\"Big\" one", "A"], ["\"Small", "B"], ["Plain", "C"]], "caret: {caret}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+}
+
 #[test]
 fn oversized_or_malformed_pastes_are_refused_without_building_the_grid() {
     let (mut s, sid, tid) = table(2, 2);
@@ -238,6 +319,24 @@ fn text_only_paste_ignores_the_html_flavour() {
     };
     assert_eq!(tables_after_paste("textOnly"), (0, true), "the plain text, no table");
     assert_eq!(tables_after_paste("formatted"), (1, false), "the HTML's table; its text is in the cells");
+}
+
+#[test]
+fn pasted_html_says_its_link_addresses_were_left_out() {
+    let paste = |html: &str| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let r = s.execute("edit.paste", &json!({"text": "see site", "html": html})).unwrap();
+        (s.doc().unwrap().doc.story(sid).unwrap().clone(), r["warnings"].to_string().contains("addresses were not imported"))
+    };
+    let (story, warned) = paste(r#"<p>see <a href="https://example.com/">site</a></p>"#);
+    assert_eq!(story.text, "see site");
+    assert!(warned, "without a table the text pastes, and the lost address is said");
+    let (story, warned) = paste(r#"<table><tr><td>see <a href="https://example.com/">site</a></td></tr></table>"#);
+    assert!(!story.tables.is_empty() && warned, "a link in a table's cell is said too");
+    assert!(!paste("<p>see site</p>").1, "nothing was lost");
 }
 
 /// Copied cells pasted at an insertion point in the story, outside every table, make a table of
@@ -501,4 +600,236 @@ fn covered_cells_of_a_copied_merge_paste_as_blanks_of_their_owner() {
     assert_eq!(landed.text.text, "", "the covered cell's leftover text stays behind");
     assert_eq!(landed.fill, owner.fill, "formatted like the copied owner");
     s.doc().unwrap().doc.check().unwrap();
+}
+
+/// `plainText` with its own text is destination formatting wherever a table is involved: the text
+/// fills cells as another app's does, not as the cells copied here, and no HTML table pastes. Text
+/// that isn't valid is refused before any cell is written.
+#[test]
+fn plain_text_pastes_no_formatting_into_or_as_a_table_and_invalid_text_pastes_nothing() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum At {
+        SelectedCell,
+        CellCaret,
+        Outside,
+    }
+    let html = "<table><tr><td>h1</td><td>h2</td></tr><tr><td>h3</td><td>h4</td></tr></table>";
+    let (rows, line) = ("a\tb\nc\td", "one line");
+    for (at, command, params, first) in [
+        (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": rows}), Some("a")),
+        (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": line, "html": html}), Some(line)),
+        (At::SelectedCell, "edit.pasteInPlace", json!({"plainText": true, "text": rows}), Some("a")),
+        (At::CellCaret, "edit.paste", json!({"plainText": true, "text": rows}), Some("a")),
+        (At::Outside, "edit.paste", json!({"plainText": true, "text": rows, "html": html}), Some("old")),
+        // No text, here and on the clipboard: the HTML beside it doesn't stand in.
+        (At::Outside, "edit.paste", json!({"plainText": true, "html": html}), None),
+        (At::SelectedCell, "edit.paste", json!({"text": 42}), None),
+        (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": null}), None),
+        (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": ""}), None),
+        (At::SelectedCell, "edit.paste", json!({"plainText": "yes", "text": rows}), None),
+        (At::SelectedCell, "edit.pasteInPlace", json!({"text": null}), None),
+    ] {
+        let (mut s, sid, tid) = table(4, 2);
+        // The same text copied here from two filled rows, which a formatted paste would bring.
+        s.execute("edit.paste", &json!({"text": rows})).unwrap();
+        s.execute("table.setCell", &json!({"rows": [0, 1], "cols": [0, 1], "fill": "[Black]"})).unwrap();
+        s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+        assert_eq!(s.execute("edit.copy", &json!({})).unwrap()["text"], rows, "the fixture's copy has the pasted text");
+        if params.get("text").is_none() {
+            s.text_clipboard = None;
+        }
+        select(&mut s, 2, 0);
+        if at != At::SelectedCell {
+            let st = s.active_mut().unwrap();
+            st.selection.cells = None;
+            if at == At::Outside {
+                st.selection.text = Some(TextSel { cell: None, ..st.selection.text.unwrap() });
+            }
+        }
+        let before = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        let result = s.execute(command, &params);
+        let case = format!("{at:?} {command} {params}: {result:?}");
+        assert_eq!(result.is_ok(), first.is_some(), "{case}");
+        let story = s.doc().unwrap().doc.story(sid).unwrap();
+        assert_eq!(story.tables.len(), 1, "no table pastes or nests: {case}");
+        assert_eq!(story.text.contains(rows), at == At::Outside && first.is_some(), "the text itself at a caret outside cells: {case}");
+        let t = tbl(&s, sid, tid);
+        assert_eq!(t.cell(2, 0).unwrap().text.text, first.unwrap_or("old"), "{case}");
+        assert!(t.cell(2, 0).unwrap().text.tables.is_empty(), "{case}");
+        assert_eq!(t.cell(2, 0).unwrap().fill, before.tables[&tid].cell(2, 0).unwrap().fill, "the cell keeps its fill: {case}");
+        if first.is_none() {
+            assert_eq!(texts(&t), texts(&before.tables[&tid]), "{case}");
+        }
+    }
+}
+
+/// Every line and paragraph separator lands in a cell, at a caret in a cell, and in a new frame as
+/// it does at a caret in a story; a vertical tab is a forced line break there.
+#[test]
+fn separators_in_outside_text_are_the_same_in_a_cell_as_in_a_story() {
+    for (outside, stored) in [
+        ("a\u{B}b", Some("a\u{2028}b")),
+        ("a\u{2028}b", Some("a\u{2028}b")),
+        ("a\u{C}b", None),
+        ("a\u{85}b", None),
+        ("a\u{2029}b", None),
+        ("a\u{B}\u{B}b\u{B}", Some("a\u{2028}\u{2028}b\u{2028}")),
+        ("a\r\nb", Some("a\nb")),
+        ("a\rb\u{B}c", Some("a\nb\u{2028}c")),
+    ] {
+        for command in ["edit.paste", "edit.pasteWithoutFormatting"] {
+            let (mut s, sid, tid) = table(2, 2);
+            let plain_text = command != "edit.paste";
+            let caret = |s: &mut Session| s.active_mut().unwrap().selection.cells = None;
+            let new_frame = |s: &mut Session| {
+                let r = s.execute("edit.paste", &json!({"plainText": plain_text, "text": outside})).unwrap();
+                let doc = &s.doc().unwrap().doc;
+                let story = doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+                doc.story(story).unwrap().text.clone()
+            };
+            // At a caret in a story without other text.
+            let r = s.execute("frame.create", &json!({"rect": [36, 520, 336, 600], "content": "text"})).unwrap();
+            let plain = StoryId(r["story"].as_u64().unwrap());
+            s.execute("text.select", &json!({"story": plain.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute(command, &json!({"text": outside})).unwrap();
+            let story = s.doc().unwrap().doc.story(plain).unwrap().text.clone();
+            if let Some(stored) = stored {
+                assert_eq!(story, stored, "{command} {outside:?}");
+            }
+            // A quoted field over the selected cells, with formatting and as plain text.
+            s.execute("table.select", &json!({"story": sid.0, "table": tid, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+            s.execute("edit.paste", &json!({"plainText": plain_text, "text": format!("\"{outside}\"\tx")})).unwrap();
+            assert_eq!(tbl(&s, sid, tid).cell(0, 0).unwrap().text.text, story, "{command} quoted {outside:?}");
+            // At a caret in an empty cell.
+            select(&mut s, 1, 0);
+            s.execute("table.clearCells", &json!({})).unwrap();
+            select(&mut s, 1, 0);
+            caret(&mut s);
+            s.execute(command, &json!({"text": outside})).unwrap();
+            assert_eq!(tbl(&s, sid, tid).cell(1, 0).unwrap().text.text, story, "{command} caret in a cell {outside:?}");
+            // With no insertion point.
+            s.execute("edit.deselectAll", &json!({})).unwrap();
+            assert_eq!(new_frame(&mut s), story, "{command} new frame {outside:?}");
+            s.doc().unwrap().doc.check().unwrap();
+        }
+    }
+}
+
+/// A header row or a footer row copied alone pastes at a caret as a body row with the look its table
+/// had there: the region style as a direct style, no alternating fill or stroke. It keeps that look
+/// through a save, through IDML, next to a row added on the body's side of it, and as a header or
+/// footer row again. Pasted over cells, the rows there keep their kinds.
+#[test]
+fn a_header_or_footer_row_copied_alone_pastes_as_a_body_row_with_its_look() {
+    use designcraft_doc::RowKind;
+    // Without `styled` the header and footer rows are on the body style alone.
+    for (row, style, fill, styled) in [(0, "Head", "[None]", true), (3, "Foot", "[None]", true), (0, "Body", "[Black]", false)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 400], "content": "text"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let made = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1, "footerRows": 1})).unwrap();
+        let tid = made["table"].as_u64().unwrap();
+        s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 3})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Head", "fill": "[None]", "insets": 9})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Foot", "fill": "[None]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+        if styled {
+            s.execute("style.table.edit", &json!({"name": "Data", "header": "Head", "footer": "Foot"})).unwrap();
+        }
+        s.execute("style.table.apply", &json!({"name": "Data", "table": tid})).unwrap();
+        s.edit(|d, _| {
+            let t = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap();
+            let paper = designcraft_doc::AltFills { first: 1, next: 1, first_color: "[Paper]".into(), ..Default::default() };
+            t.options.alt_rows = Some(paper);
+            t.options.row_strokes = Some(designcraft_doc::AltStrokes { first: 1, next: 1, ..Default::default() });
+            // Left from when it was a body row; layout ignores both on header and footer rows.
+            t.rows[row].start = designcraft_doc::StartParagraph::NextFrame;
+            t.rows[row].keep_with_next = true;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("table.setCell", &json!({"table": tid, "row": row, "col": 0, "text": "Name"})).unwrap();
+        s.execute("table.setCell", &json!({"table": tid, "row": row, "col": 1, "insets": 7})).unwrap();
+        let source = tbl(&s, sid, tid);
+        s.execute("table.select", &json!({"table": tid, "rows": [row, row], "cols": [0, 1]})).unwrap();
+        let copied = json!({"text": s.execute("edit.copy", &json!({})).unwrap()["text"]});
+        let look = |t: &Table, r: usize| {
+            let cell = |c: usize| t.cell(r, c).unwrap();
+            let drawn = |c| t.drawn_fill(r, c).map(|(name, tint)| (name.to_string(), tint));
+            [0, 1].map(|c| (cell(c).fill.clone(), cell(c).insets, cell(c).text.text.clone(), drawn(c)))
+        };
+        let want = look(&source, row);
+        assert_eq!((want[0].0.as_str(), want[1].1), (fill, [7.0; 4]), "the source row");
+
+        let r = s.execute("frame.create", &json!({"rect": [36, 420, 336, 600], "content": "text"})).unwrap();
+        let to = StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": to.0, "anchor": 0, "focus": 0})).unwrap();
+        let before = s.doc().unwrap().doc.stories.clone();
+        s.execute("edit.paste", &copied).unwrap();
+        let only = |d: &designcraft_doc::Document| (**d.story(to).unwrap().tables.values().next().unwrap()).clone();
+        let holds = |t: &Table, what: &str| {
+            assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Body], "{what}");
+            assert_eq!((t.rows[0].start, t.rows[0].keep_with_next), (designcraft_doc::StartParagraph::Anywhere, false), "{style} {what}");
+            assert_eq!(look(t, 0), want, "{style} {what}");
+            for cell in &t.cells {
+                assert_eq!((cell.style.as_str(), cell.style_direct), (style, styled), "{style} {what}");
+            }
+        };
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        holds(&only(d), "pasted at a caret");
+        holds(&only(&designcraft_format::load(&designcraft_format::save(d).unwrap()).unwrap()), "saved and opened");
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(d)).unwrap();
+        back.check().unwrap();
+        let tables = back.stories.values().flat_map(|st| st.tables.values()).filter(|t| t.nrows() == 1).collect::<Vec<_>>();
+        assert_eq!(tables.len(), 1, "one through IDML");
+        holds(tables[0], "through IDML");
+
+        // Another row on the side where the source has its body rows.
+        let pasted = only(d).id;
+        let (side, at, convert, kinds) = if row == 0 {
+            ("below", 0, "table.convertRowsToHeader", [RowKind::Header, RowKind::Body])
+        } else {
+            ("above", 1, "table.convertRowsToFooter", [RowKind::Body, RowKind::Footer])
+        };
+        s.execute("table.insertRow", &json!({"story": to.0, "table": pasted, "rows": [0, 0], "where": side})).unwrap();
+        let t = only(&s.doc().unwrap().doc);
+        assert_eq!(look(&t, at), want, "{style} beside another row");
+        assert_eq!(t.options.alt_rows.as_ref().unwrap().fill_for(1 - at, 2), Some(("[Paper]", 0.2)), "{style}: the pattern goes on with that row");
+        s.execute(convert, &json!({"story": to.0, "table": pasted, "rows": [at, at]})).unwrap();
+        let t = only(&s.doc().unwrap().doc);
+        assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), kinds, "{style}");
+        assert_eq!(look(&t, at), want, "{style} with its old kind again");
+        for _ in 0..3 {
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
+        assert_eq!(s.doc().unwrap().doc.stories, before, "undone");
+
+        s.execute("table.select", &json!({"story": sid.0, "table": tid, "rows": [1, 1], "cols": [0, 1]})).unwrap();
+        s.execute("edit.paste", &copied).unwrap();
+        let t = tbl(&s, sid, tid);
+        assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Header, RowKind::Body, RowKind::Body, RowKind::Footer]);
+        let landed = t.cell(1, 0).unwrap();
+        assert_eq!((landed.text.text.as_str(), landed.style.as_str(), landed.style_direct), ("Name", "Body", false), "the body style applies there");
+    }
+}
+
+/// Cells of a pasted HTML table take what the HTML leaves unset from the cell style [Basic Table]
+/// gives them, rather than keeping the built-in values as overrides.
+#[test]
+fn a_pasted_html_table_takes_the_basic_table_cell_style() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 8})).unwrap();
+    s.execute("style.table.edit", &json!({"name": "[Basic Table]", "body": "Body"})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": "a\tb", "html": "<table><tr><td>a</td><td>b</td></tr></table>"})).unwrap();
+    let st = s.doc().unwrap().doc.story(sid).unwrap();
+    let t = st.tables.values().next().unwrap();
+    for c in &t.cells {
+        assert_eq!((c.style.as_str(), c.fill.as_str(), c.insets), ("Body", "[Black]", [8.0; 4]));
+    }
 }

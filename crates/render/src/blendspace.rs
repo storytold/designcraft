@@ -131,6 +131,8 @@ fn same_document(old: &Document, new: &Document) -> bool {
         next_id,
         // Which ids new objects get: nothing drawn depends on it.
         id_floor: _,
+        // How the cells of a file just read say how they got their styles: it draws nothing.
+        cell_style_direct: _,
         font_scope,
         alpha_outlines,
     } = new;

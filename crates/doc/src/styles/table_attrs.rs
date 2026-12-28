@@ -154,7 +154,7 @@ fn same_tint(a: f32, b: f32) -> bool {
     same(f64::from(a), f64::from(b))
 }
 
-fn same_stroke(a: &CellStroke, b: &CellStroke) -> bool {
+pub(super) fn same_stroke(a: &CellStroke, b: &CellStroke) -> bool {
     same(a.weight, b.weight)
         && a.color == b.color
         && same_tint(a.tint, b.tint)
@@ -254,7 +254,7 @@ fn uniform_paragraph_style(cell: &Cell) -> Option<&str> {
 
 impl CellStrokeAttrs {
     /// The attributes set here, holding the values of `stroke`.
-    fn taken_from(&self, stroke: &CellStroke) -> Self {
+    pub(super) fn taken_from(&self, stroke: &CellStroke) -> Self {
         Self {
             weight: self.weight.map(|_| stroke.weight),
             color: self.color.as_ref().map(|_| stroke.color.clone()),
@@ -284,7 +284,7 @@ impl CellStrokeAttrs {
     }
 
     /// The attributes set here whose value `stroke` doesn't hold.
-    fn differing_from(&self, stroke: &CellStroke) -> Self {
+    pub(super) fn differing_from(&self, stroke: &CellStroke) -> Self {
         Self {
             weight: self.weight.filter(|&v| !same(v, stroke.weight)),
             color: self.color.clone().filter(|v| *v != stroke.color),
@@ -298,7 +298,7 @@ impl CellStrokeAttrs {
     }
 
     /// The attributes set here that `other` doesn't set.
-    fn without(&self, other: &Self) -> Self {
+    pub(super) fn without(&self, other: &Self) -> Self {
         Self {
             weight: self.weight.filter(|_| other.weight.is_none()),
             color: self.color.clone().filter(|_| other.color.is_none()),

@@ -427,13 +427,12 @@ fn is_locked(s: &Session, a: AnchoredSel) -> Result<bool> {
 /// around it. A frame anchored in a story counts the anchored items around it and the frames
 /// laying that story out, through any number of anchored hosts.
 pub(crate) fn frames_locked(d: &Document, cache: &designcraft_compose::Cache, frames: &[ItemId]) -> bool {
-    // Anchoring can't loop; the limit only bounds a damaged document.
-    const LIMIT: usize = 256;
     let locked = |it: &Item| it.hidden || it.locked || d.layer(it.layer).is_some_and(|l| !l.visible || l.locked);
     let mut todo = frames.to_vec();
     let mut seen = std::collections::HashSet::new();
     while let Some(id) = todo.pop() {
-        if seen.len() >= LIMIT || !seen.insert(id) {
+        // Each item is looked at once, so a damaged document whose anchoring loops ends too.
+        if !seen.insert(id) {
             continue;
         }
         if let Some(mut loc) = d.find(id) {
@@ -694,12 +693,16 @@ fn release(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.edit(|d, sel| {
         let mut it = obj.item.clone();
-        it.id = ItemId(d.alloc());
+        // It keeps its id, as anchored.insert keeps it, so what names the object (button actions, hyperlinks, articles,
+        // tags, captions) still does. Only an object that shares its id with another gets one of its own.
+        if d.placed_items().iter().filter(|i| i.id == it.id).count() > 1 {
+            it.id = ItemId(d.alloc());
+        }
         it.xf = xf * it.xf;
         if d.layer(it.layer).is_none() {
             it.layer = d.default_layer();
         }
-        // A text frame keeps its place in its story's thread under its new id.
+        // A text frame keeps its place in its story's thread, under a new id too.
         if let Some(st) = it.text_frame().and_then(|t| d.story_mut(t.story)) {
             match st.frames.iter_mut().find(|f| **f == obj.item.id) {
                 Some(f) => *f = it.id,
@@ -731,6 +734,28 @@ mod tests {
         let r = s.execute("frame.create", &json!({"rect": [450, 450, 474, 490]})).unwrap();
         s.execute("anchored.insert", &json!({"ids": [r["id"]], "story": sid.0, "pos": 7})).unwrap();
         (s, sid)
+    }
+
+    #[test]
+    fn a_locked_frame_counts_however_many_frames_the_story_has() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 400], "content": "text", "text": "Threaded."})).unwrap();
+        let first = ItemId(r["id"].as_u64().unwrap());
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let cache = designcraft_compose::Cache::new();
+        let mut frames = vec![first];
+        for _ in 0..300 {
+            let mut next = d.item(first).unwrap().clone();
+            next.id = ItemId(d.alloc());
+            frames.push(d.insert_item(designcraft_doc::SpreadRef::Doc(0), next, None).unwrap());
+        }
+        assert!(!frames_locked(d, &cache, &frames));
+        for at in [0, 150, 300] {
+            d.item_mut(frames[at]).unwrap().locked = true;
+            assert!(frames_locked(d, &cache, &frames), "frame {at} is locked");
+            d.item_mut(frames[at]).unwrap().locked = false;
+        }
     }
 
     #[test]

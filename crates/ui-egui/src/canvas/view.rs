@@ -85,9 +85,15 @@ pub fn current_slot(app: &DesignApp, layout: &CanvasLayout) -> Option<usize> {
 }
 
 /// Index of the slot in the middle of the view, whichever page is current: what measures the canvas
-/// as it is seen goes by it (the rulers, the zero point, a guide's readout).
+/// as it is seen goes by it (the rulers, the zero point, a guide's readout). The first one while the
+/// view has never been placed.
 pub(super) fn middle_slot(app: &DesignApp, layout: &CanvasLayout) -> Option<usize> {
-    slot_near_centre(app.view()?, app.canvas_rect?, layout)
+    let (view, rect) = (app.view()?, app.canvas_rect?);
+    if *view == View::default() {
+        // A new document's view points nowhere in particular yet: it opens on the first spread.
+        return Some(0);
+    }
+    slot_near_centre(view, rect, layout)
 }
 
 /// Where a target that still holds is in a layout.
@@ -108,7 +114,7 @@ fn held_target(app: &DesignApp, layout: &CanvasLayout) -> Option<Held> {
     let st = app.session.active()?;
     let doc = &st.doc;
     let (view, rect) = (app.view()?, app.canvas_rect?);
-    let near = layout.slots.get(slot_near_centre(view, rect, layout)?)?;
+    let near = layout.slots.get(middle_slot(app, layout)?)?;
     if let Some((sr @ SpreadRef::Parent(_), page)) = layout.selected_page(doc, &st.selection) {
         let slot = layout.slots.iter().position(|s| s.spread == sr)?;
         return Some(Held { slot, page, in_middle: near.spread == sr });
@@ -147,7 +153,7 @@ pub(crate) fn targeted_page(app: &DesignApp) -> Option<usize> {
 pub(crate) fn target_page(app: &mut DesignApp, page: designcraft_doc::PageId) {
     let Some((key, st)) = app.view_key().zip(app.session.active()) else { return };
     let layout = st.canvas_layout();
-    let near = app.view().zip(app.canvas_rect).and_then(|(v, r)| slot_near_centre(v, r, &layout)).and_then(|i| layout.slots.get(i));
+    let near = middle_slot(app, &layout).and_then(|i| layout.slots.get(i));
     let Some(centre) = near.and_then(|s| st.doc.spread(s.spread)).map(|sp| sp.id) else { return };
     app.page_targets.insert(key, crate::state::PageTarget { page, centre, kept: false });
 }

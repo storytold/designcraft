@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use crate::geom::Affine;
 use crate::{Document, Item, ItemId, Story, StoryId};
 
 /// A tag with a fixed meaning. Presets are not stored in a new document; applying one adds it
@@ -187,14 +188,16 @@ impl Document {
         let mut keyed: Vec<((usize, i64, i64), ItemId)> = Vec::new();
         for (si, sp) in self.spreads.iter().enumerate() {
             let first = self.first_page_of_spread(si);
-            for top in &sp.items {
-                top.walk(&mut |it: &Item| {
-                    if !it.xml_tag.is_empty() {
-                        let b = it.bounds();
-                        let page = first + sp.page_at_x(b.center().x).unwrap_or(0);
-                        keyed.push(((page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), it.id));
-                    }
-                });
+            // Pre-order, each item with the transform of the groups around it.
+            let mut stack: Vec<(&Item, Affine)> = sp.items.iter().rev().map(|it| (it.as_ref(), Affine::IDENTITY)).collect();
+            while let Some((it, outer)) = stack.pop() {
+                if !it.xml_tag.is_empty() {
+                    let b = it.bounds_under(outer).unwrap_or_default();
+                    let page = first + sp.page_at_x(b.center().x).unwrap_or(0);
+                    keyed.push(((page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), it.id));
+                }
+                let xf = outer * it.xf;
+                stack.extend(it.children().iter().rev().map(|c| (c.as_ref(), xf)));
             }
         }
         keyed.sort_by_key(|(k, _)| *k);

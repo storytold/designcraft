@@ -117,6 +117,10 @@ impl DesignApp {
             held_answers: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             dialog_wake,
+            #[cfg(not(target_arch = "wasm32"))]
+            last_dialog: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dialog_closed_frame: None,
             session,
             ui: UiState::default(),
             services,
@@ -210,6 +214,7 @@ impl DesignApp {
             recovery_writing: false,
             egui_ctx: None,
             in_control: false,
+            copy_from_elsewhere: false,
             #[cfg(not(target_arch = "wasm32"))]
             copying: None,
             #[cfg(target_arch = "wasm32")]
@@ -236,11 +241,13 @@ impl DesignApp {
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
             data_merge_notice: None,
+            clipboard_size_status: None,
         }
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
+        self.clipboard_size_status = None;
     }
 
     /// `status`, saying after it how many pages on hidden spreads the export or print `result` left
@@ -261,7 +268,7 @@ impl DesignApp {
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
     /// error text stays as the engine wrote it.
     pub fn status_error(&mut self, feature: &str, error: impl std::fmt::Display) {
-        self.ui.status = format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature));
+        self.status(format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature)));
     }
 
     /// Once, before the first file opens (desktop startup) or else on the first frame: load the saved colour profiles,
