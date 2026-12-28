@@ -3,6 +3,7 @@
 //! hidden spreads that are shown, and the alert when an action goes to a page of one that isn't.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use designcraft_doc::{PageId, SpreadId};
 use designcraft_engine::{Destination, DocState};
@@ -57,7 +58,7 @@ struct Source {
 impl Source {
     fn of(app: &DesignApp, st: &DocState) -> Self {
         Source {
-            doc: std::sync::Arc::as_ptr(&st.doc) as usize,
+            doc: Arc::as_ptr(&st.doc) as usize,
             revision: st.revision,
             pasteboard_revision: st.pasteboard_revision,
             editing_parents: st.editing_parents,
@@ -102,9 +103,9 @@ struct Laid {
     /// The document spreads in order.
     spreads: Vec<LaidSpread>,
     /// With the hidden spreads.
-    all: CanvasLayout,
+    all: Arc<CanvasLayout>,
     /// Without them.
-    visible: CanvasLayout,
+    visible: Arc<CanvasLayout>,
 }
 
 impl Laid {

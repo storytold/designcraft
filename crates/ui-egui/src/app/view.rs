@@ -45,7 +45,7 @@ impl DesignApp {
     }
 
     /// The spreads as the canvas in the main window lays them out.
-    pub(crate) fn main_layout(&self) -> Option<CanvasLayout> {
+    pub(crate) fn main_layout(&self) -> Option<std::sync::Arc<CanvasLayout>> {
         let st = self.session.active()?;
         Some(st.canvas_layout_with(st.editing_parents, crate::canvas::hidden::lays_out(self, self.main_view_key()?)))
     }
