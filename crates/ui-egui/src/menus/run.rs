@@ -698,8 +698,13 @@ fn open_layout_options(app: &mut DesignApp, id: &str) -> Result<Value, String> {
         let Some(target) = target else { return Err("the document has no parents".into()) };
         crate::panels::pages::open_parent_options(app, &doc, target);
     } else {
+        let page = match crate::canvas::current_page(app) {
+            Some(page) => page,
+            None if !st.editing_parents => 0,
+            None => return Err("select a document page".into()),
+        };
         let layouts = doc.layouts();
-        let k = crate::panels::pages::layout_index(&layouts, crate::canvas::current_page(app).unwrap_or(0));
+        let k = crate::panels::pages::layout_index(&layouts, page);
         crate::panels::pages::open_layout_options(app, &doc, &layouts, k);
     }
     Ok(Value::Null)

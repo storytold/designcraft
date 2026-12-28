@@ -346,9 +346,9 @@ pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) ->
     }
     app.install_clipboard_guard(ctx);
     let was = std::mem::replace(&mut app.in_control, true);
-    let selections = crate::canvas::hidden::before_command(app);
+    let selections = crate::canvas::hidden::Before::of(app);
     let out = handle_request(app, ctx, req);
-    crate::canvas::hidden::note_automated(app, selections);
+    crate::canvas::hidden::note_automated(app, &selections);
     app.in_control = was;
     out
 }

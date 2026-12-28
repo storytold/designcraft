@@ -171,9 +171,11 @@ fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         });
     });
     let item = chosen?;
-    if app.run("selection.set", json!({"ids": [item]})).is_ok() {
-        let _ = app.run("view.fitSelection", json!({}));
-    }
+    crate::canvas::hidden::action(app, "", |app| {
+        if app.run("selection.set", json!({"ids": [item]})).is_ok() {
+            let _ = app.run("view.fitSelection", json!({}));
+        }
+    });
     Some(false)
 }
 

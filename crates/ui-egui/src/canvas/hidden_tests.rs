@@ -1,5 +1,6 @@
 //! Hidden spreads in a window: the canvas, the steps, Presentation and the alert.
 
+use designcraft_doc::ItemId;
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable as _};
 
@@ -246,106 +247,208 @@ fn frame(app: &mut DesignApp, si: usize, text: &str) -> u64 {
     made["id"].as_u64().unwrap()
 }
 
-/// A search or a panel selects what it goes to. When that is on a hidden spread and the alert is closed without an answer,
-/// what was selected before is again, Delete can't reach what nobody sees, and the next search goes on from there.
+/// Pages 1 | 2-3 | 4-5 | 6-7 | 8 with 4-5 hidden: a selected shape and another one in sight, and the word "needle" on the
+/// hidden spread, on spread 3 and in a table on the hidden spread.
+struct Scene {
+    h: Harness<'static, DesignApp>,
+    shape: ItemId,
+    hidden: ItemId,
+    later: ItemId,
+    /// Go to Row as it opens for the table.
+    row: crate::dialogs::Dialog,
+}
+
+fn scene() -> Scene {
+    let mut h = zoomed_out(8);
+    let app = h.state_mut();
+    let mut square = |x: f64| ItemId(app.run("frame.create", json!({"spread": 0, "rect": [x, 100, x + 50.0, 150]})).unwrap()["id"].as_u64().unwrap());
+    let (other, shape) = (square(100.0), square(200.0));
+    let (hidden, later) = (ItemId(frame(app, 2, "a needle")), ItemId(frame(app, 3, "a needle")));
+    let table = app.run("frame.create", json!({"spread": 2, "rect": [100, 400, 300, 600], "content": "text", "text": ""})).unwrap();
+    app.run("text.select", json!({"story": table["story"], "anchor": 0, "focus": 0})).unwrap();
+    app.run("table.insert", json!({"rows": 3, "cols": 2})).unwrap();
+    app.run("table.select", json!({"rows": [1, 1]})).unwrap();
+    crate::menus::activate(app, "table.goToRow", &Value::Null);
+    let row = app.ui.dialog.take().unwrap();
+    app.run("layout.spreadVisibility", json!({"spreads": [2], "hidden": true})).unwrap();
+    // Two selections in a row: only the last one is what an action replaces.
+    for id in [other, shape] {
+        app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    }
+    go_to_page(app, 0);
+    h.run_steps(2);
+    Scene { h, shape, hidden, later, row }
+}
+
+/// A key of the active tool, in the same pass as whatever ran before it.
+fn tool_key(app: &mut DesignApp, key: egui::Key) {
+    let view = app.view_info();
+    super::input::tool_key(app, key, egui::Modifiers::NONE, view);
+}
+
+fn has(app: &DesignApp, id: ItemId) -> bool {
+    app.session.active().unwrap().doc.item(id).is_some()
+}
+
+/// An action selects what it goes to, and that is on a hidden spread. However the alert then ends, the selection is either
+/// that, in sight, or what it was before the action, and nothing out of sight can be edited or deleted.
 #[test]
 fn what_an_action_selected_on_a_hidden_spread_goes_with_the_alert() {
-    let jumps = [("find.next", json!({"find": "needle"})), ("find.nextObject", json!({"kind": "text"})), ("preflight", json!({}))];
-    for (jump, params) in jumps {
-        for close in ["Cancel", "Escape", "Show Hidden Spreads", "Unhide Spread"] {
-            let mut h = zoomed_out(8);
-            let app = h.state_mut();
-            let shape = app.run("frame.create", json!({"spread": 0, "rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
-            let (hidden, later) = (frame(app, 2, "a needle"), frame(app, 3, "a needle"));
-            app.run("layout.spreadVisibility", json!({"spreads": [2], "hidden": true})).unwrap();
-            app.run("selection.set", json!({"ids": [shape]})).unwrap();
-            h.run_steps(2);
+    type Jump = (&'static str, fn(&mut DesignApp, &crate::dialogs::Dialog, ItemId));
+    let jumps: [Jump; 6] = [
+        ("Find Next", |app, _, _| drop(app.run("find.next", json!({"find": "needle"})).unwrap())),
+        ("Find Next (Object)", |app, _, _| drop(app.run("find.nextObject", json!({"kind": "text"})).unwrap())),
+        ("Go To Link", |app, _, hidden| {
+            let story = app.session.active().unwrap().doc.item(hidden).unwrap().text_frame().unwrap().story;
+            app.run("links.goTo", json!({"story": story.0})).unwrap();
+        }),
+        // As a Preflight row goes to its object.
+        ("Preflight", |app, _, hidden| {
+            hidden::action(app, "", |app| {
+                app.run("selection.set", json!({"ids": [hidden.0]})).unwrap();
+                go_to_page(app, 3);
+            });
+        }),
+        ("Go to Row", |app, row, _| {
+            app.ui.dialog = Some(row.clone());
+            crate::dialogs::confirm(app).unwrap();
+        }),
+        // It selects nothing: the selection has nothing to do with the alert.
+        ("Go to Page", |app, _, _| go_to_page(app, 3)),
+    ];
+    let ends = ["Cancel", "Escape", "Show Hidden Spreads", "Unhide Spread", "a tool's key", "a command", "another document"];
+    for (jump, go) in jumps {
+        for end in ends {
+            let case = format!("{jump}, then {end}");
+            let Scene { mut h, shape, hidden, later, row } = scene();
             let before = selection(h.state());
-            let act = |app: &mut DesignApp| match jump {
-                // As a Preflight row goes to its object.
-                "preflight" => {
-                    app.run("selection.set", json!({"ids": [hidden]})).unwrap();
-                    go_to_page(app, 3);
-                }
-                _ => drop(app.run(jump, params.clone()).unwrap()),
-            };
-            act(h.state_mut());
-            assert!(h.state().hidden_spreads.alert_open(), "{jump}");
+            assert_eq!(before.items, [shape], "{case}");
+            go(h.state_mut(), &row, hidden);
+            assert!(h.state().hidden_spreads.alert_open(), "{case}");
             let hit = selection(h.state());
-            assert_ne!(hit, before, "{jump}");
-            h.run_steps(3);
-            assert_eq!(selection(h.state()), hit, "{jump}: the selection waits for the answer");
-            if close == "Escape" {
-                h.key_press(egui::Key::Escape);
+            assert_eq!(hit != before, jump != "Go to Page", "{case}");
+            if !end.starts_with('a') {
                 h.run_steps(3);
-                assert!(!h.state().hidden_spreads.alert_open());
-            } else {
-                answer(&mut h, close);
+                assert_eq!(selection(h.state()), hit, "{case}: the selection waits for the answer");
             }
-            if matches!(close, "Show Hidden Spreads" | "Unhide Spread") {
-                assert_eq!((selection(h.state()), current_spread(h.state())), (hit, Some(SpreadRef::Doc(2))), "{jump}, {close}");
+            let app = h.state_mut();
+            match end {
+                "Escape" => {
+                    h.key_press(egui::Key::Escape);
+                    h.run_steps(3);
+                }
+                "a tool's key" => tool_key(app, egui::Key::ArrowDown),
+                "a command" => drop(app.run("transform.move", json!({"dx": 5, "dy": 0})).unwrap()),
+                "another document" => {
+                    app.run("file.new", json!({})).unwrap();
+                    h.run_steps(3);
+                    h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+                }
+                button => answer(&mut h, button),
+            }
+            let app = h.state_mut();
+            assert!(!app.hidden_spreads.alert_open(), "{case}");
+            if matches!(end, "Show Hidden Spreads" | "Unhide Spread") {
+                assert_eq!((selection(app), current_spread(app)), (hit, Some(SpreadRef::Doc(2))), "{case}");
                 continue;
             }
-            assert_eq!(selection(h.state()), before, "{jump}, {close}");
-            if jump != "preflight" {
-                act(h.state_mut());
-                assert!(!h.state().hidden_spreads.alert_open(), "{jump}: the next one is in sight");
-                let doc = h.state().session.active().unwrap().doc.clone();
-                let made = selection(h.state());
-                let found = made.items.first().map(|id| id.0).or_else(|| made.text.map(|t| doc.story(t.story).unwrap().frames[0].0));
-                assert_eq!(found, Some(later), "{jump}");
-                h.state_mut().run("selection.set", json!({"ids": [shape]})).unwrap();
+            assert_eq!(selection(app), before, "{case}");
+            if jump.starts_with("Find Next") && end == "Cancel" {
+                go(app, &row, hidden);
+                assert!(!app.hidden_spreads.alert_open(), "{case}: the search goes on, and the next one is in sight");
+                let made = selection(app);
+                let story = |id: ItemId| app.session.active().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+                assert!(made.items == [later] || made.text.is_some_and(|t| t.story == story(later)), "{case}");
+                app.run("selection.set", json!({"ids": [shape.0]})).unwrap();
             }
-            h.key_press(egui::Key::Delete);
-            h.run_steps(3);
-            let doc = &h.state().session.active().unwrap().doc;
-            assert!(doc.item(designcraft_doc::ItemId(hidden)).is_some(), "{jump}, {close}");
-            assert!(doc.item(designcraft_doc::ItemId(shape)).is_none(), "{jump}, {close}: Delete took what was selected");
+            tool_key(app, egui::Key::Delete);
+            assert!(has(app, hidden) && !has(app, shape), "{case}: Delete takes what is selected, and only that");
         }
     }
 }
 
-/// Whatever selects it or takes it out of sight, an object no view shows doesn't stay selected; automation can still
-/// select it.
+/// Whatever selects objects, those no view shows are not selected when it is done: the next key, which can come in the same
+/// pass, would act on them.
 #[test]
 fn objects_out_of_sight_are_not_selected() {
-    type Case = (&'static str, fn(&mut DesignApp, u64, u64));
-    let cases: [Case; 4] = [
+    type Case = (&'static str, fn(&mut DesignApp, ItemId, ItemId));
+    let cases: [Case; 5] = [
         ("Find All", |app, _, _| drop(app.run("find.objects", json!({"kind": "text"})).unwrap())),
         ("Unlock All", |app, seen, unseen| {
-            app.run("selection.set", json!({"ids": [seen, unseen]})).unwrap();
+            app.run("view.showHiddenSpreads", json!({"show": true})).unwrap();
+            app.run("selection.set", json!({"ids": [seen.0, unseen.0]})).unwrap();
             app.run("object.lock", json!({})).unwrap();
+            app.run("view.showHiddenSpreads", json!({"show": false})).unwrap();
             app.run("object.unlockAll", json!({})).unwrap();
         }),
         ("Undo", |app, seen, unseen| {
             app.run("view.showHiddenSpreads", json!({"show": true})).unwrap();
-            app.run("selection.set", json!({"ids": [seen, unseen]})).unwrap();
+            app.run("selection.set", json!({"ids": [seen.0, unseen.0]})).unwrap();
             app.run("transform.move", json!({"dx": 10, "dy": 0})).unwrap();
             app.run("view.showHiddenSpreads", json!({"show": false})).unwrap();
             app.run("edit.undo", json!({})).unwrap();
         }),
-        ("Go To Link", |app, seen, unseen| drop(app.run("selection.set", json!({"ids": [seen, unseen]})).unwrap())),
+        ("Go To Link", |app, seen, unseen| {
+            app.run("text.thread", json!({"from": seen.0, "to": unseen.0})).unwrap();
+            let story = app.session.active().unwrap().doc.item(seen).unwrap().text_frame().unwrap().story;
+            let shown = app.run("links.goTo", json!({"story": story.0})).unwrap();
+            assert_eq!(shown["ids"], json!([seen.0, unseen.0]));
+        }),
+        ("a row", |app, seen, unseen| drop(app.run("selection.set", json!({"ids": [seen.0, unseen.0]})).unwrap())),
     ];
     for (case, select) in cases {
         let mut h = with_hidden_spread(1);
-        let (seen, unseen) = (frame(h.state_mut(), 0, "seen"), frame(h.state_mut(), 2, "unseen"));
-        h.run_steps(2);
-        assert!(selection(h.state()).items.is_empty(), "made where no view shows it");
-        select(h.state_mut(), seen, unseen);
-        h.run_steps(2);
-        assert_eq!(selection(h.state()).items, [designcraft_doc::ItemId(seen)], "{case}");
-        assert!(!h.state().hidden_spreads.alert_open(), "{case}");
+        let app = h.state_mut();
+        let seen = ItemId(frame(app, 0, "seen"));
+        let unseen =
+            ItemId(app.run("frame.create", json!({"spread": 2, "rect": [100, 100, 200, 200], "content": "text"})).unwrap()["id"].as_u64().unwrap());
+        assert!(selection(app).items.is_empty(), "made where no view shows it");
+        select(app, seen, unseen);
+        assert_eq!(selection(app).items, [seen], "{case}");
+        assert!(!app.hidden_spreads.alert_open(), "{case}");
+        tool_key(app, egui::Key::Delete);
+        assert!(has(app, unseen) && !has(app, seen), "{case}");
+        app.run("selection.set", json!({"ids": [unseen.0]})).unwrap();
+        assert!(app.ui.status.contains("hidden spread"), "{case}: why a row selects nothing");
+    }
+}
 
+/// Automation can select on a hidden spread, and keeps that selection while it works elsewhere, until a person acts.
+#[test]
+fn automation_keeps_what_it_selected_on_a_hidden_spread_until_a_person_acts() {
+    let mut h = with_hidden_spread(1);
+    let unseen = ItemId(frame(h.state_mut(), 2, "unseen"));
+    h.run_steps(2);
+    let automate = |h: &mut Harness<'_, DesignApp>, id: &str, params: Value| {
         let (reply, _answers) = std::sync::mpsc::channel();
-        let request = crate::control::ControlRequest {
-            method: "engine.execute".into(),
-            params: json!({"id": "selection.set", "params": {"ids": [unseen]}}),
-            reply,
-            agent: None,
-        };
+        let request =
+            crate::control::ControlRequest { method: "engine.execute".into(), params: json!({"id": id, "params": params}), reply, agent: None };
         let ctx = h.ctx.clone();
         crate::control::handle(h.state_mut(), &ctx, &request);
         h.run_steps(2);
-        assert_eq!(selection(h.state()).items, [designcraft_doc::ItemId(unseen)], "{case}, then automation");
+    };
+    automate(&mut h, "selection.set", json!({"ids": [unseen.0]}));
+    assert_eq!(selection(h.state()).items, [unseen]);
+    automate(&mut h, "file.new", json!({}));
+    automate(&mut h, "file.activate", json!({"index": 0}));
+    assert_eq!(selection(h.state()).items, [unseen], "after work in another document");
+    tool_key(h.state_mut(), egui::Key::Delete);
+    assert!(has(h.state(), unseen) && selection(h.state()).items.is_empty(), "a person's Delete");
+}
+
+/// Find Next (Object) ends after its last hit also when that is on a hidden spread and the alert was cancelled.
+#[test]
+fn a_search_that_ends_on_a_hidden_spread_does_not_start_again() {
+    let Scene { mut h, later, .. } = scene();
+    let app = h.state_mut();
+    app.run("selection.set", json!({"ids": [later.0]})).unwrap();
+    app.run("edit.clear", json!({})).unwrap();
+    let mut found = 0;
+    for _ in 0..5 {
+        let hit = app.run("find.nextObject", json!({"kind": "text"})).unwrap();
+        assert_eq!(app.hidden_spreads.alert_open(), !hit.is_null());
+        found += usize::from(!hit.is_null());
+        hidden::cancel_alert(app);
     }
+    assert_eq!(found, 2, "the two text frames on the hidden spread, once each");
 }

@@ -29,24 +29,35 @@ pub(crate) struct HiddenSpreads {
     answering: bool,
     /// How many alerts were raised.
     raised: u64,
-    /// The selection the last command changed.
-    replaced: Option<Replaced>,
-    /// The selection an automation call made, and its document: it may reach a hidden spread.
-    automated: Option<(u64, Selection)>,
+    /// The selections from before the action being carried out ([`action`]).
+    acting: Option<Before>,
+    /// The selection automation last made in each document, by document uid: it may reach a hidden spread.
+    automated: HashMap<u64, Selection>,
 }
 
-/// A document's selection before a command and after it.
-#[derive(Clone)]
+/// A document's selection before an action and after it.
 struct Replaced {
     uid: u64,
-    /// Where the document lay before the command: an edit moves it.
+    /// Where the document lay before the action: an edit moves it.
     doc: usize,
     before: Selection,
     after: Selection,
 }
 
-/// Every document's selection as it is before a command.
+/// Every document's selection as it is before an action.
 pub(crate) struct Before(Vec<(u64, usize, Selection)>);
+
+impl Before {
+    pub(crate) fn of(app: &DesignApp) -> Self {
+        Before(app.session.documents().iter().map(|st| (st.uid, Arc::as_ptr(&st.doc) as usize, st.selection.clone())).collect())
+    }
+
+    /// What `st`'s selection replaced, if the action changed it.
+    fn replaced(&self, st: &DocState) -> Option<Replaced> {
+        let (uid, doc, before) = self.0.iter().find(|(uid, ..)| *uid == st.uid)?;
+        (*before != st.selection).then(|| Replaced { uid: *uid, doc: *doc, before: before.clone(), after: st.selection.clone() })
+    }
+}
 
 impl HiddenSpreads {
     pub(crate) fn alert_open(&self) -> bool {
@@ -216,26 +227,60 @@ pub(crate) fn settle(app: &mut DesignApp) {
     app.hidden_spreads.laid.insert(uid, new);
 }
 
-/// Between two actions, so once a pass and before each command: [`settle`], and what no view shows is deselected.
-/// Not within one: what a command selected on a hidden spread is what the alert asks about.
-pub(crate) fn settle_between(app: &mut DesignApp) {
+/// Once a pass: [`settle`], and [`deselect_unseen`] for what changed without an [`action`].
+pub(crate) fn settle_pass(app: &mut DesignApp) {
     settle(app);
-    deselect_unseen_objects(app);
+    deselect_unseen(app);
 }
 
-/// No object or guide on a spread no view of the document shows stays selected, whatever selected it
-/// or took it out of sight: the next key or command would act on it unseen. While the alert asks, the
-/// selection waits for the answer. The caret stays, since text runs on through hidden spreads.
-fn deselect_unseen_objects(app: &mut DesignApp) {
-    let Some(st) = app.session.active() else { return };
-    let automated = app.hidden_spreads.automated.as_ref().is_some_and(|(uid, made)| *uid == st.uid && *made == st.selection);
-    if shown_somewhere(app) || automated || app.in_control || app.hidden_spreads.alert.is_some() || app.hidden_spreads.answering {
-        return;
+/// Carry out one action from the window: a command, a tool's key or press, or several commands that belong together, as
+/// when a row selects its object and then goes to it. Every way for a person to act on the selection goes through here.
+/// No object no view shows is selected when it starts or when it ends, so none can be edited or deleted unseen. Within
+/// it, one may be: that is what the alert then asks about. An alert still open belongs to an earlier action and closes,
+/// as with Cancel. `id` is the command, if it is one.
+pub(crate) fn action<R>(app: &mut DesignApp, id: &str, act: impl FnOnce(&mut DesignApp) -> R) -> R {
+    if app.in_control || app.hidden_spreads.answering || app.hidden_spreads.acting.is_some() {
+        return act(app);
     }
-    let hidden = hidden_ids(&st.doc);
-    if !hidden.is_empty() {
-        app.session.deselect_on_spreads(&hidden, false);
+    cancel_alert(app);
+    settle(app);
+    // Input that automation sends through the window still acts on what automation selected.
+    if !app.control_input_frame.load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(uid) = app.session.active().map(|st| st.uid)
+    {
+        app.hidden_spreads.automated.remove(&uid);
     }
+    deselect_unseen(app);
+    app.hidden_spreads.acting = Some(Before::of(app));
+    let done = act(app);
+    app.hidden_spreads.acting = None;
+    if deselect_unseen(app) && matches!(id, "selection.set" | "selection.toggle") && app.session.active().is_some_and(|st| st.selection.is_empty()) {
+        let said = tr(&app.ui.language, UNSEEN_SAID).to_string();
+        app.status_announced(said);
+    }
+    done
+}
+
+/// Deselect the objects and guides on spreads no view of the document shows. While the alert asks, the selection waits
+/// for the answer, and what automation selected stays until a person acts in the document. The caret stays, since text
+/// runs on through hidden spreads. Returns whether the selection changed.
+fn deselect_unseen(app: &mut DesignApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let hidden = &app.hidden_spreads;
+    let asked = hidden.alert.as_ref().is_some_and(|alert| alert.uid == st.uid);
+    let automated = hidden.automated.get(&st.uid).is_some_and(|made| *made == st.selection);
+    if st.selection == Selection::default()
+        || asked
+        || automated
+        || app.in_control
+        || hidden.answering
+        || hidden.acting.is_some()
+        || shown_somewhere(app)
+    {
+        return false;
+    }
+    let (uid, unseen) = (st.uid, hidden_ids(&st.doc));
+    app.session.deselect_on_spreads(uid, &unseen, false)
 }
 
 /// Whether any of the objects `ids` is on a hidden spread that isn't shown.
@@ -253,31 +298,22 @@ fn hidden_ids(doc: &Document) -> Vec<SpreadId> {
     doc.spreads.iter().filter(|sp| sp.hidden).map(|sp| sp.id).collect()
 }
 
-/// The selections before a command from the window, for [`note_replaced`].
-pub(crate) fn before_command(app: &DesignApp) -> Before {
-    let of = |st: &DocState| (st.uid, Arc::as_ptr(&st.doc) as usize, st.selection.clone());
-    Before(app.session.documents().iter().map(of).collect())
-}
-
-/// After a command: remembers the selection it replaced, which the alert gives back if the view then
-/// doesn't go to what was selected.
-pub(crate) fn note_replaced(app: &mut DesignApp, before: Before) {
-    let Some(st) = app.session.active().filter(|_| !app.in_control) else { return };
-    let was = before.0.into_iter().find(|(uid, ..)| *uid == st.uid);
-    if let Some((uid, doc, before)) = was.filter(|(_, _, before)| *before != st.selection) {
-        app.hidden_spreads.replaced = Some(Replaced { uid, doc, before, after: st.selection.clone() });
-    }
-}
-
-/// After an automation call: the selection it made stays, also on a hidden spread.
-pub(crate) fn note_automated(app: &mut DesignApp, before: Before) {
-    let Some(st) = app.session.active() else { return };
-    if before.0.iter().all(|(uid, _, before)| *uid != st.uid || *before != st.selection) {
-        app.hidden_spreads.automated = Some((st.uid, st.selection.clone()));
-    }
+/// After an automation call: the selections it made stay, also on hidden spreads.
+pub(crate) fn note_automated(app: &mut DesignApp, before: &Before) {
+    let made: Vec<(u64, Selection)> = app
+        .session
+        .documents()
+        .iter()
+        .filter(|st| before.0.iter().all(|(uid, _, before)| *uid != st.uid || *before != st.selection))
+        .map(|st| (st.uid, st.selection.clone()))
+        .collect();
+    app.hidden_spreads.automated.extend(made);
+    let open: HashSet<u64> = app.session.documents().iter().map(|st| st.uid).collect();
+    app.hidden_spreads.automated.retain(|uid, _| open.contains(uid));
 }
 
 const HIDDEN_SAID: &str = "Spread hidden. View > Show Hidden Spreads shows it.";
+const UNSEEN_SAID: &str = "The object is on a hidden spread. View > Show Hidden Spreads shows it.";
 
 fn follow(app: &mut DesignApp, uid: u64, old: &Laid, new: &Laid) {
     let (hidden, unhidden) = (new.turned(old, true), new.turned(old, false));
@@ -417,21 +453,23 @@ pub(crate) fn show_hidden_spreads(app: &mut DesignApp, p: &Value) -> Result<Valu
         app.hidden_spreads.shown.remove(&key);
     }
     settle(app);
-    if on && app.ui.status == tr(&app.ui.language, HIDDEN_SAID) {
+    if on && [HIDDEN_SAID, UNSEEN_SAID].iter().any(|said| app.ui.status == tr(&app.ui.language, said)) {
         app.status("");
     }
     Ok(json!(on))
 }
 
-/// Deselect what is on the spreads `gone`, which the view doesn't show, the caret included. Whether
-/// anything was selected there.
-fn deselect(app: &mut DesignApp, gone: &[SpreadId]) -> bool {
-    if gone.is_empty() {
-        return false;
-    }
+/// Deselect what is on the spreads `gone`, which the view doesn't show, the caret included.
+fn deselect(app: &mut DesignApp, gone: &[SpreadId]) {
+    let Some(uid) = app.session.active().map(|st| st.uid).filter(|_| !gone.is_empty()) else { return };
+    let caret = caret_on(app, gone);
+    app.session.deselect_on_spreads(uid, gone, caret);
+}
+
+/// Whether the text selection's moving end is on one of `spreads`.
+fn caret_on(app: &mut DesignApp, spreads: &[SpreadId]) -> bool {
     let caret = caret_place(app).map(|(r, _)| r);
-    let caret = caret.zip(app.session.active()).and_then(|(r, st)| st.doc.spread(r)).is_some_and(|sp| gone.contains(&sp.id));
-    app.session.deselect_on_spreads(gone, caret)
+    caret.zip(app.session.active()).and_then(|(r, st)| st.doc.spread(r)).is_some_and(|sp| spreads.contains(&sp.id))
 }
 
 /// The spread the text selection's moving end is on, laid out or not, and that end's middle in the
@@ -519,7 +557,7 @@ pub(super) fn stops(app: &mut DesignApp, abs: usize, goal: Goal) -> bool {
     }
     let serial = app.hidden_spreads.raised.wrapping_add(1);
     let alert = app.session.active().and_then(|st| {
-        let replaced = app.hidden_spreads.replaced.clone().filter(|r| r.uid == st.uid && r.after == st.selection);
+        let replaced = app.hidden_spreads.acting.as_ref().and_then(|before| before.replaced(st));
         Some(Alert { uid: st.uid, page: st.doc.page(abs)?.id, goal, replaced, serial, announced: false, focused: false })
     });
     app.hidden_spreads.raised = serial;
@@ -621,26 +659,37 @@ fn go_on(app: &mut DesignApp, alert: &Alert, how: Reveal) {
     }
 }
 
-/// The alert closed. What the stopped action selected and the view still doesn't show is deselected; when
-/// that was all of it, the selection from before the action comes back, unless the document has changed
-/// since. Every way out of the alert ends here.
+/// The alert closed. Every way out of it ends here.
 fn end(app: &mut DesignApp, alert: &Alert) {
-    let Some(replaced) = &alert.replaced else { return };
-    let Some(st) = app.session.documents().iter().find(|st| st.uid == replaced.uid) else { return };
+    if let Some(replaced) = &alert.replaced {
+        put_back(app, alert.page, replaced);
+    }
+    deselect_unseen(app);
+}
+
+/// Deselects what the action the alert stopped, on its way to `page`, selected and the view still doesn't show. When that
+/// was all of it, the selection from before the action comes back, unless the document has changed since.
+fn put_back(app: &mut DesignApp, page: PageId, replaced: &Replaced) {
+    let uid = replaced.uid;
+    let Some(st) = app.session.documents().iter().find(|st| st.uid == uid) else { return };
     if st.selection != replaced.after {
         return;
     }
-    let before = (Arc::as_ptr(&st.doc) as usize == replaced.doc).then(|| replaced.before.clone());
-    if app.session.active().is_none_or(|st| st.uid != replaced.uid) {
-        app.session.give_back_selection(replaced.uid, before.unwrap_or_default());
-        return;
-    }
-    let hidden = app.session.active().filter(|st| !st.lay_out_hidden).map(|st| hidden_ids(&st.doc)).unwrap_or_default();
-    if deselect(app, &hidden)
-        && app.session.active().is_some_and(|st| st.selection.is_empty())
-        && let Some(before) = before
-    {
-        app.session.give_back_selection(replaced.uid, before);
+    let unchanged = Arc::as_ptr(&st.doc) as usize == replaced.doc;
+    let hidden = hidden_ids(&st.doc);
+    let caret = if app.session.active().is_some_and(|st| st.uid == uid) {
+        if app.session.active().is_some_and(|st| st.lay_out_hidden) {
+            return;
+        }
+        caret_on(app, &hidden)
+    } else {
+        // Another document became active, and the caret of this one can't be laid out: it was on the page's spread.
+        st.selection.text.is_some() && st.doc.spreads.iter().any(|sp| sp.hidden && sp.pages.iter().any(|p| p.id == page))
+    };
+    let left =
+        app.session.deselect_on_spreads(uid, &hidden, caret) && app.session.documents().iter().any(|st| st.uid == uid && st.selection.is_empty());
+    if left && unchanged {
+        app.session.give_back_selection(uid, replaced.before.clone());
     }
 }
 

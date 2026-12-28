@@ -42,6 +42,10 @@ impl DesignApp {
     }
 
     fn run_command(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
+        canvas::hidden::action(self, id, |app| app.run_in_action(id, params, clipboard_event))
+    }
+
+    fn run_in_action(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }
@@ -74,7 +78,7 @@ impl DesignApp {
                 }
                 None => Vec::new(),
             };
-            app.run_with_input(id, params, true, &dropped)
+            canvas::hidden::action(app, id, |app| app.run_with_input(id, params, true, &dropped))
         })
     }
 
@@ -90,10 +94,8 @@ impl DesignApp {
         }
         Self::ask_paste_profiles(id, &mut params, !self.in_control);
         // How the views stand before the command, for what it hides or unhides.
-        canvas::hidden::settle_between(self);
-        let selections = canvas::hidden::before_command(self);
+        canvas::hidden::settle(self);
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
-        canvas::hidden::note_replaced(self, selections);
         self.after_engine();
         if self.ask_paste_question(id, &params, &r, dropped) {
             return r;

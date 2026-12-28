@@ -84,9 +84,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 [one] => Some(*one),
                 _ => None,
             };
-            let after = found.filter(|f| f.is_current(st) && f.criteria == *p).map(|f| f.id).or(selected);
+            let found = found.filter(|f| f.is_current(st) && f.criteria == *p);
+            let after = found.as_ref().map(|f| f.id).or(selected);
             let start = after.and_then(|one| order.iter().position(|(id, _)| *id == one)).map_or(0, |k| k + 1);
             let Some(id) = order.get(start..).unwrap_or_default().iter().find_map(|(id, ok)| ok.then_some(*id)) else {
+                s.object_found = found;
                 return Ok(Value::Null);
             };
             let st = s.doc_mut()?;

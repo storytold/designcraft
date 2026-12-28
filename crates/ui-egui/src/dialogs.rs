@@ -4516,7 +4516,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             )
         }
         "ruby" => app.run("type.ruby", style_cjk::ruby_params(&d)),
-        "goToRow" => {
+        "goToRow" => crate::canvas::hidden::action(app, "", |app| {
             // The story and table belong to the document the dialog was opened for: that document
             // becomes active first, and when it has closed, nothing is selected.
             let uid = d.fields.get("uid").and_then(Value::as_u64);
@@ -4548,7 +4548,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             }
             r
-        }
+        }),
         "insertPages" => {
             let n = app.session.active().map_or(1, |st| st.doc.page_count());
             // The page the menu shows: a page past the end is the last.
