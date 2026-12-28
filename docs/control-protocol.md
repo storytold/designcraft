@@ -257,7 +257,9 @@ raises its group. These operations change only UI layout.
 `view.showHiddenSpreads {show?}` lays out the spreads `layout.spreadVisibility` hid in the current view
 too, marked as hidden (without `show`, toggles), and returns whether they show now. It is off when a
 window or document opens, is never saved and adds no undo step. While it is off, hidden spreads take no
-room on the canvas and can't be hit.
+room on the canvas and can't be hit. Automation can still select what is on them, and keeps that
+selection in each document until a person acts there: a person's command, key or press first deselects
+what no view shows.
 
 `view.goToPage {page, reveal?}` refuses a page on a hidden spread the view doesn't show, as does `ui.set`
 with `page`. `reveal: "show"` turns `view.showHiddenSpreads` on first, and `reveal: "unhide"` unhides that

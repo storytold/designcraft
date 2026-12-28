@@ -354,8 +354,14 @@ fn what_an_action_selected_on_a_hidden_spread_goes_with_the_alert() {
             }
             assert_eq!(selection(app), before, "{case}");
             if jump.starts_with("Find Next") && end == "Cancel" {
-                go(app, &row, hidden);
-                assert!(!app.hidden_spreads.alert_open(), "{case}: the search goes on, and the next one is in sight");
+                // The table's frame, the second object found, is on the hidden spread too.
+                for _ in 0..2 {
+                    go(app, &row, hidden);
+                    if !app.hidden_spreads.alert_open() {
+                        break;
+                    }
+                    hidden::cancel_alert(app);
+                }
                 let made = selection(app);
                 let story = |id: ItemId| app.session.active().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
                 assert!(made.items == [later] || made.text.is_some_and(|t| t.story == story(later)), "{case}");
