@@ -214,6 +214,7 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
         (pg.margins, pg.local_margins, pg.columns, pg.liquid) = (from.margins, from.local_margins, columns, from.liquid);
         (pg.show_parent_items, pg.show_parent_overlay, pg.transition, pg.view_rotation) =
             (from.show_parent_items, from.show_parent_overlay, from.transition, from.view_rotation);
+        pg.color_label.clone_from(&from.color_label);
         pg.overridden = from.overridden.iter().filter_map(|i| parent_items.get(i).copied()).collect();
     }
     // A page that follows its parent's margins and columns takes the ones of the parent it has here.

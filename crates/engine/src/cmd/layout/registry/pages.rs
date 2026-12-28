@@ -268,6 +268,7 @@ fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designc
         // Each copy keeps its page's own parent and page settings, as a copy to another document does.
         (pg.parent, pg.local_margins, pg.overridden) = (src.parent, src.local_margins, src.overridden.clone());
         (pg.show_parent_items, pg.show_parent_overlay) = (src.show_parent_items, src.show_parent_overlay);
+        pg.color_label.clone_from(&src.color_label);
         nsp.relayout();
     }
 }
