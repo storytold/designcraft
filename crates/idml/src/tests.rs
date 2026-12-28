@@ -8050,6 +8050,62 @@ fn a_nested_footnote_reformatted_in_indesign_keeps_its_new_formatting() {
     assert_eq!(s.notes[0].text.char_format_at(1).over.font_style.as_deref(), Some("Bold"), "with InDesign's formatting");
 }
 
+/// Images placed in nested footnotes keep their assets through IDML: an embedded image in the nested footnote comes
+/// back with the same bytes, and a linked one in the footnote around it with the same link, in the restored footnotes.
+#[test]
+fn images_in_nested_footnotes_keep_their_assets_through_idml() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, Asset, AssetData, AssetId, Content, Graphic, Item, ItemId};
+    // A 1×1 PNG, written here.
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68,
+        65, 84, 120, 156, 99, 56, 96, 144, 0, 0, 3, 4, 1, 81, 59, 38, 46, 185, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let (mut d, sid) = doc_with_nested_footnote();
+    let lid = d.default_layer();
+    let image = |d: &mut Document, name: &str, link: Option<&str>, data: AssetData| {
+        let asset = AssetId(d.alloc());
+        let asset =
+            d.add_asset(Asset { id: asset, name: name.into(), mime: "image/png".into(), link: link.map(Into::into), data, ..Default::default() });
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 12.0, 12.0)));
+        it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
+            layer_options: None,
+            asset,
+            size: (12.0, 12.0),
+            xf: designcraft_geom::Affine::IDENTITY,
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            color: None,
+        });
+        AnchoredObject::new(it, AnchorPosition::Inline { y_offset: 0.0 })
+    };
+    let embedded = image(&mut d, "dot.png", None, AssetData::embedded(PNG.to_vec()));
+    let linked = image(&mut d, "photo.png", Some("/nowhere here/photo.png"), AssetData::default());
+    let st = d.story_mut(sid).unwrap();
+    let n = std::sync::Arc::make_mut(&mut st.notes[0]);
+    // Inside the text, not first: a footnote starting with an object reads back with its separator after it.
+    n.text.insert_object(2, linked);
+    std::sync::Arc::make_mut(&mut n.text.notes[0]).text.insert_object(2, embedded);
+    d.check().unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    back.check().unwrap();
+    let s = back.stories.values().find(|s| !s.notes.is_empty()).unwrap();
+    let (outer, inner) = (&s.notes[0].text, &s.notes[0].text.notes.first().expect("restored nested").text);
+    let asset = |t: &designcraft_doc::Story| {
+        assert_eq!(t.objects.len(), 1, "{:?}", t.text);
+        &back.assets[&t.objects[0].item.graphic().expect("an image").asset]
+    };
+    let dot = asset(inner);
+    assert_eq!(dot.data.embedded_bytes().map(|b| b.as_slice()), Some(PNG), "the nested footnote's image, embedded, with its bytes");
+    let photo = asset(outer);
+    assert_eq!(photo.link.as_deref(), Some("/nowhere here/photo.png"), "the outer footnote's image, linked");
+    assert_eq!((dot.name.as_str(), photo.name.as_str()), ("dot.png", "photo.png"));
+}
+
 /// Objects in a nested footnote's text come back as the import read them: with the ids it gave them, not the ones
 /// the saved note had (which another item of the import may have).
 #[test]
