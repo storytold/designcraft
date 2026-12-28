@@ -19082,3 +19082,13 @@ fn a_ruby_group_that_overflows_is_not_closed_up_for_free() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert_eq!(all_lines(&cs)[0].range.end, group.start);
 }
+
+#[test]
+fn a_kinsoku_set_keeps_an_ascii_bracket_with_its_word_by_closing_up() {
+    // The set forbids a line to end with the bracket, though neither it nor the letter after it is CJK text: the letter
+    // that overflows is taken in like any character kinsoku holds.
+    let set = designcraft_doc::cjk::Kinsoku { name: "Test".into(), no_end: "(".into(), ..Default::default() };
+    let attrs = ParaAttrs { hyphenate: Some(false), kinsoku: Some(Some(set)), ..Default::default() };
+    let lines = lines_under_a_gap("漢漢漢漢(abcd漢漢漢漢漢漢", (12, 12), 0.0, attrs, 61.0);
+    assert!(lines[0] >= "漢漢漢漢(abcd".chars().count(), "{lines:?}");
+}

@@ -5358,7 +5358,8 @@ fn apply_desired_spacing(glyphs: &mut [Glyph], pp: &ParaProps) {
             // A kinsoku set rules where CJK text may break; Korean still breaks at spaces.
             let cjk = breaker::cjk_pair(g, next, pp.korean_char_breaks);
             let inseparable = pp.bunri_kinshi && a == b && matches!(a, '.' | '-' | '…' | '‥' | '—' | '―');
-            g.kinsoku = inseparable || cjk && !pp.kinsoku.as_ref().map_or_else(|| breaker::kinsoku_allows(a, b), |set| set.allows(a, b));
+            // The built-in rules hold for CJK text only; a set holds for whatever it lists.
+            g.kinsoku = inseparable || pp.kinsoku.as_ref().map_or_else(|| cjk && !breaker::kinsoku_allows(a, b), |set| !set.allows(a, b));
             if g.break_after != Some(false) {
                 if let Some(set) = &pp.kinsoku {
                     if !set.allows(a, b) {
