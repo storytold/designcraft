@@ -25,7 +25,7 @@ use craft_layers::ui::tree::LayerTree as _;
 use craft_ui_panels::sections::{FooterAction, FooterBar};
 use craft_ui_widgets::contract::{DragScope, Entry, Props as _, Show as _, Tracked};
 use craft_ui_widgets::display::{Shade, Text};
-use craft_ui_widgets::list::{ThumbSize, ToggleCell, TreeLeaves};
+use craft_ui_widgets::list::{ThumbSize, TreeLeaves};
 use craft_ui_widgets::menu::MenuRow;
 use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec, PaintShape, StrokeWidth};
 use craft_ui_widgets::runtime::{drag::drop_modifiers, env::Label};
@@ -274,7 +274,7 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
         commands.extend(app.layers_view.model.as_deref().into_iter().flat_map(|model| toggle_commands(model, &out.events)));
         run(app, commands);
         for event in out.events {
-            // Each event acts on what the ones before it left: a double click can arrive in the pass of its selection.
+            // Each event acts on what the ones before it left: Enter can arrive in the pass of the click that selects.
             update(app);
             let commands = apply(app, ui.ctx(), key, event, &mut names, out.list);
             run(app, commands);
@@ -1456,21 +1456,21 @@ mod framework_tests {
     }
 
     #[test]
-    fn a_double_click_within_one_pass_opens_the_layer_it_selects_out_of_several() {
-        let (app, _, _) = two_layers();
+    fn enter_in_the_pass_of_a_click_opens_the_layer_the_click_picks_out_of_several() {
+        let (app, art, _) = two_layers();
         let mut h = open(app);
-        let (art, base) = (center(&h, "Art"), center(&h, "Layer 1"));
-        click_at(&mut h, art);
-        click_holding(&mut h, base, Modifiers::SHIFT);
+        let (upper, lower) = (center(&h, "Art"), center(&h, "Layer 1"));
+        click_at(&mut h, upper);
+        click_holding(&mut h, lower, Modifiers::SHIFT);
         assert_eq!(picked_layers(&h).len(), 2);
         steps(&mut h, 12);
-        event(&mut h, Event::PointerMoved(art));
-        for pressed in [true, false, true] {
-            h.input_mut().events.push(button(art, PointerButton::Primary, pressed, Modifiers::NONE));
+        event(&mut h, Event::PointerMoved(upper));
+        for pressed in [true, false] {
+            h.input_mut().events.push(button(upper, PointerButton::Primary, pressed, Modifiers::NONE));
         }
-        event(&mut h, button(art, PointerButton::Primary, false, Modifiers::NONE));
+        event(&mut h, Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
         steps(&mut h, 3);
-        assert_eq!(picked_layers(&h).len(), 1);
+        assert_eq!(picked_layers(&h), [art]);
         assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("layerSettings"));
     }
 
