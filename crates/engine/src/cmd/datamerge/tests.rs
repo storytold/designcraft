@@ -1876,6 +1876,35 @@ fn facing_pages_multiple_records_fill_left_and_right_pages() {
     assert!(per_page.get(&2).is_some_and(|spots| !spots.is_empty()), "the right-hand page gets records: {per_page:?}");
 }
 
+#[test]
+fn merged_cross_references_point_to_their_own_records_text_anchors() {
+    for (per_page, pages) in [("single", 2), ("multiple", 1)] {
+        let mut s = Session::new();
+        new_doc(&mut s, 1);
+        select_csv(&mut s, "Name\nCedar\nBirch\n");
+        let frame = text_frame(&mut s, [36.0, 36.0, 260.0, 120.0], "<<Name>>\nSee ", None);
+        let sid = StoryId(frame["story"].as_u64().unwrap());
+        exec(&mut s, "text.select", json!({"story": sid.0, "anchor": 0, "focus": 0}));
+        let anchor = exec(&mut s, "anchor.create", json!({"name": "Intro"}));
+        let end = s.doc().unwrap().doc.story(sid).unwrap().len();
+        exec(&mut s, "text.select", json!({"story": sid.0, "anchor": end, "focus": end}));
+        exec(&mut s, "xref.insert", json!({"anchor": anchor["id"]}));
+
+        let merged = exec(&mut s, "data.merge", json!({"perPage": per_page}));
+        assert_eq!(merged["pages"], pages);
+        let doc = &s.doc().unwrap().doc;
+        let mut ids = std::collections::HashSet::new();
+        for name in ["Cedar", "Birch"] {
+            let st = doc.stories.values().find(|st| st.text.contains(name)).unwrap();
+            assert_eq!(st.anchors.len(), 1);
+            assert_eq!(st.xrefs.len(), 1);
+            let id = st.anchors[0].id;
+            assert!(ids.insert(id), "{per_page}: {name} shares a text anchor with another record");
+            assert_eq!(doc.find_anchor(st.xrefs[0].target), Some((st.id, st.anchor_pos(id).unwrap())), "{per_page}: {name}");
+        }
+    }
+}
+
 // #1522: each record's copy of an anchored object needs its own id, or the merged file won't reopen.
 #[test]
 fn merged_records_give_anchored_objects_their_own_ids() {
