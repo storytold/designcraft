@@ -150,6 +150,10 @@ mod framework {
         // Only Enter and Tab go: a click elsewhere, such as on the canvas, has a place of its own to act on. The name shown
         // goes nowhere: another page can have the same.
         let left = out.submitted || out.left_by_tab.is_some();
+        // The next keys are the document's again.
+        if out.submitted || out.escaped {
+            out.response.surrender_focus();
+        }
         let typed = out.events.committed().filter(|text| left && !text.trim().is_empty() && text.as_str() != b.current_name()).cloned();
         let button = IconButton::new(IconSpec::svg(crate::icons::id("chevron-down")))
             .id_salt("status_page_list")

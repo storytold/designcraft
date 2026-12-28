@@ -90,6 +90,7 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
         return Err(bad(ID, "`spaceBetween` is at most 14400 pt"));
     }
     let paper = booklet_paper(p, &st.doc)?;
+    let (pages, skipped) = without_hidden(ID, &st.doc, None)?;
     let mut notes = Vec::new();
     let has = |key: &str| !matches!(p.get(key), None | Some(Value::Null));
     if paper.is_none() && has("orientation") {
@@ -110,7 +111,7 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
     } else {
         (None, false)
     };
-    let opts = designcraft_pdf::BookletOptions { kind, space_between, title: None, paper };
+    let opts = designcraft_pdf::BookletOptions { kind, space_between, title: None, paper, pages };
     let r = designcraft_pdf::export_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &opts)
         .map_err(|e| EngineError::Other(e.to_string()))?;
     let mut warnings = r.warnings.clone();
@@ -121,17 +122,19 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
         if !dry_run && let Some(submit) = submit {
             submit(&r.bytes, &job).map_err(|e| bad(ID, e.to_string()))?;
         }
-        return Ok(
-            json!({"printer": job.printer, "copies": job.copies, "sheets": r.pages, "bytes": r.bytes.len(), "command": command, "warnings": warnings}),
-        );
+        let out = json!({"printer": job.printer, "copies": job.copies, "sheets": r.pages, "bytes": r.bytes.len(), "command": command, "warnings": warnings});
+        return Ok(with_skipped(out, skipped));
     }
     match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
             crate::io::write_file(path, &r.bytes).map_err(EngineError::Other)?;
-            Ok(json!({"path": path, "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings}))
+            Ok(with_skipped(json!({"path": path, "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings}), skipped))
         }
-        None => Ok(json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings})),
+        None => Ok(with_skipped(
+            json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings}),
+            skipped,
+        )),
     }
 }
 
@@ -171,11 +174,11 @@ fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f
 
 /// Whether Print Booklet's printer spread, as the writer lays it out (two pages side by side, each
 /// as wide as the widest page, with `space_between` (a negative gap is none) between them, and as
-/// tall as the tallest page), is wider than tall: the paper orientation it takes by default. With
+/// tall as the tallest page; the pages on hidden spreads left out), is wider than tall: the paper orientation it takes by default. With
 /// pages of different shapes, that size is no single page's.
 pub fn booklet_spread_is_landscape(doc: &designcraft_doc::Document, space_between: f64) -> bool {
     let (mut pw, mut ph) = (0.0f64, 0.0f64);
-    for page in doc.spreads.iter().flat_map(|s| &s.pages) {
+    for page in doc.spreads.iter().filter(|s| !s.hidden).flat_map(|s| &s.pages) {
         pw = pw.max(page.width);
         ph = ph.max(page.height);
     }

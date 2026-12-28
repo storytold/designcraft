@@ -86,3 +86,37 @@ fn epub_and_html_hold_nothing_of_a_hidden_spread() {
     assert!(shown["text"].as_str().unwrap().contains("Birch"));
     assert!(shown.get("skippedHidden").is_none());
 }
+
+/// PDF, images and the booklet: the pages of a range that a hidden spread holds are left out and counted, and a
+/// range of nothing else is refused before anything is written.
+#[test]
+fn page_exports_leave_out_the_pages_of_a_hidden_spread() {
+    let mut s = middle_hidden();
+    let pdf_pages = |r: &Value| designcraft_render::pdf_page_count(&bytes(r)).unwrap();
+    for (p, sheets, left_out) in [
+        (json!({}), 3, json!(2)),
+        (json!({"pages": "2-4"}), 1, json!(2)),
+        (json!({"pages": "4-5"}), 2, Value::Null),
+        (json!({"spreads": true}), 2, json!(2)),
+        (json!({"spreads": true, "pages": "3-4"}), 1, json!(1)),
+    ] {
+        let r = s.execute("file.exportPdf", &p).unwrap();
+        assert_eq!((pdf_pages(&r), &r["pages"], &r["skippedHidden"]), (sheets, &json!(sheets), &left_out), "PDF {p}");
+        for id in ["file.exportPng", "file.exportJpeg"] {
+            let mut p = p.clone();
+            p["ppi"] = json!(72);
+            let r = s.execute(id, &p).unwrap();
+            assert_eq!((r["images"].as_array().unwrap().len(), &r["skippedHidden"]), (sheets, &left_out), "{id} {p}");
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for id in ["file.exportPdf", "file.exportPng", "file.exportJpeg"] {
+        let file = dir.path().join("out");
+        let refused = s.execute(id, &json!({"pages": "2-3", "path": file.to_str().unwrap()})).unwrap_err().to_string();
+        assert!(refused.contains("every page of the range is on a hidden spread"), "{id}: {refused}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{id}");
+    }
+    // Three pages are padded to four, on two printer spreads; all five would take four.
+    let booklet = s.execute("file.printBooklet", &json!({})).unwrap();
+    assert_eq!((pdf_pages(&booklet), &booklet["skippedHidden"]), (2, &json!(2)));
+}

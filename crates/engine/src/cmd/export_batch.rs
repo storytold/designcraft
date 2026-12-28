@@ -274,7 +274,11 @@ pub(crate) fn layout_pages(cmd: &str, d: &designcraft_doc::Document, names: &[St
 
 /// The pages of `layouts` that are not on hidden spreads, without the layouts that leaves empty, and
 /// how many pages were left out. Refused when that leaves no page of any layout.
-fn shown_layouts(d: &designcraft_doc::Document, layouts: Vec<(String, Vec<usize>)>) -> Result<(Vec<(String, Vec<usize>)>, usize)> {
+pub(super) fn shown_layouts(
+    cmd: &str,
+    d: &designcraft_doc::Document,
+    layouts: Vec<(String, Vec<usize>)>,
+) -> Result<(Vec<(String, Vec<usize>)>, usize)> {
     let mut skipped = 0;
     let mut shown = Vec::with_capacity(layouts.len());
     for (name, pages) in layouts {
@@ -285,7 +289,7 @@ fn shown_layouts(d: &designcraft_doc::Document, layouts: Vec<(String, Vec<usize>
         }
     }
     if skipped > 0 && shown.iter().all(|(_, pages)| pages.is_empty()) {
-        return Err(bad(ID, super::export::ONLY_HIDDEN));
+        return Err(bad(cmd, super::export::ONLY_HIDDEN));
     }
     Ok((shown, skipped))
 }
@@ -347,7 +351,7 @@ struct Planned {
 /// image per page; and how many pages on hidden spreads they leave out.
 fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<(Vec<Planned>, usize)> {
     let d = &s.doc()?.doc;
-    let (groups, skipped) = shown_layouts(d, layout_pages(ID, d, &job.layouts)?)?;
+    let (groups, skipped) = shown_layouts(ID, d, layout_pages(ID, d, &job.layouts)?)?;
     if groups.iter().all(|(_, p)| p.is_empty()) {
         return Err(bad(ID, "the chosen layouts have no pages"));
     }

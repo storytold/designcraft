@@ -2094,7 +2094,7 @@ mod framework_path {
             Some(DropMark::Line { from, .. }) => from,
             other => panic!("expected a line, got {other:?}"),
         };
-        let joins = |h: &Installed| p2.max.x < line(h).x && line(h).x < p3.min.x && p2.y_range().expand(4.0).contains(line(h).y);
+        let joins = |h: &Installed| (line(h).x - spine_23.x).abs() < 1.0 && p2.y_range().expand(4.0).contains(line(h).y);
         let goes_between = |h: &Installed| line(h).y > p3.max.y;
         event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
         steps(&mut h, 2);
