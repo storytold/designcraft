@@ -276,6 +276,15 @@ pub(in crate::panels) fn clear_page_selection(app: &mut DesignApp) {
     }
 }
 
+/// Lets go of what is selected in the panel, so that it shows the current page, or the current parent, as selected
+/// ([`selected_pages`], [`follow_parent`]) and goes on doing so when another becomes the current one.
+pub(crate) fn select_current(app: &mut DesignApp) {
+    app.ui.pages_selection = None;
+    if app.session.active().is_some_and(|st| !st.editing_parents) {
+        app.ui.pages_selected_parent = None;
+    }
+}
+
 /// Pick parent `id` (None: none) of the active document in the parents list. A named parent clears the page selection, and
 /// while parents are edited it is the current one.
 pub(crate) fn select_parent(app: &mut DesignApp, id: Option<SpreadId>) {

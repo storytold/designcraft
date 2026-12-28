@@ -123,6 +123,22 @@ fn go_to_page_opens_a_parent_and_the_page_steps_then_walk_the_parents() {
     assert_eq!(current_page(h.state()), Some(2));
 }
 
+/// A press on a page takes the place of what is selected in the Pages panel, a parent too: the current page is then what
+/// the panel's commands act on.
+#[test]
+fn a_press_selects_its_page_in_the_pages_panel() {
+    use crate::panels::pages::{explicit_selection, select_parent, selected_parent};
+    let mut h = zoomed_out(8);
+    let parent = h.state().session.active().unwrap().doc.parents[0].id;
+    select_parent(h.state_mut(), Some(parent));
+    let doc = h.state().session.active().unwrap().doc.clone();
+    assert_eq!(explicit_selection(h.state(), &doc), Some(vec![]));
+    let (si, page) = page_bounds(h.state(), 3);
+    press(&mut h, si, page.center());
+    assert_eq!((selected_parent(h.state()), explicit_selection(h.state(), &doc)), (None, None));
+    assert_eq!(current_page(h.state()), Some(3));
+}
+
 /// Text pasted from another app lies on the targeted page, also when another spread is in the middle of the view.
 #[test]
 fn a_paste_lands_on_the_targeted_page_away_from_the_middle() {

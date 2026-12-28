@@ -26,18 +26,22 @@ pub fn status_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// Preflight menu, and the same refusal to run anything for a click that a longer press turns into something else.
 mod framework {
     use super::{DesignApp, json, panels};
+    use crate::canvas::PageBox;
+    use craft_behavior::{DisplayOrder, ItemSource, Selection};
     use craft_ui_widgets::bars::{Bar, BarKind};
     use craft_ui_widgets::buttons::{Button, IconButton};
-    use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+    use craft_ui_widgets::contract::{
+        Bind, CollectionEvent, Entry, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
+    };
     use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
-    use craft_ui_widgets::list::ThumbAspect;
+    use craft_ui_widgets::list::{List, ListRow, ThumbAspect};
     use craft_ui_widgets::menu::{Menu, MenuItem};
-    use craft_ui_widgets::pickers::Select;
+    use craft_ui_widgets::popover::PopupList;
     use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::runtime::env::UnitKind;
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
-    use craft_ui_widgets::text::{NumberField, NumberPick};
+    use craft_ui_widgets::text::{NumberField, NumberPick, TextField};
 
     /// Zoom percentage bounds, matching `canvas::view`'s `0.05..=40.0` clamp.
     const ZOOM_MIN_PERCENT: f64 = 5.0;
@@ -104,8 +108,76 @@ mod framework {
         Zoom(f64),
         /// Runs a page step command.
         Step(&'static str),
+        /// Goes to what was typed in the page box.
+        GoTo(String),
+        /// Goes to an entry of the page box's list.
         PageBox(usize),
         Preflight,
+    }
+
+    /// The entries of the page box's list, keyed by position.
+    struct PageNames<'a>(&'a [String]);
+
+    impl DisplayOrder<usize> for PageNames<'_> {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+
+        fn index_of(&self, key: &usize) -> Option<usize> {
+            (*key < self.0.len()).then_some(*key)
+        }
+
+        fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+            self.0.get(at).map(|name| std::borrow::Cow::Borrowed(name.as_str()))
+        }
+    }
+
+    impl ItemSource<usize> for PageNames<'_> {}
+
+    /// The page box, as InDesign's: a field with the name of the page in view, or of the parent while one is shown
+    /// ("A-Parent"), that takes the name of another, and a button with the list of the pages, then the parents.
+    fn page_box_shown(ui: &mut egui::Ui, b: &PageBox, view: Option<u64>, (label, list_label): (String, String)) -> Option<Ask> {
+        let mut field =
+            TextField::new(label, Bind::given(b.current_name().to_owned())).id_salt("status_page").select_on_focus().submits().width_chars(8);
+        if let Some(key) = view {
+            field = field.edit_target(key);
+        }
+        let out = field.show(ui);
+        // Only Enter and Tab go: a click elsewhere, such as on the canvas, has a place of its own to act on. The name shown
+        // goes nowhere: another page can have the same.
+        let left = out.submitted || out.left_by_tab.is_some();
+        let typed = out.events.committed().filter(|text| left && !text.trim().is_empty() && text.as_str() != b.current_name()).cloned();
+        let button = IconButton::new(IconSpec::svg(crate::icons::id("chevron-down")))
+            .id_salt("status_page_list")
+            .label(list_label.clone())
+            .tooltip(list_label.clone())
+            .popup(PopupKind::Listbox)
+            .show(ui)
+            .response;
+        let list = button.id.with("list");
+        let picked = PopupList::new(list_label.clone(), Bind::kept())
+            .overlay(|overlay| overlay.opened_by(&button, Trigger::Click))
+            .list(list)
+            .show(ui, |ui, _| {
+                // The list opens at the entry in view.
+                let selection = Selection::new(vec![b.current], Some(b.current), Some(b.current));
+                let shown = List::<usize>::options(list_label).id(list).selection(Bind::given(selection)).show_items(
+                    ui,
+                    &PageNames(&b.names),
+                    &mut |at, _| ListRow::new(b.names.get(*at).cloned().unwrap_or_default()).option().check(*at == b.current),
+                );
+                shown.events.into_iter().find_map(|event| match event {
+                    CollectionEvent::Activate(at) => Some(at),
+                    _ => None,
+                })
+            })
+            .inner
+            .flatten();
+        picked.map(Ask::PageBox).or(typed.map(Ask::GoTo))
     }
 
     /// A page step button beside the page box.
@@ -213,15 +285,8 @@ mod framework {
                 let [outer_start, start, end, outer_end] = &buttons;
                 asks.extend(nav(ui, outer_start));
                 asks.extend(nav(ui, start));
-                // The page box, as InDesign's: the page in view, or the parent while one is shown ("A-Parent"); its list
-                // holds the pages, then the parents. It is a select, so its accessible value is the name shown.
                 if let Some(b) = &page_box {
-                    let entries: Vec<Entry<usize>> = b.names.iter().enumerate().map(|(i, nm)| Entry::new(i, nm.clone())).collect();
-                    let picked =
-                        Select::new(tr("Page"), Bind::given(b.current), &entries).id_salt("status_page").show(ui).events.committed().copied();
-                    if let Some(i) = picked {
-                        asks.push(Ask::PageBox(i));
-                    }
+                    asks.extend(page_box_shown(ui, b, view_key, (tr("Page"), tr("Pages and parents"))));
                 }
                 asks.extend(nav(ui, end));
                 asks.extend(nav(ui, outer_end));
@@ -256,6 +321,11 @@ mod framework {
                 }
                 Ask::Step(command) => {
                     let _ = app.run(command, json!({}));
+                }
+                Ask::GoTo(text) => {
+                    if let Err(e) = crate::canvas::go_to_destination(app, &text) {
+                        app.status_announced(e);
+                    }
                 }
                 Ask::PageBox(i) => {
                     if let Some(b) = &page_box {

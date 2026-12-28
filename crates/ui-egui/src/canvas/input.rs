@@ -392,8 +392,9 @@ fn restart_caret_blink(ctx: &egui::Context, e: &egui::Event) {
     }
 }
 
-/// A new primary press over the canvas targets the page it is on, before the tool sees it, so an
-/// object is still where it is pressed. The Hand and Zoom tools only move the view.
+/// A new primary press over the canvas targets the page it is on and selects it in the Pages panel,
+/// before the tool sees it, so an object is still where it is pressed. The Hand and Zoom tools only
+/// move the view.
 fn target_press(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect: Rect, xf: &Xf) {
     let tool = app.session.tool_id();
     if !ui.input(|i| i.pointer.primary_pressed()) || !resp.hovered() || matches!(tool, "hand" | "zoom") {
@@ -403,7 +404,9 @@ fn target_press(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect:
     let Some(at) = at.filter(|p| if xf.rot == 0 { rect.contains(*p) } else { resp.rect.contains(*p) }) else { return };
     let p = xf.to_canvas(at);
     let picked = if matches!(tool, "selection" | "directSelection" | "freeTransform") { pick_at(app, p, xf.zoom).map(|(id, _)| id) } else { None };
-    super::view::target_pressed_page(app, p, picked);
+    if super::view::target_pressed_page(app, p, picked) {
+        crate::panels::pages::select_current(app);
+    }
 }
 
 /// Give an open menu priority, then handle wheel/zoom/pan, spring Zoom, guide drags and primary pointer routing.

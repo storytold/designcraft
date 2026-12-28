@@ -401,7 +401,7 @@ pub(super) fn page_entries(
     entries.push(MenuEntry::item(tr("Numbering & Section Options…"), Act::Section(abs)));
     entries.push(page_attributes(lang, doc, label_target));
     entries.push(MenuEntry::Sep);
-    entries.extend(spread_rows(app, doc, &target_spreads, (abs, si)));
+    entries.extend(spread_rows(app, doc, (&target_pages, &target_spreads), (abs, si)));
     entries.push(MenuEntry::Sep);
     entries.push(MenuEntry::item(tr("Panel Options…"), Act::PanelOptions));
     entries

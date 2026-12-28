@@ -4,7 +4,7 @@
 use craft_ui_widgets::contract::{DropMark, DropOperation, DropTarget};
 use craft_ui_widgets::runtime::drag;
 use designcraft_doc::{Document, SpreadId};
-use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2};
+use egui::{Pos2, Rect, pos2};
 use serde_json::json;
 
 use super::PageDrag;
@@ -14,8 +14,8 @@ use crate::DesignApp;
 /// How far round a spread's thumbnails a drop is still on the spread. Less than half of what a side by side cell leaves
 /// at each side of them, so that the gap beside it stays in reach.
 const ONTO: f32 = 3.0;
-/// Half the width of the bar where pages join a spread; the line between spreads is thinner.
-const BAR: f32 = 3.0;
+/// How far from the thumbnails the mark lies at either end of a spread, for pages that go into it.
+pub(super) const BESIDE: f32 = 2.0;
 
 /// A resolved drop in the Pages panel. Pages are 0-based absolute indices.
 pub(super) enum PageDrop {
@@ -54,8 +54,8 @@ struct Slot {
     onto: bool,
 }
 
-/// Drop target covering one spread row: resolves a pointer position to a [`Slot`] and marks it, with a line for pages
-/// that go between others and a bar for pages that join a spread that doesn't shuffle.
+/// Drop target covering one spread row: resolves a pointer position to a [`Slot`] and marks it with a line, close to the
+/// thumbnails for pages that go into the spread, further off for those that go before or after one that doesn't shuffle.
 ///
 /// On a spread that doesn't shuffle, the thumbnails and [`ONTO`] around them are the spread's own; everywhere else in
 /// the row is the gap before it or after it.
@@ -70,6 +70,8 @@ pub(super) struct SpreadDropTarget<'a> {
     /// Each spread has a row of its own; else they lie side by side, in document order from the left.
     pub(super) stacked: bool,
     pub(super) row: Rect,
+    /// The x of the gaps before and after the spread, from the left.
+    pub(super) gaps: (f32, f32),
     pub(super) clip: Rect,
     pub(super) copyable: bool,
 }
@@ -109,13 +111,20 @@ impl SpreadDropTarget<'_> {
         }
     }
 
-    /// Where the mark of gap `k` lies: its x and its ends. None where it is scrolled out of view.
-    fn line_for(&self, k: usize) -> Option<(f32, f32, f32)> {
+    /// The mark of `slot`. None where it is scrolled out of view.
+    fn mark_at(&self, slot: &Slot) -> Option<DropMark> {
+        let k = slot.gap;
+        // Between a spread that doesn't shuffle and its neighbour, unless its thumbnail there is out of view too.
+        let apart = !slot.onto && self.doc.spreads.get(self.si).is_some_and(|sp| !sp.allow_shuffle);
+        let in_view = |edge: f32, gap: f32| {
+            let view = self.clip.x_range().shrink(1.0);
+            (apart && view.contains(edge)).then(|| view.clamp(gap))
+        };
         let (x, y_top, y_bot) = if k == 0 {
             let (_, r) = self.slots.first()?;
-            ((r.min.x - 2.0).max(self.row.min.x + 1.0), r.min.y, r.max.y)
+            (in_view(r.min.x, self.gaps.0).unwrap_or((r.min.x - BESIDE).max(self.row.min.x + 1.0)), r.min.y, r.max.y)
         } else if let Some((_, r)) = (k >= self.slots.len()).then(|| self.slots.last()).flatten() {
-            ((r.max.x + 2.0).min(self.row.max.x - 1.0), r.min.y, r.max.y)
+            (in_view(r.max.x, self.gaps.1).unwrap_or((r.max.x + BESIDE).min(self.row.max.x - 1.0)), r.min.y, r.max.y)
         } else if let (Some((_, left)), Some((_, right))) = (k.checked_sub(1).and_then(|i| self.slots.get(i)), self.slots.get(k)) {
             ((left.max.x + right.min.x) * 0.5, left.min.y.min(right.min.y), left.max.y.max(right.max.y))
         } else {
@@ -123,7 +132,7 @@ impl SpreadDropTarget<'_> {
         };
         let y0 = (y_top - 2.0).max(self.clip.min.y);
         let y1 = (y_bot + 2.0).min(self.clip.max.y);
-        (x >= self.clip.min.x && x <= self.clip.max.x && y1 > y0).then_some((x, y0, y1))
+        (x >= self.clip.min.x && x <= self.clip.max.x && y1 > y0).then(|| DropMark::line(pos2(x, y0), pos2(x, y1)))
     }
 }
 
@@ -138,26 +147,24 @@ impl DropTarget<PageDrag> for SpreadDropTarget<'_> {
         if pages.is_empty() || self.slots.is_empty() || (copy && !self.copyable) {
             return None;
         }
-        let Slot { gap, place, onto } = self.slot_at(at);
+        let slot = self.slot_at(at);
+        let Slot { gap, place, onto } = slot;
         if onto && !copy {
             if !self.doc.joins_spread(pages, self.si, place).unwrap_or(false) {
                 return None;
             }
-            let (x, y0, y1) = self.line_for(gap)?;
-            self.joining.set(true);
-            let bar = Rect::from_min_max(pos2(x - BAR, y0), pos2(x + BAR, y1));
-            return Some((PageDrop::Join { pages: pages.clone(), spread: self.si, at: place }, DropMark::Into(bar)));
+            return Some((PageDrop::Join { pages: pages.clone(), spread: self.si, at: place }, self.mark_at(&slot)?));
         }
         // A copy is a spread of its own, which goes before or after a spread that doesn't shuffle, never into it.
         if onto && gap > 0 && gap < self.slots.len() {
             return None;
         }
+        let slot = Slot { onto: false, ..slot };
         let insert_at = self.first.saturating_add(place);
         if !copy && !self.doc.moves_pages(pages, insert_at).unwrap_or(false) {
             return None;
         }
-        let (x, y0, y1) = self.line_for(gap)?;
-        Some((PageDrop::Reorder { pages: pages.clone(), insert_at, copy }, DropMark::line(pos2(x, y0), pos2(x, y1))))
+        Some((PageDrop::Reorder { pages: pages.clone(), insert_at, copy }, self.mark_at(&slot)?))
     }
 
     fn mark(&self, (_, mark): &Self::Drop) -> DropMark {

@@ -6,12 +6,14 @@ use std::ops::Range;
 use designcraft_doc::Document;
 use egui::{Rect, pos2, vec2};
 
+use super::state_icons::COLUMN_W;
+
 /// The strip over a spread's thumbnails, for its section markers.
 pub(super) const HEAD_H: f32 = 8.0;
 /// The strip under a spread's thumbnails, for its label.
 pub(super) const LABEL_H: f32 = 22.0;
-/// The room at each side of a spread that has others beside it.
-const SIDE: f32 = 6.0;
+/// The room at each side of a spread that has others beside it; at the right its state icons come on top.
+pub(super) const SIDE: f32 = 6.0;
 /// The narrowest cell of a spread that has others beside it: room for a label such as "10–11".
 const CELL_MIN: f32 = 44.0;
 
@@ -24,6 +26,8 @@ pub(super) struct Cell {
     pub rect: Rect,
     /// Where a drop is this spread's: the cell, with what its row leaves free beside and under it.
     pub zone: Rect,
+    /// The x of the gaps before and after it, from the left.
+    pub gaps: (f32, f32),
     /// The x of its spine, and the height of its tallest thumbnail.
     pub spine: f32,
     pub thumbs_h: f32,
@@ -56,7 +60,10 @@ pub(super) fn flow(doc: &Document, range: Range<usize>, (scale, least_h): (f32, 
         let thumbs_h = sp.pages.iter().map(|pg| pg.height as f32 * scale).fold(0.0, f32::max).max(least_h);
         let bounds = sp.bounds();
         let shown_w = bounds.width() as f32 * scale;
-        let w = if vertical { width } else { (shown_w + 2.0 * SIDE).max(CELL_MIN) };
+        let alone = (shown_w + 2.0 * SIDE).max(CELL_MIN);
+        // A spread that fills the area has its icons over its thumbnails.
+        let icons_w = if alone + COLUMN_W <= width { COLUMN_W } else { 0.0 };
+        let w = if vertical { width } else { alone + icons_w };
         if si > range.start && (vertical || x + w > width) {
             end_row(&mut cells[lead..], y, row_h);
             (lead, x, y, row_h) = (cells.len(), 0.0, y + row_h + gap, 0.0);
@@ -67,9 +74,11 @@ pub(super) fn flow(doc: &Document, range: Range<usize>, (scale, least_h): (f32, 
         }
         let h = HEAD_H + thumbs_h + LABEL_H;
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
-        let spine = if vertical { width / 2.0 } else { x + (w - shown_w) / 2.0 + (sp.spine_x() - bounds.x0) as f32 * scale };
-        let (label_x, label_room) = if vertical { (spine, f32::INFINITY) } else { (rect.center().x, w - 4.0) };
-        cells.push(Cell { si, first, rect, zone: rect, spine, thumbs_h, label_x, label_room });
+        let left_of_spine = (sp.spine_x() - bounds.x0) as f32 * scale;
+        let spine = if vertical { width / 2.0 } else { x + (w - icons_w - shown_w) / 2.0 + left_of_spine };
+        let gaps = if vertical { (spine - left_of_spine - SIDE, spine - left_of_spine + shown_w + SIDE) } else { (rect.min.x, rect.max.x) };
+        let (label_x, label_room) = if vertical { (spine, f32::INFINITY) } else { (rect.center().x - icons_w / 2.0, w - icons_w - 4.0) };
+        cells.push(Cell { si, first, rect, zone: rect, gaps, spine, thumbs_h, label_x, label_room });
         first += sp.pages.len();
         x += w;
         row_h = row_h.max(h);

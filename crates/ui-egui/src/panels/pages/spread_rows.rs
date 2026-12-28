@@ -75,16 +75,16 @@ impl SpreadAct {
     }
 }
 
-/// The rows for page `abs` of spread `si`; shuffling and hiding act on `spreads`. A row that can't run is disabled,
-/// with the reason as its hint.
-pub(super) fn spread_rows(app: &DesignApp, doc: &Document, spreads: &[usize], (abs, si): (usize, usize)) -> Vec<MenuEntry> {
+/// The rows for page `abs` of spread `si`; shuffling and hiding act on `spreads`, those of the pages `pages`. A row that
+/// can't run is disabled, with the reason as its hint.
+pub(super) fn spread_rows(app: &DesignApp, doc: &Document, (pages, spreads): (&[usize], &[usize]), (abs, si): (usize, usize)) -> Vec<MenuEntry> {
     let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_owned();
     let Some(sp) = doc.spreads.get(si) else { return Vec::new() };
-    let checked = |label: &str, check: Checked, act: SpreadAct| MenuEntry::Item {
+    let checked = |label: &str, check: Checked, refusal: Option<&str>, act: SpreadAct| MenuEntry::Item {
         label: tr(label),
-        enabled: true,
+        enabled: refusal.is_none(),
         check: Some(check),
-        hint: None,
+        hint: refusal.map(tr),
         act: Act::Spread(act),
     };
     let row = |label: &str, hint: Option<&str>, refusal: Option<&str>, act: SpreadAct| MenuEntry::Item {
@@ -99,8 +99,13 @@ pub(super) fn spread_rows(app: &DesignApp, doc: &Document, spreads: &[usize], (a
     let document = doc.settings.shuffle_pages;
     let shuffle = shuffle_state(doc, spreads);
     vec![
-        checked("Allow Document Pages to Shuffle", Checked::from(document), SpreadAct::DocumentShuffle(!document)),
-        checked("Allow Selected Spread to Shuffle", shuffle, SpreadAct::Shuffle { spreads: spreads.to_vec(), allow: shuffle != Checked::On }),
+        checked("Allow Document Pages to Shuffle", Checked::from(document), None, SpreadAct::DocumentShuffle(!document)),
+        checked(
+            "Allow Selected Spread to Shuffle",
+            shuffle,
+            shuffle_refusal(doc, pages, spreads),
+            SpreadAct::Shuffle { spreads: spreads.to_vec(), allow: shuffle != Checked::On },
+        ),
         row(
             "Add to Previous Spread",
             up_to,
@@ -117,7 +122,7 @@ pub(super) fn spread_rows(app: &DesignApp, doc: &Document, spreads: &[usize], (a
         row("Split Spread into Single Pages", Some("Keeps facing pages and each page's side"), split_spread_refusal(sp), SpreadAct::SplitSpread(si)),
         row("Hide Spread", None, hide_refusal(doc, spreads), SpreadAct::Visibility { spreads: spreads.to_vec(), hidden: true }),
         row("Unhide Spread", None, unhide_refusal(doc, spreads), SpreadAct::Visibility { spreads: spreads.to_vec(), hidden: false }),
-        checked("Show Hidden Spreads", Checked::from(crate::canvas::shows_hidden_spreads(app)), SpreadAct::ShowHidden),
+        checked("Show Hidden Spreads", Checked::from(crate::canvas::shows_hidden_spreads(app)), None, SpreadAct::ShowHidden),
     ]
 }
 
@@ -130,6 +135,15 @@ fn shuffle_state(doc: &Document, spreads: &[usize]) -> Checked {
     } else {
         Checked::Off
     }
+}
+
+/// Why the shuffling of `spreads` can't change: `pages` leaves out a page of one of them.
+fn shuffle_refusal(doc: &Document, pages: &[usize], spreads: &[usize]) -> Option<&'static str> {
+    let whole = |si: &usize| {
+        let first = doc.first_page_of_spread(*si);
+        doc.spreads.get(*si).is_some_and(|sp| (first..first.saturating_add(sp.pages.len())).all(|abs| pages.contains(&abs)))
+    };
+    (!spreads.iter().all(whole)).then_some("Select a whole spread: click its page numbers")
 }
 
 /// Why no page can be added to `target`; `missing` when there is no such spread.

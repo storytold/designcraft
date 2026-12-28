@@ -260,15 +260,16 @@ pub(crate) fn keep_parent(app: &mut DesignApp, id: designcraft_doc::SpreadId) {
 
 /// A press at canvas point `p` targets the page it is on: with a selection tool on an object, the
 /// page under the centre of the object's bounds; on the pasteboard, the nearest page of its spread.
-pub(super) fn target_pressed_page(app: &mut DesignApp, p: Point, picked: Option<designcraft_doc::ItemId>) {
-    let Some(st) = app.session.active() else { return };
-    let Some((sr, at)) = st.canvas_layout().spread_containing(p, 0.0) else { return };
+/// Whether there is one.
+pub(super) fn target_pressed_page(app: &mut DesignApp, p: Point, picked: Option<designcraft_doc::ItemId>) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some((sr, at)) = st.canvas_layout().spread_containing(p, 0.0) else { return false };
     let x = picked.and_then(|id| st.doc.item(id)).map_or(at.x, |it| it.bounds().center().x);
     let page = st.doc.spread(sr).and_then(|sp| sp.pages.get(sp.page_at_x(x)?)).map(|pg| pg.id);
-    if let Some(page) = page {
-        target_page(app, page);
-        took_parent(app, sr);
-    }
+    let Some(page) = page else { return false };
+    target_page(app, page);
+    took_parent(app, sr);
+    true
 }
 
 /// Index of the slot nearest the centre of `view` shown in a canvas of size `r`.

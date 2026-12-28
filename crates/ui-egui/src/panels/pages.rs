@@ -14,7 +14,9 @@ pub(crate) use self::selection::selected_parent;
 pub(super) use self::selection::{
     clear_page_selection, select_page_range, select_single_page, select_spread_pages, selected_pages, toggle_page_selection,
 };
-pub(crate) use self::selection::{explicit_selection, follow_parent, reconcile_selection, select_parent, select_parent_row, target_parent};
+pub(crate) use self::selection::{
+    explicit_selection, follow_parent, reconcile_selection, select_current, select_parent, select_parent_row, target_parent,
+};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use self::thumbs::{MAX_IN_FLIGHT, begin, ended};
 #[cfg(test)]
@@ -174,7 +176,7 @@ const ROW_H: f32 = 29.0;
 /// The New Parent row under the parents.
 const NEW_PARENT_H: f32 = 20.0;
 /// An alternate layout's column: its header's height and the narrowest column.
-const LAYOUT_HEADER_H: f32 = 34.0;
+const LAYOUT_HEADER_H: f32 = 38.0;
 const LAYOUT_COL_MIN: f32 = 96.0;
 
 /// A spread's label under its thumbnails, as InDesign's: one name for a single page, "2–3" for

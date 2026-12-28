@@ -1,4 +1,5 @@
-//! The small icons in the top right corner of a page thumbnail: what the page or its spread uses.
+//! The small icons beside a spread's thumbnails, which tell what its pages use, and the crossed eye over those of a
+//! hidden spread.
 //!
 //! An icon more is a [`StateIcon`] with its place in [`StateIcon::ALL`], the [`PageState`] field it reads and, if
 //! Panel Options can turn it off, the [`PanelOptions`] field for that; the matches below then ask for its words and its drawing.
@@ -7,9 +8,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use designcraft_doc::{Document, Item, LayerId, Page, Spread, SpreadId, SpreadRef};
-use egui::{Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Color32, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use super::PanelOptions;
+use crate::theme::Tokens;
 
 /// What a page's icons tell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,8 +22,6 @@ pub(super) struct PageState {
     pub transition: bool,
     /// The page's spread is rotated on screen.
     pub rotated: bool,
-    /// The page's spread is hidden.
-    pub hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,32 +29,29 @@ pub(super) enum StateIcon {
     Transparency,
     Transition,
     Rotated,
-    Hidden,
 }
 
-/// The icons a thumbnail shows, by slot.
+/// The icons a page or a spread has, by slot.
 pub(super) type Slots = [bool; StateIcon::ALL.len()];
 
 impl StateIcon {
-    /// Every icon, in slot order: the first is at the thumbnail's right edge.
-    pub(super) const ALL: [StateIcon; 4] = [StateIcon::Transparency, StateIcon::Transition, StateIcon::Rotated, StateIcon::Hidden];
+    /// Every icon, in slot order: the first is the topmost.
+    pub(super) const ALL: [StateIcon; 3] = [StateIcon::Transparency, StateIcon::Transition, StateIcon::Rotated];
 
     fn applies(self, state: PageState) -> bool {
         match self {
             StateIcon::Transparency => state.transparency,
             StateIcon::Transition => state.transition,
             StateIcon::Rotated => state.rotated,
-            StateIcon::Hidden => state.hidden,
         }
     }
 
-    /// Whether Panel Options › Icons has it on. There is no option for a hidden spread's.
+    /// Whether Panel Options › Icons has it on.
     fn wanted(self, opts: &PanelOptions) -> bool {
         match self {
             StateIcon::Transparency => opts.icon_transparency,
             StateIcon::Transition => opts.icon_transition,
             StateIcon::Rotated => opts.icon_rotated,
-            StateIcon::Hidden => true,
         }
     }
 
@@ -64,12 +61,10 @@ impl StateIcon {
             StateIcon::Transparency => "uses transparency",
             StateIcon::Transition => "has a page transition",
             StateIcon::Rotated => "rotated spread",
-            StateIcon::Hidden => "Hidden",
         }
     }
 
-    fn paint(self, painter: &egui::Painter, rect: Rect) {
-        let ink = Color32::BLACK;
+    fn paint(self, painter: &egui::Painter, rect: Rect, ink: Color32) {
         let line = Stroke::new(1.0, ink);
         let c = rect.center();
         match self {
@@ -94,14 +89,6 @@ impl StateIcon {
                 let points = vec![tip + vec2(head, 0.0), tip + vec2(-head * 0.3, head), tip + vec2(-head * 0.3, -head)];
                 painter.add(Shape::convex_polygon(points, ink, Stroke::NONE));
             }
-            // An eye, crossed out.
-            StateIcon::Hidden => {
-                let half = vec2(rect.width() * 0.5, rect.height() * 0.32);
-                let on_lid = |turn: f32| c + half * Vec2::angled(turn * std::f32::consts::TAU);
-                painter.add(Shape::closed_line((0..12).map(|n| on_lid(n as f32 / 12.0)).collect(), Stroke::new(0.75, ink)));
-                painter.circle_filled(c, rect.width() * 0.14, ink);
-                painter.line_segment([rect.left_bottom(), rect.right_top()], line);
-            }
         }
     }
 }
@@ -111,33 +98,60 @@ fn slots(state: PageState, opts: &PanelOptions) -> Slots {
     StateIcon::ALL.map(|icon| icon.applies(state) && icon.wanted(opts))
 }
 
-/// The icons any of `pages` shows: a parent's thumbnail is its whole spread.
+/// The icons any of `pages` has: those of their spread.
 pub(super) fn any(pages: &[Slots]) -> Slots {
     std::array::from_fn(|at| pages.iter().any(|slots| slots[at]))
 }
 
-/// Paints `slots` in the top right corner of the thumbnail `thumb`, under a badge `head` high. A slot's place depends on
-/// the thumbnail only, so an icon never moves when another comes or goes.
-pub(super) fn paint_slots(painter: &egui::Painter, thumb: Rect, head: f32, slots: Slots) {
-    let side = (thumb.width() / 4.0).clamp(5.0, 9.0);
-    let columns = ((thumb.width() / side).floor() as usize).max(1);
-    let rows = StateIcon::ALL.len().div_ceil(columns);
-    let top = thumb.min.y + head.min(thumb.height() - side * rows as f32).max(0.0);
+/// The smallest and the largest icon.
+const SIDE_MIN: f32 = 5.0;
+const SIDE_MAX: f32 = 9.0;
+/// Between a spread's thumbnails and its icons.
+const BESIDE: f32 = 2.0;
+/// The room the icons take beside a spread.
+pub(super) const COLUMN_W: f32 = BESIDE + SIDE_MAX;
+
+/// Where the icons beside `thumbs` go: a column at their right, from their top down, with a place for every icon, so one
+/// never moves when another comes or goes. They get smaller, then lie over the thumbnails, where there is no room before
+/// `end`.
+pub(super) fn column(thumbs: Rect, end: f32) -> Rect {
+    let rows = StateIcon::ALL.len() as f32;
+    let side = (thumbs.height() / rows).min(end - thumbs.max.x - BESIDE).clamp(SIDE_MIN, SIDE_MAX);
+    Rect::from_min_size(pos2((thumbs.max.x + BESIDE).min(end - side), thumbs.min.y), vec2(side, side * rows))
+}
+
+/// Paints `slots` in their `column`, on a ground that keeps them clear of a picture under it.
+pub(super) fn paint_slots(painter: &egui::Painter, column: Rect, slots: Slots, t: &Tokens) {
+    let side = column.width();
     for (at, icon) in StateIcon::ALL.into_iter().enumerate().filter(|(at, _)| slots[*at]) {
-        let (row, column) = (at / columns, at % columns);
-        let min: Pos2 = pos2(thumb.max.x - side * (column + 1) as f32, top + side * row as f32);
-        let slot = Rect::from_min_size(min, Vec2::splat(side));
-        // The page's own picture is under it, so it brings its ground along.
-        painter.rect_filled(slot, 0.0, Color32::WHITE);
-        icon.paint(painter, slot.shrink(1.0));
+        let slot = Rect::from_min_size(column.min + vec2(0.0, side * at as f32), Vec2::splat(side));
+        painter.rect_filled(slot, 0.0, t.panel);
+        icon.paint(painter, slot.shrink(1.0), t.icon);
     }
+}
+
+/// The size of the crossed eye over the thumbnails of a hidden spread, `thumbs_h` high.
+pub(super) fn eye_size(thumbs_h: f32) -> Vec2 {
+    Vec2::splat((thumbs_h * 0.4).clamp(10.0, 20.0))
+}
+
+/// Paints the crossed eye in `rect`.
+pub(super) fn paint_crossed_eye(painter: &egui::Painter, rect: Rect, t: &Tokens) {
+    let c = rect.center();
+    painter.circle_filled(c, rect.width() * 0.5, t.panel);
+    let eye = rect.shrink(rect.width() * 0.14);
+    let half = vec2(eye.width() * 0.5, eye.height() * 0.32);
+    let on_lid = |turn: f32| c + half * Vec2::angled(turn * std::f32::consts::TAU);
+    painter.add(Shape::closed_line((0..24).map(|n| on_lid(n as f32 / 24.0)).collect(), Stroke::new(1.0, t.icon)));
+    painter.circle_filled(c, eye.width() * 0.14, t.icon);
+    painter.line_segment([eye.left_bottom(), eye.right_top()], Stroke::new(1.25, t.icon));
 }
 
 /// The state of each page of `sr`.
 ///
 /// A document page uses transparency through its own items (those that are on it by [`Spread::page_at_x`] and
 /// reach the page) and the parent items it shows; a parent page through its own items only. A spread's transition and
-/// rotation are its first page's, and every page of the spread has them, as it has its hidden mark; parents have none.
+/// rotation are its first page's, and every page of the spread has them; parents have none.
 pub(super) fn page_states(doc: &Document, sr: SpreadRef) -> Vec<PageState> {
     let Some(sp) = doc.spread(sr) else { return Vec::new() };
     let is_parent = matches!(sr, SpreadRef::Parent(_));
@@ -146,8 +160,7 @@ pub(super) fn page_states(doc: &Document, sr: SpreadRef) -> Vec<PageState> {
         PageState {
             transparency: false,
             transition: lead.is_some_and(|p| p.transition.is_some()),
-            rotated: lead.is_some_and(|p| p.view_rotation != 0),
-            hidden: !is_parent && sp.hidden
+            rotated: lead.is_some_and(|p| p.view_rotation != 0)
         };
         sp.pages.len()
     ];
@@ -250,7 +263,7 @@ fn states(ctx: &egui::Context, doc: &Document, version: (u64, u64), sr: SpreadRe
     cache.states(doc, version, sr)
 }
 
-/// The icons to show on each page of `sr` with the panel's options.
+/// The icons each page of `sr` has with the panel's options.
 pub(super) fn shown(ctx: &egui::Context, doc: &Document, version: (u64, u64), sr: SpreadRef, opts: &PanelOptions) -> Vec<Slots> {
     states(ctx, doc, version, sr).iter().map(|state| slots(*state, opts)).collect()
 }

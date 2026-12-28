@@ -861,6 +861,48 @@ mod framework_path {
         assert!(h.state().ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:layout.alternate.options" && d.s("layout") == "Layout 1"));
     }
 
+    /// Layout columns wider than the panel show a scroll bar under the pages, wherever they are scrolled to; columns that
+    /// fit show none.
+    #[test]
+    fn layout_columns_wider_than_the_panel_show_a_scroll_bar() {
+        // The flat bars painted below the thumbnails: each one's place, and the part of it that shows.
+        fn bars(h: &Installed, below: f32) -> Vec<(egui::Rect, egui::Rect)> {
+            fn walk(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::Rect, egui::Rect)>) {
+                match shape {
+                    egui::Shape::Rect(r) if (0.5..=12.0).contains(&r.rect.height()) && r.rect.width() > 30.0 && r.fill.a() > 0 => {
+                        out.push((r.rect, r.rect.intersect(clip)));
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, out)),
+                    _ => {}
+                }
+            }
+            let mut out = vec![];
+            h.output().shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+            out.retain(|(rect, _)| rect.min.y > below);
+            out
+        }
+        let mut app = app_with(2, false);
+        app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(app, vec2(300.0, 520.0));
+        let below = h.get_by_label("Tablet H").rect().max.y + 100.0;
+        assert_eq!(bars(&h, below), [], "two columns fit");
+
+        h.state_mut().run("layout.createAlternate", json!({"name": "Phone H", "width": 844, "height": 390})).unwrap();
+        steps(&mut h, 4);
+        for across in [0.0, -60.0, -2000.0] {
+            event(&mut h, Event::PointerMoved(egui::pos2(100.0, 300.0)), Modifiers::NONE);
+            let (unit, phase, source) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+            let wheel = Event::MouseWheel { unit, delta: vec2(across, 0.0), phase, modifiers: Modifiers::NONE, source };
+            event(&mut h, wheel, Modifiers::NONE);
+            // The bar stays when the pointer leaves the panel.
+            event(&mut h, Event::PointerGone, Modifiers::NONE);
+            steps(&mut h, 60);
+            let all = bars(&h, below);
+            let shown = all.iter().filter(|(_, shown)| shown.is_positive() && shown.height() >= 1.5).count();
+            assert_eq!(shown, 1, "scrolled by {across}: {all:?}");
+        }
+    }
+
     /// A page dragged onto another page moves there; with Alt, a page that is a spread of its own is copied.
     #[test]
     fn a_page_dragged_onto_a_page_moves_and_with_alt_copies_it() {
@@ -2047,14 +2089,19 @@ mod framework_path {
         press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
         event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
         steps(&mut h, 2);
-        let joins = |mark| matches!(mark, Some(DropMark::Into(_)));
-        let goes_between = |mark| matches!(mark, Some(DropMark::Line { .. }));
+        // The same line for both: between the thumbnails of the spread that is joined, or past the last page.
+        let line = |h: &Installed| match craft_ui_widgets::runtime::drag::mark(&h.ctx) {
+            Some(DropMark::Line { from, .. }) => from,
+            other => panic!("expected a line, got {other:?}"),
+        };
+        let joins = |h: &Installed| p2.max.x < line(h).x && line(h).x < p3.min.x && p2.y_range().expand(4.0).contains(line(h).y);
+        let goes_between = |h: &Installed| line(h).y > p3.max.y;
         event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
         steps(&mut h, 2);
-        assert!(joins(craft_ui_widgets::runtime::drag::mark(&h.ctx)));
+        assert!(joins(&h));
         event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
         steps(&mut h, 2);
-        assert!(goes_between(craft_ui_widgets::runtime::drag::mark(&h.ctx)));
+        assert!(goes_between(&h));
         press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
         steps(&mut h, 4);
         assert_eq!(ids(&h), [orig[1], orig[2], orig[0], orig[3]]);
@@ -2071,10 +2118,10 @@ mod framework_path {
         steps(&mut h, 2);
         event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
         steps(&mut h, 2);
-        assert!(goes_between(craft_ui_widgets::runtime::drag::mark(&h.ctx)));
+        assert!(goes_between(&h));
         event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
         steps(&mut h, 2);
-        assert!(joins(craft_ui_widgets::runtime::drag::mark(&h.ctx)));
+        assert!(joins(&h));
         press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
         steps(&mut h, 4);
         assert_eq!(ids(&h), [orig[1], orig[0], orig[2], orig[3]]);
@@ -2180,6 +2227,7 @@ mod framework_path {
             rtl_spread: false,
             stacked: true,
             row,
+            gaps: (74.0, 126.0),
             clip,
             copyable: false,
         };
@@ -2481,16 +2529,26 @@ mod framework_path {
         assert!(!document(&h).spreads[0].hidden);
     }
 
-    /// Allow Selected Spread to Shuffle is mixed for spreads that differ, and then turns shuffling on for all of them.
+    /// Allow Selected Spread to Shuffle needs whole spreads selected. It is mixed for spreads that differ, and then turns
+    /// shuffling on for all of them.
     #[test]
     fn the_shuffle_row_is_mixed_for_spreads_that_differ() {
         let mut app = app_with(6, true);
         app.run("layout.spreadShuffle", json!({"spread": 1, "allow": false})).unwrap();
         let mut h = open(app, vec2(320.0, 1100.0));
+        let row = "Allow Selected Spread to Shuffle";
+        // One page of each: no whole spread.
         click(&mut h, "Page 2");
         click_mods(&mut h, "Page 4", Modifiers::COMMAND);
         right_click(&mut h, "Page 4");
-        let row = "Allow Selected Spread to Shuffle";
+        let node = h.get_by_label(row);
+        let node = node.accesskit_node();
+        assert!(node.is_disabled() && node.description().is_some_and(|why| why.contains("whole spread")));
+        key(&mut h, Key::Escape);
+
+        click(&mut h, "Island spread, pages 2\u{2013}3");
+        click_mods(&mut h, "4\u{2013}5", Modifiers::COMMAND);
+        right_click(&mut h, "Page 4");
         assert_eq!(h.get_by_label(row).accesskit_node().toggled(), Some(egui::accesskit::Toggled::Mixed));
         click(&mut h, row);
         assert!(document(&h).spreads.iter().all(|sp| sp.allow_shuffle));
