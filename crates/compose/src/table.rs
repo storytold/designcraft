@@ -208,7 +208,7 @@ fn justified(lay: &CellLayout, room: f64, limit: f64) -> Arc<ComposedStory> {
 /// How a paragraph decoration follows its lines (Justify spreads them, an overset cut ends them):
 /// its paragraphs' first line moves down by `top` and their last by `bottom`; `from` and `to` are
 /// those lines' baselines before the move.
-struct Spread {
+pub(crate) struct Spread {
     top: f64,
     bottom: f64,
     from: f64,
@@ -218,7 +218,7 @@ struct Spread {
 impl Spread {
     /// The spread of the decorations of paragraphs `paras`, from `lines` already moved by `shift`.
     /// `None` when none of their lines is in the frame.
-    fn of(lines: &[Line], shift: &[f64], paras: &std::ops::Range<usize>) -> Option<Spread> {
+    pub(crate) fn of(lines: &[Line], shift: &[f64], paras: &std::ops::Range<usize>) -> Option<Spread> {
         let mut on = lines.iter().zip(shift).filter(|(l, _)| paras.contains(&l.para));
         let (first, &top) = on.next()?;
         let (last, &bottom) = on.next_back().unwrap_or((first, &top));
@@ -243,7 +243,7 @@ impl Spread {
 
     /// Move decoration `d`: a rule with its line, a box (shading, a border or its edges) stretched
     /// over its lines.
-    fn apply(&self, d: &mut Deco) {
+    pub(crate) fn apply(&self, d: &mut Deco) {
         let dy = match d.role {
             DecoRole::RuleAbove => self.top,
             DecoRole::RuleBelow => self.bottom,

@@ -197,21 +197,21 @@ pub(super) fn export_idml(app: &mut DesignApp, p: &Value) -> Result<Value, Strin
         return ask_then_export(app, &name, p.clone(), export_idml);
     };
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let r = app.run("file.exportIdml", json!({"path": path}))?;
-        show_export_warnings(app, &path, &r);
-        Ok(r)
-    }
+    let out = {
+        let mut r = app.run("file.exportIdml", json!({"path": path}))?;
+        r["warnings"] = json!(r["warnings"].as_array().cloned().unwrap_or_default());
+        r
+    };
     #[cfg(target_arch = "wasm32")]
-    {
+    let out = {
         let r = app.run("file.exportIdml", json!({}))?;
         let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
         let w = app.services.write.as_mut().ok_or("no writer")?;
         w(&path, &bytes)?;
-        let out = json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()});
-        show_export_warnings(app, &path, &out);
-        Ok(out)
-    }
+        json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()})
+    };
+    show_export_warnings(app, &path, &out);
+    Ok(out)
 }
 
 /// Export EPUB / Text: ask for a path (default extension `ext`), run `cmd` without one and write
