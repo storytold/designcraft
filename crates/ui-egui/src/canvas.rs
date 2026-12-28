@@ -441,7 +441,6 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     if presenting {
         return;
     }
-    hidden::draw_marks(app, &painter, &xf, &doc, &in_sight, &t);
     let sel_rect = draw_selection(app, &painter, &xf, &doc, &layout);
     locked_rows::note_hidden_row(app, ui.ctx());
     // Where the pointer moved on to another of the app's windows, this window's last pointer

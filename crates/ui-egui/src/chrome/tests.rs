@@ -350,7 +350,7 @@ fn status_bar_zoom_field_edits_by_typing_and_picks_from_presets() {
     let (spin_rect, value, _) = status_zoom_nodes(&h, "Zoom");
     assert_eq!(value, "100%");
     assert!(bar.min.x <= spin_rect.min.x && spin_rect.max.x <= bar.max.x && spin_rect.width() > 40.0, "{spin_rect:?} inside {bar:?}");
-    let first_page = h.get_by_label("First Page").rect();
+    let first_page = h.get_by_label("First Spread").rect();
     assert!(spin_rect.max.x <= first_page.min.x + 1.0, "zoom field {spin_rect:?} must not overlap {first_page:?}");
 
     let type_zoom = |h: &mut egui_kittest::Harness<'static, test_window::Window>, text: &str, commit: Key| {

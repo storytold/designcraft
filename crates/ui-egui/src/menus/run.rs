@@ -1333,20 +1333,6 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             }
             Ok(Value::Null)
         }
-        "view.pageNumbering" => {
-            let absolute = match p.get("mode").and_then(Value::as_str) {
-                Some("section") => false,
-                Some("absolute") => true,
-                Some("toggle") => !app.session.prefs.absolute_page_numbers,
-                _ => return Some(Err("view.pageNumbering takes mode: section, absolute or toggle".into())),
-            };
-            if let Err(e) = app.run("prefs.set", json!({"absolutePageNumbers": absolute})) {
-                return Some(Err(e));
-            }
-            let said = if absolute { "Page numbering: absolute" } else { "Page numbering: section" };
-            app.status_announced(crate::i18n::tr(&app.ui.language, said).to_owned());
-            Ok(json!({"mode": if absolute { "absolute" } else { "section" }}))
-        }
         "view.goBack" | "view.goForward" => {
             crate::canvas::go_through_history(app, if id == "view.goBack" { -1 } else { 1 });
             Ok(Value::Null)

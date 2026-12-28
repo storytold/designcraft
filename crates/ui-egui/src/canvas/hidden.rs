@@ -1,6 +1,6 @@
 //! Spreads hidden by Hide Spread, in a window: whether each view lays them out (View › Show Hidden
-//! Spreads), how the views and the selection follow a change of what is laid out, the marks on
-//! hidden spreads that are shown, and the alert when an action goes to a page of one that isn't.
+//! Spreads), how the views and the selection follow a change of what is laid out, and the alert when
+//! an action goes to a page of one that isn't.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -11,10 +11,7 @@ use designcraft_engine::{Destination, DocState};
 use super::view::{
     centred_origin, fit, go_through_history, go_to_destination, go_to_spread_rect, page_ids, show_page, slot_near_centre, went_to_selection,
 };
-use super::{
-    CanvasLayout, Color32, DRect, DesignApp, Document, Point, Rect, ScreenMode, SpreadRef, SpreadSlot, Stroke, Tokens, Value, View, Xf, json, pos2,
-    vec2,
-};
+use super::{CanvasLayout, DRect, DesignApp, Document, Point, Rect, ScreenMode, SpreadRef, SpreadSlot, Value, View, json};
 use crate::i18n::tr;
 
 /// What sets the second pane's view key apart from the first's (`DesignApp::view_key`).
@@ -646,46 +643,5 @@ pub(crate) fn show_alert(app: &mut DesignApp, ctx: &egui::Context) {
         Some(None) => {}
         None if shown.inner.closed.is_some() => {}
         None => app.hidden_spreads.alert = Some(alert),
-    }
-}
-
-/// Screen points between the hatch's lines.
-const HATCH_GAP: f32 = 14.0;
-
-/// The diagonal hatch over the pages of the hidden spreads among `slots`, and the "Hidden" tag at
-/// each page's top left.
-pub(super) fn draw_marks(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, slots: &[&SpreadSlot], t: &Tokens) {
-    let hidden = |slot: &SpreadSlot| doc.spread(slot.spread).filter(|sp| sp.hidden && matches!(slot.spread, SpreadRef::Doc(_)));
-    for (slot, sp) in slots.iter().filter_map(|slot| Some((slot, hidden(slot)?))) {
-        for page in &sp.pages {
-            let r = xf.rect(slot.xf.transform_rect_bbox(page.bounds()));
-            let seen = r.intersect(painter.clip_rect());
-            if !r.is_finite() || !seen.is_positive() {
-                continue;
-            }
-            let painter = painter.with_clip_rect(seen);
-            hatch(&painter, r, seen, t);
-            let text = painter.layout_no_wrap(tr(&app.ui.language, "Hidden").to_string(), egui::FontId::proportional(11.0), t.readout_text);
-            let tag = Rect::from_min_size(r.min, text.size() + vec2(10.0, 6.0));
-            painter.rect_filled(tag, 0.0, t.readout_bg);
-            painter.galley(tag.min + vec2(5.0, 3.0), text, t.readout_text);
-        }
-    }
-}
-
-/// Lines from top right to bottom left over the part `seen` of page `r`, fixed to the page. Dark on a
-/// light edge, so they show on any artwork.
-fn hatch(painter: &egui::Painter, r: Rect, seen: Rect, t: &Tokens) {
-    // Along one line x + y stays the same.
-    let start = r.min.x + r.min.y;
-    let (first, last) = (seen.min.x + seen.min.y - start, seen.max.x + seen.max.y - start);
-    let (from, to) = ((first / HATCH_GAP).ceil() as i32, (last / HATCH_GAP).floor() as i32);
-    let line = |i: i32, width: f32, color: Color32| {
-        let sum = start + i as f32 * HATCH_GAP;
-        painter.line_segment([pos2(sum - seen.min.y, seen.min.y), pos2(sum - seen.max.y, seen.max.y)], Stroke::new(width, color));
-    };
-    for i in from..=to {
-        line(i, 3.0, t.readout_bg.gamma_multiply(0.6));
-        line(i, 1.0, t.readout_text);
     }
 }

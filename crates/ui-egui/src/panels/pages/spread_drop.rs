@@ -1,8 +1,6 @@
 //! Where pages dragged in the Pages panel land: in a gap between two spreads, between the pages of a spread that
 //! shuffles, or on a spread that doesn't, which they join.
 
-use std::cell::Cell;
-
 use craft_ui_widgets::contract::{DropMark, DropOperation, DropTarget};
 use craft_ui_widgets::runtime::drag;
 use designcraft_doc::{Document, SpreadId};
@@ -74,8 +72,6 @@ pub(super) struct SpreadDropTarget<'a> {
     pub(super) row: Rect,
     pub(super) clip: Rect,
     pub(super) copyable: bool,
-    /// A drag that would join the spread is over it.
-    pub(super) joining: Cell<bool>,
 }
 
 impl SpreadDropTarget<'_> {
@@ -128,16 +124,6 @@ impl SpreadDropTarget<'_> {
         let y0 = (y_top - 2.0).max(self.clip.min.y);
         let y1 = (y_bot + 2.0).min(self.clip.max.y);
         (x >= self.clip.min.x && x <= self.clip.max.x && y1 > y0).then_some((x, y0, y1))
-    }
-
-    /// The dashed outline round a spread that a drop would join, drawn after the target took the drag of this pass.
-    pub(super) fn paint_outline(&self, painter: &egui::Painter, ink: Color32) {
-        if !self.joining.get() {
-            return;
-        }
-        let r = self.thumbs().expand(ONTO);
-        let around = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-        painter.extend(Shape::dashed_line(&around, Stroke::new(1.0, ink), 4.0, 3.0));
     }
 }
 

@@ -562,12 +562,6 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         Some("Cmd+J"),
         "{reveal?: \"show\" | \"unhide\", page?: number (position) | \"name\" (a page name, \"+n\" for a position, else a parent: its label, its prefix or the start of its label)} → {page: position} or {parent: id}, the parent opened for editing; without `page`, the dialog. A page on a hidden spread the window doesn't show is refused without `reveal`: `show` turns Show Hidden Spreads on first, `unhide` unhides its spread (one undo step)",
     ),
-    (
-        "view.pageNumbering",
-        "Page Numbering",
-        None,
-        "{mode: section|absolute|toggle} — how the panels, the page box, Go to Page and page ranges name pages → {mode}",
-    ),
     ("view.goBack", "Go Back", Some("Cmd+PageUp"), "{} — show the page viewed before this one in the window"),
     ("view.goForward", "Go Forward", Some("Cmd+PageDown"), "{} — show the page viewed after this one (after Go Back)"),
     (

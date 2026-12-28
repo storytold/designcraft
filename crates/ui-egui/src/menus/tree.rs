@@ -298,8 +298,8 @@ fn command_row(app: &DesignApp, ui: &mut egui::Ui, label: &str, id: &str, params
     };
     let mut row = MenuItem::new(row_label(&label)).enabled(menu_item_enabled(app, id, params));
     if let Some(on) = checked(app, id, params) {
-        // The Appearance rows are one choice, shown as radio rows as in the suite's other apps, and so is Page Numbering.
-        row = if matches!(id, "window.theme" | "window.appearanceMode" | "view.pageNumbering") { row.radio_mark(on) } else { row.check(on) };
+        // The Appearance rows are one choice, shown as radio rows as in the suite's other apps.
+        row = if matches!(id, "window.theme" | "window.appearanceMode") { row.radio_mark(on) } else { row.check(on) };
     }
     if let Some(sc) = shortcut_label(app, id, params) {
         row = row.shortcut(sc);

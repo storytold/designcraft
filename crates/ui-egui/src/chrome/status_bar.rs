@@ -127,10 +127,10 @@ mod framework {
         let button = |glyph, label, tip, command, enabled| PageButton { glyph, label, tip, command, enabled };
         let previous_tip = if at_first { "First page" } else { "Previous Page" };
         let next_tip = if at_last { "Last page" } else { "Next Page" };
-        let first = |glyph| button(glyph, "First Page", "First Page", "view.firstPage", any);
+        let first = |glyph| button(glyph, "First Spread", "First Spread", "view.firstPage", any);
         let previous = |glyph| button(glyph, "Previous Page", previous_tip, "view.previousPage", !at_first);
         let next = |glyph| button(glyph, "Next Page", next_tip, "view.nextPage", !at_last);
-        let last = |glyph| button(glyph, "Last Page", "Last Page", "view.lastPage", any);
+        let last = |glyph| button(glyph, "Last Spread", "Last Spread", "view.lastPage", any);
         let right_to_left = app.session.active().is_some_and(|d| d.doc.settings.right_to_left_binding);
         // From left to right on the screen.
         let mut buttons = if right_to_left {

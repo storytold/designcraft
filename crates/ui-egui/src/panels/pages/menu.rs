@@ -89,8 +89,6 @@ pub(super) enum Act {
         target: LabelTarget,
         color: &'static str,
     },
-    /// Page Numbering: `mode` as `view.pageNumbering` takes it.
-    PageNumbering(&'static str),
     PanelOptions,
     SelectByName(NamedList),
 }
@@ -160,9 +158,6 @@ impl Act {
                     LabelTarget::Parent(id) => json!({"parent": id.0, "color": color}),
                 };
                 let _ = app.run("layout.pages.colorLabel", params);
-            }
-            Act::PageNumbering(mode) => {
-                let _ = app.run("view.pageNumbering", json!({"mode": mode}));
             }
             Act::PanelOptions => open_panel_options(app),
             Act::SelectByName(part) => app.ui.pages_select_by_name = Some(part),
@@ -408,19 +403,6 @@ pub(super) fn page_entries(
     entries.push(MenuEntry::Sep);
     entries.extend(spread_rows(app, doc, &target_spreads, (abs, si)));
     entries.push(MenuEntry::Sep);
-    let absolute = app.session.prefs.absolute_page_numbers;
-    let numbering = |label: &str, mode: &'static str, chosen: bool| MenuEntry::Choice {
-        label: tr(label),
-        enabled: true,
-        chosen,
-        rgb: None,
-        act: Act::PageNumbering(mode),
-    };
-    entries.push(MenuEntry::Sub {
-        label: tr("Page Numbering"),
-        enabled: true,
-        items: vec![numbering("Section Numbering", "section", !absolute), numbering("Absolute Numbering", "absolute", absolute)],
-    });
     entries.push(MenuEntry::item(tr("Panel Options…"), Act::PanelOptions));
     entries
 }

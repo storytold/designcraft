@@ -56,7 +56,7 @@ fn told(app: &DesignApp, was: &Document, now: &Document, ids: &[PageId]) -> Opti
     let came = ids.iter().filter(|id| home(was, **id).is_some_and(|old| old.id != sp.id)).count();
     if is_island(sp) && came > 0 {
         let text = if came == 1 { tr("Added 1 page to spread {label}") } else { tr("Added {n} pages to spread {label}") };
-        return Some(text.replace("{n}", &came.to_string()).replace("{label}", &shown_label(app, now, si, None).text));
+        return Some(text.replace("{n}", &came.to_string()).replace("{label}", &shown_label(app, now, si).text));
     }
     let freed = |id: &&PageId| home(was, **id).is_some_and(is_island) && home(now, **id).is_some_and(|sp| !sp.allow_shuffle && sp.pages.len() == 1);
     let alone: Vec<PageId> = ids.iter().filter(freed).copied().collect();

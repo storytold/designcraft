@@ -2182,7 +2182,6 @@ mod framework_path {
             row,
             clip,
             copyable: false,
-            joining: Default::default(),
         };
 
         let top_padding_only = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 3.0));
@@ -2351,21 +2350,19 @@ mod framework_path {
         document(h).pages().map(|(_, _, page)| page.id).collect()
     }
 
-    /// Only a spread of several pages that doesn't shuffle has its label in brackets, and says so to a screen reader.
+    /// A spread that doesn't shuffle has its label in brackets, a page kept on its own too, and says so to a screen
+    /// reader; one that shuffles has none.
     #[test]
-    fn an_island_spread_has_its_label_in_brackets() {
+    fn a_spread_that_does_not_shuffle_has_its_label_in_brackets() {
         let mut app = app_with(6, true);
         app.run("layout.spreadShuffle", json!({"spreads": [0, 1], "allow": false})).unwrap();
         let doc = app.session.doc().unwrap().doc.clone();
-        let label = |si, target| super::island::shown_label(&app, &doc, si, target);
-        let island = label(1, Some(2));
-        assert_eq!(island.text, "[2\u{2013}3]");
-        let marked: String = island.text.chars().skip(island.target.clone().unwrap().start).take(island.target.unwrap().len()).collect();
-        assert_eq!(marked, "3", "the targeted page's name is the part marked");
-        assert!([0, 2].iter().all(|si| !label(*si, None).text.contains('[')), "a standalone page and a pair that shuffles");
+        let labels: Vec<String> = (0..doc.spreads.len()).map(|si| super::island::shown_label(&app, &doc, si).text).collect();
+        assert_eq!(labels, ["[1]", "[2\u{2013}3]", "4\u{2013}5", "6"]);
         let h = open(app, vec2(300.0, 760.0));
-        assert!(h.query_by_label("Island spread, pages 2\u{2013}3").is_some());
-        assert!(h.query_by_label("4\u{2013}5").is_some());
+        for label in ["Island spread, page 1", "Island spread, pages 2\u{2013}3", "4\u{2013}5"] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
     }
 
     /// A page dropped on an island joins it at the bar, in the order its thumbnails run on screen; one undo step takes

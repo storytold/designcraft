@@ -182,44 +182,26 @@ const LAYOUT_COL_MIN: f32 = 96.0;
 /// inside the spread.
 /// The names read left to right as the thumbnails are drawn, so a spread bound right to left
 /// lists its second page first.
-///
-/// With it, the characters that stand for the page `target`: its name, or the dash for a page a range leaves out.
-pub(crate) fn spread_label(
-    app: &DesignApp,
-    doc: &designcraft_doc::Document,
-    (first, n): (usize, usize),
-    target: Option<usize>,
-) -> (String, Option<std::ops::Range<usize>>) {
+pub(crate) fn spread_label(app: &DesignApp, doc: &designcraft_doc::Document, first: usize, n: usize) -> String {
     let mut order: Vec<usize> = (first..first + n).collect();
     // In the order the thumbnails are drawn: by each page's x (a right-to-left pair shows its second page on the left).
     if let Some(sp) = doc.page_loc(first).and_then(|(si, _)| doc.spreads.get(si)) {
         let x = |abs: usize| sp.pages.get(abs.saturating_sub(first)).map_or(0.0, |p| p.x);
         order.sort_by(|&a, &b| x(a).total_cmp(&x(b)));
     }
+    let names: Vec<String> = order.into_iter().map(|abs| app.session.page_label(abs)).collect();
     let starts = |abs: usize| abs == 0 || doc.sections.iter().any(|s| s.start == abs);
-    let apart = !app.session.prefs.absolute_page_numbers && (first + 1..first + n).any(starts);
-    if !apart && order.len() > 2 {
-        order.drain(1..order.len() - 1);
-    }
-    let target = target.filter(|abs| (first..first + n).contains(abs));
-    let mut text = String::new();
-    let (mut chars, mut mark, mut dash) = (0, None, None);
-    for (at, abs) in order.into_iter().enumerate() {
-        if at > 0 {
-            let between = if apart { ", " } else { "\u{2013}" };
-            text.push_str(between);
-            dash = Some(chars..chars + between.chars().count());
-            chars += between.chars().count();
+    match (names.first(), names.last()) {
+        (Some(a), Some(b)) if names.len() > 1 => {
+            if !app.session.prefs.absolute_page_numbers && (first + 1..first + n).any(starts) {
+                names.join(", ")
+            } else {
+                format!("{a}\u{2013}{b}")
+            }
         }
-        let name = app.session.page_label(abs);
-        let len = name.chars().count();
-        if target == Some(abs) {
-            mark = Some(chars..chars + len);
-        }
-        text.push_str(&name);
-        chars += len;
+        (Some(a), _) => a.clone(),
+        _ => String::new(),
     }
-    (text, mark.or(dash.filter(|_| target.is_some())))
 }
 
 /// A row of the Pages panel's parents list: [None] (`parent` = `None`) or a parent.

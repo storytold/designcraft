@@ -29,7 +29,7 @@ use craft_ui_widgets::runtime::drag::{self, DragPreview, DropZone};
 use craft_ui_widgets::runtime::env::{Direction, Label, with_env};
 use craft_ui_widgets::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx, TypeRole, Variant};
 use designcraft_doc::{LabelSource, PageLabel, SpreadId, SpreadRef};
-use egui::text::{CCursor, LayoutJob, TextWrapping};
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use serde_json::json;
 
@@ -1042,8 +1042,7 @@ fn spreads(
             }
             if visible_row.is_positive() {
                 let stacked = p.opts.pages_vertical;
-                let joining = std::cell::Cell::new(false);
-                let target = SpreadDropTarget { doc, si, first, slots, rtl_spread, stacked, row, clip, copyable, joining };
+                let target = SpreadDropTarget { doc, si, first, slots, rtl_spread, stacked, row, clip, copyable };
                 if let Some((resolved, _)) = drag::zone_target::<PageDrag, _>(
                     ui,
                     ui.scope_id().with(("pages_spread_drop", si)),
@@ -1052,7 +1051,6 @@ fn spreads(
                 ) {
                     *drop = Some(resolved);
                 }
-                target.paint_outline(ui.painter(), Tokens::get(ui.ctx()).text_strong);
             }
         }
     }
@@ -1119,7 +1117,7 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
     let hidden = doc.spreads.get(si).is_some_and(|sp| sp.hidden);
     let label = shown_page.map(|page| doc.page_color_label(page)).and_then(|(label, from)| Some((label?, from)));
     let told = Told { selected, targeted: p.target == Some(abs), label, icons }.words(&app.ui.language);
-    let label = label.and_then(|(label, from)| Some((LabelBar::new(label, &Tokens::get(&ctx))?, from)));
+    let label = label.and_then(|(label, _)| LabelBar::new(label, &Tokens::get(&ctx)));
     let tex = (p.thumbnails && ui.is_rect_visible(at)).then_some(id).flatten().and_then(|id| thumb(app, &ctx, ThumbOf::Page(id), p.th));
     let held = p.pages_naming.held;
     let out = described(PageCell::button(format!("Page {name}")), told)
@@ -1153,15 +1151,12 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
                 painter.galley(badge.min + vec2(1.0, -0.5), galley, Color32::BLACK);
             }
             paint_slots(painter, rect, head, icons);
-            if let Some((label, LabelSource::Parent)) = label {
-                label.paint_notch(painter, rect.left_bottom());
-            }
             if look.over {
                 painter.rect_stroke(rect, 0.0, Stroke::new(2.0, BADGE), StrokeKind::Inside);
             }
         })
         .show_at(ui, at);
-    if let Some((label, _)) = label {
+    if let Some(label) = label {
         let bar = PageCell::plain().id_salt(("pages_label", abs)).painted(move |painter, rect, _| label.paint(painter, rect));
         bar.show_at(ui, LabelBar::under(at));
     }
@@ -1210,23 +1205,17 @@ fn section_marker(app: &mut DesignApp, ui: &mut Ui, p: &Plan, abs: usize, center
     }
 }
 
-/// A spread's label under its thumbnails, with the badge on the spread of the targeted page and that page's name
-/// underlined; a click selects its pages and goes to the spread (Shift/Cmd adjusts selection without navigating), and a
-/// drag carries all of them. A label wider than `room` is cut short and
-/// shown whole in its tooltip.
+/// A spread's label under its thumbnails, with the badge on the spread of the targeted page; a click selects its pages
+/// and goes to the spread (Shift/Cmd adjusts selection without navigating), and a drag carries all of them. A label
+/// wider than `room` is cut short and shown whole in its tooltip.
 fn spread_badge(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, (si, first): (usize, usize), center: Pos2, room: f32) {
-    let ShownLabel { text: label, target, spoken } = shown_label(app, doc, si, p.target);
+    let ShownLabel { text: label, spoken } = shown_label(app, doc, si);
     // White on the badge; the theme's text colour elsewhere, so it reads on a light panel.
     let badge = p.cur_spread == Some(si) && !p.editing_parents;
     let ink = if badge { Color32::WHITE } else { Tokens::get(ui.ctx()).text_strong };
     let mut job = LayoutJob::simple_singleline(label.clone(), crate::theme::semibold(11.0), ink);
     job.wrap = TextWrapping::truncate_at_width(room - 7.0);
     let galley = ui.painter().layout_job(job);
-    // The targeted page's name is underlined.
-    let line = target.map(|chars| {
-        let [a, b] = [chars.start, chars.end].map(|at| galley.pos_from_cursor(CCursor::new(at)).center().x);
-        a.min(b)..=a.max(b)
-    });
     let at = Rect::from_center_size(center, vec2(galley.size().x + 7.0, 12.5));
     let len = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
     let dragged = if len > 1 { crate::i18n::count_label(&app.ui.language, "pages", len) } else { label.clone() };
@@ -1244,9 +1233,6 @@ fn spread_badge(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
                 painter.rect_filled(rect, 0.0, BADGE);
             }
             let text_at = rect.center() - galley.size() / 2.0;
-            if let Some(line) = line {
-                painter.hline(text_at.x + line.start()..=text_at.x + line.end(), rect.max.y - 1.5, Stroke::new(1.0, ink));
-            }
             painter.galley(text_at, galley, ink);
         })
         .show_at(ui, at);

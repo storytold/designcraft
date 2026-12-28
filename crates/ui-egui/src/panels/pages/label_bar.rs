@@ -1,7 +1,7 @@
-//! The colour label of a page or a parent: a bar under its thumbnail, with a notch when the label is the parent's.
+//! The colour label of a page or a parent: a bar under its thumbnail.
 
 use designcraft_doc::PageLabel;
-use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, vec2};
+use egui::{Color32, Rect, Stroke, StrokeKind, vec2};
 
 use crate::theme::Tokens;
 
@@ -35,12 +35,5 @@ impl LabelBar {
         if let Some(ink) = self.outline {
             painter.rect_stroke(rect, 0.0, Stroke::new(1.0, ink), StrokeKind::Inside);
         }
-    }
-
-    /// The mark of a label the page takes from its parent: a notch from the bar's left end up into the thumbnail, whose
-    /// bottom left corner is `corner`. It lies on the page's picture, so it is always outlined.
-    pub(super) fn paint_notch(self, painter: &egui::Painter, corner: Pos2) {
-        let points = vec![corner, corner + vec2(3.5, -4.5), corner + vec2(7.0, 0.0)];
-        painter.add(egui::Shape::convex_polygon(points, self.fill, Stroke::new(0.75, Color32::BLACK)));
     }
 }

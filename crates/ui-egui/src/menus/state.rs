@@ -209,11 +209,6 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.proofColors" => app.ui.proof_colors,
         "view.flattenerPreview" => app.ui.flattener_highlight != crate::state::FlattenerHighlight::None,
         "view.tagMarkers" => app.ui.tag_markers,
-        "view.pageNumbering" => match params.get("mode").and_then(Value::as_str) {
-            Some("section") => !app.session.prefs.absolute_page_numbers,
-            Some("absolute") => app.session.prefs.absolute_page_numbers,
-            _ => return None,
-        },
         "view.screenMode" => {
             let mode = match params.get("mode").and_then(Value::as_str) {
                 Some("normal") => crate::ScreenMode::Normal,
