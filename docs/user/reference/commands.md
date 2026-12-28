@@ -2033,15 +2033,7 @@ How to read an entry:
 **Adjust Layout…** · menu: File · shortcut: `Alt+Shift+P`
 
 ```text
-{width?: pt, height?: pt, autoAdjustMargins?: bool, margins?: n | {top, bottom, inside, outside}, bleed?: n | [top, bottom, inside, outside] (each edge 0–720 pt), adjustFontSize?: bool, fontSizeLimits?: bool (default: on when minFontSize or maxFontSize is sent), minFontSize?: pt (default 6 when limits are on), maxFontSize?: pt (default 324 when limits are on), adjustLockedContent?: bool (default: the ignoreLocks rule)} — the flags take true or false; objects and ruler guides follow the change by the rules of layout.adjustment → the document setup, and adjusted: {pages, moved, resized (objects), scaledText (stories), guidesMoved, keptLocked, keptHidden (objects left alone), pasteboardCleared (moved off a page that reached them)}
-```
-
-### `layout.adjustment`
-
-**Layout Adjustment…** · menu: Layout
-
-```text
-{enabled?: bool (page size, orientation, margin, column, facing-page and parent changes adjust the layout), snapZone?: pt (0–72: how near a page edge, bleed, margin, column or ruler guide an object's edge must be to stay with it), allowResize?: bool (graphics and groups may change size; text frames always do), allowGuidesMove?: bool, ignoreGuideAlignments?: bool, ignoreLocks?: bool} → the document's rules, which every layout adjustment follows
+{width?: pt, height?: pt, autoAdjustMargins?: bool, margins?: n | {top, bottom, inside, outside}, bleed?: n | [top, bottom, inside, outside] (each edge 0–720 pt), adjustFontSize?: bool, fontSizeLimits?: bool (default: on when minFontSize or maxFontSize is sent), minFontSize?: pt (default 6 when limits are on), maxFontSize?: pt (default 324 when limits are on), adjustLockedContent?: bool (locked objects and guides follow too; default false)} — the flags take true or false; objects and ruler guides follow the change: within 3 pt of a page edge, the bleed, a margin, a column or a ruler guide they stay with it, elsewhere they keep their proportional place → the document setup, and adjusted: {pages, moved, resized (objects), scaledText (stories), guidesMoved, keptLocked, keptHidden (objects left alone), pasteboardCleared (moved off a page that reached them)}
 ```
 
 ### `layout.alternate.delete`
@@ -2105,7 +2097,7 @@ How to read an entry:
 **Document Setup…** · menu: File · shortcut: `Cmd+Alt+P`
 
 ```text
-{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (objects and ruler guides follow the new page size, margins and bleed by the rules of layout.adjustment; default: whether those are enabled, for a change of size, margins or facing pages; without it they keep their distance from their page's edge), adjustFontSize?, fontSizeLimits?, minFontSize?, maxFontSize?, adjustLockedContent? (as for layout.adjust)} → the document setup (margins: the first page's), and adjusted? (as for layout.adjust)
+{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (objects and ruler guides follow the new page size, margins and bleed; default false: they keep their distance from their page's edge), adjustFontSize?, fontSizeLimits?, minFontSize?, maxFontSize?, adjustLockedContent? (as for layout.adjust)} → the document setup (margins: the first page's), and adjusted? (as for layout.adjust)
 ```
 
 ### `layout.documentShuffle`
@@ -2121,7 +2113,7 @@ How to read an entry:
 **Margins and Columns…** · menu: Layout
 
 ```text
-{pages?: [index] (default all), margins?: number|{top,bottom,inside,outside}, columns?, gutter?, adjustLayout?: bool (objects and ruler guides follow the margins and columns by the rules of layout.adjustment; default: whether those are enabled), adjustFontSize?: bool (text follows the margin box), fontSizeLimits?: bool, minFontSize?: pt, maxFontSize?: pt, adjustLockedContent?: bool (as for layout.adjust), parent? (a parent's prefix, label or index)} → {adjusted? (as for layout.adjust)} — document pages take these as their own margins; with `parent` the parent's pages change instead (`pages` then indexes them), and so do the document pages without their own
+{pages?: [index] (default all), margins?: number|{top,bottom,inside,outside}, columns?, gutter?, adjustLayout?: bool (objects and ruler guides follow the margins and columns; default false), adjustFontSize?: bool (text follows the margin box), fontSizeLimits?: bool, minFontSize?: pt, maxFontSize?: pt, adjustLockedContent?: bool (as for layout.adjust), parent? (a parent's prefix, label or index)} → {adjusted? (as for layout.adjust)} — document pages take these as their own margins; with `parent` the parent's pages change instead (`pages` then indexes them), and so do the document pages without their own
 ```
 
 ### `layout.moveColumnGuide`
@@ -2161,7 +2153,7 @@ How to read an entry:
 **Page Size**
 
 ```text
-{pages: [1-based page numbers], width?, height?, preset?: "A4"|"Letter"|…, anchor?: 0–8 (reference point that stays put, row-major from the top-left; default 0), adjustLayout?: bool (objects and ruler guides follow the page's lines by the rules of layout.adjustment, whatever the anchor and the page's liquid rule; default: whether those are enabled, except on pages with a liquid rule)} → {pages: how many, adjusted? (as for layout.adjust)} — pages of their own size (Page tool); without an adjustment objects keep their place relative to the anchor, or follow the page's liquid rule
+{pages: [1-based page numbers], width?, height?, preset?: "A4"|"Letter"|…, anchor?: 0–8 (reference point that stays put, row-major from the top-left; default 0), adjustLayout?: bool (objects and ruler guides follow the page's lines, whatever the anchor and the page's liquid rule; default false)} → {pages: how many, adjusted? (as for layout.adjust)} — pages of their own size (Page tool); without an adjustment objects keep their place relative to the anchor, or follow the page's liquid rule
 ```
 
 ### `layout.pages.applyParent`
@@ -2169,7 +2161,7 @@ How to read an entry:
 **Apply Parent to Pages…** · menu: Layout › Pages
 
 ```text
-{pages: [0-based page indices] | 1-based range string ("1-5, 8", "8-", "all"), parent: id|"A-Parent"|"A"|null (null or "[None]" clears), adjustLayout?: bool (objects follow margins and columns that change with the parent, by the rules of layout.adjustment; default: whether those are enabled)} → {applied: how many pages took the parent, adjusted? (as for layout.adjust)}
+{pages: [0-based page indices] | 1-based range string ("1-5, 8", "8-", "all"), parent: id|"A-Parent"|"A"|null (null or "[None]" clears), adjustLayout?: bool (objects follow margins and columns that change with the parent; default false)} → {applied: how many pages took the parent, adjusted? (as for layout.adjust)}
 ```
 
 ### `layout.pages.colorLabel`
