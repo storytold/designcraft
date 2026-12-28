@@ -165,7 +165,8 @@ impl LayersModel {
             && self.open == *open
     }
 
-    /// The rows of the selected objects, a hidden child's top-level group in its place; the active layer without any.
+    /// The rows of the selected objects, the top-level object in place of one whose row is hidden or that has none; the
+    /// active layer without any.
     /// A child and its group both selected would make a drag move the group too.
     fn object_rows(&self) -> Vec<LayerKey> {
         let mut rows = Vec::new();

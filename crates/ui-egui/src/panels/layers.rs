@@ -433,8 +433,14 @@ fn is_on(model: &LayersModel, row: LayerKey, column: LayerColumn) -> bool {
 fn drop_command(model: &LayersModel, mv: &LayerMove<LayerKey>) -> Option<Command> {
     let layers: Vec<u64> = mv.layers.iter().filter_map(|row| row.layer()).map(|id| id.0).collect();
     if !layers.is_empty() {
-        let stay: Vec<LayerKey> = model.children(None).into_iter().filter(|row| !mv.layers.contains(row)).collect();
-        let to = stay.iter().position(|row| *row == mv.target)? + usize::from(mv.position == LayerPosition::After);
+        let now = model.children(None);
+        let mut order: Vec<LayerKey> = now.iter().copied().filter(|row| !mv.layers.contains(row)).collect();
+        let to = order.iter().position(|row| *row == mv.target)? + usize::from(mv.position == LayerPosition::After);
+        order.splice(to..to, now.iter().copied().filter(|row| mv.layers.contains(row)));
+        // An open layer's own place is also the gap under its rows.
+        if order == now {
+            return None;
+        }
         return Some(("layer.move", json!({"ids": layers, "to": to})));
     }
     // The engine takes objects back to front.
@@ -1767,19 +1773,17 @@ mod framework_tests {
 
     /// The rows of an open layer lie between it and the next layer, so its own place is two gaps.
     #[test]
-    fn an_open_layer_dropped_where_it_is_adds_no_undo_step() {
+    fn an_open_layer_dropped_where_it_is_runs_nothing() {
         let (mut app, _, _) = two_layers();
         let x = frame(&mut app);
         name(&mut app, x, "X");
         let mut h = open(app);
         assert!(shows(&h, "X"));
-        let undo_steps = |h: &Window| h.state().session.active().unwrap().history.undo.len();
-        let before = undo_steps(&h);
         let row = rect_of(&h, "Layer 1");
         let at = center(&h, "Art");
         drag(&mut h, at, egui::pos2(row.center().x, row.top() + 1.0));
         assert_eq!(layer_names(&h), ["Art", "Layer 1"]);
-        assert_eq!(undo_steps(&h), before);
+        assert_eq!(journal(&h, "layer.move"), 0);
     }
 
     #[test]
