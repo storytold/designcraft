@@ -227,9 +227,17 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("object.group", "Group", ["Object"], Some("Cmd+G"), "{ids?}", can_group, group),
         cmd!("object.ungroup", "Ungroup", ["Object"], Some("Cmd+Shift+G"), "{ids?}", has_selection, ungroup),
         cmd!("object.lock", "Lock", ["Object"], Some("Cmd+L"), "{ids?}", has_selection, |s, p| set_flag(s, p, |i| i.locked = true, true)),
-        cmd!("object.unlockAll", "Unlock All on Spread", ["Object"], Some("Cmd+Alt+L"), "{}", has_doc, |s, _| all_flag(s, |i| i.locked = false)),
+        cmd!(
+            "object.unlockAll",
+            "Unlock All on Spread",
+            ["Object"],
+            Some("Cmd+Alt+L"),
+            "{} — the objects it unlocks become the selection, except hidden ones and those on a locked or hidden layer",
+            has_doc,
+            |s, _| unlock_all(s)
+        ),
         cmd!("object.hide", "Hide", ["Object"], Some("Cmd+3"), "{ids?}", has_selection, |s, p| set_flag(s, p, |i| i.hidden = true, true)),
-        cmd!("object.showAll", "Show All on Spread", ["Object"], Some("Cmd+Alt+3"), "{}", has_doc, |s, _| all_flag(s, |i| i.hidden = false)),
+        cmd!("object.showAll", "Show All on Spread", ["Object"], Some("Cmd+Alt+3"), "{}", has_doc, |s, _| show_all(s)),
         cmd!(
             "object.setFlags",
             "Set Visibility / Lock",
@@ -1300,7 +1308,7 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// [`duplicate_from`] for items `src` holds on behalf of the document `from` says: the copies' hyperlinks keep or lose
 /// their page and anchor destinations as [`CopyFrom`] says.
 pub fn duplicate_from_across(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2, from: CopyFrom) -> Result<Vec<ItemId>> {
-    duplicate_from_with_story_map(dst, src, ids, to, off, from).map(|(items, _)| items)
+    duplicate_from_with_story_map(dst, src, ids, to, off, from).map(|c| c.items)
 }
 
 /// Where the objects of a copy come from, which decides what their hyperlinks' destinations mean.
@@ -1329,9 +1337,9 @@ pub(super) fn duplicate_from_with_story_map(
     to: SpreadRef,
     off: Vec2,
     from: CopyFrom,
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+) -> Result<CopiedItems> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default(), Links::Copy(from)).map(|c| (c.items, c.stories))
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default(), Links::Copy(from))
 }
 
 /// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
@@ -1368,6 +1376,8 @@ pub(super) struct CopiedItems {
     pub(super) stories: HashMap<StoryId, StoryId>,
     /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
     pub(super) dropped: Vec<String>,
+    /// Each hidden swatch of the source that came under a new name, with its name here.
+    pub(super) swatches: std::collections::BTreeMap<String, String>,
 }
 
 /// What a copy does with the hyperlinks of the objects and text it copies.
@@ -1426,11 +1436,11 @@ fn duplicate_placed_with_story_map(
     retarget_copied_buttons(dst, src, &item_ids, &story_map, buttons, &mut field_names.buttons);
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
-    let adopted = dst.adopt_styles_and_swatches(src, &out)?;
+    let mut adopted = dst.adopt_styles_and_swatches(src, &out)?;
     super::style::drop_adopted_taken_shortcuts(dst, &adopted);
     let dropped = std::mem::take(&mut landing.dropped);
-    landing.settle(dst, adopted, None, story_map.values().copied());
-    Ok(CopiedItems { items: out, stories: story_map, dropped })
+    landing.settle(dst, &mut adopted, None, story_map.values().copied());
+    Ok(CopiedItems { items: out, stories: story_map, dropped, swatches: adopted.swatches })
 }
 
 /// Give `dst` copies of the hyperlinks of `src` on the objects `items` maps and in the stories `stories` maps,
@@ -4123,19 +4133,44 @@ fn set_effects(s: &mut Session, p: &Value, cmd: &'static str, f: impl Fn(&mut Ef
     write_levels(s, changes, ids.len())
 }
 
-/// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
-/// parents are edited, otherwise the document spreads (as `edit.selectAll` does).
-fn all_flag(s: &mut Session, f: impl Fn(&mut Item)) -> Result<Value> {
+/// `object.unlockAll`: unlocks every top-level object of the spreads being edited and selects those
+/// that were locked, as far as they can be selected. With none to select, the selection stays.
+fn unlock_all(s: &mut Session) -> Result<Value> {
     let parents = s.doc()?.editing_parents;
-    s.edit(|d, _| {
-        let spreads = if parents { &mut d.parents } else { &mut d.spreads };
-        for sp in spreads {
-            for it in &mut Arc::make_mut(sp).items {
-                f(Arc::make_mut(it));
+    s.edit(|d, sel| {
+        let off_limits: Vec<_> = d.layers.iter().filter(|l| l.locked || !l.visible).map(|l| l.id).collect();
+        let mut unlocked = Vec::new();
+        each_edited_object(d, parents, |it| {
+            if it.locked && !it.hidden && !off_limits.contains(&it.layer) {
+                unlocked.push(it.id);
             }
+            it.locked = false;
+        });
+        if !unlocked.is_empty() {
+            *sel = Selection::items(unlocked);
         }
         ok()
     })
+}
+
+/// `object.showAll`: shows every object of the spreads being edited.
+fn show_all(s: &mut Session) -> Result<Value> {
+    let parents = s.doc()?.editing_parents;
+    s.edit(|d, _| {
+        each_edited_object(d, parents, |it| it.hidden = false);
+        ok()
+    })
+}
+
+/// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
+/// `parents` are edited, otherwise the document spreads (as `edit.selectAll` does).
+fn each_edited_object(d: &mut Document, parents: bool, mut f: impl FnMut(&mut Item)) {
+    let spreads = if parents { &mut d.parents } else { &mut d.spreads };
+    for sp in spreads {
+        for it in &mut Arc::make_mut(sp).items {
+            f(Arc::make_mut(it));
+        }
+    }
 }
 
 fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
@@ -10904,6 +10939,36 @@ mod unlock_on_parent_spread_tests {
         s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
         s.execute("object.unlockAll", &json!({})).unwrap();
         assert!(!locked(&s, on_page));
+    }
+
+    #[test]
+    fn unlock_all_selects_what_it_unlocked() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let first_layer = s.doc().unwrap().doc.default_layer().0;
+        let [a, b, hidden] = [0; 3].map(|_| locked_frame(&mut s, json!(0)));
+        s.execute("object.setFlags", &json!({"ids": [hidden.0], "hidden": true})).unwrap();
+        s.execute("layer.new", &json!({"name": "Locked"})).unwrap();
+        let on_locked_layer = locked_frame(&mut s, json!(0));
+        let layer = s.doc().unwrap().doc.item(on_locked_layer).unwrap().layer;
+        s.execute("layer.set", &json!({"id": layer.0, "locked": true})).unwrap();
+        s.execute("layer.activate", &json!({"id": first_layer})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [10, 10, 90, 90]})).unwrap()["id"].as_u64().unwrap();
+
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        let selected = |s: &Session| s.doc().unwrap().selection.items.clone();
+        assert_eq!(selected(&s), [a, b]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(locked(&s, a));
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(selected(&s), [a, b], "the selection comes back with the unlock");
+        assert!([a, b, hidden, on_locked_layer].iter().all(|id| !locked(&s, *id)), "all unlocked, the last two can't be selected");
+
+        // Nothing is locked any more: the selection stays.
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        assert_eq!(selected(&s), [ItemId(free)]);
     }
 
     #[test]

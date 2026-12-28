@@ -2775,10 +2775,11 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         carry.drain(..=i);
     } else {
         carry.clear();
-        baseline = cur.next_baseline(f, col, advance, asc, tops, pp);
+        baseline = cur.next_baseline(f, col, advance, asc, tops);
         if cur.last_baseline.is_some() {
             baseline += cur.last_reference - reference;
         }
+        let rule_floor = kept_rule_baseline(f, pp, line_no);
         // A frame grid's first line, under an Ascent or Em Box Height first baseline, starts with
         // its own em box at the column top, so it goes on the first row whatever the face's
         // ascender (InDesign, observed black-box: Ascent sets as Em Box Height there).
@@ -2823,7 +2824,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         .filter(|b| b.is_finite());
         // A step so small that the column holds more steps than an f64 can count is no grid: the
         // line is placed as it is without one.
-        let countable = |g_start: f64, inc: f64| [baseline, col.y0, col.y1].iter().all(|y| ((y - g_start) / inc).is_finite());
+        let countable = |g_start: f64, inc: f64| [baseline, rule_floor.max(col.y0), col.y0, col.y1].iter().all(|y| ((y - g_start) / inc).is_finite());
         let aligned = pp.grid_align == GridAlign::AllLines || (pp.grid_align == GridAlign::FirstLineOnly && line_no == 0);
         // A frame grid's rows replace the baseline grid; its ICF references take the line's em box.
         let line_ref = if f.frame_grid.is_some() { grid::frame_line_reference(pp.grid_reference) } else { pp.grid_reference };
@@ -2898,6 +2899,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                         .or_else(|| (f.frame_grid.is_some() && cur.last_baseline.is_none()).then_some(g_start));
                     let band = grid::Band {
                         natural: em_start.unwrap_or(baseline) + r,
+                        floor: rule_floor + r,
                         free,
                         pending: cur.pending,
                         fixed: n > 0,
@@ -2914,6 +2916,10 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                     }
                 }
             }
+        } else {
+            // Without a grid the rule's room is the line's own; on a grid `grid::Band::floor` keeps
+            // it, so a line whose rule fits stays on its grid line.
+            baseline = baseline.max(rule_floor);
         }
         let on_grid = baseline;
         natural = baseline;
@@ -3432,7 +3438,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         // Estimate slots for the breaker with the paragraph's base leading.
         let (est_asc, est_band) = estimate_line_extent(f, &glyphs[g0..], base_chars, mark_leading, mark_chars, db, styles_tab);
         let est_tops = Tops { typo_ascent: est_asc, cap: est_asc * 0.72, xh: est_asc * 0.5, em: base_chars.size * 0.88 };
-        let est_first = estimate_first_baseline(&carry, carry_baseline, base_leading, cur.next_baseline(f, col, base_leading, est_asc, est_tops, pp));
+        let est_next = cur.next_baseline(f, col, base_leading, est_asc, est_tops).max(kept_rule_baseline(f, pp, line_no));
+        let est_first = estimate_first_baseline(&carry, carry_baseline, base_leading, est_next);
         let est_jump = cur.jump(f, base_leading, est_asc, est_tops);
         let floor = base_chars.size * 1.5;
         // The pass's lines keep the minimum from its first beside the drop cap (see `position_line`).
@@ -4211,6 +4218,34 @@ enum ParagraphFinish {
     Restart(usize),
 }
 
+/// The rule above paragraph `pi`, from its first line: the frame it is in and its baseline.
+fn draw_rule_above(
+    doc: &Document,
+    out: &mut ComposedStory,
+    pi: usize,
+    pp: &designcraft_doc::ParaProps,
+    (fi, bl): (usize, f64),
+    above: &(String, f32),
+) {
+    let r = &pp.rule_above;
+    let Some(ft) = out.frames.get_mut(fi).filter(|_| r.on) else { return };
+    // The offset runs from the first line's baseline up to the rule's bottom edge.
+    let y = bl - r.offset;
+    let col = ft
+        .lines
+        .iter()
+        .find(|l| l.para == pi && l.first_in_para)
+        .map(|l| if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) })
+        .unwrap_or((0.0, 0.0));
+    let (color, tint) = rule_color(r, above);
+    let rect = Rect::new(col.0 + r.left_indent, y - r.weight, col.1 - r.right_indent, y);
+    ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above).into_iter().map(|d| Deco {
+        paras: Some(pi..pi + 1),
+        role: DecoRole::RuleAbove,
+        ..d
+    }));
+}
+
 fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
     let ParagraphFinishInput {
         doc,
@@ -4275,29 +4310,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
     }
     // Rules and shading for the paragraph.
     if let Some((fi, bl, _, _)) = first_line_rect {
-        let ft = &mut out.frames[fi];
-        if pp.rule_above.on {
-            let r = &pp.rule_above;
-            // The offset runs from the first line's baseline up to the rule's bottom edge.
-            let y = bl - r.offset;
-            let col = ft
-                .lines
-                .iter()
-                .find(|l| l.para == pi && l.first_in_para)
-                .map(|l| if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) })
-                .unwrap_or((0.0, 0.0));
-            let (color, tint) = rule_color(r, above);
-            // Keep In Frame: not above the frame, as InDesign's (its top, not the text area's
-            // below the top inset).
-            let top = frames.get(fi).map_or(f64::NEG_INFINITY, |f| f.area.y0 - if f.vertical { 0.0 } else { f.opts.inset[0] });
-            let y = if r.keep_in_frame && y - r.weight < top { top + r.weight } else { y };
-            let rect = Rect::new(col.0 + r.left_indent, y - r.weight, col.1 - r.right_indent, y);
-            ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above).into_iter().map(|d| Deco {
-                paras: Some(pi..pi + 1),
-                role: DecoRole::RuleAbove,
-                ..d
-            }));
-        }
+        draw_rule_above(doc, out, pi, pp, (fi, bl), above);
     }
     if pp.rule_below.on
         && let Some(ft) = out.frames.get_mut(cur.fi.min(frames.len().saturating_sub(1)))
@@ -4863,6 +4876,15 @@ fn compose_run(
                     pi = h;
                     continue 'paras;
                 }
+                // The lines that fit are there, so the rule above the first one is too. The last
+                // line isn't, nor is the rule below it.
+                let first = out.frames.iter().enumerate().skip(start_at.0).find_map(|(fi, ft)| {
+                    let line = ft.lines.iter().find(|l| l.para == pi && l.first_in_para)?;
+                    Some((fi, line.baseline))
+                });
+                if let Some(first) = first {
+                    draw_rule_above(doc, &mut out, pi, &pp, first, &above);
+                }
                 break 'paras;
             }
             LinePlacement::StoryComplete => break 'paras,
@@ -4966,7 +4988,18 @@ fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
         } else {
             marks.get_or_insert_with(|| story.text.match_indices(designcraft_doc::OBJECT_MARK).map(|(i, _)| i).collect())
         };
+        let baselines: Vec<f64> = if ft.decos.is_empty() { Vec::new() } else { ft.lines.iter().map(|l| l.baseline).collect() };
         vertical_justify(ft, f, spanned, &doc.footnote_options, grid_paras, anchors);
+        // Paragraph rules follow their lines; shading and borders are drawn below, once the lines
+        // are in place.
+        let shift: Vec<f64> = ft.lines.iter().zip(&baselines).map(|(l, b)| l.baseline - b).collect();
+        if shift.iter().any(|dy| *dy != 0.0) {
+            for d in &mut ft.decos {
+                if let Some(spread) = d.paras.as_ref().and_then(|paras| table::Spread::of(&ft.lines, &shift, paras)) {
+                    spread.apply(d);
+                }
+            }
+        }
         for (t, b) in ft.tables.iter_mut().zip(before) {
             let now = ft.lines.get(t.line).map_or(b, |l| l.baseline);
             t.shift(now - b);
@@ -6156,7 +6189,7 @@ impl Cursor {
     }
     /// Baseline for the next line with leading `lead`, ascent `asc` and first baseline heights
     /// `tops`.
-    fn next_baseline(&self, f: &FrameSpec, col: Rect, lead: f64, asc: f64, tops: Tops, _pp: &ParaProps) -> f64 {
+    fn next_baseline(&self, f: &FrameSpec, col: Rect, lead: f64, asc: f64, tops: Tops) -> f64 {
         match self.last_baseline {
             Some(b) => b + lead + self.pending,
             None => col.y0 + first_baseline_offset(f, lead, asc, tops),
@@ -6170,6 +6203,21 @@ impl Cursor {
             None => Jump { top: first_baseline_offset(f, lead, asc, tops), step: 0.0 },
         }
     }
+}
+
+/// The highest baseline of a paragraph's line `line_no` that leaves its rule above in the frame
+/// (Keep In Frame): the rule keeps its offset from the first line, which moves down for it, as in
+/// InDesign. The frame's top counts, not the text area's below the top inset (a vertical
+/// frame's right edge, not the text area's inside the right inset). Text on a path has
+/// no frame to keep the rule in.
+fn kept_rule_baseline(f: &FrameSpec, pp: &ParaProps, line_no: usize) -> f64 {
+    let r = &pp.rule_above;
+    if line_no > 0 || !r.on || !r.keep_in_frame || f.opts.path.is_some() {
+        return f64::NEG_INFINITY;
+    }
+    // A vertical frame's turned box starts at the text area's right edge: the frame's is the right inset further out.
+    let top = f.area.y0 - if f.vertical { f.opts.inset[3] } else { f.opts.inset[0] };
+    Some(top + r.weight + r.offset).filter(|y| y.is_finite()).unwrap_or(f64::NEG_INFINITY)
 }
 
 /// The frame's first baseline offset below the top of a column, for a line with leading `lead`,

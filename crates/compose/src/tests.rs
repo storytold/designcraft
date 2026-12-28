@@ -8004,6 +8004,232 @@ fn paragraph_rules_have_a_type_a_gap_colour_and_keep_in_frame() {
     assert!((rule.y0 - 50.0).abs() < 1e-6, "kept at the frame's top, in the inset: {rule:?}");
 }
 
+/// Vertical justification moves a paragraph's rules with its lines: the rule above with the first
+/// line and the rule below with the last, each by its own line's move.
+#[test]
+fn paragraph_rules_follow_vertical_justification() {
+    use designcraft_doc::{Rule, StrokeType, VerticalJustification};
+    let rule = |offset: f64, kind: StrokeType| Some(Rule { on: true, weight: 2.0, offset, kind, ..Default::default() });
+    for columns in [1, 2] {
+        for vj in [VerticalJustification::Top, VerticalJustification::Center, VerticalJustification::Bottom, VerticalJustification::Justify] {
+            let (mut d, sid, fid) = doc_with(&format!("Title\n{LOREM}\nEnd"), Rect::new(0.0, 0.0, 400.0, 300.0), ParaAttrs::default());
+            let options = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+            options.vertical_justification = vj;
+            options.columns = columns;
+            for p in &mut d.story_mut(sid).unwrap().paras {
+                p.para.rule_above = rule(14.0, StrokeType::Solid);
+                p.para.rule_below = rule(5.0, StrokeType::Wavy);
+            }
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let ft = cs.frame(fid).unwrap();
+            assert_eq!(ft.decos.len(), 6, "{vj:?}");
+            for deco in &ft.decos {
+                let of: Vec<&Line> = ft.lines.iter().filter(|l| deco.paras.as_ref().unwrap().contains(&l.para)).collect();
+                let (from_line, offset) = match deco.role {
+                    DecoRole::RuleAbove => (of[0].baseline - deco.rect.y1, 14.0),
+                    _ => (deco.rect.y0 - of[of.len() - 1].baseline, 5.0),
+                };
+                assert!((from_line - offset).abs() < 1e-6, "{vj:?}, {columns} columns, {:?}: {from_line}", deco.role);
+                if let Some(path) = &deco.path {
+                    let drawn = designcraft_geom::Shape::bounding_box(path);
+                    assert!(drawn.y0 >= deco.rect.y0 - 1.0 && drawn.y1 <= deco.rect.y1 + 1.0, "{vj:?}: {drawn:?} in {:?}", deco.rect);
+                }
+            }
+            let moved = ft.lines[ft.lines.len() - 1].baseline;
+            assert!(vj == VerticalJustification::Top || moved > 100.0, "{vj:?} moves the lines: {moved}");
+        }
+    }
+}
+
+/// A paragraph that runs out of room keeps the rule above its first line, which is there. The rule
+/// below goes with its last line, which isn't.
+#[test]
+fn an_overset_paragraph_keeps_its_rule_above() {
+    use designcraft_doc::Rule;
+    let rule = |offset: f64| Some(Rule { on: true, weight: 2.0, offset, ..Default::default() });
+    let long = [LOREM; 6].join(" ");
+    let composed = |text: &str, height: f64, columns: u32| {
+        let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = columns;
+        for p in &mut d.story_mut(sid).unwrap().paras {
+            p.para.rule_above = rule(14.0);
+            p.para.rule_below = rule(5.0);
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.is_overset(), cs.frame(fid).unwrap().clone())
+    };
+    let above = |ft: &FrameText| ft.decos.iter().filter(|d| d.role == DecoRole::RuleAbove).map(|d| (d.paras.clone(), d.rect)).collect::<Vec<_>>();
+    // The same rule as in a frame with room for all of it, in one column and over two.
+    for columns in [1, 2] {
+        let (overset, all) = composed(&long, 2000.0, columns);
+        assert!(!overset);
+        let (overset, cut) = composed(&long, 60.0, columns);
+        assert!(overset && cut.lines.len() > columns as usize);
+        assert_eq!(above(&all).len(), 1);
+        assert_eq!(above(&cut), above(&all), "{columns} columns");
+        assert_eq!(cut.decos.len(), 1, "no rule below: {:?}", cut.decos);
+    }
+    // After a paragraph that fits; one with no line in the frame has no rule.
+    let (_, cut) = composed(&format!("Title\n{long}\nEnd"), 60.0, 1);
+    assert_eq!(above(&cut).iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), [Some(0..1), Some(1..2)]);
+    let (overset, cut) = composed(&format!("{long}\nEnd"), 4.0, 1);
+    assert!(overset && cut.lines.is_empty() && cut.decos.is_empty(), "{:?}", cut.decos);
+
+    // In threaded frames the rule is in the one with the first line, also when that one is not the
+    // first with room.
+    for (start, rules) in [(None, [1, 0, 0]), (Some(StartParagraph::NextFrame), [0, 1, 0])] {
+        let (mut d, sid, first) = doc_with(&format!("Title\n{long}"), Rect::new(0.0, 0.0, 300.0, 60.0), ParaAttrs::default());
+        let mut frames = vec![first];
+        for x in [400.0, 800.0] {
+            let (rect, layer) = (Rect::new(x, 0.0, x + 300.0, 60.0), d.default_layer());
+            let (next, _) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "", ParaFormat::default()).unwrap();
+            d.thread(*frames.last().unwrap(), next).unwrap();
+            frames.push(next);
+        }
+        let para = &mut d.story_mut(sid).unwrap().paras[1].para;
+        (para.rule_above, para.start_paragraph) = (rule(14.0), start);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(cs.is_overset() && frames.iter().all(|f| !cs.frame(*f).unwrap().lines.is_empty()));
+        let found: Vec<usize> = frames.iter().map(|f| above(cs.frame(*f).unwrap()).len()).collect();
+        assert_eq!(found, rules, "{start:?}");
+    }
+}
+
+/// Keep In Frame leaves a rule above at its offset from the first line, and the text moves down for
+/// it, as InDesign's (#5064).
+#[test]
+fn a_rule_kept_in_the_frame_keeps_its_offset_and_moves_the_text_down() {
+    use designcraft_doc::Rule;
+    let frame = Rect::new(0.0, 50.0, 100.0, 400.0);
+    let text = "Several words that take more than one line of a narrow frame\nand a second paragraph";
+    // The first baseline of each paragraph, the second line's, and the rules.
+    let set = |offset: f64, keep: bool, change: &dyn Fn(&mut Document, ItemId)| {
+        let r = Rule { on: true, weight: 2.0, offset, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(text, frame, ParaAttrs { rule_above: Some(r), ..Default::default() });
+        change(&mut d, fid);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let f = cs.frame(fid).unwrap();
+        let firsts: Vec<f64> = f.lines.iter().filter(|l| l.first_in_para).map(|l| l.baseline).collect();
+        (firsts, f.lines[1].baseline, f.decos.iter().map(|d| d.rect).collect::<Vec<_>>())
+    };
+    let plain = |_: &mut Document, _: ItemId| {};
+    let (free, free_second, _) = set(40.0, false, &plain);
+    let (kept, kept_second, rules) = set(40.0, true, &plain);
+    assert!((rules[0].y0 - frame.y0).abs() < 1e-6, "the rule at the frame's top: {rules:?}");
+    assert!((kept[0] - rules[0].y1 - 40.0).abs() < 1e-6, "the text its offset below: {kept:?}");
+    // The rest of the text follows, with the leading it had.
+    assert!((kept_second - kept[0] - (free_second - free[0])).abs() < 1e-6);
+    assert!((kept[1] - kept[0] - (free[1] - free[0])).abs() < 1e-6);
+    // A rule that is in the frame anyway moves nothing.
+    assert_eq!(set(1.0, true, &plain).0, free);
+    // The room a top inset leaves counts.
+    let inset = |d: &mut Document, f: ItemId| {
+        if let Some(tf) = d.item_mut(f).and_then(|it| it.text_frame_mut()) {
+            tf.options.inset = [15.0, 0.0, 0.0, 0.0];
+        }
+    };
+    assert_eq!(set(40.0, true, &inset).0[0], kept[0]);
+    // On a baseline grid, the first line goes on the next grid line that leaves the room.
+    let align = |d: &mut Document| {
+        let sid = d.stories.keys().next().copied().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.text.len(), |p| p.para.grid_align = Some(designcraft_doc::GridAlign::AllLines));
+        sid
+    };
+    let grid = |d: &mut Document, _: ItemId| {
+        d.settings.baseline_grid.increment = 12.0;
+        align(d);
+    };
+    let (on_grid, _, rules) = set(40.0, true, &grid);
+    assert!(on_grid[0] >= kept[0] - 1e-6 && on_grid[0] < kept[0] + 12.0, "{on_grid:?}");
+    assert!((on_grid[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{rules:?}");
+    // So does that of a frame grid, whose first line has a place of its own.
+    let rows = |d: &mut Document, _: ItemId| {
+        let sid = align(d);
+        d.story_mut(sid).unwrap().frame_grid = Some(designcraft_doc::FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+    };
+    let (on_row, _, rules) = set(40.0, true, &rows);
+    assert!((on_row[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{on_row:?} {rules:?}");
+    // Gyoudori set starts the line on the first free row, but not above the room for the rule.
+    let gyoudori = |d: &mut Document, f: ItemId| {
+        rows(d, f);
+        let sid = d.stories.keys().next().copied().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.text.len(), |p| p.para.grid_gyoudori = Some(1));
+    };
+    let (on_row, _, rules) = set(40.0, true, &gyoudori);
+    assert!((on_row[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{on_row:?} {rules:?}");
+    // Text on a path has no frame to keep a rule in: it stays where it is.
+    let along = |keep: bool| {
+        let r = Rule { on: true, weight: 2.0, offset: 40.0, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) = doc_with("Words", frame, ParaAttrs { rule_above: Some(r), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.shape = designcraft_doc::Shape::Path;
+        it.path = designcraft_geom::shapes::line(Point::ZERO, Point::new(100.0, 0.0));
+        it.text_frame_mut().unwrap().options.path =
+            Some(designcraft_doc::PathType { start: 0.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.frame(fid).unwrap().lines.iter().map(|l| l.baseline).collect::<Vec<_>>(), cs.is_overset())
+    };
+    assert_eq!(along(true), along(false));
+    assert!(!along(true).0.is_empty() && !along(true).1);
+}
+
+/// The paragraph's lines at the top of the next column have no rule to make room for, and a rule
+/// that needs more room than the frame has leaves no text in it.
+#[test]
+fn a_rule_kept_in_the_frame_moves_only_the_paragraphs_first_line() {
+    use designcraft_doc::Rule;
+    let set = |offset: f64| {
+        let r = Rule { on: true, weight: 2.0, offset, keep_in_frame: true, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 120.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.columns = 2;
+        compose_story(&d, sid, &ComposeOptions::default()).frame(fid).unwrap().clone()
+    };
+    let tops = |f: &FrameText| {
+        let lines = |right: bool| f.lines.iter().filter(move |l| (l.x0 > 90.0) == right).map(|l| l.baseline).fold(f64::INFINITY, f64::min);
+        (lines(false), lines(true))
+    };
+    let (free, kept) = (tops(&set(0.0)), tops(&set(40.0)));
+    assert!(kept.0 > free.0 + 20.0 && free.1.is_finite(), "{free:?} {kept:?}");
+    assert_eq!(kept.1, free.1, "the second column starts where it did");
+    assert!(set(500.0).lines.is_empty());
+}
+
+/// A vertical frame's room for a kept rule is up to the frame's right edge: the right inset counts.
+#[test]
+fn a_rule_kept_in_a_vertical_frame_counts_the_right_inset() {
+    use designcraft_doc::Rule;
+    let first = |keep: bool, inset: f64| {
+        let r = Rule { on: true, weight: 2.0, offset: 18.0, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) =
+            doc_with("Vertical words", Rect::new(0.0, 0.0, 200.0, 200.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        d.story_mut(sid).unwrap().vertical = true;
+        d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.inset = [0.0, 0.0, 0.0, inset];
+        compose_story(&d, sid, &ComposeOptions::default()).frame(fid).unwrap().lines[0].baseline
+    };
+    // The inset leaves the rule room: nothing moves. Without it the text moves down.
+    assert_eq!(first(true, 30.0), first(false, 30.0));
+    assert!(first(true, 0.0) > first(false, 0.0) + 1.0);
+}
+
+/// Beside a wrap object, the text a kept rule moved down breaks like text that starts there.
+#[test]
+fn text_moved_down_by_a_kept_rule_breaks_like_text_that_starts_there() {
+    use designcraft_doc::Rule;
+    let lines = |ruled: bool| {
+        let r = Rule { on: ruled, weight: 2.0, offset: 20.0, keep_in_frame: true, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 400.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        if !ruled {
+            d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.first_baseline_min = 22.0;
+        }
+        add_wrap_objects(&mut d, &[(Rect::new(110.0, 0.0, 200.0, 80.0), [2.0; 4], WrapMode::BoundingBox)]);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frame(fid).unwrap().lines.iter().map(|l| (l.baseline, l.end_x)).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(true), lines(false));
+}
+
 /// A rule in Text Color takes the colour of the paragraph's text: the first character's for the
 /// rule above, the last character's for the rule below. A swatch colour is used as is.
 #[test]
@@ -15405,6 +15631,105 @@ fn cross_reference_text_breaks_at_its_spaces() {
         for w in l.split(' ').filter(|w| !w.is_empty()) {
             assert!(words.contains(&w), "a line breaks inside a word: {w:?} in {lines:?}");
         }
+    }
+}
+
+/// Where a line may end after a dash. InDesign 2026 (observed with each text alone after a short
+/// word, hyphenation off, the widths swept so that every possible first line shows): a hyphen
+/// breaks only after three or more characters of its word and not before a single letter, so
+/// `(-4)`, `x-4` and `ab-cd` stay whole and `well-known` and `1,000-2,000` break; an en dash
+/// needs something before it and two letters or digits after it; a slash needs two after it and
+/// is no break between digits (`3/4`).
+#[test]
+fn a_dash_ends_a_line_only_between_the_parts_of_a_word() {
+    // Only measures at least as wide as the whole token are swept, where no emergency break is
+    // needed, so a line ending in a dash is a natural break.
+    let breaks_after_dash = |text: &str, composer: designcraft_doc::attrs::Composer| {
+        let para = ParaAttrs { align: Some(Align::Left), hyphenate: Some(false), composer: Some(composer), ..Default::default() };
+        let text = format!("aaa {text} bbb");
+        let token = 4..text.len() - 4;
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 2000.0, 900.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let inside = |g: &&PlacedGlyph| token.contains(&g.byte);
+        let line = &all_lines(&cs)[0];
+        let start = line.glyphs.iter().filter(inside).map(|g| g.x).fold(f64::MAX, f64::min);
+        let end = line.glyphs.iter().filter(inside).map(|g| g.x + g.adv).fold(0.0, f64::max);
+        let mut width = (end - start).max(6.0);
+        while width < 400.0 {
+            let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, width, 900.0), para.clone());
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let lines = all_lines(&cs);
+            if let Some(first) = lines.first().filter(|_| lines.len() > 1) {
+                let line = text[first.range.clone()].trim_end();
+                if line.len() > 4 && line.ends_with(['-', '\u{2013}', '/']) {
+                    return true;
+                }
+            }
+            width += 0.5;
+        }
+        false
+    };
+    use designcraft_doc::attrs::Composer;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        for whole in [
+            "(-4)",
+            "(+4)",
+            "-4",
+            "x-4",
+            "12-34",
+            "5-10",
+            "a-b",
+            "ab-cd",
+            "ab-cdef",
+            "abc-d",
+            "abcd-e",
+            "(-b)",
+            "--4",
+            "x\u{2013}4",
+            "(\u{2013}4)",
+            "3/4",
+            "a/b",
+            "1234/5678",
+            "abcd\u{A0}-4",
+            "\u{661}\u{662}/\u{663}\u{664}",
+        ] {
+            assert!(!breaks_after_dash(whole, composer), "{whole:?} stays whole ({composer:?})");
+        }
+        for broken in [
+            "well-known",
+            "(well-known)",
+            "abc-def",
+            "abcd-ef",
+            "1,000-2,000",
+            "abc-1234",
+            "1234-5678",
+            "ab--cdef",
+            "well\u{2013}known",
+            "ab\u{2013}cdef",
+            "abc/def",
+            "ab/cdef",
+            // Ligatures (ff, fi) are one glyph for two characters.
+            "off-ice",
+            "staff-room",
+            "abc/fi",
+        ] {
+            assert!(breaks_after_dash(broken, composer), "{broken:?} may break after its dash ({composer:?})");
+        }
+    }
+}
+
+/// A token of dashes or slashes wider than the measure still breaks (no break is natural in it, so
+/// the emergency break applies) instead of being set as one overfull line.
+#[test]
+fn an_overlong_run_of_slashes_still_breaks_to_fit() {
+    use designcraft_doc::attrs::Composer;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let para = ParaAttrs { align: Some(Align::Left), hyphenate: Some(false), composer: Some(composer), ..Default::default() };
+        let (d, sid, _) = doc_with(&"/".repeat(80), Rect::new(0.0, 0.0, 100.0, 900.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert!(lines.len() > 1, "{composer:?}: one overfull line");
+        assert!(lines.iter().all(|l| l.glyphs.iter().all(|g| g.x + g.adv <= l.x1 + 0.5)), "{composer:?}: nothing set past the edge");
     }
 }
 
