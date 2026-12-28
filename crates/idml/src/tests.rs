@@ -9,6 +9,7 @@ use super::*;
 
 mod assets;
 mod clipping;
+mod conditions;
 mod decorations;
 mod facing_ltr;
 mod frame_grid;

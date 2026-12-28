@@ -1038,6 +1038,112 @@ mod move_pages_tests {
     }
 
     #[test]
+    fn duplicate_spread_gives_each_copy_the_parent_of_the_page_it_copies() {
+        let mut s = Session::new();
+        // Facing: [1] [2 3]. Page 2 shows B, page 3 no parent; page 1 keeps A.
+        s.execute("file.new", &json!({"pages": 3})).unwrap();
+        s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+        s.execute("layout.pages.applyParent", &json!({"pages": [1], "parent": "B"})).unwrap();
+        s.execute("layout.pages.applyParent", &json!({"pages": [2], "parent": null})).unwrap();
+        let parents = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            (0..d.page_count()).map(|i| d.page(i).unwrap().parent).collect::<Vec<_>>()
+        };
+        let before = parents(&s);
+        assert!(before[1].is_some() && before[2].is_none() && before[0] != before[1]);
+
+        s.execute("layout.pages.duplicateSpread", &json!({"spread": 1, "atEnd": true})).unwrap();
+        assert_eq!(parents(&s)[3..], before[1..], "copies at the end of the document");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(parents(&s), before, "undo removes the copies and leaves the pages' parents");
+
+        s.execute("layout.pages.duplicateSpread", &json!({"spread": 1})).unwrap();
+        assert_eq!(parents(&s)[3..], before[1..], "copies after the spread");
+    }
+
+    #[test]
+    fn duplicate_spread_keeps_a_pages_own_margins_after_the_next_page_edit() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3})).unwrap();
+        s.execute("layout.marginsAndColumns", &json!({"pages": [1], "margins": 90})).unwrap();
+        let top = |s: &Session, abs: usize| s.doc().unwrap().doc.page(abs).unwrap().margins.top;
+        let parent_top = top(&s, 2);
+        assert_ne!(top(&s, 1), parent_top);
+        s.execute("layout.pages.duplicateSpread", &json!({"spread": 1, "atEnd": true})).unwrap();
+        // Any later page edit syncs pages that follow their parent: here a page added at the end.
+        s.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
+        assert_eq!(top(&s, 3), top(&s, 1), "the copy keeps the margins of the page it copies");
+        assert_eq!(top(&s, 4), parent_top, "the copy of a page that follows its parent still follows it");
+        // A change to the parent's margins reaches only the copy that follows it.
+        s.execute("layout.marginsAndColumns", &json!({"parent": "A", "margins": 50})).unwrap();
+        assert_ne!(top(&s, 4), parent_top, "the copy that follows its parent takes the parent's new margins");
+        assert_eq!(top(&s, 4), top(&s, 2), "it matches the page it copies");
+        assert_eq!(top(&s, 3), top(&s, 1), "the copy with margins of its own keeps them");
+    }
+
+    #[test]
+    fn duplicate_spread_split_across_spreads_keeps_the_spreads_transition_and_rotation() {
+        let mut s = Session::new();
+        // Facing: [1] [2 3] [4]. Copies of [2 3] at the end land as [4 5'] [6'].
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("page.transition", &json!({"spread": 1, "kind": "wipe"})).unwrap();
+        s.execute("layout.rotateSpreadView", &json!({"spread": 1, "angle": 90})).unwrap();
+        s.execute("layout.pages.duplicateSpread", &json!({"spread": 1, "atEnd": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let source = &d.spreads[1].pages[0];
+        let (si, pi) = d.page_loc(5).unwrap();
+        assert_eq!(pi, 0, "the copy of the spread's last page starts a spread");
+        let first = &d.spreads[si].pages[0];
+        assert_eq!((first.transition, first.view_rotation), (source.transition, source.view_rotation));
+        let (si, pi) = d.page_loc(4).unwrap();
+        assert!(pi > 0, "the copy of the spread's first page joins a spread");
+        let joined = &d.spreads[si].pages[pi];
+        assert_eq!((joined.transition, joined.view_rotation), (None, 0), "a page that does not start its spread holds none");
+    }
+
+    #[test]
+    fn duplicate_spread_gives_the_transition_and_rotation_to_the_copy_that_starts_a_spread_after_every_move() {
+        // Every facing document of 3 to 6 pages, every spread, at the end or after it, with or
+        // without a move to each page: the copy that starts its spread once every page has moved
+        // holds the source spread's transition and rotation, and no other copy holds any.
+        for pages in 3..=6usize {
+            let spreads = pages / 2 + 1;
+            for spread in 0..spreads {
+                for at_end in [false, true] {
+                    for to in std::iter::once(None).chain((0..=pages).map(Some)) {
+                        let mut s = Session::new();
+                        s.execute("file.new", &json!({"pages": pages})).unwrap();
+                        s.execute("page.transition", &json!({"spread": spread, "kind": "wipe"})).unwrap();
+                        s.execute("layout.rotateSpreadView", &json!({"spread": spread, "angle": 90})).unwrap();
+                        let d = &s.doc().unwrap().doc;
+                        let source = &d.spreads[spread].pages[0];
+                        let want = (source.transition, source.view_rotation);
+                        let before: Vec<_> = d.pages().map(|(_, _, pg)| pg.id).collect();
+                        let mut p = json!({"spread": spread, "atEnd": at_end});
+                        if let Some(to) = to {
+                            p["to"] = json!(to);
+                        }
+                        let case = format!("{pages} pages, spread {spread}, atEnd {at_end}, to {to:?}");
+                        let done = s.execute("layout.pages.duplicateSpread", &p);
+                        assert!(done.is_ok(), "{case}: {done:?}");
+                        let d = &s.doc().unwrap().doc;
+                        for sp in &d.spreads {
+                            for (pi, pg) in sp.pages.iter().enumerate().filter(|(_, pg)| !before.contains(&pg.id)) {
+                                let got = (pg.transition, pg.view_rotation);
+                                if pi == 0 {
+                                    assert_eq!(got, want, "{case}: a copy that starts its spread");
+                                } else {
+                                    assert_eq!(got, (None, 0), "{case}: a copy that does not start its spread");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn doc_state_shares_and_bounds_removed_page_tracking() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
