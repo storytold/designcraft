@@ -1223,11 +1223,13 @@ impl<'a> PushIn<'a> {
         if p.first > start && p.first_end > limit {
             return Squeeze::None;
         }
-        // The first box, which starts the line or fits, is not the one that overflows. A last box that overflows only
+        // The first box on the line, which starts it or fits, is not the one that overflows. A last box that overflows only
         // where the line ends (its gap there is wider) is. The widths can run back (tracking can make an advance
         // negative), so they are read in order, which stops within the line.
-        let ends = &self.sw[p.first + 2..=p.last.max(p.first + 1)];
-        let over = p.first + 1 + ends.iter().position(|&end| end > limit).unwrap_or(ends.len());
+        let first = p.first.max(start);
+        // Empty for a line with no more boxes.
+        let ends = self.sw.get(first + 2..=p.last.max(first + 1)).unwrap_or_default();
+        let over = first + 1 + ends.iter().position(|&end| end > limit).unwrap_or(ends.len());
         if self.held.get(over).copied().unwrap_or(false) { Squeeze::Free } else { Squeeze::Rated }
     }
 
