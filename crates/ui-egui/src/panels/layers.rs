@@ -1236,6 +1236,41 @@ mod framework_tests {
         assert_eq!(journal(&h, "object.reorder"), 1);
     }
 
+    /// A closed group or a multi-state object stands in the list for a selected object inside it, without being
+    /// selected itself.
+    #[test]
+    fn a_row_that_stands_for_an_object_inside_it_moves_alone_and_not_with_others() {
+        for make in ["object.group", "states.create"] {
+            for (grabbed, order) in [("C", ["C", "D", "S"]), ("S", ["S", "D", "C"])] {
+                for by_key in [false, true] {
+                    let mut app = app();
+                    let [d, a, b, c] = [(); 4].map(|()| frame(&mut app));
+                    name(&mut app, d, "D");
+                    name(&mut app, c, "C");
+                    let stands = ItemId(app.run(make, json!({"ids": [a.0, b.0]})).unwrap()["id"].as_u64().unwrap());
+                    name(&mut app, stands, "S");
+                    let mut h = open(app);
+                    // The click gives the row the key focus.
+                    let at = center(&h, grabbed);
+                    click_at(&mut h, at);
+                    let ids = if grabbed == "C" { [a.0, c.0] } else { [c.0, a.0] };
+                    h.state_mut().run("selection.set", json!({"ids": ids})).unwrap();
+                    steps(&mut h, 3);
+                    assert!(row_selected(&h, "S") && row_selected(&h, "C"));
+                    assert_eq!(stacks(&h), [["C", "S", "D"]]);
+                    if by_key {
+                        send_row_to_back(&mut h);
+                    } else {
+                        let (at, last) = (center(&h, grabbed), rect_of(&h, "D"));
+                        drag(&mut h, at, egui::pos2(last.center().x, last.bottom() - 1.0));
+                    }
+                    let back_to_front: Vec<String> = doc(&h).spreads[0].items.iter().map(|item| item.name.clone()).collect();
+                    assert_eq!(back_to_front, order, "{grabbed} sent below D, {make}, by a key: {by_key}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_filled_selection_square_drags_the_selection_to_another_layer() {
         let (mut h, a, x, art, l1) = objects_on_two_layers();

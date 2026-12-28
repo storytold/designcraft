@@ -167,7 +167,6 @@ impl LayersModel {
 
     /// The rows of the selected objects, the top-level object in place of one whose row is hidden or that has none; the
     /// active layer without any.
-    /// A child and its group both selected would make a drag move the group too.
     fn object_rows(&self) -> Vec<LayerKey> {
         let mut rows = Vec::new();
         let mut listed = HashSet::new();
@@ -311,6 +310,13 @@ impl LayerTree for LayersModel {
 
     fn top_level_only(&self, rows: &[LayerRowKey<LayerKey>]) -> bool {
         self.top_level_takes(rows)
+    }
+
+    /// Selected layers move together, and so do selected objects. A row shown selected for an object inside it
+    /// ([`object_rows`](LayersModel::object_rows)) stays, and moves alone when it is the one grabbed.
+    fn drags_with(&self, grabbed: &LayerKey, row: &LayerKey) -> bool {
+        let selected = |row: &LayerKey| row.object().is_some_and(|id| self.selected.contains(&id));
+        (grabbed.is_layer() && row.is_layer()) || (selected(grabbed) && selected(row))
     }
 
     /// Layers move among layers; objects within their group, or to a layer.
