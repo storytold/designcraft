@@ -4,7 +4,8 @@ impl DesignApp {
     /// THE entry point for every action (menus, shortcuts, palette, panels, control channel).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         if let Err(error) = crate::file_provider_app::guard_command(self, id, &params) {
-            self.status(error.clone());
+            let shown = crate::file_provider_app::localized(&self.ui.language, &error);
+            self.status(shown);
             return Err(error);
         }
         if let Some(r) = menus::run_ui(self, id, &params) {

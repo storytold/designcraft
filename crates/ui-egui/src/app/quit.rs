@@ -47,7 +47,8 @@ impl DesignApp {
                 // Commit only when the backend receives the final close, after checking for
                 // edits that arrived since the last answer. Closing also discards recovery data.
                 if let Err(e) = self.finish_confirmed_quit() {
-                    self.status(e);
+                    let shown = crate::file_provider_app::localized(&self.ui.language, &e);
+                    self.status(shown);
                     self.cancel_quit();
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 }

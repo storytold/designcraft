@@ -192,7 +192,8 @@ pub(crate) fn open_resource(app: &mut DesignApp, params: &Value) -> Result<Value
         Ok(json!({"pending":"fileProvider","requestId":request}))
     })();
     if let Err(error) = &result {
-        app.status(error);
+        let shown = localized(&app.ui.language, error);
+        app.status(shown);
     }
     result
 }
@@ -275,7 +276,8 @@ fn apply_open(app: &mut DesignApp, host: &Host, request: String, resource: Strin
             .and_then(|_| app.session.active().map(|doc| doc.uid).ok_or_else(|| "native open returned no document".into()))
     };
     if let Err(error) = &result {
-        app.status(error);
+        let shown = localized(&app.ui.language, error);
+        app.status(shown);
     }
     host.finish_open(&request, &resource, &name, result);
 }
@@ -308,7 +310,8 @@ fn continuations(app: &mut DesignApp, host: &Host, ctx: &egui::Context) {
         let result = after.callback.provider(app, (after.uid, after.identity_epoch));
         activate_identity(app, previous);
         if let Err(error) = result {
-            app.status(error);
+            let shown = localized(&app.ui.language, &error);
+            app.status(shown);
             app.cancel_quit();
         }
     }

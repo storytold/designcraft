@@ -193,6 +193,12 @@ fn hidden_numeric_draft_can_be_discarded_for_its_document_even_after_disconnect(
     let error = h.state_mut().app.run("file.close", json!({})).unwrap_err();
     assert_eq!(h.state().app.ui.status, error);
     assert!(error.contains("Discard Numeric Drafts"));
+    h.state_mut().app.ui.language = "sv".into();
+    let swedish_error = h.state_mut().app.run("file.close", json!({})).unwrap_err();
+    assert_eq!(swedish_error, error);
+    assert_eq!(h.state().app.ui.status, localized("sv", &error));
+    assert!(h.state().app.ui.status.contains(crate::i18n::tr("sv", "Discard Numeric Drafts")));
+    h.state_mut().app.ui.language = String::new();
     assert!(crate::menus::menu_enabled(&h.state().app, "edit.discardNumericDrafts"));
     assert_eq!(h.state_mut().app.run("edit.discardNumericDrafts", json!({})).unwrap()["discarded"], 1);
     assert!(h.ctx.data(|data| data.get_temp::<String>(a_key)).is_none());
