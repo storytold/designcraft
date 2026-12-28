@@ -307,6 +307,16 @@ fn copy_copied_spread_guides(d: &mut designcraft_doc::Document, sp: &designcraft
     }
 }
 
+/// The copy of a hidden spread is hidden, also when its pages land in a spread with others.
+fn hide_copies_of_hidden_spreads(
+    d: &mut designcraft_doc::Document,
+    owners: &designcraft_doc::PageOwners,
+    copied: &[(&Arc<designcraft_doc::Spread>, Vec<designcraft_doc::PageId>)],
+) {
+    let hidden: Vec<_> = copied.iter().filter(|(sp, _)| sp.hidden).flat_map(|(_, ids)| ids.iter().copied()).collect();
+    d.hide_pages(owners, &d.page_positions(&hidden));
+}
+
 fn duplicate_spreads(d: &mut designcraft_doc::Document, requested_spreads: &[usize], at_end: bool, to: Option<usize>) -> Result<Value> {
     const ID: &str = "layout.pages.duplicateSpread";
     if to.is_some_and(|t| t > d.page_count()) {
@@ -378,9 +388,11 @@ fn duplicate_spreads(d: &mut designcraft_doc::Document, requested_spreads: &[usi
         // `to` counts pages without the copy.
         let gap = if copy.first().is_some_and(|first| to < *first) { to } else { to + copy.len() };
         d.move_pages_owned(&owners, &copy, gap)?;
+        hide_copies_of_hidden_spreads(d, &owners, &copied);
         give_copied_spreads_transition(d, &copied);
         return Ok(json!({"page": to}));
     }
+    hide_copies_of_hidden_spreads(d, &owners, &copied);
     give_copied_spreads_transition(d, &copied);
     let page = first_copy_id.and_then(|id| d.pages().find(|(_, _, pg)| pg.id == id).map(|(abs, _, _)| abs)).unwrap_or(0);
     Ok(json!({"page": page}))

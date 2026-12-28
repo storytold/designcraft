@@ -991,6 +991,10 @@ mod insert_count_tests {
 
 #[cfg(test)]
 mod move_pages_tests {
+    use std::sync::Arc;
+
+    use designcraft_doc::{Document, SpreadRef};
+    use designcraft_geom::Rect;
     use serde_json::json;
 
     use crate::Session;
@@ -1301,6 +1305,53 @@ mod move_pages_tests {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_hidden_spread_is_hidden_and_keeps_its_objects() {
+        // Facing: [1] [2 3] [4] or [1] [2 3] [4 5]: the copies follow the spread, start at or join the last one, or move
+        // before a page, also into the middle of a visible spread.
+        for pages in [4, 5] {
+            for hidden in 0..3 {
+                for p in [
+                    json!({"spread": hidden}),
+                    json!({"spread": hidden, "atEnd": true}),
+                    json!({"spread": hidden, "to": 0}),
+                    json!({"spread": hidden, "to": 2}),
+                    json!({"spread": hidden, "to": pages}),
+                    json!({"spreads": [hidden, (hidden + 1) % 3]}),
+                    json!({"spreads": [(hidden + 1) % 3, hidden], "atEnd": true}),
+                ] {
+                    let case = format!("{pages} pages, {p}");
+                    let mut s = Session::new();
+                    s.execute("file.new", &json!({"pages": pages, "facingPages": true})).unwrap();
+                    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+                    let layer = d.default_layer();
+                    let at = d.spreads[hidden].pages[0].bounds();
+                    let rect = Rect::new(at.x0 + 72.0, 72.0, at.x0 + 172.0, 172.0);
+                    d.add_text_frame(SpreadRef::Doc(hidden), rect, layer, "Birch", designcraft_doc::ParaFormat::default()).unwrap();
+                    Arc::make_mut(&mut d.spreads[hidden]).hidden = true;
+                    let ids = |d: &Document| d.pages().map(|(_, _, pg)| pg.id).collect::<Vec<_>>();
+                    let (before, was_hidden) = (ids(d), d.hidden_pages().len());
+                    let hidden_ids: Vec<_> = d.hidden_pages().into_iter().map(|i| before[i]).collect();
+
+                    s.execute("layout.pages.duplicateSpread", &p).unwrap();
+                    let d = &s.doc().unwrap().doc;
+                    let after = ids(d);
+                    let now_hidden: Vec<_> = d.hidden_pages().into_iter().map(|i| after[i]).collect();
+                    assert!(hidden_ids.iter().all(|id| now_hidden.contains(id)), "{case}: the spread itself stays hidden");
+                    assert_eq!(now_hidden.len(), 2 * was_hidden, "{case}: its copies are hidden, and nothing else");
+                    let on: Vec<_> = d
+                        .spreads
+                        .iter()
+                        .flat_map(|sp| sp.items.iter().map(|it| sp.pages[sp.page_at_x(it.bounds().center().x).unwrap()].id))
+                        .collect();
+                    assert_eq!(on.len(), 2, "{case}");
+                    assert!(on.iter().all(|id| now_hidden.contains(id)), "{case}: the copied object is on a hidden copy");
+                    assert_eq!(on.iter().filter(|id| before.contains(id)).count(), 1, "{case}: one object on the page, one on its copy");
                 }
             }
         }

@@ -99,6 +99,45 @@ mod tests {
         assert_eq!(shown(&mut s), before);
     }
 
+    /// Every command that copies pages: the copies show the label of the page they copy, whether it is their own, none, or
+    /// their parent's.
+    #[test]
+    fn copied_pages_keep_their_labels() {
+        let source = || {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 3})).unwrap();
+            let parent = s.doc().unwrap().doc.page(0).unwrap().parent.unwrap().0;
+            s.execute("layout.pages.colorLabel", &json!({"parent": parent, "color": "Green"})).unwrap();
+            s.execute("layout.pages.colorLabel", &json!({"pages": [1], "color": "none"})).unwrap();
+            s.execute("layout.pages.colorLabel", &json!({"pages": [2], "color": "Red"})).unwrap();
+            s
+        };
+        let want = shown(&mut source());
+        assert!(want[0] != want[1] && want[1] != want[2] && want[0] != want[2]);
+
+        for (command, params) in [
+            ("layout.pages.duplicateSpread", json!({"spreads": [0, 1], "atEnd": true})),
+            ("layout.createAlternate", json!({"name": "Tablet", "width": 500, "height": 700})),
+            ("data.merge", json!({"csv": "Name\nAda\nGrace\n"})),
+        ] {
+            let mut s = source();
+            s.execute(command, &params).unwrap();
+            let got = shown(&mut s);
+            assert_eq!(got.len(), 6, "{command}");
+            assert_eq!(got[3..], want, "{command}");
+        }
+
+        // Into a second document, copied from there and moved from here.
+        for (command, active, document) in [("layout.pages.copyFromDocument", 1, 0), ("layout.pages.moveToDocument", 0, 1)] {
+            let mut s = source();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            s.set_active(active);
+            s.execute(command, &json!({"document": document, "pages": [1, 2]})).unwrap();
+            s.set_active(1);
+            assert_eq!(shown(&mut s)[1..], want[1..], "{command}");
+        }
+    }
+
     #[test]
     fn a_refused_label_changes_neither_the_document_nor_the_undo_stack() {
         let mut s = Session::new();
