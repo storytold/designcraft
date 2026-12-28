@@ -1380,7 +1380,9 @@ enum Act {
     NewParent,
     Parent(ParentAction, SpreadId),
     ApplyParent(Vec<usize>),
-    /// A command on a page's parent items: Override All, Remove All Local Overrides, Detach All.
+    /// Override All Parent Page Items on these pages; `None`: on those its shortcut takes.
+    OverrideParentItems(Option<Vec<usize>>),
+    /// A command on a page's parent items: Remove All Local Overrides, Detach All.
     PageCommand {
         id: &'static str,
         page: usize,
@@ -1440,6 +1442,10 @@ impl Act {
             Act::Parent(action, id) => action.run(app, doc, id),
             Act::ApplyParent(pages) => {
                 crate::dialogs::open_apply_parent(app, &pages);
+            }
+            Act::OverrideParentItems(pages) => {
+                let params = pages.map_or(serde_json::Value::Null, |pages| json!({"pages": pages}));
+                crate::menus::activate(app, "layout.overrideParentItems", &params);
             }
             Act::PageCommand { id, page } => {
                 let _ = app.run(id, json!({"page": page}));
@@ -1615,9 +1621,11 @@ fn page_entries(
     }
     entries.push(MenuEntry::Sep);
     entries.extend(parent_entries(lang, doc, target_parent(app, doc), true));
+    // The panel menu without a selection takes the spread in view, as the shortcut does.
+    let override_pages = apply_parent_pages.is_none().then(|| target_pages.clone());
     let apply_parent_pages = apply_parent_pages.unwrap_or_else(|| target_pages.clone());
     entries.push(MenuEntry::item(tr("Apply Parent to Pages…"), Act::ApplyParent(apply_parent_pages)));
-    entries.push(MenuEntry::item(tr("Override All Parent Page Items"), Act::PageCommand { id: "layout.overrideParentItems", page: abs }));
+    entries.push(MenuEntry::item(tr("Override All Parent Page Items"), Act::OverrideParentItems(override_pages)));
     entries.push(MenuEntry::Sub {
         label: tr("Parent Pages"),
         enabled: true,

@@ -1139,7 +1139,7 @@ pub fn specs() -> Vec<CommandSpec> {
 /// Both commands count pages from 0. An index past the last page used to be dropped in
 /// silence, so a caller that was off by one deleted a different range and still read
 /// `ok`; the sentence is the one the MCP export commands have used since #70.
-fn page_indices(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
+pub(crate) fn page_indices(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
     // A list that is missing, is not a list, or holds something that is not a whole number is
     // refused rather than filtered: dropping an entry silently is the same mistake this fixes,
     // one level up — the caller would be told a page was handled when it never was.
