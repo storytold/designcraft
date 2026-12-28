@@ -143,34 +143,37 @@ fn update(app: &mut DesignApp) -> Option<DocKey> {
     let fallback = |parents: bool| if parents { SpreadRef::Parent(0) } else { SpreadRef::Doc(0) };
     let shown = crate::canvas::current_spread_page(app).map(|(spread, _)| spread);
     let st = app.session.active()?;
-    let (key, active, selected) = ((st.uid, st.identity_epoch), st.active_layer, st.selection.items.clone());
+    let (key, active, selected) = ((st.uid, st.identity_epoch), st.active_layer, &st.selection.items);
     let spread = shown.unwrap_or(fallback(st.editing_parents));
     let view = app.layers_view.docs.entry(key).or_default();
     // A new selection opens its layers and scrolls into view, once.
-    if view.revealed != selected {
+    if view.revealed != *selected {
         for layer in selected.iter().filter_map(|id| st.doc.item(*id)).map(|item| item.layer) {
             if !view.open.get(&LayerKey::Layer(layer)).copied().unwrap_or(layer == active) {
                 view.open.insert(LayerKey::Layer(layer), true);
             }
         }
-        view.revealed.clone_from(&selected);
+        view.revealed.clone_from(selected);
         view.reveal = true;
     }
     // Picked layer rows stay shown until the object selection they were picked over or the active layer changes (a new
     // layer, Undo), so Delete Layer never takes rows the user no longer sees as the target.
-    let over: Vec<u64> = selected.iter().map(|id| id.0).collect();
     let lists = &mut app.ui.lists;
     let picked = lists.layers.of(key);
-    if !picked.is_empty() && !lists.layer_picks.entry(key).or_default().holds(&over, active) {
-        picked.clear();
+    if !picked.is_empty() {
+        let over: Vec<u64> = selected.iter().map(|id| id.0).collect();
+        if !lists.layer_picks.entry(key).or_default().holds(&over, active) {
+            picked.clear();
+        }
     }
     picked.settle(|id| st.doc.layer(*id).is_some());
     let last = app.layers_view.model.as_deref();
-    let model = LayersModel::new(last, st.doc.clone(), spread, active, selected, picked.keys(), view.open.clone());
-    match &mut app.layers_view.model {
-        Some(held) if held.same(&model) => {}
-        Some(held) => **held = model,
-        none => *none = Some(Tracked::new(model)),
+    if !last.is_some_and(|last| last.shows(&st.doc, spread, active, selected, picked.keys(), &view.open)) {
+        let model = LayersModel::new(last, st.doc.clone(), spread, active, selected.clone(), picked.keys().to_vec(), view.open.clone());
+        match &mut app.layers_view.model {
+            Some(held) => **held = model,
+            none => *none = Some(Tracked::new(model)),
+        }
     }
     app.layers_view.shown = Some(key);
     Some(key)
@@ -189,6 +192,7 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
         let Some(model) = &app.layers_view.model else { return };
         let picked = &app.ui.lists.layers;
         let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_owned();
+        let [hide, show, lock, unlock] = ["Hide", "Show", "Lock", "Unlock"].map(tr);
         let ctx = ui.ctx().clone();
         let mut panel = LayersPanel::new(model)
             .filter_bar(false)
@@ -213,8 +217,12 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
                 let color = at.info.color.unwrap_or(DataColor::new(Color32::TRANSPARENT));
                 let hint = tr(if layer && filled { "Select; drag to move the selection to another layer" } else { "Select" });
                 let square = SelectionSquare::new(hint.clone(), color, filled, (layer && filled).then(|| Label::from(tr("Move Selection Here"))));
-                // The eye cell of a hidden row is empty.
-                let row = row.change_toggle(LayerColumn::Visibility.key(), ToggleCell::empty_off);
+                // The eye cell of a hidden row is empty. The tooltips say what a click does.
+                let eye_tip = if at.info.visible { &hide } else { &show };
+                let lock_tip = if at.info.locks.all { &unlock } else { &lock };
+                let row = row
+                    .change_toggle(LayerColumn::Visibility.key(), |cell| cell.empty_off().tooltip(eye_tip.clone()))
+                    .change_toggle(LayerColumn::Lock.key(), |cell| cell.tooltip(lock_tip.clone()));
                 let row = if layer {
                     row.strong(true).lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| color_chip(cx, slot, color))
                 } else {
@@ -253,21 +261,29 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
         }
         panel.show(ui)
     };
-    app.layers_view.list = Some((out.list, out.list_rect));
-    if out.requests_taken
-        && let Some(view) = app.layers_view.docs.get_mut(&key)
-    {
-        view.reveal = false;
+    // Only the pass's real run says where the rows are.
+    if out.requests_taken {
+        app.layers_view.list = Some((out.list, out.list_rect));
+        if let Some(view) = app.layers_view.docs.get_mut(&key) {
+            view.reveal = false;
+        }
     }
     // The press that arms select-by-name, and the Escape that ends it, change nothing.
-    let mut commands = if held { Vec::new() } else { clicked.into_inner() };
     if !held {
+        let mut commands = clicked.into_inner();
         commands.extend(app.layers_view.model.as_deref().into_iter().flat_map(|model| toggle_commands(model, &out.events)));
+        run(app, commands);
         for event in out.events {
-            commands.extend(apply(app, ui.ctx(), key, event, &mut names, out.list));
+            // Each event acts on what the ones before it left: a double click can arrive in the pass of its selection.
+            update(app);
+            let commands = apply(app, ui.ctx(), key, event, &mut names, out.list);
+            run(app, commands);
         }
     }
     names.keep(ui.ctx());
+}
+
+fn run(app: &mut DesignApp, commands: Vec<Command>) {
     for (id, params) in commands {
         // A refusal (deleting every layer) says why on the status line.
         if let Err(e) = app.run(id, params) {
@@ -304,11 +320,12 @@ fn apply(
             Vec::new()
         }
         LayersEvent::Rename { row, text, .. } => {
-            row.layer().object().map(|id| ("object.rename", json!({"id": id.0, "name": text}))).into_iter().collect()
+            let renamed = row.layer().object().filter(|id| model.doc.item(*id).is_some_and(|item| item.name != text));
+            renamed.map(|id| ("object.rename", json!({"id": id.0, "name": text}))).into_iter().collect()
         }
         // Enter or a double click; Shift or Cmd only select, and Enter on several rows has no one layer to open.
         LayersEvent::Activate { row, .. } if row.layer().is_layer() && list_select::applies(ctx) => {
-            if model.rows.len() > 1 {
+            if model.rows.iter().filter(|row| row.is_layer()).count() > 1 {
                 let status = list_select::select_one_to_apply(ctx, &app.ui.language);
                 app.status(&status);
                 return Vec::new();
@@ -1417,12 +1434,61 @@ mod framework_tests {
     }
 
     #[test]
+    fn a_cleared_name_field_of_an_unnamed_object_adds_no_undo_step() {
+        let (mut h, id) = rename_target();
+        let row = center(&h, "<rectangle>");
+        start_rename(&mut h, row);
+        let all = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+        event(&mut h, all);
+        press_key(&mut h, Key::Backspace);
+        press_key(&mut h, Key::Enter);
+        assert!(!renaming(&h) && doc(&h).item(id).unwrap().name.is_empty());
+        assert_eq!(journal(&h, "object.rename"), 0);
+    }
+
+    #[test]
     fn double_clicking_a_layer_opens_its_options() {
         let (app, _, _) = two_layers();
         let mut h = open(app);
         let at = center(&h, "Art");
         double_click(&mut h, at);
         assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("layerSettings"));
+    }
+
+    #[test]
+    fn a_double_click_within_one_pass_opens_the_layer_it_selects_out_of_several() {
+        let (app, _, _) = two_layers();
+        let mut h = open(app);
+        let (art, base) = (center(&h, "Art"), center(&h, "Layer 1"));
+        click_at(&mut h, art);
+        click_holding(&mut h, base, Modifiers::SHIFT);
+        assert_eq!(picked_layers(&h).len(), 2);
+        steps(&mut h, 12);
+        event(&mut h, Event::PointerMoved(art));
+        for pressed in [true, false, true] {
+            h.input_mut().events.push(button(art, PointerButton::Primary, pressed, Modifiers::NONE));
+        }
+        event(&mut h, button(art, PointerButton::Primary, false, Modifiers::NONE));
+        steps(&mut h, 3);
+        assert_eq!(picked_layers(&h).len(), 1);
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("layerSettings"));
+    }
+
+    #[test]
+    fn the_eye_and_lock_tooltips_name_the_action_in_the_apps_language() {
+        let (mut app, art, _) = two_layers();
+        app.ui.language = "fr".into();
+        app.run("layer.set", json!({"id": art.0, "locked": true})).unwrap();
+        let mut h = open(app);
+        for (cell, action) in [("Visibility Art", "Hide"), ("Lock Art", "Unlock")] {
+            let tip = crate::i18n::tr("fr", action);
+            assert_ne!(tip, action);
+            assert!(!shows(&h, tip));
+            let at = center(&h, cell);
+            event(&mut h, Event::PointerMoved(at));
+            steps(&mut h, 40);
+            assert!(shows(&h, tip), "{cell}");
+        }
     }
 
     #[test]

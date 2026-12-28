@@ -90,6 +90,9 @@ pub(super) struct LayersModel {
     /// The engine's object selection.
     #[plain_data(assume = "u64 newtypes")]
     pub(super) selected: Vec<ItemId>,
+    /// The layer rows selected over the object selection.
+    #[plain_data(assume = "u64 newtypes")]
+    picked: Vec<LayerId>,
     /// The rows shown selected, the lead last.
     pub(super) rows: Vec<LayerKey>,
     /// The rows whose square is filled: the selected objects, the top-level objects and the layers that hold them.
@@ -101,26 +104,26 @@ pub(super) struct LayersModel {
 
 impl LayersModel {
     /// The model of `doc`, keeping what `last` read from the document while the document, the spread and the selection are
-    /// the same. `picked` are the layer rows selected over the object selection.
+    /// the same.
     pub(super) fn new(
         last: Option<&LayersModel>,
         doc: Arc<Document>,
         spread: SpreadRef,
         active: LayerId,
         selected: Vec<ItemId>,
-        picked: &[LayerId],
+        picked: Vec<LayerId>,
         open: HashMap<LayerKey, bool>,
     ) -> LayersModel {
         let index = match last {
             Some(last) if Arc::ptr_eq(&last.doc, &doc) && last.spread == spread => Arc::clone(&last.index),
             _ => Arc::new(SpreadIndex::of(&doc, spread)),
         };
-        let mut model = LayersModel { doc, spread, index, active, selected, rows: Vec::new(), marked: Arc::default(), open };
+        let mut model = LayersModel { doc, spread, index, active, selected, picked, rows: Vec::new(), marked: Arc::default(), open };
         model.marked = match last {
             Some(last) if Arc::ptr_eq(&last.index, &model.index) && last.selected == model.selected => Arc::clone(&last.marked),
             _ => Arc::new(model.marks()),
         };
-        model.rows = if picked.is_empty() { model.object_rows() } else { picked.iter().copied().map(LayerKey::Layer).collect() };
+        model.rows = if model.picked.is_empty() { model.object_rows() } else { model.picked.iter().copied().map(LayerKey::Layer).collect() };
         model
     }
 
@@ -137,13 +140,22 @@ impl LayersModel {
         marks
     }
 
-    /// Whether `other` shows the same.
-    pub(super) fn same(&self, other: &LayersModel) -> bool {
-        Arc::ptr_eq(&self.index, &other.index)
-            && self.active == other.active
-            && self.selected == other.selected
-            && self.rows == other.rows
-            && self.open == other.open
+    /// Whether this is the model [`new`](Self::new) would make of the same values.
+    pub(super) fn shows(
+        &self,
+        doc: &Arc<Document>,
+        spread: SpreadRef,
+        active: LayerId,
+        selected: &[ItemId],
+        picked: &[LayerId],
+        open: &HashMap<LayerKey, bool>,
+    ) -> bool {
+        Arc::ptr_eq(&self.doc, doc)
+            && self.spread == spread
+            && self.active == active
+            && self.selected == selected
+            && self.picked == picked
+            && self.open == *open
     }
 
     /// The rows of the selected objects, a hidden child's top-level group in its place; the active layer without any.
