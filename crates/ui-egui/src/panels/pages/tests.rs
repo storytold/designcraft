@@ -1266,9 +1266,15 @@ mod framework_path {
             assert!(find(&none, label), "{label} asks, or needs no page");
         }
         assert!(h.get_by_label("Edit page size").accesskit_node().is_disabled());
-        // Pages 2 and 3 are a whole spread.
-        click(&mut h, "Page 2");
-        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        // Pages 2 and 3 of the first layout are a whole spread; the second layout has pages of the same names.
+        for (label, modifiers) in [("Page 2", Modifiers::NONE), ("Page 3", Modifiers::SHIFT)] {
+            let at = h.query_all_by_label(label).next().unwrap().rect().center();
+            event(&mut h, Event::PointerMoved(at), modifiers);
+            for pressed in [true, false] {
+                press(&mut h, at, PointerButton::Primary, pressed, modifiers);
+            }
+            steps(&mut h, 4);
+        }
         assert!(h.state().session.active().unwrap().editing_parents);
         let picked = on(&h);
         for label in page_rows.map(|l| match l {

@@ -235,9 +235,14 @@ fn selection(app: &DesignApp) -> designcraft_doc::Selection {
     app.session.active().unwrap().selection.clone()
 }
 
-/// A text frame saying `text` on spread `si`.
+/// A text frame saying `text` on the first page of spread `si`.
 fn frame(app: &mut DesignApp, si: usize, text: &str) -> u64 {
-    let made = app.run("frame.create", json!({"spread": si, "rect": [100, 100, 300, 300], "content": "text", "text": text})).unwrap();
+    let (x, y) = {
+        let page = app.session.active().unwrap().doc.spreads[si].pages[0].bounds();
+        (page.x0, page.y0)
+    };
+    let rect = [x + 100.0, y + 100.0, x + 300.0, y + 300.0];
+    let made = app.run("frame.create", json!({"spread": si, "rect": rect, "content": "text", "text": text})).unwrap();
     made["id"].as_u64().unwrap()
 }
 
@@ -325,7 +330,7 @@ fn objects_out_of_sight_are_not_selected() {
         let mut h = with_hidden_spread(1);
         let (seen, unseen) = (frame(h.state_mut(), 0, "seen"), frame(h.state_mut(), 2, "unseen"));
         h.run_steps(2);
-        assert!(selection(h.state()).is_empty(), "made where no view shows it");
+        assert!(selection(h.state()).items.is_empty(), "made where no view shows it");
         select(h.state_mut(), seen, unseen);
         h.run_steps(2);
         assert_eq!(selection(h.state()).items, [designcraft_doc::ItemId(seen)], "{case}");
