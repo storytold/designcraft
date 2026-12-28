@@ -291,15 +291,17 @@ impl Document {
     /// Put `content` into item `id` in place of what the item holds, which goes as
     /// [`Document::remove_item`] removes items: text frames (the item itself, or ones pasted into
     /// it) leave their threads, and stories that lose their last frame are deleted. The text frames
-    /// anchored in a deleted story leave their threads the same way. A tagged text frame that was
-    /// the last of its story takes over the story's structure element, which keeps its place and
-    /// attributes.
+    /// anchored in a deleted story leave their threads the same way. A tagged text frame takes over
+    /// its story's structure element, which keeps its place and attributes, unless another frame of
+    /// the story is on a document spread. Frames anchored in text or on parents do not count:
+    /// [`Document::structure`] drops the element of a story that has only those.
     pub fn replace_content(&mut self, id: ItemId, content: Content) -> Result<()> {
         let it = self.item_mut(id).ok_or(DocError::NoItem(id))?;
         let before = it.clone();
         it.content = content;
+        let on_doc_spread = |f: ItemId| matches!(self.find(f), Some(ItemLoc { spread: SpreadRef::Doc(_), .. }));
         if let Some(t) = before.text_frame()
-            && self.story(t.story).is_some_and(|st| st.frames.iter().all(|f| *f == id))
+            && self.story(t.story).is_some_and(|st| st.frames.iter().all(|f| *f == id || !on_doc_spread(*f)))
         {
             self.story_element_to_item(t.story, id);
         }

@@ -265,7 +265,8 @@ impl Document {
     }
 
     /// Turns the stored element of `story` into an Item element of `frame`, for a frame that
-    /// keeps its tag when its story goes, so the element keeps its place and attributes.
+    /// keeps its tag when its story goes or is left with no frame on a document spread, so the
+    /// element keeps its place and attributes.
     pub fn story_element_to_item(&mut self, story: StoryId, frame: ItemId) {
         if self.item(frame).is_none_or(|it| it.xml_tag.is_empty()) {
             return;

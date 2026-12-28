@@ -197,7 +197,9 @@ fn merging_a_picture_field_into_a_text_frame_makes_a_document_that_reopens() {
     let web = "https://example.com/a";
     for (role, cell, placed) in [("qr", web, false), ("image", web, false), ("image", photo.as_str(), true)] {
         let case = format!("{role} {cell}");
-        let csv = base64_encode(format!("Web\n{cell}\n{cell}\n").as_bytes());
+        // Quoted: the folder the photo is in may have a comma in its name.
+        let quoted = format!("\"{}\"", cell.replace('"', "\"\""));
+        let csv = base64_encode(format!("Web\n{quoted}\n{quoted}\n").as_bytes());
         let (mut session, frame) = document_with_text();
         session.execute("data.source.select", &json!({"bytes": csv, "name": "people.csv"})).unwrap();
         session.execute("data.placeholder.add", &json!({"field": "Web", "role": role, "item": frame})).unwrap();

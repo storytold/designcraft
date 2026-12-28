@@ -233,6 +233,36 @@ fn replacing_one_frame_of_a_threaded_story_leaves_the_element_to_the_story() {
     assert_eq!((before.3, after.3), (Some(ItemId(id)), Some(ItemId(next))), "it shows the first frame of its story");
 }
 
+/// A story left with only a frame anchored in other text is not in the structure, so its element
+/// goes to the replaced frame, as it does when the story is deleted.
+#[test]
+fn replacing_the_last_frame_on_the_page_of_a_story_that_runs_into_an_anchored_frame_keeps_its_element() {
+    let png = base64_encode(&designcraft_render::Rendered { width: 4, height: 3, pixels: vec![200; 4 * 3 * 4] }.to_png());
+    let cases: [(&str, &dyn Fn(u64) -> Value); 2] =
+        [("file.place", &|id| json!({"base64": png, "name": "photo.png", "frame": id})), ("math.insert", &|id| json!({"latex": "x^2", "id": id}))];
+    for (command, params) in cases {
+        let mut s = session();
+        let id = tagged(&mut s, 72.0, "Story", "Text");
+        wrap_with_attribute(&mut s, id);
+        let next = s.execute("text.thread", &json!({"from": id, "rect": [72, 400, 172, 440]})).unwrap()["to"].as_u64().unwrap();
+        let host = frame(&mut s, [72.0, 500.0, 400.0, 600.0], "text", "Other text");
+        let story_of = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).and_then(|item| item.text_frame()).unwrap().story;
+        let (story, host) = (story_of(&s, id), story_of(&s, host));
+        s.execute("anchored.insert", &json!({"ids": [next], "story": host.0, "pos": 5})).unwrap();
+        let before = outline(&s.doc().unwrap().doc);
+
+        s.execute(command, &params(id)).unwrap_or_else(|error| panic!("{command}: {error}"));
+        let doc = &s.doc().unwrap().doc;
+        assert!(doc.item(ItemId(id)).unwrap().text_frame().is_none(), "{command}: the text is replaced");
+        assert!(doc.item(ItemId(next)).is_none(), "{command}: the other frame is not on a page");
+        assert_eq!(doc.story(story).unwrap().frames, [ItemId(next)], "{command}: the story stays with the anchored frame");
+        assert_eq!(outline(doc), before, "{command}");
+        assert_eq!(doc.check(), Ok(()), "{command}");
+        let reopened = designcraft_format::load(&designcraft_format::save(doc).unwrap()).unwrap_or_else(|error| panic!("{command}: {error}"));
+        assert_eq!(outline(&reopened), before, "{command}: reopened");
+    }
+}
+
 #[test]
 fn reimporting_an_export_keeps_a_story_two_wrappers_down_in_place() {
     let mut s = session();
