@@ -17,9 +17,12 @@ use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout::{GridFit, empty_cell};
 use craft_ui_widgets::layout_components::{Grid, Row, Stack};
 use craft_ui_widgets::pickers::Select;
+use craft_ui_widgets::popover::Popover;
 use craft_ui_widgets::primitives::IconSpec;
 use craft_ui_widgets::style::SurfaceKind;
 use craft_ui_widgets::text::{TextField, link_toggle};
+use designcraft_color::cms::{ColorSettings, Intent, Policy};
+use designcraft_engine::presets;
 use designcraft_geom::format_measure;
 use egui::Ui;
 use serde_json::{Value, json};
@@ -62,6 +65,121 @@ fn in_column(ui: &mut Ui, salt: &str, mut body: impl FnMut(&mut Ui)) {
     Grid::new(PICKER_COLUMN).id_salt(("color_settings_column", salt.to_owned())).fit(GridFit::Fixed).show(ui, |ui, _| body(ui));
 }
 
+/// Dialog fields of the Save Preset… popover: whether it is open, and the name typed.
+const PRESET_POPOVER: &str = "_presetPopover";
+const PRESET_NAME: &str = "_presetName";
+
+/// The settings the Color Settings draft holds. A field the draft lacks keeps its default.
+fn drafted_settings(d: &Dialog) -> ColorSettings {
+    let mut st = ColorSettings { rgb: d.s("rgb"), cmyk: d.s("cmyk"), bpc: d.b("bpc"), enabled: d.b("enabled"), ..ColorSettings::default() };
+    if let Some(intent) = Intent::parse(&d.s("intent")) {
+        st.intent = intent;
+    }
+    if let Some(policy) = Policy::parse(&d.s("rgbPolicy")) {
+        st.rgb_policy = policy;
+    }
+    if let Some(policy) = Policy::parse(&d.s("cmykPolicy")) {
+        st.cmyk_policy = policy;
+    }
+    st.ask_open_mismatch = d.b("askOpenMismatch");
+    st.ask_paste_mismatch = d.b("askPasteMismatch");
+    st.ask_open_missing = d.b("askOpenMissing");
+    st
+}
+
+/// Puts the settings of a picked preset into the draft; nothing applies before OK.
+fn fill_draft(d: &mut Dialog, st: &ColorSettings) {
+    let fields = [
+        ("rgb", json!(st.rgb)),
+        ("cmyk", json!(st.cmyk)),
+        ("intent", json!(st.intent.id())),
+        ("bpc", json!(st.bpc)),
+        ("enabled", json!(st.enabled)),
+        ("rgbPolicy", json!(st.rgb_policy.id())),
+        ("cmykPolicy", json!(st.cmyk_policy.id())),
+        ("askOpenMismatch", json!(st.ask_open_mismatch)),
+        ("askPasteMismatch", json!(st.ask_paste_mismatch)),
+        ("askOpenMissing", json!(st.ask_open_missing)),
+    ];
+    for (key, value) in fields {
+        d.fields.insert(key.into(), value);
+    }
+}
+
+/// The Settings picker (built-ins, then user presets; "Custom" while the draft equals none) and Save Preset…, whose
+/// popover takes the name. Returns the name to save the draft under when Save Preset was pressed.
+fn preset_row(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, tr: &dyn Fn(&str) -> String) -> Option<String> {
+    let draft = drafted_settings(d);
+    let names: Vec<String> = presets::names::<ColorSettings>(&app.session).into_iter().map(|l| l.name).collect();
+    let current = names.iter().find(|name| presets::matches(&app.session, name, &draft)).cloned().unwrap_or_default();
+    let entries: Vec<Entry<String>> = names.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
+    let label = tr("Settings:");
+    let mut save = None;
+    Row::new().id_salt("color_settings_preset_row").show(ui, |ui, _| {
+        field(ui, &label, "preset", |ui| {
+            in_column(ui, "preset", |ui| {
+                let picked = Select::new(label.clone(), Bind::given(current.clone()), &entries)
+                    .keeps_name(true)
+                    .unlisted_label(tr("Custom"))
+                    .sizing(Sizing::FillWidth)
+                    .id_salt("color_settings_preset")
+                    .show(ui)
+                    .events
+                    .committed()
+                    .cloned()
+                    .filter(|picked| *picked != current);
+                if let Some(st) = picked.and_then(|name| presets::get::<ColorSettings>(&app.session, &name)) {
+                    fill_draft(d, &st);
+                }
+            });
+        });
+        let button = Button::new(tr("Save Preset\u{2026}")).id_salt("color_settings_save_preset").show(ui);
+        let was_open = d.b(PRESET_POPOVER);
+        let mut open = was_open != button.clicked();
+        let title = tr("Save Color Settings Preset As:");
+        Popover::new(title.clone(), Bind::bound(&mut open)).opened_by(&button.response).show(ui, |ui, _| {
+            Text::new(title.clone()).show(ui);
+            let mut name = d.s(PRESET_NAME);
+            let out = TextField::new(tr("Preset Name"), Bind::given(name.clone()))
+                .id_salt("color_settings_preset_name")
+                .limit(None::<usize>)
+                .submits()
+                .show(ui);
+            let submitted = out.submitted;
+            for event in out.events {
+                event.apply(&mut name);
+            }
+            if name != d.s(PRESET_NAME) {
+                d.fields.insert(PRESET_NAME.into(), json!(name));
+            }
+            let named = !name.trim().is_empty();
+            let pressed = Button::new(tr("Save Preset")).id_salt("color_settings_save_preset_go").enabled(named).show(ui).clicked();
+            if named && (pressed || submitted) {
+                save = Some(name.trim().to_owned());
+            }
+        });
+        if open != was_open {
+            d.fields.insert(PRESET_POPOVER.into(), json!(open));
+        }
+    });
+    save
+}
+
+/// Saves the draft as Color Settings preset `name` (the store's `preset.save`, replacing a user preset of that name);
+/// the popover closes when it is saved and stays open, with the reason in the status line, when it is refused.
+fn save_preset(app: &mut DesignApp, ui: &Ui, d: &mut Dialog, name: &str) {
+    let settings = serde_json::to_value(drafted_settings(d)).unwrap_or_default();
+    match app.run("preset.save", json!({"kind": "colorSettings", "name": name, "settings": settings})) {
+        Ok(_) => {
+            d.fields.insert(PRESET_POPOVER.into(), json!(false));
+            d.fields.insert(PRESET_NAME.into(), json!(""));
+            let saved = crate::i18n::tr(&app.ui.language, "Preset saved.").to_string();
+            craft_ui_widgets::contract::announce(ui.ctx(), saved, craft_ui_widgets::contract::Politeness::Polite);
+        }
+        Err(e) => app.status_error("Color Settings", e),
+    }
+}
+
 fn color_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
@@ -70,17 +188,55 @@ fn color_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
         profiles.iter().filter(|p| p["kind"] == kind).filter_map(|p| p["name"].as_str()).map(|name| (name.to_owned(), name.to_owned())).collect()
     };
     let (rgb, cmyk) = (named("rgb"), named("cmyk"));
-    let intents: Vec<(String, String)> = designcraft_color::cms::Intent::ALL.iter().map(|i| (i.id().to_owned(), tr(i.label()))).collect();
+    let intents: Vec<(String, String)> = Intent::ALL.iter().map(|i| (i.id().to_owned(), tr(i.label()))).collect();
+    let policies = |rgb: bool| -> Vec<(String, String)> {
+        Policy::ALL.iter().filter(|p| !rgb || **p != Policy::PreserveNumbers).map(|p| (p.id().to_owned(), tr(p.label()))).collect()
+    };
+    let (rgb_policies, cmyk_policies) = (policies(true), policies(false));
+    let off_line = tr("Colours use uncalibrated formulas; profiles are ignored.");
     let mut load = false;
+    let mut save = None;
     Stack::new().id_salt("color_settings").fill_width().show(ui, |ui, _| {
-        FieldGroup::new(tr("Color Settings")).id_salt("color_settings_fields").show(ui, |ui, _| {
+        save = preset_row(app, ui, d, &tr);
+        let was_on = d.b("enabled");
+        check(ui, d, "enabled", &tr("Enable Color Management"), true);
+        if !d.b("enabled") {
+            message(ui, &off_line);
+            // The line appears under the switch the user just turned off: say it, as a sighted user reads it.
+            if was_on {
+                craft_ui_widgets::contract::announce(ui.ctx(), off_line.clone(), craft_ui_widgets::contract::Politeness::Polite);
+            }
+        }
+        // With the switch off the rest stays editable: it applies when colour management is on again.
+        FieldGroup::new(tr("Working Spaces")).id_salt("color_settings_fields").show(ui, |ui, _| {
             field(ui, &tr("RGB:"), "rgb", |ui| in_column(ui, "rgb", |ui| cell_select(ui, d, "rgb", &tr("RGB:"), &rgb)));
             field(ui, &tr("CMYK:"), "cmyk", |ui| in_column(ui, "cmyk", |ui| cell_select(ui, d, "cmyk", &tr("CMYK:"), &cmyk)));
-            field(ui, &tr("Intent:"), "intent", |ui| in_column(ui, "intent", |ui| cell_select(ui, d, "intent", &tr("Intent:"), &intents)));
         });
-        check(ui, d, "bpc", &tr("Use Black Point Compensation"), true);
+        FieldGroup::new(tr("Color Management Policies")).id_salt("color_settings_policies").show(ui, |ui, _| {
+            let label = tr("RGB Policy:");
+            field(ui, &label, "rgbPolicy", |ui| in_column(ui, "rgbPolicy", |ui| cell_select(ui, d, "rgbPolicy", &label, &rgb_policies)));
+            let label = tr("CMYK Policy:");
+            field(ui, &label, "cmykPolicy", |ui| in_column(ui, "cmykPolicy", |ui| cell_select(ui, d, "cmykPolicy", &label, &cmyk_policies)));
+        });
+        GroupBox::new(tr("Profile Mismatches"), None).id_salt("color_settings_mismatches").show(ui, |ui, _| {
+            check(ui, d, "askOpenMismatch", &tr("Ask When Opening"), true);
+            check(ui, d, "askPasteMismatch", &tr("Ask When Pasting"), true);
+        });
+        GroupBox::new(tr("Missing Profiles"), None).id_salt("color_settings_missing").show(ui, |ui, _| {
+            check(ui, d, "askOpenMissing", &tr("Ask When Opening"), true);
+        });
+        GroupBox::new(tr("Conversion Options"), None).id_salt("color_settings_conversion").show(ui, |ui, _| {
+            Text::new(format!("{} craft-cms", tr("Engine:"))).show(ui);
+            FieldGroup::new(tr("Intent")).id_salt("color_settings_intent").show(ui, |ui, _| {
+                field(ui, &tr("Intent:"), "intent", |ui| in_column(ui, "intent", |ui| cell_select(ui, d, "intent", &tr("Intent:"), &intents)));
+            });
+            check(ui, d, "bpc", &tr("Use Black Point Compensation"), true);
+        });
         load |= Button::new(tr("Load Profile\u{2026}")).id_salt("color_settings_load").show(ui).clicked();
     });
+    if let Some(name) = save {
+        save_preset(app, ui, d, &name);
+    }
     if load && let Err(e) = app.ask_open("icc", Bound::App, load_color_profile) {
         app.status_error("Color Settings", e);
     }
@@ -482,15 +638,9 @@ mod tests {
     #[test]
     fn color_settings_pick_intent_and_black_point_and_ok_runs_the_command() {
         // OK runs `color.settings`, which changes the process-wide colour settings every test thread reads (the Color
-        // Picker's inks among them): hold the shared lock, and put the settings back when the test ends, even by a panic.
-        struct Restore(designcraft_color::cms::ColorSettings);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                let _ = designcraft_color::cms::set_active(&self.0);
-            }
-        }
-        let _settings = super::super::color_forms::COLOR_SETTINGS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _restore = Restore(designcraft_color::cms::active_settings());
+        // Picker's inks among them): hold the shared lock, which puts the settings back when the test ends, even by a
+        // panic.
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let mut app = kit::app(1, false);
         kit::open(&mut app, "app.colorSettings");
         let mut h = kit::harness(app);
@@ -508,6 +658,24 @@ mod tests {
         let sent = kit::journal(&h, "color.settings").split_off(opened);
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!((sent[0].1["intent"].as_str(), sent[0].1["bpc"].as_bool()), (Some(intent.id()), Some(!bpc)));
+    }
+
+    /// The Settings picker names the preset the draft equals and shows Custom once a field is edited away from every
+    /// preset; picking fills the draft and applies nothing before OK.
+    #[test]
+    fn color_settings_preset_picker_shows_custom_after_a_field_edit() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut app = kit::app(1, false);
+        kit::open(&mut app, "app.colorSettings");
+        let mut h = kit::harness(app);
+        let opened = kit::journal(&h, "color.settings").len();
+        kit::pick(&mut h, "Settings:", "Prepress");
+        kit::steps(&mut h, 2);
+        assert!(kit::picker_shows(&h, "Settings:", "Prepress"), "the draft equals the preset just picked");
+        kit::click(&mut h, CHECK, "Ask When Pasting", 0);
+        kit::steps(&mut h, 2);
+        assert!(kit::picker_shows(&h, "Settings:", "Custom"), "an edited draft equals no preset");
+        assert_eq!(kit::journal(&h, "color.settings").len(), opened, "nothing applies before OK");
     }
 
     /// Regression: Document Setup takes a page size preset in the document's units, swaps the sides with the

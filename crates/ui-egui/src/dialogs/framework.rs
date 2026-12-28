@@ -112,7 +112,7 @@ impl craft_behavior::DisplayOrder<usize> for SectionCaptions {
 }
 impl craft_behavior::ItemSource<usize> for SectionCaptions {}
 
-/// The section list of a dialog with pages (Preferences, Paragraph and Character Style Options, Text Frame Options, the
+/// The section list of a dialog with pages (Paragraph and Character Style Options, Text Frame Options, the
 /// Format Settings of Find/Change, Find/Replace Font's fonts): a navigation list named `label`, one row per section of
 /// `sections` (id and caption in the interface language), with the row of `current` highlighted (the first row when
 /// `current` is none of them), as tall as its rows (a body that scrolls around it scrolls it). The arrow keys move the
@@ -199,7 +199,10 @@ fn announce_status(app: &DesignApp, ui: &Ui, d: &mut Dialog) {
         && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
         && !raw.is_empty()
     {
-        craft_ui_widgets::contract::announce(ui.ctx(), crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
+        let lang = &app.ui.language;
+        // Find/Change's counts are stored as English text with the number filled in, which no catalog key matches.
+        let text = if d.id == "findChange" { super::find_forms::find_change_announcement(lang, d) } else { crate::i18n::tr(lang, raw).to_string() };
+        craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);
     }
 }
 
@@ -219,7 +222,7 @@ fn opening_key() -> egui::Id {
 /// pass before (it opened, or opened again), or another dialog was. The dialog's id takes it, so each opening starts
 /// in the middle of the window: the framework keeps a dialog's placement under its id, and a dialog dragged by its
 /// title, closed and opened again would otherwise come back where it was dragged.
-fn opening(ctx: &egui::Context, id: &str) -> u64 {
+pub(super) fn opening(ctx: &egui::Context, id: &str) -> u64 {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|data| {
         let held = data.get_temp_mut_or_default::<Opening>(opening_key());
@@ -235,7 +238,7 @@ fn opening(ctx: &egui::Context, id: &str) -> u64 {
 
 /// Forgets the dialog the host showed last, once it closed: the next dialog to show is a new opening, even in the next
 /// pass and with the same id.
-fn closed(ctx: &egui::Context) {
+pub(super) fn closed(ctx: &egui::Context) {
     ctx.data_mut(|data| data.get_temp_mut_or_default::<Opening>(opening_key()).pass = None);
 }
 
@@ -250,6 +253,10 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "bookOutsideFolder" => Some(simple_forms::BOOK_OUTSIDE_FOLDER),
         "idmlLoss" => Some(simple_forms::IDML_LOSS),
         "updateLink" => Some(simple_forms::UPDATE_LINK),
+        super::link_forms::WARNING => Some(super::link_forms::LINK_WARNING),
+        super::link_forms::OUTPUT => Some(super::link_forms::LINK_CHECK_OUTPUT),
+        super::relink_forms::EXTENSION => Some(super::relink_forms::RELINK_EXTENSION),
+        super::relink_forms::UNLINK_MISSING => Some(super::relink_forms::UNLINK_MISSING_FORM),
         "newWorkspace" => Some(simple_forms::NEW_WORKSPACE),
         "frameSize" => Some(simple_forms::FRAME_SIZE),
         "goToRow" => Some(simple_forms::GO_TO_ROW),
@@ -280,6 +287,9 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "print" => Some(super::export_forms::PRINT),
         "printBooklet" => Some(super::export_forms::PRINT_BOOKLET),
         "colorSettings" => Some(super::document_forms::COLOR_SETTINGS),
+        "assignProfiles" => Some(super::colormgmt_forms::ASSIGN_PROFILES),
+        "imageColorSettings" => Some(super::colormgmt_forms::IMAGE_COLOR_SETTINGS),
+        "profileAlert" => Some(super::colormgmt_forms::PROFILE_ALERT),
         "documentSetup" => Some(super::document_forms::DOCUMENT_SETUP),
         "adjustLayout" => Some(super::document_forms::ADJUST_LAYOUT),
         "fileInfo" => Some(super::document_forms::FILE_INFO),
@@ -288,12 +298,15 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "userDictionary" => Some(super::find_forms::USER_DICTIONARY),
         "menus" => Some(super::import_forms::MENUS),
         "importOptions" => Some(super::import_forms::IMPORT_OPTIONS),
+        "spreadsheetImportOptions" => Some(super::import_forms::SPREADSHEET_IMPORT_OPTIONS),
         "contactSheet" => Some(super::import_forms::CONTACT_SHEET),
         "pdfImport" => Some(super::import_forms::PDF_IMPORT),
         crate::effects_dialog::ID => Some(crate::effects_dialog::FORM),
         crate::object_style_dialog::ID => Some(crate::object_style_dialog::FORM),
-        "cellOptions" | "diagonalLines" => Some(super::cell_options_form::FORM),
-        super::table_forms::ALTERNATING_FILLS_ID => Some(super::table_forms::ALTERNATING_FILLS),
+        "cellOptions" => Some(super::cell_options_form::FORM),
+        super::table_forms::TABLE_OPTIONS_ID => Some(super::table_forms::TABLE_OPTIONS),
+        super::table_forms::INSERT_ROWS_ID | super::table_forms::INSERT_COLUMNS_ID => Some(super::table_forms::INSERT_TRACKS),
+        super::table_sort_form::ID => Some(super::table_sort_form::FORM),
         "colorPicker" => Some(super::color_forms::COLOR_PICKER),
         "swatchOptions" => Some(super::color_forms::SWATCH_OPTIONS),
         "colorGroupOptions" => Some(super::color_forms::COLOR_GROUP_OPTIONS),
@@ -309,6 +322,9 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "deleteTableStyle" => Some(super::table_style_forms::DELETE_TABLE_STYLE),
         "deleteObjectStyle" => Some(style_forms::DELETE_OBJECT_STYLE),
         "loadStyles" => Some(style_forms::LOAD_STYLES),
+        style_forms::GROUP_NAME_ID => Some(style_forms::STYLE_GROUP_NAME),
+        style_forms::COPY_TO_GROUP_ID => Some(style_forms::COPY_TO_GROUP),
+        style_forms::DELETE_GROUP_ID => Some(style_forms::DELETE_STYLE_GROUP),
         "ruby" => Some(style_forms::RUBY),
         super::STEP_AND_REPEAT => Some(super::special_forms::STEP_AND_REPEAT),
         super::CORNER_OPTIONS => Some(super::special_forms::CORNER_OPTIONS),
@@ -318,7 +334,6 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         crate::export_batch_dialog::ID => Some(crate::export_batch_dialog::FORM),
         "newDocument" => Some(crate::new_document::FORM),
         crate::package_dialog::INSTRUCTIONS => Some(crate::package_dialog::INSTRUCTIONS_FORM),
-        "preferences" => Some(super::preferences::FORM),
         _ => None,
     }
 }
@@ -340,7 +355,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).trim().to_owned();
     let mut buttons = vec![FooterButton::new(tr(&ok), DialogRole::Accept).enabled(enabled).stays_open(true)];
-    if d.id != "alert" {
+    if super::has_cancel(&d) {
         buttons.push(FooterButton::new(tr(cancel), DialogRole::Cancel).enabled(enabled));
     }
     for (label, _) in form.extra.iter().chain(form.actions) {
@@ -412,7 +427,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     });
     let (app, mut d) = state.into_inner();
     let out = shown.inner;
-    let picked_after = out.picked.and_then(|picked| picked.checked_sub(if d.id == "alert" { 1 } else { 2 }));
+    let picked_after = out.picked.and_then(|picked| picked.checked_sub(if super::has_cancel(&d) { 2 } else { 1 }));
     let picked_extra = picked_after.filter(|at| *at < form.extra.len());
     if let Some((_, field)) = picked_extra.and_then(|at| form.extra.get(at)) {
         d.fields.insert((*field).into(), serde_json::json!(true));

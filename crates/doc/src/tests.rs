@@ -727,17 +727,25 @@ fn note_ids_survive_a_maximal_existing_id() {
     assert_ne!(st.endnotes[0].id, st.endnotes[1].id);
 }
 
-/// Exceptions are read in one pass: breaks are char positions of the lowercased word, a break
-/// at the start, at the end or twice in a row counts once or not at all, and a long exception
-/// full of breaks takes no longer than its length.
+/// Exceptions are read in one pass: breaks are char positions of the lowercased word, ranked by
+/// how many tildes mark them; `\~` is part of the word; a tilde before the first letter means
+/// never hyphenate and tildes after the last are ignored; a long exception full of breaks takes no
+/// longer than its length.
 #[test]
 fn hyphenation_exceptions_are_read_in_one_pass() {
     let mut d = Document::new(&NewDocument::default());
-    d.hyphenation_exceptions = vec!["~Ty~~po~graph~y~".into(), "İs~tanbul".into()];
+    d.hyphenation_exceptions = vec!["Ty~~po~graph~y~".into(), "İs~tanbul".into(), "~ne~ver".into(), "a\\~b~c".into()];
     let map = d.hyphenation_exception_map();
-    assert_eq!(map["typography"], [2, 4, 9]);
+    let t = &map["typography"];
+    assert_eq!(t.iter().map(|b| b.0).collect::<Vec<_>>(), [2, 4, 9]);
+    assert!(t[0].1 > t[1].1, "`~~` ranks below `~`: {t:?}");
     // `İ` lowercases to two chars: positions count the lowercased word.
-    assert_eq!(map["i\u{307}stanbul"], [3]);
+    assert_eq!(map["i\u{307}stanbul"].iter().map(|b| b.0).collect::<Vec<_>>(), [3]);
+    assert!(map["never"].is_empty(), "a leading tilde: never hyphenate");
+    assert_eq!(map["a~bc"].iter().map(|b| b.0).collect::<Vec<_>>(), [3], "`\\~` is a letter, not a break");
+    // No tilde: never hyphenate in the document's list, a plain word in a user dictionary.
+    assert_eq!(parse_hyphenation_exception("plain", true).1, Some(vec![]));
+    assert_eq!(parse_hyphenation_exception("plain", false).1, None);
     d.hyphenation_exceptions = vec!["a~".repeat(200_000)];
     let t = std::time::Instant::now();
     let map = d.hyphenation_exception_map();
@@ -1001,4 +1009,87 @@ fn repaginating_only_when_pages_are_on_the_wrong_side_keeps_the_spreads_otherwis
     let (ids, sides_now) = (d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d));
     assert!(!d.repaginate_if_needed());
     assert_eq!((d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d)), (ids, sides_now));
+}
+
+/// Table to text keeps what the cells' marks carry: a footnote's text, an index reference's topic,
+/// an anchor and the cross-reference that names it.
+#[test]
+fn a_table_turned_to_text_keeps_what_its_cells_marks_carry() {
+    let mut st = Story::new(StoryId(1));
+    let mut t = crate::table::Table::new(1, 1, 2, 0, 0, 80.0);
+    let left = &mut t.cell_mut(0, 0).unwrap().text;
+    left.insert(0, "Left");
+    left.insert_note(4, "Cell note", ParaFormat::default());
+    left.insert_index_ref(0, crate::index::IndexRef { topics: vec!["Cell topic".into()], ..Default::default() });
+    let right = &mut t.cell_mut(0, 1).unwrap().text;
+    right.insert(0, "Right");
+    let anchor = right.insert_anchor(0, "Cell anchor");
+    right.insert_xref(right.len(), crate::xref::CrossRef { target: anchor, ..Default::default() });
+    st.insert_table(0, t);
+    st.tables_to_text();
+    assert!(st.tables.is_empty(), "{:?}", st.text);
+    assert!(st.notes.iter().any(|n| n.text.text.contains("Cell note")), "{:?}", st.notes);
+    assert!(st.index_refs.iter().any(|r| r.topics == ["Cell topic"]), "{:?}", st.index_refs);
+    assert!(st.anchors.iter().any(|a| a.id == anchor && a.name == "Cell anchor"), "{:?}", st.anchors);
+    assert!(st.xrefs.iter().any(|x| x.target == anchor), "{:?}", st.xrefs);
+}
+
+/// A device or namespace prefix reaches another host (`\??\UNC\h\s`) or a system device; a drive letter
+/// without a root names a folder the path doesn't. Local paths of every other form stay accepted.
+#[test]
+fn file_paths_that_name_a_host_or_device_are_refused() {
+    for path in [r"\??\UNC\h\s", r"\\?\UNC\h\s", "/??/UNC/h", r"\.\pipe\x", "//./pipe/x", r"\?\C:\x", "C:x.pdf"] {
+        assert!(!is_safe_file_path(path), "{path} is accepted");
+    }
+    for path in ["docs/a.pdf", r"docs\a.pdf", "../a.pdf", "./a.pdf", r"C:\a.pdf", "C:/a.pdf", "/home/a.pdf", r"\home\a.pdf", "/../a.pdf"] {
+        assert!(is_safe_file_path(path), "{path} is refused");
+    }
+}
+
+#[test]
+fn a_member_of_a_moved_group_is_on_the_groups_page() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+    let r = Rect::new(left + 36.0, 36.0, left + 136.0, 136.0);
+    let (a, _) = d.add_text_frame(SpreadRef::Doc(1), r, lid, "", ParaFormat::default()).unwrap();
+    let member = d.take_item(a).unwrap();
+    let mut group = crate::item::Item::new(ItemId(d.alloc()), lid, crate::item::Shape::Group, Default::default());
+    group.content = crate::item::Content::Group { items: vec![member] };
+    let gid = d.insert_item(SpreadRef::Doc(1), group, None).unwrap();
+    assert_eq!(d.page_of_item(a), Some(1));
+
+    // Moving a group changes only the group's transform.
+    d.item_mut(gid).unwrap().xf = designcraft_geom::Affine::translate((right - left, 0.0));
+    assert_eq!(d.page_of_item(a), Some(2));
+    assert_eq!(d.pages_of_items(&[a].into_iter().collect()).get(&a), Some(&2));
+}
+
+#[test]
+fn tagged_objects_in_moved_groups_are_ordered_by_their_place_on_the_page() {
+    use designcraft_geom::Affine;
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+    let mut frame = |y: f64| {
+        let r = Rect::new(left + 36.0, y, left + 136.0, y + 50.0);
+        let (id, _) = d.add_text_frame(SpreadRef::Doc(1), r, lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(id).unwrap().xml_tag = "Story".into();
+        id
+    };
+    let (alone, member) = (frame(200.0), frame(300.0));
+    // The member sits in a group in a group; both groups are moved up.
+    let up = Affine::translate((0.0, -60.0));
+    let mut item = d.take_item(member).unwrap();
+    for _ in 0..2 {
+        let mut group = crate::item::Item::new(ItemId(d.alloc()), lid, crate::item::Shape::Group, Default::default());
+        group.content = crate::item::Content::Group { items: vec![item] };
+        group.xf = up;
+        item = std::sync::Arc::new(group);
+    }
+    let outer = d.insert_item(SpreadRef::Doc(1), std::sync::Arc::unwrap_or_clone(item), None).unwrap();
+    assert_eq!(d.tagged_items(), [member, alone], "300 - 60 - 60 is above 200");
+
+    d.item_mut(outer).unwrap().xf = Affine::translate((right - left, -60.0));
+    assert_eq!(d.tagged_items(), [alone, member], "the member is on the next page");
 }

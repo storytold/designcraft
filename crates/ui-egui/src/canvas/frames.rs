@@ -1,7 +1,7 @@
 use super::page_decor::dashed;
 use super::render::c32;
 use super::rulers::hair;
-use super::text_overlay::draw_text_selection;
+use super::text_overlay::{draw_text_selection, forget_hidden_cell};
 use super::{
     Affine, CanvasLayout, Color32, Content, DRect, DesignApp, Document, Item, Point, Pos2, Rect, Selection, Stroke, StrokeKind, Xf, compose, in_view,
     pos2, vec2,
@@ -97,6 +97,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
             painter.line_segment([c - vec2(2.5, 0.0), c + vec2(2.5, 0.0)], Stroke::new(1.5, red));
             painter.line_segment([c - vec2(0.0, 2.5), c + vec2(0.0, 2.5)], Stroke::new(1.5, red));
         }
+        draw_overset_cells(app, &painter, xf, doc, layout, &seen);
         // Tagged frames in their tag's colour.
         if app.ui.tagged_frames {
             for top in &sp.items {
@@ -115,6 +116,76 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
             }
         }
     }
+}
+
+/// A red dot inside the bottom-right corner of every table cell whose contents don't fit, in the
+/// visible text frames among `items` (groups walked), repeated header and footer copies and the
+/// cells of tables nested in cells included.
+fn draw_overset_cells(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout, items: &[&std::sync::Arc<Item>]) {
+    let mut frames = Vec::new();
+    for it in items {
+        visible_text_frames(doc, it, 0, &mut frames);
+    }
+    for (it, sid) in frames {
+        let cs = app.session.cache.get(doc, sid, None);
+        let Some(ft) = cs.frame(it.id) else { continue };
+        if !any_overset_cell(ft) {
+            continue;
+        }
+        let Some((a, _)) = item_canvas_xf(doc, layout, it.id) else { continue };
+        overset_cell_dots(painter, xf, ft, a * doc.text_xf(it));
+    }
+}
+
+/// The text frames in `it` and the groups in it, leaving out hidden ones and those on hidden
+/// layers, a hidden group with all it holds.
+fn visible_text_frames<'a>(doc: &Document, it: &'a Item, depth: usize, out: &mut Vec<(&'a Item, designcraft_doc::StoryId)>) {
+    if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return;
+    }
+    match &it.content {
+        Content::Text(tf) => out.push((it, tf.story)),
+        Content::Group { items } if depth < PORT_GROUP_DEPTH => {
+            for child in items {
+                visible_text_frames(doc, child, depth + 1, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a table cell in `ft`, or in a table nested in one of its cells, is overset.
+fn any_overset_cell(ft: &compose::FrameText) -> bool {
+    ft.tables.iter().flat_map(|t| &t.cells).any(|c| c.overset || c.text.frames.first().is_some_and(any_overset_cell))
+}
+
+/// The overset dots of `ft`'s table cells and of the tables nested in them, each nested table's
+/// clipped to its container cell as the renderer clips the table; `m` maps `ft`'s text space to
+/// the canvas.
+fn overset_cell_dots(painter: &egui::Painter, xf: &Xf, ft: &compose::FrameText, m: Affine) {
+    for c in ft.tables.iter().flat_map(|t| &t.cells) {
+        if c.overset {
+            let (centre, radius) = overset_dot(xf, m, c.rect);
+            painter.circle_filled(centre, radius, super::marks::OVERSET);
+        }
+        if let Some(nested) = c.text.frames.first() {
+            let inside = super::text_overlay::clipped(painter, xf, m, Some(c.rect));
+            overset_cell_dots(&inside, xf, nested, m * c.text_xf());
+        }
+    }
+}
+
+/// The overset dot of cell rectangle `r`, drawn through `m` and the view, rotated or not: its centre 5 screen
+/// points in from both edges at the bottom-right corner, and a radius of 2.5. In a cell less than 10 points
+/// across on screen the centre sits at the middle of that side and the radius shrinks to fit, down to 1 so
+/// the dot still shows.
+fn overset_dot(xf: &Xf, m: Affine, r: DRect) -> (Pos2, f32) {
+    let at = |x: f64, y: f64| xf.to_screen(m * Point::new(x, y));
+    let corner = at(r.x1, r.y1);
+    let (along, up) = (at(r.x0, r.y1) - corner, at(r.x1, r.y0) - corner);
+    let inset = |side: egui::Vec2| side.normalized() * (side.length() / 2.0).min(5.0);
+    let radius = (along.length().min(up.length()) / 2.0).clamp(1.0, 2.5);
+    (corner + inset(along) + inset(up), radius)
 }
 
 /// How far, in screen points, an object's edges and port marks paint past its bounds: the 8.5 pt
@@ -459,6 +530,9 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         {
             text_rect = Some(xf.rect(a.transform_rect_bbox(it.bounds())));
         }
+    } else {
+        // Without a caret, the next move into a hidden cell announces it again.
+        forget_hidden_cell(painter.ctx());
     }
     let mut union: Option<Rect> = None;
     let mut single_center: Option<Pos2> = None;
@@ -516,7 +590,12 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         painter.rect_stroke(r, 0.0, Stroke::new(1.0, color), StrokeKind::Middle);
         painter.rect_filled(Rect::from_center_size(r.center(), vec2(3.5, 3.5)), 0.0, color);
         if !pl.turned {
+            // In a nested table, only the handles on the object's visible part (they can be grabbed).
+            let shown = xf.rect(pl.hit_rect).expand(1e-3);
             for h in designcraft_tools::select::handles(DRect::new(r.min.x as f64, r.min.y as f64, r.max.x as f64, r.max.y as f64)) {
+                if !shown.contains(pos2(h.x as f32, h.y as f32)) {
+                    continue;
+                }
                 let hr = Rect::from_center_size(pos2(h.x as f32, h.y as f32), vec2(6.5, 6.5));
                 painter.rect_filled(hr, 0.0, super::marks::HANDLE_FILL);
                 painter.rect_stroke(hr, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
@@ -979,7 +1058,7 @@ fn for_each_placed_wrapping_anchored(
             let fxf = doc.parent_xf(&loc) * doc.text_xf(frame);
             for o in &ft.objects {
                 if item_has_visible_wrap(doc, &o.object.item, 0) {
-                    let owner = WrapOwner::Anchored(designcraft_doc::AnchoredSel { story: *sid, index: o.index });
+                    let owner = WrapOwner::Anchored(designcraft_doc::AnchoredSel { story: *sid, index: o.index, cell: None });
                     f(owner, &o.object.item, fxf * Affine::translate(o.origin.to_vec2()));
                 }
             }
@@ -1036,4 +1115,91 @@ fn rings_bounds(rings: &[Vec<Point>]) -> Option<DRect> {
     let mut pts = rings.iter().flatten();
     let &p0 = pts.next()?;
     Some(pts.fold(DRect::from_points(p0, p0), |r, &p| r.union_pt(p)))
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use serde_json::json;
+
+    use super::*;
+
+    /// The overset dot of a cell smaller than the dot's inset on screen still paints inside the
+    /// cell, at any view turn.
+    #[test]
+    fn the_overset_dot_stays_inside_a_tiny_cell() {
+        let cell = DRect::new(100.0, 100.0, 140.0, 103.0);
+        for rot in 0..4 {
+            let xf = Xf { min: Pos2::ZERO, origin: Point::new(0.0, 0.0), zoom: 1.0, rot, pivot: pos2(400.0, 300.0) };
+            let (dot, radius) = overset_dot(&xf, Affine::IDENTITY, cell);
+            let corners = [(cell.x0, cell.y0), (cell.x1, cell.y1)].map(|(x, y)| xf.to_screen(Point::new(x, y)));
+            let screen = egui::Rect::from_two_pos(corners[0], corners[1]).expand(1e-3);
+            assert!(radius > 0.0, "turn {rot}: the dot shows");
+            assert!(screen.shrink(radius).contains(dot), "turn {rot}: the dot at {dot:?}, radius {radius}, paints outside the cell {screen:?}");
+        }
+    }
+
+    #[test]
+    fn the_overset_mark_appears_only_at_an_overset_cell() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [100, 100, 400, 400], "content": "text"})).unwrap();
+        let fid = designcraft_doc::ItemId(frame["id"].as_u64().unwrap());
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let sid = app.session.doc().unwrap().doc.item(fid).unwrap().text_frame().unwrap().story;
+        let cell = json!({"story": sid.0, "table": table, "row": 0, "col": 0});
+        let with = |extra: serde_json::Value| {
+            let mut p = cell.clone();
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            p
+        };
+        app.run("table.setCell", with(json!({"text": "Overset"}))).unwrap();
+        app.run("table.setRowHeight", with(json!({"height": 3, "mode": "exactly"}))).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        assert_eq!(app.run("table.get", cell.clone()).unwrap()["oversetCells"], json!([[0, 0]]), "the 3 pt Exactly row must overset the cell");
+
+        let setup = egui_kittest::wgpu::default_wgpu_setup();
+        let instance = pollster::block_on(setup.new_instance());
+        let config = egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() };
+        let renderer = match pollster::block_on(egui_wgpu::RenderState::create(&config, &instance, None, egui_wgpu::RendererOptions::PREDICTABLE)) {
+            Ok(state) => egui_kittest::wgpu::WgpuTestRenderer::from_render_state(state),
+            Err(egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(reason))
+                if reason == "No adapter found" && (cfg!(target_os = "freebsd") || std::env::var_os("CI").is_none()) =>
+            {
+                eprintln!("skipped: no offscreen GPU adapter");
+                return;
+            }
+            Err(error) => panic!("failed to initialize offscreen renderer: {error}"),
+        };
+        let mut h = crate::test_window::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).renderer(renderer).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        // The dot's place: in from the overset cell's bottom-right corner.
+        let spot = {
+            let app = h.state();
+            let doc = &app.session.doc().unwrap().doc;
+            let layout = CanvasLayout::new(doc, false);
+            let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+            let (a, _) = item_canvas_xf(doc, &layout, fid).unwrap();
+            let cs = app.session.cache.get(doc, sid, None);
+            let r = cs.frame(fid).unwrap().tables[0].cells[0].rect;
+            overset_dot(&xf, a * doc.text_xf(doc.item(fid).unwrap()), r).0
+        };
+        let red = |h: &mut Harness<'_, DesignApp>| {
+            let img = h.render().expect("render UI screenshot");
+            let px = img.get_pixel(spot.x.round() as u32, spot.y.round() as u32).0;
+            px[0] > 180 && px[1] < 100 && px[2] < 100
+        };
+        assert!(red(&mut h), "no overset mark at {spot:?}");
+
+        h.state_mut().run("table.setRowHeight", with(json!({"mode": "atLeast"}))).unwrap();
+        h.run_steps(2);
+        assert!(!red(&mut h), "the mark stays after the cell fits");
+    }
 }

@@ -9,10 +9,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::attrs::ListCounter;
+use crate::geom::Affine;
 use crate::ids::{ItemId, StoryId};
 use crate::item::Item;
 use crate::notes::NoteRestart;
 use crate::story::Story;
+use crate::{Document, ListType, ParaProps, Table};
 
 /// Where document-wide numbering starts in each story ([`crate::Document::number_starts`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -31,6 +33,74 @@ pub struct NumberStarts {
     endnotes: HashMap<StoryId, u32>,
     /// The number after the last endnote (what stories without endnotes get).
     endnote_end: u32,
+}
+
+/// Counters of named lists, by list name.
+pub type ListCounters = HashMap<String, ListCounter>;
+
+/// Nesting depth past which tables inside cells add nothing to the numbering.
+const NESTED_TABLES: usize = 32;
+
+/// Calls `visit` with the cell's index (`row * columns + column`) and attributes for every
+/// paragraph a named list numbers in the owner cells of `table`, in row-major order, including the
+/// paragraphs of tables nested in a cell, at their anchor paragraphs. Covered cells hold no text of
+/// their own, and a header row counts once however often it repeats.
+pub fn visit_cell_list_paras(doc: &Document, table: &Table, visit: &mut dyn FnMut(usize, &ParaProps)) {
+    visit_table_list_paras(doc, table, 0, visit);
+}
+
+fn visit_table_list_paras(doc: &Document, table: &Table, depth: usize, visit: &mut dyn FnMut(usize, &ParaProps)) {
+    let (nr, nc) = (table.nrows(), table.ncols());
+    let owners = table.owners();
+    for i in 0..nr * nc {
+        if owners.get(i).copied() != Some((i / nc, i % nc)) {
+            continue;
+        }
+        let Some(cell) = table.cells.get(i) else { continue };
+        visit_text_list_paras(doc, &cell.text, depth, &mut |pp| visit(i, pp));
+    }
+}
+
+/// The named-list paragraphs of a cell's text in story order, each followed by those of the table
+/// it anchors. Composing skips deleted paragraphs, with their tables.
+fn visit_text_list_paras(doc: &Document, text: &Story, depth: usize, visit: &mut dyn FnMut(&ParaProps)) {
+    let ranges = text.para_ranges();
+    let deleted = text.deleted_paras(&ranges);
+    for (k, (para, range)) in text.paras.iter().zip(&ranges).enumerate() {
+        if range.is_empty() || deleted.get(k).copied().unwrap_or(false) {
+            continue;
+        }
+        let (pp, _) = doc.styles.resolve_para(para);
+        if pp.list_type == ListType::Numbers && !pp.list_name.is_empty() {
+            visit(&pp);
+        }
+        if depth < NESTED_TABLES
+            && let Some(nested) = text.para_table(k)
+        {
+            visit_table_list_paras(doc, nested, depth + 1, &mut |_, pp| visit(pp));
+        }
+    }
+}
+
+/// Numbers the named-list paragraphs of `table`'s cells through `counters` (the host story's
+/// counters at the table's anchor; `init` gives a list's counter when the host hasn't reached it
+/// yet) and returns, per cell index, the counters of the lists the cell uses as they stand where
+/// the cell starts. A cell that numbers no named list has `None`.
+pub fn cell_list_starts(
+    doc: &Document,
+    table: &Table,
+    counters: &mut ListCounters,
+    init: &dyn Fn(&str) -> ListCounter,
+) -> Vec<Option<Arc<ListCounters>>> {
+    let mut starts: Vec<ListCounters> = vec![ListCounters::new(); table.nrows() * table.ncols()];
+    visit_cell_list_paras(doc, table, &mut |cell, pp| {
+        let counter = counters.entry(pp.list_name.clone()).or_insert_with(|| init(&pp.list_name));
+        if let Some(seen) = starts.get_mut(cell) {
+            seen.entry(pp.list_name.clone()).or_insert_with(|| counter.clone());
+        }
+        counter.advance(pp);
+    });
+    starts.into_iter().map(|s| (!s.is_empty()).then(|| Arc::new(s))).collect()
 }
 
 impl NumberStarts {
@@ -78,13 +148,15 @@ impl crate::Document {
         let mut first_page = 0usize;
         for sp in &self.spreads {
             // Pre-order, like `find`: the first item with an id wins.
-            let mut stack: Vec<&Arc<Item>> = sp.items.iter().rev().collect();
-            while let Some(it) = stack.pop() {
+            // Each item comes with the transform of the groups around it.
+            let mut stack: Vec<(&Arc<Item>, Affine)> = sp.items.iter().rev().map(|it| (it, Affine::IDENTITY)).collect();
+            while let Some((it, outer)) = stack.pop() {
                 if ids.contains(&it.id) && !out.contains_key(&it.id) {
-                    let c = it.bounds().center();
+                    let c = it.bounds_under(outer).unwrap_or_default().center();
                     out.insert(it.id, first_page.saturating_add(sp.page_at_x(c.x).unwrap_or(0)));
                 }
-                stack.extend(it.children().iter().rev());
+                let xf = outer * it.xf;
+                stack.extend(it.children().iter().rev().map(|c| (c, xf)));
             }
             first_page = first_page.saturating_add(sp.pages.len());
         }
@@ -131,18 +203,32 @@ impl crate::Document {
             }
             out.order.insert(st.id, pos);
             let mut touched: BTreeSet<usize> = BTreeSet::new();
-            for (p, r) in st.paras.iter().zip(st.para_ranges()) {
-                if r.is_empty() {
+            let ranges = st.para_ranges();
+            let deleted = st.deleted_paras(&ranges);
+            for (k, (p, r)) in st.paras.iter().zip(&ranges).enumerate() {
+                // A paragraph a tracked deletion removes from the layout numbers nothing, and
+                // neither do its table's cells.
+                if r.is_empty() || deleted.get(k).copied().unwrap_or(false) {
                     continue;
                 }
                 let (pp, _) = self.styles.resolve_para(p);
-                if pp.list_type != crate::ListType::Numbers {
-                    continue;
-                }
-                let Ok(i) = names.binary_search(&pp.list_name.as_str()) else { continue };
-                if let Some(n) = counters.get_mut(i) {
+                if pp.list_type == crate::ListType::Numbers
+                    && let Ok(i) = names.binary_search(&pp.list_name.as_str())
+                    && let Some(n) = counters.get_mut(i)
+                {
                     n.advance(&pp);
                     touched.insert(i);
+                }
+                // The table's cells number on from its anchor paragraph.
+                if let Some(table) = st.para_table(k) {
+                    visit_cell_list_paras(self, table, &mut |_, cp| {
+                        if let Ok(i) = names.binary_search(&cp.list_name.as_str())
+                            && let Some(n) = counters.get_mut(i)
+                        {
+                            n.advance(cp);
+                            touched.insert(i);
+                        }
+                    });
                 }
             }
             for i in touched {
@@ -251,5 +337,59 @@ mod tests {
         assert_eq!(n.lists_in(a).collect::<Vec<_>>(), [("Steps", ListCounter::default())]);
         assert_eq!(n.lists_in(e).collect::<Vec<_>>(), [("Steps", n.list(e, "Steps"))]);
         assert_ne!(n.list(e, "Steps"), ListCounter::default());
+    }
+
+    #[test]
+    fn named_lists_run_through_a_tables_cells() {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+        d.settings.lists.push(NumberedList { name: "Tables".into(), continue_across_stories: true });
+        let a = story(&mut d, 0, "intro", "Other");
+        let b = story(&mut d, 1, "later", "Tables");
+        // Two cells number the list; the third, plain cell adds nothing.
+        let mut t = crate::Table::new(5, 2, 2, 1, 0, 100.0);
+        let para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("Tables".into()), ..Default::default() };
+        for (r, c) in [(0, 0), (1, 0)] {
+            let cell = t.cell_mut(r, c).unwrap();
+            cell.text.insert(0, "x");
+            cell.text.paras[0].para = para.clone();
+        }
+        t.cell_mut(0, 1).unwrap().text.insert(0, "plain");
+        let end = d.story(a).unwrap().len();
+        d.story_mut(a).unwrap().insert_table(end, t);
+        let n = d.number_starts();
+        let pp = ParaProps { list_type: ListType::Numbers, list_name: "Tables".into(), ..ParaProps::default() };
+        assert_eq!(n.list(b, "Tables").advance(&pp), 3, "the story after the table goes on from its two numbered cells");
+    }
+
+    #[test]
+    fn a_nested_tables_items_count_in_the_cell_that_holds_it() {
+        let d = Document::new(&NewDocument::default());
+        let para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("Steps".into()), ..Default::default() };
+        let mut inner = crate::Table::new(7, 1, 1, 0, 0, 50.0);
+        let cell = inner.cell_mut(0, 0).unwrap();
+        cell.text.insert(0, "x");
+        cell.text.paras[0].para = para.clone();
+        // The outer first cell: an item, the nested table (one item), another item.
+        let mut outer = crate::Table::new(5, 2, 1, 0, 0, 100.0);
+        let text = &mut outer.cell_mut(0, 0).unwrap().text;
+        text.insert(0, "a\nb");
+        text.insert_table(2, inner);
+        let at_table = (0..text.paras.len()).find(|&k| text.para_table(k).is_some());
+        for (k, p) in text.paras.iter_mut().enumerate() {
+            p.para = if Some(k) == at_table { ParaAttrs::default() } else { para.clone() };
+        }
+        let cell = outer.cell_mut(1, 0).unwrap();
+        cell.text.insert(0, "c");
+        cell.text.paras[0].para = para.clone();
+        let mut counters = super::ListCounters::new();
+        let starts = super::cell_list_starts(&d, &outer, &mut counters, &|_| ListCounter::default());
+        let pp = ParaProps { list_type: ListType::Numbers, list_name: "Steps".into(), ..ParaProps::default() };
+        let mut first = starts[0].as_ref().and_then(|s| s.get("Steps")).cloned().unwrap_or_default();
+        let mut second = starts[1].as_ref().and_then(|s| s.get("Steps")).cloned().unwrap_or_default();
+        assert_eq!(
+            second.advance(&pp) - first.advance(&pp),
+            3,
+            "the second cell goes on after the first cell's two items and its nested table's item"
+        );
     }
 }

@@ -1,7 +1,9 @@
 //! Type tool (T): click in a frame to place the caret, drag in a frame to select text, drag on
 //! empty canvas to draw a new text frame, click on empty canvas to deselect. Keys move the caret / delete; typing goes through
 //! `text.insert` (sent by the UI as text input). Dragging a table's row or column border resizes
-//! it (`table.resizeBorder`); clicking or dragging a table's top edge, start edge, or top-start
+//! it (`table.resizeBorder`); with Alt pressed during the drag it adds or removes rows or columns
+//! (`table.dragTracks`). Dragging the lower-end corner of a table laid out in one frame resizes the
+//! whole table (`table.resizeTable`). Clicking or dragging a table's top edge, start edge, or top-start
 //! corner selects columns, rows, or the whole table (`table.select`).
 //!
 //! IME: the marked text of a composition is a preview of `text.insert` at the caret (so it lays
@@ -40,7 +42,8 @@ pub struct TypeTool {
     /// text frame with the caret in it; a drag draws a new text frame over it, as in InDesign.
     convert: Option<(u64, Point)>,
     /// A press on a table whose whole rows or columns are selected: (frame, press point in
-    /// spread space) — a drag moves them, a click places the caret.
+    /// spread space) — a drag moves them (copies them with Alt held at the release), a click
+    /// places the caret.
     cell_drag: Option<(u64, Point)>,
     /// Snap guides while drawing a frame.
     guides: Vec<Overlay>,
@@ -50,6 +53,8 @@ pub struct TypeTool {
     preedit: Option<Preedit>,
     /// A press on a table row or column border: a drag resizes it.
     border: Option<BorderDrag>,
+    /// A press on a table's lower-end corner: a drag resizes the whole table.
+    corner: Option<CornerDrag>,
     /// A press on a table's top edge, start edge, or top-start corner: selects columns, rows, or
     /// the whole table, and extends across tracks while dragged.
     edge: Option<EdgeSelect>,
@@ -190,7 +195,7 @@ fn edge_anchor(cx: &ToolContext, story: StoryId, table: u64, axis: EdgeAxis, idx
     if !shift || axis == EdgeAxis::Table {
         return (idx, idx);
     }
-    let Some(t) = cx.doc.story(story).and_then(|s| s.tables.get(&table)) else {
+    let Some(t) = cx.doc.story(story).and_then(|s| s.find_table(table)) else {
         return (idx, idx);
     };
     let (nr, nc) = (t.nrows(), t.ncols());
@@ -236,13 +241,58 @@ struct BorderDrag {
     horizontal_drag: bool,
 }
 
-/// The row or column border of a table near canvas point `pos`, in an unlocked text frame.
-fn border_at(cx: &ToolContext, pos: Point) -> Option<BorderDrag> {
-    let (_, id) = cx.hit(pos)?;
-    let it = cx.doc.item(id)?;
-    if it.locked {
-        return None;
+/// The first table part `part` finds at canvas point `pos`, asking the frames of the spread there
+/// frontmost first. A table wider than its frame overflows it, so a frame with tables is asked even
+/// where `pos` lies outside its outline. An item under `pos`, or a table body there, hides what lies
+/// behind it. A part found in a locked frame gives `None` and also hides what lies behind it.
+fn table_part_at<T>(cx: &ToolContext, pos: Point, mut part: impl FnMut(&designcraft_doc::Item) -> Option<T>) -> Option<T> {
+    let tol = cx.tol(4.0);
+    let (sr, sp) = cx.layout.spread_containing(pos, tol)?;
+    let spread = cx.doc.spread(sr)?;
+    let is_parent = matches!(sr, SpreadRef::Parent(_));
+    let mut items: Vec<&designcraft_doc::Item> = spread.items.iter().map(std::sync::Arc::as_ref).collect();
+    items.sort_by_key(|it| cx.doc.layer_rank(it.layer));
+    for it in items.into_iter().rev() {
+        let layer = cx.doc.layer(it.layer);
+        if it.hidden || layer.is_some_and(|l| !l.visible || l.locked) || (is_parent && it.locked) {
+            continue;
+        }
+        if let Some(found) = part(it) {
+            return (!it.locked).then_some(found);
+        }
+        if designcraft_doc::edit_hit(it, sp, tol) || over_table_body(cx, it, pos) {
+            return None;
+        }
     }
+    None
+}
+
+/// Whether canvas point `pos` lies on a table that text frame `it` lays out, inside the frame or
+/// overflowing it.
+fn over_table_body(cx: &ToolContext, it: &designcraft_doc::Item, pos: Point) -> bool {
+    let Some(sid) = it.text_frame().map(|tf| tf.story) else { return false };
+    if cx.doc.story(sid).is_none_or(|s| s.tables.is_empty()) {
+        return false;
+    }
+    let Some(xf) = cx.item_canvas_xf(it.id).map(|x| x * cx.doc.text_xf(it)) else { return false };
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return false;
+    }
+    let local = xf.inverse() * pos;
+    let cs = cx.cache.get(cx.doc, sid, None);
+    cs.frames.iter().find(|f| f.frame == it.id).is_some_and(|f| f.tables.iter().any(|t| t.rect.contains(local)))
+}
+
+/// The row or column border of a table near canvas point `pos`, in an unlocked text frame. The far
+/// border of a table wider than its frame counts too.
+fn border_at(cx: &ToolContext, pos: Point) -> Option<BorderDrag> {
+    table_part_at(cx, pos, |it| border_in(cx, it, pos))
+}
+
+/// The row or column border near canvas point `pos` of a table that text frame `it` lays out.
+fn border_in(cx: &ToolContext, it: &designcraft_doc::Item, pos: Point) -> Option<BorderDrag> {
+    let id = it.id;
     let sid = it.text_frame()?.story;
     let story = cx.doc.story(sid)?;
     if story.tables.is_empty() {
@@ -268,8 +318,10 @@ impl BorderDrag {
         if self.horizontal_drag { Cursor::ResizeH } else { Cursor::ResizeV }
     }
 
-    /// Begin (once) and preview the resize for the pointer at canvas `pos`.
-    fn drag(&mut self, pos: Point, keep: bool) -> Vec<Action> {
+    /// Begin (once) and preview the resize for the pointer at canvas `pos`; with `alt`, adding or
+    /// removing rows or columns instead. Each preview starts from the press snapshot, so Alt may go
+    /// down or up at any time during the drag.
+    fn drag(&mut self, pos: Point, keep: bool, alt: bool) -> Vec<Action> {
         let d = (self.inv * pos) - self.start;
         let mut delta = if self.hit.column { d.x } else { d.y };
         if self.hit.mirrored {
@@ -283,16 +335,93 @@ impl BorderDrag {
             self.begun = true;
             out.push(Action::Begin(if self.hit.column { "Resize Column" } else { "Resize Row" }.into()));
         }
+        let mut p = json!({
+            "frame": self.frame,
+            "story": self.story,
+            "table": self.hit.table,
+            "axis": if self.hit.column { "column" } else { "row" },
+            "index": self.hit.index,
+            "delta": delta,
+        });
+        let cmd = if alt {
+            "table.dragTracks"
+        } else {
+            p["keepTableSize"] = json!(keep);
+            "table.resizeBorder"
+        };
+        out.push(Action::Preview(cmd.into(), p));
+        out
+    }
+}
+
+/// A table's lower-end corner under the pointer, and the frame's canvas → inner-space mapping.
+#[derive(Clone, Copy)]
+struct CornerDrag {
+    frame: u64,
+    story: u64,
+    hit: compose::table::CornerHit,
+    /// Canvas → frame inner space.
+    inv: Affine,
+    /// Press point in frame inner space.
+    start: Point,
+    begun: bool,
+    cursor: Cursor,
+}
+
+/// The lower-end corner of a one-fragment table near canvas point `pos`, in an unlocked text
+/// frame. It wins over the bottom and end edges that meet there. The corner of a table wider than
+/// its frame counts too.
+fn corner_at(cx: &ToolContext, pos: Point) -> Option<CornerDrag> {
+    table_part_at(cx, pos, |it| corner_in(cx, it, pos))
+}
+
+/// The lower-end corner near canvas point `pos` of a one-fragment table that text frame `it` lays out.
+fn corner_in(cx: &ToolContext, it: &designcraft_doc::Item, pos: Point) -> Option<CornerDrag> {
+    let id = it.id;
+    let sid = it.text_frame()?.story;
+    let story = cx.doc.story(sid)?;
+    if story.tables.is_empty() {
+        return None;
+    }
+    let xf = cx.item_canvas_xf(id)? * cx.doc.text_xf(it);
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return None;
+    }
+    let inv = xf.inverse();
+    let start = inv * pos;
+    let cs = cx.cache.get(cx.doc, sid, None);
+    let fi = cs.frames.iter().position(|f| f.frame == id)?;
+    let hit = compose::table::hit_table_corner(&cs, fi, &story.tables, start, cx.tol(4.0) / det.sqrt())?;
+    // The diagonal the corner moves along (outwards: end and down), as the canvas shows it.
+    let out = Point::new(if hit.mirrored { -1.0 } else { 1.0 }, 1.0);
+    let v = (xf * out) - (xf * Point::ORIGIN);
+    let cursor = if v.x * v.y >= 0.0 { Cursor::ResizeNwSe } else { Cursor::ResizeNeSw };
+    Some(CornerDrag { frame: id.0, story: sid.0, hit, inv, start, begun: false, cursor })
+}
+
+impl CornerDrag {
+    /// Begin (once) and preview the table resize for the pointer at canvas `pos`.
+    fn drag(&mut self, pos: Point, proportional: bool) -> Vec<Action> {
+        let d = (self.inv * pos) - self.start;
+        let dx = if self.hit.mirrored { -d.x } else { d.x };
+        if !(dx.is_finite() && d.y.is_finite()) {
+            return vec![];
+        }
+        let mut out = vec![];
+        if !self.begun {
+            self.begun = true;
+            out.push(Action::Begin("Resize Table".into()));
+        }
         out.push(Action::Preview(
-            "table.resizeBorder".into(),
+            "table.resizeTable".into(),
             json!({
                 "frame": self.frame,
                 "story": self.story,
                 "table": self.hit.table,
-                "axis": if self.hit.column { "column" } else { "row" },
-                "index": self.hit.index,
-                "delta": delta,
-                "keepTableSize": keep,
+                "dx": dx,
+                "dy": d.y,
+                "proportional": proportional,
             }),
         ));
         out
@@ -302,9 +431,41 @@ impl BorderDrag {
 /// Are whole rows or whole columns of a table selected?
 fn whole_rows_or_cols(cx: &ToolContext) -> bool {
     let Some(ts) = cx.selection.cells else { return false };
-    let Some(t) = cx.doc.story(ts.story).and_then(|s| s.tables.get(&ts.table)) else { return false };
+    let Some(t) = cx.doc.story(ts.story).and_then(|s| s.find_table(ts.table)) else { return false };
     let r = ts.range;
     (r.c0 == 0 && r.c1 + 1 == t.ncols()) || (r.r0 == 0 && r.r1 + 1 == t.nrows())
+}
+
+/// Is canvas point `pos` over a cell of the selected whole rows or columns (where a press starts
+/// dragging them)? Cells of a table wider than its frame count where they overflow it too.
+fn over_selected_tracks(cx: &ToolContext, pos: Point) -> bool {
+    selected_tracks_frame(cx, pos).is_some()
+}
+
+/// The unlocked text frame laying out the cell of the selected whole rows or columns under canvas
+/// point `pos`, inside the frame or where the table overflows it.
+fn selected_tracks_frame(cx: &ToolContext, pos: Point) -> Option<ItemId> {
+    if !whole_rows_or_cols(cx) {
+        return None;
+    }
+    let ts = cx.selection.cells?;
+    table_part_at(cx, pos, |it| {
+        let sid = it.text_frame()?.story;
+        if cx.doc.story(sid).is_none_or(|s| s.tables.is_empty()) {
+            return None;
+        }
+        let xf = cx.item_canvas_xf(it.id)? * cx.doc.text_xf(it);
+        let det = xf.determinant().abs();
+        if !(det.is_finite() && det > 1e-12) {
+            return None;
+        }
+        let cs = cx.cache.get(cx.doc, sid, None);
+        let fi = cs.frames.iter().position(|f| f.frame == it.id)?;
+        // A cell of any table here ends the search: only the selected tracks' cells start a drag.
+        compose::hit_cell(&cs, fi, xf.inverse() * pos)
+            .map(|(table, r, c, _)| (sid == ts.story && table == ts.table && ts.range.contains(r, c)).then_some(it.id))
+    })
+    .flatten()
 }
 
 impl TypeTool {
@@ -340,15 +501,64 @@ fn marked_start(cx: &ToolContext, ts: TextSel, p: &Preedit) -> usize {
     designcraft_doc::story::floor_char_boundary(text, ts.focus.saturating_sub(p.text.len()))
 }
 
-/// The caret line (top, bottom) at byte `pos` of the selection's text, in canvas space; `None`
-/// when `pos` isn't composed (overset).
-fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<(Point, Point)> {
+/// A line in a frame's text space: `m` takes it to canvas space, and `clip`, where set, is the
+/// part of that space where it shows (the container cells of a nested table's cell).
+#[derive(Clone, Copy)]
+struct TextSeg {
+    a: Point,
+    b: Point,
+    m: Affine,
+    clip: Option<Rect>,
+}
+
+impl TextSeg {
+    /// The whole line in canvas space, shown or not.
+    fn canvas(self) -> (Point, Point) {
+        (self.m * self.a, self.m * self.b)
+    }
+
+    /// The part of the line inside its clip, in canvas space; `None` when no part of it shows.
+    fn shown(self) -> Option<(Point, Point)> {
+        let (a, b) = match self.clip {
+            Some(k) => clip_segment(self.a, self.b, k)?,
+            None => (self.a, self.b),
+        };
+        Some((self.m * a, self.m * b))
+    }
+}
+
+/// The part of segment `a`-`b` inside `k` (Liang-Barsky); `None` when no part of it is.
+fn clip_segment(a: Point, b: Point, k: Rect) -> Option<(Point, Point)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-d.x, a.x - k.x0), (d.x, k.x1 - a.x), (-d.y, a.y - k.y0), (d.y, k.y1 - a.y)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    (t0 < t1).then(|| (a + d * t0, a + d * t1))
+}
+
+/// The caret line (top, bottom) at byte `pos` of the selection's text, in its frame's text
+/// space, with the clip of a nested table's cell; `None` when `pos` isn't composed (overset).
+fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<TextSeg> {
     let cs = cx.cache.get(cx.doc, ts.story, None);
+    // A cell's caret runs across its line, which turned text turns with it.
+    if let Some(c) = ts.cell.filter(|c| c.footnote_id().is_none()) {
+        let f = compose::find_cell_placed(&cs, c.table, c.row, c.col)?;
+        let m = text_canvas_xf(cx, cs.frames.get(f.frame)?.frame)?;
+        let (top, bottom) = f.cell.caret_line(pos);
+        // A cell of a nested table shows only inside its container cells.
+        return Some(TextSeg { a: f.xf * top, b: f.xf * bottom, m, clip: f.clip });
+    }
     let (fi, x, bl, asc, desc) = match ts.cell {
-        Some(c) => match c.footnote_id() {
-            Some(id) => compose::note_caret(&cs, id, pos)?,
-            None => compose::cell_caret(&cs, c.table, c.row, c.col, pos)?,
-        },
+        Some(c) => compose::note_caret(&cs, c.footnote_id()?, pos)?,
         None => compose::caret(&cs, pos)?,
     };
     let ft = cs.frames.get(fi)?;
@@ -356,25 +566,29 @@ fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<(Point, Point
     // Type on a path: the caret stands across the path where it is along it.
     let map = cx.doc.item(ft.frame).filter(|_| ts.cell.is_none()).and_then(|it| compose::PathTextMap::new(it, ft));
     let on = |p: Point| map.as_ref().map_or(p, |map| map.to_path(p));
-    Some((m * on(Point::new(x, bl - asc)), m * on(Point::new(x, bl + desc))))
+    Some(TextSeg { a: on(Point::new(x, bl - asc)), b: on(Point::new(x, bl + desc)), m, clip: None })
 }
 
 /// The caret line (top, bottom) in canvas space at the moving end of the text selection (the end
 /// Shift-arrows move), wherever the selection is: body text, a table cell or a footnote. `None`
-/// with no text selection, or where that end isn't composed (overset).
+/// with no text selection, where that end isn't composed (overset), or where it is clipped away
+/// (a nested table's cell outside its container cells).
 pub fn text_caret(cx: &ToolContext) -> Option<(Point, Point)> {
     let ts = cx.selection.text?;
-    caret_line(cx, ts, ts.focus)
+    caret_line(cx, ts, ts.focus)?.shown()
 }
 
-/// Underlines (start, end in canvas space) under bytes `r` of the selection's text.
-fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<(Point, Point)> {
+/// Underlines under bytes `r` of the selection's text, in their frames' text space.
+fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<TextSeg> {
     let mut out = Vec::new();
-    let mut add = |lines: &[compose::Line], m: Affine| {
+    // `place`: takes the lines' own space into the frame's text space.
+    let mut add = |lines: &[compose::Line], m: Affine, place: Affine, clip: Option<Rect>| {
         for l in lines {
             let (s, e) = (r.start.max(l.range.start), r.end.min(l.range.end));
             if s < e {
-                out.extend(compose::highlight_quads(l, s, e, false).into_iter().map(|q| (m * q[3], m * q[2])));
+                for q in compose::highlight_quads(l, s, e, false) {
+                    out.push(TextSeg { a: place * q[3], b: place * q[2], m, clip });
+                }
             }
         }
     };
@@ -383,20 +597,20 @@ fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<(Point, Poi
         // A cell's or footnote's text is composed on its own and placed in the frame.
         Some(c) => {
             let found = match c.footnote_id() {
-                Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone())),
-                None => compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, _, pc)| (fi, pc.origin, pc.text.clone())),
+                Some(id) => compose::find_note(&cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), n.text.clone(), None)),
+                None => compose::find_cell_placed(&cs, c.table, c.row, c.col).map(|f| (f.frame, f.text_xf(), f.cell.text.clone(), f.clip)),
             };
-            if let Some((fi, origin, text)) = found
+            if let Some((fi, place, text, clip)) = found
                 && let Some(m) = cs.frames.get(fi).and_then(|ft| text_canvas_xf(cx, ft.frame))
                 && let Some(ft) = text.frames.first()
             {
-                add(&ft.lines, m * Affine::translate(origin.to_vec2()));
+                add(&ft.lines, m, place, clip);
             }
         }
         None => {
             for ft in &cs.frames {
                 if let Some(m) = text_canvas_xf(cx, ft.frame) {
-                    add(&ft.lines, m);
+                    add(&ft.lines, m, Affine::IDENTITY, None);
                 }
             }
         }
@@ -412,9 +626,16 @@ impl TypeTool {
         self.cell_drag = None;
         self.unit = None;
         self.border = None;
+        self.corner = None;
         self.edge = None;
         self.convert = None;
         self.deselect = false;
+        if ev.kind == PointerKind::Down
+            && let Some(c) = corner_at(cx, ev.pos)
+        {
+            self.corner = Some(c);
+            return vec![];
+        }
         let on_border = border_at(cx, ev.pos);
         if ev.kind == PointerKind::Down
             && let Some(b) = on_border
@@ -449,6 +670,16 @@ impl TypeTool {
                 cursor: e.cursor,
             });
             return vec![Action::Begin("Select Table".into()), edge_select_preview(e.story, e.hit.table, e.frame, axis, range)];
+        }
+        // A press on the selected whole rows or columns, also where their table overflows its
+        // frame: wait to see whether this is a drag.
+        if ev.click_count() == 1
+            && !ev.mods.shift
+            && let Some(fid) = selected_tracks_frame(cx, ev.pos)
+        {
+            let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
+            self.cell_drag = Some((fid.0, sp));
+            return vec![];
         }
         // Text frames take the caret (locked ones too, as in InDesign); an empty frame
         // becomes one, unless it's locked: then the press draws a new text frame over it.
@@ -492,15 +723,22 @@ impl TypeTool {
 
     fn pointer_drag(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         let Some(a) = self.start else { return vec![] };
+        if let Some(c) = self.corner.as_mut() {
+            // A click with a little wobble must not resize.
+            if !c.begun && (ev.pos - a).hypot() < cx.tol(3.0) {
+                return vec![];
+            }
+            return c.drag(ev.pos, ev.mods.shift);
+        }
         if let Some(b) = self.border.as_mut() {
             // A click with a little wobble must not resize.
             if !b.begun && (ev.pos - a).hypot() < cx.tol(3.0) {
                 return vec![];
             }
-            return b.drag(ev.pos, ev.mods.shift);
+            return b.drag(ev.pos, ev.mods.shift, ev.mods.alt);
         }
         if let Some(e) = self.edge.as_mut() {
-            let Some(table) = cx.doc.story(e.story).and_then(|s| s.tables.get(&e.table)) else {
+            let Some(table) = cx.doc.story(e.story).and_then(|s| s.find_table(e.table)) else {
                 return vec![];
             };
             let (frame, next) = match e.axis {
@@ -614,8 +852,13 @@ impl TypeTool {
     fn pointer_up(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         self.guides.clear();
         let start = self.start.take();
-        if let Some(b) = self.border.take() {
-            return if b.begun { vec![Action::Commit] } else { vec![] };
+        // A modifier pressed or released since the last drag event changes what the release commits: preview again with
+        // the release's modifiers first.
+        if let Some(mut c) = self.corner.take() {
+            return if c.begun { c.drag(ev.pos, ev.mods.shift).into_iter().chain([Action::Commit]).collect() } else { vec![] };
+        }
+        if let Some(mut b) = self.border.take() {
+            return if b.begun { b.drag(ev.pos, ev.mods.shift, ev.mods.alt).into_iter().chain([Action::Commit]).collect() } else { vec![] };
         }
         if self.edge.take().is_some() {
             return vec![Action::Commit];
@@ -624,7 +867,7 @@ impl TypeTool {
             let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
             let moved = start.is_some_and(|a| (ev.pos - a).hypot() >= cx.tol(3.0));
             return if moved {
-                vec![Action::Exec("table.dropCells".into(), json!({"frame": fid, "from": [from.x, from.y], "to": [sp.x, sp.y]}))]
+                vec![Action::Exec("table.dropCells".into(), json!({"frame": fid, "from": [from.x, from.y], "to": [sp.x, sp.y], "copy": ev.mods.alt}))]
             } else {
                 vec![Action::Exec("text.placeCaret".into(), json!({"frame": fid, "point": [from.x, from.y]}))]
             };
@@ -673,6 +916,12 @@ impl Tool for TypeTool {
 
     fn key(&mut self, cx: &ToolContext, key: ToolKey, mods: Mods) -> Vec<Action> {
         if key == ToolKey::Escape
+            && let Some(c) = self.corner.take()
+        {
+            self.start = None;
+            return if c.begun { vec![Action::Cancel] } else { vec![] };
+        }
+        if key == ToolKey::Escape
             && let Some(b) = self.border.take()
         {
             self.start = None;
@@ -704,7 +953,17 @@ impl Tool for TypeTool {
         };
         // A table cell's text, not a footnote's (which is addressed as a cell too).
         let in_cell = cx.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none()));
+        // Jumps inside a table; ahead of the arms below so Alt+Home/End is not a word-wise line move.
+        let to_cell = |to: &str| vec![Action::Exec("table.moveToCell".into(), json!({"to": to}))];
+        let plain = !(mods.shift || mods.alt || mods.cmd || mods.ctrl);
+        let alt_only = mods.alt && !(mods.shift || mods.cmd || mods.ctrl);
         match key {
+            ToolKey::Home if in_cell && alt_only => to_cell("firstInRow"),
+            ToolKey::End if in_cell && alt_only => to_cell("lastInRow"),
+            ToolKey::PageUp if in_cell && alt_only => to_cell("firstInColumn"),
+            ToolKey::PageDown if in_cell && alt_only => to_cell("lastInColumn"),
+            ToolKey::PageUp if in_cell && plain => to_cell("firstRowInFrame"),
+            ToolKey::PageDown if in_cell && plain => to_cell("lastRowInFrame"),
             ToolKey::Left if mods.alt && !mods.shift => kern(-1.0),
             ToolKey::Right if mods.alt && !mods.shift => kern(1.0),
             ToolKey::Up if mods.alt && !mods.shift => lead(-1.0),
@@ -736,35 +995,46 @@ impl Tool for TypeTool {
         // Marked text: a thin underline, a thick one under the clause being converted.
         let start = marked_start(cx, ts, p);
         let line = |(a, b): (Point, Point)| Overlay::Line { a, b, role: OverlayRole::MarkedText, dashed: false };
-        let mut o: Vec<Overlay> = underlines(cx, ts, start..start + p.text.len()).into_iter().map(line).collect();
+        let mut o: Vec<Overlay> = underlines(cx, ts, start..start + p.text.len()).into_iter().filter_map(TextSeg::shown).map(line).collect();
         match &p.active {
             Some(r) if !r.is_empty() => {
-                for (a, b) in underlines(cx, ts, start + r.start..start + r.end) {
-                    // A second line a pixel further from the text.
+                for seg in underlines(cx, ts, start + r.start..start + r.end) {
+                    // A second line a pixel further from the text, clipped as the first.
+                    let (a, b) = seg.canvas();
                     let d = b - a;
                     let n = Vec2::new(-d.y, d.x) * (cx.tol(1.0) / d.hypot().max(1e-9));
-                    o.push(line((a + n, b + n)));
+                    let inv = seg.m.inverse();
+                    o.extend(TextSeg { a: inv * (a + n), b: inv * (b + n), ..seg }.shown().map(line));
                 }
             }
             // The IME's cursor inside the marked text (the text caret stays at its end).
-            Some(r) if r.start < p.text.len() => o.extend(caret_line(cx, ts, start + r.start).map(line)),
+            Some(r) if r.start < p.text.len() => o.extend(caret_line(cx, ts, start + r.start).and_then(TextSeg::shown).map(line)),
             _ => {}
         }
         o
     }
 
-    fn cursor(&self, cx: &ToolContext, p: Point, _m: Mods) -> Cursor {
+    fn cursor(&self, cx: &ToolContext, p: Point, m: Mods) -> Cursor {
+        if self.cell_drag.is_some() {
+            return if m.alt { Cursor::Copy } else { Cursor::Move };
+        }
+        if let Some(c) = self.corner.as_ref().copied().or_else(|| if self.start.is_none() { corner_at(cx, p) } else { None }) {
+            return c.cursor;
+        }
         if let Some(b) = self.border.as_ref().copied().or_else(|| if self.start.is_none() { border_at(cx, p) } else { None }) {
             return b.cursor();
         }
         if let Some(c) = self.edge.as_ref().map(|e| e.cursor).or_else(|| if self.start.is_none() { edge_at(cx, p).map(|e| e.cursor) } else { None }) {
             return c;
         }
+        if self.start.is_none() && !m.shift && over_selected_tracks(cx, p) {
+            return Cursor::Move;
+        }
         Cursor::Text
     }
 
     fn busy(&self) -> bool {
-        self.drawing || self.border.is_some() || self.edge.is_some()
+        self.drawing || self.border.is_some() || self.corner.is_some() || self.edge.is_some()
     }
 
     fn clear_document_gesture(&mut self) -> bool {
@@ -777,7 +1047,10 @@ impl Tool for TypeTool {
         if self.border.as_ref().is_some_and(|b| !b.begun) {
             self.border = None;
         }
-        if !self.drawing && self.border.is_none() {
+        if self.corner.as_ref().is_some_and(|c| !c.begun) {
+            self.corner = None;
+        }
+        if !self.drawing && self.border.is_none() && self.corner.is_none() {
             self.start = None;
         }
         had_edge
@@ -840,7 +1113,8 @@ impl Tool for TypeTool {
             Some(p) => marked_start(cx, ts, p) + p.active.as_ref().map_or(0, |r| r.start),
             None => ts.range().start,
         };
-        caret_line(cx, ts, at).or_else(|| {
+        // A caret clipped away in a nested table's cell still places the window where it is.
+        caret_line(cx, ts, at).map(TextSeg::canvas).or_else(|| {
             // Overset text has no caret on a page: the window goes to the out port of the story's
             // last frame.
             let fid = cx.doc.story(ts.story).and_then(|s| s.frames.last().copied()).or(ts.frame)?;

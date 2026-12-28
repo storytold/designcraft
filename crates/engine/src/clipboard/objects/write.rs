@@ -4,7 +4,9 @@
 //! effects, stripe, wavy and hashed stroke types (written as solid strokes), gap colours,
 //! overprint, text wrap, object styles, layers, nonprinting, live corners as options (their shape
 //! is baked into the path), interactive features (buttons, form fields, media, object states),
-//! and a placed raster image's own swatch and layer choices. Arrowheads go by the shared names:
+//! and a placed raster image's own swatch and layer choices. A fill or stroke level at Normal
+//! without effects is multiplied into that paint's opacity; other fill, stroke, text and graphic
+//! levels ride in the private flavour only. Arrowheads go by the shared names:
 //! Simple - Wide and Triangle - Wide are written as the plain shapes, and Curved, which has no
 //! shared name, is left out.
 
@@ -13,8 +15,10 @@ use std::sync::Arc;
 
 use craft_objects::model as co;
 use designcraft_color::swatch::{Swatch, SwatchValue};
-use designcraft_color::{Color, ColorType, GradientKind};
-use designcraft_doc::{Content, Document, Fill, Item, ItemId, Page, Spread, SpreadRef, StoryId, StrokeType, Table, TextFrame, TextFrameOptions};
+use designcraft_color::{BlendMode, Color, ColorType, GradientKind};
+use designcraft_doc::{
+    Content, Document, Fill, Item, ItemId, Page, Spread, SpreadRef, StoryId, StrokeType, Table, TextFrame, TextFrameOptions, Transparency,
+};
 use designcraft_geom::{Affine, BezPath, PathData, Point, Rect, Shape as _, Size, Vec2};
 
 use super::super::ClipSnapshot;
@@ -96,11 +100,12 @@ pub(super) fn table_payload(doc: &Document, cache: &designcraft_compose::Cache, 
 /// own space (origin at its top left) into the spread.
 fn laid_out(doc: &Document, cache: &designcraft_compose::Cache, host: StoryId, id: u64) -> Option<(SpreadRef, Affine)> {
     let cs = cache.get(doc, host, None);
-    let (frame, frag) = cs.frames.iter().find_map(|f| f.tables.iter().find(|t| t.table == id).map(|t| (f.frame, t)))?;
+    let (frame, frag, place) =
+        cs.frames.iter().find_map(|f| designcraft_compose::placed_table_frags(f, id).into_iter().next().map(|(t, place, _)| (f.frame, t, place)))?;
     let loc = doc.find(frame)?;
     let it = doc.item_at(&loc)?;
     let to_spread = doc.parent_xf(&loc) * it.xf * doc.text_local(it);
-    Some((loc.spread, to_spread * Affine::translate(frag.rect.origin().to_vec2())))
+    Some((loc.spread, to_spread * place * Affine::translate(frag.rect.origin().to_vec2())))
 }
 
 /// `table` drawn alone at the copy PNG's resolution and limits, with the map from the PNG's pixels
@@ -317,7 +322,7 @@ impl<'a> Writer<'a> {
             return None;
         }
         let bounds = bp.bounding_box();
-        let fills: Vec<co::Paint> = self.fill_paint(&it.fill, bounds).into_iter().collect();
+        let fills: Vec<co::Paint> = self.item_fill(it, bounds).into_iter().collect();
         let strokes: Vec<co::Stroke> = self.stroke(it, bounds).into_iter().collect();
         Some(self.path(subpaths(&path), fills, strokes))
     }
@@ -327,7 +332,7 @@ impl<'a> Writer<'a> {
     pub(super) fn framed(&mut self, it: &Item, content: co::Node) -> co::Node {
         let (path, bp) = outline(it);
         let bounds = bp.bounding_box();
-        let fill = self.fill_paint(&it.fill, bounds);
+        let fill = self.item_fill(it, bounds);
         let stroke = self.stroke(it, bounds);
         if fill.is_none() && stroke.is_none() {
             return content;
@@ -558,13 +563,19 @@ impl<'a> Writer<'a> {
         Some(co::Paint::Gradient(g))
     }
 
-    /// `it`'s stroke; `bounds` places a gradient as on the fill.
+    /// `it`'s own fill, with its fill level's opacity.
+    fn item_fill(&mut self, it: &Item, bounds: Rect) -> Option<co::Paint> {
+        let paint = self.fill_paint(&it.fill, bounds)?;
+        Some(with_opacity(paint, level_opacity(&it.levels.fill)))
+    }
+
+    /// `it`'s stroke, with its stroke level's opacity; `bounds` places a gradient as on the fill.
     fn stroke(&mut self, it: &Item, bounds: Rect) -> Option<co::Stroke> {
         let st = &it.stroke;
         if st.is_none() {
             return None;
         }
-        let paint = self.fill_paint(&st.as_fill(), bounds)?;
+        let paint = with_opacity(self.fill_paint(&st.as_fill(), bounds)?, level_opacity(&it.levels.stroke));
         let mut s = co::Stroke::new(paint, st.weight);
         s.cap = match st.cap {
             designcraft_doc::Cap::Butt => co::Cap::Butt,
@@ -593,5 +604,34 @@ impl<'a> Writer<'a> {
         }
         s.arrowheads = co::Arrowheads { start: arrowhead(st.start), end: arrowhead(st.end) };
         Some(s)
+    }
+}
+
+/// The opacity a fill or stroke level puts into its paint: its own at Normal without effects. A
+/// level with a blend mode or effects can't be a paint opacity, so the paint keeps its own.
+fn level_opacity(t: &Transparency) -> f64 {
+    if t.blend == BlendMode::Normal && !t.effects.any() { f64::from(t.opacity.clamp(0.0, 1.0)) } else { 1.0 }
+}
+
+/// `paint` with its opacity (a gradient's, stop by stop) multiplied by `k`. A gradient faded this
+/// way drops its swatch hint, so the reader neither makes the named swatch from faded stops nor
+/// takes an existing swatch of that name in place of them.
+fn with_opacity(paint: co::Paint, k: f64) -> co::Paint {
+    if k.is_nan() || k >= 1.0 {
+        return paint;
+    }
+    match paint {
+        co::Paint::Solid(mut s) => {
+            s.opacity *= k;
+            co::Paint::Solid(s)
+        }
+        co::Paint::Gradient(mut g) => {
+            for stop in &mut g.stops {
+                stop.opacity *= k;
+            }
+            g.swatch = None;
+            co::Paint::Gradient(g)
+        }
+        other => other,
     }
 }

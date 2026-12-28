@@ -987,22 +987,42 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             set_layer
         ),
-        cmd!("layer.delete", "Delete Layer", [], None, "{id}", has_doc, |s, p| {
-            let id = LayerId(p.get("id").and_then(Value::as_u64).unwrap_or(0));
-            s.edit(|d, sel| {
-                if d.layers.len() < 2 {
-                    return Err(bad("layer.delete", "a document needs at least one layer"));
-                }
-                let doomed: Vec<_> =
-                    d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| sp.items.iter().filter(|i| i.layer == id).map(|i| i.id)).collect();
-                for i in doomed {
-                    let _ = d.remove_item(i);
-                }
-                d.layers.retain(|l| l.id != id);
-                *sel = Default::default();
-                ok()
-            })
-        }),
+        cmd!(
+            "layer.delete",
+            "Delete Layer",
+            [],
+            None,
+            "{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer",
+            has_doc,
+            |s, p| {
+                let ids = layer_ids_param(p)?;
+                s.edit(|d, sel| {
+                    if ids.iter().any(|id| d.layer(*id).is_none()) {
+                        return Err(bad("layer.delete", "no such layer"));
+                    }
+                    if d.layers.len() <= ids.len() {
+                        return Err(bad("layer.delete", "a document needs at least one layer"));
+                    }
+                    // Group members on a deleted layer go too; one inside a group that already went is gone with it.
+                    let mut doomed = Vec::new();
+                    for sp in d.spreads.iter().chain(d.parents.iter()) {
+                        for it in &sp.items {
+                            it.walk(&mut |i| {
+                                if ids.contains(&i.layer) {
+                                    doomed.push(i.id);
+                                }
+                            });
+                        }
+                    }
+                    for i in doomed {
+                        let _ = d.remove_item(i);
+                    }
+                    d.layers.retain(|l| !ids.contains(&l.id));
+                    *sel = Default::default();
+                    Ok(json!({"deleted": ids.len()}))
+                })
+            }
+        ),
         cmd!(
             "layer.merge",
             "Merge Layers",
@@ -1146,10 +1166,11 @@ pub(super) fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Ve
             if trimmed.is_empty() {
                 return Err(bad(id, "empty page range (use \"all\" or a 1-based range like \"1-5, 8\")"));
             }
-            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split(',').any(|part| matches!(part.trim(), "" | "-")) {
+            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split([',', ';']).any(|part| matches!(part.trim(), "" | "-")) {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }
-            let pages = designcraft_pdf::parse_page_range(trimmed, count).map_err(|e| bad(id, e.to_string()))?;
+            let pages = designcraft_doc::page_range::resolve_page_range(None, trimmed, count, designcraft_doc::page_range::PageNumbering::Absolute)
+                .map_err(|e| bad(id, e.to_string()))?;
             if pages.is_empty() {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }
@@ -1251,7 +1272,28 @@ fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designc
         // A copy on the other side of the spine has its dragged columns mirrored.
         let columns = pg.columns_from(src);
         (pg.width, pg.height, pg.margins, pg.columns, pg.liquid) = (src.width, src.height, src.margins, columns, src.liquid);
+        // Each copy keeps its page's own parent and page settings, as a copy to another document does.
+        (pg.parent, pg.local_margins, pg.overridden) = (src.parent, src.local_margins, src.overridden.clone());
+        (pg.show_parent_items, pg.show_parent_overlay) = (src.show_parent_items, src.show_parent_overlay);
         nsp.relayout();
+    }
+}
+
+/// A spread's transition and rotation live on its first page: once every copy is in its final
+/// place, a copy that starts a spread takes the source spread's and any other copy holds none,
+/// even when repagination split the copies or a move gave them new neighbours.
+fn give_copied_spreads_transition(d: &mut designcraft_doc::Document, copied: &[(&Arc<designcraft_doc::Spread>, Vec<designcraft_doc::PageId>)]) {
+    for (sp, dst_ids) in copied {
+        let Some(first) = sp.pages.first() else { continue };
+        for &dst_id in dst_ids {
+            let Some((nsi, npi)) =
+                d.spreads.iter().enumerate().find_map(|(si, nsp)| nsp.pages.iter().position(|pg| pg.id == dst_id).map(|pi| (si, pi)))
+            else {
+                continue;
+            };
+            let pg = &mut Arc::make_mut(&mut d.spreads[nsi]).pages[npi];
+            (pg.transition, pg.view_rotation) = if npi == 0 { (first.transition, first.view_rotation) } else { (None, 0) };
+        }
     }
 }
 
@@ -1346,8 +1388,10 @@ fn duplicate_spreads(d: &mut designcraft_doc::Document, requested_spreads: &[usi
                 d.move_page(first + k, to + k)?;
             }
         }
+        give_copied_spreads_transition(d, &copied);
         return Ok(json!({"page": to}));
     }
+    give_copied_spreads_transition(d, &copied);
     let page = first_copy_id.and_then(|id| d.pages().find(|(_, _, pg)| pg.id == id).map(|(abs, _, _)| abs)).unwrap_or(0);
     Ok(json!({"page": page}))
 }
@@ -1357,6 +1401,24 @@ fn unlock_single_pages(d: &mut designcraft_doc::Document) {
     for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
         std::sync::Arc::make_mut(sp).allow_shuffle = true;
     }
+}
+
+/// `layer.delete`'s targets: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
+fn layer_ids_param(p: &Value) -> Result<Vec<LayerId>> {
+    let give = || bad("layer.delete", "give id or ids");
+    let entries: Vec<&Value> = match (p.get("id"), p.get("ids")) {
+        (Some(id), None) => vec![id],
+        (None, Some(ids)) => ids.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?.iter().collect(),
+        _ => return Err(give()),
+    };
+    let mut ids: Vec<LayerId> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad("layer.delete", "no such layer"))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -1508,6 +1570,7 @@ mod page_index_tests {
             json!("1,,3"),
             json!("-"),
             json!("1, -"),
+            json!("1;-"),
             json!("0"),
             json!("0-2"),
             json!("4-2"),

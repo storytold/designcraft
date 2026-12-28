@@ -254,7 +254,10 @@ fn the_page_box_names_the_parent_in_view_and_lists_the_parents() {
     // Its accessible name is in the interface's language.
     h.state_mut().app.ui.language = "de".into();
     h.run_steps(3);
-    assert!(h.query_all_by(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some("Seite")).next().is_some(), "the page box is Seite");
+    assert!(
+        h.query_all_by(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some(crate::i18n::tr("de", "Page"))).next().is_some(),
+        "the page box is in German"
+    );
 }
 
 /// As in InDesign, double-clicking the preflight count (or its light) shows the panel.
@@ -1711,4 +1714,19 @@ fn home_shows_the_start_screen_over_an_open_document() {
     h.state_mut().app.run("file.new", json!({})).unwrap();
     h.run_steps(2);
     assert!(!welcome(&h), "a newly opened document leaves Home");
+}
+
+/// The in-window menu bar doubles "&" for the framework, so a name keeps its ampersand.
+#[test]
+fn the_in_window_menu_bar_keeps_ampersands_in_names() {
+    let mut app = app();
+    app.run("file.new", serde_json::json!({})).unwrap();
+    let mut h = test_window::open(app, vec2(1600.0, 2000.0));
+    let bar = test_window::panel_rect(&h, "app_bar");
+    let title = h.query_all_by_label("Type").map(|n| n.rect()).find(|r| bar.contains(r.center())).expect("the Type menu title").center();
+    click_in(&mut h, title);
+    h.run_steps(3);
+    for name in ["Hyperlinks & Cross-References", "Bulleted & Numbered Lists"] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
 }

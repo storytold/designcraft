@@ -84,6 +84,7 @@ fn scenarios_a_b_d_e_f_stabilize_and_persist_with_final_labels() -> TestResult {
         }
         assert!(fresh(&mut f)?, "{name}: {}", f.s.execute("book.tocFreshness", &json!({}))?);
         let manifest = f.s.book.as_ref().ok_or("Book")?.path.clone();
+        f.s.execute("book.save", &json!({}))?;
         f.s.execute("book.close", &json!({}))?;
         f.s.execute("book.open", &json!({"path":manifest}))?;
         assert!(fresh(&mut f)?, "fresh checkpoint survives reload");
@@ -212,8 +213,6 @@ fn failures_preflight_and_source_conflicts_never_write_originals() -> TestResult
         assert_eq!(std::fs::read(p)?, b);
     }
     f.s.book.as_mut().ok_or("Book")?.documents.push("./head.designcraft".into());
-    // Persist the alias so the normal manifest-revision check also holds.
-    save(f.s.book.as_ref().ok_or("Book")?)?;
     assert!(f.s.execute("book.refreshToc", &json!({})).unwrap_err().to_string().contains("duplicate"));
     Ok(())
 }
@@ -352,7 +351,7 @@ fn heading_selection_text_and_generated_content_changes_are_stale() -> TestResul
 }
 
 #[test]
-fn manifest_conflict_missing_input_open_alias_and_multiple_tocs_abort_without_writes() -> TestResult {
+fn a_manifest_conflict_waits_for_save_book_and_missing_input_open_alias_and_multiple_tocs_abort_without_writes() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut f =
         BookFixture::new(root.path(), "conflict", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Growth", 10, 1)?)])?;
@@ -362,12 +361,13 @@ fn manifest_conflict_missing_input_open_alias_and_multiple_tocs_abort_without_wr
     let mut other = f.s.book.as_ref().ok_or("Book")?.clone();
     other.style_source = 1;
     save(&other)?;
-    let before = bytes(&f)?;
-    assert!(prepared.commit(&mut f.s).unwrap_err().to_string().contains("manifest changed"));
-    for (p, b) in before {
-        assert_eq!(std::fs::read(p)?, b);
-    }
-    f.s.execute("book.open", &json!({"path":manifest}))?;
+    let theirs = std::fs::read(&manifest)?;
+    // The refresh writes chapters and changes this session's book; another session's manifest is met at Save Book.
+    prepared.commit(&mut f.s)?;
+    assert_eq!(std::fs::read(&manifest)?, theirs);
+    assert!(f.s.execute("book.save", &json!({})).unwrap_err().to_string().contains("changed on disk"));
+    assert_eq!(std::fs::read(&manifest)?, theirs);
+    f.s.execute("book.open", &json!({"path":manifest, "discard": true}))?;
     f.s.execute("file.open", &json!({"path":f.dir.join("./head.designcraft")}))?;
     f.s.execute("frame.create", &json!({"rect":[36,36,100,100],"content":"text","text":"Unsaved"}))?;
     let before = bytes(&f)?;
@@ -377,7 +377,6 @@ fn manifest_conflict_missing_input_open_alias_and_multiple_tocs_abort_without_wr
     }
     f.s.execute("file.close", &json!({}))?;
     f.s.book.as_mut().ok_or("Book")?.documents.push("missing.designcraft".into());
-    save(f.s.book.as_ref().ok_or("Book")?)?;
     assert!(f.s.execute("book.refreshToc", &json!({})).is_err());
     let mut multi = BookFixture::new(
         root.path(),
@@ -412,6 +411,7 @@ fn partial_commit_invalidates_checkpoint_and_reports_completed_prefix() -> TestR
     assert!(f.s.book.as_ref().ok_or("Book")?.toc_state.is_none());
     assert!(f.s.book.as_ref().ok_or("Book")?.numbering_needs_update, "a chapter was renumbered, so the Book owes Update Numbering");
     assert!(!fresh(&mut f)?);
+    f.s.execute("book.save", &json!({}))?;
     let manifest: Book = serde_json::from_slice(&std::fs::read(f.s.book.as_ref().ok_or("Book")?.path.clone())?)?;
     assert!(manifest.toc_state.is_none() && manifest.numbering_needs_update);
     Ok(())
@@ -629,29 +629,24 @@ fn active_capacity_and_nonbacked_fail_without_model_history_or_file_changes() ->
 }
 
 #[test]
-fn active_source_or_manifest_conflict_prevents_adoption_and_commit() -> TestResult {
+fn active_source_conflict_prevents_adoption_and_commit() -> TestResult {
     let root = tempfile::tempdir()?;
-    for manifest in [false, true] {
-        let mut f = BookFixture::new(
-            root.path(),
-            &format!("active-conflict-{manifest}"),
-            vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 10, 1)?)],
-        )?;
-        let st = f.s.doc()?;
-        let original = st.doc.clone();
-        let undo = st.history.undo.len();
-        let snapshot = Snapshot::load_with(&f.s, true, Some(((*st.doc).clone(), st.selection.clone())))?;
-        let prepared = Prepared::from_snapshot(&f.s, snapshot)?;
-        let path = if manifest { f.dir.join("test.dcbook") } else { f.dir.join("head.designcraft") };
-        let mut changed = std::fs::read(&path)?;
-        changed.push(b' ');
-        std::fs::write(path, changed)?;
-        let before = bytes(&f)?;
-        assert!(prepared.commit(&mut f.s).is_err());
-        assert!(Arc::ptr_eq(&original, &f.s.doc()?.doc));
-        assert_eq!(f.s.doc()?.history.undo.len(), undo);
-        assert_eq!(bytes(&f)?, before);
-    }
+    let mut f =
+        BookFixture::new(root.path(), "active-conflict", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 10, 1)?)])?;
+    let st = f.s.doc()?;
+    let original = st.doc.clone();
+    let undo = st.history.undo.len();
+    let snapshot = Snapshot::load_with(&f.s, true, Some(((*st.doc).clone(), st.selection.clone())))?;
+    let prepared = Prepared::from_snapshot(&f.s, snapshot)?;
+    let path = f.dir.join("head.designcraft");
+    let mut changed = std::fs::read(&path)?;
+    changed.push(b' ');
+    std::fs::write(path, changed)?;
+    let before = bytes(&f)?;
+    assert!(prepared.commit(&mut f.s).is_err());
+    assert!(Arc::ptr_eq(&original, &f.s.doc()?.doc));
+    assert_eq!(f.s.doc()?.history.undo.len(), undo);
+    assert_eq!(bytes(&f)?, before);
     Ok(())
 }
 
@@ -695,41 +690,24 @@ fn another_sessions_save_of_the_open_toc_document_refuses_the_update_before_any_
 }
 
 #[test]
-fn update_numbering_keeps_a_manifest_another_session_saved() -> TestResult {
+fn a_move_and_numbering_follow_this_sessions_order_and_leave_a_manifest_another_session_saved() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut f = BookFixture::new(root.path(), "numbering", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
     close(&mut f)?;
-    f.s.execute("book.move", &json!({"from":0,"to":1}))?;
-    assert!(f.s.book.as_ref().ok_or("Book")?.numbering_needs_update);
-    let manifest = f.dir.join("test.dcbook");
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
-    let other = 1 - saved["styleSource"].as_u64().ok_or("styleSource")?;
-    saved["styleSource"] = json!(other);
-    std::fs::write(&manifest, serde_json::to_vec_pretty(&saved)?)?;
-    let chapters = bytes(&f)?;
-    assert!(f.s.execute("book.paginate", &json!({})).is_err(), "the older manifest must not replace the newer one");
-    assert_eq!(bytes(&f)?[1..], chapters[1..], "no chapter was written");
-    let on_disk: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
-    assert_eq!(on_disk["styleSource"], other);
-    Ok(())
-}
-
-#[test]
-fn a_move_or_numbering_run_on_an_older_manifest_is_refused_even_without_the_numbering_flag() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let mut f =
-        BookFixture::new(root.path(), "stale-order", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
-    close(&mut f)?;
-    // Another session reorders the Book and saves it; this session still shows the old order and no pending flag.
+    assert!(read(&f, "toc")?.page_number(0) < read(&f, "head")?.page_number(0));
+    // Another session reorders the Book and saves it; this session keeps its own order until it reopens the Book.
     let manifest = f.dir.join("test.dcbook");
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
     saved["documents"].as_array_mut().ok_or("documents")?.reverse();
     saved["numberingNeedsUpdate"] = json!(true);
     std::fs::write(&manifest, serde_json::to_vec_pretty(&saved)?)?;
-    let before = bytes(&f)?;
-    assert!(f.s.execute("book.move", &json!({"from":0,"to":1})).is_err(), "a move by the old indices");
-    assert!(f.s.execute("book.paginate", &json!({})).is_err(), "numbering in the old order");
-    assert_eq!(bytes(&f)?, before, "nothing was written");
+    let theirs = std::fs::read(&manifest)?;
+    f.s.execute("book.move", &json!({"from":0,"to":1}))?;
+    f.s.execute("book.paginate", &json!({}))?;
+    assert!(read(&f, "head")?.page_number(0) < read(&f, "toc")?.page_number(0), "numbered in this session's order");
+    assert_eq!(std::fs::read(&manifest)?, theirs, "the other session's manifest is kept");
+    assert!(f.s.execute("book.save", &json!({})).is_err(), "the older book must not replace the newer one without overwrite");
+    assert_eq!(std::fs::read(&manifest)?, theirs);
     Ok(())
 }
 
@@ -865,6 +843,7 @@ fn a_copied_book_keeps_its_freshness_checkpoint() -> TestResult {
     close(&mut f)?;
     f.s.execute("book.refreshToc", &json!({}))?;
     assert!(fresh(&mut f)?);
+    f.s.execute("book.save", &json!({}))?;
     let copy = root.path().join("copied");
     std::fs::create_dir_all(&copy)?;
     for entry in std::fs::read_dir(&f.dir)? {
@@ -874,5 +853,31 @@ fn a_copied_book_keeps_its_freshness_checkpoint() -> TestResult {
     f.s.execute("book.close", &json!({}))?;
     f.s.execute("book.open", &json!({"path": copy.join("test.dcbook")}))?;
     assert!(fresh(&mut f)?, "{}", f.s.execute("book.tocFreshness", &json!({}))?);
+    // Save As into a subfolder stores the chapters by new names; the checkpoint follows them.
+    std::fs::create_dir_all(copy.join("sub"))?;
+    f.s.execute("book.saveAs", &json!({"path": copy.join("sub").join("test.dcbook")}))?;
+    assert!(fresh(&mut f)?, "{}", f.s.execute("book.tocFreshness", &json!({}))?);
+    Ok(())
+}
+
+#[test]
+fn save_as_does_not_turn_a_stale_checkpoint_fresh() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f = BookFixture::new(root.path(), "stale", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
+    close(&mut f)?;
+    f.s.execute("book.refreshToc", &json!({}))?;
+    assert!(fresh(&mut f)?);
+    // The chapter is now an identical copy in a subfolder, so the checkpoint's `head.designcraft` names a file the
+    // book no longer lists.
+    let sub = f.dir.join("sub");
+    std::fs::create_dir_all(&sub)?;
+    std::fs::copy(f.dir.join("head.designcraft"), sub.join("head.designcraft"))?;
+    let book = f.s.book.as_mut().ok_or("no book")?;
+    let at = book.documents.iter().position(|d| d.ends_with("head.designcraft")).ok_or("no head chapter")?;
+    book.documents[at] = "sub/head.designcraft".into();
+    assert!(!fresh(&mut f)?);
+    // In `sub` the copy is stored as `head.designcraft`, the name the stale checkpoint holds.
+    f.s.execute("book.saveAs", &json!({"path": sub.join("test.dcbook")}))?;
+    assert!(!fresh(&mut f)?, "{}", f.s.execute("book.tocFreshness", &json!({}))?);
     Ok(())
 }

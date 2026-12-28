@@ -19,28 +19,27 @@ pub(super) fn draw_text_selection(
     let tint = super::marks::TEXT_SELECTION;
     // Selected table cells: tint every selected cell.
     if let Some(sel) = cells.filter(|c| c.story == ts.story) {
-        let selected = doc.story(sel.story).and_then(|s| s.tables.get(&sel.table)).map(|t| t.selected_owners(sel.range)).unwrap_or_default();
+        let selected = doc.story(sel.story).and_then(|s| s.find_table(sel.table)).map(|t| t.selected_owners(sel.range)).unwrap_or_default();
         for ft in &cs.frames {
             let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { continue };
             let m = a * doc.text_xf(it);
-            for t in ft.tables.iter().filter(|t| t.table == sel.table) {
+            for (t, place, clip) in compose::placed_table_frags(ft, sel.table) {
+                // A nested table's cells show only inside their container cells.
+                let painter = &clipped(painter, xf, m, clip);
+                let m = m * place;
                 for c in t.cells.iter().filter(|c| selected.binary_search(&(c.row, c.col)).is_ok()) {
-                    let q = [
-                        xf.to_screen(m * Point::new(c.rect.x0, c.rect.y0)),
-                        xf.to_screen(m * Point::new(c.rect.x1, c.rect.y0)),
-                        xf.to_screen(m * Point::new(c.rect.x1, c.rect.y1)),
-                        xf.to_screen(m * Point::new(c.rect.x0, c.rect.y1)),
-                    ];
-                    painter.add(egui::Shape::convex_polygon(q.to_vec(), super::marks::CELL_SELECTION, Stroke::NONE));
+                    tint_cells(painter, xf, m, c.rect);
                 }
             }
         }
+        forget_hidden_cell(painter.ctx());
         return;
     }
     if let Some(cell) = ts.cell {
         draw_cell_selection(app, painter, xf, doc, layout, &cs, ts, cell);
         return;
     }
+    forget_hidden_cell(painter.ctx());
     let mut runs: Vec<(Affine, Vec<[Point; 4]>)> = Vec::new();
     for ft in &cs.frames {
         let Some((a, _)) = item_canvas_xf(doc, layout, ft.frame) else { continue };
@@ -52,6 +51,11 @@ pub(super) fn draw_text_selection(
         }
         if range.is_empty() {
             continue;
+        }
+        // A table whose anchor character is selected is drawn as selected, all of it, in every
+        // frame it runs through.
+        for t in ft.tables.iter().filter(|t| range.contains(&t.anchor)) {
+            tint_cells(painter, xf, m, t.rect);
         }
         // Type on a path: the highlight bends with the text.
         if let Some(map) = compose::PathTextMap::new(it, ft) {
@@ -109,6 +113,12 @@ pub(super) fn draw_text_selection(
     }
 }
 
+/// Fills `r` (frame text coordinates, placed by `m`) with the cell selection tint.
+fn tint_cells(painter: &egui::Painter, xf: &Xf, m: Affine, r: designcraft_geom::Rect) {
+    let q = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| xf.to_screen(m * Point::new(x, y)));
+    painter.add(egui::Shape::convex_polygon(q.to_vec(), super::marks::CELL_SELECTION, Stroke::NONE));
+}
+
 /// Clamped byte span on `l` and whether `range` continues past `l.range.end` (selecting its return).
 fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Option<(usize, usize, bool)> {
     let s = range.start.max(l.range.start);
@@ -117,10 +127,49 @@ fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Opt
     (s < e || (s == e && past && l.last_in_para)).then_some((s, e, past))
 }
 
-/// Caret / text highlight inside a table cell (the cell's lines are offset by the cell origin).
+/// Says once, through the polite live region, that the caret is in a cell outside its container
+/// cell: it is the only signal, since the cell and its caret are clipped away. The cell last
+/// announced is kept, so each move into it announces again but a redraw does not.
+/// The cell last announced as hidden: the document's uid, the story and the cell.
+type HiddenCell = (u64, designcraft_doc::StoryId, designcraft_doc::CellAddr);
+
+pub(super) fn forget_hidden_cell(ctx: &egui::Context) {
+    let key = egui::Id::unique("hidden-cell-announced");
+    ctx.data_mut(|d| d.remove::<Option<HiddenCell>>(key));
+}
+
+fn announce_hidden_cell(app: &DesignApp, ctx: &egui::Context, story: designcraft_doc::StoryId, cell: designcraft_doc::CellAddr, hidden: bool) {
+    let key = egui::Id::unique("hidden-cell-announced");
+    // The document is part of the key: two copies of one document have the same story and cell ids.
+    let now = (app.session.active().map_or(0, |st| st.uid), story, cell);
+    let last: Option<HiddenCell> = ctx.data(|d| d.get_temp::<Option<HiddenCell>>(key)).flatten();
+    if hidden && last != Some(now) {
+        craft_ui_widgets::contract::announce(
+            ctx,
+            crate::i18n::tr(&app.ui.language, "Cell is outside its container cell"),
+            craft_ui_widgets::contract::Politeness::Polite,
+        );
+    }
+    let next = hidden.then_some(now);
+    if next != last {
+        ctx.data_mut(|d| d.insert_temp(key, next));
+    }
+}
+
+/// `painter` limited to `clip` (frame inner space, moved to the canvas by `m`); unchanged without one.
+pub(super) fn clipped(painter: &egui::Painter, xf: &Xf, m: Affine, clip: Option<designcraft_geom::Rect>) -> egui::Painter {
+    let Some(r) = clip else { return painter.clone() };
+    let mut area = Rect::NOTHING;
+    for p in [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)] {
+        area.extend_with(xf.to_screen(m * p));
+    }
+    painter.with_clip_rect(area.intersect(painter.clip_rect()))
+}
+
+/// Caret / text highlight inside a table cell (its lines placed by the cell's text transform, turned with turned text).
 #[allow(clippy::too_many_arguments)]
 fn draw_cell_selection(
-    _app: &DesignApp,
+    app: &DesignApp,
     painter: &egui::Painter,
     xf: &Xf,
     doc: &Document,
@@ -129,15 +178,22 @@ fn draw_cell_selection(
     ts: designcraft_doc::TextSel,
     cell: designcraft_doc::CellAddr,
 ) {
-    // Footnote text or a cell: its composed story and where it sits in the frame.
+    // Footnote text or a cell: its composed story, where it sits in the frame, and where its table sits in the frame
+    // (a nested table's container cells place it; footnote carets come in frame space).
     let found = match cell.footnote_id() {
-        Some(id) => compose::find_note(cs, id).map(|(fi, n)| (fi, n.origin, n.text.clone())),
-        None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(fi, _, pc)| (fi, pc.origin, pc.text.clone())),
+        Some(id) => {
+            compose::find_note(cs, id).map(|(fi, n)| (fi, Affine::translate(n.origin.to_vec2()), Affine::IDENTITY, n.text.clone(), None, false))
+        }
+        None => compose::find_cell_placed(cs, cell.table, cell.row, cell.col)
+            .map(|f| (f.frame, f.text_xf(), f.xf, f.cell.text.clone(), f.clip, f.is_clipped())),
     };
-    let Some((fi, origin, text)) = found else { return };
+    let Some((fi, place, container, text, clip, hidden)) = found else { return };
+    announce_hidden_cell(app, painter.ctx(), ts.story, cell, hidden);
     let Some(ft) = cs.frames.get(fi) else { return };
     let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { return };
-    let m = a * doc.text_xf(it) * designcraft_geom::Affine::translate(origin.to_vec2());
+    // The highlight and caret of a hidden cell of a nested table are clipped to its container.
+    let painter = &clipped(painter, xf, a * doc.text_xf(it), clip);
+    let m = a * doc.text_xf(it) * place;
     let range = ts.range();
     if !range.is_empty()
         && let Some(cft) = text.frames.first()
@@ -150,14 +206,15 @@ fn draw_cell_selection(
             }
         }
     }
+    // A cell's caret runs across its line, which turned text turns with it.
     if ts.is_caret()
-        && let Some((_, x, bl, asc, desc)) = match cell.footnote_id() {
-            Some(id) => compose::note_caret(cs, id, ts.focus),
-            None => compose::cell_caret(cs, cell.table, cell.row, cell.col, ts.focus),
+        && let Some((top, bottom)) = match cell.footnote_id() {
+            Some(id) => compose::note_caret(cs, id, ts.focus).map(|(_, x, bl, asc, desc)| (Point::new(x, bl - asc), Point::new(x, bl + desc))),
+            None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(_, _, pc)| pc.caret_line(ts.focus)),
         }
     {
-        let m = a * doc.text_xf(it);
-        let (p0, p1) = (xf.to_screen(m * Point::new(x, bl - asc)), xf.to_screen(m * Point::new(x, bl + desc)));
+        let m = a * doc.text_xf(it) * container;
+        let (p0, p1) = (xf.to_screen(m * top), xf.to_screen(m * bottom));
         if caret::visible(painter.ctx(), ts) {
             painter.line_segment([p0, p1], Stroke::new(1.0, Color32::BLACK));
         }
@@ -227,9 +284,9 @@ fn draw_inverse_highlight(
     let preview = app.ui.screen_mode != ScreenMode::Normal;
     let back = Tokens::get(ctx).pasteboard;
     // Everything that changes the colours the canvas shows changes the highlight too: the display
-    // options the canvas texture is redrawn for (Rich Black, Overprint Preview, quality …) and
-    // the proof setup and pasteboard behind them.
-    let display = (format!("{:?}", display_key(app)), app.ui.proof_colors.then(|| format!("{:?}", app.ui.proof_setup)), back.to_array());
+    // options the canvas texture is redrawn for (Rich Black, Overprint Preview, Proof Colors,
+    // quality …) and the pasteboard behind them.
+    let display = (format!("{:?}", display_key(app)), back.to_array());
     // What the canvas shows under the highlight: cut from the canvas's own pixels when its texture
     // is at this zoom (no second render; Preview mode's clipping included), else rendered here.
     // The texture's pixel at the highlight's top left, kept in canvas space so scrolling (which
@@ -306,7 +363,7 @@ fn draw_inverse_highlight(
                     let placed: Vec<designcraft_render::Placed> =
                         layout.slots.iter().map(|s| designcraft_render::Placed { spread: s.spread, xf: s.xf }).collect();
                     let opts = screen_options(app, layout, preview, ppp as f64);
-                    let mut under = HIGHLIGHT_RENDERER.with(|r| {
+                    let under = HIGHLIGHT_RENDERER.with(|r| {
                         let mut r = r.borrow_mut();
                         r.get_or_insert_with(|| {
                             let mut r = designcraft_render::Renderer::new();
@@ -315,9 +372,6 @@ fn draw_inverse_highlight(
                         })
                         .render(doc, &app.session.cache, &placed, (w, h), view, &opts)
                     });
-                    if app.ui.proof_colors {
-                        designcraft_render::proof_view(&mut under, &app.ui.proof_setup);
-                    }
                     under.pixels
                 }
             };
@@ -435,20 +489,21 @@ fn hidden_characters_frame(doc: &Document, frame: designcraft_doc::ItemId) -> Op
 struct DynamicSpelling {
     story: std::sync::Weak<designcraft_doc::Story>,
     styles: std::sync::Weak<designcraft_doc::styles::Styles>,
-    /// [`ProofScope::user_words`] when the marks were computed.
-    user_words: u64,
+    /// [`ProofScope::word_lists`] when the marks were computed.
+    word_lists: u64,
     /// `craft_proof::dictionary_generation`: Ignore All, the dictionaries folder or a new dictionary.
     generation: u64,
     bad: std::sync::Arc<Vec<std::ops::Range<usize>>>,
 }
 
 /// What dynamic spelling's cache is keyed and checked by, besides the story: the document it is in
-/// (story ids repeat across open documents) and a digest of its user dictionary, taken once per
-/// frame rather than compared word by word for every story.
+/// (story ids repeat across open documents) and a digest of its word lists (added and removed
+/// words, and the hyphenation exceptions, which count as added), taken once per frame rather than
+/// compared word by word for every story.
 #[derive(Clone, Copy)]
 pub(super) struct ProofScope {
     document: u64,
-    user_words: u64,
+    word_lists: u64,
 }
 
 impl ProofScope {
@@ -456,13 +511,13 @@ impl ProofScope {
     pub(super) fn new(document: u64, doc: &Document) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        doc.user_words.hash(&mut hasher);
-        ProofScope { document, user_words: hasher.finish() }
+        (&doc.user_words, &doc.removed_words, &doc.hyphenation_exceptions, doc.dictionaries.generation).hash(&mut hasher);
+        ProofScope { document, word_lists: hasher.finish() }
     }
 }
 
 /// A story's marks, proofed again only when its text and formatting, the styles that give it a
-/// language, the user dictionary or the proofing dictionaries change: typing in one story leaves
+/// language, the word lists or the proofing dictionaries change: typing in one story leaves
 /// the rest of a book alone.
 pub(super) fn dynamic_misspellings(
     ctx: &egui::Context,
@@ -477,16 +532,17 @@ pub(super) fn dynamic_misspellings(
     if let Some(c) = cached
         && c.story.as_ptr() == std::sync::Arc::as_ptr(story)
         && c.styles.as_ptr() == std::sync::Arc::as_ptr(&doc.styles)
-        && c.user_words == scope.user_words
+        && c.word_lists == scope.word_lists
         && c.generation == generation
     {
         return c.bad.clone();
     }
-    let bad = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &doc.user_words));
+    let lists = designcraft_engine::cmd::spelling::WordLists::for_document(doc);
+    let bad = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &lists));
     let entry = std::sync::Arc::new(DynamicSpelling {
         story: std::sync::Arc::downgrade(story),
         styles: std::sync::Arc::downgrade(&doc.styles),
-        user_words: scope.user_words,
+        word_lists: scope.word_lists,
         generation,
         bad: bad.clone(),
     });

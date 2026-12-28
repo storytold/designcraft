@@ -61,8 +61,9 @@ impl Rendered {
     }
 
     /// A JPEG of `quality` (1–100) in `color`, laid over white, that records `ppi` as its print
-    /// resolution. CMYK carries the working CMYK profile.
-    pub fn to_jpeg_as(&self, quality: u8, color: ImageColor, ppi: Option<f64>) -> Result<Vec<u8>, String> {
+    /// resolution. CMYK is converted into, and carries, the CMYK profile of `cms` (the colour
+    /// context of the document exported).
+    pub fn to_jpeg_as(&self, quality: u8, color: ImageColor, ppi: Option<f64>, cms: &designcraft_color::cms::Cms) -> Result<Vec<u8>, String> {
         let rgb = self.rgb_on_white("JPEG encode").ok_or("the image is empty or too large")?;
         // The RGB copy is let go as soon as the converted one exists: a page holds at most the
         // rendered pixels, one copy and the encoder's buffers.
@@ -73,8 +74,7 @@ impl Rendered {
                 (ChannelLayout::Gray, grey, None)
             }
             ImageColor::Cmyk => {
-                let cms = designcraft_color::cms::active();
-                let (inks, by_profile) = designcraft_images::colour::srgb_to_cmyk8(&rgb, &cms).ok_or("the CMYK image could not be allocated")?;
+                let (inks, by_profile) = designcraft_images::colour::srgb_to_cmyk8(&rgb, cms).ok_or("the CMYK image could not be allocated")?;
                 // A profile the conversion did not use does not describe these inks.
                 let icc = if by_profile { cms.cmyk_icc_profile().map(|p| p.to_bytes().to_vec()) } else { None };
                 (ChannelLayout::Cmyk, inks, icc)

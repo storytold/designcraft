@@ -20,6 +20,8 @@ pub(crate) const NEW_DOCUMENT_UNITS: [Unit; 8] =
 const TABS: [(&str, &str); 5] = [("recent", "Recent"), ("saved", "Saved"), ("print", "Print"), ("web", "Web"), ("mobile", "Mobile")];
 /// The card of the factory settings, first on the Recent tab.
 const DEFAULT_CARD: &str = "[Default]";
+/// The saved preset to edit: the form picks it and opens Save Document Preset with its name.
+const EDIT_PRESET: &str = "editPreset";
 const MAX_RECENT: usize = 12;
 const EDGES: [&str; 4] = ["Top", "Bottom", "Inside", "Outside"];
 /// Edge groups: field prefix (`marginTop`, `bleedTop`, `slugTop`).
@@ -304,7 +306,9 @@ fn save_preset(app: &mut DesignApp, d: &mut Dialog, name: &str) -> Result<(), St
         o.retain(|_, v| !v.is_null());
         o.insert("name".into(), json!(name));
     }
-    app.run("file.savePreset", p)?;
+    // The store may adjust the name (`Q4: Report` is saved as `Q4- Report`): pick the name it saved under.
+    let saved = app.run("file.savePreset", p)?;
+    let name = saved.get("name").and_then(Value::as_str).unwrap_or(name);
     d.fields.insert("tab".into(), json!("saved"));
     d.fields.insert("preset".into(), json!(format!("saved:{name}")));
     Ok(())
@@ -315,12 +319,54 @@ fn preset_name(nd: &NewDocument) -> Option<&'static str> {
     PRESETS.iter().find(|p| p.intent == nd.intent && (p.width - nd.width).abs() < 0.01 && (p.height - nd.height).abs() < 0.01).map(|p| p.name)
 }
 
+/// New Document as File › New › Document… opens it: on the default document preset (`preset.setDefault`), picked on
+/// its tab, when one is set; else the factory settings, in the default units, on the Recent tab.
+pub(crate) fn opening_dialog(app: &DesignApp) -> Dialog {
+    let mut d = Dialog::new("newDocument", defaults_for(&app.session.default_new_document()));
+    let Some((name, _)) = designcraft_engine::presets::default::<NewDocument>(&app.session) else { return d };
+    let saved = format!("saved:{name}");
+    let picked = TABS.iter().filter(|(tab, _)| *tab != "recent").find_map(|(tab, _)| {
+        cards(app, tab).into_iter().find(|card| card.key != DEFAULT_CARD && (card.key == saved || card.key == name)).map(|card| (*tab, card))
+    });
+    if let Some((tab, card)) = picked {
+        d.fields.insert("tab".into(), json!(tab));
+        select(&mut d, &card);
+    }
+    d
+}
+
+/// New Document on its Saved tab, for the preset manager. With `edit`, the dialog's `editPreset` names that saved
+/// preset: it is picked, and the Save Document Preset popover opens with its name filled in, so Save Preset replaces it.
+pub(crate) fn open_for_preset(app: &mut DesignApp, edit: Option<&str>) {
+    let mut fields = defaults_for(&app.session.default_new_document());
+    if let Some(f) = fields.as_object_mut() {
+        f.insert("tab".into(), json!("saved"));
+        if let Some(name) = edit {
+            f.insert(EDIT_PRESET.into(), json!(name));
+        }
+    }
+    app.ui.dialog = Some(Dialog::new("newDocument", fields));
+}
+
+/// New Document on its Saved tab with the settings `nd` of a built-in's or a document's preset, and the Save Document
+/// Preset popover open on `name`, a free name: Save Preset makes the copy. No saved preset has the name, so none is
+/// picked.
+pub(crate) fn open_copy_for_preset(app: &mut DesignApp, nd: &NewDocument, name: &str) {
+    open_for_preset(app, Some(name));
+    if let Some(d) = app.ui.dialog.as_mut() {
+        d.fields.extend(fields_for(nd));
+        d.fields.insert("preset".into(), json!(""));
+    }
+}
+
 struct Card {
     key: String,
     label: String,
     nd: NewDocument,
     /// Not a built-in size: drawn with crop marks.
     custom: bool,
+    /// The saved preset's name in the store, for a card of the Saved tab.
+    saved: Option<String>,
 }
 
 fn cards(app: &DesignApp, tab: &str) -> Vec<Card> {
@@ -330,21 +376,27 @@ fn cards(app: &DesignApp, tab: &str) -> Vec<Card> {
             Some(n) => (crate::i18n::tr(lang, n).to_string(), false),
             None => (crate::i18n::tr(lang, "Custom").to_string(), true),
         };
-        Card { key, label, nd, custom }
+        Card { key, label, nd, custom, saved: None }
     };
     // Recent and Saved both start with the factory settings, as in InDesign.
-    let default =
-        Card { key: DEFAULT_CARD.into(), label: crate::i18n::tr(lang, DEFAULT_CARD).into(), nd: app.session.default_new_document(), custom: false };
+    let default = Card {
+        key: DEFAULT_CARD.into(),
+        label: crate::i18n::tr(lang, DEFAULT_CARD).into(),
+        nd: app.session.default_new_document(),
+        custom: false,
+        saved: None,
+    };
     match tab {
         "recent" => std::iter::once(default)
             .chain(app.ui.recent_new_documents.iter().enumerate().map(|(i, nd)| named(format!("recent:{i}"), nd.clone())))
             .collect(),
         "saved" => std::iter::once(default)
-            .chain(app.session.prefs.document_presets.iter().map(|nd| Card {
-                key: format!("saved:{}", nd.title),
-                label: nd.title.clone(),
-                nd: nd.clone(),
-                custom: preset_name(nd).is_none(),
+            .chain(designcraft_engine::presets::saved::<NewDocument>(&app.session).into_iter().map(|(name, nd)| Card {
+                key: format!("saved:{name}"),
+                label: name.clone(),
+                custom: preset_name(&nd).is_none(),
+                nd,
+                saved: Some(name),
             }))
             .collect(),
         tab => {
@@ -362,6 +414,7 @@ fn cards(app: &DesignApp, tab: &str) -> Vec<Card> {
                         label: crate::i18n::tr(lang, p.name).into(),
                         nd,
                         custom: false,
+                        saved: None,
                     })
                 })
                 .collect()

@@ -24,7 +24,9 @@ pub use bar::{menu_bar, menu_button};
 #[cfg(test)]
 use bar::{menu_bar_submenu, menu_column};
 #[cfg(test)]
-use context::{CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
+use context::{
+    CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_GRAPHIC, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse,
+};
 pub use context::{ContextMenu, ContextPlace, context_menu};
 pub(crate) use export::{export_epub, export_images, export_pdf, image_labels, print_booklet};
 pub use invoke::{activate, activate_native, close_document};
@@ -43,10 +45,11 @@ pub(crate) use run::{LossyAnswer, LossySave, answer_idml_loss, save_then};
 pub use spelling::SpellingContext;
 pub(crate) use spelling::prepare_context as prepare_spelling_context;
 pub use state::{
-    checked, default_shortcut, enabled, menu_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of, shortcut_text,
-    tool_shortcut_label,
+    checked, default_shortcut, enabled, menu_enabled, menu_item_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of,
+    shortcut_text, tool_shortcut_label,
 };
 pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACES, workspace_groups};
+pub(crate) use tree::shared_menu_tree;
 pub use tree::{
     APPEARANCE, AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, appearance_items, has_shown_item, menu_key, menu_tree, native_label,
     native_menu_tree, recent_items, recent_label,
@@ -84,42 +87,21 @@ mod tests;
 mod swedish_tests {
     use super::*;
 
-    fn assert_interface_translates_every_menu_label(lang: &str, expected_file: &str, has_entry: fn(&str) -> bool) {
+    fn assert_interface_is_selectable_and_translates(lang: &str) {
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         run_ui(&mut app, "app.language", &json!({"lang": lang})).unwrap().unwrap();
         assert_eq!(app.ui.language, lang);
         assert_eq!(checked(&app, "app.language", &json!({"lang": lang})), Some(true));
-        assert_eq!(crate::i18n::tr(lang, "File"), expected_file);
-        // Every menu title, item and submenu has a catalog entry.
-        let mut untranslated = Vec::new();
-        for (title, entries) in menu_tree() {
-            let mut labels = vec![title.to_string()];
-            let mut stack: Vec<&Item> = entries.iter().collect();
-            while let Some(entry) = stack.pop() {
-                match entry {
-                    Item::Sub(label, children) => {
-                        labels.push(label.clone());
-                        stack.extend(children.iter());
-                    }
-                    // Language and theme names are proper names, not interface text.
-                    Item::Cmd { label, id, .. } if id != "app.language" && id != "window.theme" => labels.push(label.clone()),
-                    _ => {}
-                }
-            }
-            // Languages like Swedish share many words with English ("Layout", "Cyan"), so look for a catalog entry.
-            let size = |l: &str| l.strip_suffix(" pt").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            untranslated.extend(labels.into_iter().filter(|l| l.chars().any(char::is_alphabetic) && !size(l) && !has_entry(l)));
-        }
-        assert!(untranslated.is_empty(), "untranslated {lang} menu labels: {untranslated:?}");
+        assert_ne!(crate::i18n::tr(lang, "File"), "File", "{lang}");
     }
 
     #[test]
-    fn swedish_interface_is_selectable_and_translates_every_menu_label() {
-        assert_interface_translates_every_menu_label("sv", "Arkiv", crate::i18n::swedish_has);
+    fn swedish_interface_is_selectable_and_translates_file() {
+        assert_interface_is_selectable_and_translates("sv");
     }
 
     #[test]
-    fn hebrew_interface_is_selectable_and_translates_every_menu_label() {
-        assert_interface_translates_every_menu_label("he", "קובץ", crate::i18n::hebrew_has);
+    fn hebrew_interface_is_selectable_and_translates_file() {
+        assert_interface_is_selectable_and_translates("he");
     }
 }

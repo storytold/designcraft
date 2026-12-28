@@ -76,7 +76,13 @@ fn enter_in_the_preset_popup_saves_the_preset_and_keeps_the_dialog() {
         let app = h.state_mut();
         let d = app.ui.dialog.as_ref().expect("Enter saves the preset; it doesn't create the document");
         assert_eq!(app.session.documents().len(), 1, "no document was made (the window opens with one)");
-        assert_eq!(app.session.prefs.document_presets.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Brochure"]);
+        assert_eq!(
+            designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            ["Brochure"]
+        );
         assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Brochure".into()));
         // The saved preset makes documents by name, as file.new {preset} does from anywhere.
         app.run("file.new", json!({"preset": "Brochure"})).unwrap();
@@ -113,7 +119,13 @@ fn saved_preset_delete_buttons_keep_the_preview_and_never_create_a_document() {
     let count = h.state().session.documents().len();
     let fields = params(kit::draft(&h));
     kit::click(&mut h, &[Role::Button], "Delete Preset", 0);
-    assert_eq!(h.state().session.prefs.document_presets.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Landscape draft"]);
+    assert_eq!(
+        designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&h.state().session)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        ["Landscape draft"]
+    );
     {
         let app = h.state();
         assert_eq!(app.session.new_document_preview(), preview);
@@ -126,7 +138,7 @@ fn saved_preset_delete_buttons_keep_the_preview_and_never_create_a_document() {
     kit::click_at(&mut h, landscape);
     kit::click(&mut h, &[Role::Button], "Delete Preset", 0);
     let app = h.state();
-    assert!(app.session.prefs.document_presets.is_empty());
+    assert!(designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session).is_empty());
     assert_eq!(app.session.documents().len(), count);
     assert!(app.session.journal[journal..].iter().all(|(id, _)| id != "file.new"), "no document was created");
 }
@@ -151,11 +163,15 @@ fn presets_are_saved_by_name_and_recent_documents_once() {
     save_preset(&mut app, &mut d, " Newsletter ").unwrap();
     d.fields.insert("pages".into(), json!(8));
     save_preset(&mut app, &mut d, "Newsletter").unwrap();
-    assert_eq!(app.session.prefs.document_presets.len(), 1, "the same name replaces the preset");
+    assert_eq!(designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session).len(), 1, "the same name replaces the preset");
     assert!(save_preset(&mut app, &mut d, "Letter").is_err(), "a built-in name is refused");
     assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Newsletter".into()));
+    save_preset(&mut app, &mut d, "Q4: Report").unwrap();
+    let stored = designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&app.session);
+    assert!(stored.iter().any(|(name, _)| d.s("preset") == format!("saved:{name}")), "the stored name is picked");
+    save_preset(&mut app, &mut d, "Newsletter").unwrap();
     let saved = cards(&app, "saved");
-    assert_eq!(saved.len(), 2);
+    assert_eq!(saved.len(), 3);
     assert_eq!((saved[0].key.as_str(), saved[0].nd.pages), (DEFAULT_CARD, 1), "[Default] comes first, as in InDesign");
     assert_eq!((saved[1].label.as_str(), saved[1].nd.pages), ("Newsletter", 8));
     let p = params(&d);
@@ -177,4 +193,20 @@ fn a_recent_right_to_left_document_keeps_its_binding() {
     let card = cards(&app, "recent").into_iter().find(|c| c.nd.right_to_left_binding).expect("the right-to-left card");
     select(&mut d, &card);
     assert_eq!(params(&d)["binding"], "rightToLeft");
+}
+
+/// Edit… in the preset manager opens New Document on the saved preset, with Save Document Preset open on its name.
+#[test]
+fn edit_from_the_preset_manager_opens_the_save_popover_on_the_name() {
+    use crate::dialogs::table_layout_kit as kit;
+    use egui::accesskit::Role;
+    let mut app = kit::app(1, false);
+    app.run("file.savePreset", json!({"name": "Newsletter", "width": 400, "height": 600})).unwrap();
+    app.run("app.managePresets", json!({"kind": "document", "select": "Newsletter"})).unwrap();
+    let mut h = kit::harness_sized(app, vec2(1440.0, 900.0));
+    kit::click(&mut h, &[Role::Button], "Edit…", 0);
+    kit::steps(&mut h, 4);
+    assert_eq!(kit::draft(&h).id, "newDocument");
+    assert!(kit::shows(&h, "Preset Name"), "the popover is open");
+    assert_eq!(kit::draft(&h).s("presetName"), "Newsletter");
 }
