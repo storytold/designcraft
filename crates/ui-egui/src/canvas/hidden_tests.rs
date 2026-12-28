@@ -283,7 +283,7 @@ fn what_an_action_selected_on_a_hidden_spread_goes_with_the_alert() {
                 answer(&mut h, close);
             }
             if matches!(close, "Show Hidden Spreads" | "Unhide Spread") {
-                assert_eq!((selection(h.state()), current_page(h.state())), (hit, Some(3)), "{jump}, {close}");
+                assert_eq!((selection(h.state()), current_spread(h.state())), (hit, Some(SpreadRef::Doc(2))), "{jump}, {close}");
                 continue;
             }
             assert_eq!(selection(h.state()), before, "{jump}, {close}");
