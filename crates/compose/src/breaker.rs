@@ -1105,12 +1105,12 @@ fn mojikumi_shrink_sums(glyphs: &[Glyph], items: &[Item], item_glyphs: &[usize])
     sums
 }
 
-/// The last place before a break where the line could end too, and what lies between the two.
-#[derive(Clone, Copy)]
+/// The last place before a break where the line could end too (or the paragraph start), and what lies between the two.
+#[derive(Clone, Copy, Default)]
 struct PreviousBreak {
-    /// The glyph the text after it starts with.
-    glyph: usize,
-    /// Where that glyph ends, were it the last of its line with the gap after it closed up (in the running widths
+    /// The first box after it.
+    first: usize,
+    /// Where that box's glyph ends, were it the last of its line with the gap after it closed up (in the running widths
     /// of [`PrefixSums`]).
     first_end: f64,
     /// Kinsoku forbids a break somewhere between the two.
@@ -1119,36 +1119,48 @@ struct PreviousBreak {
 
 /// For each break item, the [`PreviousBreak`]. Hyphenation and emergency points divide a word only when they must, so
 /// they don't count as places to break.
-fn previous_breaks(items: &[Item], item_glyphs: &[usize], glyphs: &[Glyph], sw: &[f64], sp: &Spacing) -> Vec<Option<PreviousBreak>> {
-    let mut out = vec![None; items.len()];
-    // The last two places to break, as (glyph, item): several items can stand at one place.
-    let (mut last, mut before): (Option<(usize, usize)>, Option<(usize, usize)>) = (None, None);
+fn previous_breaks(items: &[Item], item_glyphs: &[usize], glyphs: &[Glyph], sw: &[f64], sp: &Spacing) -> Vec<PreviousBreak> {
+    // Up to each glyph, the pairs of glyphs CJK text breaks between unless kinsoku forbids it.
+    let mut pairs = vec![0_u32; glyphs.len() + 1];
+    for (i, p) in glyphs.windows(2).enumerate() {
+        let text = |g: &Glyph| !g.is_space() && !is_forced(g.ch);
+        let pair = text(&p[0]) && text(&p[1]) && !p[0].no_break && cjk_pair(&p[0], &p[1], sp.korean_char_breaks);
+        pairs[i + 1] = pairs[i] + u32::from(pair);
+    }
+    let after = |first: usize, here: usize| {
+        let glyph = item_glyphs[first];
+        let g = &glyphs[glyph];
+        let end_gap = crate::mojikumi::end_elastic(g, sp.justify, true)[1] + g.moji.shrink;
+        PreviousBreak {
+            first,
+            first_end: sw[first + 1] - right_hang(g, track_hang(Some(g), sp, false), sp) - end_gap,
+            kinsoku: pairs[here.saturating_sub(1).max(glyph)] > pairs[glyph],
+        }
+    };
+    let mut out = vec![PreviousBreak::default(); items.len()];
+    // The first box after the last place to break. It changes only at the next box, so items with no box between them
+    // (the fill and the break of a forced line end) stand at one place.
+    let mut first: Option<usize> = None;
+    let mut at_break = true;
     for (b, it) in items.iter().enumerate() {
         let is_break = match it.kind {
             Kind::Penalty => it.p < INF,
             Kind::Glue => b > 0 && items[b - 1].kind == Kind::Box,
-            Kind::Box => false,
+            Kind::Box => {
+                if at_break {
+                    first = Some(b);
+                    at_break = false;
+                }
+                false
+            }
         };
         if !is_break {
             continue;
         }
-        let here = item_glyphs[b];
-        let previous = if last.is_some_and(|(g, _)| g >= here) { before } else { last };
-        out[b] = previous.and_then(|(glyph, item)| {
-            let first = (item..b).find(|&i| items[i].kind == Kind::Box)?;
-            let line = glyphs.get(item_glyphs[first]..here.min(glyphs.len()))?;
-            let g = line.first()?;
-            let end_gap = crate::mojikumi::end_elastic(g, sp.justify, true)[1] + g.moji.shrink;
-            Some(PreviousBreak {
-                glyph,
-                first_end: sw[first + 1] + g.moji.end - end_gap,
-                kinsoku: line.windows(2).any(|p| cjk_pair(&p[0], &p[1], sp.korean_char_breaks) && !p[0].no_break),
-            })
-        });
-        if !it.auto && !it.emergency && last.is_none_or(|(g, _)| g < here) {
-            before = last;
-            last = Some((here, b));
+        if let Some(first) = first {
+            out[b] = after(first, item_glyphs[b].min(glyphs.len()));
         }
+        at_break |= !it.auto && !it.emergency;
     }
     out
 }
@@ -1165,12 +1177,14 @@ enum Squeeze {
 }
 
 impl Squeeze {
-    /// For the line from glyph `start`, whose text reaches the measure at `limit` (in the running widths).
-    fn of_line(previous: Option<PreviousBreak>, start: usize, limit: f64) -> Squeeze {
-        match previous {
-            Some(p) if p.glyph > start && p.first_end > limit => Squeeze::None,
-            Some(p) if p.kinsoku => Squeeze::Free,
-            _ => Squeeze::Rated,
+    /// For the line whose first box is `start` and whose text reaches the measure at `limit` (in the running widths).
+    fn of_line(previous: PreviousBreak, start: usize, limit: f64) -> Squeeze {
+        if previous.first > start && previous.first_end > limit {
+            Squeeze::None
+        } else if previous.kinsoku {
+            Squeeze::Free
+        } else {
+            Squeeze::Rated
         }
     }
 }
@@ -1197,15 +1211,21 @@ fn push_in(squeeze: Squeeze, dz: (f64, f64), gaps: (f64, f64), fit_eps: f64) -> 
 struct PushIn {
     /// [`mojikumi_shrink_sums`]; empty when push in first is off.
     shrink: Vec<f64>,
-    previous: Vec<Option<PreviousBreak>>,
+    previous: Vec<PreviousBreak>,
+    /// The first box at or after each item.
+    next_box: Vec<usize>,
 }
 
 impl PushIn {
     fn new(items: &[Item], item_glyphs: &[usize], glyphs: &[Glyph], sw: &[f64], sp: &Spacing) -> Self {
         if !sp.kinsoku_cjk || sp.kinsoku_priority != 1 {
-            return Self { shrink: Vec::new(), previous: Vec::new() };
+            return Self { shrink: Vec::new(), previous: Vec::new(), next_box: Vec::new() };
         }
-        Self { shrink: mojikumi_shrink_sums(glyphs, items, item_glyphs), previous: previous_breaks(items, item_glyphs, glyphs, sw, sp) }
+        let mut next_box = vec![items.len(); items.len()];
+        for (i, it) in items.iter().enumerate().rev() {
+            next_box[i] = if it.kind == Kind::Box { i } else { next_box.get(i + 1).copied().unwrap_or(items.len()) };
+        }
+        Self { shrink: mojikumi_shrink_sums(glyphs, items, item_glyphs), previous: previous_breaks(items, item_glyphs, glyphs, sw, sp), next_box }
     }
 
     /// The overrun and shrink `dz` of the line from node `n` to the break item `end`, after what push in first closes
@@ -1216,7 +1236,7 @@ impl PushIn {
         }
         let glyphs = self.shrink.len() - 1;
         let (from, to) = (span.0.min(glyphs), span.1.min(glyphs));
-        let squeeze = Squeeze::of_line(self.previous[end.0], from, limit + n.start_shrink + fit_eps);
+        let squeeze = Squeeze::of_line(self.previous[end.0], self.next_box[n.pos], limit + n.start_shrink + fit_eps);
         // The end's elasticity is counted against the shrink the last glyph has inside a line.
         let last = to.saturating_sub(1).max(from);
         let edges = n.start_shrink + self.shrink[to] - self.shrink[last] + end.1.edge_elastic[1];

@@ -18970,21 +18970,29 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
 /// Japanese text with every character an em wide, set by the paragraph composer with InDesign's Japanese defaults
 /// (justified, push in first, half-width punctuation at the line end), in a measure of `ems`.
 fn em_wide_lines(text: &str, ems: f64, attrs: ParaAttrs) -> Vec<usize> {
+    em_wide_lines_tracked(text, ems, attrs, 0..0)
+}
+
+/// [`em_wide_lines`] with half an em of tracking after the characters in `tracked`.
+fn em_wide_lines_tracked(text: &str, ems: f64, attrs: ParaAttrs, tracked: std::ops::Range<usize>) -> Vec<usize> {
     let family = "DC Test Push In Em";
     let chars: Vec<char> = "国あいうえおかきくけこさしすせそた、。「」".chars().collect();
     designcraft_fonts::FontDb::global()
         .add_font(designcraft_fonts::testing::font_mapping(family, &chars.iter().map(|&c| (c, '\u{2014}')).collect::<Vec<_>>()).unwrap());
     let face = designcraft_fonts::FontDb::global().face(family, "Regular");
-    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 20.0;
+    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 10.0;
     let (mut d, sid, _) = doc_with(
         text,
         Rect::new(0.0, 0.0, ems * em + 0.001, 400.0),
-        ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), align: Some(Align::LeftJustified), ..attrs },
+        ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), align: attrs.align.or(Some(Align::LeftJustified)), ..attrs },
     );
     d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
         f.over.font_family = Some(family.into());
-        f.over.size = Some(20.0);
+        f.over.size = Some(10.0);
     });
+    if !tracked.is_empty() {
+        d.story_mut(sid).unwrap().format_chars(tracked, |f| f.over.tracking = Some(500.0));
+    }
     all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.glyphs.len()).collect()
 }
 
@@ -19006,4 +19014,29 @@ fn push_in_first_closes_up_only_where_kinsoku_forbids_the_break() {
     for text in [comma, "国国国、国国国国国国。国国国国", "あいう、えおかきく「けこ」さしすせそた"] {
         assert!(em_wide_lines(text, 10.0, ParaAttrs::default())[0] > em_wide_lines(text, 10.0, push_out_only())[0], "{text}");
     }
+}
+
+#[test]
+fn push_in_first_treats_a_line_before_a_forced_line_break_like_any_other() {
+    let push_out_only = || ParaAttrs { kinsoku_type: Some("KinsokuPushOutOnly".into()), ..Default::default() };
+    // さ, the last character before the forced break, may start a line: the comma doesn't close up for it.
+    let (allowed, forbidden) = ("あいう、えおかきくけさ\u{2028}こさし", "国国国、国国国国国国。\u{2028}国国国国");
+    for align in [Align::Left, Align::LeftJustified] {
+        let lines = |text: &str, ems: f64, attrs: ParaAttrs| em_wide_lines(text, ems, ParaAttrs { align: Some(align), ..attrs });
+        for ems in [10.5, 10.7, 10.9] {
+            assert_eq!(lines(allowed, ems, ParaAttrs::default()), lines(allowed, ems, push_out_only()), "{align:?}, {ems} em");
+        }
+        // A full stop there may not: it is taken in.
+        assert!(lines(forbidden, 10.0, ParaAttrs::default())[0] > lines(forbidden, 10.0, push_out_only())[0], "{align:?}");
+    }
+}
+
+#[test]
+fn tracking_that_hangs_at_the_line_end_does_not_stop_a_push_in() {
+    // In ragged text the tracking after a line's last character hangs. The ideograph before the full stop fits with its
+    // tracking hanging, so the full stop, which overflows, is taken in by closing up the commas.
+    let text = "国、国、国国。国国国国";
+    let tracked = text.find('。').unwrap() - '国'.len_utf8()..text.find('。').unwrap();
+    let attrs = ParaAttrs { align: Some(Align::Left), ..Default::default() };
+    assert_eq!(em_wide_lines_tracked(text, 6.2, attrs, tracked)[0], "国、国、国国。".chars().count());
 }
