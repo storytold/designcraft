@@ -84,8 +84,14 @@ pub(crate) fn apply(bytes: &[u8], icc: &[u8], reuse_output_intent: bool) -> Resu
 
 /// Attaches `/DefaultCMYK` to an exported PDF when appropriate for `standard`: plain (`None`) and
 /// `PdfX4` exports attach the profile whenever `cmyk_icc` was prepared for CMYK print output or
-/// the PDF actually draws in `DeviceCMYK`.
-pub(crate) fn attach(bytes: Vec<u8>, cmyk_icc: Option<&[u8]>, standard: crate::Standard, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
+/// the PDF actually draws in `DeviceCMYK` (then with the CMYK profile of `cms`, the document's).
+pub(crate) fn attach(
+    bytes: Vec<u8>,
+    cmyk_icc: Option<&[u8]>,
+    cms: &designcraft_color::cms::Cms,
+    standard: crate::Standard,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<u8>> {
     if !matches!(standard, crate::Standard::None | crate::Standard::PdfX4) {
         return Ok(bytes);
     }
@@ -93,7 +99,7 @@ pub(crate) fn attach(bytes: Vec<u8>, cmyk_icc: Option<&[u8]>, standard: crate::S
     let icc = match cmyk_icc {
         Some(icc) => icc,
         None if uses_device_cmyk(&bytes)? => {
-            let (_, profile, warning) = crate::pdfx::print_settings_and_profile(false)?;
+            let (_, profile, warning) = crate::pdfx::print_settings_and_profile_with(cms, false)?;
             warnings.extend(warning);
             fallback = profile;
             &fallback
@@ -1023,7 +1029,7 @@ mod tests {
         let deep_branching = make_chain(20);
         let err = uses_device_cmyk(&deep_branching).unwrap_err();
         assert_eq!(err.to_string(), scan_limit().to_string());
-        let attach_err = attach(deep_branching, None, crate::Standard::None, &mut Vec::new()).unwrap_err();
+        let attach_err = attach(deep_branching, None, &designcraft_color::cms::Cms::default(), crate::Standard::None, &mut Vec::new()).unwrap_err();
         assert_eq!(attach_err.to_string(), scan_limit().to_string());
     }
 }

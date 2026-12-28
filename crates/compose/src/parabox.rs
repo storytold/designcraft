@@ -5,7 +5,7 @@ use designcraft_doc::{BoxBottom, BoxTop, BoxWidth, Cap, Document, Join, ParaProp
 use designcraft_geom::corners::{Corner, box_outline};
 use designcraft_geom::{BezPath, Rect, Shape, kurbo};
 
-use crate::{ComposedStory, Deco, FrameSpec, Line};
+use crate::{ComposedStory, Deco, DecoRole, FrameSpec, Line};
 
 /// Flattening tolerance of stroked outlines (points).
 const TOL: f64 = 0.05;
@@ -142,7 +142,16 @@ fn shading_deco(s: &Shading, part: &Part<'_>, frames: &[FrameSpec], first_part: 
         // Corners stay square where the box is cut by a split.
         let corners = cut_corners(s.corners, !first_part, !last_part);
         let path = (!corners.iter().all(Corner::is_none)).then(|| box_outline(rect, &corners, [true; 4]));
-        return Some(Deco { rect, color: s.color.clone(), tint: s.tint, path, nonprinting: s.nonprinting, overprint: s.overprint, paras: None });
+        return Some(Deco {
+            rect,
+            color: s.color.clone(),
+            tint: s.tint,
+            path,
+            nonprinting: s.nonprinting,
+            overprint: s.overprint,
+            paras: None,
+            role: DecoRole::Box,
+        });
     }
     None
 }
@@ -157,14 +166,27 @@ fn border_decos(bd: &Border, part: &Part<'_>, first_part: bool, last_part: bool,
     for (path, gap) in border_paths(bd, o, open_top, open_bottom) {
         let (color, tint, overprint) =
             if gap { (bd.gap_color.clone(), bd.gap_tint, bd.gap_overprint) } else { (bd.color.clone(), bd.tint, bd.overprint) };
-        decos.push((part.fi, false, Deco { rect: path.bounding_box(), color, tint, path: Some(path), nonprinting: false, overprint, paras: None }));
+        decos.push((
+            part.fi,
+            false,
+            Deco { rect: path.bounding_box(), color, tint, path: Some(path), nonprinting: false, overprint, paras: None, role: DecoRole::Box },
+        ));
     }
     if is_plain(bd, open_top, open_bottom) {
         decos.extend(plain_edges(bd, o, open_top, open_bottom).into_iter().map(|rect| {
             (
                 part.fi,
                 false,
-                Deco { rect, color: bd.color.clone(), tint: bd.tint, path: None, nonprinting: false, overprint: bd.overprint, paras: None },
+                Deco {
+                    rect,
+                    color: bd.color.clone(),
+                    tint: bd.tint,
+                    path: None,
+                    nonprinting: false,
+                    overprint: bd.overprint,
+                    paras: None,
+                    role: DecoRole::Box,
+                },
             )
         }));
     }

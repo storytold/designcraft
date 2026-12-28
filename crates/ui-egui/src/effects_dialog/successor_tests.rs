@@ -114,7 +114,7 @@ fn effects_form_shadows_and_glows_have_a_blend_mode() {
     assert!(kit::shows(&h, "Mode:") || h.query_all_by_label_contains("Mode").next().is_some());
     assert!(h.query_all_by_value("Multiply").next().is_some() || kit::shows(&h, "Multiply"), "Multiply to start");
     kit::click(&mut h, &[Role::Button], "Cancel", 0);
-    open(st(&mut h), "outerGlow");
+    open(st(&mut h), "outerGlow").unwrap();
     kit::steps(&mut h, 4);
     assert!(h.query_all_by_value("Screen").next().is_some() || kit::shows(&h, "Screen"), "Screen to start");
     set(st(&mut h).ui.dialog.as_mut().unwrap(), &["outerGlow", "mode"], json!("Normal"));

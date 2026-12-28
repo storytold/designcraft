@@ -6,11 +6,19 @@ use super::{ItemId, Rect, Result, Selection, Session, Value, bad, json, str_para
 
 /// The selection as `.designcraft` snippet bytes.
 pub(crate) fn snippet_bytes(s: &mut Session) -> Result<Vec<u8>> {
-    to_bytes(&crate::cmd::edit::clip_doc(s)?)
+    to_bytes(&snippet_doc(s)?)
+}
+
+/// The selection as a snippet's document. A snippet can be placed from anywhere, so its button actions name files by
+/// their absolute paths.
+fn snippet_doc(s: &Session) -> Result<designcraft_doc::Document> {
+    let d = crate::cmd::edit::clip_doc(s)?;
+    let folder = s.doc()?.path.as_deref().and_then(|p| std::path::absolute(p).ok()).and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    Ok(folder.and_then(|dir| crate::cmd::buttons::rebase_files(&d, &dir, None)).unwrap_or(d))
 }
 
 pub(super) fn snippet_export(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = crate::cmd::edit::clip_doc(s)?;
+    let d = snippet_doc(s)?;
     let bytes = to_bytes(&d)?;
     match str_param(p, "path") {
         Some(path) => {
@@ -34,6 +42,9 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(x), Some(y)) => designcraft_geom::Vec2::new(x - bounds.x0, y - bounds.y0),
         _ => designcraft_geom::Vec2::ZERO,
     };
+    // A snippet is no saved document: its button actions keep only targets inside it, and name other files as this
+    // document stores them.
+    let source = crate::cmd::object::CopySource::other(&src, None, s.doc()?.path.as_deref());
     s.edit(|d, sel| {
         // Bring over styles and swatches the snippet uses that this document lacks.
         for sw in &src.swatches {
@@ -48,8 +59,11 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
         }
-        let new = crate::cmd::object::duplicate_from(d, &src, &ids, sr, off)?;
+        let entries: Vec<_> = ids.iter().map(|&id| (id, sr, off)).collect();
+        let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
+        let from = crate::cmd::object::CopyFrom::OtherDocument;
+        let new = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, from)?.items;
         *sel = Selection::items(new.clone());
-        Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        Ok(crate::cmd::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &op))
     })
 }

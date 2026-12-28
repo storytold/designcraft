@@ -385,3 +385,58 @@ fn a_guide_click_released_during_space_does_not_leave_the_guide_on_the_pointer()
     click(&mut h, empty, Modifiers::NONE);
     assert_eq!(positions(&h), [200.0, 300.0, 400.0], "no guide moved");
 }
+
+/// Pressing a guide that can't be grabbed says why in the status bar and selects nothing.
+#[test]
+fn pressing_a_guide_that_cannot_be_grabbed_says_why() {
+    let mut h = with_guides();
+    h.state_mut().run("guide.deselect", json!({})).unwrap();
+    let at = screen_of(&h, 200.0, 600.0);
+
+    // Its layer is locked.
+    let layer = h.state().session.doc().unwrap().doc.layers[0].id.0;
+    h.state_mut().run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+    h.state_mut().ui.status.clear();
+    click(&mut h, at, Modifiers::NONE);
+    assert!(selected(&h).is_empty());
+    assert!(h.state().ui.status.contains("layer"), "{:?}", h.state().ui.status);
+    h.state_mut().run("layer.set", json!({"id": layer, "locked": false})).unwrap();
+
+    // Lock Guides is on.
+    h.state_mut().run("view.lockGuides", json!({"on": true})).unwrap();
+    h.state_mut().ui.status.clear();
+    click(&mut h, at, Modifiers::NONE);
+    assert!(selected(&h).is_empty());
+    assert!(h.state().ui.status.contains("Lock Guides"), "{:?}", h.state().ui.status);
+
+    // Off again, the same press selects it and says nothing.
+    h.state_mut().run("view.lockGuides", json!({"on": false})).unwrap();
+    h.state_mut().ui.status.clear();
+    click(&mut h, at, Modifiers::NONE);
+    assert_eq!(selected(&h), [0]);
+    assert!(h.state().ui.status.is_empty());
+}
+
+/// A parent page's guide is drawn on the document page but belongs to the parent page.
+#[test]
+fn pressing_a_parent_page_guide_says_it_is_edited_on_the_parent_page() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let parent = serde_json::to_value(SpreadRef::Parent(0)).unwrap();
+    // On each page of the parent, so whichever one the document page uses shows it.
+    let parent_pages = app.session.doc().unwrap().doc.parents[0].pages.iter().map(|pg| pg.x).collect::<Vec<_>>();
+    for (page, x) in parent_pages.into_iter().enumerate() {
+        app.run("guide.add", json!({"spread": parent, "page": page, "orientation": "vertical", "position": x + 250.0})).unwrap();
+    }
+    app.run("guide.deselect", json!({})).unwrap();
+    let mut h = harness(app);
+    // Where the document page shows the guide.
+    let shown = {
+        let d = &h.state().session.doc().unwrap().doc;
+        d.spreads[0].pages.iter().find_map(|pg| d.parent_guides(pg).next()).expect("a page shows the parent's guide").position
+    };
+    let at = screen_of(&h, shown, 600.0);
+    click(&mut h, at, Modifiers::NONE);
+    assert!(selected(&h).is_empty());
+    assert!(h.state().ui.status.contains("parent page"), "{:?}", h.state().ui.status);
+}

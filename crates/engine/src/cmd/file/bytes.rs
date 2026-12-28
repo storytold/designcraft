@@ -96,19 +96,40 @@ pub(super) fn to_bytes_with_preview(d: &Document, cache: &crate::Cache) -> Resul
 /// The bytes a save to `path` writes: an IDML package (images embedded) for a `.idml` name, else
 /// DesignCraft's own format with its first-page picture (Preferences › File Handling › Save
 /// documents as). An IDML save that would lose content IDML can't hold (editorial notes,
-/// endnotes, hyphenation exceptions) is refused unless `allow_loss`: the save marks the document saved and drops its
-/// recovery copy, so the loss would be silent and for good. Also → the warnings an IDML export
+/// endnotes, hyphenation exceptions, broken cell style links, the document's colour profiles, stored output
+/// settings, settings of inks without a swatch, removed words, Compose Using) is refused unless `allow_loss`: the
+/// save marks the document saved and drops its recovery copy, so the loss would be silent and for good. Also → the warnings an IDML export
 /// gives (images written as links past the embedded-image limit, Bounding Box crops of PDFs that
-/// can't be read, and hyphenation exceptions that are not written).
+/// can't be read, and hyphenation exceptions and broken cell style links that are not written).
 pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss: bool) -> Result<(Vec<u8>, Vec<String>)> {
     match crate::SaveFormat::of_path(path) {
         crate::SaveFormat::Idml => {
             let lost = designcraft_idml::unwritten(d);
             if !allow_loss && !lost.is_empty() {
-                return Err(EngineError::Other(format!(
-                    "{LOSSY_IDML_SAVE}: IDML does not keep {} editorial note(s) or {} hyphenation exception(s), and {} endnote(s) become plain text; pass allowLoss to save anyway",
-                    lost.editorial_notes, lost.hyphenation_exceptions, lost.endnotes
-                )));
+                let counted = [
+                    (lost.editorial_notes, "editorial note(s)"),
+                    (lost.hyphenation_exceptions, "hyphenation exception(s)"),
+                    (lost.broken_cell_links, "broken style link(s) of table cells"),
+                    (lost.output_settings, "kind(s) of stored output settings"),
+                    (lost.ink_settings, "ink setting(s) of inks without a swatch"),
+                    (lost.removed_words, "removed word(s)"),
+                ];
+                let mut kinds: Vec<String> = counted.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+                if lost.color_profiles {
+                    kinds.push("the colour profiles and intents (the document's, and images set to Use Document Default)".into());
+                }
+                if lost.compose_using {
+                    kinds.push("the Compose Using setting".into());
+                }
+                let mut losses = Vec::new();
+                if let Some((last, rest)) = kinds.split_last() {
+                    let kept = if rest.is_empty() { last.clone() } else { format!("{} or {last}", rest.join(", ")) };
+                    losses.push(format!("IDML does not keep {kept}"));
+                }
+                if lost.endnotes > 0 {
+                    losses.push(format!("{} endnote(s) become plain text", lost.endnotes));
+                }
+                return Err(EngineError::Other(format!("{LOSSY_IDML_SAVE}: {}; pass allowLoss to save anyway", losses.join(", and "))));
             }
             crate::cmd::interchange::idml_bytes(d, &designcraft_idml::ExportOptions::default())
         }
@@ -133,7 +154,8 @@ pub fn from_bytes(b: &[u8]) -> Result<Document> {
 /// Read `.designcraft` bytes and repair what a hand-edited file can get wrong without failing the
 /// open, with a warning for each repair.
 pub(super) fn load_bytes(b: &[u8]) -> Result<(Document, Vec<String>)> {
-    let mut d = designcraft_format::load(b).map_err(|e| EngineError::Other(e.to_string()))?;
+    let (mut d, renamed) = designcraft_format::load_with_renamed_cells(b).map_err(|e| EngineError::Other(e.to_string()))?;
+    crate::cmd::links::keep_unedited(&mut d, &renamed);
     let warnings = d.fix_parent_bases();
     Ok((d, warnings))
 }

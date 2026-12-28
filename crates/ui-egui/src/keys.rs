@@ -81,6 +81,7 @@ const PANEL_TWINS: &[(&str, &str)] = &[
     ("paragraph", "app.paragraphPanel"),
     ("glyphs", "app.glyphsPanel"),
     ("characterStyles", "app.characterStylesPanel"),
+    ("objectStyles", "app.objectStylesPanel"),
     ("paragraphStyles", "app.paragraphStylesPanel"),
     ("table", "app.tablePanel"),
     ("textWrap", "object.textWrap"),
@@ -482,7 +483,7 @@ mod tests {
                 .catalog()
                 .iter()
                 .flat_map(|b| km.default_bindings(&b.command).into_iter().map(move |d| (b.command.key(), d)))
-                .filter(|(_, d)| km.is_reserved(&d.trigger.chord))
+                .filter(|(_, d)| d.trigger.chord().is_some_and(|c| km.is_reserved(&c)))
                 .map(|(k, d)| format!("{k} {}", d.trigger))
                 .collect();
             assert_eq!(reserved, Vec::<String>::new(), "{p:?}: defaults on reserved chords");

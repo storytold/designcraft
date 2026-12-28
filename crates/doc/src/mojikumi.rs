@@ -36,13 +36,26 @@ pub struct Rules<'a> {
     rows: &'a [MojikumiAki],
     assumed_base: bool,
 }
+/// The built-in set `name` names (with or without IDML's `$ID/`).
+fn preset(name: &str) -> Option<Base> {
+    match name.trim_start_matches("$ID/") {
+        "SimpChineseDefault" | "TradChineseDefault" => Some(Base::Chinese),
+        "LineEndAllOneHalfEmEnum" | "kMojikumiDefaultName1" => Some(Base::LineEndHalfEm),
+        "LineEndAllOneEmEnum" | "kMojikumiDefaultName10" => Some(Base::LineEndOneEm),
+        _ => None,
+    }
+}
+
 impl<'a> Rules<'a> {
     pub fn resolve(styles: &'a Styles, name: &str) -> Result<Option<Self>, String> {
         if matches!(name, "" | "Nothing" | "None") {
             return Ok(None);
         }
         let key = name.strip_prefix("MojikumiTable/").unwrap_or(name);
-        let table = styles.mojikumi_tables.iter().find(|t| t.name == key);
+        // A built-in set's own name is that set, whatever the document's tables are called: a
+        // table that happens to share the name is reached by its `MojikumiTable/` reference.
+        let built_in = key == name && preset(name).is_some();
+        let table = styles.mojikumi_tables.iter().filter(|_| !built_in).find(|t| t.name == key);
         // A custom table whose base set is missing (IDML leaves `BasedOnMojikumiSet`
         // out when it cannot name the base) or is `Nothing` keeps its rows on the
         // half-em default set.
@@ -53,12 +66,7 @@ impl<'a> Rules<'a> {
             Some(t) => t.based_on.as_str(),
             None => key,
         };
-        let base_set = match base.trim_start_matches("$ID/") {
-            "SimpChineseDefault" | "TradChineseDefault" => Base::Chinese,
-            "LineEndAllOneHalfEmEnum" | "kMojikumiDefaultName1" => Base::LineEndHalfEm,
-            "LineEndAllOneEmEnum" | "kMojikumiDefaultName10" => Base::LineEndOneEm,
-            _ => return Err(format!("unknown base preset `{base}`")),
-        };
+        let Some(base_set) = preset(base) else { return Err(format!("unknown base preset `{base}`")) };
         let rows = table.map_or(&[][..], |t| t.overrides.as_slice());
         for r in rows {
             if !valid_class(r.target_class) || !valid_class(r.side_class) {
@@ -399,6 +407,20 @@ mod tests {
         assert_eq!(one.pair(22, class('（')).desired, 0.0);
         assert_eq!(one.pair(class('。'), class('一')).desired, half.pair(class('。'), class('一')).desired);
         assert!(Rules::resolve(&styles, "$ID/kMojikumiDefaultName10").unwrap().is_some());
+    }
+
+    /// A document table named as a built-in set does not take the built-in set's place: the bare name is the built-in set, and
+    /// the table is reached by its `MojikumiTable/` reference.
+    #[test]
+    fn a_built_in_sets_name_is_that_set_beside_a_document_table_of_the_same_name() {
+        let mut styles = Styles::default();
+        let table = crate::cjk::MojikumiTable { name: "LineEndAllOneEmEnum".into(), based_on: "SimpChineseDefault".into(), ..Default::default() };
+        styles.mojikumi_tables.push(table);
+        // The Chinese base keeps an opening bracket's blank at the line start; the line-end sets do not.
+        let at_line_start = |name: &str| Rules::resolve(&styles, name).unwrap().unwrap().pair(22, class('（')).desired;
+        let built_in = Rules::resolve(&Styles::default(), "LineEndAllOneEmEnum").unwrap().unwrap().pair(22, class('（')).desired;
+        assert_eq!(at_line_start("LineEndAllOneEmEnum"), built_in, "the bare name is the built-in set");
+        assert_ne!(at_line_start("MojikumiTable/LineEndAllOneEmEnum"), built_in, "the table keeps its own base");
     }
 
     #[test]

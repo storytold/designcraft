@@ -21,6 +21,7 @@ pub(super) fn place(d: &mut Document, name: &str, data: Vec<u8>, size: (f64, f64
     let r = Rect::new(at.0, at.1, at.0 + 100.0, at.1 + 50.0);
     let mut it = Item::new(id, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
     it.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size,
@@ -31,6 +32,7 @@ pub(super) fn place(d: &mut Document, name: &str, data: Vec<u8>, size: (f64, f64
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
 }
@@ -412,6 +414,24 @@ fn own_profiles_and_grey_stay() {
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     assert_eq!(image_spaces(&r.bytes), ["DeviceGray", "[ICCBased", "[ICCBased"]);
     assert_eq!(image_profiles(&r.bytes), [rgb_icc(), rgb_icc()]);
+}
+
+/// A profiled image that Compression writes as JPEG keeps its profile outside PDF/X-4, as it
+/// does lossless.
+#[test]
+fn jpeg_compression_keeps_the_image_profile() {
+    let mut d = Document::new(&NewDocument::default());
+    place(&mut d, "tagged.png", png(false, Some(rgb_icc())), (4.0, 2.0), (72.0, 72.0));
+    let jpeg = crate::CompressionSettings {
+        color: crate::ImageCompression { compression: crate::ImageCodec::Jpeg, ..Default::default() },
+        ..Default::default()
+    };
+    for (compression, dct) in [(crate::CompressionSettings::default(), false), (jpeg, true)] {
+        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compression, compress: false, ..Default::default() }).unwrap();
+        assert_eq!(String::from_utf8_lossy(&r.bytes).contains("/DCTDecode"), dct);
+        assert_eq!(image_spaces(&r.bytes), ["[ICCBased"], "JPEG: {dct}");
+        assert_eq!(image_profiles(&r.bytes), [rgb_icc()], "JPEG: {dct}");
+    }
 }
 
 /// Encode a 4 × 2 RGB or RGBA image with `icc` embedded in `format`.

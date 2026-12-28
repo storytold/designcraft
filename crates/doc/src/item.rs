@@ -9,20 +9,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AssetId, ItemId, LayerId, StoryId};
 
+mod button;
 mod content;
 mod effects;
 mod graphic;
 mod paint;
 mod text_frame;
+mod transparency;
 
+pub use button::{
+    ActionEntry, Button, ButtonAction, ButtonEvent, ButtonIssue, EventActions, ExportTarget, IssueReason, LegacyButtonAction, ViewZoom,
+    VisibilityTarget, Zoom, button_issues,
+};
 pub use content::{Content, Shape};
 pub use effects::{
     Bevel, DirectionalFeather, DropShadow, Effects, FeatherCorners, FeatherOptions, GlowTechnique, GradientFeather, InnerGlow, InnerShadow,
     OuterGlow, Satin,
 };
 pub use graphic::{
-    ButtonAction, ClippingKind, ClippingPath, ExportOptions, FieldKind, Fitting, FormField, GRAPHIC_LAYER_RENDERING_WARNING, Graphic,
-    GraphicLayerOptions, LiveCaption, MAX_CLIP_ANCHORS, MediaOptions, ObjectLiquid, media_kind, media_mime,
+    ClippingKind, ClippingPath, ExportOptions, FieldKind, Fitting, FormField, GRAPHIC_LAYER_RENDERING_WARNING, Graphic, GraphicLayerOptions,
+    ImageColor, ImageProfile, LiveCaption, MAX_CLIP_ANCHORS, MediaOptions, ObjectLiquid, media_kind, media_mime,
 };
 pub use paint::{
     Arrowhead, Cap, Fill, Join, MAX_DASH, MAX_DASH_ENTRIES, MAX_DASH_PERIODS, MIN_DASH, Stroke, StrokeAlign, StrokeStyleDef, StrokeType,
@@ -32,6 +38,7 @@ pub use text_frame::{
     AutoSize, ColumnsKind, ContourType, DEFAULT_ALPHA_THRESHOLD, FirstBaseline, FrameBaselineGrid, FrameGridRelative, PathAlign, PathType, TextFrame,
     TextFrameOptions, TextWrap, VerticalJustification, WrapMode, WrapSide, vertical_text_xf,
 };
+pub use transparency::{Level, Levels, Transparency};
 
 fn is_zero_usize(v: &usize) -> bool {
     *v == 0
@@ -67,6 +74,10 @@ pub struct Item {
     pub blend: BlendMode,
     #[serde(default)]
     pub effects: Effects,
+    /// The fill, stroke and text levels' own transparency, inside the object level above. Boxed
+    /// to keep `Item` small: code that recurses through nested items holds one per level.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub levels: Box<Levels>,
     #[serde(default)]
     pub wrap: TextWrap,
     #[serde(default)]
@@ -111,9 +122,19 @@ pub struct Item {
     /// Window › Interactive › Media: options of a placed video or sound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaOptions>,
-    /// Buttons and Forms: what clicking this object does in an interactive PDF.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub button: Option<ButtonAction>,
+    /// Buttons and Forms: the actions of this button, or of this form field's events. `None`: not
+    /// a button. An item is a button when this is set and `form_field` is not.
+    #[serde(default, rename = "buttonEvents", skip_serializing_if = "Option::is_none")]
+    pub button: Option<Button>,
+    /// The single action files stored before events and action lists, under `"button"`. Set only
+    /// on load before [`Document::migrate_legacy_buttons`](crate::Document::migrate_legacy_buttons)
+    /// and on the copy the writer saves ([`Document::write_legacy_buttons`](crate::Document::write_legacy_buttons)).
+    #[serde(default, rename = "button", skip_serializing_if = "Option::is_none")]
+    pub legacy_button: Option<Box<LegacyButtonAction>>,
+    /// Buttons, form fields and multi-state objects: hidden in interactive PDF and preview until a
+    /// Show/Hide action shows it. The layout, print and non-interactive PDF still draw it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_until_triggered: bool,
     /// Object States: a group whose children are states (named here); only `active_state` shows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<String>,
@@ -131,6 +152,11 @@ pub struct Item {
     /// Flex Layout: this frame lays out the objects nested in it (see [`crate::flex`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flex: Option<crate::flex::FlexLayout>,
+    /// The file gave this frame the content type Graphic (IDML `ContentType="GraphicType"`), whatever
+    /// its object style: while it holds nothing it is a placeholder, picked by its whole area. Content ›
+    /// Unassigned clears it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub graphic_type: bool,
 }
 
 fn identity() -> Affine {
@@ -163,6 +189,7 @@ impl Item {
             opacity: 1.0,
             blend: BlendMode::default(),
             effects: Effects::default(),
+            levels: Box::default(),
             wrap: TextWrap::default(),
             locked: false,
             hidden: false,
@@ -174,6 +201,8 @@ impl Item {
             alt_text: String::new(),
             xml_tag: String::new(),
             button: None,
+            legacy_button: None,
+            hidden_until_triggered: false,
             pdf_hidden_layers: Vec::new(),
             pdf_layer_override: false,
             live_caption: None,
@@ -186,6 +215,7 @@ impl Item {
             isolate: false,
             knockout: false,
             flex: None,
+            graphic_type: false,
         }
     }
 
@@ -207,6 +237,35 @@ impl Item {
     /// Does this item, or the graphic it holds, wrap text?
     pub fn has_wrap(&self) -> bool {
         self.wrap.mode != WrapMode::None || self.graphic().is_some_and(|g| g.wrap.mode != WrapMode::None)
+    }
+    /// The text wrap whose outline Direct Selection, the Pen tool and automation edit: the placed
+    /// graphic's when `content` prefers it and it wraps, else the item's own when it wraps (a
+    /// group's own wrap is never chosen), else the graphic's. `Some(true)` names the graphic's
+    /// wrap; None when neither wraps.
+    pub fn wrap_edit_target(&self, content: bool) -> Option<bool> {
+        let graphic = self.graphic().is_some_and(|g| g.wrap.mode != WrapMode::None);
+        let own = self.wrap.mode != WrapMode::None && !self.is_group();
+        if content && graphic {
+            Some(true)
+        } else if own {
+            Some(false)
+        } else {
+            graphic.then_some(true)
+        }
+    }
+    /// The wrap [`Item::wrap_edit_target`] names: the item's own or its graphic's.
+    pub fn wrap_of(&self, content: bool) -> &TextWrap {
+        match &self.content {
+            Content::Graphic(g) if content => &g.wrap,
+            _ => &self.wrap,
+        }
+    }
+    /// Mutable [`Item::wrap_of`].
+    pub fn wrap_of_mut(&mut self, content: bool) -> &mut TextWrap {
+        match &mut self.content {
+            Content::Graphic(g) if content => &mut g.wrap,
+            _ => &mut self.wrap,
+        }
     }
     pub fn graphic(&self) -> Option<&Graphic> {
         match &self.content {
@@ -274,12 +333,85 @@ impl Item {
             || self.blend != Default::default()
             || self.effects.any()
             || self.knockout
+            || self.levels.fill.any()
+            || self.levels.stroke.any()
+            || self.text_level().is_some_and(Transparency::any)
+            || self.graphic().is_some_and(|g| g.transparency.any())
             || self.children().iter().any(|c| c.involves_transparency())
+    }
+
+    /// The levels this item takes transparency on, in Effects panel order. `content` is a Direct
+    /// Selection of the placed graphic.
+    pub fn levels_available(&self, content: bool) -> &'static [Level] {
+        if self.is_group() {
+            &[Level::Object]
+        } else if content && self.graphic().is_some() {
+            &[Level::Graphic]
+        } else if self.is_text_frame() {
+            &[Level::Object, Level::Stroke, Level::Fill, Level::Text]
+        } else {
+            &[Level::Object, Level::Stroke, Level::Fill]
+        }
+    }
+
+    /// The transparency of one level, or None where this item has no such level (Text on a
+    /// non-text item, Graphic without a placed graphic, anything but Object on a group).
+    pub fn transparency(&self, level: Level) -> Option<Transparency> {
+        let group = self.is_group();
+        match level {
+            Level::Object => Some(Transparency { opacity: self.opacity, blend: self.blend, effects: self.effects.clone() }),
+            Level::Fill if !group => Some(self.levels.fill.clone()),
+            Level::Stroke if !group => Some(self.levels.stroke.clone()),
+            Level::Text if self.is_text_frame() => Some(self.levels.text.clone()),
+            Level::Graphic => self.graphic().map(|g| (*g.transparency).clone()),
+            _ => None,
+        }
+    }
+
+    /// Writes one level's transparency back; false when this item has no such level.
+    pub fn set_transparency(&mut self, level: Level, t: Transparency) -> bool {
+        let group = self.is_group();
+        match level {
+            Level::Object => {
+                self.opacity = t.opacity;
+                self.blend = t.blend;
+                self.effects = t.effects;
+            }
+            Level::Fill if !group => self.levels.fill = t,
+            Level::Stroke if !group => self.levels.stroke = t,
+            Level::Text if self.is_text_frame() => self.levels.text = t,
+            Level::Graphic => match &mut self.content {
+                Content::Graphic(g) => *g.transparency = t,
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// Effects on the object level or on any of its fill, stroke, text or graphic levels?
+    pub fn any_effects(&self) -> bool {
+        self.effects.any()
+            || self.levels.fill.effects.any()
+            || self.levels.stroke.effects.any()
+            || self.text_level().is_some_and(|t| t.effects.any())
+            || self.graphic().is_some_and(|g| g.transparency.effects.any())
+    }
+
+    /// The text level, on a text frame only: a frame whose text has left keeps none that applies.
+    pub fn text_level(&self) -> Option<&Transparency> {
+        self.is_text_frame().then_some(&self.levels.text)
     }
 
     /// A frame with items pasted into it (Edit › Paste Into): drawn clipped to its path.
     pub fn has_nested_items(&self) -> bool {
         self.shape != Shape::Group && matches!(&self.content, Content::Group { items } if !items.is_empty())
+    }
+
+    /// An empty graphic frame: a placeholder for a graphic, drawn with an X across it and picked
+    /// by its whole area.
+    pub fn is_empty_graphic_frame(&self) -> bool {
+        self.object_style == crate::styles::BASIC_GRAPHICS_FRAME && matches!(self.content, Content::Unassigned)
     }
 
     /// A frame a placed or dropped graphic fills: an empty one, one holding a graphic, or one
@@ -316,7 +448,7 @@ impl Item {
     /// Bounds of the outline under `outer` (then this item's own transform). A group's are its
     /// children's outlines transformed by the full transform, which a rotated group's box of its
     /// children's boxes would overstate.
-    fn bounds_under(&self, outer: Affine) -> Option<Rect> {
+    pub fn bounds_under(&self, outer: Affine) -> Option<Rect> {
         let xf = outer * self.xf;
         if !self.is_group() {
             return self.path.transformed(xf).bounds();
@@ -336,18 +468,25 @@ impl Item {
 
     /// Visible bounds including stroke weight (approximate for inside/outside alignment).
     pub fn visible_bounds(&self) -> Rect {
-        let b = self.bounds();
-        if self.stroke.is_none() {
-            return b;
+        let mut w = self.stroke_outset();
+        // Arrowheads on open paths.
+        if !self.stroke.is_none() && !self.path.is_closed() {
+            w = w.max(self.stroke.extent() - self.stroke.weight);
         }
-        let w = match self.stroke.align {
+        self.bounds().inflate(w, w)
+    }
+
+    /// How far a visible stroke's line reaches outside the path: half its weight centred, all of
+    /// it outside, none inside or when the stroke is none. Arrowheads are not counted.
+    pub fn stroke_outset(&self) -> f64 {
+        if self.stroke.is_none() {
+            return 0.0;
+        }
+        match self.stroke.align {
             StrokeAlign::Center => self.stroke.weight / 2.0,
             StrokeAlign::Inside => 0.0,
             StrokeAlign::Outside => self.stroke.weight,
-        };
-        // Arrowheads on open paths.
-        let w = if self.path.is_closed() { w } else { w.max(self.stroke.extent() - self.stroke.weight) };
-        b.inflate(w, w)
+        }
     }
 
     /// The text frame's text area (inner space): inside the part of a visible stroke that lies
@@ -440,6 +579,7 @@ mod tests {
     #[test]
     fn graphics_without_a_clipping_path_load_and_save_as_before() {
         let g = Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(3),
             size: (40.0, 30.0),
@@ -450,6 +590,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         };
         let v = serde_json::to_value(&g).unwrap();
         assert!(v.get("layerOptions").is_none(), "legacy graphics keep their existing representation");

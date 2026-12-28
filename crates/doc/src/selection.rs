@@ -72,13 +72,23 @@ impl TextSel {
 }
 
 /// An anchored object (inline, above line or custom) selected as an object: the `index`-th of
-/// `story`'s [`crate::Story::objects`]. It lives in the text, not on a spread, so it isn't one of
-/// [`Selection::items`].
+/// the [`crate::Story::objects`] of `story`, or of the story of table cell `cell` in `story`'s
+/// tree. It lives in the text, not on a spread, so it isn't one of [`Selection::items`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnchoredSel {
     pub story: StoryId,
     pub index: usize,
+    /// The table cell whose story holds the object (its table anywhere in `story`'s tree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<CellAddr>,
+}
+
+impl AnchoredSel {
+    /// The object this names, if it still exists.
+    pub fn object<'a>(&self, doc: &'a crate::Document) -> Option<&'a std::sync::Arc<crate::AnchoredObject>> {
+        doc.text_story(self.story, self.cell)?.objects.get(self.index)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -92,6 +102,10 @@ pub struct Selection {
     /// Direct selection: selected anchors as (item, subpath, anchor).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<(ItemId, usize, usize)>,
+    /// Direct selection: selected anchors of text wrap outlines as (item, subpath, anchor), on the
+    /// wrap [`crate::Item::wrap_edit_target`] names for [`Selection::content`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrap_anchors: Vec<(ItemId, usize, usize)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextSel>,
     /// Selected table cells.
