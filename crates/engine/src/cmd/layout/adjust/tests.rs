@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use designcraft_doc::{AssetId, Content, Fill, Fitting, Graphic, Item, ItemId, LayerId, LayoutAdjustment, Page, PageId, PageSide, Spread, StoryId};
+use designcraft_doc::{AssetId, Content, Fill, Fitting, Graphic, Item, ItemId, LayerId, Page, PageId, PageSide, Spread, StoryId};
 use designcraft_geom::{Affine, PathData, Point, Rect, SubPath, Vec2, shapes};
 use serde_json::{Value, json};
 
 use super::place::{overlaps, visible_extent};
-use super::{AdjustMode, AdjustOptions, LayoutSnapshot, adjust_layout};
+use super::{AdjustOptions, LayoutSnapshot, adjust_layout};
 use crate::Session;
 
 fn open(params: Value) -> Session {
@@ -643,7 +643,7 @@ fn a_full_page_background_stays_full_page_when_margins_start_at_the_edge() {
     guide(&mut s, "vertical", 600.0);
     let page = Rect::new(0.0, 0.0, 600.0, 800.0);
     let background = frame(&mut s, [0.0, 0.0, 600.0, 800.0]);
-    // On one page edge only, rule 10 still prefers the margin there.
+    // On one page edge only, the edge still prefers the margin there.
     let side = frame(&mut s, [0.0, 100.0, 200.0, 300.0]);
     s.execute("layout.marginsAndColumns", &json!({"margins": 36, "adjustLayout": true})).unwrap();
     near_rect(bounds(&s, background), page);
@@ -1151,14 +1151,14 @@ fn a_picture_over_a_run_of_pages_fills_the_part_its_page_is_in() {
             let by = if bleeds { OUTSIDE } else { 0.0 };
             (bleeds, off, frame_on(&mut s, 0, [off - by, 0.0, end + by - off, 800.0]))
         });
-        for case in 0..n * 8 {
-            let (cut, turned, joined, allow_resize) = (case / 8 + 1, case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        for case in 0..n * 4 {
+            let (cut, turned, joined) = (case / 4 + 1, case & 1 != 0, case & 2 != 0);
             if cut == n && !turned {
                 // Whole and in order: nothing happened to the run.
                 continue;
             }
             let mut d = (*s.doc().unwrap().doc).clone();
-            let before = LayoutSnapshot::take(&d, AdjustMode::Asked);
+            let before = LayoutSnapshot::take(&d);
             let (whole, extra) = (d.spreads[0].clone(), d.spreads[1].pages.clone());
             let mut parts: Vec<Vec<Page>> = vec![whole.pages[..cut].to_vec()];
             if cut < n {
@@ -1180,7 +1180,7 @@ fn a_picture_over_a_run_of_pages_fills_the_part_its_page_is_in() {
                 }
                 d.spreads.push(Arc::new(sp));
             }
-            adjust_layout("test", &mut d, &before, &AdjustOptions::from(&LayoutAdjustment { allow_resize, ..Default::default() })).unwrap();
+            adjust_layout("test", &mut d, &before, &AdjustOptions::default()).unwrap();
             let sp = d.spreads.iter().find(|sp| sp.pages.iter().any(|p| p.id == run[own])).unwrap();
             let kept: Vec<usize> = (0..sp.pages.len()).filter(|&i| run.contains(&sp.pages[i].id)).collect();
             let (first, last) = (kept[0], kept[kept.len() - 1]);
@@ -1195,12 +1195,10 @@ fn a_picture_over_a_run_of_pages_fills_the_part_its_page_is_in() {
                 let high = if bleeds && last == sp.pages.len() - 1 { OUTSIDE } else { 0.0 };
                 let lo = sp.pages[first].x - low + off;
                 let hi = sp.pages[last].x + sp.pages[last].width + high - off;
-                let overhang = if bleeds { OUTSIDE - off } else { -off };
-                let hi = if allow_resize { hi } else { lo + end + 2.0 * overhang };
                 let b = d.item(id).unwrap().bounds();
                 assert!(
                     (b.x0 - lo).abs() < 1e-6 && (b.x1 - hi).abs() < 1e-6,
-                    "{n} pages, the object's {own}, split after {cut}, turned {turned}, joined {joined}, may resize {allow_resize}, bleeds {bleeds}, {off} off: {b:?}, not {lo}..{hi}"
+                    "{n} pages, the object's {own}, split after {cut}, turned {turned}, joined {joined}, bleeds {bleeds}, {off} off: {b:?}, not {lo}..{hi}"
                 );
             }
         }

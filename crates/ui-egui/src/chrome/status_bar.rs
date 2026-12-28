@@ -165,7 +165,7 @@ mod framework {
             .show(ui, |ui, _| {
                 // The list opens at the entry in view.
                 let selection = Selection::new(vec![b.current], Some(b.current), Some(b.current));
-                let shown = List::<usize>::options(list_label).id(list).selection(Bind::given(selection)).show_items(
+                let shown = List::<usize>::options(list_label.clone()).id(list).selection(Bind::given(selection)).show_items(
                     ui,
                     &PageNames(&b.names),
                     &mut |at, _| ListRow::new(b.names.get(*at).cloned().unwrap_or_default()).option().check(*at == b.current),

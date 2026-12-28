@@ -23,7 +23,7 @@ const TOLERANCE: f64 = 1e-6;
 const EQUAL: f64 = 1e-9;
 /// Between [`EQUAL`] and this the rules don't say which side of a limit a value is on.
 const VAGUE: f64 = 1e-5;
-/// The smallest size an adjustment gives an object (rule 12).
+/// The smallest size an adjustment gives an object.
 const LEAST: f64 = 0.01;
 /// What is this near a page edge is on it: page sizes are rounded.
 const ON_EDGE: f64 = 0.01;
@@ -32,7 +32,7 @@ const HAIR: f64 = 0.0004;
 /// Just within [`ON_EDGE`] and just outside it.
 const WITHIN: f64 = 0.008;
 const OUTSIDE: f64 = 0.012;
-/// How near a line an edge must be to keep to it (rule 2).
+/// How near a line an edge must be to keep to it.
 const ZONE: f64 = 3.0;
 
 // ---- The generator ----
@@ -210,14 +210,14 @@ struct Table {
     /// The page's size before and after.
     size: (f64, f64),
     lines: Vec<Line>,
-    /// The lines the map M goes through (rule 8), in order.
+    /// The lines the map M goes through, in order.
     knots: Vec<(f64, f64)>,
     /// The column counts, when they differ.
     recount: Option<(usize, usize)>,
     new_columns: Vec<(f64, f64)>,
 }
 
-/// The column that takes the place of column `j` of `n` among `m` (rule 18).
+/// The column that takes the place of column `j` of `n` among `m`.
 fn recounted(j: usize, n: usize, m: usize) -> usize {
     (j * m / n).min(m - 1)
 }
@@ -269,7 +269,7 @@ fn table(old: &Geo, new: &Geo, axis: usize, ignore_locks: bool) -> Table {
     t
 }
 
-/// The map M (rule 8). `None` at lines that coincided and went different ways.
+/// The map M. `None` at lines that coincided and went different ways.
 fn through(knots: &[(f64, f64)], x: f64) -> Option<f64> {
     let mut near = knots.iter().filter(|k| (k.0 - x).abs() < VAGUE).map(|k| k.1 - k.0);
     if let Some(first) = near.next()
@@ -296,7 +296,7 @@ fn on_page_edge(by: f64) -> Option<bool> {
     ((by - ON_EDGE).abs() > VAGUE).then_some(by < ON_EDGE)
 }
 
-/// Where a ruler guide goes on its page (rule 11). A locked one stays, unless locks are ignored.
+/// Where a ruler guide goes on its page. A locked one stays, unless locks are ignored.
 fn ruler_target(t: &Table, r: &Ruler, ignore_locks: bool) -> Option<f64> {
     if r.locked && !ignore_locks {
         return Some(r.at);
@@ -310,7 +310,7 @@ fn ruler_target(t: &Table, r: &Ruler, ignore_locks: bool) -> Option<f64> {
     let on = |l: &&Line| l.kind != Kind::Guide && (l.old - r.at).abs() <= EQUAL;
     let lines: Vec<&Line> = t.lines.iter().filter(on).filter(|l| t.recount.is_none() || l.kind != Kind::Column).collect();
     let Some(kind) = lines.iter().map(|l| l.kind).min() else {
-        // A guide on a column edge that has no successor: rules 11 and 18 disagree.
+        // A guide on a column edge that has no successor: following the edge and keeping its place disagree.
         let on_column = t.lines.iter().any(|l| l.kind == Kind::Column && (l.old - r.at).abs() < VAGUE);
         return if on_column && t.recount.is_some() { None } else { through(&t.knots, r.at) };
     };
@@ -326,7 +326,7 @@ enum Near {
     Unsure,
 }
 
-/// The line an object's edge on `side` keeps to (rule 10).
+/// The line an object's edge on `side` keeps to.
 fn nearest(lines: &[Line], x: f64, side: Side) -> Near {
     let mut within = Vec::new();
     for l in lines {
@@ -359,7 +359,7 @@ struct Placed {
     hi: f64,
     /// Which edges keep to a line.
     on: (bool, bool),
-    /// The size was too small to take (rule 12).
+    /// The size was too small to take.
     collapsed: bool,
 }
 
@@ -402,7 +402,7 @@ fn mapped(t: &Table, x: f64) -> Option<f64> {
 /// The new edges of an extent, and which of them keep to a line.
 type Edges = (Option<f64>, Option<f64>, (bool, bool));
 
-/// Where rules 10 and 18 put the edges of an extent. An edge without an answer is `None` in it.
+/// Where the edges of an extent go. An edge without an answer is `None` in it.
 fn aligned(at: (f64, f64), edges: [&Table; 2]) -> Option<Edges> {
     let near = [nearest(&edges[0].lines, at.0 - edges[0].origin.0, Side::Lo), nearest(&edges[1].lines, at.1 - edges[1].origin.0, Side::Hi)];
     let along = |t: &Table, n: &Near, x: f64| match n {
@@ -441,7 +441,7 @@ fn aligned(at: (f64, f64), edges: [&Table; 2]) -> Option<Edges> {
     Some((lo, hi, on))
 }
 
-/// Where rules 10, 12 and 18 put an extent `at`, in spread coordinates. `edges` are the tables its
+/// Where an extent `at`, in spread coordinates. `edges` are the tables its
 /// two edges go by, when the rules say which; `centre` is its page's.
 fn place(at: (f64, f64), fills: &Fills, edges: [Option<&Table>; 2], centre: &Table) -> Option<Placed> {
     let (lo, hi, on) = match *fills {
@@ -1136,7 +1136,7 @@ impl<'a> Check<'a> {
     }
 }
 
-/// Whether an object keeps its proportions (rules 16 and 17).
+/// Whether an object keeps its proportions.
 fn proportional(it: &Item, was: &[Leaf]) -> bool {
     it.is_group() || was.iter().any(|l| l.name == "turned" || l.name == "oval")
 }

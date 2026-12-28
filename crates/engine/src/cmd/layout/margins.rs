@@ -912,7 +912,7 @@ mod adjust_tests {
         let gf = d.item(gf_id).unwrap();
         let fb = gf.bounds();
         let designcraft_doc::Content::Graphic(g) = &gf.content else { panic!("expected graphic") };
-        // PAG-P08 rule 15: smaller than its frame, the graphic takes the smaller ratio, about the frame's centre.
+        // Smaller than its frame, the graphic takes the smaller ratio, about the frame's centre.
         let centre = g.xf * designcraft_geom::Point::new(50.0, 50.0);
         assert!((centre - fb.center()).hypot() < 1e-6, "the content at the frame's centre stays there ({fb:?}), got {centre:?}");
         let k = (fb.width() / 100.0).min(fb.height() / 100.0);
@@ -1122,7 +1122,7 @@ mod adjust_tests {
             (12.0, 2.0, Some((6.0, 18.25)), 18.25),
             (5.0, 0.5, Some((6.0, 324.0)), 5.0),
         ] {
-            let size = scaled_size(cur, scale, limits);
+            let size = super::scaled_size(cur, scale, limits);
             assert!((size - want).abs() < 1e-9, "{cur} pt by {scale}, limits {limits:?}: {size}");
         }
     }
@@ -1311,7 +1311,7 @@ mod adjust_tests {
         };
         assert_eq!(assigned_page, Some(left_page_id), "item in left page's inside margin belongs to left page");
 
-        // PAG-P08 rules 8, 9 and 11: widened to 1224 with the same margins, the left page ends at 1224,
+        // Widened to 1224 with the same margins, the left page ends at 1224,
         // and what lies in its inside margin keeps its distance from the spine.
         s.execute("layout.adjust", &json!({"width": 1224})).unwrap();
 
@@ -1347,7 +1347,7 @@ mod adjust_tests {
         assert!((guides[0].position - 306.0).abs() < 1e-6, "lockGuides layer guide stays put: {:?}", guides[0]);
         assert!((guides[1].position - 400.0).abs() < 1e-6, "hidden unlocked guide still moves: {:?}", guides[1]);
         let gb = d.item(grid_item).unwrap().bounds();
-        // PAG-P08 rules 10 and 11: the edge on the locked guide stays with it.
+        // The edge on the locked guide stays with it.
         assert!((gb.x0 - 72.0).abs() < 1e-6 && (gb.x1 - 306.0).abs() < 1e-6, "item on lockGuides layer still moves, up to its guide: {gb:?}");
         let cb = d.item(clear_item).unwrap().bounds();
         assert!((cb.x0 - 72.0).abs() < 1e-6 && (cb.x1 - 592.0).abs() < 1e-6, "an item off the guide follows the margins: {cb:?}");

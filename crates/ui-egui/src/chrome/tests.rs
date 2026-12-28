@@ -247,7 +247,7 @@ fn the_page_box_names_the_parent_in_view_and_lists_the_parents() {
 }
 
 /// The status bar's page box, the lowest text field of that name.
-fn page_box<'a>(h: &'a egui_kittest::Harness<'static, test_window::Window>, name: &str) -> egui_kittest::Node<'a> {
+fn page_box<'a>(h: &'a egui_kittest::Harness<'static, test_window::Window>, name: &'a str) -> egui_kittest::Node<'a> {
     h.query_all_by(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some(name))
         .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
         .expect("the status bar's page box")
