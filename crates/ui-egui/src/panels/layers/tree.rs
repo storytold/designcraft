@@ -127,12 +127,19 @@ impl LayersModel {
         model
     }
 
+    /// The object that stands for `id` in the list: itself, or its top-level object when it has no row of its own (inside
+    /// a multi-state object, or nested past [`MAX_DEPTH`]). `None` for an object on another spread.
+    fn listed(&self, id: ItemId) -> Option<(ItemId, &Node)> {
+        let find = |id: ItemId| self.index.nodes.get(&id).map(|node| (id, node));
+        find(id).or_else(|| find(self.doc.top_level_of(id)?))
+    }
+
     /// The rows the selected objects fill the squares of; of an object on another spread that is its layer's.
     fn marks(&self) -> HashSet<LayerKey> {
         let mut marks = HashSet::new();
         for id in &self.selected {
-            if let Some(node) = self.index.nodes.get(id) {
-                marks.extend([LayerKey::Object(*id), self.top_of(*id), LayerKey::Layer(node.layer)]);
+            if let Some((id, node)) = self.listed(*id) {
+                marks.extend([LayerKey::Object(id), self.top_of(id), LayerKey::Layer(node.layer)]);
             } else if let Some(item) = self.doc.item(*id) {
                 marks.insert(LayerKey::Layer(item.layer));
             }
@@ -164,9 +171,9 @@ impl LayersModel {
         let mut rows = Vec::new();
         let mut listed = HashSet::new();
         for id in &self.selected {
-            let Some(node) = self.index.nodes.get(id).filter(|node| self.is_open(&LayerKey::Layer(node.layer))) else { continue };
-            let own = LayerKey::Object(*id);
-            let row = if node.parent.is_layer() || self.ancestors(own).all(|row| self.is_open(&row)) { own } else { self.top_of(*id) };
+            let Some((id, node)) = self.listed(*id).filter(|(_, node)| self.is_open(&LayerKey::Layer(node.layer))) else { continue };
+            let own = LayerKey::Object(id);
+            let row = if node.parent.is_layer() || self.ancestors(own).all(|row| self.is_open(&row)) { own } else { self.top_of(id) };
             if listed.insert(row) {
                 rows.push(row);
             }

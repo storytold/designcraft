@@ -217,12 +217,13 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
                 let color = at.info.color.unwrap_or(DataColor::new(Color32::TRANSPARENT));
                 let hint = tr(if layer && filled { "Select; drag to move the selection to another layer" } else { "Select" });
                 let square = SelectionSquare::new(hint.clone(), color, filled, (layer && filled).then(|| Label::from(tr("Move Selection Here"))));
-                // The eye cell of a hidden row is empty. The tooltips say what a click does.
+                // The eye cell of a hidden row and the lock cell of an unlocked one are empty. The tooltips say what a
+                // click does.
                 let eye_tip = if at.info.visible { &hide } else { &show };
                 let lock_tip = if at.info.locks.all { &unlock } else { &lock };
                 let row = row
                     .change_toggle(LayerColumn::Visibility.key(), |cell| cell.empty_off().tooltip(eye_tip.clone()))
-                    .change_toggle(LayerColumn::Lock.key(), |cell| cell.tooltip(lock_tip.clone()));
+                    .change_toggle(LayerColumn::Lock.key(), |cell| cell.empty_off().tooltip(lock_tip.clone()));
                 let row = if layer {
                     row.strong(true).lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| color_chip(cx, slot, color))
                 } else {
@@ -244,11 +245,11 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
             })
             .row_menu(|target| {
                 let entries = menu_entries(app, model, picked, target.row.as_ref().map(|row| *row.layer()));
-                let row = |(at, entry): (usize, &MenuEntry)| match entry {
+                let row = |entry: &MenuEntry| match entry {
                     MenuEntry::Rule => Entry::separator(),
-                    MenuEntry::Item(label, _) | MenuEntry::SelectByName(label) => Entry::new(at.to_string(), label.clone()),
+                    MenuEntry::Item(label, _) | MenuEntry::SelectByName(label) => Entry::new(entry.key(), label.clone()),
                 };
-                entries.iter().enumerate().map(|entry| MenuRow::Entry(row(entry))).collect()
+                entries.iter().map(|entry| MenuRow::Entry(row(entry))).collect()
             })
             .footer(LayersFooter::Host(Box::new(|ui| {
                 names.caption(ui);
@@ -345,7 +346,7 @@ fn apply(
         }
         LayersEvent::Menu { target, command, .. } => {
             let entries = menu_entries(app, &model, &app.ui.lists.layers, target.row.as_ref().map(|row| *row.layer()));
-            match command.parse().ok().and_then(|at: usize| entries.into_iter().nth(at)) {
+            match entries.into_iter().find(|entry| entry.key() == command) {
                 Some(MenuEntry::Item(_, command)) => vec![command],
                 Some(MenuEntry::SelectByName(_)) => {
                     names.arm(ctx, list);
@@ -458,6 +459,17 @@ enum MenuEntry {
     Item(String, Command),
     /// Arms select-by-name.
     SelectByName(String),
+}
+
+impl MenuEntry {
+    /// The row's id: all its command does, so a menu read again after a change never runs another row's command.
+    fn key(&self) -> String {
+        match self {
+            MenuEntry::Rule => String::new(),
+            MenuEntry::Item(_, (id, params)) => format!("{id} {params}"),
+            MenuEntry::SelectByName(_) => "selectByName".to_owned(),
+        }
+    }
 }
 
 /// The menu of `row`: a layer's, or Select by Name alone for an object row and the empty space (`None`). With several
@@ -1751,6 +1763,43 @@ mod framework_tests {
         crate::canvas::show_spread(h.state_mut(), SpreadRef::Doc(0));
         steps(&mut h, 6);
         assert!(shows(&h, "Object 30"));
+    }
+
+    /// The rows of an open layer lie between it and the next layer, so its own place is two gaps.
+    #[test]
+    fn an_open_layer_dropped_where_it_is_adds_no_undo_step() {
+        let (mut app, _, _) = two_layers();
+        let x = frame(&mut app);
+        name(&mut app, x, "X");
+        let mut h = open(app);
+        assert!(shows(&h, "X"));
+        let undo_steps = |h: &Window| h.state().session.active().unwrap().history.undo.len();
+        let before = undo_steps(&h);
+        let row = rect_of(&h, "Layer 1");
+        let at = center(&h, "Art");
+        drag(&mut h, at, egui::pos2(row.center().x, row.top() + 1.0));
+        assert_eq!(layer_names(&h), ["Art", "Layer 1"]);
+        assert_eq!(undo_steps(&h), before);
+    }
+
+    #[test]
+    fn an_object_inside_a_multi_state_object_shows_as_that_object() {
+        let mut app = app();
+        let [a, b, c] = [(); 3].map(|()| frame(&mut app));
+        name(&mut app, c, "C");
+        let states = ItemId(app.run("states.create", json!({"ids": [a.0, b.0]})).unwrap()["id"].as_u64().unwrap());
+        name(&mut app, states, "MS");
+        app.run("selection.set", json!({"ids": [states.0]})).unwrap();
+        app.run("select.content", json!({})).unwrap();
+        let inside = app.session.active().unwrap().selection.items.clone();
+        assert_ne!(inside, [states]);
+        let mut h = open(app);
+        assert!(row_selected(&h, "MS"));
+        assert!(!row_selected(&h, "Layer 1"));
+        let at = center(&h, "C");
+        cmd_click(&mut h, at);
+        let now = &h.state().session.active().unwrap().selection.items;
+        assert!(now.contains(&inside[0]) && now.contains(&c), "{now:?}");
     }
 
     #[test]
