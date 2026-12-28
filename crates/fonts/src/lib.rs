@@ -309,6 +309,10 @@ const PRESENTATION_LIGATURES: [(&str, char); 5] =
 /// and Arial is not Latin. Where the shaper already ligated, the letters are gone and this finds
 /// nothing. Left-to-right Latin runs only, and not where `liga` is off (the same switch turns off the
 /// shaper's own: [`liga_on`]).
+///
+/// A ligature has the cluster of its first letter, so a hyphenation point inside it ("of-fice")
+/// matches no glyph end and is dropped, as it already is for the shaper's own ligatures; InDesign
+/// breaks inside the ligature there and sets the pieces again.
 fn presentation_ligatures(
     face: &FontFace,
     text: &str,
