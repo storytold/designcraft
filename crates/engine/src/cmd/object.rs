@@ -2013,11 +2013,16 @@ fn renumber_in(
 /// [`MAX_COPY_DEPTH`]: the tables below that keep their ids, and the copy must not be used.
 #[must_use = "false means the copy is incomplete and must not be inserted"]
 fn renumber_marks(dst: &mut Document, st: &mut Story) -> bool {
+    renumber_text_anchors(st);
+    renumber_tables(dst, st, 0)
+}
+
+/// Give the text anchors of a copied story ids from its new story id.
+pub(in crate::cmd) fn renumber_text_anchors(st: &mut Story) {
     let base = st.id.0 << 24;
     for (k, a) in (1..).zip(st.anchors.iter_mut()) {
         Arc::make_mut(a).id = base + k;
     }
-    renumber_tables(dst, st, 0)
 }
 
 /// Point the cross-references in the story copies in `dst` that `stories` maps at the copies of their destinations
