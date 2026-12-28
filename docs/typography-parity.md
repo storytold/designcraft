@@ -1,6 +1,6 @@
 # Typography and composition parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (Word Spacing below Minimum: InDesign-compatible line breaks, on for IDML; the overset rule matches InDesign: the last line's baseline must fit (#180); Optical kerning fitted to InDesign's values, claims qualified, effort total re-added (#2517); Estonian hyphenation; German 2006 hyphenation; Optical Margin Alignment per story with a size in the Story panel, and Ignore Optical Margin in the Paragraph panel menu and paragraph styles, kept through IDML (#947); Type › Reload Fonts reads fonts installed, edited or removed since start-up (#328, #547); Optical kerning from outlines (#181); macOS lists fonts that font services and managers activate; Justification dialog for the selected paragraphs; anchored objects wrap text; Tabs panel listed as present (#343); character stroke behind fill) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (Word Spacing below Minimum: flexible line breaks, an opt-in; the overset rule matches InDesign: the last line's baseline must fit (#180); Optical kerning fitted to InDesign's values, claims qualified, effort total re-added (#2517); Estonian hyphenation; German 2006 hyphenation; Optical Margin Alignment per story with a size in the Story panel, and Ignore Optical Margin in the Paragraph panel menu and paragraph styles, kept through IDML (#947); Type › Reload Fonts reads fonts installed, edited or removed since start-up (#328, #547); Optical kerning from outlines (#181); macOS lists fonts that font services and managers activate; Justification dialog for the selected paragraphs; anchored objects wrap text; Tabs panel listed as present (#343); character stroke behind fill) · **Target:** Adobe InDesign 2026 (21.6)
 
 Typesetting is what InDesign is bought for. A feature can exist and still set text differently
 from InDesign: different line breaks, different page count, overset where InDesign fits. This
@@ -32,8 +32,8 @@ Fidelity: **unmeasured** unless stated.
 
 | Area | InDesign 2026 | DesignCraft | Status | Notes / evidence |
 |---|---|---|---|---|
-| Paragraph Composer | Adobe's multi-line composer | Knuth–Plass total fit, fitness classes, hyphen penalties; InDesign-compatible spacing (below) | ~ | with InDesign-compatible spacing, 89% of a measured document's justified paragraphs break as in InDesign (75% strict); hyphen weights are not yet measured |
-| Single-line Composer | greedy | greedy with the same ranges; InDesign-compatible spacing (below) | ✓ | 97% of a measured document's justified lines break as in InDesign given the same start |
+| Paragraph Composer | Adobe's multi-line composer | Knuth–Plass total fit, fitness classes, hyphen penalties; flexible spacing (below) | ~ | with flexible spacing, 89% of a measured document's justified paragraphs break as in InDesign (75% strict); hyphen weights are not yet measured |
+| Single-line Composer | greedy | greedy with the same ranges; flexible spacing (below) | ✓ | 97% of a measured document's justified lines break as in InDesign given the same start |
 | World-Ready composers | Paragraph / Single-line World-Ready | RTL, Arabic and bidi in the main composer; a World-Ready paragraph attribute, chosen by composer as in InDesign (IDML Composer names), turns them off as the Paragraph and Single-line Composers do; IDML with no Composer on [No paragraph style] imports with it off, so its Arabic and Hebrew text outside a World-Ready style sets left to right, unjoined | ~ | Indic scripts (Devanagari etc.) shape through harfrust but are untested |
 | Justification | word/letter spacing, glyph scaling min/desired/max, single-word, last line | all of these | ✓ | a justified line with a tab justifies after the tab (#284); set per paragraph in Type › Justification… and the Paragraph panel menu (#531); Auto Leading (0% to 500%) and Single Word Justification are set there and in Paragraph Style Options › Justification |
 | Hyphenation | per-language dictionaries (~40), zone, limits, capitalized, last word, across columns | Liang patterns: English (trained from the public-domain Moby list), Spanish (Bezos), Portuguese (hyph-pt), Norwegian (hyph-no), Danish (hyph-da), Estonian (hyph-et), Greek (hyph-el-monoton), German 2006 (hyph-de-1996), French (hyph-fr), Italian (hyph-it), Dutch (Tutelaers), Croatian (hyph-hr, Marinović) and 11 Indic languages (Thottingal); zone, limits, exceptions in the user dictionary; Hyphenate Across Column off keeps automatic hyphens off the last line of a column or frame; discretionary U+00AD breaks with both composers regardless of automatic hyphenation and replaces pattern points within its word (#1955) | ~ | other languages don't hyphenate (#87 reported "doesn't work") |
@@ -103,11 +103,12 @@ looser line. Measured black-box from InDesign's PDF output of two documents (abo
   and the paragraph takes the breaks with the least total. This reproduces 89% of the paragraphs
   (86–90% on held-out halves), against 75% for Knuth–Plass with the Minimum as a limit.
 
-Preferences › Composition › **Word Spacing below Minimum** chooses between *Never (strict)*, new
-documents' default, and *When it avoids a very loose line (InDesign-compatible)*, the default for
-documents opened from IDML. It is saved with the document. Spaces never go below 20% of their
-width. Paragraphs set with a Japanese composer keep the strict rule: Japanese text mostly has no
-word spaces to rate lines by. Laid out by DesignCraft, the measured dictionary document matches 87.3% of InDesign's lines
+Preferences › Composition › **Word Spacing below Minimum** chooses between *Never (strict)*, the
+default for new documents and for documents opened from IDML, and *When it avoids a very loose
+line* (flexible spacing), an opt-in. It is saved with the document. Spaces never go below 20% of
+their width. A paragraph with CJK text in it (Chinese, Japanese or Korean, alone or mixed with
+Latin) keeps the strict rule with any composer, as does every paragraph set with a Japanese
+composer: such text breaks between characters, and the measurements cover Latin text only. Laid out by DesignCraft, the measured dictionary document matches 87.3% of InDesign's lines
 exactly (72.5% strict). In the hyphenated document most remaining differences are hyphenation
 points: InDesign's English dictionary and DesignCraft's agree on about 60% of the hyphenated words.
 
@@ -115,7 +116,7 @@ points: InDesign's English dictionary and DesignCraft's agree on about 60% of th
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-10-16 | minor | Word Spacing below Minimum: InDesign-compatible line breaks for both composers, measured against InDesign output; on for IDML |
+| 2026-10-16 | minor | Word Spacing below Minimum: flexible line breaks for both composers, measured against InDesign output; an opt-in, strict for IDML |
 | 2026-10-10 | major | Created: typography checklist (34 rows), fidelity gap and oracle plan |
 | 2026-10-10 | minor | Text wrap: wrap sides and contour types |
 | 2026-11-04 | minor | Frame fit: the last line's baseline must fit, as in InDesign (#180); checklist recount |

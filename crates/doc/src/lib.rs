@@ -772,9 +772,9 @@ pub struct DocSettings {
     pub glyph_fallback: bool,
     /// Preferences › Composition › Word Spacing below Minimum. Off (strict; new documents'),
     /// justified lines never set word spaces narrower than the paragraph's Minimum Word Spacing.
-    /// On (InDesign-compatible; documents opened from IDML), a justified line may squeeze its
-    /// word spaces below the Minimum when the alternative is a much looser line, as InDesign
-    /// does: its Minimum is a preference rather than a limit.
+    /// On (flexible spacing; chosen by the user, documents opened from IDML included), a justified
+    /// line in Latin-script text may squeeze its word spaces below the Minimum when the alternative
+    /// is a much looser line, as InDesign does: its Minimum is a preference rather than a limit.
     pub flexible_word_spacing: bool,
     /// What the rulers measure from before the zero point moves it.
     pub ruler_origin: RulerOrigin,

@@ -14958,6 +14958,35 @@ mod flexible_word_spacing {
         }
     }
 
+    /// FredApps on #1190: a paragraph with CJK text in it, Chinese or mixed with Latin, keeps the
+    /// strict rule with the ordinary composers as with the Japanese ones: its lines break, and
+    /// are placed, as with the setting off. The same Latin text without the Chinese squeezes.
+    #[test]
+    fn a_paragraph_with_cjk_text_keeps_the_strict_rule_with_any_composer() {
+        let fits = format!("{HEAD} crowds");
+        let (w, space) = natural(&fits);
+        // Room for the first line with its spaces at 60%, below the Minimum.
+        let squeezed = w - fits.matches(' ').count() as f64 * space * 0.4;
+        let latin = format!("{HEAD} crowds and open spaces.");
+        let mixed = format!("{HEAD} crowds 汉字和文字 and open spaces.");
+        let chinese = "汉字和文字的排版在两端对齐时按字符断行，标点也遵守禁则。".repeat(3);
+        for composer in [Composer::Paragraph, Composer::SingleLine] {
+            let para = ParaAttrs { align: Some(Align::LeftJustified), composer: Some(composer), hyphenate: Some(false), ..Default::default() };
+            assert_ne!(
+                lines_of(&latin, squeezed, para.clone(), true),
+                lines_of(&latin, squeezed, para.clone(), false),
+                "{composer:?}: Latin squeezes"
+            );
+            for text in [&mixed, &chinese] {
+                for width in [squeezed, 140.0, 190.0] {
+                    let flexible = lines_of(text, width, para.clone(), true);
+                    assert!(flexible.len() > 1, "{composer:?} at {width}: {flexible:?}");
+                    assert_eq!(flexible, lines_of(text, width, para.clone(), false), "{composer:?} at {width}");
+                }
+            }
+        }
+    }
+
     /// FredApps on #1190: a justified line holding one word too long for the measure, with no
     /// word spaces, breaks as in strict mode.
     #[test]

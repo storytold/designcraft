@@ -1160,11 +1160,11 @@ fn composition(ui: &mut Ui, d: &mut Dialog, lang: &str) {
                 "flexibleWordSpacing",
                 &tr("Word Spacing below Minimum:"),
                 &held,
-                &[("false", "Never (strict)"), ("true", "When it avoids a very loose line (InDesign-compatible)")],
+                &[("false", "Never (strict)"), ("true", "When it avoids a very loose line")],
                 lang,
             );
             Text::new(tr(
-                "InDesign squeezes word spaces below the Minimum when the alternative is a much looser line. Choose InDesign-compatible to match line breaks in files from InDesign.",
+                "A justified line may set its word spaces below the Minimum, down to a fifth of a space, when the alternative is a much looser line. InDesign spaces lines this way, so files from it break as they did there.",
             ))
             .role(TypeRole::Caption)
             .show(ui);
@@ -1487,7 +1487,7 @@ mod tests {
         let flexible = |h: &Window| h.state().session.doc().unwrap().doc.settings.flexible_word_spacing;
         assert!(!flexible(&h), "a new document is strict");
         assert_eq!(dialog(&h).s("flexibleWordSpacing"), "false");
-        pick(&mut h, "Word Spacing below Minimum:", "When it avoids a very loose line (InDesign-compatible)");
+        pick(&mut h, "Word Spacing below Minimum:", "When it avoids a very loose line");
         assert_eq!(dialog(&h).s("flexibleWordSpacing"), "true", "the draft holds the change");
         assert!(!flexible(&h), "nothing is set before OK");
         click(&mut h, Role::Button, "OK");

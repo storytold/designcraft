@@ -5246,7 +5246,10 @@ fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story, cjk: bool, flexibl
     let (optical, optical_size) = optical_for(pp, story);
     Spacing {
         justify: pp.align.is_justified(),
-        flexible: flexible && pp.align.is_justified() && !pp.composer.japanese(),
+        // Word spaces squeeze in Latin-script text only: a paragraph with CJK text in it (Chinese,
+        // Japanese, Korean, alone or mixed with Latin) breaks between characters as well, and keeps
+        // the strict rule whatever its composer, as do the Japanese composers.
+        flexible: flexible && !cjk && pp.align.is_justified() && !pp.composer.japanese(),
         justify_last: pp.align == Align::FullyJustified,
         word_min: pp.word_space_min,
         word_desired: pp.word_space_desired,

@@ -155,7 +155,7 @@ impl Spacing {
     }
 }
 
-/// InDesign-compatible spacing (measured against InDesign's output, see `docs/typography-parity.md`).
+/// Flexible spacing (measured against InDesign's output, see `docs/typography-parity.md`).
 /// Word spaces never shrink below this fraction of their natural width.
 pub const FLEX_FLOOR: f64 = 0.2;
 /// Paragraph Composer: a line costs ln(spacing / desired)², times this when its spaces are
@@ -1676,7 +1676,12 @@ fn squeeze_further(
             if g.break_after == Some(true) || glyphs.get(j + 1).is_some_and(|n| cjk_break(g, n, sp)) {
                 return None; // scripts that break between characters keep the strict rule
             }
-            if !g.is_letter() && !g.ch.is_alphanumeric() && !g.ch.is_ascii_punctuation() && !matches!(g.ch, '\u{2010}'..='\u{2027}' | '\u{00AD}') {
+            // A tab that doesn't break (its width is the tab stop's) is passed like a letter.
+            if !g.is_letter()
+                && !g.ch.is_alphanumeric()
+                && !g.ch.is_ascii_punctuation()
+                && !matches!(g.ch, '\u{2010}'..='\u{2027}' | '\u{00AD}' | '\t')
+            {
                 return None;
             }
             x += if g.ch == '\t' { tab(x, j) } else { g.adv };
@@ -1686,15 +1691,18 @@ fn squeeze_further(
                 // automatic points in its word).
                 if g.ch == SOFT_HYPHEN {
                     if may_hyphenate {
-                        let hw = hyphen_width(g, hy_cache);
+                        // As the greedy pass measures it: no hyphen after a word of an Indian script.
+                        let before = glyphs[..j].iter().rposition(|b| b.ch != SOFT_HYPHEN);
+                        let indic = before.is_some_and(|b| crate::shape::breaks_without_hyphen(&glyphs[b]));
+                        let hw = if indic { 0.0 } else { hyphen_width(g, hy_cache) };
                         break (j + 1, true, false, x + (hw - hyphen_hang(g, hw, sp)).max(0.0));
                     }
                 } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/') {
                     break (j + 1, false, false, x);
                 }
                 if hyph_after.get(j).is_some_and(|&r| r > 0 && rank.is_none_or(|kept| r <= kept)) && may_hyphenate {
-                    let hy = hyphen_width(g, hy_cache);
-                    break (j + 1, true, false, x + hy);
+                    let hw = hyphen_width(g, hy_cache);
+                    break (j + 1, true, false, x + (hw - hyphen_hang(g, hw, sp)).max(0.0));
                 }
             }
             j += 1;

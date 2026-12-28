@@ -550,7 +550,7 @@ mod glyph_fallback_tests {
     }
 
     #[test]
-    fn flexible_word_spacing_is_an_undoable_document_preference_on_for_idml() {
+    fn flexible_word_spacing_is_an_undoable_document_preference_off_for_idml() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         assert_eq!(s.execute("document.preferences", &json!({})).unwrap()["flexibleWordSpacing"], false, "new documents: strict");
@@ -558,9 +558,11 @@ mod glyph_fallback_tests {
         assert!(s.doc().unwrap().doc.settings.flexible_word_spacing);
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(!s.doc().unwrap().doc.settings.flexible_word_spacing);
-        // Documents from InDesign are laid out the way InDesign spaces lines.
+        // A document opened from IDML is strict too, though the one exported had the setting on: it's an opt-in.
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.settings.flexible_word_spacing);
         let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
-        assert!(back.settings.flexible_word_spacing);
+        assert!(!back.settings.flexible_word_spacing);
     }
 
     #[test]
