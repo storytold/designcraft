@@ -5357,6 +5357,8 @@ fn apply_desired_spacing(glyphs: &mut [Glyph], pp: &ParaProps) {
             let b = next.ch;
             // A kinsoku set rules where CJK text may break; Korean still breaks at spaces.
             let cjk = breaker::cjk_pair(g, next, pp.korean_char_breaks);
+            let inseparable = pp.bunri_kinshi && a == b && matches!(a, '.' | '-' | '…' | '‥' | '—' | '―');
+            g.kinsoku = inseparable || cjk && !pp.kinsoku.as_ref().map_or_else(|| breaker::kinsoku_allows(a, b), |set| set.allows(a, b));
             if g.break_after != Some(false) {
                 if let Some(set) = &pp.kinsoku {
                     if !set.allows(a, b) {
@@ -5365,8 +5367,7 @@ fn apply_desired_spacing(glyphs: &mut [Glyph], pp: &ParaProps) {
                         g.break_after = Some(true);
                     }
                 }
-                if (pp.bunri_kinshi && a == b && matches!(a, '.' | '-' | '…' | '‥' | '—' | '―')) || (pp.rensuuji && a.is_numeric() && b.is_numeric())
-                {
+                if inseparable || (pp.rensuuji && a.is_numeric() && b.is_numeric()) {
                     g.break_after = Some(false);
                 }
                 // Roman word break: a roman word may break between any two of its letters.

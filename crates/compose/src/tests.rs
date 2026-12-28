@@ -19040,3 +19040,45 @@ fn tracking_that_hangs_at_the_line_end_does_not_stop_a_push_in() {
     let attrs = ParaAttrs { align: Some(Align::Left), ..Default::default() };
     assert_eq!(em_wide_lines_tracked(text, 6.2, attrs, tracked)[0], "国、国、国国。".chars().count());
 }
+
+#[test]
+fn a_word_that_overflows_is_not_closed_up_for_free_by_the_bracket_before_it() {
+    // Kinsoku keeps the bracket with the word, but the line overflows between two letters. The gaps between the letters
+    // may close up; taking one more letter in that way is a tight line, and a looser one is better.
+    for align in [Align::Left, Align::LeftJustified] {
+        let attrs = ParaAttrs { align: Some(align), hyphenate: Some(false), ..Default::default() };
+        let lines = lines_under_a_gap("「abcdef漢漢漢漢", (18, 18), 0.0, attrs, 40.0);
+        assert!(lines[0] < "「abcde".chars().count(), "{align:?}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_ruby_group_that_overflows_is_not_closed_up_for_free() {
+    // Group ruby keeps its four ideographs on one line, but not by kinsoku: closing up the gaps to take the group in is a
+    // tight line, and the line ends before the group.
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let text = "漢".repeat(16);
+    let attrs = ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), align: Some(Align::Left), ..Default::default() };
+    let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 62.5, 800.0), attrs);
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: 12,
+            side_class: 12,
+            after: true,
+            minimum: 0.0,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    let group = 4 * '漢'.len_utf8()..8 * '漢'.len_utf8();
+    d.story_mut(sid).unwrap().format_chars(group.clone(), |f| {
+        f.over.ruby = Some("かんじ".into());
+        f.over.ruby_type = Some(designcraft_doc::ruby::RubyType::Group);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs)[0].range.end, group.start);
+}
