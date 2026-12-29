@@ -1,6 +1,7 @@
 use super::{DesignApp, FIELD_H, Tokens, Value, block, divider, json, sel_info, sub, units, vec2};
 use crate::app::file_dialogs::Bound;
 
+mod name;
 mod sort;
 
 /// Whether a Links action button was activated.
@@ -815,7 +816,6 @@ mod framework {
             let (r, (words, look), chip, (info, low)) = (&rows[at], &looks[at], &chips[at], &uses[at]);
             // Asset and story ids come from one counter: a row is chosen by either.
             let aid = r["asset"].as_u64().or_else(|| r["story"].as_u64()).unwrap_or(0);
-            let name = r["name"].as_str().unwrap_or("");
             let storage = r["storage"].as_str().unwrap_or("");
             let path = r["path"].as_str().filter(|path| !path.is_empty());
             let thumb = if r["story"].is_null() { app.session.active().and_then(|st| proxy_thumb(ui.ctx(), st.uid, &st.doc, aid)) } else { None };
@@ -831,13 +831,14 @@ mod framework {
                 x = THUMB + 6.0;
             }
             let id = ui.make_persistent_id(("links_row", uid, aid));
-            let picked = Button::new(name.to_owned())
-                .id(id)
-                .variant(Variant::GHOST)
-                .size(ControlSize::Sm)
-                .selected(chosen == Some(aid))
-                .show_at(ui, sub(b, x, 0.0, name_width - x, 20.0))
-                .clicked();
+            let face = |text: &str| Button::new(text.to_owned()).variant(Variant::GHOST).size(ControlSize::Sm);
+            let name = super::name::link_name(r);
+            let shown = super::name::cut_link_name(r, |text| face(text).measure_in(ui, Proposal::Ideal).x <= name_width - x);
+            let mut row = face(&name).id(id).selected(chosen == Some(aid));
+            if shown != name {
+                row = row.painted(shown).tooltip(name);
+            }
+            let picked = row.show_at(ui, sub(b, x, 0.0, name_width - x, 20.0)).clicked();
             let picked_path = path.is_some_and(|path| {
                 Button::new(path.to_owned())
                     .id(id.with("path"))
@@ -1380,6 +1381,22 @@ mod ui223_links_tests {
             assert_last_command(h.state(), "links.goTo", json!({"asset": assets[1].0}));
             assert_eq!(h.state().session.active().unwrap().selection.items, vec![items[1]]);
         }
+    }
+
+    #[test]
+    fn a_placed_pdf_says_which_page_it_shows() {
+        let (mut app, _, assets) = graphics();
+        let doc = Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+        for (id, page) in assets[..2].iter().zip([10, 1]) {
+            let asset = Arc::make_mut(doc.assets.get_mut(id).unwrap());
+            (asset.name, asset.link) = ("report.pdf".into(), Some("report.pdf".into()));
+            (asset.mime, asset.page) = ("application/pdf".into(), page);
+        }
+        let mut h = harness(app);
+        let (later, earlier, picture) = ("report.pdf : 11", "report.pdf : 2", "embedded.svg");
+        assert!(row_y(&h, later) < row_y(&h, earlier) && row_y(&h, earlier) < row_y(&h, picture), "the document's order");
+        click(&mut h, "Name");
+        assert!(row_y(&h, picture) < row_y(&h, earlier) && row_y(&h, earlier) < row_y(&h, later), "by name, then by PDF page");
     }
 
     /// The y of the row named `label`.
