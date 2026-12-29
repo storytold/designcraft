@@ -375,6 +375,12 @@ pub(crate) fn open_index_reference(app: &mut DesignApp) {
     app.ui.dialog = Some(d);
 }
 
+/// Go to Page…, at the page the view shows most of, or at the parent while one is shown.
+pub(crate) fn open_go_to_page(app: &mut DesignApp) {
+    let fields = crate::canvas::page_box(app).map_or_else(|| json!({}), |b| json!({"page": b.texts().get(b.most_in_view(app))}));
+    app.ui.dialog = Some(Dialog::new("goToPage", fields));
+}
+
 /// Insert Pages…, after page `abs` and with that page's parent, as InDesign's.
 pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     let Some(st) = app.session.active() else { return };

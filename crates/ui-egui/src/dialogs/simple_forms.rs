@@ -12,16 +12,19 @@ use super::Form;
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 use crate::framework_transform::MeasureCodec;
-use craft_behavior::Mixed;
+use craft_behavior::{DisplayOrder, ItemSource, Mixed, Selection};
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup, Segmented};
-use craft_ui_widgets::contract::{Bind, Entry, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::{Bind, CollectionEvent, Entry, Pad, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup, Help};
 use craft_ui_widgets::layout_components::{Row, Stack};
+use craft_ui_widgets::list::{List, ListRow};
 use craft_ui_widgets::pickers::Select;
+use craft_ui_widgets::popover::PopupList;
+use craft_ui_widgets::runtime::focus::FocusRequest;
 use craft_ui_widgets::style::{SurfaceKind, TypeRole};
 use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
 use egui::Ui;
@@ -46,8 +49,8 @@ pub(crate) const NEW_WORKSPACE: Form = Form::new(new_workspace).width(380.0);
 pub(crate) const FRAME_SIZE: Form = Form::new(frame_size);
 /// Go to Row: the table section and the row.
 pub(crate) const GO_TO_ROW: Form = Form::new(go_to_row);
-/// Go to Page: a page name or number.
-pub(crate) const GO_TO_PAGE: Form = Form::new(go_to_page);
+/// Go to Page: a page name or number, or a page or parent from the list.
+pub(crate) const GO_TO_PAGE: Form = Form::new(go_to_page).in_main_window();
 /// Insert Pages: how many, where and with which parent.
 pub(crate) const INSERT_PAGES: Form = Form::new(insert_pages).width(440.0);
 /// Apply Parent to Pages: which parent and which 1-based page range.
@@ -335,22 +338,135 @@ fn go_to_row(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     None
 }
 
+/// The rows of Go to Page's list: the pages by name, a line, then the parents.
+struct PageRows<'a> {
+    names: &'a [String],
+    /// The row of the line, if there is one.
+    line: Option<usize>,
+}
+
+impl PageRows<'_> {
+    /// The name at row `at`; none for the line.
+    fn name(&self, at: usize) -> Option<&String> {
+        match self.line {
+            Some(line) if at == line => None,
+            Some(line) if at > line => self.names.get(at - 1),
+            _ => self.names.get(at),
+        }
+    }
+
+    /// The row of the name `at`.
+    fn row(&self, at: usize) -> usize {
+        at + usize::from(self.line.is_some_and(|line| at >= line))
+    }
+
+    /// The name at `row`, by position.
+    fn entry(&self, row: usize) -> usize {
+        row - usize::from(self.line.is_some_and(|line| row > line))
+    }
+}
+
+impl DisplayOrder<usize> for PageRows<'_> {
+    fn len(&self) -> usize {
+        self.names.len() + usize::from(self.line.is_some())
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len()).then_some(*key)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        self.name(at).map(|name| std::borrow::Cow::Borrowed(name.as_str()))
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        self.line == Some(at)
+    }
+}
+
+impl ItemSource<usize> for PageRows<'_> {}
+
+/// Go to Page: a field that takes a page or a parent and lists them all under its arrow. A pick fills the field, its
+/// text selected, and OK goes there. With the list closed, Up and Down step through the entries; Alt+Down opens it.
 fn go_to_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let (title, page) = (tr(app, "Go to Page"), tr(app, "Page"));
+    let (title, page, list_label) = (tr(app, "Go to Page"), tr(app, "Page"), tr(app, "Pages and parents"));
     let help = match status(app, d) {
         Some(refusal) => Help::Status(Tone::Bad, refusal.into()),
         None => Help::Text(tr(app, "A page number or name, +n for an absolute position, or a parent prefix.").into()),
     };
+    let (names, texts, pages) = crate::canvas::page_box(app).map(|b| (b.texts(), b)).map(|(texts, b)| (b.names, texts, b.pages)).unwrap_or_default();
+    let rows = PageRows { names: &names, line: (pages < names.len()).then_some(pages) };
     let typed = d.s("page");
+    let current = texts.iter().position(|text| *text == typed);
     let mut text = typed.clone();
+    let mut picked = None;
+    let list = egui::Id::unique("go_to_page_list");
+    let was_open = d.b("listOpen");
+    let mut open = was_open;
+    // After a pick the field takes the keyboard with its text selected, so typing replaces it.
+    let refilled = d.fields.remove("refill").is_some();
+    if !open && !ui.is_sizing_pass() {
+        let (up, down, opens) = ui.input_mut(|i| {
+            let opens = i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown);
+            (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), opens)
+        });
+        open = opens;
+        picked = match (up, down) {
+            (true, false) => current.map(|at| at.saturating_sub(1)),
+            (false, true) => Some(current.map_or(0, |at| (at + 1).min(texts.len().saturating_sub(1)))),
+            _ => None,
+        };
+    }
     FieldGroup::new(title).show(ui, |ui, _| {
         Field::new(page.clone()).id_salt("simple_go_to_page").help(help.clone()).show(ui, |ui, _| {
-            let field = TextField::new(page.clone(), Bind::given(typed.clone())).id_salt(("simple_text", "page")).limit(None::<usize>);
-            for event in field.select_on_focus().show(ui).events {
+            let mut field =
+                TextField::new(page.clone(), Bind::given(typed.clone())).id_salt(("simple_text", "page")).limit(None::<usize>).trailing_arrow();
+            if refilled {
+                field = field.request_focus(FocusRequest::Take).select_all(true);
+            }
+            let out = field.select_on_focus().show(ui);
+            for event in out.events {
                 event.apply(&mut text);
             }
+            // The arrow is the field's end square.
+            let rect = out.response.rect;
+            let arrow = if ui.layout().prefer_right_to_left() {
+                rect.with_max_x(rect.left() + rect.height())
+            } else {
+                rect.with_min_x(rect.right() - rect.height())
+            };
+            if out.response.clicked() && out.response.interact_pointer_pos().is_some_and(|at| arrow.contains(at)) {
+                open = !open;
+            }
+            let shown = PopupList::new(list_label.clone(), Bind::bound(&mut open)).opened_by(&out.response).list(list).show(ui, |ui, _| {
+                let at = current.map(|at| rows.row(at));
+                let selection = Selection::new(at.into_iter().collect(), at, at);
+                let mut options = List::<usize>::options(list_label.clone()).id(list).selection(Bind::given(selection));
+                // As the list opens, scroll to what the field names.
+                if let Some(at) = at.filter(|_| !was_open) {
+                    options = options.reveal(at);
+                }
+                let shown = options.show_items(ui, &rows, &mut |row, _| {
+                    rows.name(*row).map_or_else(ListRow::separator, |name| ListRow::new(name.clone()).option().check(Some(*row) == at))
+                });
+                shown.events.into_iter().find_map(|event| match event {
+                    CollectionEvent::Activate(row) => Some(rows.entry(row)),
+                    _ => None,
+                })
+            });
+            picked = shown.inner.flatten().or(picked);
         });
     });
+    d.fields.insert("listOpen".into(), json!(open));
+    if let Some(next) = picked.and_then(|at| texts.get(at)) {
+        text.clone_from(next);
+        d.fields.insert("refill".into(), json!(true));
+        ui.ctx().request_repaint();
+    }
     if text != typed {
         d.fields.remove("status");
         d.fields.insert("page".into(), Value::String(text));
@@ -1163,6 +1279,126 @@ mod tests {
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(crate::canvas::current_page(h.state()), Some(2));
+    }
+
+    /// Go to Page… opened from the menu on a document whose view is on 0-based page `at`.
+    fn go_to_page_dialog(mut app: DesignApp, at: usize) -> Window {
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0)));
+        crate::canvas::go_to_page(&mut app, at);
+        app.run("view.goToPage", json!({})).unwrap();
+        open(app)
+    }
+
+    fn reopen_go_to_page(h: &mut Window) {
+        h.state_mut().run("view.goToPage", json!({})).unwrap();
+        steps(h, 3);
+    }
+
+    /// Opens the list with the arrow at the field's end, and picks its entry `at`.
+    fn pick_page(h: &mut Window, at: usize) {
+        let field = h.get_by_role_and_label(Role::TextInput, "Page").rect();
+        click_at(h, field.right_center() - vec2(8.0, 0.0));
+        steps(h, 3);
+        let at = h.query_all_by_role(Role::ListBoxOption).nth(at).expect("the entry is listed").rect().center();
+        click_at(h, at);
+        steps(h, 3);
+    }
+
+    #[test]
+    fn go_to_page_opens_at_what_is_in_view_and_a_pick_waits_for_ok() {
+        let mut h = go_to_page_dialog(app_of(4), 1);
+        let editing = |h: &Window| h.state().session.active().unwrap().editing_parents;
+        assert_eq!(dialog(&h).s("page"), "2", "the page in view");
+        // The parents follow the four pages.
+        pick_page(&mut h, 4);
+        assert_eq!(dialog(&h).s("page"), "A-Parent");
+        assert!(!editing(&h), "a pick only fills the field");
+        // What is typed next replaces the pick, and one Enter goes there.
+        event(&mut h, Event::Text("3".into()));
+        steps(&mut h, 3);
+        assert_eq!(dialog(&h).s("page"), "3");
+        key(&mut h, Key::Enter);
+        assert_eq!((editing(&h), crate::canvas::current_page(h.state())), (false, Some(2)));
+
+        reopen_go_to_page(&mut h);
+        pick_page(&mut h, 4);
+        click(&mut h, Role::Button, "Cancel");
+        assert!(!editing(&h), "Cancel does not go");
+        reopen_go_to_page(&mut h);
+        pick_page(&mut h, 4);
+        click(&mut h, Role::Button, "OK");
+        assert!(editing(&h));
+
+        reopen_go_to_page(&mut h);
+        assert_eq!(dialog(&h).s("page"), "A-Parent", "the parent in view");
+        pick_page(&mut h, 0);
+        click(&mut h, Role::Button, "OK");
+        assert_eq!((editing(&h), crate::canvas::current_page(h.state())), (false, Some(0)), "a page leaves the parents");
+    }
+
+    /// In a document with more pages than the list has room for, the list opens where the field's page is.
+    #[test]
+    fn go_to_page_opens_its_list_at_the_page_in_the_field() {
+        let mut h = go_to_page_dialog(app_of(80), 59);
+        let field = h.get_by_role_and_label(Role::TextInput, "Page").rect();
+        click_at(&mut h, field.right_center() - vec2(8.0, 0.0));
+        steps(&mut h, 6);
+        let height = |page: &str| {
+            let row = h.query_all_by_role(Role::ListBoxOption).find(|row| row.accesskit_node().label().as_deref() == Some(page));
+            // A row that is scrolled out of the list has no height.
+            row.map_or(0.0, |row| row.rect().height())
+        };
+        assert!(height("60") > 0.0, "the field's page is in view");
+        assert!(height("1") <= 0.0, "the list is too long to show every page");
+    }
+
+    #[test]
+    fn go_to_page_steps_and_picks_by_keyboard() {
+        let mut h = go_to_page_dialog(app_of(4), 1);
+        let listed = |h: &Window| h.query_all_by_role(Role::ListBoxOption).count();
+        let open_list = |h: &mut Window| {
+            for pressed in [true, false] {
+                event(h, Event::Key { key: Key::ArrowDown, physical_key: None, pressed, repeat: false, modifiers: Modifiers::ALT });
+            }
+            event(h, Event::ModifiersChanged(Modifiers::NONE));
+            steps(h, 3);
+        };
+        key(&mut h, Key::ArrowDown);
+        assert_eq!(dialog(&h).s("page"), "3");
+        key(&mut h, Key::ArrowUp);
+        key(&mut h, Key::ArrowUp);
+        key(&mut h, Key::ArrowUp);
+        assert_eq!(dialog(&h).s("page"), "1", "it stops at the first page");
+        open_list(&mut h);
+        assert_eq!(listed(&h), 5);
+        // Escape closes the list, not the dialog.
+        key(&mut h, Key::Escape);
+        assert_eq!((listed(&h), h.state().ui.dialog.is_some()), (0, true));
+        open_list(&mut h);
+        key(&mut h, Key::ArrowDown);
+        key(&mut h, Key::Enter);
+        assert_eq!(dialog(&h).s("page"), "2", "Enter in the list picks");
+        assert_eq!(listed(&h), 0);
+        key(&mut h, Key::Enter);
+        assert_eq!(crate::canvas::current_page(h.state()), Some(1));
+        assert!(h.state().ui.dialog.is_none());
+    }
+
+    /// Two sections that both count from 1: every entry of the list leads to its own page.
+    #[test]
+    fn go_to_page_tells_pages_of_the_same_name_apart() {
+        let mut app = app_of(4);
+        app.run("layout.section", json!({"page": 3, "startNumber": 1})).unwrap();
+        assert_eq!(app.session.page_label(0), app.session.page_label(2));
+        let mut h = go_to_page_dialog(app, 2);
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(2), "the page it opened at");
+        for at in [3, 0, 2] {
+            reopen_go_to_page(&mut h);
+            pick_page(&mut h, at);
+            click(&mut h, Role::Button, "OK");
+            assert_eq!(crate::canvas::current_page(h.state()), Some(at));
+        }
     }
 
     /// At Start and At End of Document make spreads of their own next to one that would take the pages.

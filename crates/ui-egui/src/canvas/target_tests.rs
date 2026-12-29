@@ -76,6 +76,37 @@ fn a_press_targets_its_page_until_the_view_goes_to_another_spread() {
     assert_eq!(current_page(h.state()), Some(3));
 }
 
+/// Go to Page starts at the page the view shows most of, not at a page at its edge that was clicked.
+#[test]
+fn go_to_page_starts_at_the_page_most_in_view() {
+    let mut h = zoomed_out(8);
+    let starts_at = |h: &mut Harness<'static, DesignApp>| {
+        h.state_mut().run("view.goToPage", json!({})).unwrap();
+        h.state_mut().ui.dialog.take().unwrap().s("page")
+    };
+    go_to_page(h.state_mut(), 3);
+    h.run_steps(2);
+    // Zoomed in until page 5, beside page 4, only shows its edge.
+    let (si, page4) = page_bounds(h.state(), 3);
+    let centre = canvas_point(h.state(), si, page4.center());
+    let r = h.state().canvas_rect.unwrap();
+    let zoom = f64::from(r.width()) / (page4.width() * 1.3);
+    let view = h.state_mut().view_mut().unwrap();
+    view.zoom = zoom;
+    view.origin = centre - designcraft_geom::Vec2::new(r.width() as f64 / 2.0 / zoom, r.height() as f64 / 2.0 / zoom);
+    h.run_steps(2);
+    let (si, page5) = page_bounds(h.state(), 4);
+    press(&mut h, si, Point::new(page5.x0 + page5.width() * 0.05, page5.center().y));
+    assert_eq!(current_page(h.state()), Some(4), "the press makes page 5 the current one");
+    assert_eq!(starts_at(&mut h), "4");
+    // With both pages wholly in view, the current one.
+    h.state_mut().run("view.fitSpread", json!({})).unwrap();
+    h.run_steps(2);
+    let (si, page5) = page_bounds(h.state(), 4);
+    press(&mut h, si, page5.center());
+    assert_eq!(starts_at(&mut h), "5");
+}
+
 #[test]
 fn a_press_on_an_object_targets_the_page_holding_its_centre() {
     let mut h = zoomed_out(8);
