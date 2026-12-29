@@ -123,7 +123,7 @@ fn objects_survive_a_round_trip_through_the_payload() {
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     }
     let source = Arc::new(d);
-    let payload = to_objects(&ClipSnapshot { doc: source.clone(), origin: 0.0, copy: None }, &designcraft_compose::Cache::new());
+    let payload = to_objects(&ClipSnapshot { doc: source.clone(), origin: 0.0, source: None, copy: None }, &designcraft_compose::Cache::new());
     assert_eq!(payload.swatches.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Brand CMYK", "[Black]", "Glow"]);
     let (pasted, report) = round_trip(&payload);
     assert!(report.is_empty(), "{:?}", report.dropped());
@@ -365,7 +365,7 @@ fn fill_and_stroke_paint_opacities_round_trip_as_their_levels() {
     assert!(close(fill, 0.4) && close(stroke, 1.0), "fill {fill}, stroke {stroke}");
     assert!(it.opacity >= 1.0, "the object level stays opaque: {}", it.opacity);
 
-    let out = to_objects(&ClipSnapshot { doc: pasted.clone(), origin: 0.0, copy: None }, &designcraft_compose::Cache::new());
+    let out = to_objects(&ClipSnapshot { doc: pasted.clone(), origin: 0.0, source: None, copy: None }, &designcraft_compose::Cache::new());
     let co::NodeKind::Path(p) = &out.nodes[0].kind else { panic!("not a path: {:?}", out.nodes[0].kind) };
     let opacity = |paint: &co::Paint| match paint {
         co::Paint::Solid(s) => s.opacity,
@@ -397,7 +397,7 @@ fn a_clashing_swatch_name_keeps_the_destinations_colour() {
         Ok(())
     })
     .unwrap();
-    s.clipboard = Some(ClipSnapshot { doc: clip, origin: 0.0, copy: None });
+    s.clipboard = Some(ClipSnapshot { doc: clip, origin: 0.0, source: None, copy: None });
     let ids = s.execute("edit.paste", &json!({})).unwrap()["ids"].clone();
     let d = &s.doc().unwrap().doc;
     let it = d.item(ItemId(ids[0].as_u64().unwrap())).unwrap();
@@ -443,7 +443,7 @@ fn grey_is_light_in_the_payload_and_ink_in_the_document() {
     let mut black = item(&mut d, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), Affine::IDENTITY);
     black.fill = Fill::swatch("Ink");
     d.insert_item(SpreadRef::Doc(0), black, None).unwrap();
-    let payload = to_objects(&ClipSnapshot { doc: Arc::new(d), origin: 0.0, copy: None }, &designcraft_compose::Cache::new());
+    let payload = to_objects(&ClipSnapshot { doc: Arc::new(d), origin: 0.0, source: None, copy: None }, &designcraft_compose::Cache::new());
     let co::NodeKind::Path(p) = &payload.nodes[0].kind else { panic!("a path: {:?}", payload.nodes[0].kind) };
     let co::Paint::Solid(s) = &p.fills[0] else { panic!("a solid fill: {:?}", p.fills) };
     assert_eq!((s.colour.space, s.colour.components.as_slice()), (co::ColourSpace::Gray, [0.0].as_slice()), "full ink is black");

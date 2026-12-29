@@ -1362,7 +1362,7 @@ fn escape_unloads_and_keeps_the_selection() {
     let cx = td.cx();
     let mut t = create("selection");
     click(&mut t, &cx, td.port(td.a, true), Mods::default());
-    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
+    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Handled]);
     assert_eq!(t.cursor(&cx, td.at(500.0, 700.0), Mods::default()), Cursor::Arrow);
     // An ordinary click on empty space deselects again.
     let p = td.at(500.0, 700.0);

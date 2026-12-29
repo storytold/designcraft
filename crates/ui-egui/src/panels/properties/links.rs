@@ -599,13 +599,15 @@ fn preflight_dot(t: &Tokens, checking: bool, errors: usize) -> egui::Color32 {
 }
 
 /// Goes to a Preflight issue: selects its item and shows its page.
-fn preflight_go_to(app: &mut DesignApp, issue: &designcraft_engine::cmd::preflight::Issue) {
-    if let Some(id) = issue.item {
-        let _ = app.run("selection.set", json!({"ids": [id]}));
-    }
-    if let Some(p) = issue.page {
-        crate::canvas::go_to_page(app, p);
-    }
+pub(crate) fn preflight_go_to(app: &mut DesignApp, issue: &designcraft_engine::cmd::preflight::Issue) {
+    crate::canvas::hidden::action(app, "", |app| {
+        if let Some(id) = issue.item {
+            let _ = app.run("selection.set", json!({"ids": [id]}));
+        }
+        if let Some(p) = issue.page {
+            crate::canvas::go_to_page(app, p);
+        }
+    });
 }
 
 /// The Links, Info and Preflight panels on the craft UI framework: the same rows and actions as the native bodies above,

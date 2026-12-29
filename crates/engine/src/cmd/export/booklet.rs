@@ -8,6 +8,7 @@ use designcraft_pdf::{
     PdfOptions, plan_booklet, write_booklet,
 };
 
+use super::hidden::with_skipped;
 use super::pdf::{options_for, pages_param};
 use super::settings::{PER_JOB_KEYS, effective_params, keys, numbering};
 use super::{EngineError, Result, Session, Value, bad, json, str_param};
@@ -320,7 +321,7 @@ pub(super) fn booklet_plan(s: &mut Session, p: &Value) -> Result<Value> {
                 plan.conflicts.push(BookletConflict::error(ConflictCode::PrintingUnavailable, NO_PRINTING));
             }
         }
-        Ok(plan_json(&plan, rq.opts.kind))
+        Ok(with_skipped(plan_json(&plan, rq.opts.kind), plan.skipped_hidden))
     };
     planned().map_err(|e| match e {
         EngineError::BadParams { cmd, msg } if cmd == ID => bad("file.bookletPlan", msg),
@@ -381,7 +382,7 @@ fn plan_json(plan: &BookletPlan, kind: BookletKind) -> Value {
         })
         .collect();
     let conflicts: Vec<Value> = plan.conflicts.iter().map(|c| json!({"level": c.level.id(), "code": c.code.id(), "message": c.message})).collect();
-    json!({"parts": parts_json(plan, kind), "spreads": spreads, "conflicts": conflicts, "skippedHidden": plan.skipped_hidden})
+    json!({"parts": parts_json(plan, kind), "spreads": spreads, "conflicts": conflicts})
 }
 
 pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
@@ -413,13 +414,13 @@ fn print_booklet_with(
         write_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &rq.opts, &plan).map_err(|e| EngineError::Other(e.to_string()))?;
     let mut warnings = written.warnings;
     warnings.extend(plan.conflicts.iter().filter(|c| c.level != ConflictLevel::Error).map(|c| c.message.clone()));
-    let mut out = json!({
+    let booklet = json!({
         "sheets": written.pages,
         "parts": parts_json(&plan, rq.opts.kind),
         "signatures": plan.parts.iter().map(|part| part.signatures).sum::<usize>(),
-        "skippedHidden": plan.skipped_hidden,
         "warnings": warnings,
     });
+    let mut out = with_skipped(booklet, plan.skipped_hidden);
     let bytes = written.bytes;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(mut job) = job {
@@ -453,10 +454,11 @@ fn print_booklet_with(
 
 /// Whether a printer spread of two of `doc`'s pages with `space_between` (a negative gap is none)
 /// between them is wider than tall: the paper orientation a two-page booklet takes by default. Saddle
-/// stitch has no gap. In a document of several page sizes, the largest width and height count.
+/// stitch has no gap. In a document of several page sizes, the largest width and height count, without
+/// the pages on hidden spreads.
 pub fn booklet_spread_is_landscape(doc: &Document, space_between: f64) -> bool {
     let (mut pw, mut ph) = (0.0f64, 0.0f64);
-    for page in doc.spreads.iter().flat_map(|s| &s.pages) {
+    for page in doc.spreads.iter().filter(|s| !s.hidden).flat_map(|s| &s.pages) {
         pw = pw.max(page.width);
         ph = ph.max(page.height);
     }

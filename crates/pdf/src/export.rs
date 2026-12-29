@@ -56,7 +56,7 @@ pub use grayscale::{GrayPage, gray_pdf};
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
 pub use images::is_monochrome;
-use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
+use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, icc_for_pdf17, is_grey, is_grey_icc};
 pub use impose::Face;
 pub(crate) use metadata::civil;
 pub use page_images::{RgbPage, rgb_pdf};
@@ -290,7 +290,7 @@ impl GreyImage {
             alpha.push(p[1]);
         }
         let alpha = alpha.iter().any(|a| *a < 255).then(|| Arc::new(alpha));
-        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(Arc::new);
+        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(|p| icc_for_pdf17(Arc::new(p)));
         Some(Self { grey: Arc::new(grey), alpha, size, icc })
     }
 

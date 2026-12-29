@@ -912,6 +912,25 @@ mod tests {
         assert_eq!((&sent[0]["type"], &sent[0]["content"]), (&json!("text"), &json!("hello")));
     }
 
+    /// Regression: while a parent is edited, a new code goes on the parent in view, not on document page 1.
+    #[test]
+    fn qr_code_while_editing_a_parent_lands_on_the_parent() {
+        let mut app = app_with_document();
+        app.run("layout.parents.edit", json!({"on": true, "parent": "A-Parent"})).unwrap();
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0)));
+        *app.view_mut().unwrap() = crate::View { zoom: 1.0, origin: designcraft_geom::Point::new(0.0, 0.0), fitted: true, rotation: 0 };
+        let items = |app: &DesignApp| {
+            let doc = &app.session.active().unwrap().doc;
+            (doc.parents[0].items.len(), doc.spreads[0].items.len())
+        };
+        let (parent, page) = items(&app);
+        app.ui.dialog = Some(Dialog::new("qrCode", json!({"type": "url", "content": "https://example.com", "color": "[Black]"})));
+        let mut h = harness(app);
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(items(h.state()), (parent + 1, page));
+    }
+
     /// Regression: unticking a layer makes the choice explicit, Use File Defaults gives it back, and neither changes
     /// anything until OK.
     #[test]

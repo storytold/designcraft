@@ -411,23 +411,19 @@ fn finish(app: &mut DesignApp, d: Dialog, params: &Value, result: Result<Value, 
         app.ui.print_printer = printer.to_owned();
     }
     let mut notes: Vec<String> = r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    let hidden = r["skippedHidden"].as_u64().unwrap_or(0);
-    if hidden > 0 {
-        let said = crate::i18n::tr(&app.ui.language, "Pages left out because their spread is hidden: {count}");
-        notes.push(said.replace("{count}", &hidden.to_string()));
-    }
     // The job is on its way: what couldn't be kept is said beside it.
     notes.extend(settings::store(app, &d, params).err());
     let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
     let said = crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
         .replace("{count}", &r["pages"].to_string())
         .replace("{printer}", printer);
+    let said = app.with_hidden_note(&said, &r);
     if !notes.is_empty() {
         let title = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
         app.show_warnings("Print Warnings", &title, &json!({"warnings": notes}));
     }
     app.status(said.clone());
-    notes.insert(0, said);
+    notes.insert(0, said.trim_end_matches('.').to_owned());
     app.ui.status_announce = Some(notes.join(". "));
     Ok(r)
 }

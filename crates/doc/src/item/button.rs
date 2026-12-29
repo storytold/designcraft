@@ -198,7 +198,8 @@ pub enum ButtonAction {
         #[serde(default, skip_serializing_if = "Zoom::is_inherit")]
         zoom: Zoom,
     },
-    /// Must pass [`crate::is_safe_link_url`].
+    /// An address that fails [`crate::is_safe_link_url`] is kept as the file stored it, and never
+    /// opened or exported.
     GoToUrl {
         url: String,
     },
@@ -308,8 +309,9 @@ impl ButtonAction {
     }
 
     /// Whether `target` carries this action kind in this build. A PDF carries a file path only as a
-    /// file specification ([`crate::pdf_file_path`]); an Open File with no path chosen yet stands for
-    /// its kind.
+    /// file specification ([`crate::pdf_file_path`]), and nothing carries an address that fails
+    /// [`crate::is_safe_link_url`] (a file can hold one); an Open File with no path, or a Go To URL
+    /// with no address, stands for its kind.
     pub fn supported(&self, target: ExportTarget) -> bool {
         use ExportTarget::{Epub, EpubFixed, Html, Pdf, Preview};
         match self {
@@ -317,8 +319,8 @@ impl ButtonAction {
             | ButtonAction::GoToFirstPage { .. }
             | ButtonAction::GoToLastPage { .. }
             | ButtonAction::GoToNextPage { .. }
-            | ButtonAction::GoToPreviousPage { .. }
-            | ButtonAction::GoToUrl { .. } => matches!(target, Pdf | Preview),
+            | ButtonAction::GoToPreviousPage { .. } => matches!(target, Pdf | Preview),
+            ButtonAction::GoToUrl { url } => matches!(target, Pdf | Preview) && (url.is_empty() || crate::is_safe_link_url(url)),
             ButtonAction::GoToDestination { document, .. } if document.is_empty() => matches!(target, Pdf | Preview),
             ButtonAction::GoToDestination { document, .. } => matches!(target, Pdf) && crate::pdf_file_path(document).is_some(),
             ButtonAction::ShowHide { .. } => matches!(target, Pdf | Preview),
@@ -445,8 +447,8 @@ pub enum IssueReason {
     /// for Next and Previous Page on a button on that page), a Show/Hide object (or no longer a button or form
     /// field), a state object (or no longer multi-state, or the state index past its count), a
     /// text anchor (or one that no longer has the name the action was made with, see
-    /// [`Document::destination_anchor`]), or another document named by a path that is not a
-    /// relative or local one ([`crate::is_safe_file_path`]).
+    /// [`Document::destination_anchor`]), another document named by a path that is not a
+    /// relative or local one ([`crate::is_safe_file_path`]), or no address at all.
     Broken,
     /// PDF only: its button, or an object it shows or hides, is on a parent page or anchored in
     /// text. The PDF gives such items no widget, link or show/hide group.
@@ -525,6 +527,7 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         ButtonAction::GoToNextState { object, .. } | ButtonAction::GoToPreviousState { object, .. } => {
             by_id.get(object).is_none_or(|o| o.states.is_empty())
         }
+        ButtonAction::GoToUrl { url } => url.is_empty(),
         _ => false,
     };
     let mut out = Vec::new();

@@ -32,27 +32,6 @@ impl PageSequence {
     }
 }
 
-/// What [`PageOrder::job_pages`] leaves of a job's pages.
-pub(super) struct JobPages {
-    /// The pages (0-based) in print order, possibly none; `None`: the whole document as
-    /// it is.
-    pub(super) pages: Option<Vec<usize>>,
-    /// How many pages were left out because their spread is hidden.
-    pub(super) skipped: usize,
-    /// Every page asked for is on a hidden spread.
-    pub(super) all_hidden: bool,
-}
-
-impl JobPages {
-    /// Whether nothing is left to print: every page is hidden, or `sequence` takes none.
-    pub(super) fn is_empty(&self) -> bool {
-        self.pages.as_ref().is_some_and(Vec::is_empty)
-    }
-}
-
-/// The refusal of a print whose pages are all on hidden spreads.
-pub(super) const ALL_HIDDEN: &str = "every page of the range is on a hidden spread";
-
 pub(crate) struct PageOrder {
     sequence: PageSequence,
     reverse_order: bool,
@@ -90,21 +69,13 @@ impl PageOrder {
         self.reverse_order
     }
 
-    /// The pages of a job that asks for `base` (0-based; every page without a list), in print
-    /// order, without those on hidden spreads. Odd and even go by a page's place among the document's
-    /// visible pages, whatever `base` asks for.
-    pub(super) fn job_pages(&self, d: &Document, base: Option<&[usize]>) -> JobPages {
-        let (visible, hidden) = d.visible_pages(None);
-        if hidden == 0 {
-            return JobPages { pages: self.take(base, d.page_count(), |page| page), skipped: 0, all_hidden: false };
-        }
-        let (shown, skipped) = d.visible_pages(base);
-        if shown.is_empty() {
-            return JobPages { pages: Some(shown), skipped, all_hidden: skipped > 0 };
-        }
+    /// The pages of a job on `base` (0-based; every page of `d` without a list), none of them on a
+    /// hidden spread, in print order; possibly none. Odd and even go by a page's place among the
+    /// document's visible pages, whatever `base` asks for.
+    pub(super) fn job_pages(&self, d: &Document, base: Option<&[usize]>) -> Option<Vec<usize>> {
         // The visible pages are in document order.
-        let position = |page| visible.partition_point(|&before| before < page);
-        JobPages { pages: self.take(Some(&shown), d.page_count(), position), skipped, all_hidden: false }
+        let (visible, _) = d.visible_pages(None);
+        self.take(base, d.page_count(), |page| visible.partition_point(|&before| before < page))
     }
 
     /// The sheets or pages `base` (0-based; all `count` without a list) in print order, odd and even

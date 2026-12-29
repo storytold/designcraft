@@ -356,6 +356,43 @@ fn print_layouts_together_or_as_a_job_each() {
     assert!(print_with(&mut s, &json!({"layouts": "Wide"}), |_, _| panic!("bad layouts must not spool")).is_err());
 }
 
+/// Pages on hidden spreads aren't printed, a layout of nothing else sends no job, and a print of nothing else is refused.
+#[test]
+fn pages_on_hidden_spreads_are_not_printed() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": false, "title": "Mag"})).unwrap();
+    let hide = |s: &mut Session, pages: &[usize]| s.execute("layout.spreadVisibility", &json!({"pages": pages, "hidden": true})).unwrap();
+    hide(&mut s, &[2]);
+    let print = |s: &mut Session, p: Value| {
+        let mut sent = Vec::new();
+        let r = print_with(s, &p, |pdf, job| {
+            sent.push((designcraft_render::pdf_page_count(pdf), job.title.clone()));
+            Ok(String::new())
+        });
+        (r, sent)
+    };
+    for (p, pages, skipped) in [
+        (json!({}), 2, json!(1)),
+        (json!({"pages": "2-3"}), 1, json!(1)),
+        (json!({"pages": "1"}), 1, Value::Null),
+        (json!({"reverseOrder": true}), 2, json!(1)),
+    ] {
+        let (r, sent) = print(&mut s, p.clone());
+        let r = r.unwrap();
+        assert_eq!((&r["pages"], &r["skippedHidden"]), (&json!(pages), &skipped), "{p}");
+        assert_eq!(sent, [(Some(pages), "Mag".to_string())], "{p}");
+    }
+    let (r, sent) = print(&mut s, json!({"pages": "2"}));
+    assert!(r.unwrap_err().to_string().contains("hidden spread") && sent.is_empty());
+
+    s.execute("layout.createAlternate", &json!({"name": "Wide", "width": 900, "height": 600})).unwrap();
+    s.execute("layout.spreadVisibility", &json!({"pages": [2, 5], "hidden": false})).unwrap();
+    hide(&mut s, &[4, 5, 6]);
+    let (r, sent) = print(&mut s, json!({"layouts": [], "separateJobs": true}));
+    assert_eq!(r.unwrap()["skippedHidden"], 3);
+    assert_eq!(sent, [(Some(3), "Mag - Layout 1".to_string())]);
+}
+
 #[test]
 fn print_spreads_rejects_odd_even_sequence_and_counts_sheets() {
     let mut s = Session::new();

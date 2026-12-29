@@ -266,7 +266,8 @@ fn hidden_spreads_are_left_out_before_odd_pages_are_counted() {
                 let (sent, result) = printed(&mut s, params.clone());
                 let heights: Vec<f64> = designcraft_render::pdf_page_sizes(&sent[0]).unwrap().into_iter().map(|(_, h)| h.round()).collect();
                 assert_eq!(heights, want, "{context}");
-                assert_eq!(result["skippedHidden"], asked.iter().filter(|page| hidden.contains(page)).count(), "{context}");
+                let left_out = asked.iter().filter(|page| hidden.contains(page)).count();
+                assert_eq!(result.get("skippedHidden"), (left_out > 0).then(|| json!(left_out)).as_ref(), "{context}");
                 let summary = s.execute("file.printSummary", &params).unwrap()["groups"][1]["lines"][0]["value"].clone();
                 assert_eq!(summary.as_str().unwrap().split(' ').next().unwrap(), want.len().to_string(), "{context}");
             }

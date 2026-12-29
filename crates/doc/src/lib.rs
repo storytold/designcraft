@@ -36,7 +36,10 @@ pub mod notes;
 pub mod numbering;
 pub mod otf;
 pub mod output;
+mod owners;
 pub mod page;
+pub mod page_label;
+mod page_moves;
 pub mod page_range;
 pub mod presets;
 pub mod ruby;
@@ -84,7 +87,9 @@ pub use notes::{
     NoteMark,
 };
 pub use output::{DocOutput, OutputKind, OutputParams, PdfExportOutput, PrintOutput};
+pub use owners::PageOwners;
 pub use page::*;
+pub use page_label::{LabelSource, PageLabel};
 pub use selection::*;
 pub use stories::StoryMap;
 pub use story::*;
@@ -787,6 +792,10 @@ pub struct DocSettings {
     /// be dragged. On in new documents, as in InDesign.
     #[serde(skip_serializing_if = "is_true")]
     pub column_guides_locked: bool,
+    /// Pages panel › Allow Document Pages to Shuffle: whether the spreads this document gets from
+    /// now on shuffle. Each spread's own flag decides how it behaves.
+    #[serde(skip_serializing_if = "is_true")]
+    pub shuffle_pages: bool,
     /// The fill and stroke new shapes are drawn with: what the Tools panel's proxy shows and sets
     /// with nothing selected (InDesign's document defaults).
     pub new_object: NewObjectColors,
@@ -978,6 +987,7 @@ impl Default for DocSettings {
             zero_point: [0.0, 0.0],
             zero_point_locked: false,
             column_guides_locked: true,
+            shuffle_pages: true,
             new_object: NewObjectColors::default(),
             epub_split: EpubSplit::Off,
             output: DocOutput::default(),
@@ -1513,6 +1523,11 @@ pub struct Document {
     /// Ids an undone or rolled-back state of this document handed out; see [`IdFloor`]. Not saved.
     #[serde(skip)]
     pub id_floor: IdFloor,
+    /// Every cell says in [`Cell::style_direct`] whether its style is direct. False only in a
+    /// document deserialized from a file written before cells did, until
+    /// [`Document::settle_read_cell_styles`] infers it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cell_style_direct: bool,
     /// While the document is open, the font scope of the fonts it brought (its `Document Fonts`
     /// folder): composition, export and the font menus look its fonts up there. 0: none. Not
     /// saved.

@@ -566,6 +566,9 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(a) = cell.gradient_angle {
                     v["gradientAngle"] = json!(a);
                 }
+                if cell.direct_style().is_some() {
+                    v["direct"] = json!(true);
+                }
                 if cell.unlinked {
                     v["unlinked"] = json!(true);
                 }

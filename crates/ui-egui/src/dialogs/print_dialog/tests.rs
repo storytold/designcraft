@@ -581,7 +581,7 @@ fn set(app: &mut DesignApp, key: &str, value: Value) {
 
 /// What a job that was sent gives back.
 fn sent(extra: &Value) -> Value {
-    let mut result = json!({"printer": "Office", "pages": 3, "warnings": [], "skippedHidden": 0});
+    let mut result = json!({"printer": "Office", "pages": 3, "warnings": []});
     result.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     result
 }
@@ -1143,10 +1143,10 @@ fn a_sent_job_stores_and_reports_and_a_failed_one_does_neither() {
     assert_eq!(stored(&mut app)["copies"], 3);
     let alert = app.ui.dialog.take().expect("the warnings show");
     assert_eq!(alert.id, "alert");
-    assert!(alert.s("message").contains("Text is overset") && alert.s("message").contains('2'), "{}", alert.s("message"));
-    assert!(app.ui.status.contains("Submitted"), "{}", app.ui.status);
+    assert!(alert.s("message").contains("Text is overset"), "{}", alert.s("message"));
+    assert!(app.ui.status.contains("Submitted") && app.ui.status.contains("2 pages on hidden spreads"), "{}", app.ui.status);
     let announced = app.ui.status_announce.take().unwrap();
-    assert!(announced.contains("Submitted") && announced.contains("Text is overset"), "{announced}");
+    assert!(announced.contains(app.ui.status.trim_end_matches('.')) && announced.contains("Text is overset"), "{announced}");
 
     crate::dialogs::open_print(&mut app);
     finish(&mut app, Ok(sent(&json!({})))).unwrap();

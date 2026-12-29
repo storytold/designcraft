@@ -1,3 +1,4 @@
+use super::clipboard::PASTES;
 use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
 
 impl DesignApp {
@@ -21,6 +22,30 @@ impl DesignApp {
 
     /// THE entry point for every action (menus, shortcuts, palette, panels, control channel).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_with_clipboard_event(id, params, false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_clipboard_paste_event(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_with_clipboard_event(id, params, true)
+    }
+
+    fn run_with_clipboard_event(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
+        if PASTES.contains(&id) {
+            return self.keeping_copies(|app| app.run_command(id, params, clipboard_event));
+        }
+        let r = self.run_command(id, params, clipboard_event);
+        if r.is_ok() && matches!(id, "edit.copy" | "edit.cut") {
+            self.copy_from_elsewhere = false;
+        }
+        r
+    }
+
+    fn run_command(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
+        canvas::hidden::action(self, id, |app| app.run_in_action(id, params, clipboard_event))
+    }
+
+    fn run_in_action(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }
@@ -29,31 +54,37 @@ impl DesignApp {
         }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        let (params, dropped) = match self.paste_input(id, params, system_clipboard) {
+        let use_svg = params
+            .get("plainText")
+            .is_none_or(|flag| flag.as_bool().is_some_and(|plain| !plain || params.get("text").and_then(Value::as_str).is_none_or(str::is_empty)));
+        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard, clipboard_event) {
             Ok(input) => input,
             Err(done) => return done,
         };
+        let id = self.svg_paste(id, &mut params, use_svg);
         self.run_with_input(id, params, system_clipboard, &dropped)
     }
 
     /// The Paste whose profile question was just answered, run with `params` (the answers in `profiles`) over the
-    /// objects or formatted text it took from the clipboard when it asked: the clipboard is not read again.
+    /// objects or formatted text it took from the clipboard when it asked: the clipboard is not read again,
+    /// and the copies the session holds now stay ([`Self::keeping_copies`]).
     pub(crate) fn resume_paste(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        let dropped = match self.asked_paste.take() {
-            Some(asked) => {
-                self.session.clipboard = asked.clipboard;
-                self.session.text_clipboard = asked.text_clipboard;
-                asked.dropped
-            }
-            None => Vec::new(),
-        };
-        self.run_with_input(id, params, true, &dropped)
+        self.keeping_copies(|app| {
+            let dropped = match app.asked_paste.take() {
+                Some(asked) => {
+                    app.session.clipboard = asked.clipboard;
+                    app.session.text_clipboard = asked.text_clipboard;
+                    asked.dropped
+                }
+                None => Vec::new(),
+            };
+            canvas::hidden::action(app, id, |app| app.run_with_input(id, params, true, &dropped))
+        })
     }
 
     /// [`Self::run`] once the clipboard's content is in `params` and the session's clipboards (`dropped`: what the
     /// pasted copy loses).
     fn run_with_input(&mut self, id: &str, mut params: Value, system_clipboard: bool, dropped: &[String]) -> Result<Value, String> {
-        let id = self.svg_paste(id, &mut params);
         // Copied objects paste on the spread in view.
         if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteSvg")
             && let Some(spread) = canvas::current_spread(self)
@@ -62,6 +93,8 @@ impl DesignApp {
             p.entry("spread").or_insert(json!(spread));
         }
         Self::ask_paste_profiles(id, &mut params, !self.in_control);
+        // How the views stand before the command, for what it hides or unhides.
+        canvas::hidden::settle(self);
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
         if self.ask_paste_question(id, &params, &r, dropped) {
@@ -104,9 +137,9 @@ impl DesignApp {
         let status_before = std::mem::take(&mut self.ui.status);
         match &r {
             Err(e) => {
-                self.status(e.clone());
+                self.status(crate::panels::library::window_error(&self.ui.language, e));
                 // A refused paste happens away from the keyboard focus: say it aloud too.
-                if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") {
+                if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteWithoutFormatting" | "edit.pasteSvg") {
                     self.ui.status_announce = Some(e.clone());
                 }
             }
@@ -114,23 +147,33 @@ impl DesignApp {
             Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
             // Under control it goes to the control clipboard, never the user's.
             Ok(v) if matches!(id, "edit.copy" | "edit.cut") => self.copy_to_control_clipboard(v),
-            // Pages brought from another document report, as a paste does, what came without its shortcut.
+            // Pages brought from another document report, as a paste does, what came without its shortcut;
+            // a new table reports that it doesn't show.
             Ok(v)
                 if matches!(
                     id,
                     "edit.paste"
                         | "edit.pasteInPlace"
                         | "edit.pasteInto"
+                        | "edit.pasteWithoutFormatting"
                         | "edit.pasteSvg"
                         | "layout.pages.moveToDocument"
                         | "layout.pages.copyFromDocument"
+                        | "table.insert"
+                        | "table.convertFromText"
                 ) =>
             {
                 self.paste_notice(dropped, v.get("warnings"))
             }
-            Ok(v) => self.row_start_notice(id, v),
+            Ok(v) => {
+                self.row_start_notice(id, v);
+                self.layout_adjusted_notice(v);
+            }
         }
         self.note_dropped_actions(&r, status_before);
+        if let Ok(v) = &r {
+            canvas::hidden::after_jump(self, id, v);
+        }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont") {
                 self.ui.dialog = None;
@@ -170,6 +213,8 @@ impl DesignApp {
     /// the agent roots of a document a command just opened ([`Self::note_link_open_roots`]).
     pub fn after_engine(&mut self) {
         self.note_link_open_roots();
+        // A document the command opened is laid out as this window shows it before a request below looks at it.
+        canvas::hidden::sync(self);
         let reqs = std::mem::take(&mut self.session.ui_requests);
         for r in reqs {
             let was_find = self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
@@ -197,7 +242,10 @@ impl DesignApp {
             let uid = st.uid;
             self.views.entry(uid).or_default();
         }
+        // Nor does the second pane wait for a document it hasn't shown to be drawn, if commands act on it.
+        self.start_second_view();
         crate::panels::pages::reconcile_selection(self);
+        crate::panels::pages::follow_parent(self);
     }
 
     pub fn select_tool(&mut self, id: &str) {
@@ -206,11 +254,17 @@ impl DesignApp {
     }
 
     /// Vector art copied in another app (Illustrator, VectorCraft, Figma) is SVG markup on the
-    /// system clipboard: with no insertion point it pastes as editable paths where text would go.
-    fn svg_paste<'a>(&self, id: &'a str, params: &mut Value) -> &'a str {
+    /// system clipboard: with no insertion point it pastes as editable paths where text would go,
+    /// unless the caller gave the text as plain text (`use_svg` false).
+    fn svg_paste<'a>(&self, id: &'a str, params: &mut Value, use_svg: bool) -> &'a str {
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
         match params.as_object_mut() {
-            Some(o) if id == "edit.paste" && !typing && o.get("text").and_then(Value::as_str).is_some_and(designcraft_engine::cmd::is_svg_markup) => {
+            Some(o)
+                if id == "edit.paste"
+                    && !typing
+                    && use_svg
+                    && o.get("text").and_then(Value::as_str).is_some_and(designcraft_engine::cmd::is_svg_markup) =>
+            {
                 if let Some(svg) = o.remove("text") {
                     o.insert("svg".into(), svg);
                 }

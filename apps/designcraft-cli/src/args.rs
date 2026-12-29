@@ -231,7 +231,7 @@ pub(crate) struct RunArgs {
     /// Run a command, `ID` or `ID=JSON`; repeatable, in order
     #[arg(long = "cmd", value_name = "ID[=JSON]", value_parser = cmd_arg)]
     cmds: Vec<CmdArg>,
-    /// The page the exports that follow write, counting from 0; repeatable
+    /// The page the exports that follow write, counting from 0 (default: the first not on a hidden spread); repeatable
     #[arg(long = "page", value_name = "N", allow_negative_numbers = true)]
     pages: Vec<usize>,
     /// The scale of the raster exports that follow (a positive number); repeatable
@@ -243,7 +243,7 @@ pub(crate) struct RunArgs {
     /// Write a file: .png, .jpg, .pdf, .designcraft, .idml, .epub, .pptx, .html, .rtf or .txt; repeatable
     #[arg(long = "export", value_name = "OUT", value_parser = native(export_target))]
     exports: Vec<ExportTarget>,
-    /// Write every page as PNG into this folder; repeatable
+    /// Write every page, except those on hidden spreads, as PNG into this folder; repeatable
     #[arg(long = "all-pages", value_name = "DIR")]
     all_pages: Vec<PathBuf>,
     /// The options in the order they were given.

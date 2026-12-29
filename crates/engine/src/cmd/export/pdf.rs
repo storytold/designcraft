@@ -1,5 +1,6 @@
 use super::flatten::{flatten, interactive_effects_kept, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
+use super::hidden::{visible_options, with_skipped};
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
 use crate::cmd::print::graphics::{Fonts, SendData};
 use designcraft_doc::FlattenerSettings;
@@ -224,7 +225,7 @@ pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraf
 /// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
 /// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
 fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {
-    let opts = options(p, d.page_count())?;
+    let (opts, _) = visible_options(d, p)?;
     Ok(opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() }))
 }
 
@@ -233,13 +234,15 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let mut r = pdf_export(s, p)?;
     r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
     r.warnings.extend(crate::cmd::buttons::export_warnings(&s.doc()?.doc, designcraft_doc::ExportTarget::Pdf));
-    match str_param(p, "path") {
+    let (_, skipped) = visible_options(&s.doc()?.doc, p)?;
+    let out = match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
-            Ok(json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}))
+            json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings})
         }
-        None => Ok(json!({"base64": crate::cmd::base64_encode(&r.bytes), "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings})),
-    }
+        None => json!({"base64": crate::cmd::base64_encode(&r.bytes), "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}),
+    };
+    Ok(with_skipped(out, skipped))
 }
 
 /// The settings the `flatten` parameter of command `id` asks for ([`crate::flattener::resolve`]);
@@ -426,7 +429,7 @@ pub(crate) fn print_pdf(
 /// dialog says it before asking where to save.
 pub fn check_export_pdf(s: &Session, p: &Value) -> Result<()> {
     let p = super::settings::effective_params(s, "file.exportPdf", designcraft_doc::OutputKind::PdfExport, p)?;
-    options(&p, s.doc()?.doc.page_count()).map(drop)
+    visible_options(&s.doc()?.doc, &p).map(drop)
 }
 
 /// The PDF that File › Export PDF writes for `p`, with its warnings: the print PDF
@@ -455,7 +458,7 @@ pub(crate) fn pdf_report_with(
     p: &Value,
     adjust: impl FnOnce(&mut PdfOptions),
 ) -> Result<designcraft_pdf::ExportReport> {
-    let mut opts = options(p, doc.page_count())?;
+    let (mut opts, _) = visible_options(doc, p)?;
     adjust(&mut opts);
     let flatten_with = flatten_settings(s, "file.exportPdf", p)?;
     let (cat, dest) = view_options("file.exportPdf", p)?;

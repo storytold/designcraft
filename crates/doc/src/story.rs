@@ -252,9 +252,13 @@ pub struct TextFileLink {
     /// source: while size and time are unchanged, the Links panel doesn't read the file.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub mtime: i64,
-    /// Imported style name → document style (`styleMap`), including the names Auto Rename chose.
+    /// Imported style name → document style (`styleMap`), including the names Auto Rename chose: for paragraph styles,
+    /// and for character styles too while `char_style_map` is absent. Read it through [`Self::mapped`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub style_map: BTreeMap<String, String>,
+    /// The same for character styles, when it differs from the paragraph styles' map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_style_map: Option<BTreeMap<String, String>>,
     /// `styleConflicts`: useExisting, redefine or autoRename.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style_conflicts: String,
@@ -274,6 +278,20 @@ pub struct TextFileLink {
     /// it was kept, which refresh the story's first table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<u64>,
+}
+
+impl TextFileLink {
+    /// Imported paragraph (or `character`) style name → document style. An entry counts only while the document has a
+    /// style of that kind under the name: one map can hold both kinds' names.
+    pub fn mapped(&self, character: bool) -> &BTreeMap<String, String> {
+        self.char_style_map.as_ref().filter(|_| character).unwrap_or(&self.style_map)
+    }
+
+    /// Keep `para` and `chars` as the two kinds' maps, stored as one while they are equal.
+    pub fn set_mapped(&mut self, para: BTreeMap<String, String>, chars: BTreeMap<String, String>) {
+        self.char_style_map = (chars != para).then_some(chars);
+        self.style_map = para;
+    }
 }
 
 /// Spreadsheet Import Options: which cells of a workbook File › Place brings in and how. The
@@ -763,6 +781,17 @@ impl Story {
             f(p);
             p.table = table;
         }
+        self.rev = self.rev.wrapping_add(1);
+    }
+
+    /// Give every paragraph the format at its index of `formats`. Tables stay where they are
+    /// anchored, and a caption flag is dropped where its paragraph doesn't stand next to its table
+    /// or to more of that table's caption.
+    pub fn set_para_formats(&mut self, formats: Vec<ParaFormat>) {
+        for (p, f) in self.paras.iter_mut().zip(formats) {
+            *p = ParaFormat { table: p.table, ..f };
+        }
+        self.fix_captions();
         self.rev = self.rev.wrapping_add(1);
     }
 

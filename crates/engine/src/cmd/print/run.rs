@@ -10,7 +10,6 @@ use serde_json::json;
 use super::graphics::{Fonts, SendData};
 #[cfg(not(target_arch = "wasm32"))]
 use super::grayscale;
-use super::order::ALL_HIDDEN;
 use super::{PageOrder, bitmap, build_job, color, groups};
 use crate::cmd::{bad, export, export_batch};
 use crate::{Result, Session};
@@ -189,58 +188,46 @@ pub(super) fn print_with_backend(
     out["fonts"] = json!({"mode": fonts.id(), "subsetFallbacks": subset_fallbacks});
     out["bitmap"] = bitmap.map_or(Value::Null, |dpi| json!({"dpi": dpi, "pages": bitmap_pages}));
     out["pages"] = json!(total_pages);
-    out["skippedHidden"] = json!(skipped_hidden);
     out["bytes"] = json!(total_bytes);
     out["warnings"] = json!(warnings);
     out["jobs"] = json!(titles);
     out["submissions"] = json!(submissions);
     out["colour"] = colors.describe(&s.doc()?.doc);
-    Ok(out)
+    Ok(export::with_skipped(out, skipped_hidden))
 }
 
 /// Jobs by title, with their 0-based pages (`None`: every page the parameters name).
 type JobList = Vec<(String, Option<Vec<usize>>)>;
 
-/// [`jobs`] with each one's visible pages in print order, and how many pages were left out because their spread is
+/// The jobs `p` asks for with their pages in print order, and how many pages were left out because their spread is
 /// hidden. A layout with none left, or none that `sequence` takes, is no job; a print without a job is refused.
 pub(super) fn visible_jobs(d: &Document, p: &Value, opts: &PdfOptions, order: &PageOrder) -> Result<(JobList, usize)> {
-    let mut out = Vec::new();
-    let mut skipped = 0;
-    let mut unmatched = false;
-    for (title, pages) in jobs(d, p)? {
-        let job = order.job_pages(d, pages.as_deref().or(opts.pages.as_deref()));
-        skipped += job.skipped;
-        unmatched |= job.is_empty() && !job.all_hidden;
-        if !job.is_empty() {
-            out.push((title, job.pages));
-        }
-    }
-    if out.is_empty() && unmatched {
-        return Err(order.no_match());
-    }
-    if out.is_empty() && skipped > 0 {
-        return Err(bad("file.print", ALL_HIDDEN));
-    }
-    Ok((out, skipped))
+    let (jobs, skipped) = jobs(d, p, opts)?;
+    let jobs: JobList = jobs
+        .into_iter()
+        .map(|(title, pages)| (title, order.job_pages(d, pages.as_deref())))
+        .filter(|(_, pages)| pages.as_ref().is_none_or(|pages| !pages.is_empty()))
+        .collect();
+    if jobs.is_empty() { Err(order.no_match()) } else { Ok((jobs, skipped)) }
 }
 
-/// The jobs `p` asks for: each one's title and its 0-based pages (`None`: the pages `p` names). `layouts` prints their
-/// pages, in one job or a job each.
-fn jobs(d: &Document, p: &Value) -> Result<JobList> {
-    Ok(match p.get("layouts") {
-        None | Some(Value::Null) => vec![(d.title.clone(), None)],
-        Some(v) => {
-            let names: Vec<String> = serde_json::from_value(v.clone()).map_err(|_| bad("file.print", "`layouts` is a list of layout names"))?;
-            // The parameter is named before the layout, whose name could be another parameter's.
-            if let Some(gone) = names.iter().find(|name| !d.layouts().iter().any(|l| l.name == **name)) {
-                return Err(bad("file.print", format!("`layouts`: no layout `{gone}`")));
-            }
-            let groups = export_batch::layout_pages("file.print", d, &names)?;
-            if p.get("separateJobs").and_then(Value::as_bool).unwrap_or(false) {
-                groups.into_iter().map(|(name, pages)| (format!("{} - {name}", d.title), Some(pages))).collect()
-            } else {
-                vec![(d.title.clone(), Some(groups.into_iter().flat_map(|(_, p)| p).collect()))]
-            }
-        }
-    })
+/// Each job's title and its 0-based pages (`None`: every page), and how many pages on hidden spreads they leave out,
+/// as the exports do. `layouts` prints their pages, in one job or a job each.
+fn jobs(d: &Document, p: &Value, opts: &PdfOptions) -> Result<(JobList, usize)> {
+    let Some(v) = p.get("layouts").filter(|v| !v.is_null()) else {
+        let (pages, skipped) = export::without_hidden("file.print", d, opts.pages.clone())?;
+        return Ok((vec![(d.title.clone(), pages)], skipped));
+    };
+    let names: Vec<String> = serde_json::from_value(v.clone()).map_err(|_| bad("file.print", "`layouts` is a list of layout names"))?;
+    // The parameter is named before the layout, whose name could be another parameter's.
+    if let Some(gone) = names.iter().find(|name| !d.layouts().iter().any(|l| l.name == **name)) {
+        return Err(bad("file.print", format!("`layouts`: no layout `{gone}`")));
+    }
+    let (groups, skipped) = export_batch::shown_layouts("file.print", d, export_batch::layout_pages("file.print", d, &names)?)?;
+    let jobs = if p.get("separateJobs").and_then(Value::as_bool).unwrap_or(false) {
+        groups.into_iter().map(|(name, pages)| (format!("{} - {name}", d.title), Some(pages))).collect()
+    } else {
+        vec![(d.title.clone(), Some(groups.into_iter().flat_map(|(_, p)| p).collect()))]
+    };
+    Ok((jobs, skipped))
 }

@@ -340,6 +340,7 @@ impl<'a> Ex<'a> {
                 }
             };
             let mut out: Vec<Node> = Vec::new();
+            self.retyped_page_markers += count_retyped_page_markers(text);
             for (ci, ch) in text.char_indices() {
                 let ace = match ch {
                     st::PAGE_NUMBER | st::NEXT_PAGE_NUMBER | st::PREV_PAGE_NUMBER => Some("18"),
@@ -588,6 +589,12 @@ impl<'a> Ex<'a> {
         self.char_attrs(&mut el, &mut props, &f.over);
         with_props(el, props)
     }
+}
+
+/// Next and previous page number markers in `text`; IDML has only the current page number
+/// instruction, so the export writes them as that and warns.
+fn count_retyped_page_markers(text: &str) -> usize {
+    text.chars().filter(|&c| matches!(c, st::NEXT_PAGE_NUMBER | st::PREV_PAGE_NUMBER)).count()
 }
 
 /// The left stop the composer adds for a list's Tab Position, if it adds one.

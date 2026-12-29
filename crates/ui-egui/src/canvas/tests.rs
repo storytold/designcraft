@@ -827,6 +827,7 @@ fn display_option_change_drops_the_render_in_flight() {
         size: (10.0, 10.0),
         editing_parents: false,
         pasteboard_revision: 0,
+        left_out: 0,
         images: 0,
         images_pending: false,
         links: 0,
@@ -1455,6 +1456,75 @@ fn pressing_a_guide_in_a_preview_mode_explains_nothing() {
     assert!(press_guide(&mut h, ScreenMode::Preview).is_empty(), "guides are not drawn in Preview");
 }
 
+/// A ruler guide is grabbed only in the normal view, where it is drawn (#4263).
+#[test]
+fn a_ruler_guide_is_not_grabbed_in_preview_modes() {
+    let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    let mut h = harness(app);
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    let p = xf.to_screen(slot.xf * Point::new(100.0, 300.0));
+    let drag = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().run("guide.deselect", json!({})).unwrap();
+        h.hover_at(p);
+        h.step();
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.step();
+        for k in 1..=4 {
+            h.hover_at(p + vec2(30.0 * k as f32 / 4.0, 0.0));
+            h.step();
+        }
+        let end = p + vec2(30.0, 0.0);
+        h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run_steps(2);
+        let doc = h.state().session.doc().unwrap();
+        (doc.selection.guides.len(), doc.doc.spreads[0].pages[0].guides[0].position)
+    };
+    for mode in [ScreenMode::Preview, ScreenMode::Bleed, ScreenMode::Slug] {
+        let (selected, pos) = drag(&mut h, mode);
+        assert_eq!(selected, 0, "{mode:?}: an invisible guide is not selected");
+        assert_eq!(pos, 100.0, "{mode:?}: an invisible guide does not move");
+    }
+    let (selected, pos) = drag(&mut h, ScreenMode::Normal);
+    assert_eq!(selected, 1, "the normal view selects the grabbed guide");
+    assert!(pos > 110.0, "the normal view moves the grabbed guide: {pos}");
+}
+
+/// With snapping on, a frame dragged past a ruler guide is attracted to it only in the normal
+/// view, where the guide is drawn (#4263).
+#[test]
+fn an_object_snaps_to_a_ruler_guide_only_in_the_normal_view() {
+    let (mut app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [140, 100, 240, 160]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    let mut h = harness(app);
+    assert!(h.state().ui.snap_to_guides && h.state().ui.guides, "snapping to shown guides is on");
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    // Drag the frame so its left edge lands 3 pt right of the guide at x = 100 (inside the
+    // 4-screen-pixel snap zone).
+    let (a, b) = (xf.to_screen(slot.xf * Point::new(190.0, 130.0)), xf.to_screen(slot.xf * Point::new(153.0, 130.0)));
+    let left = |h: &Harness<'_, DesignApp>| h.state().session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    let dragged_left = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().run("selection.set", json!({"ids": [id.0]})).unwrap();
+        h.run_steps(2);
+        drag(h, a, b);
+        let x0 = left(h);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(2);
+        assert!((left(h) - 140.0).abs() < 0.01, "undo restores the frame: {}", left(h));
+        x0
+    };
+    let preview = dragged_left(&mut h, ScreenMode::Preview);
+    assert!(preview > 101.0, "Preview hides the guide, so it does not attract the frame: left {preview}");
+    let normal = dragged_left(&mut h, ScreenMode::Normal);
+    assert!((normal - 100.0).abs() < 0.01, "the normal view snaps the frame to the guide: left {normal}");
+}
+
 #[test]
 fn mouse_double_clicking_a_frame_handle_fits_with_one_undo_step() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -1558,6 +1628,35 @@ fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
     let st = h.state().session.doc().unwrap();
     let pasted = *st.selection.items.first().expect("the copy is selected");
     assert_eq!(st.doc.item(pasted).unwrap().bounds(), original);
+}
+
+#[test]
+fn the_paste_in_place_shortcut_keeps_formatting_at_a_caret() {
+    let (_clip, services) = fake_clipboard(None, None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let source = app.run("frame.create", json!({"rect": [72, 72, 300, 160], "content": "text", "text": "Copied"})).unwrap();
+    let target = app.run("frame.create", json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Target"})).unwrap();
+    let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+    app.run("tool.select", json!({"tool": "type"})).unwrap();
+    app.run("text.select", json!({"story": source["story"], "anchor": 0, "focus": 6})).unwrap();
+    app.run("type.char", json!({"attrs": {"fontStyle": "Bold"}})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.finish_copy();
+    app.run("text.select", json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+
+    let mut h = harness(app);
+    let command = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    };
+    let in_place = command | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.event_modifiers(egui::Event::Paste("Copied".into()), in_place);
+    h.run_steps(2);
+    let story = h.state().session.doc().unwrap().doc.story(target).unwrap();
+    assert_eq!(story.text, "CopiedTarget");
+    assert_eq!(story.char_format_at(0).over.font_style.as_deref(), Some("Bold"));
 }
 
 #[test]
@@ -2295,6 +2394,9 @@ fn only_the_pane_with_the_keyboard_follows_the_caret() {
 
 #[test]
 fn right_clicking_a_ruler_sets_that_rulers_units() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     let mut h = harness(app);
@@ -2302,41 +2404,44 @@ fn right_clicking_a_ruler_sets_that_rulers_units() {
     assert_eq!(units(&h), (Unit::Picas, Unit::Picas));
     // Vertical ruler: the current unit is checked; picking one sets only the vertical units.
     right_click(&mut h, pos2(rect.min.x - RULER / 2.0, rect.center().y));
-    h.get_by_label("✓ Picas");
-    h.get_by_label("   Millimeters").click();
+    assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Picas").accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::MenuItemCheckBox, "Millimeters").click();
     h.run_steps(3);
     assert_eq!(units(&h), (Unit::Picas, Unit::Millimeters));
     // Horizontal ruler.
     right_click(&mut h, pos2(rect.center().x, rect.min.y - RULER / 2.0));
-    h.get_by_label("✓ Picas");
-    h.get_by_label("   Inches").click();
+    assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Picas").accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::MenuItemCheckBox, "Inches").click();
     h.run_steps(3);
     assert_eq!(units(&h), (Unit::Inches, Unit::Millimeters));
     // The corner where the rulers meet sets both, as InDesign's: nothing is checked while
     // they differ.
     let corner = rect.min - vec2(RULER / 2.0, RULER / 2.0);
     right_click(&mut h, corner);
-    assert!(h.query_by_label("✓ Inches").is_none() && h.query_by_label("✓ Millimeters").is_none());
-    let _ = h.get_by_label_contains("Hide Rulers");
-    let _ = h.get_by_label("   Lock Zero Point");
-    assert!(h.query_by_label("   Delete All Guides on Spread").is_none(), "only on the horizontal ruler");
-    h.get_by_label("   Points").click();
+    for unit in ["Inches", "Millimeters"] {
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, unit).accesskit_node().toggled(), Some(Toggled::False));
+    }
+    let _ = h.get_by_role_and_label(Role::MenuItem, "Hide Rulers");
+    let _ = h.get_by_role_and_label(Role::MenuItem, "Lock Zero Point");
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Delete All Guides on Spread").is_none(), "only on the horizontal ruler");
+    h.get_by_role_and_label(Role::MenuItemCheckBox, "Points").click();
     h.run_steps(3);
     assert_eq!(units(&h), (Unit::Points, Unit::Points));
     // InDesign's list: no Q or Ha.
     right_click(&mut h, corner);
-    h.get_by_label("✓ Points");
-    assert!(h.query_by_label("   Q").is_none() && h.query_by_label("   Ha").is_none());
-    let _ = h.get_by_label("   Inches Decimal");
+    assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Points").accesskit_node().toggled(), Some(Toggled::True));
+    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Q").is_none() && h.query_by_role_and_label(Role::MenuItemCheckBox, "H").is_none());
+    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Ha").is_none());
+    let _ = h.get_by_role_and_label(Role::MenuItemCheckBox, "Inches Decimal");
     // The horizontal ruler's menu also deletes the spread's guides; Hide Rulers hides them.
     right_click(&mut h, pos2(rect.center().x, rect.min.y - RULER / 2.0));
-    let _ = h.get_by_label("   Delete All Guides on Spread");
-    h.get_by_label_contains("Hide Rulers").click();
+    let _ = h.get_by_role_and_label(Role::MenuItem, "Delete All Guides on Spread");
+    h.get_by_role_and_label(Role::MenuItem, "Hide Rulers").click();
     h.run_steps(3);
     assert!(!h.state().ui.rulers);
     // The page opens no units menu.
     right_click(&mut h, rect.center());
-    assert!(h.query_by_label("   Points").is_none());
+    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Points").is_none());
 }
 
 /// The live-corner widget draws on a selected rectangle frame; clicking it draws the diamonds.
@@ -2444,6 +2549,8 @@ fn zero_point(h: &Harness<'_, DesignApp>) -> [f64; 2] {
 
 #[test]
 fn the_ruler_corner_drags_resets_and_locks_the_zero_point() {
+    use egui::accesskit::Role;
+
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"pages": 3})).unwrap();
     let mut h = fast_harness(app);
@@ -2482,14 +2589,14 @@ fn the_ruler_corner_drags_resets_and_locks_the_zero_point() {
     assert_eq!(zero_point(&h), [0.0, 0.0]);
     // Locked from the corner's context menu, the corner ignores drags and double-clicks.
     right_click(&mut h, corner);
-    h.get_by_label("   Lock Zero Point").click();
+    h.get_by_role_and_label(Role::MenuItem, "Lock Zero Point").click();
     h.run_steps(3);
     assert!(h.state().session.doc().unwrap().doc.settings.zero_point_locked);
     corner_drag(&mut h, corner, dest);
     assert_eq!(zero_point(&h), [0.0, 0.0]);
     // Unlocked again from the same menu.
     right_click(&mut h, corner);
-    h.get_by_label("   Unlock Zero Point").click();
+    h.get_by_role_and_label(Role::MenuItem, "Unlock Zero Point").click();
     h.run_steps(3);
     corner_drag(&mut h, corner, dest);
     assert_ne!(zero_point(&h), [0.0, 0.0]);
@@ -3250,7 +3357,7 @@ fn rulers_open_no_units_menu_without_a_document() {
     let mut h = harness(DesignApp::new(designcraft_engine::Session::new(), crate::Services::default()));
     let Some(rect) = h.state().canvas_rect else { return };
     right_click(&mut h, pos2(rect.center().x, rect.min.y - RULER / 2.0));
-    assert!(h.query_by_label("   Points").is_none());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::MenuItemCheckBox, "Points").is_none());
 }
 
 /// One frame of the whole app with `events`; returns what it asks of the system IME.
@@ -6485,4 +6592,43 @@ fn enter_places_the_armed_table_cursors_table() {
     let margin = page.margin_rect();
     assert_eq!(n, 2, "Enter without the pointer over the canvas makes a table too");
     assert!(corner_near(frame, Point::new(margin.x0, margin.y0)), "the frame's top left {frame:?} is at the margin corner {margin:?}");
+}
+
+#[test]
+fn a_new_document_with_short_pages_opens_on_its_first_page() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 252, "height": 144, "pages": 6, "facingPages": false})).unwrap();
+    let h = harness(app);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)));
+    assert_eq!(page_box(h.state()).unwrap().current, 0, "the page box shows the first page");
+}
+
+#[test]
+fn ruler_labels_keep_the_decimals_each_tick_needs() {
+    assert_eq!(fmt_tick(0.0), "0");
+    assert_eq!(fmt_tick(3.0), "3");
+    assert_eq!(fmt_tick(0.25), "0.25");
+    assert_eq!(fmt_tick(0.75), "0.75");
+    assert_eq!(fmt_tick(0.0625), "0.0625");
+    assert_eq!(fmt_tick(0.03125), "0.03125");
+    assert_eq!(fmt_tick(1.25), "1.25");
+    assert_eq!(fmt_tick(-0.000004), "0");
+}
+
+#[test]
+fn neighbouring_major_ticks_get_distinct_labels_matching_their_positions() {
+    for unit in [Unit::Inches, Unit::InchesDecimal, Unit::Millimeters] {
+        for zoom in [1.0, 4.5, 8.0, 17.9, 40.0] {
+            let (major, _) = unit.ruler_ticks(zoom);
+            let mut last = None;
+            for k in 0..6 {
+                let v = unit.from_pt(major * f64::from(k));
+                let label = fmt_tick(v);
+                let parsed: f64 = label.parse().unwrap();
+                assert!((parsed - v).abs() < 1e-5, "{unit:?} {zoom}: {label} vs {v}");
+                assert_ne!(last.as_deref(), Some(label.as_str()), "{unit:?} {zoom}: repeated {label}");
+                last = Some(label);
+            }
+        }
+    }
 }

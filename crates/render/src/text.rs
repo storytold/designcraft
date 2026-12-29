@@ -470,7 +470,9 @@ impl Renderer {
             }
             if greek_px > 0.0 && l.ascent * scale < greek_px {
                 if let Some(a) = l.glyphs.first() {
-                    let r = kurbo::Rect::new(a.x, l.baseline - l.ascent * 0.5, l.end_x, l.baseline);
+                    // Glyphs are in reading order, not necessarily left to right.
+                    let x0 = l.glyphs.iter().map(|g| g.x).fold(a.x, f64::min);
+                    let r = kurbo::Rect::new(x0, l.baseline - l.ascent * 0.5, l.end_x, l.baseline);
                     if r.width() > 0.0 {
                         greek.extend(r.path_elements(0.1));
                     }

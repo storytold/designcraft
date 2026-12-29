@@ -2,7 +2,9 @@
 //! can be edited there (the parent's version is hidden on that page), remove those local
 //! overrides, or detach them from the parent.
 
-use designcraft_doc::{Document, ItemId, SpreadRef};
+use std::collections::{HashMap, HashSet};
+
+use designcraft_doc::{Document, Item, ItemId, SpreadRef, StoryId};
 use designcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -95,9 +97,73 @@ fn override_items(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let pg = &mut std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi];
         pg.overridden.extend(ids.iter().copied());
+        retarget_to_overrides(d, si, pi);
         *sel = designcraft_doc::Selection::items(new.clone());
         Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
     })
+}
+
+/// Point the buttons on page `pi` of spread `si` at the page's overrides of the parent items they
+/// name, also for buttons and overrides that were there before. A button that names an object inside
+/// an overridden one, in a group or anchored in text, keeps naming the parent's, unless both were
+/// copied in one step.
+fn retarget_to_overrides(d: &mut Document, si: usize, pi: usize) {
+    let Some((sp, pg)) = d.spreads.get(si).and_then(|sp| Some((sp, sp.pages.get(pi)?))) else { return };
+    let anchored = anchored_by_story(d);
+    // Each override with whether it lies on another page, and its place in id order: of several copies of one parent
+    // item, the oldest on this page is the override.
+    let mut overrides: Vec<(bool, ItemId, ItemId)> = Vec::new();
+    for top in &sp.items {
+        let page = sp.page_at_x(top.bounds().center().x);
+        // An override moved off its page still stands in for the parent item there, unless that page has its own.
+        let of_other_page = |id: &ItemId| page != Some(pi) && page.and_then(|p| sp.pages.get(p)).is_some_and(|p| p.overridden.contains(id));
+        top.walk(&mut |it| {
+            if let Some(parent) = it.overrides.filter(|id| pg.overridden.contains(id) && !of_other_page(id)) {
+                overrides.push((page != Some(pi), it.id, parent));
+            }
+        });
+    }
+    overrides.sort_by_key(|(elsewhere, id, _)| (*elsewhere, *id));
+    let mut now: HashMap<ItemId, ItemId> = HashMap::new();
+    for (_, id, parent) in &overrides {
+        now.entry(*parent).or_insert(*id);
+    }
+    let on_page = objects_on_page(d, si, pi, &anchored);
+    super::object::retarget_buttons(d, &on_page, &now);
+}
+
+/// The objects anchored in each story's text, by story.
+fn anchored_by_story(d: &Document) -> HashMap<StoryId, Vec<&Item>> {
+    let mut anchored: HashMap<StoryId, Vec<&Item>> = HashMap::new();
+    for (story, it) in d.anchored_items() {
+        anchored.entry(story).or_default().push(it);
+    }
+    anchored
+}
+
+/// The objects on page `pi` of spread `si`, with those inside them ([`parts`]).
+fn objects_on_page(d: &Document, si: usize, pi: usize, anchored: &HashMap<StoryId, Vec<&Item>>) -> HashSet<ItemId> {
+    let Some(sp) = d.spreads.get(si) else { return HashSet::new() };
+    let on_page = sp.items.iter().filter(|top| sp.page_at_x(top.bounds().center().x) == Some(pi));
+    on_page.flat_map(|top| parts(d, top, anchored)).map(|it| it.id).collect()
+}
+
+/// `it`, the objects inside it, and those anchored in the text that starts in any of them.
+fn parts<'d>(d: &'d Document, it: &'d Item, anchored: &HashMap<StoryId, Vec<&'d Item>>) -> Vec<&'d Item> {
+    let mut out: Vec<&Item> = Vec::new();
+    it.walk(&mut |i| out.push(i));
+    let mut read = HashSet::new();
+    let mut at = 0;
+    while let Some(i) = out.get(at).copied() {
+        at += 1;
+        if let Some(t) = i.text_frame()
+            && d.story(t.story).is_some_and(|st| st.frames.first() == Some(&i.id))
+            && read.insert(t.story)
+        {
+            out.extend(anchored.get(&t.story).into_iter().flatten());
+        }
+    }
+    out
 }
 
 /// Items on a document page that override parent items.
@@ -110,12 +176,22 @@ fn remove_overrides(s: &mut Session, p: &Value) -> Result<Value> {
     let page = page_param(s, p, "layout.removeOverrides")?;
     s.edit(|d, sel| {
         let ids = overriding(d, page);
+        // The buttons that stay on the page name the parent items again where they named an override. An object inside an
+        // override goes with it, and what named it is reported as broken.
+        let anchored = anchored_by_story(d);
+        let mut now: HashMap<ItemId, ItemId> = HashMap::new();
+        for copy in ids.iter().filter_map(|id| d.item(*id)) {
+            let Some(parent) = copy.overrides else { continue };
+            now.insert(copy.id, parent);
+        }
+        let on_page = d.page_loc(page).map(|(si, pi)| objects_on_page(d, si, pi, &anchored)).unwrap_or_default();
         for id in &ids {
             d.remove_item(*id)?;
         }
         if let Some((si, pi)) = d.page_loc(page) {
             std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].overridden.clear();
         }
+        super::object::retarget_buttons(d, &on_page, &now);
         sel.items.retain(|i| !ids.contains(i));
         Ok(json!({"removed": ids.len()}))
     })
