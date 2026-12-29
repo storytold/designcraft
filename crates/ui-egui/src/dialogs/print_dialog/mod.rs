@@ -169,6 +169,7 @@ pub(crate) fn draft(app: &mut DesignApp, given: Value) -> Dialog {
     }
     let Value::Object(mut given) = given else { return d };
     given.retain(|key, value| !value.is_null() && !is_note(key));
+    d.print_given.extend(given.keys().cloned());
     if given.contains_key("printer") {
         d.fields.insert(PRINTER_CHOSEN.into(), json!(true));
     }
@@ -182,10 +183,18 @@ pub(crate) fn draft(app: &mut DesignApp, given: Value) -> Dialog {
     d
 }
 
-/// Puts the field `key` a client gives into the draft. It counts over what the document stores, also where the stored
-/// setting is in other fields: `marks` for the three marks, `grayscale` for the color mode, and odd or even pages, which
-/// stored spreads have none of.
+/// Puts the field `key` a client gives into the draft; as in `file.print`, null leaves the setting out. It counts over
+/// what the document stores, also where the stored setting is in other fields: `marks` for the three marks, `grayscale`
+/// for the color mode, and odd or even pages, which stored spreads have none of. `marks` and `sequence` leave a mark or
+/// spreads that were given or edited themselves, also where that is the stored value.
 pub(super) fn give(d: &mut Dialog, key: &str, value: Value) {
+    claim(d, key);
+    // The draft has no `grayscale` to take away, only the color mode it stands for.
+    let value = if key == "grayscale" && value.is_null() { json!(false) } else { value };
+    if value.is_null() {
+        d.fields.remove(key);
+        return;
+    }
     match key {
         "marks" if value.is_boolean() => marks_bleed::drop_stored(d),
         "sequence" if value == "odd" || value == "even" => general::drop_stored_spreads(d),
@@ -197,9 +206,10 @@ pub(super) fn give(d: &mut Dialog, key: &str, value: Value) {
     }
 }
 
-/// The parameter `key` the draft stood for when the dialog opened: the stored setting, else the default.
-fn opened<'a>(d: &'a Dialog, key: &str) -> &'a Value {
-    d.fields.get(settings::OPENED).map_or(&Value::Null, |opened| &opened[key])
+/// Counts the field `key` as given or edited from now on. Returns whether it was neither before: then its value is only
+/// what the document stores, or the default.
+fn claim(d: &mut Dialog, key: &str) -> bool {
+    d.print_given.insert(key.to_owned())
 }
 
 /// File › Print.

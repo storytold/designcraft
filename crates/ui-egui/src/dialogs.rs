@@ -140,6 +140,10 @@ pub struct Dialog {
     print_queue: print_controls::QueueDraft,
     #[serde(skip)]
     print_printers: print_controls::PrinterDraft,
+    /// The fields of the Print dialog's draft that a client gave or the user edited since it opened: the others have
+    /// what the document stores, or the defaults.
+    #[serde(skip)]
+    print_given: std::collections::BTreeSet<String>,
 }
 
 impl Dialog {
@@ -257,6 +261,7 @@ impl Dialog {
             #[cfg(unix)]
             print_queue: Default::default(),
             print_printers: Default::default(),
+            print_given: Default::default(),
         }
     }
     /// A new queue starts with no driver settings and no refusal from the old one.
@@ -294,10 +299,6 @@ impl Dialog {
                 if let Some(Value::Object(diagonal)) = self.fields.get_mut("diagonal") {
                     diagonal.insert(k.into(), value);
                 }
-            }
-            // As in `file.print`, null leaves a print setting out.
-            _ if self.id == print_dialog::ID && value.is_null() => {
-                self.fields.remove(key);
             }
             _ if self.id == print_dialog::ID => print_dialog::give(self, key, value),
             _ => {

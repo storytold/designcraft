@@ -8,7 +8,7 @@ use designcraft_engine::cmd::check_print_parts;
 use serde_json::{Value, json};
 
 use super::host::choice;
-use super::{CARRIED, SectionSpec, print_choice, seed_field};
+use super::{CARRIED, SectionSpec, claim, print_choice, seed_field};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 
@@ -141,7 +141,7 @@ fn seed(d: &mut Dialog, p: &Value) {
 
 /// Takes away spreads that are on only because the document stores them.
 pub(super) fn drop_stored_spreads(d: &mut Dialog) {
-    if *super::opened(d, "spreads") == true {
+    if claim(d, "spreads") {
         d.fields.insert("spreads".into(), json!(false));
     }
 }

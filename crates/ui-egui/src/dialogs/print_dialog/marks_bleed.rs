@@ -3,7 +3,7 @@
 use craft_ui::patterns::form_dialogs::{Param, ParamKind};
 use serde_json::{Value, json};
 
-use super::{SectionSpec, seed_field};
+use super::{SectionSpec, claim, seed_field};
 use crate::DesignApp;
 use crate::dialogs::{Dialog, marks_params};
 
@@ -33,11 +33,11 @@ fn any_mark(d: &Dialog) -> bool {
     MARKS.iter().any(|(field, _)| d.b(field))
 }
 
-/// Takes the marks away while they are the ones the document stores. Marks chosen since then stay.
+/// Takes away each mark that is on only because the document stores it. All three are the client's from then on, also
+/// once [`expand_marks`] has written its `marks` into them.
 pub(super) fn drop_stored(d: &mut Dialog) {
-    let stored = super::opened(d, "marks");
-    if MARKS.iter().all(|(field, member)| stored[*member] == d.b(field)) {
-        for (field, _) in MARKS {
+    for (field, _) in MARKS {
+        if claim(d, field) {
             d.fields.insert(field.into(), json!(false));
         }
     }

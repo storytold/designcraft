@@ -321,3 +321,130 @@ fn every_print_parameter_counts_on_every_route() {
     check_dialogs(&mut app, &mut wrong);
     assert!(wrong.is_empty(), "{} of them don't count:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// What a draft prints of the settings that name one another, when `stored` is stored with the document and a client gave
+/// `given`, in this order. Without stored settings only the last value of each field counts; a stored setting counts
+/// where nothing given says otherwise.
+fn expected(stored: &Value, given: &[(&str, Value)]) -> Value {
+    let last = |key: &str| given.iter().rev().find(|(field, _)| *field == key).map(|(_, value)| value.clone());
+    let single_pages = given.iter().any(|(field, value)| *field == "sequence" && *value != "all");
+    let spreads = last("spreads").unwrap_or_else(|| json!(!single_pages && stored["spreads"] == true));
+    let sequence = last("sequence").or_else(|| stored.get("sequence").cloned()).unwrap_or(json!("all"));
+    let sequence = if spreads == true { json!("all") } else { sequence };
+
+    let marks = last("marks");
+    let on = |field: &str, member: &str| last(field).unwrap_or_else(|| json!(marks.is_none() && stored["marks"][member] == true)) == true;
+    let mut on = [on("marksCrop", "crop"), on("marksBleed", "bleed"), on("marksPageInfo", "pageInfo")];
+    if marks == Some(json!(true)) && on == [false; 3] {
+        on = [true; 3];
+    }
+
+    let mode = if stored["grayscale"] == true { json!("gray") } else { stored.get("colorMode").cloned().unwrap_or(json!("unchanged")) };
+    let was_gray = mode == "gray" || given.iter().any(|(field, value)| *field == "grayscale" && *value == true);
+    let mode = match last("grayscale") {
+        Some(value) if value == true => json!("gray"),
+        Some(_) if was_gray => json!("unchanged"),
+        _ => mode,
+    };
+    json!({"spreads": spreads, "sequence": sequence, "marks": on, "colorMode": mode})
+}
+
+/// Regression: a setting that names others takes only what the document stores from them, never what the client gave,
+/// also where that is the stored value. In every order, given as the dialog opens or after.
+#[test]
+fn what_a_client_gave_stays_whatever_comes_after() {
+    let both = [json!(true), json!(false)];
+    let values = |keys: &[&'static str], values: &[Value]| -> Vec<(&'static str, Value)> {
+        keys.iter().flat_map(|key| values.iter().map(|value| (*key, value.clone()))).collect()
+    };
+    let mut order = values(&["spreads"], &both);
+    order.extend(values(&["sequence"], &[json!("odd"), json!("even"), json!("all")]));
+    let groups = [
+        (order, vec![json!({"spreads": true}), json!({"sequence": "odd"}), json!({"spreads": false, "sequence": "even"})]),
+        (
+            values(&["marks", "marksCrop", "marksBleed", "marksPageInfo"], &both),
+            vec![
+                json!({"marks": {"crop": true, "bleed": false, "pageInfo": false}}),
+                json!({"marks": {"crop": false, "bleed": true, "pageInfo": true}}),
+                json!({"marks": {"crop": true, "bleed": true, "pageInfo": true}}),
+            ],
+        ),
+        (values(&["grayscale"], &[json!(true), json!(false), Value::Null]), vec![json!({"grayscale": true}), json!({"colorMode": "rgb"})]),
+    ];
+    let mut app = kit::app(1, false);
+    let mut wrong = Vec::new();
+    for (steps, stored) in groups {
+        for stored in std::iter::once(json!({})).chain(stored) {
+            app.run("document.outputSettings", json!({"kind": "print", "clear": true})).unwrap();
+            if stored != json!({}) {
+                app.run("document.outputSettings", json!({"kind": "print", "settings": stored})).unwrap();
+            }
+            for (first, second) in steps.iter().flat_map(|first| steps.iter().map(move |second| (first, second))) {
+                // How many of the two are given as the dialog opens.
+                for at_open in 0..=2 {
+                    if at_open == 2 && first.0 == second.0 {
+                        continue;
+                    }
+                    let given = [first.clone(), second.clone()];
+                    let (opening, after) = given.split_at(at_open);
+                    let fields: Value =
+                        opening.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect::<serde_json::Map<_, _>>().into();
+                    call(&mut app, "ui.dialog.open", json!({"id": "print", "fields": fields})).unwrap();
+                    for (field, value) in after {
+                        call(&mut app, "ui.dialog.set", json!({"field": field, "value": value})).unwrap();
+                    }
+                    let sent = print_params(&app.ui.dialog.take().unwrap());
+                    let marks = &sent["marks"];
+                    let sent = json!({
+                        "spreads": sent["spreads"], "sequence": sent["sequence"], "colorMode": sent["colorMode"],
+                        "marks": [marks["crop"], marks["bleed"], marks["pageInfo"]],
+                    });
+                    // As the dialog opens, null is a field left out.
+                    let counted: Vec<_> = given.iter().enumerate().filter(|(i, (_, value))| *i >= at_open || !value.is_null()).collect();
+                    let counted: Vec<_> = counted.into_iter().map(|(_, step)| step.clone()).collect();
+                    let expected = expected(&stored, &counted);
+                    if sent != expected {
+                        wrong.push(format!("{given:?}, {at_open} at once, over {stored}: {sent}, not {expected}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Regression: what the user picked in the window, and what the window made of a client's `marks`, stays like a field the
+/// client gave, also where it is what the document stores.
+#[test]
+fn what_the_window_edited_stays_whatever_a_client_gives_after() {
+    use egui::accesskit::Role::{CheckBox, ListBoxOption, ListItem, Row, TreeItem};
+    let mut app = kit::app(4, true);
+    let stored = json!({"spreads": true, "marks": {"crop": true, "bleed": true}});
+    app.run("document.outputSettings", json!({"kind": "print", "settings": stored})).unwrap();
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    // Off and on again: the stored values, and the user's.
+    for _ in 0..2 {
+        kit::click(&mut h, &[CheckBox], "Spreads", 0);
+    }
+    kit::click(&mut h, &[ListItem, ListBoxOption, Row, TreeItem], "Marks and Bleed", 0);
+    for _ in 0..2 {
+        kit::click(&mut h, &[CheckBox], "Crop Marks", 0);
+    }
+    let set = |h: &mut egui_kittest::Harness<'_, DesignApp>, field: &str, value: Value| {
+        call(h.state_mut(), "ui.dialog.set", json!({"field": field, "value": value})).unwrap();
+        kit::steps(h, 2);
+        print_params(kit::draft(h))
+    };
+    let sent = set(&mut h, "sequence", json!("odd"));
+    assert_eq!((&sent["spreads"], &sent["sequence"]), (&json!(true), &json!("all")));
+    let sent = set(&mut h, "marks", json!(false));
+    assert_eq!((&sent["marks"]["crop"], &sent["marks"]["bleed"]), (&json!(true), &json!(false)));
+
+    call(h.state_mut(), "ui.dialog.open", json!({"id": "print", "fields": {"marks": true}})).unwrap();
+    kit::steps(&mut h, 2);
+    let sent = set(&mut h, "marks", json!(false));
+    for mark in ["crop", "bleed", "pageInfo"] {
+        assert_eq!(sent["marks"][mark], true, "{mark}");
+    }
+}

@@ -14,8 +14,8 @@ use craft_ui_widgets::runtime::env::{Direction, WordsOverride, with_env};
 use serde_json::{Value, json};
 
 use super::{
-    CARRIED, DOCUMENT, ID, PRINT_SECTIONS, PRINTER_CHOSEN, SAVE, SectionSpec, advanced, choose_printer, edited, forget_printer, general, listed,
-    marks_bleed, same_document, say, settings, system_printer,
+    CARRIED, DOCUMENT, ID, PRINT_SECTIONS, PRINTER_CHOSEN, SAVE, SectionSpec, advanced, choose_printer, claim, edited, forget_printer, general,
+    listed, marks_bleed, same_document, say, settings, system_printer,
 };
 use crate::DesignApp;
 use crate::dialogs::Dialog;
@@ -416,6 +416,7 @@ fn write_back(d: &mut Dialog, before: &DialogFields, now: &DialogFields) -> bool
         match advanced::keyword_of(key) {
             Some(keyword) => advanced::set_option(d, keyword, &value),
             None => {
+                claim(d, key);
                 d.fields.insert(key.to_owned(), value);
             }
         }
