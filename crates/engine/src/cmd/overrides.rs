@@ -115,19 +115,33 @@ fn retarget_to_overrides(d: &mut Document, si: usize, pi: usize) {
     let Some(changed) = maps.get(pi) else { return };
     let anchored = anchored_by_story(d);
     let sr = SpreadRef::Doc(si);
+    // Count pages using each parent item, not just existing copies. When a parent page is
+    // repeated in a spread, overriding one occurrence does not identify which occurrence a
+    // button elsewhere meant. Count suppressed local occurrences too, so override and removal
+    // order cannot turn a repeated parent into a unique target.
+    let shown: Vec<HashSet<ItemId>> = (0..page_count).map(|page| d.shown_parent_items(sr, page).iter().map(|item| item.item.id).collect()).collect();
+    let mut source_pages = HashMap::new();
+    for (page, visible) in shown.iter().enumerate() {
+        let mut sources = visible.clone();
+        sources.extend(sp.pages[page].overridden.iter().copied());
+        for parent in sources {
+            *source_pages.entry(parent).or_insert(0usize) += 1;
+        }
+    }
     let mut updates = Vec::new();
     for (page, own) in maps.iter().enumerate() {
         let mut now = if page == pi { own.clone() } else { HashMap::new() };
         // If this page still shows (or has suppressed) the same parent item, a copy on another
-        // page is not its replacement. Otherwise a unique copy on this spread can be the target.
+        // page is not its replacement. Otherwise a copy can be the target only when its
+        // parent item has a single occurrence on this spread.
         let mut local = d.overridden_parent_items(sr, page);
-        local.extend(d.shown_parent_items(sr, page).iter().map(|item| item.item.id));
+        local.extend(shown[page].iter().copied());
         let mut elsewhere: HashMap<ItemId, Option<ItemId>> = HashMap::new();
         for (_, map) in maps.iter().enumerate().filter(|(other, _)| *other != page) {
             // Existing buttons on other pages only need the overrides of the page just changed.
             // Still consider their other neighbours when deciding whether the target is unique.
             for (&parent, &copy) in map {
-                if !local.contains(&parent) && !own.contains_key(&parent) {
+                if source_pages.get(&parent) == Some(&1) && !local.contains(&parent) && !own.contains_key(&parent) {
                     elsewhere
                         .entry(parent)
                         .and_modify(|found| {

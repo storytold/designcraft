@@ -1022,6 +1022,37 @@ fn buttons_name_cross_page_overrides_on_their_own_spread() {
     }
 }
 
+/// A parent item displayed on two other pages is ambiguous even before both copies exist.
+#[test]
+fn repeated_cross_page_parent_targets_are_not_guessed() {
+    for order in [[1, 2, 3], [1, 3, 2], [2, 3, 1], [3, 2, 1], [2, 1, 3], [3, 1, 2]] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 5, "facingPages": true})).unwrap();
+        s.execute("layout.pages.toSpread", &json!({"page": 5, "spread": 1})).unwrap();
+        let mut on_parent = |x| {
+            s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [x, 72, x + 30, 102]})).unwrap()["id"]
+                .as_u64()
+                .unwrap()
+        };
+        let go = on_parent(72);
+        let target = on_parent(684);
+        s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+        s.execute("button.set", &json!({"ids": [go], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+        let mut copies = [0; 3];
+        for page in order {
+            let parent = if page == 1 { go } else { target };
+            copies[page - 1] = s.execute("layout.overrideParentItems", &json!({"page": page, "ids": [parent]})).unwrap()["ids"][0].as_u64().unwrap();
+        }
+        assert_eq!(named_objects(&mut s, copies[0]), [target], "override order {order:?}");
+        s.execute("layout.removeOverrides", &json!({"page": 3})).unwrap();
+        assert_eq!(named_objects(&mut s, copies[0]), [target], "another inherited target still shows");
+        // Explicitly choosing a copy must survive later overriding the other occurrence.
+        s.execute("button.set", &json!({"ids": [copies[0]], "action": "showHide", "targets": [{"id": copies[1], "show": true}]})).unwrap();
+        s.execute("layout.overrideParentItems", &json!({"page": 3, "ids": [target]})).unwrap();
+        assert_eq!(named_objects(&mut s, copies[0]), [copies[1]]);
+    }
+}
+
 /// When a single-page parent is used on both pages, its target is local, even if only the
 /// other page has an override yet.
 #[test]
