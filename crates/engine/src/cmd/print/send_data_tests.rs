@@ -521,6 +521,44 @@ fn page_groups_of_two_sections_have_titles_of_their_own() {
     assert!(titles.len() == 2 && titles[0] != titles[1], "{titles:?}");
 }
 
+/// A warning that only repeats the settings is told from one about what came of the job, such as a page too large for the
+/// resolution or an effect sent as a picture.
+#[test]
+fn warnings_of_the_settings_are_told_from_the_others() {
+    let warned = |s: &mut Session, params: &Value| -> (Vec<String>, Vec<String>) {
+        let result = printed(s, params.clone()).1;
+        let texts = |key: &str| -> Vec<String> { serde_json::from_value(result[key].clone()).unwrap() };
+        let of_settings = texts("settingWarnings");
+        let (repeated, found): (Vec<_>, Vec<_>) = texts("warnings").into_iter().partition(|w| of_settings.contains(w));
+        assert_eq!(repeated.len(), of_settings.len(), "each is among the warnings: {result}");
+        (repeated, found)
+    };
+    let mut s = session(1);
+    let bitmap = json!({"asBitmap": true, "bitmapResolution": 300, "standard": "x4"});
+    let settings = [json!({"colorMode": "gray"}), json!({"colorMode": "rgb"}), json!({"colorMode": "cmyk"}), bitmap.clone()];
+    for params in settings.iter().chain([&json!({"sendData": "proxy", "dryRun": true})]) {
+        let (repeated, found) = warned(&mut s, params);
+        assert!(!repeated.is_empty() && found.is_empty(), "{params}: {repeated:?}, {found:?}");
+    }
+    assert_eq!(warned(&mut s, &json!({})), (Vec::new(), Vec::new()));
+
+    let frame = place_red(&mut s, 60);
+    s.execute("object.dropShadow", &json!({"ids": [frame], "on": true, "distance": 4, "size": 3})).unwrap();
+    let has = |warnings: &[String], text: &str| warnings.iter().any(|w| w.contains(text));
+    let (repeated, found) = warned(&mut s, &json!({}));
+    assert!(repeated.is_empty() && has(&found, "soft effects"), "{repeated:?}, {found:?}");
+    let (repeated, _) = warned(&mut s, &json!({"sendData": "none", "flatten": "medium"}));
+    assert!(has(&repeated, "replaced by frames") && has(&repeated, "transparency flattened"), "{repeated:?}");
+    s.edit(|d, _| {
+        let page = &mut Arc::make_mut(&mut d.spreads[0]).pages[0];
+        (page.width, page.height) = (5000.0, 100.0);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    let (repeated, found) = warned(&mut s, &bitmap);
+    assert!(has(&repeated, "printed as pictures") && has(&found, "page 1 printed at"), "{repeated:?}, {found:?}");
+}
+
 #[test]
 fn the_summary_says_what_send_data_leaves_out() {
     let mut s = session(1);

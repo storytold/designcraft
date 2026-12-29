@@ -410,7 +410,10 @@ fn finish(app: &mut DesignApp, d: Dialog, params: &Value, result: Result<Value, 
     if let Some(printer) = params["printer"].as_str() {
         app.ui.print_printer = printer.to_owned();
     }
-    let mut notes: Vec<String> = r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    // What only follows from the settings is in the Summary, before the job.
+    let of_settings = r["settingWarnings"].as_array().map_or(&[][..], Vec::as_slice);
+    let warnings = r["warnings"].as_array().into_iter().flatten().filter(|warning| !of_settings.contains(warning));
+    let mut notes: Vec<String> = warnings.filter_map(Value::as_str).map(str::to_owned).collect();
     // The job is on its way: what couldn't be kept is said beside it.
     notes.extend(settings::store(app, &d, params).err());
     let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));

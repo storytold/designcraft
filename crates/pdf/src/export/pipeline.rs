@@ -621,7 +621,7 @@ fn export_with_form_fields(
         }
     }
     warnings.dedup();
-    Ok(ExportReport { bytes, pages: sheets.len(), warnings, subset_fallbacks })
+    Ok(ExportReport { bytes, pages: sheets.len(), warnings, of_settings: Vec::new(), subset_fallbacks })
 }
 
 /// Each sheet's name and the names of the graphics placed on it, for PDF/X-1a's errors.

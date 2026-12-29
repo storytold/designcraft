@@ -342,6 +342,8 @@ pub struct ExportReport {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub warnings: Vec<String>,
+    /// Those of [`Self::warnings`] that only say what a setting of the export did.
+    pub of_settings: Vec<String>,
     /// The fonts [`PdfOptions::font_subset_percent`] asked to embed whole that kept their subset:
     /// their licence, a collection, a variable font or colour glyphs don't allow it.
     pub subset_fallbacks: Vec<String>,

@@ -1151,6 +1151,17 @@ fn a_sent_job_stores_and_reports_and_a_failed_one_does_neither() {
     crate::dialogs::open_print(&mut app);
     finish(&mut app, Ok(sent(&json!({})))).unwrap();
     assert!(app.ui.dialog.is_none(), "nothing to report, nothing in the way");
+
+    // What only follows from the settings stays in the Summary.
+    let of_settings = json!({"warnings": ["Colors are converted twice", "Page 1 is coarser"], "settingWarnings": ["Colors are converted twice"]});
+    crate::dialogs::open_print(&mut app);
+    finish(&mut app, Ok(sent(&of_settings))).unwrap();
+    let alert = app.ui.dialog.take().expect("the page that came out otherwise shows");
+    assert_eq!(alert.s("message"), "Page 1 is coarser");
+    assert!(!app.ui.status_announce.take().unwrap().contains("twice"));
+    crate::dialogs::open_print(&mut app);
+    finish(&mut app, Ok(sent(&json!({"warnings": ["Colors are converted twice"], "settingWarnings": ["Colors are converted twice"]})))).unwrap();
+    assert!(app.ui.dialog.is_none(), "no alert for the settings alone");
 }
 
 /// A printer or a layout may be named like one of our words: the Summary leaves names as they are.

@@ -419,7 +419,9 @@ pub(crate) fn print_pdf(
     if let Some((_, n, _)) = &flattened
         && *n > 0
     {
-        r.warnings.push(format!("transparency flattened: {n} region(s) rasterised"));
+        let flattened = format!("transparency flattened: {n} region(s) rasterised");
+        r.of_settings.push(flattened.clone());
+        r.warnings.push(flattened);
     }
     Ok(r)
 }

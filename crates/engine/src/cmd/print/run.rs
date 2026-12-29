@@ -103,7 +103,10 @@ pub(super) fn print_with_backend(
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let mut out = Value::Null;
     let (mut total_pages, mut total_bytes) = (0usize, 0usize);
-    let (mut titles, mut warnings) = (Vec::new(), colors.warnings().into_iter().map(str::to_owned).collect::<Vec<_>>());
+    let (mut titles, mut warnings) = (Vec::new(), Warnings::default());
+    for warning in colors.warnings() {
+        warnings.of_setting(warning);
+    }
     // Every job's PDF first, so a failing one sends nothing.
     let mut ready = Vec::new();
     let mut replaced = 0;
@@ -147,8 +150,10 @@ pub(super) fn print_with_backend(
         total_pages += pdf.pages;
         total_bytes += pdf.bytes.len();
         for w in pdf.warnings {
-            if !warnings.contains(&w) {
-                warnings.push(w);
+            if pdf.of_settings.contains(&w) {
+                warnings.of_setting(w);
+            } else {
+                warnings.found(w);
             }
         }
         out = json!({"printer": job.printer, "copies": job.copies, "command": command});
@@ -171,29 +176,63 @@ pub(super) fn print_with_backend(
         }
     }
     if replaced > 0 {
-        warnings.push(format!("Graphics are replaced by frames: {replaced} graphics"));
+        warnings.of_setting(format!("Graphics are replaced by frames: {replaced} graphics"));
     }
-    if dry && send != SendData::None {
-        warnings.extend(send.warning().map(str::to_owned));
+    if dry
+        && send != SendData::None
+        && let Some(warning) = send.warning()
+    {
+        warnings.of_setting(warning);
     }
     if bitmap.is_some() {
         let spots = if base_job.grayscale { "grey" } else { "RGB" };
-        warnings.push(format!("Print as Bitmap: pages are printed as pictures; text is not selectable and spot colours are {spots}"));
+        warnings.of_setting(format!("Print as Bitmap: pages are printed as pictures; text is not selectable and spot colours are {spots}"));
         if opts.standard != designcraft_pdf::Standard::None {
-            warnings.push("Print as Bitmap: the printed pages don't keep the PDF standard".into());
+            warnings.of_setting(bitmap::STANDARD_LOST);
         }
     }
-    warnings.extend(groups::size_warning(ready.iter().map(|(pdf, _)| pdf.len()).max().unwrap_or(0), ready.len()));
+    if let Some(warning) = groups::size_warning(ready.iter().map(|(pdf, _)| pdf.len()).max().unwrap_or(0), ready.len()) {
+        warnings.found(warning);
+    }
     out["graphics"] = json!({"sendData": send.id(), "replaced": replaced});
     out["fonts"] = json!({"mode": fonts.id(), "subsetFallbacks": subset_fallbacks});
     out["bitmap"] = bitmap.map_or(Value::Null, |dpi| json!({"dpi": dpi, "pages": bitmap_pages}));
     out["pages"] = json!(total_pages);
     out["bytes"] = json!(total_bytes);
-    out["warnings"] = json!(warnings);
+    out["warnings"] = json!(warnings.all);
+    out["settingWarnings"] = json!(warnings.of_settings);
     out["jobs"] = json!(titles);
     out["submissions"] = json!(submissions);
     out["colour"] = colors.describe(&s.doc()?.doc);
     Ok(export::with_skipped(out, skipped_hidden))
+}
+
+/// What a print warns of, each text once.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Warnings {
+    all: Vec<String>,
+    /// Those that only say what the job's settings do, or what they ask of the user. The settings themselves and the
+    /// Summary say it before the job; the others are about what came of it.
+    of_settings: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Warnings {
+    fn found(&mut self, warning: impl Into<String>) {
+        let warning = warning.into();
+        if !self.all.contains(&warning) {
+            self.all.push(warning);
+        }
+    }
+
+    fn of_setting(&mut self, warning: impl Into<String>) {
+        let warning = warning.into();
+        if !self.of_settings.contains(&warning) {
+            self.of_settings.push(warning.clone());
+        }
+        self.found(warning);
+    }
 }
 
 /// Jobs by title, with their 0-based pages (`None`: every page the parameters name).

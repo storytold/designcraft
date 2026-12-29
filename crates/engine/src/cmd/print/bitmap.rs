@@ -15,6 +15,9 @@ pub const BITMAP_RESOLUTIONS: RangeInclusive<f64> = 72.0..=1200.0;
 /// `bitmapResolution` when it isn't given.
 pub const DEFAULT_BITMAP_RESOLUTION: f64 = 300.0;
 
+/// The job warning for bitmap pages made from a PDF of a standard.
+pub(super) const STANDARD_LOST: &str = "Print as Bitmap: the printed pages don't keep the PDF standard";
+
 /// The resolution command `id`'s parameters ask pages to be printed as bitmaps at, `None` when
 /// they print as they are. The resolution is checked also where it has no effect.
 pub(crate) fn resolution(id: &str, p: &Value) -> Result<Option<f64>> {
