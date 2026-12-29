@@ -139,6 +139,132 @@ fn width_only_beside_a_drop_cap_follows_a_negative_left_indent() {
     assert!(pulled < plain - 10.0, "{pulled} vs {plain}");
 }
 
+/// Types `LONG` into a new auto-size frame and gives its text a footnote after the first word.
+fn frame_with_footnote(s: &mut Session, opts: Value) -> (ItemId, StoryId) {
+    let (id, sid) = frame(s, [36.0, 36.0, 236.0, 111.0], opts);
+    s.execute("text.insert", &json!({"text": LONG})).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 10, "focus": 10})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "The note under the text."})).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    (id, sid)
+}
+
+/// Whether the story's only frame, `shorter` than it is, holds all its text with the footnotes below it.
+fn holds_all(s: &Session, sid: StoryId, shorter: f64) -> bool {
+    let d = &s.doc().unwrap().doc;
+    let mut specs = designcraft_compose::frame_specs(d, sid);
+    specs[0].area.y1 -= shorter;
+    let cs = designcraft_compose::compose(d, d.story(sid).unwrap(), &specs, &Default::default());
+    let (ft, options) = (&cs.frames[0], &d.footnote_options);
+    let above = |l: &designcraft_compose::Line| {
+        let mut notes = ft.notes.iter().filter(|n| options.span_columns || n.column == l.column);
+        notes.all(|n| l.baseline + l.descent + options.space_before <= n.rect.y0 + 0.02)
+    };
+    !cs.is_overset() && ft.notes.len() == d.story(sid).unwrap().notes.len() && ft.lines.iter().all(above)
+}
+
+#[track_caller]
+fn assert_fits_exactly(s: &Session, sid: StoryId, case: &Value) {
+    assert!(holds_all(s, sid, 0.0), "{case}: the frame is too small");
+    assert!(!holds_all(s, sid, 0.1), "{case}: the frame is taller than its text and footnotes");
+}
+
+#[test]
+fn a_frame_grows_and_shrinks_with_its_footnotes() {
+    for size in ["heightOnly", "heightAndWidth"] {
+        for columns in [1, 2, 3] {
+            for (span, align) in [(false, "top"), (true, "top"), (false, "center"), (false, "bottom"), (true, "justify")] {
+                let case = json!({
+                    "autoSize": size, "columns": columns, "gutter": 12.0, "inset": [4.0, 4.0, 4.0, 4.0], "verticalJustification": align
+                });
+                let mut s = session();
+                s.execute("footnote.options", &json!({"spanColumns": span, "spaceBefore": 9.0})).unwrap();
+                let (id, sid) = frame_with_footnote(&mut s, case.clone());
+                assert_fits_exactly(&s, sid, &case);
+                let one_note = bounds(&s, id).height();
+
+                s.execute("text.insert", &json!({"text": format!("{LONG}\n{LONG}\n")})).unwrap();
+                s.execute("footnote.insert", &json!({"text": "A second note."})).unwrap();
+                assert_fits_exactly(&s, sid, &case);
+                assert!(bounds(&s, id).height() > one_note, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn one_line_keeps_clear_of_its_footnote() {
+    for columns in [1, 2] {
+        for text in ["One line", "One line\nand another"] {
+            let case = json!({"autoSize": "heightOnly", "columns": columns});
+            let mut s = session();
+            let (_, sid) = frame(&mut s, [36.0, 36.0, 236.0, 111.0], case.clone());
+            s.execute("text.insert", &json!({"text": text})).unwrap();
+            s.execute("footnote.insert", &json!({"text": "The note."})).unwrap();
+            assert_fits_exactly(&s, sid, &json!([case, text]));
+        }
+    }
+}
+
+#[test]
+fn keeping_proportions_leaves_room_for_footnotes() {
+    let mut s = session();
+    let (id, sid) = frame_with_footnote(&mut s, json!({"autoSize": "heightAndWidthProportionally"}));
+    assert!(holds_all(&s, sid, 0.0));
+    let b = bounds(&s, id);
+    assert!((b.width() / b.height() - 200.0 / 75.0).abs() < 1e-3, "{b:?}");
+}
+
+/// The alignment moves the lines in a tall frame, not the height they need.
+#[test]
+fn every_vertical_justification_gives_the_same_height() {
+    let height = |align: &str| {
+        let mut s = session();
+        let (id, _) = frame(&mut s, [36.0, 36.0, 186.0, 56.0], json!({"autoSize": "heightOnly", "verticalJustification": align}));
+        s.execute("text.insert", &json!({"text": LONG})).unwrap();
+        bounds(&s, id).height()
+    };
+    let top = height("top");
+    assert!(top < 200.0, "{top}");
+    for align in ["center", "bottom", "justify"] {
+        assert!((height(align) - top).abs() < 0.05, "{align}: {} vs {top}", height(align));
+    }
+}
+
+#[test]
+fn a_column_break_leaves_room_for_the_footnotes_of_each_column() {
+    for (first, second) in [(LONG, "Short."), ("Short.", LONG)] {
+        let mut s = session();
+        let (id, sid) = frame(&mut s, [36.0, 36.0, 336.0, 111.0], json!({"autoSize": "heightOnly", "columns": 2}));
+        s.execute("text.insert", &json!({"text": first})).unwrap();
+        s.execute("footnote.insert", &json!({"text": "The first column's note."})).unwrap();
+        let end = first.len() + designcraft_doc::FOOTNOTE_REF.len_utf8();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": end, "focus": end})).unwrap();
+        s.execute("text.insert", &json!({"text": format!("{}{second}", designcraft_doc::COLUMN_BREAK)})).unwrap();
+        let cs = designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default());
+        assert_eq!(cs.frame(id).unwrap().lines.last().unwrap().column, 1, "the second text starts the second column");
+        assert_fits_exactly(&s, sid, &json!([first, second]));
+    }
+}
+
+#[test]
+fn a_new_footnote_option_resizes_only_frames_with_footnotes() {
+    let mut s = session();
+    let opts = json!({"autoSize": "heightOnly"});
+    let (noted, noted_story) = frame_with_footnote(&mut s, opts.clone());
+    let (plain, _) = frame(&mut s, [300.0, 36.0, 450.0, 56.0], opts.clone());
+    s.execute("text.insert", &json!({"text": LONG})).unwrap();
+    let (noted_before, plain_before) = (bounds(&s, noted), bounds(&s, plain));
+
+    let space = s.doc().unwrap().doc.footnote_options.space_before;
+    s.execute("footnote.options", &json!({"spaceBefore": space + 20.0})).unwrap();
+    assert!((bounds(&s, noted).height() - noted_before.height() - 20.0).abs() < 0.05, "{:?} from {noted_before:?}", bounds(&s, noted));
+    assert_eq!(bounds(&s, plain), plain_before);
+    assert_fits_exactly(&s, noted_story, &opts);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(bounds(&s, noted), noted_before);
+}
+
 #[test]
 fn minimum_height_is_respected() {
     let mut s = session();

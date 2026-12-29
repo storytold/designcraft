@@ -11,8 +11,8 @@
 
 use std::sync::Arc;
 
-use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, compose, frame_specs};
-use designcraft_doc::{AutoSize, Document, Item, ItemId, StoryId};
+use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, FrameText, compose, frame_specs};
+use designcraft_doc::{AutoSize, Document, FootnoteOptions, Item, ItemId, StoryId, VerticalJustification};
 use designcraft_geom::{Affine, Rect, shapes};
 
 /// Auto-size reference points, row-major from top-left (`TextFrameOptions::auto_size_ref`).
@@ -79,6 +79,7 @@ pub fn candidates(d: &Document, before: Option<&Document>) -> Vec<(ItemId, Story
     }
     let Some(b) = before else { return all };
     let styles_same = Arc::ptr_eq(&d.styles, &b.styles);
+    let note_options_same = d.footnote_options == b.footnote_options;
     all.retain(|(fid, sid)| {
         let story_same = match (d.stories.get(sid), b.stories.get(sid)) {
             (Some(x), Some(y)) => Arc::ptr_eq(x, y),
@@ -90,17 +91,36 @@ pub fn candidates(d: &Document, before: Option<&Document>) -> Vec<(ItemId, Story
             _ => false,
         };
         let frames_same = same(fid) && d.stories.get(sid).is_some_and(|st| st.frames.iter().all(same));
-        !(styles_same && story_same && frames_same)
+        let notes_same = note_options_same || d.stories.get(sid).is_some_and(|st| st.notes.is_empty());
+        !(styles_same && notes_same && story_same && frames_same)
     });
     all
 }
 
-/// What one composition of the frame says: the text height from the area top, the width the
-/// longest line needs, and whether all of the story fits.
+/// What one composition of the frame says: the height of the text and its footnotes, the width the
+/// longest line needs, and whether all of the story fits with its footnotes below it.
 struct Measure {
     height: f64,
     width: f64,
     fits: bool,
+}
+
+/// Heights of each column's text and of the footnotes below it, with the space above the first one.
+fn column_heights<'a>(ft: &'a FrameText, area: Rect, notes: &'a FootnoteOptions) -> impl Iterator<Item = (f64, f64)> + 'a {
+    (0..ft.columns.len().max(1) as u32).map(move |c| {
+        let lines = ft.lines.iter().filter(|l| l.column == c);
+        let footnotes = ft.notes.iter().filter(|n| notes.span_columns || n.column == c);
+        (
+            lines.map(|l| l.baseline + l.descent - area.y0).fold(0.0, f64::max),
+            footnotes.map(|n| area.y1 - n.rect.y0 + notes.space_before).fold(0.0, f64::max),
+        )
+    })
+}
+
+/// Whether every column with footnotes holds its text above them: composition sets a column's first
+/// line even where its own footnotes leave no room for it.
+fn footnotes_clear_the_text(ft: &FrameText, area: Rect, notes: &FootnoteOptions) -> bool {
+    column_heights(ft, area, notes).all(|(text, footnotes)| footnotes == 0.0 || text + footnotes <= area.height() + EPS)
 }
 
 /// The frame's new inner bounds, if auto-size applies and they differ from the current ones.
@@ -133,6 +153,8 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         let a = s.area;
         let area = Rect::new(a.x0, a.y0, a.x0 + aw.clamp(0.0, MAX_SIDE), a.y0 + ah.clamp(0.0, MAX_SIDE));
         s.area = area;
+        // The other alignments move the lines down into the spare room.
+        s.opts.vertical_justification = VerticalJustification::Top;
         let cs: ComposedStory = compose(d, story, &specs, &ComposeOptions::default());
         let ft = cs.frame(fid)?;
         let width = ft
@@ -155,8 +177,9 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
             })
             .fold(0.0, f64::max);
         let width = columns as f64 * width + (columns - 1) as f64 * gutter;
-        let height = if ft.lines.is_empty() { 0.0 } else { ft.content_height };
-        Some(Measure { height, width, fits: cs.overset_at.is_none() })
+        let height = column_heights(ft, area, &d.footnote_options).map(|(text, footnotes)| text + footnotes).fold(0.0, f64::max);
+        let fits = cs.overset_at.is_none() && footnotes_clear_the_text(ft, area, &d.footnote_options);
+        Some(Measure { height, width, fits })
     };
     // Height of the text set `aw` wide (a multi-column frame by bisection: its text spreads over the
     // columns).
