@@ -122,7 +122,7 @@ impl DesignApp {
     /// panel closed) is committed, so it never swallows later edits' undo steps.
     pub(crate) fn settle_live_preview(&mut self) {
         if !std::mem::take(&mut self.live_preview.held) {
-            self.end_live_preview();
+            crate::canvas::hidden::unattended(self, Self::end_live_preview);
         }
     }
 }

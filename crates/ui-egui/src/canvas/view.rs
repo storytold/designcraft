@@ -458,6 +458,10 @@ pub fn page_box_go(app: &mut DesignApp, b: &PageBox, i: usize) {
 
 /// [`go_to_page`], leaving the parents first if they are shown.
 pub fn show_page(app: &mut DesignApp, abs: usize) {
+    hidden::action(app, "", |app| show_page_in_action(app, abs));
+}
+
+fn show_page_in_action(app: &mut DesignApp, abs: usize) {
     if hidden::stops(app, abs, Goal::Page) {
         return;
     }
@@ -585,13 +589,17 @@ pub fn step_page(app: &mut DesignApp, step: PageStep) -> Option<String> {
 
 /// Scroll so absolute page `abs` is centred (keeps zoom), and target it. A jump Go Back can return
 /// from. For a page on a hidden spread the view stays and the alert opens instead.
+///
+/// This and the other jumps are actions of their own ([`hidden::action`]) unless they are part of one.
 pub fn go_to_page(app: &mut DesignApp, abs: usize) {
-    if hidden::stops(app, abs, Goal::Page) {
-        return;
-    }
-    note_jump(app, false);
-    centre_page(app, abs);
-    note_jump(app, true);
+    hidden::action(app, "", |app| {
+        if hidden::stops(app, abs, Goal::Page) {
+            return;
+        }
+        note_jump(app, false);
+        centre_page(app, abs);
+        note_jump(app, true);
+    });
 }
 
 fn centre_page(app: &mut DesignApp, abs: usize) {
@@ -630,12 +638,14 @@ pub(super) fn centred_origin(view: &View, rect: Rect, c: Point) -> Point {
 /// the view from top to bottom, and from side to side when no part of it is in view across (keeps
 /// zoom). A jump Go Back can return from. On a hidden spread, as [`go_to_page`].
 pub fn go_to_spread_rect(app: &mut DesignApp, spread: SpreadRef, r: DRect) {
-    if hidden::stops_at_rect(app, spread, r) {
-        return;
-    }
-    note_jump(app, false);
-    centre_spread_rect(app, spread, r);
-    note_jump(app, true);
+    hidden::action(app, "", |app| {
+        if hidden::stops_at_rect(app, spread, r) {
+            return;
+        }
+        note_jump(app, false);
+        centre_spread_rect(app, spread, r);
+        note_jump(app, true);
+    });
 }
 
 fn centre_spread_rect(app: &mut DesignApp, spread: SpreadRef, r: DRect) {
@@ -749,6 +759,10 @@ pub fn can_go_through_history(app: &DesignApp, step: isize) -> bool {
 /// Layout ▸ Go Back (`step` < 0) or Go Forward: show the page viewed before or after this one, where
 /// the view was on it (zoom kept).
 pub fn go_through_history(app: &mut DesignApp, step: isize) {
+    hidden::action(app, "", |app| history_step(app, step));
+}
+
+fn history_step(app: &mut DesignApp, step: isize) {
     if !app.view().is_some_and(|v| v.fitted) {
         return;
     }
@@ -787,15 +801,17 @@ pub(super) fn present_fit(app: &mut DesignApp, rect: Rect, spread: Option<Spread
 /// Centre the spread `delta` spreads after (or before) the one in view (keeps zoom); stops at the
 /// first and last spread. Parent spreads while they are being edited.
 pub fn step_spread(app: &mut DesignApp, delta: isize) {
-    // At the first or last spread only the view moves, within the spread: no jump for Go Back.
-    let jump = spread_step(app, delta).is_some_and(|(cur, to)| cur != to);
-    if jump {
-        note_jump(app, false);
-    }
-    centre_spread(app, delta);
-    if jump {
-        note_jump(app, true);
-    }
+    hidden::action(app, "", |app| {
+        // At the first or last spread only the view moves, within the spread: no jump for Go Back.
+        let jump = spread_step(app, delta).is_some_and(|(cur, to)| cur != to);
+        if jump {
+            note_jump(app, false);
+        }
+        centre_spread(app, delta);
+        if jump {
+            note_jump(app, true);
+        }
+    });
 }
 
 /// The slot in view and the one `delta` spreads after (or before) it, stopping at the ends.

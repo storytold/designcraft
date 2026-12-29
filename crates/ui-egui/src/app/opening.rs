@@ -81,7 +81,8 @@ impl DesignApp {
         if self.opening.is_empty() {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        // Escape answers an open question about a hidden spread first.
+        if !self.hidden_spreads.alert_open() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             // Dropping them tells their workers to stop.
             self.opening.clear();
             self.status(crate::i18n::tr(&self.ui.language, "Opening cancelled"));
@@ -111,7 +112,9 @@ impl DesignApp {
                 Ok(read) => {
                     self.session.stage_open(read);
                     let roots = o.roots.clone();
-                    let _ = designcraft_engine::file_access::confine(roots.as_ref(), || self.open_named_file("file.open", params, o.name.clone()));
+                    let name = o.name.clone();
+                    let open = |app: &mut Self| app.open_named_file("file.open", params, name);
+                    let _ = designcraft_engine::file_access::confine(roots.as_ref(), || crate::canvas::hidden::unattended(self, open));
                 }
                 Err(e) => {
                     let alert = json!({"title": "Can't Open the File", "file": o.name, "message": e});

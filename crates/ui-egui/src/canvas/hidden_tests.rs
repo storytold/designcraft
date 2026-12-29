@@ -302,12 +302,10 @@ fn what_an_action_selected_on_a_hidden_spread_goes_with_the_alert() {
             let story = app.session.active().unwrap().doc.item(hidden).unwrap().text_frame().unwrap().story;
             app.run("links.goTo", json!({"story": story.0})).unwrap();
         }),
-        // As a Preflight row goes to its object.
         ("Preflight", |app, _, hidden| {
-            hidden::action(app, "", |app| {
-                app.run("selection.set", json!({"ids": [hidden.0]})).unwrap();
-                go_to_page(app, 3);
-            });
+            let (item, page) = (Some(hidden.0), Some(3));
+            let issue = designcraft_engine::cmd::preflight::Issue { severity: "warning", kind: "overset", message: String::new(), item, page };
+            crate::panels::properties::preflight_go_to(app, &issue);
         }),
         ("Go to Row", |app, row, _| {
             app.ui.dialog = Some(row.clone());
@@ -419,20 +417,21 @@ fn objects_out_of_sight_are_not_selected() {
     }
 }
 
+/// Runs engine command `id` as automation does.
+fn automate(h: &mut Harness<'_, DesignApp>, id: &str, params: Value) {
+    let (reply, _answers) = std::sync::mpsc::channel();
+    let request = crate::control::ControlRequest { method: "engine.execute".into(), params: json!({"id": id, "params": params}), reply, agent: None };
+    let ctx = h.ctx.clone();
+    crate::control::handle(h.state_mut(), &ctx, &request);
+    h.run_steps(2);
+}
+
 /// Automation can select on a hidden spread, and keeps that selection while it works elsewhere, until a person acts.
 #[test]
 fn automation_keeps_what_it_selected_on_a_hidden_spread_until_a_person_acts() {
     let mut h = with_hidden_spread(1);
     let unseen = ItemId(frame(h.state_mut(), 2, "unseen"));
     h.run_steps(2);
-    let automate = |h: &mut Harness<'_, DesignApp>, id: &str, params: Value| {
-        let (reply, _answers) = std::sync::mpsc::channel();
-        let request =
-            crate::control::ControlRequest { method: "engine.execute".into(), params: json!({"id": id, "params": params}), reply, agent: None };
-        let ctx = h.ctx.clone();
-        crate::control::handle(h.state_mut(), &ctx, &request);
-        h.run_steps(2);
-    };
     automate(&mut h, "selection.set", json!({"ids": [unseen.0]}));
     assert_eq!(selection(h.state()).items, [unseen]);
     automate(&mut h, "file.new", json!({}));
@@ -457,4 +456,158 @@ fn a_search_that_ends_on_a_hidden_spread_does_not_start_again() {
         hidden::cancel_alert(app);
     }
     assert_eq!(found, 2, "the two text frames on the hidden spread, once each");
+}
+
+fn find_next_object(app: &mut DesignApp) {
+    app.run("find.nextObject", json!({"kind": "text"})).unwrap();
+    assert!(app.hidden_spreads.alert_open());
+}
+
+/// A jump while the alert asks about an earlier one is another action: that alert closes as with Cancel, and the new one, if
+/// the jump needs one, is about its own page.
+#[test]
+fn a_second_jump_asks_about_its_own_page() {
+    type Jump = (&'static str, fn(&mut DesignApp, usize));
+    let jumps: [Jump; 6] = [
+        ("Pages panel, bookmark", go_to_page),
+        ("page box", |app, abs| {
+            let entries = page_box(app).unwrap();
+            page_box_go(app, &entries, abs);
+        }),
+        ("Go to Page", |app, abs| {
+            app.ui.dialog = Some(crate::dialogs::Dialog::new("goToPage", json!({"page": (abs + 1).to_string()})));
+            crate::dialogs::confirm(app).unwrap();
+        }),
+        ("view.goToPage", |app, abs| drop(app.run("view.goToPage", json!({"page": abs + 1})).unwrap())),
+        ("a place on a spread", |app, abs| {
+            let (si, page) = page_bounds(app, abs);
+            go_to_spread_rect(app, SpreadRef::Doc(si), page);
+        }),
+        ("Margins and Columns", |app, abs| {
+            let doc = app.session.active().unwrap().doc.clone();
+            let (si, page) = doc.page_loc(abs).unwrap();
+            crate::panels::properties::margins_and_columns(app, &doc, SpreadRef::Doc(si), page);
+        }),
+    ];
+    for (jump, go) in jumps {
+        let Scene { mut h, .. } = scene();
+        let app = h.state_mut();
+        app.run("layout.spreadVisibility", json!({"spreads": [3], "hidden": true})).unwrap();
+        let before = selection(app);
+        find_next_object(app);
+        go(app, 5);
+        assert!(app.hidden_spreads.alert_open() && app.ui.dialog.is_none(), "{jump}");
+        assert_eq!(selection(app), before, "{jump}: the first one is cancelled");
+        answer(&mut h, "Unhide Spread");
+        assert_eq!((is_hidden(h.state(), 2), is_hidden(h.state(), 3)), (true, false), "{jump}: the spread of the second page");
+        assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(3)), "{jump}");
+
+        let app = h.state_mut();
+        find_next_object(app);
+        go(app, 7);
+        assert!(!app.hidden_spreads.alert_open(), "{jump}: a page in sight needs no alert");
+        assert_eq!((selection(app), current_page(app)), (before, Some(7)), "{jump}");
+        assert_eq!(app.ui.dialog.is_some(), jump == "Margins and Columns", "{jump}");
+    }
+
+    let Scene { mut h, .. } = scene();
+    let app = h.state_mut();
+    let before = selection(app);
+    find_next_object(app);
+    step_spread(app, 1);
+    assert!(!app.hidden_spreads.alert_open() && selection(app) == before, "a step");
+    app.run("layout.parents.edit", json!({"on": true})).unwrap();
+    go_to_page(app, 3);
+    assert!(app.hidden_spreads.alert_open());
+    let doc = app.session.active().unwrap().doc.clone();
+    crate::panels::properties::margins_and_columns(app, &doc, SpreadRef::Parent(0), 0);
+    assert!(!app.hidden_spreads.alert_open() && app.ui.dialog.is_some(), "Margins and Columns for a parent");
+}
+
+/// Has the window save document `index` as if the save had waited for its linked files.
+fn save_later(h: &mut Harness<'_, DesignApp>, index: usize, dir: &std::path::Path) {
+    let app = h.state_mut();
+    let uid = app.session.documents()[index].uid;
+    let path = dir.join(format!("{uid}.designcraft"));
+    let to = path.to_string_lossy().into_owned();
+    let save = move |app: &mut DesignApp| app.run("file.saveAs", json!({"path": to}));
+    app.waiting_save = Some(crate::WaitingSave { uid, roots: None, save: Box::new(save) });
+    h.run_steps(3);
+    assert!(h.state().waiting_save.is_none() && path.exists());
+    std::fs::remove_file(path).unwrap();
+}
+
+/// No person acts when the window finishes something it was asked for earlier.
+#[test]
+fn what_the_window_finishes_by_itself_leaves_the_alert_and_what_automation_selected() {
+    type Work = (&'static str, fn(&mut Harness<'_, DesignApp>, &std::path::Path));
+    let works: [Work; 4] = [
+        ("a save", |h, dir| save_later(h, 0, dir)),
+        ("a save of another document", |h, dir| save_later(h, 1, dir)),
+        ("links found", |h, dir| {
+            let found = vec![(designcraft_doc::AssetId(1), dir.join("none.png"))];
+            let search = designcraft_engine::cmd::MissingSearch { found, ..Default::default() };
+            let ctx = h.ctx.clone();
+            h.state_mut().relink_found(&search, &ctx, &None);
+        }),
+        ("a preview let go", |h, _| {
+            h.state_mut().live_preview = crate::LivePreview { open: true, held: false };
+            h.run_steps(2);
+            assert!(!h.state().live_preview_open());
+        }),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (work, finish) in works {
+        for automated in [false, true] {
+            let case = format!("{work}, automated {automated}");
+            let Scene { mut h, shape, hidden, .. } = scene();
+            h.state_mut().run("file.new", json!({})).unwrap();
+            h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+            h.run_steps(2);
+            if automated {
+                automate(&mut h, "selection.set", json!({"ids": [hidden.0]}));
+            } else {
+                find_next_object(h.state_mut());
+            }
+            let made = selection(h.state());
+            assert_eq!(made.items, [hidden], "{case}");
+            finish(&mut h, dir.path());
+            h.run_steps(3);
+            assert_eq!((selection(h.state()), h.state().hidden_spreads.alert_open()), (made, !automated), "{case}");
+            if !automated {
+                answer(&mut h, "Cancel");
+                assert_eq!(selection(h.state()).items, [shape], "{case}: Cancel gives the selection back");
+            }
+        }
+    }
+
+    let Scene { mut h, hidden, .. } = scene();
+    hidden::unattended(h.state_mut(), |app| app.run("selection.set", json!({"ids": [hidden.0]}))).unwrap();
+    assert!(selection(h.state()).items.is_empty(), "what it selects itself out of sight");
+}
+
+/// The first pane doesn't show hidden spreads and the second does: what a search found there is in sight.
+#[test]
+fn cancel_keeps_what_the_other_pane_shows() {
+    for end in ["Cancel", "another document"] {
+        let Scene { mut h, hidden, .. } = scene();
+        h.state_mut().split = true;
+        h.run_steps(3);
+        h.state_mut().focus_pane = 1;
+        h.run_steps(2);
+        h.state_mut().run("view.showHiddenSpreads", json!({"show": true})).unwrap();
+        h.state_mut().focus_pane = 0;
+        h.run_steps(2);
+        assert!(!shows_hidden_spreads(h.state()));
+        find_next_object(h.state_mut());
+        if end == "Cancel" {
+            answer(&mut h, end);
+        } else {
+            h.state_mut().run("file.new", json!({})).unwrap();
+            h.run_steps(3);
+            h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+        }
+        assert!(!h.state().hidden_spreads.alert_open(), "{end}");
+        assert_eq!(selection(h.state()).items, [hidden], "{end}");
+    }
 }
