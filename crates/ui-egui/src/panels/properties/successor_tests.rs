@@ -1250,6 +1250,17 @@ fn properties_text_wrap_shows_and_sets_the_offsets() {
     let mut h = panel(app);
     // The offsets are behind Text Wrap's •••.
     press_more_below(&mut h, "Text Wrap");
+    // The Invert checkbox has an accessible name even when its visible label is missing. Check the painted label too.
+    let (top, bottom) = (h.get_by_label("Text Wrap").rect().bottom(), h.get_by_label("Quick Actions").rect().top());
+    let label_visible = h.output().shapes.iter().any(|s| {
+        let egui::Shape::Text(text) = &s.shape else { return false };
+        let bounds = text.visual_bounding_rect();
+        let y = bounds.center().y;
+        // Painted inside its clip rectangle, allowing 1 px of glyph overshoot.
+        let shown = s.clip_rect.expand(1.0).contains_rect(bounds);
+        text.galley.job.text == "Invert" && !text.galley.elided && y > top && y < bottom && shown
+    });
+    assert!(label_visible, "the Invert label is visible in Text Wrap");
     // The fields between the Text Wrap heading and Quick Actions: Top, Left, Bottom, Right.
     let fields = |h: &Harness<'_, DesignApp>| {
         let (top, bottom) = (h.get_by_label("Text Wrap").rect().bottom(), h.get_by_label("Quick Actions").rect().top());
