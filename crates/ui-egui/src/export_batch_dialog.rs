@@ -675,6 +675,7 @@ fn export_files(app: &mut DesignApp, d: &Dialog, job: ExportJob, dir: Option<Str
     app.ui.status = done.clone();
     // Each warning already names its file; the count stays in front of them.
     app.show_warnings("Export Warnings", &done, &r);
+    app.status(app.with_hidden_note(&app.ui.status, &r));
     Ok(r)
 }
 

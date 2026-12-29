@@ -164,7 +164,7 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
         // With every copy and copied anchor given its id, copied button actions act on the copies of what they name.
         super::super::object::retarget_buttons_of_copies(d, &src, &ids, &stories, &anchors);
         // The hyperlinks of copied objects and copied text get copies too.
-        super::super::object::copy_hyperlinks(d, &src, &ids, &stories, super::super::object::CopyFrom::SameDocument);
+        super::super::object::copy_hyperlinks(d, &src, &ids, &stories, &anchors, super::super::object::CopyFrom::SameDocument);
         // A page, document or parent, hides a parent item's copy where it hides the parent item, and its ruler guides on
         // the layer get copies on the new layer.
         let hidden = |pg: &designcraft_doc::Page| -> Vec<ItemId> { pg.overridden.iter().filter_map(|o| ids.get(o).copied()).collect() };
@@ -761,6 +761,14 @@ mod layer_tests {
                 Ok(a)
             })
             .unwrap();
+        s.edit(|d, _| {
+            let id = d.alloc();
+            let source = designcraft_doc::HyperlinkSource::Item { id: designcraft_doc::ItemId(f) };
+            let dest = designcraft_doc::HyperlinkDest::Anchor(anchor);
+            d.hyperlinks.push(designcraft_doc::Hyperlink { id, name: "Heading".into(), source, dest, visible: true });
+            Ok(json!({}))
+        })
+        .unwrap();
         let copy = s.execute("layer.duplicate", &json!({"id": base})).unwrap()["id"].as_u64().unwrap();
         let d = &s.doc().unwrap().doc;
         let copied = on_layer(d, copy)[0].text_frame().unwrap().story;
@@ -770,6 +778,9 @@ mod layer_tests {
         assert_eq!(st.anchors[0].name, orig.anchors[0].name);
         assert_eq!(st.xrefs[0].target, st.anchors[0].id, "the copied cross-reference points at the copied paragraph");
         assert_eq!(d.find_anchor(st.anchors[0].id).map(|a| a.0), Some(copied));
+        let dests: Vec<_> = d.hyperlinks.iter().map(|h| h.dest.clone()).collect();
+        let expected = [anchor, st.anchors[0].id].map(designcraft_doc::HyperlinkDest::Anchor);
+        assert_eq!(dests, expected, "the copied link points at the copied anchor");
     }
 
     #[test]

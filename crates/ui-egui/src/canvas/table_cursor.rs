@@ -4,7 +4,7 @@
 //! under the view centre. Each runs one `table.insert {rect, spread, …}`. Esc, a tool change,
 //! another document or a second Create Table disarms it without an edit.
 
-use super::{CanvasLayout, DesignApp, Point, Pos2, Rect, Stroke, Tokens, Xf, json, pos2, vec2};
+use super::{DesignApp, Point, Pos2, Rect, Stroke, Tokens, Xf, json, pos2, vec2};
 use designcraft_doc::SpreadRef;
 use serde_json::Value;
 
@@ -93,7 +93,7 @@ pub(super) fn handle(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respon
         && pressed
         && resp.hovered()
         && let Some(o) = origin.filter(|o| in_view(*o))
-        && let Some((spread, at)) = app.session.active().and_then(|st| CanvasLayout::new(&st.doc, st.editing_parents).spread_at(xf.to_canvas(o)))
+        && let Some((spread, at)) = app.session.active().and_then(|st| st.canvas_layout().spread_at(xf.to_canvas(o)))
     {
         tc.drag = Some((app.pane, spread, at, o));
     }
@@ -136,7 +136,7 @@ fn place(app: &mut DesignApp, spread: SpreadRef, r: [f64; 4], params: &Value) {
 /// canvas) if it is over a page, else the top-left margin corner of the page under the view centre.
 fn keyboard_point(app: &DesignApp, xf: &Xf, pointer: Option<Pos2>) -> Option<(SpreadRef, Point)> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     if let Some(c) = pointer.map(|p| xf.to_canvas(p))
         && let Some((spread, _)) = layout.page_at(&st.doc, c)
     {
@@ -170,19 +170,20 @@ pub(super) fn gesture_release(events: &[egui::Event], held: bool, released: bool
 /// Where the press that started at point `a` of `spread` shows on screen now.
 fn start_on_screen(app: &DesignApp, xf: &Xf, (spread, a): (SpreadRef, Point)) -> Option<Pos2> {
     let st = app.session.active()?;
-    Some(xf.to_screen(CanvasLayout::new(&st.doc, st.editing_parents).to_canvas(spread, a)))
+    Some(xf.to_screen(st.canvas_layout().slot(spread)?.to_canvas(a)))
 }
 
 /// The frame a press from point `a` of `spread` to `end` (screen) asks for, in that spread's coordinates: the dragged
 /// rectangle, or for a click a table of the default size with its top left at the click.
 fn spread_rect(app: &DesignApp, xf: &Xf, (spread, a): (SpreadRef, Point), end: Pos2, params: &Value) -> Option<[f64; 4]> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
-    let start = xf.to_screen(layout.to_canvas(spread, a));
+    let layout = st.canvas_layout();
+    let slot = layout.slot(spread)?;
+    let start = xf.to_screen(slot.to_canvas(a));
     if (end - start).length() < CLICK_PX {
         return Some(click_rect(&st.doc, a, params));
     }
-    let b = layout.to_spread(spread, xf.to_canvas(end));
+    let b = slot.to_spread(xf.to_canvas(end));
     Some([a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
 }
 

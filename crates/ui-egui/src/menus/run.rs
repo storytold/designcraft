@@ -69,7 +69,7 @@ fn toggle_tabs_panel(app: &mut DesignApp) {
             let _ = crate::panel_docking::command(app, "window.panel.dock", &json!({"panel": "tabs"}));
         }
     } else {
-        let at = app.canvas_rect.map_or(egui::pos2(300.0, 140.0), |r| r.min + egui::vec2(80.0, 60.0));
+        let at = app.main_canvas_rect().map_or(egui::pos2(300.0, 140.0), |r| r.min + egui::vec2(80.0, 60.0));
         let _ = crate::panel_docking::command(app, "window.panel.float", &json!({"panel": "tabs", "x": at.x, "y": at.y}));
         app.ui.tabs_panel.snap_request = 2;
     }
@@ -698,8 +698,13 @@ fn open_layout_options(app: &mut DesignApp, id: &str) -> Result<Value, String> {
         let Some(target) = target else { return Err("the document has no parents".into()) };
         crate::panels::pages::open_parent_options(app, &doc, target);
     } else {
+        let page = match crate::canvas::current_page(app) {
+            Some(page) => page,
+            None if !st.editing_parents => 0,
+            None => return Err("select a document page".into()),
+        };
         let layouts = doc.layouts();
-        let k = crate::panels::pages::layout_index(&layouts, crate::canvas::current_page(app).unwrap_or(0));
+        let k = crate::panels::pages::layout_index(&layouts, page);
         crate::panels::pages::open_layout_options(app, &doc, &layouts, k);
     }
     Ok(Value::Null)
@@ -1265,7 +1270,8 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "view.rotateSpread" => {
-            // Turns the spread in the middle of the view (InDesign's Rotate Spread).
+            // Turns the current spread: the targeted page's, else the one in the middle of the view (InDesign's Rotate
+            // Spread).
             let angle = p.get("angle").and_then(Value::as_i64).unwrap_or(90);
             let Some(st) = app.session.active() else { return Some(Err("no document".into())) };
             let layout = st.canvas_layout();
@@ -1320,16 +1326,15 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.inkManager" => crate::ink_manager::open(app),
         "view.separations" => separations_view(app, p),
         "view.firstPage" | "view.previousPage" | "view.nextPage" | "view.lastPage" => {
-            let n = app.session.active().map_or(0, |d| d.doc.page_count());
-            if n > 0 {
-                let cur = crate::canvas::current_page(app).unwrap_or(0);
-                let to = match id {
-                    "view.firstPage" => 0,
-                    "view.previousPage" => cur.saturating_sub(1),
-                    "view.nextPage" => cur.saturating_add(1).min(n - 1),
-                    _ => n - 1,
-                };
-                crate::canvas::go_to_page(app, to);
+            use crate::canvas::PageStep;
+            let step = match id {
+                "view.firstPage" => PageStep::First,
+                "view.previousPage" => PageStep::Previous,
+                "view.nextPage" => PageStep::Next,
+                _ => PageStep::Last,
+            };
+            if let Some(reached) = crate::canvas::step_page(app, step) {
+                app.status_announced(reached);
             }
             Ok(Value::Null)
         }
@@ -1341,17 +1346,8 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             crate::canvas::step_spread(app, if id == "view.nextSpread" { 1 } else { -1 });
             Ok(Value::Null)
         }
-        "view.goToPage" => {
-            match p.get("page") {
-                Some(Value::Number(n)) => crate::canvas::go_to_page(app, (n.as_u64().unwrap_or(1) as usize).saturating_sub(1)),
-                Some(Value::String(s)) => match app.session.resolve_page(s) {
-                    Some(abs) => crate::canvas::go_to_page(app, abs),
-                    None => return Some(Err(format!("no page \"{s}\""))),
-                },
-                _ => app.ui.dialog = Some(crate::dialogs::Dialog::new("goToPage", json!({}))),
-            }
-            Ok(Value::Null)
-        }
+        "view.goToPage" => crate::canvas::hidden::go_to_page_command(app, p),
+        "view.showHiddenSpreads" => crate::canvas::hidden::show_hidden_spreads(app, p),
         "app.characterPanel"
         | "app.paragraphPanel"
         | "app.glyphsPanel"
@@ -1605,9 +1601,8 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     app.end_second_ime_viewport();
                 }
                 app.second_window = false;
-            } else {
-                app.switch_pane(0);
-                app.focus_pane = 0;
+            } else if !app.second_window {
+                close_second_pane(app);
             }
             Ok(json!(on))
         }
@@ -1620,8 +1615,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.second_window = on;
             app.split = false;
             if !app.second_window {
-                app.switch_pane(0);
-                app.focus_pane = 0;
+                close_second_pane(app);
             }
             Ok(json!(app.second_window))
         }
@@ -1946,9 +1940,29 @@ pub(crate) fn reset_built_in_workspace(ui: &mut crate::UiState) {
     defaults.apply_panels(ui);
 }
 
+/// The second pane is gone, so the first is the one commands act on. A Presentation of the second goes on in the first,
+/// and each pane gets its own view back.
+fn close_second_pane(app: &mut DesignApp) {
+    let presented = app.ui.screen_mode == ScreenMode::Presentation && app.focus_pane == 1;
+    // The window stays full screen meanwhile.
+    let window_commands = app.pending_window_commands.len();
+    let back = app.ui.presentation_return;
+    if presented {
+        set_screen_mode(app, back);
+    }
+    app.switch_pane(0);
+    app.focus_pane = 0;
+    if presented {
+        set_screen_mode(app, ScreenMode::Presentation);
+        app.pending_window_commands.truncate(window_commands);
+    }
+    crate::canvas::hidden::second_pane_closed(app);
+}
+
 /// Save by handing the serialized document to the host as a download (web).
 /// Switch screen modes; entering Presentation remembers the mode to return to.
 fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
+    let changes = app.ui.screen_mode != mode;
     let presenting = app.ui.screen_mode == ScreenMode::Presentation;
     if mode == ScreenMode::Presentation && !presenting {
         app.ui.presentation_return = app.ui.screen_mode;
@@ -1968,6 +1982,10 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         // view back as a jump from there: the spreads in between would otherwise have replaced the
         // place the view was at with the presentation's.
         let shown = app.ui.presentation_page.take().zip(crate::canvas::page_in_view(app)).filter(|_| app.view_key() == Some(k));
+        // The view moves to the layout with the hidden spreads it shows before it is replaced by the one
+        // that was kept in that layout.
+        app.ui.screen_mode = mode;
+        crate::canvas::hidden::presentation_ended(app, k);
         let h = app.page_history.entry(k).or_default();
         *h = app.ui.presentation_history.take().unwrap_or_default();
         if let Some(((from, at), (to, offset))) = shown {
@@ -1984,7 +2002,7 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
     if entering != presenting {
         app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
-    if app.ui.screen_mode != mode {
+    if changes {
         // A refresh can enlarge an earlier spread and push the later ones down: both panes' views
         // (and the one Presentation will give back) follow the spread they show.
         let before = app.session.active_mut().and_then(|st| st.refresh_pasteboards_shifting().map(|old| (st.uid, old)));
@@ -1992,7 +2010,10 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
             crate::canvas::keep_views_in_place(app, uid, &old);
         }
     }
+    crate::canvas::hidden::settle(app);
     app.ui.screen_mode = mode;
+    // Presentation leaves hidden spreads out: it starts at the next spread when one was in view.
+    crate::canvas::hidden::settle(app);
 }
 
 /// The scope a theme, mode or level pick without `scope` goes to: DesignCraft's own choice while it holds one, else
