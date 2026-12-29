@@ -20,6 +20,8 @@ mod graphics;
 pub(crate) mod host;
 mod marks_bleed;
 mod output;
+#[cfg(test)]
+mod parameter_tests;
 mod settings;
 mod setup;
 mod summary;
@@ -170,8 +172,34 @@ pub(crate) fn draft(app: &mut DesignApp, given: Value) -> Dialog {
     if given.contains_key("printer") {
         d.fields.insert(PRINTER_CHOSEN.into(), json!(true));
     }
+    // What names several settings, or one the draft has under another name, first: the others count over it.
+    for key in ["marks", "grayscale", "sequence"] {
+        if let Some(value) = given.remove(key) {
+            give(&mut d, key, value);
+        }
+    }
     d.fields.extend(given);
     d
+}
+
+/// Puts the field `key` a client gives into the draft. It counts over what the document stores, also where the stored
+/// setting is in other fields: `marks` for the three marks, `grayscale` for the color mode, and odd or even pages, which
+/// stored spreads have none of.
+pub(super) fn give(d: &mut Dialog, key: &str, value: Value) {
+    match key {
+        "marks" if value.is_boolean() => marks_bleed::drop_stored(d),
+        "sequence" if value == "odd" || value == "even" => general::drop_stored_spreads(d),
+        _ => {}
+    }
+    d.fields.insert(key.into(), value);
+    if key == "grayscale" {
+        color::adopt_grayscale(d);
+    }
+}
+
+/// The parameter `key` the draft stood for when the dialog opened: the stored setting, else the default.
+fn opened<'a>(d: &'a Dialog, key: &str) -> &'a Value {
+    d.fields.get(settings::OPENED).map_or(&Value::Null, |opened| &opened[key])
 }
 
 /// File › Print.
@@ -343,7 +371,7 @@ fn refuse(app: &mut DesignApp, mut d: Dialog, spec: Option<&SectionSpec>, why: S
 }
 
 /// The refusal `why` of a command without the words that name the command.
-fn plain(why: &str) -> &str {
+pub(super) fn plain(why: &str) -> &str {
     why.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(why, |(_, message)| message)
 }
 
@@ -413,7 +441,7 @@ fn finish(app: &mut DesignApp, d: Dialog, params: &Value, result: Result<Value, 
     let warnings = r["warnings"].as_array().into_iter().flatten().filter(|warning| !of_settings.contains(warning));
     let mut notes: Vec<String> = warnings.filter_map(Value::as_str).map(str::to_owned).collect();
     // The job is on its way: what couldn't be kept is said beside it.
-    notes.extend(settings::store(app, &d, params).err());
+    notes.extend(settings::store(app, &d, params).err().map(|why| plain(&why).to_owned()));
     let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
     let said = crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
         .replace("{count}", &r["pages"].to_string())

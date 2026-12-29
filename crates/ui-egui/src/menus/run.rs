@@ -32,7 +32,7 @@ pub(crate) fn with_save_extension(path: &str, ext: &str) -> String {
 /// refused, not dropped.
 fn print_booklet_route(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     const DIALOG: [&str; 5] = ["path", "type", "spaceBetween", "paper", "orientation"];
-    const PRINT: [&str; 9] = ["print", "printer", "copies", "collate", "duplex", "colorMode", "grayscale", "driverOptions", "dryRun"];
+    const PRINT: [&str; 10] = ["print", "printer", "copies", "collate", "duplex", "scaling", "colorMode", "grayscale", "driverOptions", "dryRun"];
     let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
     if let Some(k) = keys.iter().find(|k| !DIALOG.contains(k) && !PRINT.contains(k)) {
         return Err(format!("app.printBooklet: unknown option `{k}`"));

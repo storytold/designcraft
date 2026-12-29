@@ -299,6 +299,7 @@ impl Dialog {
             _ if self.id == print_dialog::ID && value.is_null() => {
                 self.fields.remove(key);
             }
+            _ if self.id == print_dialog::ID => print_dialog::give(self, key, value),
             _ => {
                 self.fields.insert(key.into(), value);
             }

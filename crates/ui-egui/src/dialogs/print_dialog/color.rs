@@ -44,13 +44,15 @@ fn mode(d: &Dialog) -> String {
     chosen(d, "colorMode", "unchanged")
 }
 
-/// The older `grayscale: true` a draft was given through the control channel becomes Composite Gray, so the
-/// Color row shows it and can change it.
+/// Turns the older `grayscale`, which the control channel may give, into the color mode, so the Color row shows it and
+/// can change it: true is Composite Gray, and false only takes gray away.
 pub(super) fn adopt_grayscale(d: &mut Dialog) {
-    if d.b("grayscale") {
-        d.fields.insert("colorMode".into(), json!("gray"));
-    }
-    d.fields.remove("grayscale");
+    let mode = match d.fields.remove("grayscale").and_then(|given| given.as_bool()) {
+        Some(true) => "gray",
+        Some(false) if mode(d) == "gray" => "unchanged",
+        _ => return,
+    };
+    d.fields.insert("colorMode".into(), json!(mode));
 }
 
 /// The mode the PDF standard rules out, with the reason as the pane says it.
@@ -101,7 +103,7 @@ pub(super) fn output_seed(d: &mut Dialog, params: &Value) {
 }
 
 pub(super) fn output_params(d: &Dialog, params: &mut Value) {
-    params["colorMode"] = if d.b("grayscale") { json!("gray") } else { print_choice(d, "colorMode", json!("unchanged")) };
+    params["colorMode"] = print_choice(d, "colorMode", json!("unchanged"));
     params["textAsBlack"] = json!(d.b("textAsBlack"));
     // A conversion stored with the document gives way to a mode that converts: they are one choice.
     if converts(d)

@@ -139,6 +139,13 @@ fn seed(d: &mut Dialog, p: &Value) {
     }
 }
 
+/// Takes away spreads that are on only because the document stores them.
+pub(super) fn drop_stored_spreads(d: &mut Dialog) {
+    if *super::opened(d, "spreads") == true {
+        d.fields.insert("spreads".into(), json!(false));
+    }
+}
+
 fn params(d: &Dialog, p: &mut Value) {
     let spreads = d.b("spreads");
     p["copies"] = json!(d.n("copies").unwrap_or(1.0).max(1.0) as u64);

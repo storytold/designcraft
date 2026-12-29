@@ -33,6 +33,16 @@ fn any_mark(d: &Dialog) -> bool {
     MARKS.iter().any(|(field, _)| d.b(field))
 }
 
+/// Takes the marks away while they are the ones the document stores. Marks chosen since then stay.
+pub(super) fn drop_stored(d: &mut Dialog) {
+    let stored = super::opened(d, "marks");
+    if MARKS.iter().all(|(field, member)| stored[*member] == d.b(field)) {
+        for (field, _) in MARKS {
+            d.fields.insert(field.into(), json!(false));
+        }
+    }
+}
+
 /// Turns a draft's `marks: true`, which the control channel may set, into the three marks, so the check boxes show what
 /// prints and unticking them holds.
 pub(super) fn expand_marks(d: &mut Dialog) {
