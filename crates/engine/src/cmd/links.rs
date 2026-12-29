@@ -435,9 +435,9 @@ pub fn refused(link: &str, document: Option<&Path>) -> Option<crate::io::Refused
 
 /// Whether an asset's linked file is gone ([`status_cached`] "missing" without reading the file). An
 /// asset can hold data while its file is missing: the document's preview of it. `document` is
-/// the document's file, which relative links are resolved against.
+/// the document's file, which relative links are resolved against. An embedded copy needs no file.
 pub fn link_missing(a: &designcraft_doc::Asset, document: Option<&Path>) -> bool {
-    let Some(link) = &a.link else { return false };
+    let Some(link) = a.link.as_ref().filter(|_| !embedded_copy(a)) else { return false };
     #[cfg(not(target_arch = "wasm32"))]
     {
         if a.storage == Storage::Linked {

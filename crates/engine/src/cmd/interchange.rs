@@ -472,6 +472,8 @@ fn import_within(
     resolve_pdf_crops(&mut document, &std::collections::HashMap::new());
     #[cfg(not(target_arch = "wasm32"))]
     resolve_packaged_links(&mut document, package);
+    #[cfg(not(target_arch = "wasm32"))]
+    keep_embedded_graphics(&mut document, package, previews);
     Ok(Within { document, warnings, story_ids, story_warnings, pending: pending.into_inner() })
 }
 
@@ -749,6 +751,29 @@ pub(crate) fn resolve_packaged_links(document: &mut Document, package: Option<&s
             .filter(|_| asset.auto_embedded)
             .map(|f| designcraft_doc::Fingerprint { size: f.size, mtime: super::links::UNVERIFIED_MTIME });
         std::sync::Arc::make_mut(asset).set_link(Some(path.to_string_lossy().into_owned()), kept);
+    }
+}
+
+/// Marks the graphics whose file is only in the package, not at their link, as embedded ones
+/// ([`super::links::embedded_copy`]): nothing is missing, and there is nothing to relink. A preview standing in for a
+/// missing file is no such graphic.
+#[cfg(not(target_arch = "wasm32"))]
+fn keep_embedded_graphics(
+    document: &mut Document,
+    package: Option<&std::path::Path>,
+    previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+) {
+    let has_file = |link: &str| crate::io::document_path(link, package).is_ok_and(|path| crate::io::is_file(&path));
+    for asset in document.assets.values_mut() {
+        if asset.link_hash.is_some() || asset.link.as_deref().is_none_or(has_file) {
+            continue;
+        }
+        let Some(bytes) = asset.data.embedded_bytes().filter(|bytes| !bytes.is_empty()) else { continue };
+        if previews.values().any(|preview| std::sync::Arc::ptr_eq(preview, bytes)) {
+            continue;
+        }
+        let hash = crate::asset_io::content_hash(bytes);
+        std::sync::Arc::make_mut(asset).link_hash = Some(hash);
     }
 }
 
@@ -1269,7 +1294,7 @@ mod tests {
             let asset = doc.assets.values().next().unwrap();
             assert_eq!(std::path::Path::new(asset.link.as_deref().unwrap()), original.as_path(), "keep a missing link when there is no candidate");
             assert_eq!(**asset.data.embedded_bytes().unwrap(), png);
-            assert_eq!(super::super::links::status_cached(asset, None, &mut Default::default()), "missing");
+            assert_eq!(super::super::links::status_cached(asset, None, &mut Default::default()), "embedded", "the package has the file");
         }
         let oversized = "a/".repeat(MAX_LINK_PATH_BYTES);
         assert!(packaged_link_candidates(&oversized, Some(&packaged)).is_empty());
@@ -1280,6 +1305,42 @@ mod tests {
         assert_eq!(asset.link.as_deref(), Some(oversized.as_str()));
         assert_eq!(**asset.data.embedded_bytes().unwrap(), png);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The picture is in the file and its original is on another computer: nothing to relink, also after a save.
+    #[test]
+    fn an_embedded_graphic_without_its_original_is_embedded_and_not_missing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (idml, png) = linked_idml(r"C:\Users\author\logo.png", true).unwrap();
+        let (package, saved) = (dir.path().join("flyer.idml"), dir.path().join("flyer.designcraft"));
+        std::fs::write(&package, idml).unwrap();
+        for file in [&package, &saved] {
+            let mut s = Session::new();
+            s.execute("file.open", &json!({"path": file.to_string_lossy()})).unwrap();
+            let links = s.execute("links.list", &json!({})).unwrap();
+            assert_eq!((&links[0]["status"], &links[0]["name"]), (&json!("embedded"), &json!("logo.png")), "{links}");
+            let issues = s.execute("preflight.run", &json!({})).unwrap().to_string();
+            assert!(!issues.contains("missingLink"), "{issues}");
+            assert_eq!(*s.doc().unwrap().doc.assets.values().next().unwrap().data.load().unwrap(), png);
+            s.execute("file.saveAs", &json!({"path": saved.to_string_lossy()})).unwrap();
+        }
+    }
+
+    /// A preview shows what the missing file looked like, but it is not the file.
+    #[test]
+    fn a_graphic_shown_by_its_preview_is_missing() {
+        let (idml, png) = linked_idml(r"C:\Users\author\logo.png", false).unwrap();
+        let mut graphic = String::new();
+        rewrite_spreads_xml(&idml, |xml| {
+            graphic.extend(xml.split_once("<Image Self=\"").and_then(|(_, rest)| rest.split('"').next()));
+            xml.to_string()
+        })
+        .unwrap();
+        let previews = std::iter::once((graphic, Arc::new(png))).collect();
+        let (doc, ..) = import_report_with_previews(&idml, None, &previews).unwrap();
+        let asset = doc.assets.values().next().unwrap();
+        assert!(asset.data.embedded_bytes().is_some_and(|b| !b.is_empty()), "the preview is shown");
+        assert_eq!(super::super::links::status_cached(asset, None, &mut Default::default()), "missing");
     }
 
     #[test]
