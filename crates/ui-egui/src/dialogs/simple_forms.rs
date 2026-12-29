@@ -398,10 +398,13 @@ fn go_to_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
         Some(refusal) => Help::Status(Tone::Bad, refusal.into()),
         None => Help::Text(tr(app, "A page number or name, +n for an absolute position, or a parent prefix.").into()),
     };
-    let (names, texts, pages) = crate::canvas::page_box(app).map(|b| (b.texts(), b)).map(|(texts, b)| (b.names, texts, b.pages)).unwrap_or_default();
-    let rows = PageRows { names: &names, line: (pages < names.len()).then_some(pages) };
     let typed = d.s("page");
-    let current = texts.iter().position(|text| *text == typed);
+    let (names, texts, pages, current) = crate::canvas::page_box(app).map_or_else(Default::default, |b| {
+        let texts = b.texts();
+        let current = crate::dialogs::go_to_page_entry(d, &texts).or_else(|| b.entry_of(app, &typed));
+        (b.names, texts, b.pages, current)
+    });
+    let rows = PageRows { names: &names, line: (pages < names.len()).then_some(pages) };
     let mut text = typed.clone();
     let mut picked = None;
     let list = egui::Id::unique("go_to_page_list");
@@ -462,8 +465,9 @@ fn go_to_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
         });
     });
     d.fields.insert("listOpen".into(), json!(open));
-    if let Some(next) = picked.and_then(|at| texts.get(at)) {
+    if let Some((at, next)) = picked.and_then(|at| Some((at, texts.get(at)?))) {
         text.clone_from(next);
+        d.fields.insert("entry".into(), json!(at));
         d.fields.insert("refill".into(), json!(true));
         ui.ctx().request_repaint();
     }
@@ -1393,12 +1397,50 @@ mod tests {
         let mut h = go_to_page_dialog(app, 2);
         click(&mut h, Role::Button, "OK");
         assert_eq!(crate::canvas::current_page(h.state()), Some(2), "the page it opened at");
+        let mut shown = std::collections::HashSet::new();
         for at in [3, 0, 2] {
+            reopen_go_to_page(&mut h);
+            pick_page(&mut h, at);
+            assert!(shown.insert(dialog(&h).s("page")), "the field tells the pages apart");
+            click(&mut h, Role::Button, "OK");
+            assert_eq!(crate::canvas::current_page(h.state()), Some(at));
+        }
+    }
+
+    /// A page and a parent of the same name, and pages whose names differ by a space alone: a pick goes to what was picked.
+    #[test]
+    fn go_to_page_goes_to_the_entry_picked_whatever_its_name_reads_as() {
+        let mut app = app_of(6);
+        for (page, prefix) in [(3, "A-"), (5, " A-")] {
+            app.run("layout.section", json!({"page": page, "startNumber": 1, "prefix": prefix, "includePrefix": true})).unwrap();
+        }
+        app.run("layout.parents.new", json!({"prefix": "A", "name": "1"})).unwrap();
+        app.run("layout.parents.edit", json!({"on": false})).unwrap();
+        let names = crate::canvas::page_box(&app).unwrap().names;
+        let twin = names.iter().rposition(|name| name == "A-1").expect("the parent has the page's name");
+        assert_eq!((names[2].as_str(), names[4].as_str()), ("A-1", " A-1"));
+        assert!(twin >= 6);
+        let mut h = go_to_page_dialog(app, 0);
+        for at in [2, 4] {
             reopen_go_to_page(&mut h);
             pick_page(&mut h, at);
             click(&mut h, Role::Button, "OK");
             assert_eq!(crate::canvas::current_page(h.state()), Some(at));
         }
+        reopen_go_to_page(&mut h);
+        pick_page(&mut h, twin);
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().session.active().unwrap().editing_parents, "the parent, not the page of its name");
+    }
+
+    /// What is typed need not be the name in the list: the steps go on from the page it reads as.
+    #[test]
+    fn go_to_page_steps_on_from_what_is_typed() {
+        let mut h = go_to_page_dialog(app_of(6), 0);
+        event(&mut h, Event::Text("+3".into()));
+        steps(&mut h, 3);
+        key(&mut h, Key::ArrowDown);
+        assert_eq!(dialog(&h).s("page"), "4");
     }
 
     /// At Start and At End of Document make spreads of their own next to one that would take the pages.

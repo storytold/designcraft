@@ -469,9 +469,25 @@ impl PageBox {
     /// What names each entry in Go to Page: its name, or `+n` for a page after another of the same name.
     pub(crate) fn texts(&self) -> Vec<String> {
         let mut taken = std::collections::HashSet::new();
-        let text =
-            |(at, name): (usize, &String)| if taken.insert(name.to_lowercase()) || at >= self.pages { name.clone() } else { format!("+{}", at + 1) };
+        let text = |(at, name): (usize, &String)| {
+            if taken.insert(name.trim().to_lowercase()) || at >= self.pages { name.clone() } else { format!("+{}", at + 1) }
+        };
         self.names.iter().enumerate().map(text).collect()
+    }
+
+    /// Where entry `i` leads.
+    pub(crate) fn destination(&self, i: usize) -> Option<designcraft_engine::Destination> {
+        use designcraft_engine::Destination;
+        if i < self.pages { Some(Destination::Page(i)) } else { self.parents.get(i - self.pages).copied().map(Destination::Parent) }
+    }
+
+    /// The entry `text` leads to, as Go to Page reads it.
+    pub(crate) fn entry_of(&self, app: &DesignApp, text: &str) -> Option<usize> {
+        use designcraft_engine::Destination;
+        match app.session.resolve_destination(text)? {
+            Destination::Page(abs) => Some(abs),
+            Destination::Parent(id) => self.parents.iter().position(|parent| *parent == id).map(|at| self.pages + at),
+        }
     }
 }
 
@@ -536,25 +552,30 @@ fn parent_page_and_label(app: &DesignApp, id: designcraft_doc::SpreadId) -> Opti
 /// → {page} (1-based position) or {parent} (id). A page on a hidden spread is refused to automation;
 /// from the window it raises the alert.
 pub fn go_to_destination(app: &mut DesignApp, text: &str) -> Result<Value, String> {
+    if let Some(destination) = app.session.resolve_destination(text) {
+        return go_to(app, destination);
+    }
+    let shown: String = text.chars().take(40).collect();
+    Err(crate::i18n::tr(&app.ui.language, "No page or parent \"{text}\"").replace("{text}", &shown))
+}
+
+/// [`go_to_destination`] for a `destination` already known.
+pub(crate) fn go_to(app: &mut DesignApp, destination: designcraft_engine::Destination) -> Result<Value, String> {
     use designcraft_engine::Destination;
-    match app.session.resolve_destination(text) {
-        Some(Destination::Page(abs)) => {
+    match destination {
+        Destination::Page(abs) => {
             if let Some(e) = hidden::refusal(app, abs) {
                 return Err(e);
             }
             show_page(app, abs);
             Ok(serde_json::json!({"page": abs + 1}))
         }
-        Some(Destination::Parent(id)) => {
+        Destination::Parent(id) => {
             if let Some(label) = show_parent(app, id) {
                 let said = crate::i18n::tr(&app.ui.language, "Editing parent {label}").replace("{label}", &label);
                 app.status_announced(said);
             }
             Ok(serde_json::json!({"parent": id.0}))
-        }
-        None => {
-            let shown: String = text.chars().take(40).collect();
-            Err(crate::i18n::tr(&app.ui.language, "No page or parent \"{text}\"").replace("{text}", &shown))
         }
     }
 }
