@@ -579,7 +579,8 @@ pub(super) fn stops(app: &mut DesignApp, abs: usize, goal: Goal) -> bool {
         app.status_announced(said);
         return true;
     }
-    // One alert per action: its first stop is what it was going to. Another action has closed the one before.
+    // One alert per action: its first stop is what it was going to. Another action has closed the one before, and what the window
+    // finishes by itself leaves it open.
     if app.hidden_spreads.alert.is_some() {
         return true;
     }

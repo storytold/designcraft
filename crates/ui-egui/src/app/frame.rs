@@ -1,6 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::json;
-use super::{DesignApp, canvas, chrome, new_document, now_ms, theme, updates_ui};
+use super::{DesignApp, canvas, chrome, json, new_document, now_ms, theme, updates_ui};
 
 impl DesignApp {
     /// Install the UI fonts on the first frame, and again when the language or the system fonts change.
@@ -270,6 +268,11 @@ impl DesignApp {
             self.focus_pane = 1;
         }
         canvas::show(self, ui);
+    }
+
+    /// The New Window's close button: as Window › New Window turned off.
+    pub(crate) fn close_second_window(&mut self) {
+        let _ = self.run("window.newWindow", json!({"on": false}));
     }
 
     /// The second pane, when it is the current one and hasn't shown the document, starts at the first one's view.

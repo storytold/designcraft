@@ -121,7 +121,7 @@ impl DesignApp {
     /// Start of a frame: a live preview no panel held last frame (its control was let go, or the
     /// panel closed) is committed, so it never swallows later edits' undo steps.
     pub(crate) fn settle_live_preview(&mut self) {
-        if !std::mem::take(&mut self.live_preview.held) {
+        if !std::mem::take(&mut self.live_preview.held) && self.live_preview.open {
             crate::canvas::hidden::unattended(self, Self::end_live_preview);
         }
     }

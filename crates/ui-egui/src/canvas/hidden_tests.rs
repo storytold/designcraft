@@ -611,3 +611,61 @@ fn cancel_keeps_what_the_other_pane_shows() {
         assert_eq!(selection(h.state()).items, [hidden], "{end}");
     }
 }
+
+/// The New Window showed hidden spreads and was closed with its close button: nothing shows them any more.
+#[test]
+fn a_closed_new_window_shows_no_hidden_spreads() {
+    let Scene { mut h, shape, hidden, .. } = scene();
+    h.state_mut().run("window.newWindow", json!({})).unwrap();
+    h.run_steps(3);
+    h.state_mut().switch_pane(1);
+    h.state_mut().run("view.showHiddenSpreads", json!({"show": true})).unwrap();
+    h.state_mut().switch_pane(0);
+    let app = h.state_mut();
+    app.close_second_window();
+    assert!(!app.second_window);
+    find_next_object(app);
+    hidden::cancel_alert(app);
+    assert_eq!(selection(app).items, [shape]);
+    tool_key(app, egui::Key::Delete);
+    assert!(has(app, hidden) && !has(app, shape));
+}
+
+/// The caret was in a live caption, and links found while the alert asks change the caption's text: the caret that Cancel
+/// gives back is between two characters.
+#[test]
+fn a_caret_given_back_fits_the_text_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("a".repeat(40)), dir.path().join("é".repeat(20)));
+    for folder in [&old, &new] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("g.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#).unwrap();
+    }
+    for odd in [0, 1] {
+        let Scene { mut h, hidden, .. } = scene();
+        let app = h.state_mut();
+        let place = json!({"path": old.join("g.svg").to_string_lossy(), "spread": 0, "rect": [100, 300, 200, 400]});
+        let asset = app.session.execute("file.place", &place).unwrap()["asset"].as_u64().unwrap();
+        let made = app.session.execute("object.caption", &json!({"text": "{path}", "live": true})).unwrap();
+        let story_of = |app: &DesignApp, id: ItemId| app.session.active().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+        let story = story_of(app, ItemId(made["ids"][0].as_u64().unwrap()));
+        let text = |app: &DesignApp| app.session.active().unwrap().doc.story(story).unwrap().text.clone();
+        let at = text(app).find("aaaa").unwrap() + 6 + odd;
+        app.run("text.select", json!({"story": story.0, "anchor": at, "focus": at})).unwrap();
+        let to = story_of(app, hidden);
+        app.run("links.goTo", json!({"story": to.0})).unwrap();
+        assert!(app.hidden_spreads.alert_open());
+        std::fs::remove_file(old.join("g.svg")).unwrap_or_default();
+        let found = vec![(designcraft_doc::AssetId(asset), new.join("g.svg"))];
+        let search = designcraft_engine::cmd::MissingSearch { found, ..Default::default() };
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.relink_found(&search, &ctx, &None);
+        assert!(text(app).contains('é'), "{odd}: the caption changed");
+        hidden::cancel_alert(app);
+        if let Some(caret) = selection(app).text {
+            assert!(text(app).is_char_boundary(caret.focus) && text(app).is_char_boundary(caret.anchor), "{odd}");
+        }
+        std::fs::write(old.join("g.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#).unwrap();
+    }
+}

@@ -54,13 +54,16 @@ impl Session {
     }
 
     /// Give document `uid` back the selection `before`, in place of what a command selected that the
-    /// window then didn't go to.
-    pub fn give_back_selection(&mut self, uid: u64, before: Selection) {
+    /// window then didn't go to. A caret stays inside its story, whose text can have changed since.
+    pub fn give_back_selection(&mut self, uid: u64, mut before: Selection) {
         let Some(i) = self.docs.iter().position(|st| st.uid == uid) else { return };
         if self.active == Some(i)
             && let Err(e) = self.end_composition()
         {
             log::warn!("ending the IME composition: {e}");
+        }
+        if let Some(st) = self.docs.get(i) {
+            crate::cmd::captions::clamp_text_selection(&st.doc, &mut before);
         }
         self.put_selection(i, before);
     }

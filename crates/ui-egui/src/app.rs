@@ -463,6 +463,7 @@ impl DesignApp {
                 (v.outer_rect, frame.max(least_frame()), v.monitor_size)
             });
             let second = second_window_builder(title, self.second_window_place.opening(parent, frame, monitor, edge_room()));
+            let mut close = false;
             ctx.show_viewport_immediate(second_window_viewport(), second, |ui, class| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| {
                     self.second_window_area(ui);
@@ -473,12 +474,11 @@ impl DesignApp {
                 if class != egui::ViewportClass::EmbeddedWindow {
                     canvas::take_key_focus(self, ui.ctx());
                 }
-                if ui.input(|i| i.viewport().close_requested()) {
-                    self.end_second_ime_viewport();
-                    self.second_window = false;
-                    self.focus_pane = 0;
-                }
+                close = ui.input(|i| i.viewport().close_requested());
             });
+            if close {
+                self.close_second_window();
+            }
             self.switch_pane(self.focus_pane);
         } else if self.second_window {
             // The child viewport does not run this pass (Presentation, or no document for its
