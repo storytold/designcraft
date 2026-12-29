@@ -254,6 +254,17 @@ impl Headless {
     fn render(&mut self, p: &Value) -> Result<Value, String> {
         let st = self.session.active().ok_or("no document open")?;
         let page = page_index(p, st.doc.page_count())?;
+        if p.get("probe").is_some() {
+            // As the window's `ui.render` with `probe`: statistics of a rect on the page, no image.
+            if p.get("path").is_some() {
+                return Err("`probe` returns statistics, not an image: leave out `path`".into());
+            }
+            let req: designcraft_render::ProbeRequest =
+                serde_json::from_value(p.clone()).map_err(|e| format!("`probe` must be [x, y, w, h] and `grid` [rows, cols]: {e}"))?;
+            let scale = p.get("scale").and_then(Value::as_f64).unwrap_or(4.0);
+            let probe = self.renderer.probe_page(&st.doc, &self.session.cache, page, scale, &req)?;
+            return serde_json::to_value(probe).map_err(|e| e.to_string());
+        }
         let scale = p.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.05, 16.0);
         let bleed = p.get("bleed").and_then(Value::as_bool).unwrap_or(false);
         let img = self

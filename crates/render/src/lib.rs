@@ -40,6 +40,8 @@ mod driver;
 mod export_image;
 mod pdf_raster;
 mod prepare;
+mod probe;
+pub use probe::{MAX_GRID, Probe, ProbeRequest, RegionStats};
 mod stroke;
 pub use stroke::{StrokeBand, stroke_bands, stroked_path};
 pub use text::{EdgeLine, EdgeMark, edge_marks};
