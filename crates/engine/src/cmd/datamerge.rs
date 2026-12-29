@@ -241,7 +241,7 @@ fn preview_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     fill_row(&mut doc, &source.fields, &row, record as u32, &maps, &sources);
     // An image the record placed gets its Alpha Channel outline, as an edit's would.
     crate::cmd::alpha_wrap::sync(&mut doc);
-    st.doc = Arc::new(doc);
+    st.replace_edited_document(doc);
     st.preview_record = Some(record as u32);
     st.bump_revision();
     Ok(json!({"record": record}))
