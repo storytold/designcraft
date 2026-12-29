@@ -45,6 +45,7 @@ impl<'r> Importer<'r> {
         if let Some(v) = values.column_guides_locked {
             s.column_guides_locked = v;
         }
+        s.shuffle_pages = e.get("AllowPageShuffle") != Some("false");
     }
 
     pub(super) fn grid_prefs(&mut self, e: &El) {

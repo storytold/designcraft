@@ -86,7 +86,8 @@ impl DesignApp {
         Self::new_state(session, services)
     }
 
-    fn new_state(session: Session, services: Services) -> Self {
+    fn new_state(mut session: Session, services: Services) -> Self {
+        session.windowed = true;
         // The app owns the monotonic origin for recovery timing and frame pacing; `now_ms` itself
         // is process-global so screenshot deadlines stay comparable across hosts.
         let now = now_ms() / 1000.0;
@@ -125,6 +126,8 @@ impl DesignApp {
             services,
             views: HashMap::new(),
             page_history: HashMap::new(),
+            page_targets: HashMap::new(),
+            hidden_spreads: Default::default(),
             pdf_export_names: HashMap::new(),
             pdf_export_file_keys: HashMap::new(),
             preset_rows: Default::default(),
@@ -142,6 +145,7 @@ impl DesignApp {
             pane: 0,
             focus_pane: 0,
             home_over: None,
+            home_took_focus: false,
             other_pane: None,
             power_zoom: None,
             color_applied: false,
@@ -244,6 +248,14 @@ impl DesignApp {
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
         self.clipboard_size_status = None;
+    }
+
+    /// `status`, saying after it how many pages on hidden spreads the export or print `result` left
+    /// out, if any.
+    pub(crate) fn with_hidden_note(&self, status: &str, result: &Value) -> String {
+        let Some(n) = result.get("skippedHidden").and_then(Value::as_u64).filter(|n| *n > 0) else { return status.to_string() };
+        let note = crate::i18n::tr(&self.ui.language, "{n} pages on hidden spreads were left out.").replace("{n}", &n.to_string());
+        if status.is_empty() { note } else { format!("{}. {note}", status.trim_end_matches('.')) }
     }
 
     /// [`DesignApp::status`] for a message that comes away from the keyboard focus: the status
@@ -451,22 +463,10 @@ impl DesignApp {
                 (v.outer_rect, frame.max(least_frame()), v.monitor_size)
             });
             let second = second_window_builder(title, self.second_window_place.opening(parent, frame, monitor, edge_room()));
+            let mut close = false;
             ctx.show_viewport_immediate(second_window_viewport(), second, |ui, class| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| {
-                    self.switch_pane(1);
-                    if self.view().is_none() {
-                        self.switch_pane(0);
-                        let v = self.view().copied();
-                        self.switch_pane(1);
-                        if let (Some(mut v), Some(m)) = (v, self.view_mut()) {
-                            v.fitted = false;
-                            *m = v;
-                        }
-                    }
-                    if ui.input(|i| i.pointer.any_pressed()) {
-                        self.focus_pane = 1;
-                    }
-                    canvas::show(self, ui);
+                    self.second_window_area(ui);
                 });
                 // The window's own pass ends here: with nothing else focused in it, its canvas takes the keyboard
                 // (Escape, Tab and the clipboard reach it), as the main window's does at the end of its pass. An
@@ -474,12 +474,11 @@ impl DesignApp {
                 if class != egui::ViewportClass::EmbeddedWindow {
                     canvas::take_key_focus(self, ui.ctx());
                 }
-                if ui.input(|i| i.viewport().close_requested()) {
-                    self.end_second_ime_viewport();
-                    self.second_window = false;
-                    self.focus_pane = 0;
-                }
+                close = ui.input(|i| i.viewport().close_requested());
             });
+            if close {
+                self.close_second_window();
+            }
             self.switch_pane(self.focus_pane);
         } else if self.second_window {
             // The child viewport does not run this pass (Presentation, or no document for its
@@ -491,6 +490,7 @@ impl DesignApp {
         }
         story_editor::show(self, &ctx);
         dialogs::show_in(self, &ctx, ui.is_enabled());
+        canvas::hidden::show_alert(self, &ctx);
         screen_picker::show(self, ui);
         about::show(self, &ctx);
         updates_ui::show(self, ui);

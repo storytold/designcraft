@@ -7,6 +7,9 @@ pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, S
         return app.ask_save("Book.pdf", Bound::App, |app, path| export_book_pdf(app, &json!({"path":path})));
     };
     let result = app.run("book.exportPdf", json!({"path":path}));
+    if let Ok(done) = &result {
+        app.status(app.with_hidden_note("", done));
+    }
     if let Err(error) = &result {
         app.ui.dialog = Some(crate::dialogs::Dialog::new(
             "alert",
@@ -66,6 +69,7 @@ fn ask_then_export(
 pub(super) fn export_png(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let page = crate::control::page_index(p, crate::canvas::current_page(app).unwrap_or(0), st.doc.page_count())?;
+    let page = designcraft_engine::cmd::image_page("app.exportPng", &st.doc, Some(page)).map_err(|e| e.to_string())?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
         // The page in view now is the one exported once the dialog answers.
         let name = format!("{}-p{}.png", st.doc.title, page + 1);
@@ -153,8 +157,10 @@ fn write_image_files(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let r = write_images(app, cmd, params, &path)?;
     let files = r["files"].as_array().map_or(0, Vec::len);
     let msg = crate::i18n::tr(&app.ui.language, "Exported {count} image file(s)").replace("{count}", &files.to_string());
-    app.status(msg);
     show_export_warnings(app, &path, &r);
+    if r["warnings"].as_array().is_none_or(Vec::is_empty) {
+        app.status(app.with_hidden_note(&msg, &r));
+    }
     Ok(r)
 }
 
@@ -185,7 +191,7 @@ fn write_images(app: &mut DesignApp, cmd: &str, params: Value, path: &str) -> Re
         w(&name, &bytes)?;
         files.push(json!({"path": name, "page": image["page"], "pages": image["pages"], "bytes": bytes.len()}));
     }
-    Ok(json!({"files": files, "pages": r["pages"], "warnings": r["warnings"]}))
+    Ok(keep_skipped(json!({"files": files, "pages": r["pages"], "warnings": r["warnings"]}), &r))
 }
 
 /// Export IDML: native paths go through the engine's checked writer; the web
@@ -269,16 +275,27 @@ pub(super) fn export_bytes(app: &mut DesignApp, p: &Value, ext: &str, cmd: &str)
     // `warnings` is always a list, empty when nothing was reported: the engine's export
     // contract pins `"warnings": []` for the page reports, and a format that has no report
     // of its own (text, XML) would otherwise answer `null` — the same thing said two ways.
-    let out = json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()});
+    let out = keep_skipped(json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()}), &r);
     show_export_warnings(app, &path, &out);
     Ok(out)
 }
 
 /// What an export written to `path` left out or changed (`result["warnings"]`), shown to the user
-/// as an import's warnings are; scripts and the CLI read them from the result.
+/// as an import's warnings are; scripts and the CLI read them from the result. The status line then says nothing of an
+/// earlier export.
 fn show_export_warnings(app: &mut DesignApp, path: &str, result: &Value) {
     let file = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
+    app.status("");
     app.show_warnings("Export Warnings", &file, result);
+    app.status(app.with_hidden_note(&app.ui.status, result));
+}
+
+/// `out`, a result made for the caller, with what the engine's result `r` says of hidden spreads.
+fn keep_skipped(mut out: Value, r: &Value) -> Value {
+    if let Some(n) = r.get("skippedHidden") {
+        out["skippedHidden"] = n.clone();
+    }
+    out
 }
 
 /// View › Separations Preview (`view.separations`): updates the plate, the hidden plates and the
@@ -432,7 +449,7 @@ pub(super) fn export_pdf_named(app: &mut DesignApp, p: &Value, remember_name: bo
     if remember_name {
         app.remember_pdf_export_name(&path);
     }
-    let out = json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]});
+    let out = keep_skipped(json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]}), &r);
     show_export_warnings(app, &path, &out);
     Ok(out)
 }
