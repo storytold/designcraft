@@ -163,24 +163,30 @@ mod framework {
             .show(ui)
             .response;
         let list = button.id.with("list");
-        let picked = PopupList::new(list_label.clone(), Bind::kept())
+        // The list opens on the press, before the click: scroll to the entry in view in the first pass that shows it.
+        let shown_id = list.with("shown");
+        let was_shown = ui.data(|data| data.get_temp::<bool>(shown_id)).unwrap_or(false);
+        let popup = PopupList::new(list_label.clone(), Bind::kept())
             .overlay(|overlay| overlay.opened_by(&button, Trigger::Click))
             .list(list)
             .show(ui, |ui, _| {
                 // The list opens at the entry in view.
                 let selection = Selection::new(vec![b.current], Some(b.current), Some(b.current));
-                let shown = List::<usize>::options(list_label.clone()).id(list).selection(Bind::given(selection)).show_items(
-                    ui,
-                    &PageNames(&b.names),
-                    &mut |at, _| ListRow::new(b.names.get(*at).cloned().unwrap_or_default()).option().check(*at == b.current),
-                );
+                let mut options = List::<usize>::options(list_label.clone()).id(list).selection(Bind::given(selection));
+                if !was_shown {
+                    options = options.reveal(b.current);
+                }
+                let shown = options.show_items(ui, &PageNames(&b.names), &mut |at, _| {
+                    ListRow::new(b.names.get(*at).cloned().unwrap_or_default()).option().check(*at == b.current)
+                });
                 shown.events.into_iter().find_map(|event| match event {
                     CollectionEvent::Activate(at) => Some(at),
                     _ => None,
                 })
             })
-            .inner
-            .flatten();
+            .inner;
+        ui.data_mut(|data| data.insert_temp(shown_id, popup.is_some()));
+        let picked = popup.flatten();
         picked.map(Ask::PageBox).or(typed.map(Ask::GoTo))
     }
 
