@@ -268,14 +268,7 @@ impl Document {
             it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
         }
         let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
-        let taken = it.children_mut().ok_or(DocError::NoItem(id))?.remove(last);
-        if last < it.states.len() {
-            it.states.remove(last);
-            if it.active_state > last || it.active_state >= it.states.len() {
-                it.active_state = it.active_state.saturating_sub(1);
-            }
-        }
-        Ok(taken)
+        it.take_child(last).ok_or(DocError::NoItem(id))
     }
 
     /// Remove an item (and its descendants) from the document. Text frames leave their threads;

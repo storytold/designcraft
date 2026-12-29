@@ -1959,7 +1959,7 @@ How to read an entry:
 **Delete Layer**
 
 ```text
-{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer
+{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, those anchored in text included, and a document keeps at least one layer
 ```
 
 ### `layer.deleteUnused`
