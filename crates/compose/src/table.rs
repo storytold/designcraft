@@ -1822,8 +1822,9 @@ pub fn hit_cell(cs: &ComposedStory, fi: usize, p: Point) -> Option<(u64, usize, 
     hit_cell_with(cs, fi, p, crate::hit)
 }
 
-/// [`hit_cell`] with the hit test for the cell's text: [`crate::hit`] (caret position) or
-/// [`crate::hit_char`] (character under the point).
+/// [`hit_cell`] with a choice of hit test for the cell's text. Use [`crate::hit`] for a caret
+/// position, [`crate::hit_with_variable_side`] to keep the visual side of a variable, or
+/// [`crate::hit_char`] for the character under the point.
 ///
 /// The innermost cell under `p` wins, and a nested table counts only where it shows: the part
 /// outside its container cell is clipped, so a point there hits the cell drawn there instead.
