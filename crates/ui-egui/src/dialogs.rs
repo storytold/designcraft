@@ -3500,7 +3500,11 @@ fn confirm_document_setup(app: &mut DesignApp, d: &Dialog) -> Result<Value, Stri
     let shown = d.fields.get("marginsShown").and_then(Value::as_array);
     let edited = SETUP_EDGES.iter().enumerate().any(|(i, e)| shown.and_then(|s| s.get(i)) != d.fields.get(&format!("margin{e}")));
     let mut p = json!({"intent": d.s("intent"), "pages": count("pages")?, "startPage": count("startPage")?, "facingPages": d.b("facingPages"),
-        "binding": d.s("binding"), "bleed": edges("bleed")?, "slug": edges("slug")?, "adjustLayout": d.b("adjustLayout")});
+        "binding": d.s("binding"), "bleed": edges("bleed")?, "slug": edges("slug")?});
+    // Only the Adjust Layout button asks for an adjustment.
+    if let Some(adjust) = d.fields.get("adjustLayout").and_then(Value::as_bool) {
+        p["adjustLayout"] = json!(adjust);
+    }
     if let Some(w) = size("width")? {
         p["width"] = json!(w);
     }
@@ -3512,6 +3516,9 @@ fn confirm_document_setup(app: &mut DesignApp, d: &Dialog) -> Result<Value, Stri
     }
     app.run("layout.documentSetup", p)
 }
+
+/// Whether Adjust Locked Content is on when the Adjust Layout dialog opens. The command's own default is off.
+const ADJUST_LOCKED_CONTENT: bool = true;
 
 /// Seed and open the Adjust Layout dialog from the active document's setup.
 pub fn open_adjust_layout(app: &mut DesignApp) {
@@ -3544,7 +3551,7 @@ pub fn open_adjust_layout(app: &mut DesignApp) {
         "fontSizeLimits": false,
         "minFontSize": 6.0,
         "maxFontSize": 324.0,
-        "adjustLockedContent": false,
+        "adjustLockedContent": ADJUST_LOCKED_CONTENT,
     });
     for (k, values) in [("margin", [mt, mb, mi, mo]), ("bleed", [0, 1, 2, 3].map(|i| cur["bleed"][i].as_f64().unwrap_or(0.0)))] {
         for (e, v) in SETUP_EDGES.iter().zip(values) {
@@ -4445,6 +4452,18 @@ pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
     confirm_part1(app, d)
 }
 
+/// Whether Insert Pages goes to the start or the end of the document (`place`: `start` or `end`) and the spread there
+/// doesn't shuffle: that spread takes pages put next to one of its own, but these get spreads of their own.
+fn at_a_kept_end(app: &DesignApp, place: &str) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let spread = match place {
+        "start" => st.doc.spreads.first(),
+        "end" => st.doc.spreads.last(),
+        _ => None,
+    };
+    spread.is_some_and(|sp| !sp.allow_shuffle)
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -4497,7 +4516,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             )
         }
         "ruby" => app.run("type.ruby", style_cjk::ruby_params(&d)),
-        "goToRow" => {
+        "goToRow" => crate::canvas::hidden::action(app, "", |app| {
             // The story and table belong to the document the dialog was opened for: that document
             // becomes active first, and when it has closed, nothing is selected.
             let uid = d.fields.get("uid").and_then(Value::as_u64);
@@ -4529,7 +4548,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             }
             r
-        }
+        }),
         "insertPages" => {
             let n = app.session.active().map_or(1, |st| st.doc.page_count());
             // The page the menu shows: a page past the end is the last.
@@ -4541,24 +4560,29 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 "end" => p["after"] = json!(n.saturating_sub(1)),
                 _ => p["after"] = json!(page),
             }
+            if at_a_kept_end(app, &d.s("insert")) {
+                p["join"] = json!(false);
+            }
             // A parent's id, or [None].
             p["parent"] = d.s("parent").parse::<u64>().map_or(Value::Null, |id| json!(id));
             app.run("layout.pages.insert", p)
         }
         "goToPage" => {
-            // A page name ("iv", "A-3"), a number, or "+n" for an absolute position.
+            // A page name ("iv", "A-3"), a number, "+n" for an absolute position, or a parent.
             let typed = match d.fields.get("page") {
                 Some(Value::String(s)) => s.clone(),
                 Some(v) => v.to_string(),
                 None => "1".into(),
             };
-            match app.session.resolve_page(&typed) {
-                Some(abs) => {
-                    crate::canvas::go_to_page(app, abs);
-                    Ok(Value::Null)
-                }
-                None => Err(format!("no page \"{typed}\"")),
+            let r = crate::canvas::go_to_destination(app, &typed);
+            // A name that is neither keeps the dialog open to be corrected.
+            if let Err(e) = &r {
+                app.status_announced(e.clone());
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
             }
+            r
         }
         "convertTextToTable" | "convertTableToText" => {
             let r = if d.id == "convertTextToTable" {
@@ -4633,6 +4657,9 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let r = confirm_document_setup(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
+                let mut d = d;
+                // The Adjust Layout button asked for this attempt only: OK on the corrected dialog doesn't.
+                d.fields.remove("adjustLayout");
                 app.ui.dialog = Some(d);
             }
             r
@@ -5004,11 +5031,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             };
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
-            app.status(
-                crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
-                    .replace("{count}", &r["pages"].to_string())
-                    .replace("{printer}", printer),
-            );
+            let said = crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
+                .replace("{count}", &r["pages"].to_string())
+                .replace("{printer}", printer);
+            app.status(app.with_hidden_note(&said, &r));
             Ok(r)
         }
         "printBooklet" => {
@@ -5043,11 +5069,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             };
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
-            app.status(
-                crate::i18n::tr(&app.ui.language, "Sent {count} sheet(s) to {printer}")
-                    .replace("{count}", &r["sheets"].to_string())
-                    .replace("{printer}", printer),
-            );
+            let said = crate::i18n::tr(&app.ui.language, "Sent {count} sheet(s) to {printer}")
+                .replace("{count}", &r["sheets"].to_string())
+                .replace("{printer}", printer);
+            app.status(app.with_hidden_note(&said, &r));
             Ok(r)
         }
         "epubExport" => {
@@ -5175,9 +5200,11 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                         .inspect(|result| {
                             // As file import: the engine's warnings, as it wrote them, in the status line.
                             let warnings: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                            if !warnings.is_empty() {
-                                app.status(format!("{}: {}", crate::i18n::tr(&app.ui.language, "Book"), warnings.join("; ")));
-                            }
+                            let said = match warnings.as_slice() {
+                                [] => String::new(),
+                                _ => format!("{}: {}", crate::i18n::tr(&app.ui.language, "Book"), warnings.join("; ")),
+                            };
+                            app.status(app.with_hidden_note(&said, result));
                         })
                         // As the Book panel's other actions: the status line keeps the "Book" prefix, and the failure is
                         // reported here rather than returned to be shown again without it.
@@ -5498,6 +5525,10 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "pagesPanelOptions" => {
             use crate::panels::pages::{IconSize, PanelResize};
             let o = &mut app.ui.pages_panel;
+            o.icon_transparency = d.b("iconTransparency");
+            o.icon_transition = d.b("iconTransition");
+            o.icon_rotated = d.b("iconRotated");
+            o.pages_vertical = d.b("pagesVertical");
             o.page_size = IconSize::from_key(&d.s("pageSize")).unwrap_or(o.page_size);
             o.page_thumbnails = d.b("pageThumbnails");
             o.parent_size = IconSize::from_key(&d.s("parentSize")).unwrap_or(o.parent_size);

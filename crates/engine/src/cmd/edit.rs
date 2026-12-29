@@ -929,7 +929,8 @@ pub fn specs() -> Vec<CommandSpec> {
             st.bump_revision();
             ok()
         }),
-        cmd!(noundo "edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{} — all items on the active spreads, or all text in the story", has_doc, |s, _| {
+        cmd!(noundo "edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{} — all items on the active spreads (in a window, not those on hidden spreads it doesn't show), or all text in the story", has_doc, |s, _| {
+            let hidden = s.lays_out_hidden();
             let st = s.doc_mut()?;
             if let Some(t) = st.selection.text {
                 let len = st.doc.text_story(t.story, t.cell).map(|x| x.len()).unwrap_or(0);
@@ -937,7 +938,7 @@ pub fn specs() -> Vec<CommandSpec> {
             } else {
                 let mut ids = Vec::new();
                 let parents = st.editing_parents;
-                let refs: Vec<SpreadRef> = st.doc.spread_refs().filter(|r| matches!(r, SpreadRef::Parent(_)) == parents).collect();
+                let refs: Vec<SpreadRef> = st.doc.spread_refs().filter(|r| matches!(r, SpreadRef::Parent(_)) == parents && st.lays_out(*r, hidden)).collect();
                 for r in refs {
                     if let Some(sp) = st.doc.spread(r) {
                         for it in &sp.items {

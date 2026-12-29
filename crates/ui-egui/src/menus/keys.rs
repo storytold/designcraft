@@ -82,7 +82,9 @@ pub fn window_escape(app: &mut DesignApp, ctx: &egui::Context) {
     if !with_window_intents(ctx, false, |window| window.take(Intent::Cancel)) {
         return;
     }
-    if app.ui.dialog.is_some() {
+    if app.hidden_spreads.alert_open() {
+        crate::canvas::hidden::cancel_alert(app);
+    } else if app.ui.dialog.is_some() {
         crate::dialogs::cancel(app);
     } else if app.ui.palette.is_some() {
         app.ui.palette = None;
@@ -98,6 +100,7 @@ pub fn window_escape(app: &mut DesignApp, ctx: &egui::Context) {
 /// native menu would) or the menu search.
 pub(super) fn keys_taken(app: &DesignApp, ctx: &egui::Context) -> bool {
     app.ui.dialog.is_some()
+        || app.hidden_spreads.alert_open()
         || app.ui.palette.is_some()
         || app.session.tool_composing()
         || crate::canvas::context_menu_open(ctx)

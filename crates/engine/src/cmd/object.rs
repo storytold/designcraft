@@ -2391,27 +2391,40 @@ fn union_bounds(d: &Document, ids: &[ItemId]) -> Rect {
     ids.iter().filter_map(|i| d.item(*i)).map(Item::bounds).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
 }
 
-/// Transform an item's geometry in its own space: the path and the gradient vectors (fill and
-/// stroke) with it, and a radial gradient's ellipse proportions with the scaling.
+/// Transform an item's geometry in its own space: the path, a custom wrap boundary and every
+/// gradient vector drawn over it, those of the fill and the stroke and the gradient feathers of all
+/// levels. The placed graphic's level is drawn on the frame, so its vector is in this space too.
+/// A radial gradient's ellipse proportions follow the scaling.
 pub(crate) fn bake(it: &mut Item, inner: Affine) {
     it.path.transform(inner);
     if let Some(w) = &mut it.wrap.path {
         w.transform(inner);
     }
+    let graphic = match &mut it.content {
+        Content::Graphic(g) => Some(&mut g.transparency.effects.gradient_feather.vector),
+        _ => None,
+    };
+    let levels = &mut *it.levels;
+    let own = [
+        &mut it.fill.gradient_vector,
+        &mut it.stroke.gradient_vector,
+        &mut it.effects.gradient_feather.vector,
+        &mut levels.fill.effects.gradient_feather.vector,
+        &mut levels.stroke.effects.gradient_feather.vector,
+        &mut levels.text.effects.gradient_feather.vector,
+    ];
+    for v in own.into_iter().chain(graphic).flatten() {
+        let [x0, y0, x1, y1] = *v;
+        let (a, b) = (inner * Point::new(x0, y0), inner * Point::new(x1, y1));
+        *v = [a.x, a.y, b.x, b.y];
+    }
+    // The vector gives the horizontal radius; the ellipse's height must scale with the
+    // transform's own.
     let [a, b, c, d, _, _] = inner.as_coeffs();
     let (sx, sy) = (a.hypot(b), c.hypot(d));
-    for (v, aspect) in [(&mut it.fill.gradient_vector, &mut it.fill.radial_aspect), (&mut it.stroke.gradient_vector, &mut it.stroke.radial_aspect)] {
-        if let Some([x0, y0, x1, y1]) = *v {
-            let (a, b) = (inner * Point::new(x0, y0), inner * Point::new(x1, y1));
-            *v = Some([a.x, a.y, b.x, b.y]);
-        }
-        // The vector gives the horizontal radius; the ellipse's height must scale with the
-        // transform's own.
-        if let Some(k) = *aspect
-            && sx > 1e-9
-            && sy > 1e-9
-        {
-            *aspect = Some(k * sy / sx);
+    if sx > 1e-9 && sy > 1e-9 {
+        for k in [&mut it.fill.radial_aspect, &mut it.stroke.radial_aspect].into_iter().flatten() {
+            *k = *k * sy / sx;
         }
     }
 }
