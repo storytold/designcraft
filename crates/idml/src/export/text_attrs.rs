@@ -1,4 +1,4 @@
-use super::common::{bool_s, color_percent, p, pct, tint_value};
+use super::common::{bool_s, color_percent, condition_self, p, pct, tint_value};
 use super::{CHAR_BUILTINS, CharAttrs, El, Ex, ListType, ParaAttrs, SpanColumns, escape_id, names, num, st};
 
 impl<'a> Ex<'a> {
@@ -76,7 +76,7 @@ impl<'a> Ex<'a> {
         self.char_cjk_layout_attrs(el, props, a);
         self.cjk_settings_chars(el, props, a);
         if let Some(list) = &a.conditions {
-            el.set("AppliedConditions", list.iter().map(|c| format!("Condition/{}", escape_id(c))).collect::<Vec<_>>().join(" "));
+            el.set("AppliedConditions", list.iter().map(|c| condition_self(c)).collect::<Vec<_>>().join(" "));
         }
         if let Some(v) = &a.language {
             el.set("AppliedLanguage", format!("$ID/{v}"));

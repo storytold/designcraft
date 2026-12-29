@@ -227,9 +227,17 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("object.group", "Group", ["Object"], Some("Cmd+G"), "{ids?}", can_group, group),
         cmd!("object.ungroup", "Ungroup", ["Object"], Some("Cmd+Shift+G"), "{ids?}", has_selection, ungroup),
         cmd!("object.lock", "Lock", ["Object"], Some("Cmd+L"), "{ids?}", has_selection, |s, p| set_flag(s, p, |i| i.locked = true, true)),
-        cmd!("object.unlockAll", "Unlock All on Spread", ["Object"], Some("Cmd+Alt+L"), "{}", has_doc, |s, _| all_flag(s, |i| i.locked = false)),
+        cmd!(
+            "object.unlockAll",
+            "Unlock All on Spread",
+            ["Object"],
+            Some("Cmd+Alt+L"),
+            "{} — the objects it unlocks become the selection, except hidden ones and those on a locked or hidden layer",
+            has_doc,
+            |s, _| unlock_all(s)
+        ),
         cmd!("object.hide", "Hide", ["Object"], Some("Cmd+3"), "{ids?}", has_selection, |s, p| set_flag(s, p, |i| i.hidden = true, true)),
-        cmd!("object.showAll", "Show All on Spread", ["Object"], Some("Cmd+Alt+3"), "{}", has_doc, |s, _| all_flag(s, |i| i.hidden = false)),
+        cmd!("object.showAll", "Show All on Spread", ["Object"], Some("Cmd+Alt+3"), "{}", has_doc, |s, _| show_all(s)),
         cmd!(
             "object.setFlags",
             "Set Visibility / Lock",
@@ -1300,13 +1308,14 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// [`duplicate_from`] for items `src` holds on behalf of the document `from` says: the copies' hyperlinks keep or lose
 /// their page and anchor destinations as [`CopyFrom`] says.
 pub fn duplicate_from_across(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2, from: CopyFrom) -> Result<Vec<ItemId>> {
-    duplicate_from_with_story_map(dst, src, ids, to, off, from).map(|(items, _)| items)
+    duplicate_from_with_story_map(dst, src, ids, to, off, from).map(|c| c.items)
 }
 
 /// Where the objects of a copy come from, which decides what their hyperlinks' destinations mean.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyFrom {
-    /// The document the copy lands in: a page or anchor destination still names the same page or anchor.
+    /// The document the copy lands in: a page or anchor destination still names the same page or anchor, and a link to an
+    /// anchor that was copied with it points at the copy's anchor.
     SameDocument,
     /// Another document (a clipboard copy made in one, a placed file or a snippet). A page destination is a page
     /// index of that document and an anchor destination an anchor id of it, so a copy keeps a link only when its
@@ -1328,9 +1337,9 @@ pub(super) fn duplicate_from_with_story_map(
     to: SpreadRef,
     off: Vec2,
     from: CopyFrom,
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+) -> Result<CopiedItems> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default(), Links::Copy(from)).map(|c| (c.items, c.stories))
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default(), Links::Copy(from))
 }
 
 /// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
@@ -1367,6 +1376,8 @@ pub(super) struct CopiedItems {
     pub(super) stories: HashMap<StoryId, StoryId>,
     /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
     pub(super) dropped: Vec<String>,
+    /// Each hidden swatch of the source that came under a new name, with its name here.
+    pub(super) swatches: std::collections::BTreeMap<String, String>,
 }
 
 /// What a copy does with the hyperlinks of the objects and text it copies.
@@ -1414,7 +1425,8 @@ fn duplicate_placed_with_story_map(
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
     if let Links::Copy(from) = links {
-        copy_hyperlinks(dst, src, &item_ids, &story_map, from);
+        let anchors = copied_anchors(dst, src, &story_map);
+        copy_hyperlinks(dst, src, &item_ids, &story_map, &anchors, from);
     }
     for new in story_map.values() {
         if let Some(st) = dst.story(*new) {
@@ -1424,32 +1436,33 @@ fn duplicate_placed_with_story_map(
     retarget_copied_buttons(dst, src, &item_ids, &story_map, buttons, &mut field_names.buttons);
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
-    let adopted = dst.adopt_styles_and_swatches(src, &out)?;
+    let mut adopted = dst.adopt_styles_and_swatches(src, &out)?;
     super::style::drop_adopted_taken_shortcuts(dst, &adopted);
     let dropped = std::mem::take(&mut landing.dropped);
-    landing.settle(dst, adopted, None, story_map.values().copied());
-    Ok(CopiedItems { items: out, stories: story_map, dropped })
+    landing.settle(dst, &mut adopted, None, story_map.values().copied());
+    Ok(CopiedItems { items: out, stories: story_map, dropped, swatches: adopted.swatches })
 }
 
 /// Give `dst` copies of the hyperlinks of `src` on the objects `items` maps and in the stories `stories` maps,
-/// each with an id of its own, the same destination, and the copy as its source. A copy from another document
-/// ([`CopyFrom::OtherDocument`]) keeps URL and email destinations, points an anchor destination at the copy of its
-/// anchor when the anchor was copied too (`stories` has the story that holds it), and is left out otherwise, as is one
-/// to a page: those name a page or anchor of the source document, not of `dst`.
+/// each with an id of its own and the copy as its source. A destination at an anchor that was copied too (`anchors`
+/// gives each such anchor's new id) points at the copy's anchor; other destinations stay. A copy from another document
+/// ([`CopyFrom::OtherDocument`]) leaves out a link to a page, or to an anchor that was not copied: those name a page or
+/// anchor of the source document, not of `dst`.
 pub(crate) fn copy_hyperlinks(
     dst: &mut Document,
     src: &Document,
     items: &HashMap<ItemId, ItemId>,
     stories: &HashMap<StoryId, StoryId>,
+    anchors: &HashMap<u64, u64>,
     from: CopyFrom,
 ) {
-    let anchors = if from == CopyFrom::OtherDocument { copied_anchors(dst, src, stories) } else { HashMap::new() };
     for h in &src.hyperlinks {
         let dest = match (&h.dest, from) {
             (HyperlinkDest::Page(_), CopyFrom::OtherDocument) => continue,
-            (HyperlinkDest::Anchor(a), CopyFrom::OtherDocument) => match anchors.get(a) {
+            (HyperlinkDest::Anchor(a), _) => match anchors.get(a) {
                 Some(copy) => HyperlinkDest::Anchor(*copy),
-                None => continue,
+                None if from == CopyFrom::OtherDocument => continue,
+                None => h.dest.clone(),
             },
             (dest, _) => dest.clone(),
         };
@@ -1836,7 +1849,8 @@ pub(crate) fn renumber_items(
         complete &= renumber_in(dst, src, item, stories, 0, true, ids);
     }
     reorder_copied_threads(dst, src, stories, ids);
-    copy_hyperlinks(dst, src, ids, stories, from);
+    let anchors = copied_anchors(dst, src, stories);
+    copy_hyperlinks(dst, src, ids, stories, &anchors, from);
     complete
 }
 
@@ -2416,17 +2430,40 @@ fn in_container(d: &Document, id: ItemId, m: Affine) -> Affine {
     if local.as_coeffs().iter().all(|v| v.is_finite()) { local } else { m }
 }
 
-/// Transform an item's geometry in its own space: the path and the gradient vectors (fill and
-/// stroke) with it.
+/// Transform an item's geometry in its own space: the path, a custom wrap boundary and every
+/// gradient vector drawn over it, those of the fill and the stroke and the gradient feathers of all
+/// levels. The placed graphic's level is drawn on the frame, so its vector is in this space too.
+/// A radial gradient's ellipse proportions follow the scaling.
 pub(crate) fn bake(it: &mut Item, inner: Affine) {
     it.path.transform(inner);
     if let Some(w) = &mut it.wrap.path {
         w.transform(inner);
     }
-    for v in [&mut it.fill.gradient_vector, &mut it.stroke.gradient_vector] {
-        if let Some([x0, y0, x1, y1]) = *v {
-            let (a, b) = (inner * Point::new(x0, y0), inner * Point::new(x1, y1));
-            *v = Some([a.x, a.y, b.x, b.y]);
+    let graphic = match &mut it.content {
+        Content::Graphic(g) => Some(&mut g.transparency.effects.gradient_feather.vector),
+        _ => None,
+    };
+    let levels = &mut *it.levels;
+    let own = [
+        &mut it.fill.gradient_vector,
+        &mut it.stroke.gradient_vector,
+        &mut it.effects.gradient_feather.vector,
+        &mut levels.fill.effects.gradient_feather.vector,
+        &mut levels.stroke.effects.gradient_feather.vector,
+        &mut levels.text.effects.gradient_feather.vector,
+    ];
+    for v in own.into_iter().chain(graphic).flatten() {
+        let [x0, y0, x1, y1] = *v;
+        let (a, b) = (inner * Point::new(x0, y0), inner * Point::new(x1, y1));
+        *v = [a.x, a.y, b.x, b.y];
+    }
+    // The vector gives the horizontal radius; the ellipse's height must scale with the
+    // transform's own.
+    let [a, b, c, d, _, _] = inner.as_coeffs();
+    let (sx, sy) = (a.hypot(b), c.hypot(d));
+    if sx > 1e-9 && sy > 1e-9 {
+        for k in [&mut it.fill.radial_aspect, &mut it.stroke.radial_aspect].into_iter().flatten() {
+            *k = *k * sy / sx;
         }
     }
 }
@@ -4146,19 +4183,44 @@ fn set_effects(s: &mut Session, p: &Value, cmd: &'static str, f: impl Fn(&mut Ef
     write_levels(s, changes, ids.len())
 }
 
-/// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
-/// parents are edited, otherwise the document spreads (as `edit.selectAll` does).
-fn all_flag(s: &mut Session, f: impl Fn(&mut Item)) -> Result<Value> {
+/// `object.unlockAll`: unlocks every top-level object of the spreads being edited and selects those
+/// that were locked, as far as they can be selected. With none to select, the selection stays.
+fn unlock_all(s: &mut Session) -> Result<Value> {
     let parents = s.doc()?.editing_parents;
-    s.edit(|d, _| {
-        let spreads = if parents { &mut d.parents } else { &mut d.spreads };
-        for sp in spreads {
-            for it in &mut Arc::make_mut(sp).items {
-                f(Arc::make_mut(it));
+    s.edit(|d, sel| {
+        let off_limits: Vec<_> = d.layers.iter().filter(|l| l.locked || !l.visible).map(|l| l.id).collect();
+        let mut unlocked = Vec::new();
+        each_edited_object(d, parents, |it| {
+            if it.locked && !it.hidden && !off_limits.contains(&it.layer) {
+                unlocked.push(it.id);
             }
+            it.locked = false;
+        });
+        if !unlocked.is_empty() {
+            *sel = Selection::items(unlocked);
         }
         ok()
     })
+}
+
+/// `object.showAll`: shows every object of the spreads being edited.
+fn show_all(s: &mut Session) -> Result<Value> {
+    let parents = s.doc()?.editing_parents;
+    s.edit(|d, _| {
+        each_edited_object(d, parents, |it| it.hidden = false);
+        ok()
+    })
+}
+
+/// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
+/// `parents` are edited, otherwise the document spreads (as `edit.selectAll` does).
+fn each_edited_object(d: &mut Document, parents: bool, mut f: impl FnMut(&mut Item)) {
+    let spreads = if parents { &mut d.parents } else { &mut d.spreads };
+    for sp in spreads {
+        for it in &mut Arc::make_mut(sp).items {
+            f(Arc::make_mut(it));
+        }
+    }
 }
 
 fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
@@ -7009,6 +7071,31 @@ mod gradient_tests {
         assert_eq!(fill(&s).gradient_angle, Some(90.0));
     }
 
+    /// A pasted SVG radial gradient's ellipse proportions follow the object when it's scaled, and
+    /// the Gradient Swatch tool's own vector puts the box's proportions back.
+    #[test]
+    fn a_pasted_radial_gradients_ellipse_survives_scaling() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200]})).unwrap();
+        let id = ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.gradient", &json!({"kind": "radial", "from": [200, 150], "to": [250, 150]})).unwrap();
+        let fill = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().fill.clone();
+        // A circle on a box of another shape, as a pasted SVG gradient has it.
+        let mut f = fill(&s);
+        f.radial_aspect = Some(1.0);
+        if let Some(it) = Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(id) {
+            it.fill = f;
+        }
+        assert_eq!(fill(&s).radial_aspect, Some(1.0));
+        // Twice as wide and no taller: the ellipse's height is half its width.
+        s.execute("transform.scale", &json!({"ids": [id.0], "sx": 2.0, "sy": 1.0})).unwrap();
+        let k = fill(&s).radial_aspect.unwrap_or(0.0);
+        assert!((k - 0.5).abs() < 1e-9, "{k}");
+        s.execute("object.gradient", &json!({"from": [100, 150], "to": [200, 150]})).unwrap();
+        assert_eq!(fill(&s).radial_aspect, None, "the tool's vector stretches with the box");
+    }
+
     #[test]
     fn swatches_dropped_on_stops_keep_their_cmyk() {
         use designcraft_color::Color;
@@ -8969,6 +9056,28 @@ mod copy_ids_tests {
     }
 
     #[test]
+    fn a_duplicated_link_to_a_copied_anchor_points_at_the_copy() {
+        use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ItemId};
+        let mut s = crate::Session::new();
+        let (f, sid) = marked_frame(&mut s);
+        let anchor = s.doc().unwrap().doc.story(sid).unwrap().anchors[0].id;
+        s.edit(|d, _| {
+            let id = d.alloc();
+            let source = HyperlinkSource::Item { id: ItemId(f) };
+            d.hyperlinks.push(Hyperlink { id, name: "own anchor".into(), source, dest: HyperlinkDest::Anchor(anchor), visible: true });
+            Ok(json!({}))
+        })
+        .unwrap();
+        let copy = s.execute("edit.duplicate", &json!({})).unwrap()["ids"][0].as_u64().unwrap();
+        let d = &s.doc().unwrap().doc;
+        let copied_story = d.item(ItemId(copy)).unwrap().text_frame().unwrap().story;
+        let copied_anchor = d.story(copied_story).unwrap().anchors[0].id;
+        assert_ne!(copied_anchor, anchor);
+        let dests: Vec<_> = d.hyperlinks.iter().map(|h| h.dest.clone()).collect();
+        assert_eq!(dests, [HyperlinkDest::Anchor(anchor), HyperlinkDest::Anchor(copied_anchor)]);
+    }
+
+    #[test]
     fn hyperlinks_copied_into_another_document_keep_only_destinations_that_still_mean_something() {
         use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ItemId};
         let mut s = crate::Session::new();
@@ -8994,11 +9103,18 @@ mod copy_ids_tests {
             (dst.hyperlinks.iter().map(|h| (h.name.clone(), h.dest.clone())).collect::<Vec<_>>(), copied_anchor)
         };
 
-        // The same document keeps every destination as it was.
-        let (kept, _) = copy(super::CopyFrom::SameDocument, (*src).clone());
+        // The same document keeps every destination, but for the anchor that came with the copy.
+        let (kept, copied_anchor) = copy(super::CopyFrom::SameDocument, (*src).clone());
         let original: Vec<_> = src.hyperlinks.iter().map(|h| (h.name.clone(), h.dest.clone())).collect();
+        let mut expected = original.clone();
+        for (name, dest) in &mut expected {
+            if name == "own anchor" {
+                *dest = HyperlinkDest::Anchor(copied_anchor);
+            }
+        }
         assert_eq!(kept.len(), 2 * original.len());
-        assert_eq!(kept[original.len()..], original[..]);
+        assert_eq!(kept[..original.len()], original[..]);
+        assert_eq!(kept[original.len()..], expected[..]);
 
         // Another document gets the link to a URL, and the link to an anchor that came with the copy, pointing at the
         // copy's anchor; a page, or an anchor that did not come, names something of the source document.
@@ -11119,6 +11235,36 @@ mod unlock_on_parent_spread_tests {
         s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
         s.execute("object.unlockAll", &json!({})).unwrap();
         assert!(!locked(&s, on_page));
+    }
+
+    #[test]
+    fn unlock_all_selects_what_it_unlocked() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let first_layer = s.doc().unwrap().doc.default_layer().0;
+        let [a, b, hidden] = [0; 3].map(|_| locked_frame(&mut s, json!(0)));
+        s.execute("object.setFlags", &json!({"ids": [hidden.0], "hidden": true})).unwrap();
+        s.execute("layer.new", &json!({"name": "Locked"})).unwrap();
+        let on_locked_layer = locked_frame(&mut s, json!(0));
+        let layer = s.doc().unwrap().doc.item(on_locked_layer).unwrap().layer;
+        s.execute("layer.set", &json!({"id": layer.0, "locked": true})).unwrap();
+        s.execute("layer.activate", &json!({"id": first_layer})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [10, 10, 90, 90]})).unwrap()["id"].as_u64().unwrap();
+
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        let selected = |s: &Session| s.doc().unwrap().selection.items.clone();
+        assert_eq!(selected(&s), [a, b]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(locked(&s, a));
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(selected(&s), [a, b], "the selection comes back with the unlock");
+        assert!([a, b, hidden, on_locked_layer].iter().all(|id| !locked(&s, *id)), "all unlocked, the last two can't be selected");
+
+        // Nothing is locked any more: the selection stays.
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        assert_eq!(selected(&s), [ItemId(free)]);
     }
 
     #[test]

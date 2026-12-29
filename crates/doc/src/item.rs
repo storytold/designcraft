@@ -329,6 +329,11 @@ impl Item {
     /// Does this object (or anything in it) involve transparency (opacity, a blend mode, effects,
     /// knockout)?
     pub fn involves_transparency(&self) -> bool {
+        self.is_transparent_itself() || self.children().iter().any(|c| c.involves_transparency())
+    }
+
+    /// [`Self::involves_transparency`], leaving out what is in it.
+    pub fn is_transparent_itself(&self) -> bool {
         self.opacity < 1.0
             || self.blend != Default::default()
             || self.effects.any()
@@ -337,7 +342,6 @@ impl Item {
             || self.levels.stroke.any()
             || self.text_level().is_some_and(Transparency::any)
             || self.graphic().is_some_and(|g| g.transparency.any())
-            || self.children().iter().any(|c| c.involves_transparency())
     }
 
     /// The levels this item takes transparency on, in Effects panel order. `content` is a Direct
