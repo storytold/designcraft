@@ -263,3 +263,105 @@ fn fit_frame_to_content_leaves_an_auto_size_frame_as_auto_size_set_it() {
     s.execute("object.fit", &json!({"ids": [id.0], "mode": "fitFrameToContent"})).unwrap();
     assert_eq!(bounds(&s, id), fitted);
 }
+
+#[test]
+fn drawn_gradients_and_custom_wrap_follow_height_edits() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [36.0, 300.0, 186.0, 320.0], json!({"autoSize": "heightOnly", "autoSizeReference": "bottomLeft"}));
+    let inner = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().inner_bounds();
+    let empty = inner(&s);
+    s.edit(|d, _| {
+        let it = d.item_mut(id).unwrap();
+        let line = Some([empty.x0, empty.y0, empty.x1, empty.y1]);
+        it.fill.gradient_vector = line;
+        it.stroke.gradient_vector = line;
+        it.effects.gradient_feather.vector = line;
+        it.levels.text.effects.gradient_feather.vector = line;
+        let top = Rect::new(empty.x0, empty.y0, empty.x1, empty.center().y);
+        it.wrap.path = Some(Box::new(designcraft_geom::shapes::rectangle(top)));
+        Ok(())
+    })
+    .unwrap();
+    let check = |s: &Session| {
+        let r = inner(s);
+        let it = s.doc().unwrap().doc.item(id).unwrap();
+        for line in
+            [it.fill.gradient_vector, it.stroke.gradient_vector, it.effects.gradient_feather.vector, it.levels.text.effects.gradient_feather.vector]
+        {
+            let [x0, y0, x1, y1] = line.unwrap();
+            assert!((Point::new(x0, y0) - r.origin()).hypot() < 1e-6, "{line:?} in {r:?}");
+            assert!((Point::new(x1, y1) - Point::new(r.x1, r.y1)).hypot() < 1e-6);
+        }
+        let wrap = it.wrap.path.as_ref().unwrap().bounds().unwrap();
+        assert!((wrap.y0 - r.y0).abs() < 1e-6 && (wrap.y1 - r.center().y).abs() < 1e-6);
+    };
+    s.execute("text.insert", &json!({"text": LONG})).unwrap();
+    assert!(inner(&s).height() > empty.height());
+    check(&s);
+    // The fit undoes a temporary height change without moving the feather a second time.
+    let b = bounds(&s, id);
+    s.execute("transform.resize", &json!({"ids": [id.0], "from": [b.x0, b.y0, b.x1, b.y1], "to": [b.x0, b.center().y, b.x1, b.y1]})).unwrap();
+    check(&s);
+    clear(&mut s, sid);
+    assert!((inner(&s).height() - empty.height()).abs() < 1e-6);
+    check(&s);
+}
+
+#[test]
+fn a_drawn_gradient_survives_an_empty_width_only_frame() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [36.0, 36.0, 56.0, 120.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    s.execute("text.insert", &json!({"text": "Headline"})).unwrap();
+    let b = bounds(&s, id);
+    s.execute("object.gradient", &json!({"ids": [id.0], "from": [b.x0, b.y0], "to": [b.x1, b.y0]})).unwrap();
+    clear(&mut s, sid);
+    assert!(bounds(&s, id).width() < 1.0);
+    s.execute("text.insert", &json!({"text": "A much wider headline"})).unwrap();
+    let it = s.doc().unwrap().doc.item(id).unwrap();
+    let [left, _, right, _] = it.fill.gradient_vector.unwrap();
+    assert!(it.inner_bounds().width() > b.width());
+    assert!((right - left - it.inner_bounds().width()).abs() < 1e-6);
+}
+
+#[test]
+fn threaded_tail_flat_target_preserves_gradients_and_custom_wrap() {
+    let mut s = session();
+    let r = s.execute("frame.create", &json!({"rect": [36.0, 36.0, 186.0, 56.0], "content": "text"})).unwrap();
+    let (a, sid) = (ItemId(r["id"].as_u64().unwrap()), StoryId(r["story"].as_u64().unwrap()));
+    let b =
+        ItemId(s.execute("frame.create", &json!({"rect": [36.0, 200.0, 186.0, 260.0], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap());
+    s.edit(|d, _| Ok(d.thread(a, b)?)).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("text.insert", &json!({"text": format!("{LONG} {LONG}")})).unwrap();
+    s.execute("object.textFrameOptions", &json!({"ids": [b.0], "autoSize": "heightOnly", "autoSizeReference": "topLeft"})).unwrap();
+    let filled = s.doc().unwrap().doc.item(b).unwrap().inner_bounds();
+    assert!(filled.height() > 20.0, "tail frame should have text: {filled:?}");
+    let orig_line = [filled.x0, filled.y0, filled.x1, filled.y1];
+    let orig_wrap = Rect::new(filled.x0, filled.y0, filled.x1, filled.center().y);
+    s.edit(|d, _| {
+        let it = d.item_mut(b).unwrap();
+        it.fill.gradient_vector = Some(orig_line);
+        it.stroke.gradient_vector = Some(orig_line);
+        it.effects.gradient_feather.vector = Some(orig_line);
+        it.levels.text.effects.gradient_feather.vector = Some(orig_line);
+        it.wrap.path = Some(Box::new(designcraft_geom::shapes::rectangle(orig_wrap)));
+        Ok(())
+    })
+    .unwrap();
+    // Emptying the story collapses the threaded tail frame to zero height; gradients and wrap must not collapse.
+    clear(&mut s, sid);
+    assert!(s.doc().unwrap().doc.item(b).unwrap().inner_bounds().height() < 1e-9);
+    // Refilling restores the tail frame height while keeping original gradient/wrap vertical geometry intact.
+    s.execute("text.insert", &json!({"text": format!("{LONG} {LONG}")})).unwrap();
+    let it = s.doc().unwrap().doc.item(b).unwrap();
+    assert!((it.inner_bounds().height() - filled.height()).abs() < 1e-6);
+    for line in
+        [it.fill.gradient_vector, it.stroke.gradient_vector, it.effects.gradient_feather.vector, it.levels.text.effects.gradient_feather.vector]
+    {
+        let [x0, y0, x1, y1] = line.unwrap();
+        assert!((x0 - orig_line[0]).abs() < 1e-6 && (y0 - orig_line[1]).abs() < 1e-6);
+        assert!((x1 - orig_line[2]).abs() < 1e-6 && (y1 - orig_line[3]).abs() < 1e-6);
+    }
+    let wb = it.wrap.path.as_ref().unwrap().bounds().unwrap();
+    assert!((wb.y0 - orig_wrap.y0).abs() < 1e-6 && (wb.y1 - orig_wrap.y1).abs() < 1e-6);
+}
