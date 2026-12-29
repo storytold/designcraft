@@ -40,7 +40,8 @@ pub fn resolve(_s: &Session, cmd: &str, value: Option<&Value>) -> Result<Option<
         Some(Value::Bool(true)) => from_ppi(300.0),
         Some(Value::String(name)) => {
             let (label, s) = builtin(name).ok_or_else(|| {
-                bad(cmd, format!("`flatten`: unknown flattener preset `{name}` (none, `[Low Resolution]`, `[Medium Resolution]`, `[High Resolution]`, or a custom name)"))
+                let known = BUILTINS.map(|(id, _, _)| format!("`{id}`")).join(", ");
+                bad(cmd, format!("`flatten`: unknown flattener preset `{name}` (one of {known})"))
             })?;
             Some((label.to_string(), s))
         }
@@ -55,4 +56,27 @@ pub fn resolve(_s: &Session, cmd: &str, value: Option<&Value>) -> Result<Option<
         }
         Some(_) => return Err(bad(cmd, "`flatten`: preset name, ppi 36 to 1200 or settings object")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A name no preset has is refused with names that are taken.
+    #[test]
+    fn a_refused_preset_offers_what_is_taken() {
+        let s = Session::new();
+        for unknown in ["none", "a custom name", ""] {
+            let why = resolve(&s, "file.print", Some(&json!(unknown))).unwrap_err().to_string();
+            let (_, offered) = why.split_once(" (").unwrap_or_else(|| panic!("no names: {why}"));
+            let names: Vec<&str> = offered.split(['(', ')', ',']).map(|name| name.trim().trim_start_matches("one of ").trim_matches('`')).collect();
+            let names: Vec<&str> = names.into_iter().filter(|name| !name.is_empty()).collect();
+            assert!(!names.is_empty(), "{why}");
+            for name in names {
+                assert!(resolve(&s, "file.print", Some(&json!(name))).is_ok(), "{name} of {why}");
+            }
+        }
+    }
 }
