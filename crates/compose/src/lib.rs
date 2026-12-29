@@ -417,6 +417,49 @@ pub struct Exclusion {
 }
 
 impl Exclusion {
+    /// Turn the wrap inside out: it keeps text inside its outline or box, whatever its side. One
+    /// with nothing inside, such as a line, stays as it is.
+    fn inverted(self) -> Exclusion {
+        let contour = self.contour.clone().unwrap_or_else(|| {
+            let Rect { x0, y0, x1, y1 } = self.rect;
+            Contour {
+                rings: vec![vec![Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)]],
+                clip: Vec::new(),
+                graphic_clip: Vec::new(),
+                graphic_clip_even_odd: false,
+                inverted: false,
+                offset: [0.0; 2],
+            }
+        });
+        if !contour.has_inside() {
+            return self;
+        }
+        Exclusion { side: WrapSide::BothSides, contour: Some(Contour { inverted: true, ..contour }), ..self }
+    }
+
+    /// The outline of an inverted wrap, which keeps text inside it.
+    fn text_inside(&self) -> Option<&Contour> {
+        self.contour.as_ref().filter(|c| c.inverted)
+    }
+
+    /// Whether the object is over some of the text area `area`: its box, or an inverted wrap's
+    /// outline, as text outside that is lost.
+    pub(crate) fn reaches(&self, area: Rect) -> bool {
+        let r = self.rect;
+        let boxes_meet = r.is_finite() && r.x0 < area.x1 && r.x1 > area.x0 && r.y0 < area.y1 && r.y1 > area.y0;
+        boxes_meet && self.text_inside().is_none_or(|c| c.covers_some_of(area))
+    }
+
+    /// The part of the text area `area` the wrap may keep text out of.
+    fn reach(&self, area: Rect) -> Rect {
+        if self.text_inside().is_some() { area } else { self.rect }
+    }
+
+    /// Whether the wrap may keep text out of the band `y0..y1`; an inverted one always may.
+    fn in_band(&self, y0: f64, y1: f64) -> bool {
+        self.text_inside().is_some() || (self.rect.y0 < y1 && self.rect.y1 > y0)
+    }
+
     /// Does the exclusion wrap a line starting at story byte `line_start`? An own-story anchored
     /// object wraps only the lines after its anchor.
     pub fn wraps_line(&self, line_start: usize) -> bool {
@@ -437,6 +480,8 @@ pub struct Contour {
     /// even-odd ([`designcraft_doc::Graphic::clip_region`]).
     pub graphic_clip: Vec<Vec<Point>>,
     pub graphic_clip_even_odd: bool,
+    /// Text goes inside the outline, not around it. Its clips and `offset` don't count then.
+    pub inverted: bool,
     /// Horizontal and vertical reach in the text frame's inner space.
     pub offset: [f64; 2],
 }
@@ -465,6 +510,8 @@ fn finite_reach(r: f64) -> f64 {
     if r.is_finite() { r.max(0.0) } else { 0.0 }
 }
 
+/// How far text may be over the outline it is kept inside and still count as touching it (points).
+const TOUCH: f64 = 1e-6;
 /// Points a contour outline may have; a larger outline wraps around its bounding box.
 pub const MAX_CONTOUR_POINTS: usize = 8192;
 /// Flattening tolerance (points) for a contour outline.
@@ -494,6 +541,7 @@ impl Contour {
             clip: Vec::new(),
             graphic_clip: Vec::new(),
             graphic_clip_even_odd: false,
+            inverted: false,
             offset: offset.map(|o| o.max(0.0)),
         })
     }
@@ -518,6 +566,7 @@ impl Contour {
             clip: map(self.clip),
             graphic_clip: map(self.graphic_clip),
             graphic_clip_even_odd: self.graphic_clip_even_odd,
+            inverted: self.inverted,
             offset: [xx.abs() * x + xy.abs() * y, yx.abs() * x + yy.abs() * y],
         }
     }
@@ -553,10 +602,46 @@ impl Contour {
         (lo <= hi).then_some((lo - x_offset, hi + x_offset))
     }
 
+    /// Whether the outline encloses any area.
+    fn has_inside(&self) -> bool {
+        self.rings.iter().any(|ring| {
+            let next = ring.iter().cycle().skip(1);
+            ring.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f64>().abs() > 1e-6
+        })
+    }
+
+    /// Whether some of the outline's inside is in `area`.
+    fn covers_some_of(&self, area: Rect) -> bool {
+        let spans = rings_band_spans(Region::nonzero(&self.rings), area.y0 + TOUCH, area.y1 - TOUCH);
+        spans.iter().any(|(a, b)| *a < area.x1 - TOUCH && *b > area.x0 + TOUCH)
+    }
+
+    /// The intervals a line in the band `y0..y1` can't use: everything but the parts that stay
+    /// inside the outline from the band's top to its bottom. A line may touch the outline.
+    fn outside_spans(&self, y0: f64, y1: f64) -> Vec<(f64, f64)> {
+        const ALL: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
+        let (y0, y1) = (y0 + TOUCH, y1 - TOUCH);
+        if !y0.is_finite() || !y1.is_finite() || y0 > y1 {
+            return vec![ALL];
+        }
+        let mut spans = merge_spans(edge_spans(&self.rings, y0, y1));
+        let mut from = f64::NEG_INFINITY;
+        for (a, b) in merge_spans(middle_spans(Region::nonzero(&self.rings), y0 * 0.5 + y1 * 0.5)) {
+            spans.push((from, a));
+            from = b;
+        }
+        spans.push((from, f64::INFINITY));
+        // As in `band_spans`, a very fragmented outline costs each line too much.
+        if spans.len() > 256 { vec![ALL] } else { spans }
+    }
+
     /// Occupied intervals across the whole line band, preserving gaps between parts of a
     /// concave or compound outline. Project boundary edges and the filled middle slice: any
     /// area that starts or ends inside the band is bounded by those projected edges.
     fn band_spans(&self, y0: f64, y1: f64) -> Vec<(f64, f64)> {
+        if self.inverted {
+            return self.outside_spans(y0, y1);
+        }
         let [x_offset, y_offset] = self.offset;
         let (low, high) = (y0 - y_offset, y1 + y_offset);
         if !low.is_finite() || !high.is_finite() || high < low {
@@ -790,7 +875,14 @@ fn merge_spans(mut spans: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 
 fn rings_band_spans(shape: Region, y0: f64, y1: f64) -> Vec<(f64, f64)> {
     let mut spans = middle_spans(shape, y0 * 0.5 + y1 * 0.5);
-    for ring in shape.rings {
+    spans.extend(edge_spans(shape.rings, y0, y1));
+    merge_spans(spans)
+}
+
+/// The x-ranges the edges of `rings` cross inside the band, unsorted.
+fn edge_spans(rings: &[Vec<Point>], y0: f64, y1: f64) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    for ring in rings {
         let Some(&last) = ring.last() else { continue };
         let mut a = last;
         for &b in ring {
@@ -808,7 +900,7 @@ fn rings_band_spans(shape: Region, y0: f64, y1: f64) -> Vec<(f64, f64)> {
             a = b;
         }
     }
-    merge_spans(spans)
+    spans
 }
 
 /// The intervals of the line at height `middle` inside `shape`, unsorted.
@@ -968,9 +1060,15 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
     };
     // The offsets are measured from the outer edge of the stroke (a group has none of its own). The
     // stroke reaches `outset` in the object's own units and is drawn through `xf`.
-    let outset = if group { 0.0 } else { other.stroke_outset() };
+    let outset = wrap_stroke_outset(other);
     let e = wrap_exclusion(&other.wrap, b, outset, || (!group).then(|| contour_path(doc, other, &other.wrap)), xf, inv, left_page);
     nothing_visible_wraps_nothing(doc, other, &other.wrap, e)
+}
+
+/// How far the stroke of `it` pushes its own wrap out: a group has none, and text kept inside is
+/// measured from the path.
+fn wrap_stroke_outset(it: &Item) -> f64 {
+    if it.shape == designcraft_doc::Shape::Group || it.wrap.keeps_text_inside() { 0.0 } else { it.stroke_outset() }
 }
 
 /// The wrap exclusion of the graphic placed in frame `it` (arguments as for [`exclusion`]): around
@@ -992,7 +1090,7 @@ pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>
     let xf = parent * it.xf;
     let group = it.shape == designcraft_doc::Shape::Group;
     let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
-    let outset = if group { 0.0 } else { it.stroke_outset() };
+    let outset = wrap_stroke_outset(it);
     ring_points(wrap_boundary_rings(doc, it, &it.wrap, b, outset, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf))
 }
 
@@ -1044,7 +1142,7 @@ pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) 
     } else {
         (it.path.transformed(xf).bounds(), xf.inverse())
     };
-    let outset = if content { 0.0 } else { it.stroke_outset() };
+    let outset = if content { 0.0 } else { wrap_stroke_outset(it) };
     let rings = wrap_boundary_rings(doc, it, wrap, b, outset, || Some(contour_path(doc, it, wrap)), xf);
     let subpaths: Vec<SubPath> = rings
         .into_iter()
@@ -1195,7 +1293,7 @@ fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_d
         e.mode = WrapMode::None;
         e.contour = None;
     }
-    e
+    if e.mode != WrapMode::None && wrap.keeps_text_inside() { e.inverted() } else { e }
 }
 
 /// The exclusion of `wrap` around an object with spread-space bounds `b` and a stroke reaching
@@ -1256,7 +1354,7 @@ fn wrap_exclusion(
         let frame_reach = [ia.abs() * reach.0 + ic.abs() * reach.1, ib.abs() * reach.0 + id.abs() * reach.1];
         return resolved_to_exclusion(resolve_contour(b, &src, xf, o, reach, 0.0), wrap.mode, side, inv, frame_reach);
     }
-    fallback_box_exclusion(r, wrap.mode, side, inv, false)
+    fallback_box_exclusion(r, wrap.mode, side, inv, wrap.keeps_text_inside())
 }
 
 /// The exclusion `resolved` makes in the frame's inner space (`inv` from the spread); its contour
@@ -1289,7 +1387,7 @@ fn resolved_to_exclusion(resolved: ResolvedContour, mode: WrapMode, side: WrapSi
                 Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
             } else {
                 let offset = reach.map(finite_reach);
-                let contour = Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset };
+                let contour = Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, inverted: false, offset };
                 let rect = contour.bounds();
                 let contour = matches!(mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(contour);
                 Exclusion { rect, mode, side, contour, after: None, anchor_baseline: None }
@@ -1316,8 +1414,14 @@ fn fallback_box_exclusion(fb: Rect, mode: WrapMode, side: WrapSide, inv: Affine,
         if !corners.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
             Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
         } else {
-            let contour =
-                Contour { rings: vec![corners], clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset: [0.0; 2] };
+            let contour = Contour {
+                rings: vec![corners],
+                clip: Vec::new(),
+                graphic_clip: Vec::new(),
+                graphic_clip_even_odd: false,
+                inverted: false,
+                offset: [0.0; 2],
+            };
             Exclusion { rect: contour.bounds(), mode, side, contour: Some(contour), after: None, anchor_baseline: None }
         }
     }
@@ -1598,10 +1702,7 @@ fn frame_wrap_exclusions(doc: &Document, sp: &designcraft_doc::Spread, item: &It
         wrap_obstacles(doc, other, Affine::IDENTITY, inv, item.id, &left, 0, exclusions);
     }
     let a = item.text_area();
-    exclusions.retain(|e| {
-        let r = e.rect;
-        r.is_finite() && r.x0 < a.x1 && r.x1 > a.x0 && r.y0 < a.y1 && r.y1 > a.y0
-    });
+    exclusions.retain(|e| e.reaches(a));
 }
 
 /// The text area and options a frame composes into. On a path, one line as long as the path (from
@@ -2024,11 +2125,8 @@ fn forced_break_start(forced: bool, has_more_lines: bool, break_char: Option<cha
 
 fn line_has_wrapping_exclusion(frame: &FrameSpec, range: Range<usize>, column: Rect, baseline: f64) -> bool {
     frame.exclusions.iter().any(|ex| {
-        ex.after.is_some_and(|a| range.contains(&a))
-            && ex.rect.x0 < column.x1
-            && ex.rect.x1 > column.x0
-            && ex.rect.y1 > baseline
-            && ex.rect.y0 < column.y1
+        let r = ex.reach(column);
+        ex.after.is_some_and(|a| range.contains(&a)) && r.x0 < column.x1 && r.x1 > column.x0 && r.y1 > baseline && r.y0 < column.y1
     })
 }
 
@@ -6543,15 +6641,19 @@ fn wrap_slot(
                 return Some((b, segs));
             }
             let (y0, y1) = (b - asc, b);
-            let in_band = || {
-                f.exclusions
-                    .iter()
-                    .filter(|e| e.mode != WrapMode::JumpObject && e.wraps_line(line_start))
-                    .filter(|e| e.rect.y0 < y1 && e.rect.y1 > y0)
-            };
+            let in_band = || f.exclusions.iter().filter(|e| e.mode != WrapMode::JumpObject && e.wraps_line(line_start)).filter(|e| e.in_band(y0, y1));
             let edge = in_band().fold(f64::INFINITY, |m, e| m.min(e.rect.y1)) + asc;
+            // Above an outline that text goes inside, nothing is free: straight to its top.
+            let inside = in_band().filter_map(Exclusion::text_inside).map(|c| c.bounds().y0).filter(|top| *top > y0 + TOUCH);
+            let inside = inside.fold(f64::NEG_INFINITY, f64::max);
             // A contour's or a shaped frame's width changes within the band: 1 pt at a time.
-            let next = if f.outline.is_some() || in_band().any(|e| e.contour.is_some()) { edge.min(b + 1.0) } else { edge };
+            let next = if inside.is_finite() {
+                inside + asc
+            } else if f.outline.is_some() || in_band().any(|e| e.contour.is_some()) {
+                edge.min(b + 1.0)
+            } else {
+                edge
+            };
             // No progress (coordinates so large that a point no longer moves the line) or none left.
             if next <= b || !next.is_finite() {
                 return None;
@@ -6592,7 +6694,7 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
     let mut cut = false;
     for ex in f.exclusions.iter().filter(|e| e.wraps_line(line_start)) {
         let r = ex.rect;
-        let overlaps_band = r.y0 < y1 && r.y1 > y0;
+        let overlaps_band = ex.in_band(y0, y1);
         let blocked = match ex.mode {
             WrapMode::JumpToNextColumn if y1 > r.y0 && r.x0 < col.x1 && r.x1 > col.x0 => return vec![],
             WrapMode::BoundingBox | WrapMode::Contour if overlaps_band => match &ex.contour {
@@ -8865,7 +8967,8 @@ fn wrap_rooms(ft: &FrameText, f: &FrameSpec, c: u32, spanned: bool, anchors: &[u
             let dy = anchor.map_or(0.0, |(_, dy, _, _)| dy);
             let cap = if anchor.is_some() { f64::INFINITY } else { room };
             let mut room_e = f64::INFINITY;
-            let r = Rect { y0: e.rect.y0 - dy, y1: e.rect.y1 - dy, ..e.rect };
+            let reach = e.reach(f.area);
+            let r = Rect { y0: reach.y0 - dy, y1: reach.y1 - dy, ..reach };
             if let (WrapMode::BoundingBox | WrapMode::Contour, Some(contour)) = (e.mode, &e.contour)
                 && r.y1 > top
                 && sided(e, col, (r.x0, r.x1)).is_some_and(meets)
