@@ -3982,6 +3982,59 @@ fn interactive_pdf_export_dialog_keeps_the_callers_other_options() {
     assert!(String::from_utf8_lossy(&pdfs[1]).contains("/Width 400"), "without one, transparency stays live");
 }
 
+/// Without a path, explicit overrides of the export's defaults (`flatten: true`, `bleed: false`,
+/// `tagged: false`) reach `file.exportPdf` as given, as they do with a path: OK overlays only the
+/// options the dialog owns. The save dialog proposes the name Export PDF… does: `title`, else the
+/// name the document's last PDF export saved under (#2712), else the document's name.
+#[test]
+fn interactive_pdf_export_dialog_keeps_explicit_overrides_and_the_name_precedence() {
+    use std::sync::{Arc, Mutex};
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.lock().unwrap().push(dialog.file_name.clone().unwrap_or_default());
+        craft_dialogs::Answer::Saved { path: "/tmp/interactive-overrides-saved.pdf".into(), filter: None }
+    });
+    // What the engine took for the last PDF export.
+    let sent = |app: &crate::DesignApp| app.session.journal.iter().rev().find(|c| c.0 == "file.exportPdf").expect("the export ran").1.clone();
+
+    let overrides = json!({"flatten": true, "bleed": false, "tagged": false});
+    let mut with_path = overrides.clone();
+    with_path["path"] = json!("/tmp/interactive-overrides.pdf");
+    app.run("app.exportInteractivePdf", with_path).unwrap();
+    let direct = sent(&app);
+    assert_eq!((&direct["flatten"], &direct["bleed"], &direct["tagged"]), (&json!(true), &json!(false), &json!(false)));
+
+    let mut titled = overrides.clone();
+    titled["title"] = json!("Requested");
+    let through_dialog = |app: &mut crate::DesignApp, given: &Value, name: &str| {
+        app.run("app.exportInteractivePdf", given.clone()).unwrap();
+        assert!(app.ui.dialog.is_some(), "{given}: the options come first");
+        confirm(app).unwrap();
+        app.settle_dialogs();
+        assert_eq!(asked.lock().unwrap().last().map(String::as_str), Some(name), "{given}: the name proposed");
+        let sent = sent(app);
+        for key in ["flatten", "bleed", "tagged", "pageLayout", "view", "bookmarksPanel", "media"] {
+            assert_eq!(sent.get(key), direct.get(key), "{given}: `{key}` as with a path");
+        }
+        assert_eq!(sent.get("title"), given.get("title"), "{given}: the title reaches the export");
+    };
+    // Nothing exported under a name of its own yet: the document's name.
+    through_dialog(&mut app, &overrides, "flyer.pdf");
+    // A regular Export PDF remembers the name it saved under, and the next proposal is that name,
+    // after a supplied title.
+    crate::menus::export_pdf(&mut app, &json!({"path": "/tmp/Proof.pdf"})).unwrap();
+    assert_eq!(app.pdf_export_name(), Some("Proof.pdf"));
+    through_dialog(&mut app, &titled, "Requested.pdf");
+    through_dialog(&mut app, &overrides, "Proof.pdf");
+    assert_eq!(asked.lock().unwrap().len(), 3, "one save dialog for each export without a path");
+    assert_eq!(app.pdf_export_name(), Some("Proof.pdf"), "the interactive writes leave the remembered name in place");
+}
+
 /// Range with nothing typed selects no page: OK refuses it, saying why, rather than exporting
 /// every page, and so does a range seeded empty by the command.
 #[test]

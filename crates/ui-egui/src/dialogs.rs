@@ -2214,8 +2214,8 @@ fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Valu
         };
         params["advanceSeconds"] = json!(secs);
     }
-    // The interactive export's own save step, as the command takes it: the name proposed is
-    // `title`, else the document's.
+    // The interactive export's save step: the name proposed is Export PDF's, `title`, else the
+    // name the document's last PDF export saved under (#2712), else the document's.
     crate::menus::export_interactive_pdf(app, &params)
 }
 
