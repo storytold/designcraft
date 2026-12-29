@@ -223,6 +223,24 @@ fn composed_lines_become_line_breaks_with_the_story_text() {
 }
 
 #[test]
+fn a_variable_keeps_its_logical_brackets_and_combining_mark_in_right_to_left_text() {
+    use designcraft_doc::vars::{TextVariable, VarKind, var_char};
+
+    let mut d = Document::new(&NewDocument::default());
+    let marker = var_char(d.text_variables.len()).unwrap();
+    let value = "(x\u{301})";
+    d.text_variables.push(TextVariable::new("Heading", VarKind::Custom { text: value.into() }));
+    let mut format = ParaFormat::default();
+    format.para.direction = Some(designcraft_doc::TextDirection::RightToLeft);
+    let text = format!("אב {marker} גד");
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 400.0, 200.0), d.default_layer(), &text, format).unwrap();
+
+    let mut z = export(&d, &PptxOptions::default());
+    let slide = part(&mut z, "ppt/slides/slide1.xml");
+    assert_eq!(shape_texts(&slide).concat(), text.replace(marker, value));
+}
+
+#[test]
 fn reflow_writes_one_box_with_native_columns() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
