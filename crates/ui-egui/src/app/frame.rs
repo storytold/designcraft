@@ -52,6 +52,8 @@ impl DesignApp {
             self.poll_opening(ctx);
             self.show_queued_open_dialog();
             self.poll_link_checks(ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.poll_print(ctx);
             self.poll_link_open(ctx);
         }
         if self.host_order_pending() {

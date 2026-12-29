@@ -210,3 +210,40 @@ fn a_relink_starts_in_a_folder_its_caller_may_read() {
     app.ui.last_relink_folder = Some(f.outside.to_string_lossy().into_owned());
     assert_eq!(confine(f.agent.as_ref(), || app.relink_start_folder(Some(near))), inside);
 }
+
+/// The print dialog held for a missing link, then continued: from the window it prints in the
+/// background, as its own OK does; from a programmatic caller it returns the finished receipt.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_held_print_continues_as_the_answer_was_given() {
+    let _serial = designcraft_engine::cmd::print_testing::serialize();
+    let f = folders();
+    for window in [true, false] {
+        let mut app = opened(&f.doc, &None, false);
+        app.ui.language = "en".to_owned();
+        crate::dialogs::open_print(&mut app);
+        for _ in 0..20 {
+            let d = app.ui.dialog.take().unwrap();
+            if crate::dialogs::link_forms::hold_output(&mut app, d.clone()).is_err() {
+                break;
+            }
+            app.ui.dialog = Some(d);
+        }
+        assert!(app.link_open.held_output.is_some(), "asked about the missing link first");
+        app.ui.dialog.as_mut().unwrap().fields.insert("action".into(), json!("continue"));
+        let held = designcraft_engine::cmd::print_testing::hold_next_print();
+        if window {
+            let result = crate::dialogs::confirm_from_window(&mut app).unwrap();
+            assert_eq!(result["pending"], true, "{result}");
+            assert!(held.wait_until_held() && !held.ran_here(), "the window's continuation printed in the background");
+            held.release();
+            assert!(app.session.wait_for_print(std::time::Duration::from_secs(10)));
+        } else {
+            let result = crate::dialogs::confirm(&mut app).unwrap();
+            assert_eq!(result["submissions"][0]["receipt"], "request id is held-1", "{result}");
+            assert!(result.get("pending").is_none());
+            assert!(held.wait_until_held() && held.ran_here(), "a programmatic continuation returned its finished submission");
+            assert!(app.printing.is_none());
+        }
+    }
+}

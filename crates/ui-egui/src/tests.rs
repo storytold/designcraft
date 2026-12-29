@@ -1005,6 +1005,82 @@ fn control_channel_quit_does_not_ask() {
     assert!(app.ui.dialog.is_none());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn app_for_print_tests() -> DesignApp {
+    let mut app = DesignApp::new(Session::new(), Services::default());
+    app.ui.language = "en".to_owned();
+    app.run("file.new", json!({"pages": 1})).unwrap();
+    app
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ordinary_close_and_quit_require_a_new_request_after_print_finishes() {
+    let _serial = designcraft_engine::cmd::print_testing::serialize();
+    let held = designcraft_engine::cmd::print_testing::hold_next_print();
+    let ctx = crate::test_window::context();
+    let mut app = app_for_print_tests();
+    app.run("frame.create", json!({"rect": [0, 0, 20, 20]})).unwrap();
+    dialogs::open_print(&mut app);
+    assert_eq!(dialogs::confirm_from_window(&mut app).unwrap()["pending"], true);
+    assert!(held.wait_until_held() && !held.ran_here());
+
+    let close = quit_frame(&mut app, &ctx, true);
+    assert!(close.contains(&egui::ViewportCommand::CancelClose));
+    assert!(!close.contains(&egui::ViewportCommand::Close));
+    app.request_quit();
+    let quit = quit_frame(&mut app, &ctx, false);
+    assert!(!quit.contains(&egui::ViewportCommand::Close));
+    assert_eq!(app.ui.status, "Finish or cancel printing before quitting.");
+    assert!(app.ui.dialog.is_none());
+
+    held.release();
+    assert!(app.session.wait_for_print(std::time::Duration::from_secs(10)));
+    app.poll_print(&ctx);
+    assert!(app.printing.is_none());
+    assert!(!quit_frame(&mut app, &ctx, false).contains(&egui::ViewportCommand::Close), "no automatic replay");
+    assert!(quit_frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("closeDocument"), "retry follows normal unsaved checks");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn forced_control_quit_keeps_its_existing_behavior_during_print() {
+    let _serial = designcraft_engine::cmd::print_testing::serialize();
+    let held = designcraft_engine::cmd::print_testing::hold_next_print();
+    let ctx = crate::test_window::context();
+    let mut app = app_for_print_tests();
+    dialogs::open_print(&mut app);
+    dialogs::confirm_from_window(&mut app).unwrap();
+    assert!(held.wait_until_held());
+    let (req, _) = control::ControlRequest::new("app.quit", json!({}));
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.handle_control(ui.ctx(), &req));
+    out.textures_delta.clear();
+    assert!(app.quit_without_asking);
+    let close = quit_frame(&mut app, &ctx, true);
+    assert!(!close.contains(&egui::ViewportCommand::CancelClose));
+    held.release();
+    assert!(app.session.wait_for_print(std::time::Duration::from_secs(10)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn control_print_keeps_its_synchronous_receipt_and_does_not_create_a_dialog_job() {
+    let _serial = designcraft_engine::cmd::print_testing::serialize();
+    let held = designcraft_engine::cmd::print_testing::hold_next_print();
+    let ctx = crate::test_window::context();
+    let mut app = app_for_print_tests();
+    let (req, rx) = control::ControlRequest::new("engine.execute", json!({"command": "file.print", "params": {"printer": "Office"}}));
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.handle_control(ui.ctx(), &req));
+    out.textures_delta.clear();
+    let reply = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert!(held.wait_until_held() && held.ran_here());
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["submissions"][0]["receipt"], "request id is held-1", "{reply}");
+    assert!(reply["result"].get("pending").is_none());
+    assert!(app.printing.is_none());
+}
+
 /// The Control panel's two-row groups were centred as if they were one row tall, so the second
 /// row hung below the panel and was cut off.
 #[test]

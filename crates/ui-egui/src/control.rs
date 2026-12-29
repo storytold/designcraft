@@ -852,6 +852,25 @@ mod automation_contract_tests {
         assert_eq!(d.unit, designcraft_geom::Unit::Inches);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn control_print_dialog_confirm_returns_a_terminal_receipt() {
+        let _serial = designcraft_engine::cmd::print_testing::serialize();
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let opened = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "print", "fields": {"printer": "Office", "copies": 2}}));
+        assert_eq!(opened["ok"], true, "{opened}");
+        let held = designcraft_engine::cmd::print_testing::hold_next_print();
+        let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["submissions"][0]["receipt"], "request id is held-1", "{reply}");
+        assert_eq!(reply["result"]["copies"], 2, "{reply}");
+        assert!(reply["result"].get("pending").is_none());
+        assert!(held.wait_until_held() && held.ran_here(), "control confirmation returned the caller's finished submission");
+        assert!(app.ui.dialog.is_none());
+        assert!(app.printing.is_none());
+    }
+
     /// `ui.dialog.open` opens Preferences as the menu does: a bare number in a measure is in the unit the measures
     /// show in, here the inch document's.
     #[test]
