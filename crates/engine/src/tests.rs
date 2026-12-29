@@ -4042,15 +4042,15 @@ fn transform_resize_on_autosize_frame_defers_pasteboard_shrink() {
 
 /// The canvas layout is computed once per document and pasteboard state, and every way the state
 /// changes gives the layout a fresh computation would: a command, undo and redo, a document
-/// changed in place, new pasteboard extents, and parent spreads beside document spreads.
+/// changed in place, new pasteboard extents, hidden spreads, and parent spreads beside document ones.
 #[test]
 fn canvas_layout_follows_every_change_of_its_inputs() {
     use designcraft_tools::CanvasLayout;
     fn agrees(s: &Session, step: &str) {
         let st = s.doc().unwrap();
-        for parents in [false, true] {
-            let fresh = CanvasLayout::with_extents(&st.doc, parents, Some(&st.pasteboard_bounds));
-            assert_eq!(*st.canvas_layout_for(parents), fresh, "{step}, parents {parents}");
+        for (parents, hidden) in [(false, true), (false, false), (true, true), (true, false)] {
+            let fresh = CanvasLayout::with_extents(&st.doc, parents, Some(&st.pasteboard_bounds), hidden);
+            assert_eq!(*st.canvas_layout_with(parents, hidden), fresh, "{step}, parents {parents}, hidden {hidden}");
         }
     }
     let mut s = Session::new();
@@ -4066,6 +4066,15 @@ fn canvas_layout_follows_every_change_of_its_inputs() {
     agrees(&s, "undo");
     s.execute("edit.redo", &json!({})).unwrap();
     agrees(&s, "redo");
+
+    // The layouts with and without the hidden spreads are kept apart.
+    s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+    agrees(&s, "three spreads");
+    let st = s.doc_mut().unwrap();
+    Arc::make_mut(&mut Arc::make_mut(&mut st.doc).spreads[1]).hidden = true;
+    agrees(&s, "a hidden spread");
+    let st = s.doc().unwrap();
+    assert_eq!((st.canvas_layout_with(false, true).slots.len(), st.canvas_layout_visible().slots.len()), (3, 2));
 
     // A document nothing else holds, changed through `Arc::make_mut` after its layout was cached.
     let st = s.doc_mut().unwrap();

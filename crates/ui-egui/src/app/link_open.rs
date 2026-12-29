@@ -350,12 +350,12 @@ impl DesignApp {
     /// Relinks what `asker`'s search found in the active document, in one undo step, and says how many
     /// in the status line and through the live region (the search ends away from the focus).
     #[cfg(not(target_arch = "wasm32"))]
-    fn relink_found(&mut self, search: &MissingSearch, ctx: &egui::Context, asker: &Asker) {
+    pub(crate) fn relink_found(&mut self, search: &MissingSearch, ctx: &egui::Context, asker: &Asker) {
         let found: Vec<Value> = search.found.iter().map(|(asset, path)| json!({"asset": asset.0, "path": path.to_string_lossy()})).collect();
         let count = if found.is_empty() {
             0
         } else {
-            match run_for(asker, || self.run("links.findMissing", json!({"found": found}))) {
+            match run_for(asker, || crate::canvas::hidden::unattended(self, |app| app.run("links.findMissing", json!({"found": found})))) {
                 Ok(v) => v["relinked"].as_array().map_or(0, Vec::len),
                 Err(e) => {
                     self.status_error("Find Missing Links", e);

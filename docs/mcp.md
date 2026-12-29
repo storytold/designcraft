@@ -225,6 +225,14 @@ config works across the suite) keep the agent to the folders you give it:
 - Book changes (`book.add`, `book.remove`, `book.move`, `book.replace`, `book.styleSource`, `book.syncOptions`)
   stay in the session until `book.save` writes the book file, and `book.close`, `book.open` and `book.new` refuse
   unsaved changes unless given `{"discard": true}`.
+- `book.paginate`, `book.syncStyles`, `book.refreshToc` and an Entire Book `toc.generate` or `toc.update` refuse, before
+  writing any chapter, when another session changed the book file since this one read or saved it. Reopen the book, or replace
+  the file with `book.save` `{"overwrite": true}`, then run the command again. With `replaces`, the SHA-256 of the file as
+  you read it, that overwrite replaces only that version or the one this session last read or saved, compared just before
+  the file is replaced; it needs read access to the file. A book file that can't be compared (a path the roots refuse, for example) is refused too: write
+  the book to another file with `book.saveAs`. The commands for a table of contents also refuse when the book file is
+  missing (deleted, or its folder missing): write it again with `book.save`, or to another file
+  with `book.saveAs` when that fails.
 - Each flag may be given more than once (#1552): a path inside any of the read roots may be read,
   one inside any of the write roots written, so one session can read a project folder and a shared
   assets folder, or write to an output folder and a scratch folder, without widening a root to
@@ -393,7 +401,7 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `type_text` | Type at the text insertion point (or into the focused dialog field in the app) |
 | `ime` | Input method events at the Type tool's caret: `preedit` (marked text in place, `active` = converting clause in characters), `commit` (typed as one step) |
 | `click` / `drag` | Real pointer input at screen points (connected only) |
-| `menu_list`, `ui_inspect`, `ui_set` | Menu tree, UI state, change UI state (connected only). `ui_set` sets the interface theme with `theme`, `appearanceMode`, `contrast`, `motion` (`scope: "suite"` or `"app"`; without it, theme and mode go to DesignCraft's own choice while it has one, else to the suite; see the control protocol's Interface theme), `ui_inspect` → `appearance` reports it |
+| `menu_list`, `ui_inspect`, `ui_set` | Menu tree, UI state, change UI state (connected only). `ui_set` sets the interface theme with `theme`, `appearanceMode`, `contrast`, `motion` (`scope: "suite"` or `"app"`; without it, theme and mode go to DesignCraft's own choice while it has one, else to the suite; see the control protocol's Interface theme), `ui_inspect` → `appearance` reports it. `ui_inspect` also reports whether the view shows hidden spreads (`showHiddenSpreads`). Through `execute`, `view.showHiddenSpreads {show?}` shows or hides them, and `view.goToPage {page, reveal}` goes to a page on one: `reveal` is `"show"` or `"unhide"`, and without it the page is refused |
 | `dialog_set` / `dialog_confirm` / `dialog_cancel` | Fill in and close the open dialog (connected only) |
 
 Tool failures come back as results with `isError: true` and a message the model can act on; protocol errors use
