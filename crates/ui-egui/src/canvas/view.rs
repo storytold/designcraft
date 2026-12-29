@@ -103,8 +103,7 @@ pub fn keep_views_in_place(app: &mut DesignApp, uid: u64, old: &CanvasLayout) {
     let Some(new) = app.session.documents().iter().find(|d| d.uid == uid).map(|d| d.canvas_layout()) else { return };
     for pane in 0..2u8 {
         let key = if pane == 1 { uid ^ (1 << 63) } else { uid };
-        let rect = if app.pane == pane { app.canvas_rect } else { app.other_pane.as_ref().and_then(|o| o.1) };
-        let Some((view, rect)) = app.views.get(&key).zip(rect) else { continue };
+        let Some((view, rect)) = app.views.get(&key).zip(app.pane_rect(pane)) else { continue };
         let Some(before) = slot_near_centre(view, rect, old).and_then(|i| old.slots.get(i)) else { continue };
         let Some(after) = new.slot(before.spread) else { continue };
         let delta = after.bounds.origin() - before.bounds.origin();
@@ -398,6 +397,15 @@ pub fn go_through_history(app: &mut DesignApp, step: isize) {
 
 /// Presentation: the spread in view, centred and as large as `rect` allows.
 pub(super) fn present_fit(app: &mut DesignApp, rect: Rect) {
+    // The canvas goes from the window's size to the screen's some frames into Presentation: what was at its centre stays
+    // there, or the spread after the one in view would be nearest to the new centre. A view never placed has no centre
+    // to keep: `current_slot` knows it by its default and takes the first spread.
+    if let Some(was) = app.ui.presentation_canvas.replace(rect.size())
+        && let Some(v) = app.view_mut().filter(|v| **v != View::default())
+    {
+        let grown = rect.size() - was;
+        v.origin -= DVec2::new(f64::from(grown.x), f64::from(grown.y)) / (2.0 * v.zoom);
+    }
     let Some(st) = app.session.active() else { return };
     let layout = st.canvas_layout();
     let Some(b) = current_slot(app, &layout).and_then(|i| layout.slots.get(i)).map(|s| s.bounds) else { return };
