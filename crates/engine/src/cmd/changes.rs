@@ -7,8 +7,9 @@ use super::{CommandSpec, cmd, has_doc};
 use crate::{Result, Session};
 
 /// Returns the new start of text after `r` and the list of physically removed byte ranges (in original offsets, last first)
-/// so callers can reconcile document-level text ranges.
-pub(crate) fn mark_deleted_reporting(st: &mut Story, r: std::ops::Range<usize>) -> (usize, Vec<std::ops::Range<usize>>) {
+/// so callers can reconcile document-level text ranges. `replacing`: text goes in where `r` was, and
+/// takes the format of the paragraph it replaces ([`Story::delete_before_insert`]).
+pub(crate) fn mark_deleted_reporting(st: &mut Story, r: std::ops::Range<usize>, replacing: bool) -> (usize, Vec<std::ops::Range<usize>>) {
     if r.is_empty() {
         return (r.start, Vec::new());
     }
@@ -20,9 +21,13 @@ pub(crate) fn mark_deleted_reporting(st: &mut Story, r: std::ops::Range<usize>) 
         .collect();
     let mut end = r.end;
     ins.sort_by_key(|x| std::cmp::Reverse(x.start));
-    let removed = ins.clone();
-    for x in ins {
-        st.delete(x.clone());
+    let removed = join_touching(ins);
+    for x in &removed {
+        if replacing {
+            st.delete_before_insert(x.clone());
+        } else {
+            st.delete(x.clone());
+        }
         end -= x.len();
     }
     if end > r.start {
@@ -35,7 +40,20 @@ pub(crate) fn mark_deleted_reporting(st: &mut Story, r: std::ops::Range<usize>) 
 /// the text after the range now starts.
 #[cfg(test)]
 pub(crate) fn mark_deleted(st: &mut Story, r: std::ops::Range<usize>) -> usize {
-    mark_deleted_reporting(st, r).0
+    mark_deleted_reporting(st, r, false).0
+}
+
+/// Join ranges (last first) that touch. Runs split a paragraph wherever its character format
+/// changes, and a whole paragraph has to be deleted in one piece.
+fn join_touching(ranges: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        match out.last_mut() {
+            Some(later) if later.start == r.end => later.start = r.start,
+            _ => out.push(r),
+        }
+    }
+    out
 }
 
 /// Ranges of `mark` in `st`, last first.
@@ -56,6 +74,7 @@ fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) ->
         (ranges(st, remove), ranges(st, keep).len())
     };
     let n = removed.len() + keep_count;
+    let removed = join_touching(removed);
     if let Some(st) = d.story_mut(sid) {
         for r in &removed {
             st.delete(r.clone());
@@ -285,6 +304,59 @@ mod tests {
             let selected = s.doc().unwrap().selection.text.unwrap();
             assert_eq!((selected.anchor, selected.focus), (5, 1), "{command}");
         }
+    }
+
+    /// A whole paragraph in several runs goes in one piece, and the next one keeps its own style.
+    #[test]
+    fn a_whole_tracked_paragraph_in_several_runs_leaves_the_next_ones_style() {
+        use designcraft_doc::ChangeMark;
+
+        for (command, mark) in [("changes.acceptAll", ChangeMark::Deleted), ("changes.rejectAll", ChangeMark::Inserted)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Head\nNote\nBody"})).unwrap();
+            let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+            s.edit(|d, _| {
+                let story = d.story_mut(sid).unwrap();
+                for (i, p) in story.paras.iter_mut().enumerate() {
+                    p.style = format!("P{i}");
+                }
+                story.format_chars(5..10, |f| f.over.change = Some(mark));
+                story.format_chars(5..7, |f| f.over.size = Some(20.0));
+                Ok(())
+            })
+            .unwrap();
+            s.execute(command, &json!({"story": sid.0})).unwrap();
+            let story = s.doc().unwrap().doc.story(sid).unwrap();
+            assert_eq!(story.text, "Head\nBody", "{command}");
+            assert_eq!(story.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["P0", "P2"], "{command}");
+        }
+    }
+
+    /// Typing over a whole paragraph inserted while tracking takes that paragraph's style.
+    #[test]
+    fn a_tracked_replacement_keeps_the_replaced_paragraphs_style() {
+        use designcraft_doc::ChangeMark;
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Note\nBody"})).unwrap();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        s.edit(|d, _| {
+            let story = d.story_mut(sid).unwrap();
+            for (i, p) in story.paras.iter_mut().enumerate() {
+                p.style = format!("P{i}");
+            }
+            story.format_chars(0..5, |f| f.over.change = Some(ChangeMark::Inserted));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 5})).unwrap();
+        s.execute("text.insert", &json!({"text": "New "})).unwrap();
+        let story = s.doc().unwrap().doc.story(sid).unwrap();
+        assert_eq!(story.text, "New Body");
+        assert_eq!(story.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["P0"]);
     }
 
     /// A body-story change leaves the independent footnote insertion point alone.

@@ -171,7 +171,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if tracking && t.cell.is_none() {
             // Track Changes: the replaced text is marked deleted, the typing inserted after it.
-            let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
+            let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone(), !text.is_empty());
             reserve_command_text(st, text.len())?;
             let mut fmt = st.insert_format_at(at).clone();
             if let Some(f) = &typing {
@@ -277,10 +277,14 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
             let story = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let after_removed = if !after_range.is_empty() {
                 if tracking {
-                    let (_, removed) = crate::cmd::changes::mark_deleted_reporting(story, after_range.clone());
+                    let (_, removed) = crate::cmd::changes::mark_deleted_reporting(story, after_range.clone(), !commit.is_empty());
                     removed
                 } else {
-                    story.delete(after_range.clone());
+                    if commit.is_empty() {
+                        story.delete(after_range.clone());
+                    } else {
+                        story.delete_before_insert(after_range.clone());
+                    }
                     Vec::new()
                 }
             } else {
@@ -289,10 +293,14 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
             let (shift, before_removed) = if !before_range.is_empty() {
                 if tracking {
                     // Tracked changes keep the text and mark it deleted: the selection does not move.
-                    let (new_end, removed) = crate::cmd::changes::mark_deleted_reporting(story, before_range.clone());
+                    let (new_end, removed) = crate::cmd::changes::mark_deleted_reporting(story, before_range.clone(), !commit.is_empty());
                     (before_range.end.saturating_sub(new_end), removed)
                 } else {
-                    story.delete(before_range.clone());
+                    if commit.is_empty() {
+                        story.delete(before_range.clone());
+                    } else {
+                        story.delete_before_insert(before_range.clone());
+                    }
                     (before_range.len(), Vec::new())
                 }
             } else {
@@ -436,7 +444,7 @@ pub(crate) fn delete_selection(s: &mut Session) -> Result<Value> {
         let mut removed_ranges = Vec::new();
         if let Some(st) = d.text_story_mut(t.story, t.cell) {
             if tracking && t.cell.is_none() {
-                let (_, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
+                let (_, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone(), false);
                 removed_ranges = removed;
             } else {
                 st.delete(r.clone());
@@ -494,7 +502,7 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         if tracking && t.cell.is_none() {
             // Marked, not removed: the caret steps over the deleted text.
-            let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
+            let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone(), false);
             let pos = if forward { at.max(r.end.min(st.len())) } else { r.start.min(at) };
             sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
             for rr in removed {
