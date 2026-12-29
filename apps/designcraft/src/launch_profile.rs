@@ -85,7 +85,7 @@ mod tests {
 
     use craft_nightly::{
         BuildFlavor, NIGHTLY_V1_CONTRACT, Profile, ProfileError, StartupOptions, canonical_profile_root, launch_arguments, parse_startup,
-        validate_and_prepare_root,
+        validate_and_prepare_root, version_query_arguments,
     };
 
     use super::{FOLDER_ONLY_ENTRIES, spec};
@@ -155,8 +155,8 @@ mod tests {
             let plain = parse_startup(BuildFlavor::NightlyV1, &s, args(&[flag]), &StartupOptions::new()).unwrap();
             assert!(plain.is_version_query(), "plain {flag}");
 
-            let via_launcher = parse_startup(BuildFlavor::NightlyV1, &s, launch_arguments(root, &args(&[flag])), &StartupOptions::new()).unwrap();
-            assert!(via_launcher.is_version_query(), "launcher {flag}");
+            let after_separator = parse_startup(BuildFlavor::NightlyV1, &s, launch_arguments(root, &args(&[flag])), &StartupOptions::new()).unwrap();
+            assert!(!after_separator.is_version_query(), "launcher {flag} after `--` is a file name");
 
             let without_sep = parse_startup(
                 BuildFlavor::NightlyV1,
@@ -167,6 +167,8 @@ mod tests {
             .unwrap();
             assert!(without_sep.is_version_query(), "launcher without separator {flag}");
         }
+        let via_launcher = parse_startup(BuildFlavor::NightlyV1, &s, version_query_arguments(root), &StartupOptions::new()).unwrap();
+        assert!(via_launcher.is_version_query(), "launcher version query");
         let file_named_version = parse_startup(BuildFlavor::NightlyV1, &s, args(&["--", "--version"]), &StartupOptions::new()).unwrap();
         assert!(!file_named_version.is_version_query());
     }

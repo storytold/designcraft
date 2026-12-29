@@ -17,6 +17,7 @@ fn squeezed(tagged: bool) -> String {
         name: "example".into(),
         source: HyperlinkSource::Text { story, start: 6, end: 13 },
         dest: HyperlinkDest::Url("https://example.com".into()),
+        visible: false,
     });
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged, compress: false, ..PdfOptions::default() }).unwrap();
     String::from_utf8_lossy(&bytes).chars().filter(|c| !c.is_ascii_whitespace()).collect()

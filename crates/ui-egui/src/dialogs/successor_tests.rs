@@ -240,11 +240,11 @@ fn toc_form_adds_a_style_and_ok_makes_the_table_of_contents() {
         assert!(kit::shows(&h, shown), "{shown} is shown for the included style");
     }
     let undo = kit::undo_steps(&h);
-    assert!(h.state().session.doc().unwrap().doc.toc.is_none(), "nothing is made before OK");
+    assert!(h.state().session.doc().unwrap().doc.tocs.is_empty(), "nothing is made before OK");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
     let d = &h.state().session.doc().unwrap().doc;
-    let toc = d.toc.clone().unwrap();
+    let toc = d.tocs[0].clone();
     assert_eq!(toc.entries, vec![designcraft_doc::TocEntry::new("Headline", 1)]);
     let text = &d.story(toc.story).unwrap().text;
     assert!(text.starts_with("Contents\n") && text.contains("\nNotes on the Grid\t"), "{text}");
@@ -254,6 +254,32 @@ fn toc_form_adds_a_style_and_ok_makes_the_table_of_contents() {
     let d = kit::draft(&h);
     assert!(d.b("replace"));
     assert_eq!(super::toc_rows(d).iter().map(|row| row.style.as_str()).collect::<Vec<_>>(), ["Headline"]);
+}
+
+/// A saved TOC style picked in the dialog fills in its title and entries, OK makes a table of contents from that style, and
+/// Save Style saves the form's settings under the name typed.
+#[test]
+fn toc_form_saved_style_fills_the_form_and_ok_makes_a_table_from_it() {
+    let mut app = sample_app();
+    app.run("toc.style.save", json!({"name": "Covers", "title": "Covers", "styles": ["Cover Title"]})).unwrap();
+    kit::open(&mut app, "toc.generate");
+    let mut h = kit::harness(app);
+    kit::pick(&mut h, "TOC Style:", "Covers");
+    kit::steps(&mut h, 2);
+    let d = kit::draft(&h);
+    assert_eq!(d.s("title"), "Covers");
+    assert_eq!(super::toc_rows(d).iter().map(|row| row.style.as_str()).collect::<Vec<_>>(), ["Cover Title"]);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    let doc = &h.state().session.doc().unwrap().doc;
+    assert_eq!(doc.tocs.iter().map(|t| t.style.as_deref()).collect::<Vec<_>>(), [Some("Covers")]);
+    assert!(doc.story(doc.tocs[0].story).unwrap().text.starts_with("Covers\n"));
+    kit::reopen(&mut h, "toc.generate");
+    kit::type_into(&mut h, "Style Name:", 0, "Covers Copy");
+    kit::click(&mut h, &[Role::Button], "Save Style", 0);
+    let names: Vec<String> = h.state().session.doc().unwrap().doc.toc_styles.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names, ["Covers", "Covers Copy"]);
+    assert_eq!(kit::draft(&h).s("tocStyle"), "Covers Copy");
 }
 
 /// Successor of `toc_more_options_preserves_hidden_settings`: Fewer Options hides the entry's page number, separator and
@@ -334,7 +360,7 @@ fn toc_form_bookmarks_checkbox_sets_and_reopens_the_persisted_option() {
     assert!(kit::shows(&h, "Create PDF Bookmarks"));
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
-    assert!(h.state().session.doc().unwrap().doc.toc.as_ref().unwrap().create_bookmarks);
+    assert!(h.state().session.doc().unwrap().doc.tocs[0].create_bookmarks);
     assert!(!h.state().session.doc().unwrap().doc.bookmarks.is_empty());
     kit::reopen(&mut h, "toc.generate");
     kit::click(&mut h, &[Role::CheckBox], "Create PDF Bookmarks", 0);
@@ -373,6 +399,8 @@ fn table_of(h: &egui_kittest::Harness<'_, DesignApp>, id: u64) -> designcraft_do
 fn cell_options_form_applies_only_changed_values_to_the_chosen_edges() {
     let (mut app, table) = table_app();
     select_table(&mut app);
+    // A gapped stroke, so the gap fields are enabled.
+    app.run("table.setCell", json!({"stroke": {"type": "dashed"}})).unwrap();
     app.run("app.cellOptionsDialog", json!({})).unwrap();
     let mut h = kit::harness(app);
     let d = kit::draft(&h);
@@ -413,14 +441,15 @@ fn diagonal_lines_form_applies_its_values_but_not_a_mixed_one() {
     // Diagonal In Front is the entry the Draw picker shows: its value, not a name.
     assert!(kit::picker_shows(&h, "Draw", "Diagonal In Front"), "Diagonal In Front is shown");
     let d = kit::draft(&h);
-    assert_eq!(d.id, "diagonalLines");
-    assert_eq!((&d.fields["lines"], &d.fields["color"], &d.fields["inFront"]), (&json!("none"), &Value::Null, &json!(true)));
+    assert_eq!((d.id.as_str(), d.s("tab")), ("cellOptions", "diagonalLines".to_owned()));
+    let diagonal = &d.fields["diagonal"];
+    assert_eq!((&diagonal["lines"], &diagonal["color"], &diagonal["inFront"]), (&json!("none"), &Value::Null, &json!(true)));
     kit::click_first(&mut h, "Crossed Diagonal Lines");
-    assert_eq!(kit::draft(&h).fields["lines"], json!("crossed"));
+    assert_eq!(kit::draft(&h).fields["diagonal"]["lines"], json!("crossed"));
     kit::pick_named_like(&mut h, "Draw", 0, "Content In Front");
-    assert_eq!(kit::draft(&h).fields["inFront"], json!(false));
+    assert_eq!(kit::draft(&h).fields["diagonal"]["inFront"], json!(false));
     kit::type_and_commit_named_like(&mut h, "Weight", 0, "0.5");
-    assert_eq!(kit::draft(&h).fields["weight"], json!(0.5));
+    assert_eq!(kit::draft(&h).fields["diagonal"]["weight"], json!(0.5));
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
     let t = table_of(&h, table);
@@ -445,7 +474,7 @@ fn diagonal_lines_form_enter_on_a_line_button_picks_it_and_leaves_the_dialog_ope
     kit::steps(&mut h, 2);
     kit::key(&mut h, Key::Enter, Modifiers::NONE);
     let d = h.state().ui.dialog.as_ref().expect("Enter on a line button leaves the dialog open");
-    assert_eq!(d.fields["lines"], json!("topLeft"));
+    assert_eq!(d.fields["diagonal"]["lines"], json!("topLeft"));
     assert!(table_of(&h, table).cells.iter().all(|c| c.diagonal.lines == designcraft_doc::DiagonalLines::None), "nothing is applied yet");
     // Enter with no line button focused still confirms.
     let ctx = h.ctx.clone();

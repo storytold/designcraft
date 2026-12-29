@@ -8,6 +8,43 @@ use super::*;
 use crate::test_window;
 use egui::vec2;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panicking_thumbnail_leaves_its_row_undrawn_and_the_worker_alive() {
+    // A renderer bug on one document must not end the thread: its slot would stay reserved, and
+    // four of them would stop the panel from drawing any thumbnail again.
+    let (drawn, panicked) = super::worker::contained(|| -> Option<u32> { panic!("a renderer bug") });
+    assert!(drawn.is_none() && panicked);
+    assert_eq!(super::worker::contained(|| Some(7)), (Some(7), false), "the next row draws");
+    // The worker's own loop contains the panic and still draws the row queued after it.
+    let (jobs, job_rx) = std::sync::mpsc::channel();
+    let (results, result_rx) = std::sync::mpsc::channel();
+    let of = ThumbOf::Page(PageId(1));
+    let doc = std::sync::Arc::new(Document::new(&designcraft_doc::build::NewDocument::default()));
+    let cache = std::sync::Arc::new(designcraft_compose::Cache::new());
+    let job = |rev: u64| super::worker::Job { key: (1, of, 16), rev, images: 0, at: 0.0, doc: doc.clone(), cache: cache.clone(), px: 16.0 };
+    jobs.send(job(1)).unwrap();
+    jobs.send(job(2)).unwrap();
+    drop(jobs);
+    let mut first = true;
+    super::worker::serve(
+        job_rx,
+        results,
+        |_, _| {
+            if std::mem::replace(&mut first, false) {
+                panic!("a renderer bug");
+            }
+            None
+        },
+        || {},
+    );
+    let got: Vec<_> = result_rx.try_iter().collect();
+    assert_eq!(got.len(), 2, "the panic is contained and the next row is drawn");
+    assert_eq!(got[0].rev, 1, "the row that panicked reports first");
+    assert!(got[0].drawn.is_none(), "the row that panicked is left undrawn");
+    assert_eq!(got[1].rev, 2, "the worker is still alive");
+}
+
 #[test]
 fn double_clicking_a_parent_shows_that_parent() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -91,6 +128,8 @@ fn panel_options_size_and_arrange_the_panel() {
     app.run("file.new", json!({"pages": 6, "facingPages": true})).unwrap();
     app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
     app.ui.dock_tab = "pages".into();
+    // The whole column, so the panel has an empty part below the pages.
+    app.run("window.panel.close", json!({"panel": "layers"})).unwrap();
     let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
     let page = |h: &Harness<'_, crate::test_window::Window>| h.get_by_label("Page 1").rect();
     let medium = page(&h).height();
@@ -156,6 +195,72 @@ fn parent_thumbnails_follow_panel_options() {
     };
     assert_eq!(parent_thumb_heights(true), vec![IconSize::Large.row_h() as u32 - 5]);
     assert_eq!(parent_thumb_heights(false), Vec::<u32>::new());
+}
+
+/// A long document draws thumbnails for the rows on screen, not for every page: the first frame
+/// of a 190-page catalogue used to render all 190 on the interface thread (a 40-second freeze,
+/// repeated on every edit).
+#[test]
+fn only_visible_pages_get_thumbnails() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 120, "facingPages": false})).unwrap();
+    app.ui.dock_tab = "pages".into();
+    let h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    let st = h.state().app.session.active().unwrap();
+    let uid = st.uid;
+    let last = st.doc.page(119).expect("120th page").id;
+    let thumbs = super::THUMBS.lock().unwrap();
+    let drawn = thumbs.as_ref().map_or(0, |m| m.keys().filter(|k| k.0 == uid && matches!(k.1, super::ThumbOf::Page(_))).count());
+    assert!(drawn > 0, "the rows on screen are drawn");
+    assert!(drawn < 40, "120 pages, but only the visible rows are drawn: {drawn}");
+    assert!(
+        !thumbs.as_ref().is_some_and(|m| m.keys().any(|k| k.0 == uid && k.1 == super::ThumbOf::Page(last))),
+        "the last page is far below the panel"
+    );
+}
+
+/// Background slots are capped, so a fast scroll across a long document queues a few thumbnails
+/// rather than every page.
+#[test]
+fn background_thumbnails_are_capped() {
+    let keys: Vec<ThumbKey> = (0..10).map(|i| (u64::MAX - 1, ThumbOf::Page(designcraft_doc::PageId(i)), 24)).collect();
+    let taken = keys.iter().filter(|k| begin(**k)).count();
+    assert_eq!(taken, super::MAX_IN_FLIGHT);
+    assert!(!begin(keys[0]), "a slot is reserved once");
+    for k in &keys {
+        ended(*k);
+    }
+    assert!(begin(keys[0]), "released slots are free again");
+    ended(keys[0]);
+}
+
+/// The panel caches a thumbnail by the page's stable id, so an insert, delete or move cannot make
+/// a row show the picture of whatever page used to sit at that index.
+#[test]
+fn page_thumbnails_are_keyed_by_the_page_not_its_index() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+    app.ui.dock_tab = "pages".into();
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    let (uid, ids): (u64, Vec<designcraft_doc::PageId>) = {
+        let st = h.state().app.session.active().unwrap();
+        (st.uid, (0..3).map(|i| st.doc.page(i).expect("page").id).collect())
+    };
+    {
+        let thumbs = super::THUMBS.lock().unwrap();
+        let map = thumbs.as_ref().expect("the visible rows drew");
+        for id in &ids {
+            assert!(map.keys().any(|k| k.0 == uid && k.1 == super::ThumbOf::Page(*id)), "page {id} is cached by its id");
+        }
+    }
+    // Move the first page to the end: its picture follows the page, not the index it left.
+    h.state_mut().app.run("layout.pages.move", json!({"from": 0, "to": 2})).unwrap();
+    h.run_steps(2);
+    let moved = h.state().app.session.active().unwrap().doc.page(2).expect("page").id;
+    assert_eq!(moved, ids[0], "the moved page keeps its id");
+    let thumbs = super::THUMBS.lock().unwrap();
+    let map = thumbs.as_ref().expect("thumbnails");
+    assert!(map.keys().any(|k| k.0 == uid && k.1 == super::ThumbOf::Page(moved)), "the moved page keeps its own cache entry");
 }
 
 #[test]
@@ -444,6 +549,7 @@ mod framework_path {
     /// scan the whole cache again.
     #[test]
     fn switching_to_a_cached_document_stores_it_in_the_clock() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         let mut h = open(app, vec2(280.0, 520.0));
         for _ in 0..2 {
@@ -585,6 +691,7 @@ mod framework_path {
     /// Thumbnails of pages are rendered only for the pages in view, and an unchanged document renders nothing more.
     #[test]
     fn only_the_thumbnails_in_view_are_rendered() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let before = THUMB_RENDERS.with(std::cell::Cell::get);
         let mut h = open(app_with(60, false), vec2(280.0, 520.0));
         steps(&mut h, 8);
@@ -593,6 +700,122 @@ mod framework_path {
         let settled = THUMB_RENDERS.with(std::cell::Cell::get);
         steps(&mut h, 8);
         assert_eq!(THUMB_RENDERS.with(std::cell::Cell::get), settled, "an unchanged document renders nothing");
+    }
+
+    /// Thumbnails are drawn again when the colour settings change, with and without a new revision of the document.
+    #[test]
+    fn thumbnails_are_drawn_again_in_new_colour_settings() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut h = open(app_with(3, false), vec2(280.0, 900.0));
+        let renders = || THUMB_RENDERS.with(std::cell::Cell::get);
+        let mut time = 0.0;
+        let mut redraws = |h: &mut Installed| {
+            let before = renders();
+            for quiet in [0.0, THUMB_QUIET_SECS + 0.01] {
+                time += quiet + 1.0;
+                h.input_mut().time = Some(time);
+                steps(h, 8);
+            }
+            renders() - before
+        };
+        redraws(&mut h);
+        let (key, st) = (h.state().session.active().unwrap().uid, super::super::THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let shown = st.as_ref().unwrap().keys().filter(|k| k.0 == key).count();
+        drop(st);
+        assert!(shown > 1);
+        for (rgb, select) in [(cms::ADOBE_RGB, false), (cms::SRGB, true)] {
+            h.state_mut().run("color.settings", json!({"rgb": rgb})).unwrap();
+            assert_eq!(cms::active_settings().rgb, rgb);
+            if select {
+                h.state_mut().run("edit.selectAll", json!({})).unwrap();
+            }
+            assert_eq!(redraws(&mut h), shown, "{rgb}");
+            assert_eq!(redraws(&mut h), 0, "{rgb}: current once drawn");
+        }
+    }
+
+    /// Thumbnails drawn while images were still decoding are drawn again once more have finished, though the document
+    /// has not changed since.
+    #[test]
+    fn thumbnails_are_drawn_again_when_their_images_finish_decoding() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut h = open(app_with(3, false), vec2(280.0, 900.0));
+        steps(&mut h, 8);
+        let uid = h.state().session.active().unwrap().uid;
+        let earlier = designcraft_render::images::generation().wrapping_sub(1);
+        let mut waiting = 0;
+        for (_, thumb) in super::super::THUMBS.lock().unwrap().as_mut().unwrap().iter_mut().filter(|(k, _)| k.0 == uid) {
+            thumb.1 = Some((earlier, 0.0));
+            waiting += 1;
+        }
+        assert!(waiting > 1);
+        let before = THUMB_RENDERS.with(std::cell::Cell::get);
+        h.input_mut().time = Some(10.0);
+        steps(&mut h, waiting + 2);
+        assert_eq!(THUMB_RENDERS.with(std::cell::Cell::get) - before, waiting);
+    }
+
+    /// Moving the caret or selecting changes the document's revision but nothing a thumbnail shows,
+    /// and typing on one page leaves the other pages as they were: only the edited page's thumbnail
+    /// is drawn again (#2735).
+    #[test]
+    fn caret_moves_redraw_no_thumbnails_and_typing_only_its_page() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut app = app_with(12, false);
+        let r = app
+            .run("frame.create", json!({"spread": 1, "rect": [36, 36, 400, 300], "content": "text", "text": "Some words to move through."}))
+            .unwrap();
+        let story = r["story"].as_u64().unwrap();
+        let opened = THUMB_RENDERS.with(std::cell::Cell::get);
+        let mut h = open(app, vec2(280.0, 900.0));
+        // Frames at a set time, and the thumbnails they rendered.
+        let frames = |h: &mut Installed, time: f64, n: usize| {
+            let before = THUMB_RENDERS.with(std::cell::Cell::get);
+            for _ in 0..n {
+                h.input_mut().time = Some(time);
+                steps(h, 1);
+            }
+            THUMB_RENDERS.with(std::cell::Cell::get) - before
+        };
+        frames(&mut h, 0.0, 4);
+        let shown = THUMB_RENDERS.with(std::cell::Cell::get) - opened;
+        assert!(shown > 2, "several pages are in view: {shown}");
+        // Typing: the frames before the pause compare no thumbnail with the edited document.
+        h.state_mut().run("text.select", json!({"story": story, "anchor": 3})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "y"})).unwrap();
+        let compared = THUMB_COMPARISONS.with(std::cell::Cell::get);
+        assert_eq!(frames(&mut h, 1.0, 3), 0);
+        assert_eq!(THUMB_COMPARISONS.with(std::cell::Cell::get), compared, "a keystroke's frames compare nothing");
+        frames(&mut h, 1.0 + THUMB_QUIET_SECS + 0.01, shown + 1);
+        let mut time = 1.0;
+        // The frame after each command, then frames past THUMB_QUIET_SECS, one per thumbnail in view.
+        let mut redraws_after = |h: &mut Installed, id: &str, params: serde_json::Value| {
+            let revision = h.state().session.active().unwrap().revision;
+            h.state_mut().run(id, params).unwrap();
+            assert_ne!(h.state().session.active().unwrap().revision, revision, "{id} gives a new revision");
+            time += 10.0;
+            frames(h, time, 1) + frames(h, time + THUMB_QUIET_SECS + 0.01, shown + 1)
+        };
+        assert_eq!(redraws_after(&mut h, "text.select", json!({"story": story, "anchor": 3})), 0);
+        assert_eq!(redraws_after(&mut h, "text.move", json!({"dir": "right"})), 0);
+        assert_eq!(redraws_after(&mut h, "text.move", json!({"dir": "right", "word": true})), 0);
+        let compared = THUMB_COMPARISONS.with(std::cell::Cell::get);
+        assert_eq!(redraws_after(&mut h, "text.insert", json!({"text": "x"})), 1, "only the page with the text");
+        let compared = THUMB_COMPARISONS.with(std::cell::Cell::get) - compared;
+        assert!(compared == 1 && shown > 1, "the thumbnails in view share one comparison over all frames: {compared}");
+        assert_eq!(redraws_after(&mut h, "text.move", json!({"dir": "left"})), 0);
+        // Hiding a condition changes no story, only what its text shows: every thumbnail is drawn again.
+        h.state_mut().run("condition.new", json!({"name": "EU"})).unwrap();
+        h.state_mut().run("text.select", json!({"story": story, "anchor": 0, "focus": 4})).unwrap();
+        h.state_mut().run("condition.apply", json!({"name": "EU"})).unwrap();
+        redraws_after(&mut h, "text.move", json!({"dir": "left"}));
+        assert_eq!(redraws_after(&mut h, "condition.options", json!({"name": "EU", "visible": false})), shown);
+        // Hyphenation exceptions and endnote options are document-level inputs damage doesn't compare.
+        assert_eq!(redraws_after(&mut h, "hyphenation.addException", json!({"word": "ex~am~ple"})), shown);
+        assert_eq!(redraws_after(&mut h, "endnote.options", json!({"startAt": 2})), shown);
+        // Reloaded fonts compose the same document again: every thumbnail is drawn again.
+        assert_eq!(redraws_after(&mut h, "font.reload", json!({})), shown);
     }
 
     /// New Parent adds the next parent and selects it, its menu duplicates it, and Parent Options… opens for it.
@@ -636,6 +859,48 @@ mod framework_path {
         // A double click on a header opens its options.
         double_click(&mut h, "Layout 1");
         assert!(h.state().ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:layout.alternate.options" && d.s("layout") == "Layout 1"));
+    }
+
+    /// Layout columns wider than the panel show a scroll bar under the pages, wherever they are scrolled to; columns that
+    /// fit show none.
+    #[test]
+    fn layout_columns_wider_than_the_panel_show_a_scroll_bar() {
+        // The flat bars painted below the thumbnails: each one's place, and the part of it that shows.
+        fn bars(h: &Installed, below: f32) -> Vec<(egui::Rect, egui::Rect)> {
+            fn walk(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::Rect, egui::Rect)>) {
+                match shape {
+                    egui::Shape::Rect(r) if (0.5..=12.0).contains(&r.rect.height()) && r.rect.width() > 30.0 && r.fill.a() > 0 => {
+                        out.push((r.rect, r.rect.intersect(clip)));
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, out)),
+                    _ => {}
+                }
+            }
+            let mut out = vec![];
+            h.output().shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+            out.retain(|(rect, _)| rect.min.y > below);
+            out
+        }
+        let mut app = app_with(2, false);
+        app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(app, vec2(300.0, 520.0));
+        let below = h.get_by_label("Tablet H").rect().max.y + 100.0;
+        assert_eq!(bars(&h, below), [], "two columns fit");
+
+        h.state_mut().run("layout.createAlternate", json!({"name": "Phone H", "width": 844, "height": 390})).unwrap();
+        steps(&mut h, 4);
+        for across in [0.0, -60.0, -2000.0] {
+            event(&mut h, Event::PointerMoved(egui::pos2(100.0, 300.0)), Modifiers::NONE);
+            let (unit, phase, source) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+            let wheel = Event::MouseWheel { unit, delta: vec2(across, 0.0), phase, modifiers: Modifiers::NONE, source };
+            event(&mut h, wheel, Modifiers::NONE);
+            // The bar stays when the pointer leaves the panel.
+            event(&mut h, Event::PointerGone, Modifiers::NONE);
+            steps(&mut h, 60);
+            let all = bars(&h, below);
+            let shown = all.iter().filter(|(_, shown)| shown.is_positive() && shown.height() >= 1.5).count();
+            assert_eq!(shown, 1, "scrolled by {across}: {all:?}");
+        }
     }
 
     /// A page dragged onto another page moves there; with Alt, a page that is a spread of its own is copied.
@@ -791,6 +1056,59 @@ mod framework_path {
         assert!(h.query_by_label("Page 1").is_none(), "Page 1 scrolled out of it");
     }
 
+    /// The wheel stops at the end of the list: the last page stays in view, and the first too when all fit.
+    #[test]
+    fn the_pages_area_does_not_scroll_past_the_last_page() {
+        for (pages, all_fit) in [(2, true), (30, false)] {
+            let mut h = open(app_with(pages, false), vec2(280.0, 520.0));
+            let over = pos_of(&h, "Page 1");
+            event(&mut h, Event::PointerMoved(over), Modifiers::NONE);
+            for _ in 0..150 {
+                event(
+                    &mut h,
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -400.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: Modifiers::NONE,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                    Modifiers::NONE,
+                );
+            }
+            // The accessible rectangle of a page is what the list shows of it.
+            let shown = |label: &str| h.query_by_label(label).map(|page| page.rect()).is_some_and(|r| r.width() > 1.0 && r.height() > 1.0);
+            assert!(shown(&format!("Page {pages}")), "the last of {pages} pages stays in view");
+            assert_eq!(shown("Page 1"), all_fit, "{pages} pages");
+        }
+    }
+
+    /// Alternate layouts stand side by side in an area that scrolls both ways: when all fit, the wheel moves it neither
+    /// down nor sideways.
+    #[test]
+    fn alternate_layouts_that_fit_do_not_scroll() {
+        let mut app = app_with(1, false);
+        app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(app, vec2(600.0, 520.0));
+        let first = |h: &Installed| h.query_all_by_label("Page 1").map(|page| page.rect()).min_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        let before = first(&h).expect("page 1 shows");
+        event(&mut h, Event::PointerMoved(before.center()), Modifiers::NONE);
+        for delta in [vec2(0.0, -40.0), vec2(-40.0, 0.0)] {
+            for _ in 0..5 {
+                let wheel = Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                };
+                event(&mut h, wheel, Modifiers::NONE);
+            }
+            steps(&mut h, 10);
+            assert_eq!(first(&h), Some(before), "wheel {delta:?}");
+        }
+    }
+
     /// The area follows the current page: going to a page far down brings its spread into view, once.
     #[test]
     fn the_pages_area_follows_the_current_page() {
@@ -897,6 +1215,83 @@ mod framework_path {
         crate::dialogs::confirm(menu_h.state_mut()).unwrap();
         let parents: Vec<_> = (0..5).map(|i| document(&menu_h).page(i).unwrap().parent).collect();
         assert_eq!(parents[1..4], [Some(b_id), Some(b_id), Some(b_id)]);
+    }
+
+    /// While parents are edited no page is the current one: without a page picked, the panel menu's page and spread
+    /// rows and Edit page size are off, and what asks for its pages stays on.
+    #[test]
+    fn page_rows_are_off_while_parents_are_edited_and_no_page_is_picked() {
+        let mut app = app_with(6, true);
+        app.run("layout.createAlternate", json!({"name": "Second", "width": 400, "height": 300})).unwrap();
+        app.run("layout.parents.edit", json!({"on": true})).unwrap();
+        let mut h = open(app, vec2(300.0, 900.0));
+        steps(&mut h, 3);
+        fn rows(entries: &[super::super::MenuEntry], out: &mut Vec<(String, bool)>) {
+            for entry in entries {
+                match entry {
+                    super::super::MenuEntry::Item { label, enabled, .. } => out.push((label.clone(), *enabled)),
+                    super::super::MenuEntry::Sub { label, enabled, items } => {
+                        out.push((label.clone(), *enabled));
+                        rows(items, out);
+                    }
+                    super::super::MenuEntry::Choice { .. } | super::super::MenuEntry::Sep => {}
+                }
+            }
+        }
+        let on = |h: &Installed| {
+            let doc = document(h);
+            let mut out = Vec::new();
+            rows(&super::super::panel_entries(h.state(), &doc, &doc.layouts()).unwrap(), &mut out);
+            out
+        };
+        let find = |rows: &[(String, bool)], label: &str| rows.iter().find(|(l, _)| l == label).unwrap_or_else(|| panic!("{label}")).1;
+        let page_rows = [
+            "Duplicate Spread",
+            "Duplicate Spread at End of Document",
+            "Delete Page",
+            "Override All Parent Page Items",
+            "Parent Pages",
+            "Remove All Local Overrides",
+            "Numbering & Section Options…",
+            "Allow Selected Spread to Shuffle",
+            "Hide Spread",
+        ];
+        let asking = [
+            "Insert Pages…",
+            "Move Pages…",
+            "Apply Parent to Pages…",
+            "Page Attributes",
+            "Color Label",
+            "Allow Document Pages to Shuffle",
+            "Show Hidden Spreads",
+            "Panel Options…",
+        ];
+        let none = on(&h);
+        for label in page_rows {
+            assert!(!find(&none, label), "{label} without a page");
+        }
+        for label in asking {
+            assert!(find(&none, label), "{label} asks, or needs no page");
+        }
+        assert!(h.get_by_label("Edit page size").accesskit_node().is_disabled());
+        // Pages 2 and 3 of the first layout are a whole spread; the second layout has pages of the same names.
+        for (label, modifiers) in [("Page 2", Modifiers::NONE), ("Page 3", Modifiers::SHIFT)] {
+            let at = h.query_all_by_label(label).next().unwrap().rect().center();
+            event(&mut h, Event::PointerMoved(at), modifiers);
+            for pressed in [true, false] {
+                press(&mut h, at, PointerButton::Primary, pressed, modifiers);
+            }
+            steps(&mut h, 4);
+        }
+        assert!(h.state().session.active().unwrap().editing_parents);
+        let picked = on(&h);
+        for label in page_rows.map(|l| match l {
+            "Delete Page" => "Delete Pages",
+            other => other,
+        }) {
+            assert!(find(&picked, label), "{label} with pages picked");
+        }
+        assert!(!h.get_by_label("Edit page size").accesskit_node().is_disabled());
     }
 
     /// With several pages selected, the menu of one of them opens Apply Parent to Pages… on all of them.
@@ -1160,7 +1555,8 @@ mod framework_path {
     /// right-clicking an unselected page duplicates only that page's spread.
     #[test]
     fn context_menu_duplicate_spreads_duplicates_all_selected_spreads_in_one_undo_step() {
-        let mut h = open(app_with(8, true), vec2(300.0, 900.0));
+        // Room for the whole menu below the pointer: a menu under it opens a submenu, which Escape closes first.
+        let mut h = open(app_with(8, true), vec2(300.0, 1500.0));
         // Spread 1 = [Page 2, Page 3], Spread 4 = [Page 8] -> 2 + 1 = 3 pages added.
         click(&mut h, "Page 2");
         click_mods(&mut h, "Page 8", Modifiers::COMMAND);
@@ -1325,6 +1721,27 @@ mod framework_path {
         assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(0)), Some(&json!(0)), None));
     }
 
+    /// Move Pages to Document… opens on the page and the other open document, and OK moves the page there.
+    #[test]
+    fn move_pages_to_document_from_the_page_menu_moves_the_page_into_the_other_document() {
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        h.state_mut().run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+        h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+        steps(&mut h, 2);
+        let moving = document(&h).page(1).unwrap().id;
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages to Document…");
+        let d = h.state().ui.dialog.as_ref().expect("Move Pages to Document dialog");
+        assert_eq!(d.id, "cmd:layout.pages.moveToDocument");
+        let other = h.state().session.documents()[1].uid;
+        assert_eq!((d.s("pages"), d.fields.get(crate::dialogs::DOCUMENT_UID)), ("2".to_owned(), Some(&json!(other))));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
+        steps(&mut h, 3);
+        let docs = h.state().session.documents();
+        assert_eq!((docs[0].doc.page_count(), docs[1].doc.page_count()), (3, 3));
+        assert!(docs[0].doc.pages().all(|(_, _, p)| p.id != moving), "the page left this document");
+    }
+
     /// Grouped Move Pages… rejects confirmation without mutating any document or Undo/Redo history when another
     /// document becomes active or the originating document reorders pages while the dialog is open.
     #[test]
@@ -1393,13 +1810,13 @@ mod framework_path {
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 2]));
     }
 
-    /// Undoing an inserted page invalidates removed selection entries and anchors immediately so a subsequent insert that
-    /// reuses the same PageId does not inherit selection, while multi-page reorders keep selection by PageId.
+    /// Undoing an inserted page invalidates removed selection entries and anchors immediately, so a page inserted after
+    /// it (with a PageId of its own) does not inherit selection, while multi-page reorders keep selection by PageId.
     #[test]
-    fn undo_removing_inserted_page_invalidates_selection_and_anchor_before_page_id_reuse() {
+    fn undo_removing_inserted_page_invalidates_selection_and_anchor() {
         let mut h = open(app_with(3, false), vec2(300.0, 760.0));
 
-        // 1. Insert Page A, select it, undo, and insert Page B reusing Page A's PageId.
+        // 1. Insert Page A, select it, undo, and insert Page B in its place.
         h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
         steps(&mut h, 3);
         let id_a = document(&h).page(3).unwrap().id;
@@ -1410,7 +1827,7 @@ mod framework_path {
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(3).unwrap().id, id_a, "restored allocator reuses PageId");
+        assert_ne!(document(&h).page(3).unwrap().id, id_a, "Page B gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         assert!(!selected(&h, "Page 4"));
 
@@ -1430,7 +1847,7 @@ mod framework_path {
         h.state_mut().run("edit.undo", json!({})).unwrap();
         h.state_mut().run("layout.pages.insert", json!({"after": 3, "count": 1})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(4).unwrap().id, id_c, "restored allocator reuses PageId");
+        assert_ne!(document(&h).page(4).unwrap().id, id_c, "Page D gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
         assert!(!selected(&h, "Page 5"));
 
@@ -1448,8 +1865,8 @@ mod framework_path {
         assert_eq!(document(&h).page(4).unwrap().id, moved_ids[1]);
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3, 4]));
 
-        // 4. Nested `script.run` executing undo + insert reuses the allocator PageId inside Session::execute
-        // before `after_engine` runs: replacement Page 6 must not inherit selection.
+        // 4. Nested `script.run` executing undo + insert inside Session::execute, before `after_engine` runs:
+        // replacement Page 6 must not inherit selection.
         h.state_mut().run("layout.pages.insert", json!({"after": 4, "count": 1})).unwrap();
         steps(&mut h, 3);
         let id_e = document(&h).page(5).unwrap().id;
@@ -1458,7 +1875,7 @@ mod framework_path {
 
         h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":4,\"count\":1}"})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(5).unwrap().id, id_e, "nested script reuses PageId");
+        assert_ne!(document(&h).page(5).unwrap().id, id_e, "the nested script's page gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         assert!(!selected(&h, "Page 6"));
 
@@ -1479,7 +1896,7 @@ mod framework_path {
 
         h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":5,\"count\":1}"})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(6).unwrap().id, id_f, "partial nested script reuses PageId");
+        assert_ne!(document(&h).page(6).unwrap().id, id_f, "the nested script's page gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
         assert!(!selected(&h, "Page 7"));
 
@@ -1682,15 +2099,18 @@ mod framework_path {
 
         let from = p1.center();
         let empty_below = egui::pos2(p3.center().x, p3.max.y + 40.0);
-        // Non-copy trailing move must be suppressed cleanly rather than showing a line and panicking.
+        // A move to the end goes after the spread that doesn't shuffle, which keeps its pages.
         event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
         press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
         event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
         steps(&mut h, 2);
         event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
         steps(&mut h, 2);
-        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        assert!(matches!(craft_ui_widgets::runtime::drag::mark(&h.ctx), Some(DropMark::Line { .. })));
         press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[1], orig[2], orig[0]]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
         steps(&mut h, 4);
         assert_eq!(ids(&h), orig);
 
@@ -1717,11 +2137,11 @@ mod framework_path {
         assert!(!orig.contains(&after[3]));
     }
 
-    /// Dragging pages hides insertion lines and ignores non-copy (and non-end Alt-copy) drops when a locked
-    /// multi-page spread disables `Document::supports_multi_page_move`; once unlocked, single-page drag shows its
-    /// line and reorders to the exact indicated slot.
+    /// In a document with a locked multi-page spread, pages dragged between its pages join it and pages dragged below it
+    /// go to the end; a copy never goes into it. Once unlocked, single-page drag shows its line and reorders to the
+    /// exact indicated slot.
     #[test]
-    fn multi_page_drag_shows_no_drop_line_when_document_has_locked_multi_page_spread() {
+    fn dragged_pages_join_a_locked_multi_page_spread_or_go_past_it() {
         use craft_ui_widgets::contract::DropMark;
 
         let mut app = app_with(4, true);
@@ -1747,28 +2167,43 @@ mod framework_path {
         press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
         event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
         steps(&mut h, 2);
-        for target in [spine_23, empty_below] {
-            event(&mut h, Event::PointerMoved(target), Modifiers::NONE);
-            steps(&mut h, 2);
-            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "expected no line at {target:?}");
-        }
+        // The same line for both: between the thumbnails of the spread that is joined, or past the last page.
+        let line = |h: &Installed| match craft_ui_widgets::runtime::drag::mark(&h.ctx) {
+            Some(DropMark::Line { from, .. }) => from,
+            other => panic!("expected a line, got {other:?}"),
+        };
+        let joins = |h: &Installed| (line(h).x - spine_23.x).abs() < 1.0 && p2.y_range().expand(4.0).contains(line(h).y);
+        let goes_between = |h: &Installed| line(h).y > p3.max.y;
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(joins(&h));
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(goes_between(&h));
         press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[1], orig[2], orig[0], orig[3]]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
         steps(&mut h, 4);
         assert_eq!(ids(&h), orig);
 
-        // Single-page non-copy drags and non-end Alt-copy also stay suppressed while the multi-page spread is locked.
+        // A single page does the same, and an Alt-copy between the locked pages stays suppressed.
         click(&mut h, "Page 1");
         let p1_single = h.get_by_label("Page 1").rect().center();
         event(&mut h, Event::PointerMoved(p1_single), Modifiers::NONE);
         press(&mut h, p1_single, PointerButton::Primary, true, Modifiers::NONE);
         event(&mut h, Event::PointerMoved(p1_single + vec2(12.0, 0.0)), Modifiers::NONE);
         steps(&mut h, 2);
-        for target in [spine_23, empty_below] {
-            event(&mut h, Event::PointerMoved(target), Modifiers::NONE);
-            steps(&mut h, 2);
-            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "expected no singleton line at {target:?}");
-        }
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(goes_between(&h));
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(joins(&h));
         press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[1], orig[0], orig[2], orig[3]]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
         steps(&mut h, 4);
         assert_eq!(ids(&h), orig);
 
@@ -1861,15 +2296,18 @@ mod framework_path {
         let slot = egui::Rect::from_min_max(egui::pos2(80.0, 8.0), egui::pos2(120.0, 45.0));
         let payload = super::PageDrag::Pages(vec![2]);
 
-        let target = |clip| super::framework::SpreadDropTarget {
+        let doc = Document::new(&designcraft_doc::build::NewDocument { pages: 3, ..Default::default() });
+        let target = |clip| super::spread_drop::SpreadDropTarget {
+            doc: &doc,
+            si: 0,
             first: 0,
             slots: vec![(0, slot)],
             rtl_spread: false,
+            stacked: true,
             row,
+            gaps: (74.0, 126.0),
             clip,
             copyable: false,
-            page_count: 3,
-            can_reorder: true,
         };
 
         let top_padding_only = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 3.0));
@@ -1943,14 +2381,20 @@ mod framework_path {
         steps(&mut h, 4);
         assert_eq!(ids(&h), vec![orig[1], orig[2], orig[3], orig[0]]);
 
-        // 2. Narrow panel: final Tablet H column is clipped off-screen so earlier columns must not supply a trailing edge.
+        // 2. Narrow panel: final Tablet H column is clipped at the panel's edge so earlier columns must not supply a
+        // trailing edge. Accessibility bounds are clipped to their clip rect, so the clipped column reports a zero-width
+        // rect at that edge rather than one beyond it.
         let mut narrow_app = app_with(2, false);
         narrow_app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
         let mut h = open(narrow_app, vec2(120.0, 520.0));
         let orig_narrow = ids(&h);
         let p1_rects = sorted_rects(&h, "Page 1");
         let p2_rects = sorted_rects(&h, "Page 2");
-        assert!(p2_rects.get(1).is_none_or(|r| r.max.x > 120.0), "expected final Tablet H column clipped off-screen: {p2_rects:?}");
+        assert_eq!(p2_rects.len(), 2, "both pages of Tablet H are laid out: {p2_rects:?}");
+        let clipped = p2_rects[1];
+        assert!(clipped.max.x <= 120.0, "the final Tablet H column is clipped at the panel edge: {p2_rects:?}");
+        assert!(clipped.width() < 1.0, "and it is clipped away to nothing, not fully visible: {p2_rects:?}");
+        assert!(p2_rects[0].width() > 1.0 && p2_rects[0].max.x <= 120.0, "the column before it is still shown: {p2_rects:?}");
 
         let from = p1_rects[0].center();
         let empty_below = egui::pos2(from.x, p2_rects[0].max.y + 40.0);
@@ -1964,5 +2408,257 @@ mod framework_path {
         press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
         steps(&mut h, 4);
         assert_eq!(ids(&h), orig_narrow);
+    }
+
+    /// Show Vertically gives each spread a row of its own, in one column; without it spreads lie side by side and wrap
+    /// inside the panel.
+    #[test]
+    fn show_vertically_puts_the_spreads_in_one_column() {
+        let mut h = open(app_with(9, true), vec2(300.0, 900.0));
+        let labels = ["2–3", "4–5", "6–7", "8–9"];
+        let places = |h: &Installed| labels.map(|label| h.get_by_label(label).rect());
+        h.state_mut().ui.pages_panel.pages_vertical = true;
+        steps(&mut h, 4);
+        let column = places(&h);
+        assert!(column.windows(2).all(|w| w[1].min.y > w[0].max.y && (w[1].center().x - w[0].center().x).abs() < 1.0), "{column:?}");
+
+        h.state_mut().ui.pages_panel.pages_vertical = false;
+        steps(&mut h, 4);
+        let wrapped = places(&h);
+        assert!(wrapped[0].min.y == wrapped[1].min.y && wrapped[1].min.x > wrapped[0].max.x, "side by side: {wrapped:?}");
+        assert!(wrapped[3].min.y > wrapped[0].max.y, "and wrapped: {wrapped:?}");
+        for page in 1..=9 {
+            let at = h.get_by_label(&format!("Page {page}")).rect();
+            assert!(at.min.x >= 0.0 && at.max.x <= 300.0, "page {page} lies inside the panel: {at:?}");
+        }
+    }
+
+    /// With spreads side by side, a page dropped beside another goes next to that one, not to the end of its row.
+    #[test]
+    fn a_page_dropped_between_spreads_side_by_side_lands_there() {
+        let mut app = app_with(6, false);
+        app.ui.pages_panel.pages_vertical = false;
+        let mut h = open(app, vec2(300.0, 760.0));
+        let ids = |h: &Installed| document(h).pages().map(|(_, _, page)| page.id).collect::<Vec<_>>();
+        let orig = ids(&h);
+        let (first, third) = (h.get_by_label("Page 1").rect(), h.get_by_label("Page 3").rect());
+        assert_eq!(first.min.y, third.min.y, "one row");
+        drag(&mut h, first.center(), third.right_center() + vec2(2.0, 0.0), Modifiers::NONE);
+        assert_eq!(ids(&h), [orig[1], orig[2], orig[0], orig[3], orig[4], orig[5]]);
+    }
+
+    /// Turning state icons off takes them out of a page's state and moves no thumbnail and no label.
+    #[test]
+    fn state_icons_come_and_go_without_moving_the_thumbnails() {
+        let mut app = app_with(3, true);
+        app.run("frame.create", json!({"spread": 1, "rect": [700, 100, 800, 200]})).unwrap();
+        let doc = Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+        let pair = Arc::make_mut(&mut doc.spreads[1]);
+        pair.pages[0].view_rotation = 1;
+        for item in pair.items.iter_mut() {
+            Arc::make_mut(item).opacity = 0.5;
+        }
+        let mut h = open(app, vec2(300.0, 700.0));
+        let places = |h: &Installed| ["Page 1", "Page 2", "Page 3", "2–3"].map(|label| h.get_by_label(label).rect());
+        let told = |h: &Installed, label: &str| h.get_by_label(label).accesskit_node().description().unwrap_or_default();
+        let before = places(&h);
+        assert!(told(&h, "Page 3").contains("uses transparency") && !told(&h, "Page 2").contains("uses transparency"));
+        assert!(["Page 2", "Page 3"].iter().all(|page| told(&h, page).contains("rotated spread")), "both pages of the rotated spread");
+
+        let opts = &mut h.state_mut().ui.pages_panel;
+        (opts.icon_transparency, opts.icon_rotated) = (false, false);
+        steps(&mut h, 4);
+        assert!(["Page 2", "Page 3"].iter().all(|page| !told(&h, page).contains("transparency") && !told(&h, page).contains("rotated")));
+        assert_eq!(places(&h), before);
+    }
+
+    fn page_ids(h: &Installed) -> Vec<PageId> {
+        document(h).pages().map(|(_, _, page)| page.id).collect()
+    }
+
+    /// A spread that doesn't shuffle has its label in brackets, a page kept on its own too, and says so to a screen
+    /// reader; one that shuffles has none.
+    #[test]
+    fn a_spread_that_does_not_shuffle_has_its_label_in_brackets() {
+        let mut app = app_with(6, true);
+        app.run("layout.spreadShuffle", json!({"spreads": [0, 1], "allow": false})).unwrap();
+        let doc = app.session.doc().unwrap().doc.clone();
+        let labels: Vec<String> = (0..doc.spreads.len()).map(|si| super::island::shown_label(&app, &doc, si).text).collect();
+        assert_eq!(labels, ["[1]", "[2\u{2013}3]", "4\u{2013}5", "6"]);
+        let h = open(app, vec2(300.0, 760.0));
+        for label in ["Island spread, page 1", "Island spread, pages 2\u{2013}3", "4\u{2013}5"] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+    }
+
+    /// A page dropped on an island joins it at the bar, in the order its thumbnails run on screen; one undo step takes
+    /// it back.
+    #[test]
+    fn a_page_dropped_on_an_island_joins_it_at_the_bar() {
+        // Where page 5 is dropped, by the thumbnails of pages 2 and 3, and where the island then has it.
+        type Place = fn(egui::Rect, egui::Rect) -> egui::Pos2;
+        let cases: [(&str, Place, usize); 4] = [
+            ("leftToRight", |two, three| two.right_center().lerp(three.left_center(), 0.5), 1),
+            ("leftToRight", |two, _| two.left_center(), 0),
+            ("rightToLeft", |_, three| three.left_center(), 2),
+            ("rightToLeft", |two, _| two.right_center(), 0),
+        ];
+        for (binding, place, at) in cases {
+            let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"pages": 6, "facingPages": true, "binding": binding})).unwrap();
+            app.run("layout.spreadShuffle", json!({"spreads": [0, 1], "allow": false})).unwrap();
+            let mut h = open(app, vec2(300.0, 760.0));
+            let orig = page_ids(&h);
+            let (two, three) = (h.get_by_label("Page 2").rect(), h.get_by_label("Page 3").rect());
+            assert_eq!(two.min.x < three.min.x, binding == "leftToRight");
+            let from = pos_of(&h, "Page 5");
+            drag(&mut h, from, place(two, three), Modifiers::NONE);
+
+            let mut island = vec![orig[1], orig[2]];
+            island.insert(at, orig[4]);
+            let doc = document(&h);
+            assert_eq!(doc.spreads[1].pages.iter().map(|p| p.id).collect::<Vec<_>>(), island, "{binding}, place {at}");
+            assert!(!doc.spreads[1].allow_shuffle);
+            assert_eq!(explicit_selection(h.state(), &doc), Some(vec![1 + at]), "the dropped page is selected");
+            assert_eq!(crate::canvas::current_page(h.state()), Some(1 + at), "and the target");
+            assert!(h.state().ui.status.contains("[2\u{2013}4]"), "{}", h.state().ui.status);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            steps(&mut h, 3);
+            assert_eq!(page_ids(&h), orig);
+        }
+    }
+
+    /// Dragged to the gap after its island, a page leaves it and doesn't shuffle, the last page too, whose place in the
+    /// document stays; with the spreads in one column and side by side.
+    #[test]
+    fn a_page_dragged_out_of_an_island_is_on_its_own() {
+        for vertical in [true, false] {
+            let mut app = app_with(6, true);
+            app.run("layout.pages.toSpread", json!({"page": 4, "spread": 1})).unwrap();
+            app.ui.pages_panel.pages_vertical = vertical;
+            let mut h = open(app, vec2(300.0, 760.0));
+            let orig = page_ids(&h);
+            let drag_after = |h: &mut Installed, page: &str, last: &str| {
+                let last = h.get_by_label(last).rect();
+                let gap = if vertical { last.center_bottom() + vec2(0.0, 6.0) } else { last.right_center() + vec2(5.0, 0.0) };
+                let from = pos_of(h, page);
+                drag(h, from, gap, Modifiers::NONE);
+            };
+            let shape = |h: &Installed| document(h).spreads.iter().take(4).map(|sp| (sp.pages.len(), sp.allow_shuffle)).collect::<Vec<_>>();
+
+            drag_after(&mut h, "Page 3", "Page 4");
+            assert_eq!(page_ids(&h), [orig[0], orig[1], orig[3], orig[2], orig[4], orig[5]], "vertical: {vertical}");
+            assert_eq!(shape(&h)[1..3], [(2, false), (1, false)]);
+            assert!(h.state().ui.status.contains("Page 4"), "{}", h.state().ui.status);
+
+            let order = page_ids(&h);
+            drag_after(&mut h, "Page 3", "Page 3");
+            assert_eq!(page_ids(&h), order);
+            assert_eq!(shape(&h)[1..4], [(1, false); 3]);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            steps(&mut h, 3);
+            assert_eq!(shape(&h)[1..3], [(2, false), (1, false)], "one step");
+        }
+    }
+
+    /// A spread's label carries all its pages; dropped on their own spread, they stay.
+    #[test]
+    fn a_dragged_spread_label_moves_the_whole_spread() {
+        let mut app = app_with(6, true);
+        app.run("layout.documentShuffle", json!({"allow": false})).unwrap();
+        let mut h = open(app, vec2(300.0, 760.0));
+        let orig = page_ids(&h);
+        let label = "Island spread, pages 4\u{2013}5";
+        let start = h.state().session.journal.len();
+        let (from, own) = (pos_of(&h, label), pos_of(&h, "Page 4"));
+        drag(&mut h, from, own, Modifiers::NONE);
+        assert_eq!(h.state().session.journal.len(), start, "dropped on its own spread");
+
+        let six = h.get_by_label("Page 6").rect();
+        drag(&mut h, from, six.right_center() - vec2(1.0, 0.0), Modifiers::NONE);
+        assert_eq!(page_ids(&h), [orig[0], orig[1], orig[2], orig[5], orig[3], orig[4]]);
+        let doc = document(&h);
+        assert_eq!(doc.spreads.iter().map(|sp| sp.pages.len()).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(explicit_selection(h.state(), &doc), Some(vec![4, 5]));
+    }
+
+    /// A click on the number of a hidden spread picks its pages and asks: Cancel gives back what was picked.
+    #[test]
+    fn cancelling_a_jump_gives_back_the_pages_picked_before() {
+        let mut app = app_with(6, true);
+        app.run("layout.spreadVisibility", json!({"pages": [4], "hidden": true})).unwrap();
+        let mut h = open(app, vec2(300.0, 900.0));
+        steps(&mut h, 3);
+        click(&mut h, "Page 2");
+        let picked = h.state().ui.pages_selection.as_ref().map(|sel| sel.pages.clone());
+        click(&mut h, "4–5");
+        assert!(h.state().hidden_spreads.alert_open());
+        assert_ne!(h.state().ui.pages_selection.as_ref().map(|sel| sel.pages.clone()), picked);
+        crate::canvas::hidden::cancel_alert(h.state_mut());
+        assert_eq!(h.state().ui.pages_selection.as_ref().map(|sel| sel.pages.clone()), picked);
+    }
+
+    /// Hide Spread needs a visible spread that isn't the last one, Unhide Spread a hidden one; a disabled row says why.
+    #[test]
+    fn the_hide_rows_are_enabled_when_they_can_run() {
+        let mut h = open(app_with(3, true), vec2(320.0, 1100.0));
+        let enabled = |h: &Installed, label: &str| {
+            let node = h.get_by_label(label);
+            let node = node.accesskit_node();
+            assert!(!node.is_disabled() || node.description().is_some_and(|why| !why.is_empty()), "{label} says why it is disabled");
+            !node.is_disabled()
+        };
+        right_click(&mut h, "Page 1");
+        assert!(enabled(&h, "Hide Spread") && !enabled(&h, "Unhide Spread"));
+        click(&mut h, "Hide Spread");
+        assert!(document(&h).spreads[0].hidden);
+        assert!(h.get_by_label("Page 1").accesskit_node().description().is_some_and(|told| told.contains("Hidden")));
+
+        right_click(&mut h, "Page 2");
+        assert!(!enabled(&h, "Hide Spread") && !enabled(&h, "Unhide Spread"), "the last visible spread");
+        key(&mut h, Key::Escape);
+        right_click(&mut h, "Page 1");
+        assert!(!enabled(&h, "Hide Spread") && enabled(&h, "Unhide Spread"));
+        click(&mut h, "Unhide Spread");
+        assert!(!document(&h).spreads[0].hidden);
+    }
+
+    /// Allow Selected Spread to Shuffle needs whole spreads selected. It is mixed for spreads that differ, and then turns
+    /// shuffling on for all of them.
+    #[test]
+    fn the_shuffle_row_is_mixed_for_spreads_that_differ() {
+        let mut app = app_with(6, true);
+        app.run("layout.spreadShuffle", json!({"spread": 1, "allow": false})).unwrap();
+        let mut h = open(app, vec2(320.0, 1100.0));
+        let row = "Allow Selected Spread to Shuffle";
+        // One page of each: no whole spread.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        right_click(&mut h, "Page 4");
+        let node = h.get_by_label(row);
+        let node = node.accesskit_node();
+        assert!(node.is_disabled() && node.description().is_some_and(|why| why.contains("whole spread")));
+        key(&mut h, Key::Escape);
+
+        click(&mut h, "Island spread, pages 2\u{2013}3");
+        click_mods(&mut h, "4\u{2013}5", Modifiers::COMMAND);
+        right_click(&mut h, "Page 4");
+        assert_eq!(h.get_by_label(row).accesskit_node().toggled(), Some(egui::accesskit::Toggled::Mixed));
+        click(&mut h, row);
+        assert!(document(&h).spreads.iter().all(|sp| sp.allow_shuffle));
+    }
+
+    /// The New Page button puts its page after an island, not into it.
+    #[test]
+    fn create_new_page_does_not_join_an_island() {
+        let mut app = app_with(6, true);
+        app.run("layout.spreadShuffle", json!({"spread": 1, "allow": false})).unwrap();
+        let mut h = open(app, vec2(300.0, 760.0));
+        let orig = page_ids(&h);
+        click(&mut h, "Page 2");
+        click(&mut h, "Create new page");
+        let ids = page_ids(&h);
+        assert_eq!((ids.len(), &ids[..3]), (7, &orig[..3]));
+        assert_eq!(document(&h).spreads[1].pages.len(), 2);
     }
 }

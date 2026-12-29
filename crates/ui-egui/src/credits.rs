@@ -355,18 +355,31 @@ pub fn contributors_framework(ui: &mut egui::Ui, lang: &str) -> Option<String> {
         let rows: Vec<[String; 9]> = list.iter().map(|c| cells(c)).collect();
         let names = Rows(list.iter().map(|c| c.name(v.names)).collect());
         let sort_at = SortKey::ALL.iter().position(|k| *k == v.key).unwrap_or(0);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let mut layout_sample = ui.data(|d| d.get_temp::<successor_tests::LayoutSample>(successor_tests::layout_sample_id()));
         let out = Table::<usize>::new(tr(lang, "Contributors").to_owned(), columns)
             .striped(true)
             .sort(ColumnSort::new(ColumnKey::index(sort_at as u32), !v.ascending))
             .max_rows(14)
             .selection(craft_ui_widgets::contract::Bind::given(Selection::default()))
             .show_items(ui, &names, &mut |at, icx| {
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                if let Some(sample) = &mut layout_sample
+                    && icx.row_index == 0
+                    && icx.cells().len() == SortKey::ALL.len()
+                {
+                    sample.0 = icx.cells().iter().map(|(_, rect)| *rect).collect();
+                }
                 let mut row = ListRow::new(list[*at].name(v.names)).cells(icx.cells()).striped(icx.row.striped);
                 for (col, text) in rows[*at].iter().enumerate() {
                     row = row.cell(ColumnKey::index(col as u32 + 1), text.clone());
                 }
                 row
             });
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(sample) = layout_sample {
+            ui.data_mut(|d| d.insert_temp(successor_tests::layout_sample_id(), sample));
+        }
         for event in out.events {
             match event {
                 CollectionEvent::Column(ColumnEvent::Sort { key, descending, .. }) => {

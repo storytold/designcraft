@@ -205,6 +205,9 @@ pub struct Page {
     /// page holds it).
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub view_rotation: u8,
+    /// Pages panel › Page Attributes › Color Label. `None` shows the parent's label.
+    #[serde(default, deserialize_with = "crate::page_label::read", skip_serializing_if = "Option::is_none")]
+    pub color_label: Option<crate::PageLabel>,
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -307,6 +310,16 @@ fn yes() -> bool {
 }
 
 impl Page {
+    /// Set the page's origin in its spread. Ruler guides are in spread coordinates, so the page's
+    /// own vertical guides move along and keep their place on the page. Spread guides belong to
+    /// the page they lie over, which may not be this one: [`Spread::relayout`] moves those.
+    pub fn move_to(&mut self, x: f64) {
+        let dx = x - self.x;
+        for g in self.guides.iter_mut().filter(|g| g.orientation == Orientation::Vertical && !g.spread) {
+            g.position += dx;
+        }
+        self.x = x;
+    }
     pub fn bounds(&self) -> Rect {
         Rect::new(self.x, 0.0, self.x + self.width, self.height)
     }
@@ -369,6 +382,9 @@ pub struct ParentInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub based_on: Option<SpreadId>,
+    /// The colour label the parent gives every page based on it that has none of its own.
+    #[serde(default, deserialize_with = "crate::page_label::read", skip_serializing_if = "Option::is_none")]
+    pub color_label: Option<crate::PageLabel>,
 }
 
 impl ParentInfo {
@@ -388,6 +404,11 @@ pub struct Spread {
     pub parent: Option<ParentInfo>,
     #[serde(default = "yes")]
     pub allow_shuffle: bool,
+    /// Hide Spread: left out of exports, print and Presentation, and off the canvas unless hidden
+    /// spreads are shown. Its pages keep their numbers and its content stays part of the document.
+    /// Never set on a parent spread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Spread {
@@ -474,33 +495,81 @@ impl Spread {
             _ => self.parent_page_for_side(side),
         }
     }
-    /// Index of the page under spread x (nearest page for the pasteboard).
+    /// Index of the page at spread x: the one under it, else the nearest (on the pasteboard, and in
+    /// a gap an imported spread keeps between its pages; in the exact middle of a gap, the page to
+    /// its right). An object is on the page at the centre of its bounds: page numbers and exports go
+    /// by it, and so do page rules, layout adjustment and pages moved, copied, deleted or resized. A
+    /// command decides it once, on the layout before it changes any page ([`crate::PageOwners`]).
     pub fn page_at_x(&self, x: f64) -> Option<usize> {
-        if self.pages.is_empty() {
-            return None;
+        let gap = |p: &Page| (p.x - x).max(x - (p.x + p.width)).max(0.0);
+        // At a shared edge both distances are zero: the page that starts there has it.
+        let under = self.pages.iter().position(|p| x >= p.x && x < p.x + p.width);
+        under.or_else(|| self.pages.iter().enumerate().min_by(|(_, a), (_, b)| gap(a).total_cmp(&gap(b)).then(b.x.total_cmp(&a.x))).map(|(i, _)| i))
+    }
+    /// Index of the page whose left edge carries spread x along when pages of the spread change
+    /// width, for an object that no page rule or anchor places: the page under x; for a point in a
+    /// gap between pages, the next page to its right, so a page that grows doesn't cover it; for
+    /// the pasteboard beyond the outer pages, the outer page. Which page an object is on is
+    /// [`Self::page_at_x`].
+    pub fn owning_page_at_x(&self, x: f64) -> Option<usize> {
+        if let Some(i) = self.pages.iter().position(|p| x >= p.x && x < p.x + p.width) {
+            return Some(i);
         }
-        self.pages.iter().position(|p| x >= p.x && x < p.x + p.width).or_else(|| {
-            // The pasteboard: the page nearest that side.
-            let (l, r) = self.outer_page_indices()?;
-            Some(if x < self.pages[l].x { l } else { r })
-        })
+        let next = self.pages.iter().enumerate().filter(|(_, p)| p.x > x).min_by(|(_, a), (_, b)| a.x.total_cmp(&b.x)).map(|(i, _)| i);
+        next.or_else(|| self.outer_page_indices().map(|(_, r)| r))
+    }
+    /// The page a spread guide at `pos`, stored on page `stored`, lies over: the last page
+    /// starting at or before it (the leftmost, when it is left of all), the storing page when
+    /// positions tie across spreads.
+    pub fn page_under_guide(&self, stored: usize, pos: f64) -> usize {
+        let mut best: Option<usize> = None;
+        for (i, p) in self.pages.iter().enumerate() {
+            if p.x <= pos && best.is_none_or(|b| p.x > self.pages[b].x || (p.x == self.pages[b].x && i == stored)) {
+                best = Some(i);
+            }
+        }
+        best.or_else(|| (0..self.pages.len()).min_by(|&a, &b| self.pages[a].x.total_cmp(&self.pages[b].x))).unwrap_or(stored)
     }
     /// Lay the pages out with no gaps from x = 0: left to right, or right to left for a
-    /// right-to-left bound pair (its first page is the right one).
+    /// right-to-left bound pair (its first page is the right one). A parent spread of more pages
+    /// is bound right to left when its pages list the Right ones first, then the Left ones; a
+    /// document spread of more pages is always left to right. Vertical ruler guides move
+    /// with their page ([`Page::move_to`]); a spread guide moves with the page it lay over in the
+    /// old layout, whichever page stores it.
     pub fn relayout(&mut self) {
-        let rtl = self.pages.len() == 2 && self.pages[0].side == PageSide::Right && self.pages[1].side == PageSide::Left;
-        let mut x = 0.0;
-        if rtl {
-            for p in self.pages.iter_mut().rev() {
-                p.x = x;
-                x += p.width;
+        let new_x = self.page_origins();
+        let shift: Vec<f64> = new_x.iter().zip(&self.pages).map(|(new, page)| new - page.x).collect();
+        let mut carried: Vec<(usize, usize, f64)> = Vec::new();
+        for (i, p) in self.pages.iter().enumerate() {
+            for (k, g) in p.guides.iter().enumerate() {
+                if g.spread && g.orientation == Orientation::Vertical {
+                    carried.push((i, k, shift[self.page_under_guide(i, g.position)]));
+                }
             }
-            return;
         }
-        for p in &mut self.pages {
-            p.x = x;
-            x += p.width;
+        for (p, x) in self.pages.iter_mut().zip(new_x) {
+            p.move_to(x);
         }
+        for (i, k, dx) in carried {
+            self.pages[i].guides[k].position += dx;
+        }
+    }
+
+    /// Where [`relayout`](Self::relayout) puts each page's left edge.
+    fn page_origins(&self) -> Vec<f64> {
+        let (first, last) = (self.pages.first().map(|p| p.side), self.pages.last().map(|p| p.side));
+        let bound_rtl = first == Some(PageSide::Right) && last == Some(PageSide::Left);
+        let rtl = bound_rtl
+            && (self.pages.len() == 2
+                || (self.parent.is_some() && self.pages.windows(2).all(|w| !(w[0].side == PageSide::Left && w[1].side == PageSide::Right))));
+        let mut origins = vec![0.0; self.pages.len()];
+        let mut x = 0.0;
+        for i in 0..self.pages.len() {
+            let i = if rtl { self.pages.len() - 1 - i } else { i };
+            origins[i] = x;
+            x += self.pages[i].width;
+        }
+        origins
     }
 }
 
@@ -551,6 +620,7 @@ mod tests {
             liquid: Default::default(),
             transition: None,
             view_rotation: 0,
+            color_label: None,
             show_parent_overlay: false,
         }
     }
@@ -693,6 +763,7 @@ mod tests {
             items: crate::ItemList::new(),
             parent: None,
             allow_shuffle: true,
+            hidden: false,
         };
         assert_eq!(s.spine_x(), 612.0);
         assert_eq!(s.page_at_x(700.0), Some(1));
@@ -700,11 +771,83 @@ mod tests {
         assert_eq!(s.page_at_x(5000.0), Some(1));
     }
 
+    /// Only parent spreads are bound right to left beyond a pair: a document spread of three or
+    /// more pages that starts Right and ends Left keeps its left-to-right layout.
+    #[test]
+    fn relayout_keeps_a_document_spread_of_three_pages_left_to_right() {
+        let pages = vec![page(PageSide::Right, 0.0), page(PageSide::Left, 612.0), page(PageSide::Left, 1224.0)];
+        let mut sp = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true, hidden: false };
+        sp.relayout();
+        assert!(sp.pages[0].x < sp.pages[1].x && sp.pages[1].x < sp.pages[2].x);
+        sp.parent = Some(ParentInfo { prefix: "A".into(), name: "Parent".into(), based_on: None, color_label: None });
+        sp.relayout();
+        assert!(sp.pages[0].x > sp.pages[1].x && sp.pages[1].x > sp.pages[2].x, "a parent spread is bound right to left");
+    }
+
+    #[test]
+    fn the_page_at_x_is_the_nearest_one_in_a_gap_and_on_the_pasteboard() {
+        let mut pages = vec![page(PageSide::Left, 0.0), page(PageSide::Right, 700.0)];
+        for p in &mut pages {
+            p.width = 100.0;
+        }
+        let mut s = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true, hidden: false };
+        // The second time listed from the right, as a right-to-left pair is.
+        for order in ["left to right", "from the right"] {
+            // The page to the right has the exact middle of the gap, 400.
+            for (x, left) in [(-500.0, 0.0), (0.0, 0.0), (100.0, 0.0), (399.0, 0.0), (400.0, 700.0), (401.0, 700.0), (700.0, 700.0), (5000.0, 700.0)]
+            {
+                assert_eq!(s.page_at_x(x).map(|i| s.pages[i].x), Some(left), "{x}, listed {order}");
+            }
+            s.pages.reverse();
+        }
+    }
+
+    #[test]
+    fn owning_page_goes_to_the_next_page_for_a_gap_and_the_outer_page_beyond() {
+        let mut pages = vec![page(PageSide::Single, 0.0), page(PageSide::Single, 700.0), page(PageSide::Single, 1400.0)];
+        for p in &mut pages {
+            p.width = 100.0;
+        }
+        let s = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true, hidden: false };
+        assert_eq!(s.owning_page_at_x(50.0), Some(0));
+        assert_eq!(s.owning_page_at_x(300.0), Some(1), "in the gap before page 1");
+        assert_eq!(s.owning_page_at_x(1000.0), Some(2), "in the gap before page 2");
+        assert_eq!(s.owning_page_at_x(-30.0), Some(0));
+        assert_eq!(s.owning_page_at_x(5000.0), Some(2));
+    }
+
+    /// A spread guide goes with the page it lies over, not the page that stores it; a page guide
+    /// goes with its own page.
+    #[test]
+    fn relayout_moves_spread_guides_with_the_page_they_lie_over() {
+        let guide = |position, spread| Guide { orientation: Orientation::Vertical, position, spread, locked: false, layer: None, liquid: false };
+        // Right-to-left pair: the right page (stored first) moves when both widen.
+        let mut right = page(PageSide::Right, 612.0);
+        right.guides = vec![guide(100.0, true), guide(650.0, true), guide(650.0, false)];
+        let mut sp = Spread {
+            id: SpreadId(1),
+            pages: vec![right, page(PageSide::Left, 0.0)],
+            items: crate::ItemList::new(),
+            parent: None,
+            allow_shuffle: true,
+            hidden: false,
+        };
+        for p in &mut sp.pages {
+            p.width = 700.0;
+        }
+        sp.relayout();
+        let (stored, shift) = (&sp.pages[0], sp.pages[0].x - 612.0);
+        assert!(shift > 0.0, "the right page moved");
+        assert_eq!(stored.guides[0].position, 100.0, "a spread guide over the left page stays");
+        assert_eq!(stored.guides[1].position, 650.0 + shift, "a spread guide over the right page moves with it");
+        assert_eq!(stored.guides[2].position, 650.0 + shift, "a page guide moves with its page");
+    }
+
     /// Seams are where two pages' facing edges meet, in position order: one per shared edge for
     /// any page count or binding, none across a gap, spanning both pages' heights.
     #[test]
     fn page_seams_are_shared_edges_only() {
-        let spread = |pages| Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+        let spread = |pages| Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true, hidden: false };
         let full = (0.0, 792.0);
         // A facing pair, listed in either order (right-to-left binding lists the right page first).
         for pages in [vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0)], vec![page(PageSide::Right, 612.0), page(PageSide::Left, 0.0)]] {
@@ -728,15 +871,21 @@ mod tests {
     fn bleed_rect_uses_the_outer_pages() {
         let bleed = [1.0, 2.0, 3.0, 4.0];
         for pages in [vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0)], vec![page(PageSide::Right, 612.0), page(PageSide::Left, 0.0)]] {
-            let s = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+            let s = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true, hidden: false };
             assert_eq!(s.bleed_rect(bleed), Some(Rect::new(-4.0, -1.0, 1228.0, 794.0)));
             assert_eq!(s.bleed_rect([0.0; 4]), None);
             // The slug is measured the same way, from the page edges.
             assert_eq!(s.slug_rect(bleed), s.bleed_rect(bleed));
             assert_eq!(s.slug_rect([0.0; 4]), None);
         }
-        let lone_left =
-            Spread { id: SpreadId(1), pages: vec![page(PageSide::Left, 0.0)], items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+        let lone_left = Spread {
+            id: SpreadId(1),
+            pages: vec![page(PageSide::Left, 0.0)],
+            items: crate::ItemList::new(),
+            parent: None,
+            allow_shuffle: true,
+            hidden: false,
+        };
         assert_eq!(lone_left.bleed_rect(bleed), Some(Rect::new(-4.0, -1.0, 615.0, 794.0)));
     }
 }

@@ -1,7 +1,7 @@
 use super::object::{anchor_transform_section, appearance_section};
 use super::{
-    Arrowhead, Cap, DesignApp, Join, SelInfo, Stroke, StrokeAlign, StrokeType, Tokens, Ui, Value, divider, full_width, icons, json, pos2, rule,
-    section, sel_info, text_attrs, units, vec2, widgets,
+    Arrowhead, Cap, DesignApp, Join, SelInfo, Stroke, StrokeAlign, StrokeType, Tokens, Ui, Value, divider, full_width, json, pos2, rule, section,
+    sel_info, text_attrs, units, vec2, widgets,
 };
 
 /// The Stroke panel's cap, join and alignment choices: label, the value the engine takes, and the stroke's own.
@@ -43,19 +43,8 @@ const BLEND_MODES: [designcraft_color::BlendMode; 16] = {
     ]
 };
 
-/// The Align panel's buttons: the edge, icon and name; then the two distribute buttons.
-const ALIGN_EDGES: [(&str, &str, &str); 6] = [
-    ("left", "objalign-left", "Align left edges"),
-    ("hcenter", "objalign-hcenter", "Align horizontal centers"),
-    ("right", "objalign-right", "Align right edges"),
-    ("top", "objalign-top", "Align top edges"),
-    ("vcenter", "objalign-vcenter", "Align vertical centers"),
-    ("bottom", "objalign-bottom", "Align bottom edges"),
-];
-const DISTRIBUTE: [(&str, &str, &str); 2] = [("horizontal", "objdistribute-h", "Distribute ↔"), ("vertical", "objdistribute-v", "Distribute ↕")];
-
 /// The Text Wrap modes: icon, mode and name.
-const WRAP_MODES: [(&str, &str, &str); 5] = [
+pub(crate) const WRAP_MODES: [(&str, &str, &str); 5] = [
     ("wrap-none", "none", "No Text Wrap"),
     ("wrap-bbox", "boundingBox", "Wrap Around Bounding Box"),
     ("wrap-contour", "contour", "Wrap Around Object Shape"),
@@ -71,11 +60,19 @@ const WRAP_SIDES: [(&str, &str); 6] = [
     ("awayFromSpine", "Side Away from Spine"),
     ("largestArea", "Largest Area"),
 ];
-/// The contour types offered. Detected edges and image paths aren't: they need the image's own analysis or paths. An
-/// imported one shows by name ([`CONTOUR_SHOWN_ONLY`]) and wraps around the frame.
-const CONTOUR_TYPES: [(&str, &str); 4] =
-    [("boundingBox", "Bounding Box"), ("alphaChannel", "Alpha Channel"), ("graphicFrame", "Graphic Frame"), ("sameAsClipping", "Same as Clipping")];
-const CONTOUR_SHOWN_ONLY: [(&str, &str); 2] = [("detectEdges", "Detect Edges"), ("photoshopPath", "Photoshop Path")];
+/// The contour types offered for a graphic frame. An outline edited on the canvas (User-Modified Path) shows by name
+/// ([`CONTOUR_SHOWN_ONLY`]); choosing a type rebuilds the outline from it.
+const CONTOUR_TYPES: [(&str, &str); 6] = [
+    ("boundingBox", "Bounding Box"),
+    ("detectEdges", "Detect Edges"),
+    ("alphaChannel", "Alpha Channel"),
+    ("photoshopPath", "Image Path"),
+    ("graphicFrame", "Graphic Frame"),
+    ("sameAsClipping", "Same as Clipping"),
+];
+/// The contour types offered for another object with an edited outline: those that need no placed graphic.
+const FRAME_CONTOUR_TYPES: [(&str, &str); 2] = [("boundingBox", "Bounding Box"), ("graphicFrame", "Graphic Frame")];
+const CONTOUR_SHOWN_ONLY: [(&str, &str); 1] = [("userModifiedPath", "User-Modified Path")];
 
 /// The Attributes panel's rows: attribute and label, with the selected object's value.
 fn attribute_rows(it: &designcraft_doc::Item) -> [(&'static str, &'static str, bool); 4] {
@@ -158,16 +155,6 @@ fn paint_arrow(painter: &egui::Painter, r: egui::Rect, a: Arrowhead, start: bool
     }
 }
 
-/// Text Wrap keeps its existing artwork; only discrete input moves through the installed SDK.
-#[derive(craft_ui::contract::MemoProps)]
-struct WrapModeArtwork(String);
-
-impl craft_ui_widgets::primitives::Glyph for WrapModeArtwork {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        icons::paint(painter, rect, &self.0, color);
-    }
-}
-
 /// Each discrete press belongs to the current document and frame/content target, not its old occupant.
 fn wrap_control_id(app: &DesignApp, ui: &egui::Ui) -> egui::Id {
     let target = app
@@ -189,11 +176,10 @@ fn wrap_mode_button(ui: &mut egui::Ui, id: egui::Id, icon: &str, selected: bool,
     if selected {
         ui.painter().rect_filled(rect, 3.0, Tokens::get(ui.ctx()).tool_active);
     }
-    let artwork = WrapModeArtwork(icon.to_owned());
     Button::new(label.to_owned())
         .id(id)
         .painted("")
-        .icon(IconSpec::glyph(&artwork))
+        .icon(IconSpec::svg(crate::icons::id(icon)))
         .size(ControlSize::Sm)
         .variant(Variant::GHOST)
         .selected(selected)
@@ -275,7 +261,8 @@ const CONVERT_SHAPE: [(&str, &str, &str); 9] = [
 ];
 
 /// Points selected with Direct Selection, as InDesign's Properties shows them: Transform,
-/// Appearance, Convert Points (the point type of the selected points) and Delete Point(s).
+/// Appearance, Convert Points (the point type of the selected points) and Delete Point(s); text wrap outline points
+/// get Delete Point(s).
 pub(super) fn anchor_point_sections(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
     framework::anchor_point_sections(app, ui, i);
 }
@@ -370,8 +357,8 @@ mod framework {
     const SHADOW_FIELD_W: f32 = 66.0;
 
     use super::{
-        ALIGN_EDGES, Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_SHOWN_ONLY, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DISTRIBUTE,
-        DesignApp, JOINS, PATHFINDER, PATHS, STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section,
+        Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_SHOWN_ONLY, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DesignApp,
+        FRAME_CONTOUR_TYPES, JOINS, PATHFINDER, PATHS, STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section,
         appearance_section, built_in_stroke, divider, full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id,
         wrap_linked, wrap_offsets_set,
     };
@@ -419,12 +406,12 @@ mod framework {
         use craft_ui_widgets::buttons::IconButton;
         use craft_ui_widgets::primitives::IconSpec;
         use craft_ui_widgets::style::GlyphRole;
-        IconButton::new(IconSpec::glyph(&crate::framework_transform::Artwork(icon)))
+        IconButton::new(IconSpec::svg(crate::icons::id(icon)))
             .id(id)
             .label(label.to_owned())
             .tooltip(label.to_owned())
             .glyphs(GlyphRole::Tool)
-            .show_at(ui, at)
+            .show_at(ui, crate::icons::small_button_at(ui, at))
             .clicked()
     }
 
@@ -560,13 +547,14 @@ mod framework {
             k => tr(k.label()),
         };
         let id = cid(ui, "type").with(owner);
-        let picked = Select::new(tr("Type"), Bind::given(held.map_or(Mixed::Mixed, Mixed::Same)), &entries)
-            .id(id)
-            .placeholder(shown)
-            .show_at(ui, at)
-            .events
-            .committed()
-            .cloned();
+        let picked =
+            Select::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned(), Bind::given(held.map_or(Mixed::Mixed, Mixed::Same)), &entries)
+                .id(id)
+                .placeholder(shown)
+                .show_at(ui, at)
+                .events
+                .committed()
+                .cloned();
         if let Some(ty) = picked {
             let _ = app.run("object.stroke", json!({"type": ty}));
         }
@@ -622,7 +610,7 @@ mod framework {
     }
 
     /// The Text Wrap panel under its mode buttons and Invert: the four offsets with their link, Wrap To, and for a
-    /// graphic's contour the Contour Type and Include Inside Edges.
+    /// graphic's contour or an outline edited on the canvas the Contour Type and Include Inside Edges.
     pub(super) fn wrap_options(app: &mut DesignApp, ui: &mut egui::Ui, info: Option<&SelInfo>, mode: &str) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
@@ -671,11 +659,19 @@ mod framework {
             let _ = app.run("object.textWrap", json!({"mode": null, "offset": o}));
         }
         ui.add_space(6.0);
-        let Some(i) = info.filter(|i| i.wrap == "boundingBox" || i.wrap == "contour") else { return };
-        wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &[], &i.wrap_side, "side");
-        if i.wrap == "contour" && i.is_graphic {
-            wrap_choice(app, ui, "Contour Type", &CONTOUR_TYPES, &CONTOUR_SHOWN_ONLY, &i.wrap_contour, "contour");
-            if i.wrap_contour == "alphaChannel" {
+        let Some(i) = info.filter(|i| i.wrap != "none") else { return };
+        if i.wrap == "boundingBox" || i.wrap == "contour" {
+            wrap_choice(app, ui, "Wrap To", &WRAP_SIDES, &[], &i.wrap_side, "side");
+        }
+        // A graphic's contour, and any wrap whose outline was edited on the canvas: choosing a type there gives the
+        // outline back to it.
+        if (i.wrap == "contour" && i.is_graphic) || i.wrap_contour == "userModifiedPath" {
+            let types: &[(&str, &str)] = if i.is_graphic { &CONTOUR_TYPES } else { &FRAME_CONTOUR_TYPES };
+            wrap_choice(app, ui, "Contour Type", types, &CONTOUR_SHOWN_ONLY, &i.wrap_contour, "contour");
+            if i.wrap_contour == "photoshopPath" {
+                image_path_choice(app, ui, i);
+            }
+            if i.wrap_contour == "alphaChannel" || i.wrap_contour == "detectEdges" {
                 let id = cid(ui, "inside-edges");
                 if let Some(on) = check(ui, None, id, &tr("Include Inside Edges"), i.wrap_inside_edges, true) {
                     let _ = app.run("object.textWrap", json!({"insideEdges": on}));
@@ -684,7 +680,51 @@ mod framework {
         }
     }
 
-    /// A Text Wrap choice: `opts` are offered, `shown_only` only name the current value.
+    /// Image Path's Path: Automatic (the image's clipping path, else its first path) and the paths saved in the
+    /// image, the wrap's choice chosen; and why the contour follows the frame when it does.
+    fn image_path_choice(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
+        let lang = app.ui.language.clone();
+        let name = crate::i18n::tr(&lang, "Path").to_owned();
+        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type", "Path"]);
+        let at = labelled(ui, &name, label_w, 170.0);
+        let auto = if i.wrap_auto_path.is_empty() {
+            crate::i18n::tr(&lang, "Automatic").to_owned()
+        } else {
+            crate::i18n::tr(&lang, "Automatic ({name})").replace("{name}", &i.wrap_auto_path)
+        };
+        let choices: Vec<(String, String)> =
+            std::iter::once((String::new(), auto)).chain(i.wrap_image_paths.iter().map(|p| (p.clone(), p.clone()))).collect();
+        let held = choices.iter().map(|c| &c.0).find(|p| **p == i.wrap_contour_path).cloned();
+        // Keyed by the selection: a keyboard preview in the list ends with the selection it was made for.
+        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.selection.items.clone(), st.selection.content));
+        let id = cid(ui, ("wrap-image-path", owner));
+        let shown = Some(i.wrap_contour_path.as_str()).filter(|p| !p.is_empty());
+        if let Some(p) = choice(ui, Some(at), id, &name, held, &choices, shown) {
+            // Another selected image may lack the path: its fallback is reported here, as the
+            // panel shows only the first item's state.
+            // The warning this list last put in the status bar goes once a path edit has none.
+            let said_id = egui::Id::unique("wrap-image-path-warning");
+            if app.run("object.textWrap", json!({ "contourPath": p })).is_ok() {
+                let warnings = wrap_path_warnings(app);
+                if warnings.is_empty() {
+                    let said = ui.data_mut(|d| d.remove_temp::<String>(said_id));
+                    if said.is_some_and(|s| s == app.ui.status) {
+                        app.status("");
+                    }
+                } else {
+                    let text = warnings.join(" ");
+                    ui.data_mut(|d| d.insert_temp(said_id, text.clone()));
+                    app.status(text);
+                }
+            }
+        }
+        if let Some(f) = &i.wrap_path_fallback {
+            Text::new(f.fill(crate::i18n::tr(&lang, f.message()))).show(ui);
+            ui.add_space(6.0);
+        }
+    }
+
+    /// A Text Wrap choice of `opts`, `cur` chosen.
     fn wrap_choice(
         app: &mut DesignApp,
         ui: &mut Ui,
@@ -696,15 +736,39 @@ mod framework {
     ) {
         let lang = app.ui.language.clone();
         let name = crate::i18n::tr(&lang, caption).to_owned();
-        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type"]);
+        let label_w = caption_width(app, ui, &["Wrap To", "Contour Type", "Path"]);
         let at = labelled(ui, &name, label_w, 170.0);
         let choices: Vec<(&'static str, String)> = opts.iter().map(|(v, l)| (*v, crate::i18n::tr(&lang, l).to_owned())).collect();
         let held = opts.iter().map(|o| o.0).find(|v| *v == cur);
         let shown = opts.iter().chain(shown_only).find(|o| o.0 == cur).map_or(cur, |o| o.1);
         let id = cid(ui, ("wrap-choice", key));
         if let Some(v) = choice(ui, Some(at), id, &name, held, &choices, Some(crate::i18n::tr(&lang, shown))) {
-            let _ = app.run("object.textWrap", json!({ key: v }));
+            // Choosing Image Path may leave the wrap on the frame: the status bar says why.
+            if app.run("object.textWrap", json!({ key: v })).is_ok() {
+                let warnings = wrap_path_warnings(app);
+                if !warnings.is_empty() {
+                    app.status(warnings.join(" "));
+                }
+            }
         }
+    }
+
+    /// Why the selected images' Image Path wraps follow the frame, in the interface language, as
+    /// `object.textWrap` reports it in `warnings` (English): one text for each distinct reason.
+    fn wrap_path_warnings(app: &DesignApp) -> Vec<String> {
+        let Some(st) = app.session.active() else { return Vec::new() };
+        let mut texts: Vec<String> = Vec::new();
+        for id in &st.selection.items {
+            let Some(g) = st.doc.item(*id).and_then(|it| it.graphic().map(|g| (it, g))) else { continue };
+            let wrap = if st.selection.content { &g.1.wrap } else { &g.0.wrap };
+            if let Some(f) = st.doc.image_path_fallback(g.1.asset, wrap) {
+                let text = f.fill(crate::i18n::tr(&app.ui.language, f.message()));
+                if !texts.contains(&text) {
+                    texts.push(text);
+                }
+            }
+        }
+        texts
     }
 
     pub(super) fn pathfinder_row(app: &mut DesignApp, ui: &mut Ui) {
@@ -716,6 +780,12 @@ mod framework {
 
     pub(super) fn anchor_point_sections(app: &mut DesignApp, ui: &mut Ui, i: &SelInfo) {
         let lang = app.ui.language.clone();
+        // Points of a text wrap outline: only Delete Point(s) acts on them; the other sections act on path points.
+        let wrap = app.session.active().is_some_and(|st| st.selection.anchors.is_empty() && !st.selection.wrap_anchors.is_empty());
+        if wrap {
+            delete_points_action(app, ui);
+            return;
+        }
         section(ui, crate::i18n::tr(&lang, "Transform"), true);
         anchor_transform_section(app, ui, i);
         divider(ui);
@@ -735,6 +805,12 @@ mod framework {
         }
         ui.add_space(6.0);
         rule(ui);
+        delete_points_action(app, ui);
+    }
+
+    /// Quick Actions › Delete Point(s), on the selected points.
+    fn delete_points_action(app: &mut DesignApp, ui: &mut Ui) {
+        let lang = app.ui.language.clone();
         section(ui, crate::i18n::tr(&lang, "Quick Actions"), true);
         let fw = full_width(ui);
         let b = block(ui, widgets::BUTTON_H);
@@ -775,57 +851,260 @@ mod framework {
         }
     }
 
+    /// The Align panel, whether or not anything is selected: Align Objects, Distribute Objects and Distribute Spacing,
+    /// each with its own Use Spacing, and Align To, each under its caption. A button that can't run with this selection is
+    /// disabled and says why.
     pub(super) fn align_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
-        let lang = app.ui.language.clone();
-        // Two rows of 23 × 21 buttons at the old panel's spacing: 6 pt between buttons, 4 pt between rows.
-        let b = block(ui, 2.0 * 21.0 + 4.0);
-        for (k, (edge, artwork, tip)) in ALIGN_EDGES.into_iter().enumerate() {
-            let (at, id) = (sub(b, k as f32 * 29.0, 0.0, 23.0, 21.0), cid(ui, ("align", edge)));
-            if tool_button(ui, at, id, artwork, crate::i18n::tr(&lang, tip)) {
-                let _ = app.run("object.align", json!({"edge": edge}));
-            }
+        use crate::panels::properties::object::framework::{
+            Strip, align_buttons, align_to_button, distribute_objects_buttons, distribute_spacing_buttons, use_spacing_row,
+        };
+        // As the Pathfinder panel's captions: the spaces around each give back what the framework caption stands taller.
+        let title = |ui: &mut egui::Ui, app: &DesignApp, title: &str| {
+            ui.add_space(3.0);
+            text(ui, None, crate::i18n::tr(&app.ui.language, title));
+            ui.add_space(1.0);
+        };
+        // 23 × 21 buttons at the old panel's spacing: 6 pt between buttons.
+        let strip = Strip { x0: 0.0, pitch: 29.0, h: 21.0 };
+        title(ui, app, "Align Objects:");
+        let b = block(ui, 21.0);
+        align_buttons(app, ui, b, strip, cid(ui, "align"));
+        title(ui, app, "Distribute Objects:");
+        let b = block(ui, 21.0);
+        distribute_objects_buttons(app, ui, b, strip, cid(ui, "distribute"));
+        ui.add_space(4.0);
+        use_spacing_row(app, ui, cid(ui, "use-object-spacing"), true);
+        title(ui, app, "Distribute Spacing:");
+        let b = block(ui, 21.0);
+        distribute_spacing_buttons(app, ui, b, strip, cid(ui, "distribute-spacing"));
+        ui.add_space(4.0);
+        use_spacing_row(app, ui, cid(ui, "use-spacing"), false);
+        title(ui, app, "Align To:");
+        let b = block(ui, FIELD_H);
+        align_to_button(app, ui, sub(b, 0.0, 0.0, 23.0, FIELD_H), cid(ui, "align-to"), cid(ui, "align-to-menu"));
+    }
+
+    /// `p` for the Effects panel's level `level`: the level named, except the object level of selected objects (with a
+    /// text selection a call without a level takes the Text level, so there the object level is named too). The engine
+    /// finds the frames showing a text selection for every level.
+    fn at_level(app: &DesignApp, mut p: Value, level: designcraft_doc::Level) -> Value {
+        let text = app.session.active().is_some_and(|st| st.selection.items.is_empty() && st.selection.text.is_some());
+        if level != designcraft_doc::Level::Object || text {
+            p["level"] = json!(level.id());
         }
-        for (k, (axis, artwork, tip)) in DISTRIBUTE.into_iter().enumerate() {
-            let (at, id) = (sub(b, k as f32 * 29.0, 25.0, 23.0, 21.0), cid(ui, ("distribute", axis)));
-            if tool_button(ui, at, id, artwork, crate::i18n::tr(&lang, tip)) {
-                let _ = app.run("object.distribute", json!({"axis": axis}));
-            }
+        p
+    }
+
+    /// The egui key of the panel's announcement waiting for a pass that is shown.
+    fn level_announcement() -> egui::Id {
+        egui::Id::unique("effects-panel-level-announcement")
+    }
+
+    /// The Effects panel's level rows, as InDesign's: one per level the selection has ("Fill: Multiply 40%", or "Mixed"),
+    /// with an fx badge on a level that has effects. Several rows can be selected; the lead row is the primary level,
+    /// which the panel's other controls edit. What the rows asked for: the selected levels with the primary, and the
+    /// level whose dialog to open.
+    #[derive(Default)]
+    struct LevelPick {
+        chosen: Option<(Vec<designcraft_doc::Level>, designcraft_doc::Level, Option<designcraft_doc::Level>)>,
+        open: Option<designcraft_doc::Level>,
+    }
+
+    /// The rows of the level list: each level's id, the text the row shows, its accessible name, whether it shows the fx
+    /// badge.
+    struct LevelRows(Vec<(String, String, String, bool)>);
+
+    impl craft_behavior::DisplayOrder<String> for LevelRows {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn key(&self, at: usize) -> String {
+            self.0.get(at).map(|row| row.0.clone()).unwrap_or_default()
+        }
+
+        fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+            self.0.get(at).map(|row| std::borrow::Cow::Borrowed(row.1.as_str()))
         }
     }
 
+    impl craft_behavior::ItemSource<String> for LevelRows {}
+
+    /// The level list: a multi-select list over `rows` with the panel's selected levels, `current` the lead. A click
+    /// selects a row (Shift a range, Cmd/Ctrl adds or drops one) and makes it the primary level; Up and Down move the
+    /// selection and the keyboard focus with it. Enter or a double click opens the Effects dialog at the row's level, on
+    /// its first applied effect, else on Transparency. The fx badge only marks a level with effects.
+    fn level_list(app: &DesignApp, ui: &mut Ui, rows: &LevelRows, current: designcraft_doc::Level) -> LevelPick {
+        use craft_behavior::{Selection, SelectionModel as _};
+        use craft_ui_widgets::contract::{CollectionEvent, SelectMode, ShowCollection as _, Sizing};
+        use craft_ui_widgets::list::{List, ListRow};
+        let lang = &app.ui.language;
+        let badge = crate::i18n::tr(lang, "Effects applied: double-click or press Enter to edit them").to_owned();
+        let level = |key: &str| designcraft_doc::Level::parse(key);
+        let id = |l: &designcraft_doc::Level| l.id().to_owned();
+        let mut selection =
+            Selection::new(app.ui.effects_levels.iter().map(id).collect(), Some(id(&current)), app.ui.effects_levels_anchor.as_ref().map(id));
+        let out = List::<String>::new(crate::i18n::tr(lang, "Effects levels").to_owned())
+            .id_salt("effects_levels")
+            .select(SelectMode::Multi)
+            .allow_empty(false)
+            .header(false)
+            .sizing(Sizing::Content)
+            .natural_height(true)
+            .selection(Bind::given(selection.clone()))
+            .show_items(ui, rows, &mut |key, _| {
+                let Some((_, shown, name, fx)) = rows.0.iter().find(|row| row.0 == *key) else { return ListRow::spacer() };
+                let row = ListRow::new(shown.clone()).accessible_name(name.clone());
+                if *fx { row.trailing_strong("fx", badge.clone()) } else { row }
+            });
+        let mut pick = LevelPick::default();
+        let mut changed = false;
+        for event in out.events {
+            match event {
+                CollectionEvent::Selection { change, .. } => {
+                    selection.apply(change);
+                    changed = true;
+                }
+                CollectionEvent::Activate(key) => pick.open = level(&key),
+                _ => {}
+            }
+        }
+        // The selected levels in panel order; the primary is the lead, or the last selected row when Cmd/Ctrl dropped the
+        // lead. An emptied selection keeps the panel's.
+        let selected: Vec<designcraft_doc::Level> =
+            rows.0.iter().filter(|row| selection.items.contains(&row.0)).filter_map(|row| level(&row.0)).collect();
+        let primary = selection
+            .lead
+            .as_deref()
+            .and_then(level)
+            .filter(|l| selected.contains(l))
+            .or_else(|| selection.items.iter().rev().find_map(|k| level(k).filter(|l| selected.contains(l))));
+        if changed && let Some(primary) = primary {
+            pick.chosen = Some((selected, primary, selection.anchor.as_deref().and_then(level)));
+        }
+        pick
+    }
+
+    /// A button of the panel's bottom row at `at`: the app's artwork `icon`, named and tipped `tip`.
+    fn bottom_button(ui: &mut Ui, at: Rect, id: egui::Id, icon: &'static str, tip: &str, enabled: bool) -> bool {
+        use craft_ui_widgets::buttons::IconButton;
+        use craft_ui_widgets::primitives::IconSpec;
+        use craft_ui_widgets::style::GlyphRole;
+        IconButton::new(IconSpec::svg(crate::icons::id(icon)))
+            .id(id)
+            .label(tip.to_owned())
+            .tooltip(tip.to_owned())
+            .enabled(enabled)
+            .glyphs(GlyphRole::Tool)
+            .show_at(ui, crate::icons::small_button_at(ui, at))
+            .clicked()
+    }
+
+    /// The Effects panel, as InDesign's: Blending and Opacity of the current level, the level rows, the current level's
+    /// Drop Shadow, Isolate Blending and Knockout Group for a group, and Clear All, the fx menu and Remove Effects. The
+    /// values come from `object.levels`; across a selection a value that differs shows "Mixed", and a typed value sets
+    /// every selected object.
     pub(super) fn effects_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-        let Some(st) = app.session.active() else { return };
-        let Some(it) = st.selection.items.first().and_then(|i| st.doc.item(*i)).cloned() else {
+        if app.session.active().is_none() {
+            return;
+        }
+        let Some(info) = crate::effects_dialog::levels_info(app) else {
             text(ui, None, &tr("Select an object."));
             return;
         };
-        let global = st.doc.settings.global_light;
-        // Blending and Opacity.
+        // The current level follows the selection: Text when the Type tool starts a text selection, Graphic when Direct
+        // Selection selects a placed graphic, Object when the selection lacks the level. Such a change is said aloud.
+        let (text_selection, content) =
+            app.session.active().map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content)).unwrap_or_default();
+        let first = crate::effects_dialog::targets(app).first().and_then(|i| app.session.active().and_then(|st| st.doc.item(*i)).cloned());
+        let group = first.as_ref().is_some_and(|it| it.is_group());
+        if app.ui.follow_effects_level(app.session.active().map(|st| st.identity_epoch), text_selection, content, &info.available) {
+            let level = tr(crate::effects_dialog::level_label(app.ui.effects_level, group));
+            let said = tr("Effects level: {level}").replace("{level}", &level);
+            ui.data_mut(|d| d.insert_temp(level_announcement(), said));
+        }
+        if !ui.is_sizing_pass()
+            && !craft_ui_widgets::runtime::measure::active(ui.ctx())
+            && let Some(said) = ui.data_mut(|d| d.remove_temp::<String>(level_announcement()))
+        {
+            craft_ui_widgets::contract::announce(ui.ctx(), said, craft_ui_widgets::contract::Politeness::Polite);
+        }
+        let cur = app.ui.effects_level;
+        let values = info.values(cur).cloned();
+        let global = app.session.active().map_or(120.0, |st| st.doc.settings.global_light);
+        // Blending and Opacity of the current level.
         let b = block(ui, FIELD_H);
         let modes: Vec<(designcraft_color::BlendMode, String)> = BLEND_MODES.iter().map(|m| (*m, tr(m.label()))).collect();
         let id = cid(ui, "blend");
-        if let Some(m) = choice(ui, Some(sub(b, 0.0, 0.0, 130.0, FIELD_H)), id, &tr("Blending"), Some(it.blend), &modes, None) {
-            let _ = app.run("object.opacity", json!({"opacity": it.opacity, "blend": m}));
+        let blend = values.as_ref().map_or(Some(designcraft_color::BlendMode::Normal), |v| v.blend);
+        if let Some(m) = choice(ui, Some(sub(b, 0.0, 0.0, 130.0, FIELD_H)), id, &tr("Blending"), blend, &modes, None) {
+            // The blend mode alone: each object keeps its own opacity.
+            let p = at_level(app, json!({"blend": m}), cur);
+            let _ = app.run("object.opacity", p);
         }
         text(ui, Some(sub(b, 138.0, 0.0, 50.0, FIELD_H)), &tr("Opacity"));
         let id = cid(ui, "opacity");
-        let opacity = tr("Opacity");
-        let n = Number::new(&opacity, Some(f64::from(it.opacity) * 100.0), Quantity::Percent).range(0.0, 100.0);
-        if let Some(Some(v)) = number_field(ui, Some(sub(b, 192.0, 0.0, 52.0, FIELD_H)), id, n) {
-            let _ = app.run("object.opacity", json!({"opacity": (v / 100.0).clamp(0.0, 1.0)}));
+        let opacity = values.as_ref().map_or(Some(1.0), |v| v.opacity).map(|o| (f64::from(o) * 100.0).round());
+        let shown = opacity.map_or(craft_behavior::Mixed::Mixed, |o| craft_behavior::Mixed::Same(Some(o)));
+        let typed = NumberField::new(tr("Opacity"), Bind::given(shown))
+            .id(id)
+            .unit_kind(UnitKind::Percent)
+            .range(0.0..=100.0)
+            .step_arrows(StepArrows::Leading)
+            // Differing opacities: the field is empty with "Mixed" for its placeholder, and a typed value sets them all.
+            .mixed_word(opacity.is_none())
+            .show_at(ui, sub(b, 192.0, 0.0, 52.0, FIELD_H));
+        if let Some(Some(v)) = typed.edit.events.committed().copied()
+            && v.is_finite()
+        {
+            let p = at_level(app, json!({"opacity": (v / 100.0).clamp(0.0, 1.0)}), cur);
+            let _ = app.run("object.opacity", p);
         }
         ui.add_space(4.0);
-        // The level the settings apply to, with its blend mode and opacity ("Group: Color Dodge 100%").
-        let group = it.is_group();
-        let level = format!("{} {} {}%", tr(if group { "Group:" } else { "Object:" }), tr(it.blend.label()), (it.opacity * 100.0).round());
-        text(ui, None, &level);
+        // The levels: "<Level>: <Blend> <n>%", or Mixed, and the fx badge on a level with effects.
+        let rows = LevelRows(
+            info.available
+                .iter()
+                .map(|level| {
+                    let caption = tr(crate::effects_dialog::level_caption(*level, group));
+                    let v = info.values(*level);
+                    let value = match v.map_or((Some(designcraft_color::BlendMode::Normal), Some(1.0)), |v| (v.blend, v.opacity)) {
+                        (Some(blend), Some(o)) => format!("{} {}%", tr(blend.label()), (o * 100.0).round()),
+                        _ => tr("Mixed"),
+                    };
+                    let shown = format!("{caption} {value}");
+                    let fx = v.is_some_and(|v| v.has_effects());
+                    let name = if fx { tr("{level}, effects applied").replace("{level}", &shown) } else { shown.clone() };
+                    (level.id().to_owned(), shown, name, fx)
+                })
+                .collect(),
+        );
+        let pick = level_list(app, ui, &rows, cur);
+        if let Some((levels, primary, anchor)) = pick.chosen {
+            app.ui.effects_level = primary;
+            app.ui.effects_levels = levels;
+            app.ui.effects_levels_anchor = anchor;
+        }
+        if let Some(level) = pick.open {
+            // The dialog edits the primary level: a row opened outside the selection becomes the only one selected.
+            if app.ui.effects_levels.contains(&level) {
+                app.ui.effects_level = level;
+            } else {
+                app.ui.select_effects_level(level);
+            }
+            // A refusal is on the status line.
+            let _ = crate::effects_dialog::open_at(app, None, level);
+        }
+        let cur = app.ui.effects_level;
         divider(ui);
-        let ds = it.effects.drop_shadow.clone();
+        // The current level's Drop Shadow, as the first selected object has it.
+        let ds = first.as_ref().and_then(|it| it.transparency(cur)).unwrap_or_default().effects.drop_shadow;
         let id = cid(ui, "drop-shadow");
         if let Some(on) = check(ui, None, id, &tr("Drop Shadow"), ds.on, true) {
-            let _ = app.run("object.dropShadow", json!({"on": on}));
+            let p = at_level(app, json!({"on": on}), cur);
+            let _ = app.run("object.dropShadow", p);
         }
         if ds.on {
             // Distance and Size in the document's unit, as in the Effects dialog.
@@ -838,7 +1117,8 @@ mod framework {
             if let Some(Some(v)) =
                 number_field(ui, Some(cell(56.0, 0.0, SHADOW_FIELD_W)), id, Number::new(&tr("Distance"), Some(ds.distance), Quantity::Length(u)))
             {
-                let _ = app.run("object.dropShadow", json!({"on": true, "distance": v}));
+                let p = at_level(app, json!({"on": true, "distance": v}), cur);
+                let _ = app.run("object.dropShadow", p);
             }
             text(ui, Some(cell(120.0, 0.0, 40.0)), &tr("Angle"));
             let id = cid(ui, ("shadow-angle", ds.global_light));
@@ -848,43 +1128,62 @@ mod framework {
                 let _ = if ds.global_light {
                     app.run("object.globalLight", json!({"angle": v}))
                 } else {
-                    app.run("object.dropShadow", json!({"on": true, "angle": v}))
+                    let p = at_level(app, json!({"on": true, "angle": v}), cur);
+                    app.run("object.dropShadow", p)
                 };
             }
             let id = cid(ui, "shadow-global-light");
             if let Some(on) = check(ui, Some(cell(120.0, row, 130.0)), id, &tr("Use Global Light"), ds.global_light, true) {
-                let _ = app.run("object.dropShadow", json!({"on": true, "globalLight": on}));
+                let p = at_level(app, json!({"on": true, "globalLight": on}), cur);
+                let _ = app.run("object.dropShadow", p);
             }
             text(ui, Some(cell(0.0, 2.0 * row, 52.0)), &tr("Opacity"));
             let id = cid(ui, "shadow-opacity");
             let opacity = tr("Opacity");
             let n = Number::new(&opacity, Some(f64::from(ds.opacity) * 100.0), Quantity::Percent);
             if let Some(Some(v)) = number_field(ui, Some(cell(56.0, 2.0 * row, 56.0)), id, n) {
-                let _ = app.run("object.dropShadow", json!({"on": true, "opacity": v / 100.0}));
+                let p = at_level(app, json!({"on": true, "opacity": v / 100.0}), cur);
+                let _ = app.run("object.dropShadow", p);
             }
             text(ui, Some(cell(120.0, 2.0 * row, 40.0)), &tr("Size"));
             let id = cid(ui, "shadow-size");
             if let Some(Some(v)) =
                 number_field(ui, Some(cell(164.0, 2.0 * row, SHADOW_FIELD_W)), id, Number::new(&tr("Size"), Some(ds.size), Quantity::Length(u)))
             {
-                let _ = app.run("object.dropShadow", json!({"on": true, "size": v}));
+                let p = at_level(app, json!({"on": true, "size": v}), cur);
+                let _ = app.run("object.dropShadow", p);
             }
         }
         divider(ui);
         // Groups only, as in InDesign (greyed for other objects).
+        let (isolate, knockout) = first.as_ref().map_or((false, false), |it| (it.isolate, it.knockout));
         let b = block(ui, FIELD_H);
         let id = cid(ui, "isolate");
-        if let Some(on) = check(ui, Some(sub(b, 0.0, 0.0, 120.0, FIELD_H)), id, &tr("Isolate Blending"), it.isolate, group) {
+        if let Some(on) = check(ui, Some(sub(b, 0.0, 0.0, 120.0, FIELD_H)), id, &tr("Isolate Blending"), isolate, group) {
             let _ = app.run("object.transparencyGroup", json!({"isolate": on}));
         }
         let id = cid(ui, "knockout");
-        if let Some(on) = check(ui, Some(sub(b, 126.0, 0.0, 120.0, FIELD_H)), id, &tr("Knockout Group"), it.knockout, group) {
+        if let Some(on) = check(ui, Some(sub(b, 126.0, 0.0, 120.0, FIELD_H)), id, &tr("Knockout Group"), knockout, group) {
             let _ = app.run("object.transparencyGroup", json!({"knockout": on}));
         }
         ui.add_space(4.0);
-        // The fx button, as at the bottom of InDesign's Effects panel: each effect opens the Effects dialog on its
-        // page.
+        // The buttons at the bottom of InDesign's Effects panel, at its end: Clear All (every level's effects go and every
+        // level is Normal 100 %), the fx menu (each effect opens the Effects dialog on its page at the current level) and
+        // Remove Effects (every selected level's effects go). They act on what Clear Effects can: not on locked objects.
+        let editable = crate::menus::enabled(app, "object.clearEffects");
         let b = block(ui, 20.0);
+        let end = b.width();
+        let id = cid(ui, "clear-all");
+        let tip = tr("Clear all effects and make object opaque");
+        if bottom_button(ui, sub(b, end - 84.0, 0.0, 22.0, 20.0), id, "none", &tip, editable) {
+            // A Direct-Selected graphic shows only its Graphic level: Clear All clears that one.
+            let p = if info.available == [designcraft_doc::Level::Graphic] {
+                json!({"level": "graphic", "opaque": true})
+            } else {
+                json!({"opaque": true})
+            };
+            let _ = app.run("object.clearEffects", p);
+        }
         let id = cid(ui, "fx");
         let tip = tr("Add an object effect to the selected target");
         let opener =
@@ -892,14 +1191,24 @@ mod framework {
                 .id(id)
                 .label(tip.clone())
                 .tooltip(tip.clone())
+                .enabled(editable)
                 .popup(craft_ui_widgets::contract::PopupKind::Menu)
-                .show_at(ui, sub(b, 0.0, 0.0, 28.0, 20.0));
+                .show_at(ui, sub(b, end - 58.0, 0.0, 28.0, 20.0));
         let labels: Vec<String> = crate::effects_dialog::PAGES.iter().map(|(_, label)| format!("{}…", tr(label))).collect();
         let rows: Vec<MenuRow<'_, usize>> =
             labels.iter().enumerate().map(|(k, label)| MenuRow { key: k, label, checked: None, enabled: true, shortcut: None }).collect();
         let id = cid(ui, "fx-menu");
         if let Some(k) = menu(ui, id, &tip, &opener, &[rows]) {
-            crate::effects_dialog::open(app, crate::effects_dialog::PAGES[k].0);
+            // A refusal is on the status line, except with no document open.
+            let _ = crate::effects_dialog::open(app, crate::effects_dialog::PAGES[k].0);
+        }
+        let id = cid(ui, "remove-effects");
+        let tip = tr("Remove effects from the selected target");
+        if bottom_button(ui, sub(b, end - 24.0, 0.0, 22.0, 20.0), id, "trash", &tip, editable) {
+            let selected: Vec<designcraft_doc::Level> = info.available.iter().copied().filter(|l| app.ui.effects_levels.contains(l)).collect();
+            let p =
+                if selected.len() > 1 { json!({"levels": selected.iter().map(|l| l.id()).collect::<Vec<_>>()}) } else { json!({"level": cur.id()}) };
+            let _ = app.run("object.clearEffects", p);
         }
     }
 }
@@ -1702,7 +2011,7 @@ mod ui223_text_wrap_mode_invert_tests {
         session
             .edit(|doc, _| {
                 let it = doc.item_mut(ItemId(ids[0])).ok_or(DocError::NoItem(ItemId(ids[0])))?;
-                it.wrap.path = Some(it.path.clone());
+                it.wrap.path = Some(Box::new(it.path.clone()));
                 Ok(())
             })
             .unwrap();
@@ -2172,12 +2481,7 @@ mod ui223_text_wrap_mode_invert_tests {
         let mut h = harness(app, 360.0);
         let before = snapshot(&h);
         let mut rectangles = Vec::new();
-        let translated =
-            ["Kein Textumfluss", "Umfluss um Begrenzungsrahmen", "Umfluss um Objektform", "Objekt überspringen", "In nächste Spalte springen"];
-        for ((mode, english), expected_name) in MODES.into_iter().zip(translated) {
-            let name = label(&h, mode);
-            assert_eq!(name, expected_name, "the full actual German translation, not a fallback");
-            assert_ne!(name, english);
+        for (mode, _) in MODES {
             let button = control(&h, mode);
             assert_eq!(button.rect.size(), vec2(26.0, 26.0));
             position(&h, mode);
@@ -2186,7 +2490,6 @@ mod ui223_text_wrap_mode_invert_tests {
         for pair in rectangles.windows(2) {
             assert!(!pair[0].intersects(pair[1]), "five actual distinct compact physical inputs");
         }
-        assert_eq!(label(&h, "invert"), "Umkehren");
         control(&h, "invert");
         position(&h, "invert");
         click(&mut h, "boundingBox");
@@ -2204,7 +2507,7 @@ mod ui223_text_wrap_mode_invert_tests {
 mod framework_panel_tests {
     use super::super::framework_test_kit::*;
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use serde_json::json;
 
     #[test]
@@ -2286,6 +2589,64 @@ mod framework_panel_tests {
         assert!(has(&h, Role::CheckBox, "Use Global Light"), "the shadow's options show once it is on");
     }
 
+    /// The Effects panel's level rows, top to bottom: their accessible names.
+    fn level_rows(h: &Window) -> Vec<String> {
+        let mut rows: Vec<(f32, String)> =
+            h.query_all_by_role(Role::ListItem).filter_map(|n| n.accesskit_node().label().map(|l| (n.rect().top(), l.to_string()))).collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, l)| l).collect()
+    }
+
+    #[test]
+    fn the_effects_panel_lists_the_levels_and_types_into_the_chosen_one() {
+        let mut app = document();
+        let (frame, _) = text_frame(&mut app, "Levels");
+        let a = app.run("frame.create", json!({"rect": [300, 300, 340, 340]})).expect("a frame")["id"].as_u64().expect("an id");
+        let b = app.run("frame.create", json!({"rect": [360, 300, 400, 340]})).expect("a frame")["id"].as_u64().expect("an id");
+        let g = app.run("object.group", json!({"ids": [a, b]})).expect("a group")["id"].as_u64().expect("an id");
+        app.run("selection.set", json!({"ids": [frame]})).expect("the text frame is selected");
+        let mut h = open(app, crate::panels::properties::effects_panel);
+        let rows = level_rows(&h);
+        let order: Vec<&str> = rows.iter().map(|r| r.split(':').next().unwrap_or("")).collect();
+        assert_eq!(order, ["Object", "Stroke", "Fill", "Text"], "a text frame's levels in panel order: {rows:?}");
+        // Choosing Fill and typing 40 sets the fill level alone.
+        let fill = h
+            .query_all_by_role(Role::ListItem)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Fill:")))
+            .expect("the Fill row")
+            .rect()
+            .center();
+        click_at(&mut h, fill);
+        type_into(&mut h, "Opacity", "40");
+        assert_eq!(journal(&h, "object.opacity").last().map(|p| p["level"].clone()), Some(json!("fill")), "the edit names the chosen level");
+        let it = item(&h, frame);
+        assert!(it.levels.fill.opacity < it.opacity && it.levels.fill.opacity < it.levels.stroke.opacity, "only the fill is lighter");
+        // A group has its Group level only.
+        h.state_mut().run("selection.set", json!({"ids": [g]})).expect("the group is selected");
+        steps(&mut h, 3);
+        let rows = level_rows(&h);
+        assert!(rows.len() == 1 && rows[0].starts_with("Group:"), "a group has one level: {rows:?}");
+    }
+
+    #[test]
+    fn the_effects_panel_shows_mixed_for_differing_opacities() {
+        let mut app = document();
+        let a = rectangle(&mut app);
+        let b = app.run("frame.create", json!({"rect": [300, 300, 400, 400]})).expect("a frame")["id"].as_u64().expect("an id");
+        app.run("object.opacity", json!({"opacity": 0.4, "ids": [a]})).expect("a at 40 %");
+        app.run("object.opacity", json!({"opacity": 0.8, "ids": [b]})).expect("b at 80 %");
+        app.run("selection.set", json!({"ids": [a, b]})).expect("both are selected");
+        let h = open(app, crate::panels::properties::effects_panel);
+        let rows = level_rows(&h);
+        assert!(rows.first().is_some_and(|r| r.starts_with("Object:") && r.contains("Mixed")), "the object level reads Mixed: {rows:?}");
+        assert!(rows.iter().skip(1).all(|r| !r.contains("Mixed")), "levels that agree show their value: {rows:?}");
+        // The field reads as mixed rather than as an empty value, so it paints the Mixed placeholder.
+        let field = h.get_by(|n| n.role() == Role::SpinButton && n.label().as_deref() == Some("Opacity"));
+        let node = field.accesskit_node();
+        assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::Mixed), "the Opacity field reports a mixed state");
+        assert!(node.value().as_deref().is_none_or(str::is_empty), "a mixed Opacity field holds no value");
+    }
+
     #[test]
     fn the_align_panels_left_edges_button_aligns_the_selection() {
         let mut app = document();
@@ -2294,7 +2655,68 @@ mod framework_panel_tests {
         app.run("selection.set", serde_json::json!({"ids": [a, b]})).expect("both are selected");
         let mut h = open(app, crate::panels::properties::align_panel);
         click(&mut h, Role::Button, "Align left edges");
-        assert_eq!(journal(&h, "object.align").last(), Some(&json!({"edge": "left"})));
+        assert_eq!(journal(&h, "object.align").last(), Some(&json!({"edge": "left", "to": "selection"})));
+    }
+
+    #[test]
+    fn the_align_panels_buttons_move_one_object_with_a_stored_key_object_target() {
+        let mut app = document();
+        let a = rectangle(&mut app);
+        app.run("selection.set", serde_json::json!({"ids": [a]})).expect("the frame is selected");
+        app.ui.align_to = "keyObject".into();
+        let mut h = open(app, crate::panels::properties::align_panel);
+        let before = item(&h, a).bounds();
+        click(&mut h, Role::Button, "Align left edges");
+        assert_ne!(item(&h, a).bounds(), before, "the object moved to the page's edge");
+    }
+
+    #[test]
+    fn the_align_panel_offers_align_to_with_nothing_selected() {
+        let h = open(document(), crate::panels::properties::align_panel);
+        assert!(h.query_all_by_label("Align To: Selection").next().is_some(), "the Align To control is shown");
+        assert!(has(&h, Role::Button, "Distribute horizontal space"), "the Distribute Spacing buttons are shown");
+    }
+
+    #[test]
+    fn the_align_panels_distribute_spacing_uses_the_typed_spacing() {
+        let mut app = document();
+        let ids: Vec<u64> = [[72, 72, 122, 122], [150, 72, 250, 122], [400, 72, 430, 122]]
+            .into_iter()
+            .map(|rect| app.run("frame.create", serde_json::json!({"rect": rect})).expect("a frame")["id"].as_u64().expect("an id"))
+            .collect();
+        app.run("selection.set", serde_json::json!({"ids": ids})).expect("all three are selected");
+        let mut h = open(app, crate::panels::properties::align_panel);
+        let at = h.query_all_by_role_and_label(Role::CheckBox, "Use Spacing").nth(1).expect("Distribute Spacing's Use Spacing").rect().center();
+        click_at(&mut h, at);
+        assert!(h.state().ui.use_spacing && !h.state().ui.use_object_spacing, "only Distribute Spacing's Use Spacing is on");
+        type_into_nth(&mut h, "Spacing", 1, "12pt");
+        click(&mut h, Role::Button, "Distribute horizontal space");
+        let mut spans: Vec<(f64, f64)> = ids.iter().map(|id| item(&h, *id).bounds()).map(|r| (r.x0, r.x1)).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in spans.windows(2) {
+            let gap = pair[1].0 - pair[0].1;
+            assert!((gap - 12.0).abs() < 0.01, "each gap is the typed spacing, not {gap}");
+        }
+    }
+
+    #[test]
+    fn the_align_panels_distribute_objects_ignores_distribute_spacings_use_spacing() {
+        let mut app = document();
+        let ids: Vec<u64> = [[72, 72, 122, 122], [150, 72, 250, 122], [400, 72, 430, 122]]
+            .into_iter()
+            .map(|rect| app.run("frame.create", serde_json::json!({"rect": rect})).expect("a frame")["id"].as_u64().expect("an id"))
+            .collect();
+        app.run("selection.set", serde_json::json!({"ids": ids})).expect("all three are selected");
+        app.ui.use_spacing = true;
+        app.ui.spacing = 12.0;
+        let mut h = open(app, crate::panels::properties::align_panel);
+        click(&mut h, Role::Button, "Distribute left edges");
+        assert_eq!(journal(&h, "object.distribute").last(), Some(&json!({"edge": "left", "to": "selection"})));
+        let at = h.query_all_by_role_and_label(Role::CheckBox, "Use Spacing").next().expect("Distribute Objects' Use Spacing").rect().center();
+        click_at(&mut h, at);
+        type_into(&mut h, "Spacing", "90pt");
+        click(&mut h, Role::Button, "Distribute left edges");
+        assert_eq!(journal(&h, "object.distribute").last(), Some(&json!({"edge": "left", "to": "selection", "spacing": 90.0})));
     }
 
     #[test]

@@ -227,8 +227,9 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "place_image",
             "Place image",
-            "Place an image (PNG, JPEG, WebP, GIF, TIFF) from a file `path` or `base64` data. It goes into `frame` (or the selected \
-             empty/graphic frame), otherwise into a new frame at x, y (default: the page's top-left margin) with an optional width.",
+            "Place an image (PNG, JPEG, WebP, GIF, TIFF, PDF, AI with PDF compatibility, EPS (TIFF preview or simple rectangles)) from a file `path` or `base64` data. \
+             AI files without PDF compatibility are not supported. EPS files render their TIFF preview when present, or simple rectangle drawings (e.g. QR codes); other EPS files show a grey placeholder. \
+             It goes into `frame` (or the selected empty/graphic frame), otherwise into a new frame at x, y (default: the page's top-left margin) with an optional width.",
             obj(
                 json!({
                     "path": string("Image file path"),
@@ -266,7 +267,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "Export PNG",
             "Export one page as a PNG (or JPEG if the path ends in .jpg) file. Returns the path and pixel size.",
             obj(
-                json!({"path": string("Destination file"), "page": {"type": "integer", "minimum": 0, "description": "Page index, 0-based: page 0 exports the first page (the same page is position 1 in file.exportPdf's pages; default 0; in the desktop app default = the current page)"}, "scale": num("Pixels per point (default 2)")}),
+                json!({"path": string("Destination file"), "page": {"type": "integer", "minimum": 0, "description": "Page index, 0-based: page 0 exports the first page (the same page is position 1 in file.exportPdf's pages; default = the first page not on a hidden spread; in the desktop app default = the current page; a page on a hidden spread is refused)"}, "scale": num("Pixels per point (default 2)")}),
                 &["path"],
             ),
             false,
@@ -410,18 +411,28 @@ pub fn tool_definitions() -> Vec<Value> {
             "ui_set",
             "Set UI state",
             &app_only(
-                "Change UI state: panel to open or close, brightness, status text, rulers/guides/frameEdges/baselineGrid/documentGrid/textThreads/linkBadge, \
-                 Control bar, dock expanded, screenMode, zoom, page (1-based), fit (page|spread).",
+                "Change UI state: panel to open or close, interface theme (theme, appearanceMode, contrast, motion; brightness for the earlier levels), \
+                 status text, rulers/guides/frameEdges/baselineGrid/documentGrid/textThreads/linkBadge, \
+                 Control bar (and dock position: top|bottom), dock expanded, screenMode, zoom, page (1-based), fit (page|spread). \
+                 ui_inspect → appearance lists the themes and what shows.",
             ),
             obj(
                 json!({
                     "panel": string("Panel: properties, pages, layers, swatches, paragraphStyles, characterStyles, stroke, character, paragraph, textWrap, links"),
-                    "brightness": {"type": "string", "enum": ["dark", "mediumDark", "mediumLight", "light"]},
+                    "brightness": {"type": "string", "enum": ["dark", "mediumDark", "mediumLight", "light", "highContrast"],
+                        "description": "An earlier interface level: picks its suite theme, mode and contrast"},
+                    "theme": string("Interface theme id (ui_inspect → appearance.themes), for both modes if it has both variants"),
+                    "appearanceMode": {"type": "string", "enum": ["light", "dark", "system"]},
+                    "contrast": {"type": "string", "enum": ["standard", "high", "system"], "description": "Interface contrast: for DesignCraft alone while it sets its own contrast or scope is app, else for every Craft app"},
+                    "motion": {"type": "string", "enum": ["full", "reduced", "system"], "description": "Interface motion: for DesignCraft alone while it sets its own motion or scope is app, else for every Craft app"},
+                    "scope": {"type": "string", "enum": ["suite", "app"],
+                        "description": "Whose theme, mode, contrast, motion and brightness level change: every Craft app's (suite) or DesignCraft's alone (app). Default for theme, mode and level: app while DesignCraft has its own choice, else suite; for contrast and motion: app while DesignCraft sets that field itself, else suite"},
                     "rulers": {"type": "boolean"}, "guides": {"type": "boolean"}, "frameEdges": {"type": "boolean"},
                     "baselineGrid": {"type": "boolean"}, "documentGrid": {"type": "boolean"}, "textThreads": {"type": "boolean"},
                     "linkBadge": boolean("Show the badge on linked graphics' frames (View › Extras › Show/Hide Link Badge)"),
                     "status": string("Status bar text"),
                     "controlBar": boolean("Show the Control bar"),
+                    "controlBarDock": {"type": "string", "enum": ["top", "bottom"], "description": "Dock the Control bar at the top or bottom of the window"},
                     "closePanel": boolean("Close the panel that is showing"),
                     "dockExpanded": boolean("Expand the panel dock (false: icons only)"),
                     "screenMode": {"type": "string", "enum": ["normal", "preview", "bleed", "slug", "presentation"]},

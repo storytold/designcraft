@@ -54,7 +54,7 @@ fn dialog(app: &DesignApp, fields: Value) -> Dialog {
 
 /// The active document as the dialog records it: its uid and the epoch that File › Revert
 /// changes.
-fn document_key(app: &DesignApp) -> Value {
+pub(crate) fn document_key(app: &DesignApp) -> Value {
     app.session.active().map_or(Value::Null, |st| json!([st.uid, st.identity_epoch]))
 }
 
@@ -258,7 +258,11 @@ pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
         if p.get("paragraphStyle").is_some_and(Value::is_null) {
             p.remove("applyNextStyle");
         }
-        app.run("style.object.edit", Value::Object(p)).map_err(|e| e.to_string())
+        let r = app.run("style.object.edit", Value::Object(p)).map_err(|e| e.to_string());
+        if r.is_ok() && name != orig {
+            crate::list_select::style_renamed(app, "object", &orig, &name);
+        }
+        r
     }
 }
 
@@ -340,7 +344,7 @@ mod framework {
     use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource, Selection, SelectionChange};
     use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{
-        ActivateOn, Bind, CollectionEvent, ColumnSpec, Entry, Gap, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _,
+        ActivateOn, Bind, CollectionEvent, ColumnSpec, Entry, Gap, LeastHeight, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _,
         ShowContainer as _, Sizing,
     };
     use craft_ui_widgets::display::{Shade, Text};
@@ -418,7 +422,7 @@ mod framework {
             Pages(ATTRIBUTES.iter().map(|(key, label)| ((*key).to_owned(), tr(label), (*key != "general").then(|| included(d, key)))).collect());
         let basic = page_list(ui, "object_style_pages", tr("Basic Attributes"), &basic, &shown);
         Field::new(tr("Effects for:")).id_salt("object_style_fx_level").show(ui, |ui, _| {
-            level(ui, "os_fx_level", &tr("Effects for:"), &tr("Object"));
+            let _ = level(ui, "os_fx_level", &tr("Effects for:"), &[("object".to_owned(), tr("Object"))], "object", false);
         });
         let fx = d.fields.get("fx").cloned().unwrap_or(Value::Null);
         let effects = Pages(
@@ -537,7 +541,7 @@ mod framework {
                 // the room takes only its content's height there.
                 Text::new(tr("Style Settings:")).role(TypeRole::BodyStrong).show(ui);
                 Stack::new().id_salt("os_style_settings_room").fill_width().room_height(SETTINGS_ROOM).show(ui, |ui, _| {
-                    Row::new().id_salt("os_style_settings_line").fill_width().least_height(SETTINGS_ROOM).show(ui, |ui, _| {
+                    Row::new().id_salt("os_style_settings_line").fill_width().least_height(LeastHeight::Points(SETTINGS_ROOM)).show(ui, |ui, _| {
                         let settings_box = Stack::new().id_salt("os_style_settings").surface(SurfaceKind::Sunken).pad(Pad::Control);
                         settings_box.scroll(Scroll::vertical()).fill().show(ui, |ui, _| {
                             if lines.is_empty() {

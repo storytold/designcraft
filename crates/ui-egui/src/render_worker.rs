@@ -24,6 +24,8 @@ pub struct Done {
     pub token: u64,
     pub image: Rendered,
     pub ms: f64,
+    /// The render drew images still decoding ([`designcraft_render::Renderer::images_pending`]).
+    pub images_pending: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,7 +50,7 @@ impl Worker {
                     }
                     let t0 = crate::now_ms();
                     let image = r.render(&job.doc, &job.cache, &job.placed, (job.w, job.h), job.view, &job.opts);
-                    if done_tx.send(Done { token: job.token, image, ms: crate::now_ms() - t0 }).is_err() {
+                    if done_tx.send(Done { token: job.token, image, ms: crate::now_ms() - t0, images_pending: r.images_pending() }).is_err() {
                         break;
                     }
                     ctx.request_repaint();

@@ -112,21 +112,39 @@ fn caption(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Whether any item on the document spreads, inside groups included, is a live caption: the
-/// items [`refresh_live`] visits.
+/// Whether any item on the document spreads or anchored in text, inside groups included, is a
+/// live caption: the items [`refresh_live`] visits.
 pub(crate) fn has_live(d: &Document) -> bool {
     d.spreads.iter().any(|sp| sp.items.has_any(designcraft_doc::ItemFlags::LIVE_CAPTION))
+        || (d.has_anchored_items() && d.anchored_items().iter().any(|(_, it)| it.live_caption.is_some()))
+}
+
+/// The item `id` on a document spread or anchored in text, with the transform of its parent
+/// groups.
+fn source(d: &Document, id: ItemId) -> Option<(&Item, designcraft_geom::Affine)> {
+    fn within(it: &Item, id: ItemId, xf: designcraft_geom::Affine) -> Option<(&Item, designcraft_geom::Affine)> {
+        if it.id == id {
+            return Some((it, xf));
+        }
+        it.children().iter().find_map(|c| within(c, id, xf * it.xf))
+    }
+    if let Some(loc) = d.find(id) {
+        return d.item_at(&loc).map(|it| (it, d.parent_xf(&loc)));
+    }
+    // `anchored_items` lists a group before its members, so a member is found through its group.
+    d.anchored_items().into_iter().find_map(|(_, it)| within(it, id, designcraft_geom::Affine::IDENTITY))
 }
 
 /// Bring live captions up to date with their source objects (the text frame's story is
 /// replaced when its text changed; a caption whose source is gone keeps its last text).
 pub(crate) fn refresh_live(d: &mut Document) -> bool {
     let mut todo = Vec::new();
-    for id in d.all_items() {
-        let Some(c) = d.item(id) else { continue };
+    let spread = d.all_items().into_iter().filter_map(|id| d.item(id));
+    let anchored = d.has_anchored_items().then(|| d.anchored_items()).into_iter().flatten().map(|(_, it)| it);
+    for c in spread.chain(anchored) {
         let (Some(lc), Some(tf)) = (&c.live_caption, c.text_frame()) else { continue };
-        let (Some(loc), Some(src)) = (d.find(lc.source), d.item(lc.source)) else { continue };
-        let text = fill(d, src, d.parent_xf(&loc) * src.xf, &lc.template);
+        let Some((src, parent)) = source(d, lc.source) else { continue };
+        let text = fill(d, src, parent * src.xf, &lc.template);
         if d.story(tf.story).is_some_and(|st| st.text != text) {
             todo.push((tf.story, text));
         }
@@ -257,6 +275,42 @@ mod tests {
         s.preview("object.altText", json!({"text": "Third", "ids": [a]})).unwrap();
         s.commit_interaction().unwrap();
         assert_eq!(text(&s), "Photo: Third", "updated when the gesture commits");
+    }
+
+    #[test]
+    fn live_caption_follows_an_anchored_source_when_both_are_anchored() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let png = designcraft_render::Rendered { width: 72, height: 72, pixels: vec![200u8; 72 * 72 * 4] }.to_png();
+        let b64 = crate::cmd::file::base64_encode(&png);
+        let image =
+            s.execute("file.place", &json!({"base64": b64, "name": "photo.png", "x": 300, "y": 300, "width": 72})).unwrap()["id"].as_u64().unwrap();
+        let r = s.execute("object.caption", &json!({"ids": [image], "text": "Photo: {ppi}", "live": true})).unwrap();
+        let caption = r["ids"][0].as_u64().unwrap();
+        let caption_story = s.doc().unwrap().doc.item(designcraft_doc::ItemId(caption)).unwrap().text_frame().unwrap().story;
+        let host = s.execute("frame.create", &json!({"rect": [72, 72, 272, 272], "content": "text", "text": "Before after."})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(host)).unwrap().text_frame().unwrap().story;
+        s.execute("anchored.insert", &json!({"ids": [image], "story": sid.0, "pos": 6})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [caption], "story": sid.0, "pos": 0})).unwrap();
+        let text = |s: &Session| s.doc().unwrap().doc.stories[&caption_story].text.clone();
+        let before = text(&s);
+        let (index, bounds) = {
+            let d = &s.doc().unwrap().doc;
+            let objects = &d.story(sid).unwrap().objects;
+            let k = objects.iter().position(|o| o.item.id.0 == image).unwrap();
+            (k, objects[k].item.bounds())
+        };
+        let half = [bounds.x0, bounds.y0, bounds.x0 + bounds.width() / 2.0, bounds.y0 + bounds.height() / 2.0];
+        s.execute(
+            "anchored.resize",
+            &json!({"story": sid.0, "index": index, "from": [bounds.x0, bounds.y0, bounds.x1, bounds.y1], "to": half, "content": true}),
+        )
+        .unwrap();
+        assert_ne!(text(&s), before, "the anchored caption follows the anchored image's resolution");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(text(&s), before, "one undo step for both");
     }
 
     /// A session with a live caption reading "Photo: First" and the caret at its end.

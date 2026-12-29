@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared checks for the Apple-silicon Nightly scripts (nightly.sh, nightly-sign.sh, nightly-verify.sh).
+# Shared checks for the macOS Nightly scripts (nightly.sh, nightly-sign.sh, nightly-verify.sh).
 # Stable packaging (package.sh, verify.sh) does not source this file. The text checks take tool output
 # as arguments, so packaging/macos/nightly_sign_tests.py runs them without macOS.
 
@@ -10,10 +10,26 @@ MAC_NIGHTLY_SECRETS=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSW
 
 mac_nightly_die() { printf 'error: %s\n' "$*" >&2; exit 2; }
 
+mac_nightly_cpu() {
+  case "$1" in
+    aarch64) echo arm64 ;;
+    x86_64) echo x86_64 ;;
+    *) return 1 ;;
+  esac
+}
+
+# A translated shell reports x86_64 on Apple silicon. The Intel smoke needs an Intel host.
+mac_nightly_native_runner() {
+  local cpu
+  cpu="$(mac_nightly_cpu "$1")" || return 1
+  [[ "$(uname -s)" == Darwin && "$(uname -m)" == "$cpu" ]] || return 1
+  [[ "$cpu" != x86_64 || "$(/usr/sbin/sysctl -in sysctl.proc_translated)" != 1 ]]
+}
+
 # The exact prepared version from the feed asset name, or failure.
 mac_nightly_version_from_asset() {
   local name="$1" version
-  [[ "$name" =~ ^designcraft-(.+)-macos-aarch64-nightly\.zip$ ]] || return 1
+  [[ "$name" =~ ^designcraft-(.+)-macos-(aarch64|x86_64)-nightly\.zip$ ]] || return 1
   version="${BASH_REMATCH[1]}"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+\.[0-9]+\.g[0-9a-f]{12}$ ]] || return 1
   printf '%s\n' "$version"
@@ -132,10 +148,12 @@ with zipfile.ZipFile(archive) as z, open(archive, "rb") as raw:
 PY
 }
 
-# An unpacked payload directory holds exactly the GUI-only Nightly bundle: one thin arm64 DesignCraft
+# An unpacked payload directory holds exactly the GUI-only Nightly bundle: one thin DesignCraft
 # executable, the Nightly identity and the exact version (no numeric fallback), no CLI, no links or special
 # files, no document or URL types.
 mac_nightly_check_bundle() {
+  local cpu
+  cpu="$(mac_nightly_cpu "$3")" || mac_nightly_die 'unsupported macOS CPU'
   local payload="$1" version="$2" app entries plist key value
   app="$payload/$MAC_NIGHTLY_APP"
   entries="$(ls -A "$payload")"
@@ -143,7 +161,7 @@ mac_nightly_check_bundle() {
   [[ -z "$(find "$payload" ! -type f ! -type d -print -quit)" ]] || mac_nightly_die 'the bundle contains links or special files'
   [[ "$(ls -A "$app/Contents/MacOS")" == DesignCraft ]] || mac_nightly_die 'Contents/MacOS must hold only the DesignCraft GUI (no CLI)'
   [[ -f "$app/Contents/MacOS/DesignCraft" && -x "$app/Contents/MacOS/DesignCraft" ]] || mac_nightly_die 'missing executable GUI'
-  [[ "$(lipo -archs "$app/Contents/MacOS/DesignCraft")" == arm64 ]] || mac_nightly_die 'the GUI must be thin arm64'
+  [[ "$(lipo -archs "$app/Contents/MacOS/DesignCraft")" == "$cpu" ]] || mac_nightly_die "the GUI must be thin $cpu"
   plist="$app/Contents/Info.plist"
   for key in CFBundleIdentifier CFBundleExecutable DesignCraftVersion; do
     value="$(plutil -extract "$key" raw -o - "$plist")" || mac_nightly_die "Info.plist has no $key"

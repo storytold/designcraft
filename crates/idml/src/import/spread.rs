@@ -1,6 +1,9 @@
+use designcraft_doc::PageLabel;
+
 use super::frame::{fit_columns, margins_of};
 use super::{
-    Affine, Arc, Columns, Guide, Importer, ItemId, Margins, Orientation, Page, PageId, PageSide, ParentInfo, Point, Rect, Spread, SpreadId, names,
+    Affine, Arc, Columns, Content, Guide, HashMap, HashSet, Importer, Item, ItemId, Margins, Orientation, Page, PageId, PageSide, ParentInfo, Point,
+    Rect, Spread, SpreadId, names,
 };
 
 /// View › Rotate Spread from a `Spread` element's `ItemTransform`: quarter turns clockwise on
@@ -102,6 +105,22 @@ impl<'r> Importer<'r> {
         (margins, columns, local_margins)
     }
 
+    /// The page's own colour label (`PageColor`). A colour the label table lacks is reported once and
+    /// leaves the page without a label of its own.
+    fn page_label(&mut self, p: &craft_idml::model::Page) -> Option<PageLabel> {
+        let value = p.values.value("PageColor").filter(|v| v != names::PARENT_PAGE_COLOR)?;
+        let label = names::page_label_in(&value);
+        if label.is_none() {
+            // A colour given as numbers has no name to report.
+            let shown = if value.chars().all(char::is_alphabetic) { value.as_str() } else { "custom" };
+            let warning = format!("the page colour label {shown} is not one DesignCraft has; its pages have no label of their own");
+            if !self.warnings.contains(&warning) {
+                self.warnings.push(warning);
+            }
+        }
+        label
+    }
+
     pub(super) fn spread_from_model(&mut self, model_spread: &craft_idml::model::Spread, id: SpreadId, master: bool) -> Spread {
         let facing = self.settings.facing_pages;
         // Page rectangles in IDML spread coordinates.
@@ -149,10 +168,10 @@ impl<'r> Importer<'r> {
                 liquid: names::liquid_rule_in(p.layout_rule()),
                 transition: None,
                 view_rotation: if i == 0 { view_rotation } else { 0 },
+                color_label: if master { None } else { self.page_label(p) },
                 show_parent_overlay: false,
             });
         }
-        let overrides: Vec<Vec<String>> = pages.iter().map(|(_, p)| p.override_list().into_iter().map(str::to_string).collect()).collect();
         let mut items = Vec::new();
         for item in model_spread.items() {
             let item_el = crate::xml::from_craft(item.to_el());
@@ -160,8 +179,10 @@ impl<'r> Importer<'r> {
                 items.push(Arc::new(it));
             }
         }
-        for (pg, ov) in out_pages.iter_mut().zip(overrides) {
-            pg.overridden = ov.iter().filter_map(|s| self.item_ids.get(s)).copied().filter(|i| self.is_parent_item(*i)).collect();
+        // A parent spread's pairs may name items of a parent imported after it, so the import
+        // links them once every parent is read (link_parent_page_overrides).
+        if !master {
+            self.link_page_overrides(&pages, &mut out_pages, &mut items);
         }
         let parent = if master {
             let prefix = model_spread.parent_prefix();
@@ -178,16 +199,130 @@ impl<'r> Importer<'r> {
                 self.warnings.push(format!("parent {label}: a page names its own parent as its base, which is ignored"));
             }
             let based_on = based_on.filter(|b| *b != id);
-            Some(ParentInfo { prefix, name, based_on })
+            // A parent has one label: its first page's.
+            let color_label = pages.first().and_then(|(_, p)| self.page_label(p)).filter(|l| *l != PageLabel::None);
+            Some(ParentInfo { prefix, name, based_on, color_label })
         } else {
             None
         };
+        let hidden = !master && model_spread.values.boolean("SpreadHidden") == Some(true);
         for p in &mut out_pages {
             if master {
                 p.parent = None;
             }
         }
-        Spread { id, pages: out_pages, items: items.into(), parent, allow_shuffle: model_spread.allow_shuffle() }
+        Spread { id, pages: out_pages, items: items.into(), parent, allow_shuffle: model_spread.allow_shuffle(), hidden }
+    }
+
+    /// Override pairs of the parent spread at `index` in `self.parents`, read from `model_spread`.
+    /// Run after every parent spread is imported, so a pair whose parent item is on a parent
+    /// read later (a base listed after the parent based on it) still resolves. The spread's own
+    /// items are taken out while linking, so they never count as parent items of its own pages.
+    pub(super) fn link_parent_page_overrides(&mut self, index: usize, model_spread: &craft_idml::model::Spread) {
+        let pages = self.page_rects(model_spread);
+        if pages.iter().all(|(_, p)| p.override_list().is_empty()) {
+            return;
+        }
+        let Some(sp) = self.parents.get_mut(index) else { return };
+        let mut out_pages = std::mem::take(&mut sp.pages);
+        let mut items: Vec<Arc<Item>> = std::mem::take(&mut sp.items).into_iter().collect();
+        self.link_page_overrides(&pages, &mut out_pages, &mut items);
+        let sp = &mut self.parents[index];
+        sp.pages = out_pages;
+        sp.items = items.into();
+    }
+
+    /// Restore parent/copy links from complete page lists, keeping the first conflicting pair.
+    fn link_page_overrides(&mut self, pages: &[(Rect, craft_idml::model::Page)], out_pages: &mut [Page], items: &mut [Arc<Item>]) {
+        // Spreads without override tokens need neither the parent index nor mutable copy slots.
+        if pages.iter().all(|(_, p)| p.override_list().is_empty()) {
+            return;
+        }
+        // Cache the same membership as is_parent_item, and each local item's override slot once.
+        // Per-token tree searches are quadratic on pages with thousands of overrides. Explicit
+        // stacks also reach copies nested in groups without adding recursive walks.
+        let mut parent_items = HashSet::new();
+        let mut stack: Vec<_> = self.parents.iter().flat_map(|p| p.items.iter()).collect();
+        while let Some(it) = stack.pop() {
+            parent_items.insert(it.id);
+            stack.extend(it.children());
+        }
+        let mut copies = HashMap::new();
+        let mut stack: Vec<_> = items.iter_mut().collect();
+        while let Some(it) = stack.pop() {
+            let it = Arc::make_mut(it);
+            copies.insert(it.id, &mut it.overrides);
+            if let Content::Group { items } = &mut it.content {
+                stack.extend(items.iter_mut());
+            }
+        }
+        let mut paired = HashMap::new();
+        let mut conflicts = HashSet::new();
+        for (pg, (_, p)) in out_pages.iter_mut().zip(pages) {
+            let page_name = p.values.name().or_else(|| p.self_id()).unwrap_or("(unnamed)");
+            let ov = p.override_list();
+            let resolved: Vec<_> = ov.iter().map(|s| self.item_ids.get(*s).copied()).collect();
+            pg.overridden = resolved.iter().flatten().copied().filter(|id| parent_items.contains(id)).collect();
+            // Old DesignCraft files listed parents only, even in lists of even length. Keep
+            // those without warnings; otherwise require (parent, local copy or n) pairs.
+            // Items of a kind that is not imported have no ItemId, but they are on the page.
+            let unread: Vec<bool> = ov.iter().map(|s| self.unread_item_ids.contains(*s)).collect();
+            if resolved.iter().all(|id| id.is_some_and(|id| parent_items.contains(&id)))
+                || !ov.len().is_multiple_of(2)
+                || !resolved.iter().zip(&unread).step_by(2).all(|(id, unread)| *unread || id.is_some_and(|id| parent_items.contains(&id)))
+            {
+                continue;
+            }
+            // A copy that is not imported has nothing to link, and neither has a deleted (n)
+            // one. `lost` counts the links that skipping the page would drop.
+            let (mut unresolved, mut lost) = (0, 0);
+            for i in (0..ov.len()).step_by(2) {
+                if ov[i + 1] == "n" || unread[i + 1] {
+                    continue;
+                }
+                match resolved[i + 1].and_then(|id| copies.get(&id)) {
+                    None => unresolved += 1,
+                    Some(slot) => lost += usize::from(!unread[i] && **slot != resolved[i]),
+                }
+            }
+            if unresolved > 0 {
+                // A file written by DesignCraft since #2940 has an unused id for a deleted
+                // override; when the page's copies are all linked already, nothing is lost.
+                if lost > 0 {
+                    self.warnings.push(format!(
+                        "page {page_name}: OverrideList has {unresolved} copy ids not found on this spread; its copies are not linked from the list"
+                    ));
+                }
+                continue;
+            }
+            let mut unread_parents = 0;
+            for i in (0..ov.len()).step_by(2) {
+                let (parent, copy) = (&ov[i], &ov[i + 1]);
+                // InDesign uses n for a deleted override, even if a malformed file has Self=n.
+                if *copy == "n" || unread[i + 1] {
+                    continue;
+                }
+                if unread[i] {
+                    unread_parents += 1;
+                    continue;
+                }
+                let (Some(parent), Some(copy_id)) = (self.item_ids.get(*parent), self.item_ids.get(*copy)) else { continue };
+                let Some(slot) = copies.get_mut(copy_id) else { continue };
+                if let Some(first) = paired.get(copy_id) {
+                    if first != parent && conflicts.insert(*copy_id) {
+                        self.warnings.push(format!("page {page_name}: OverrideList copy {copy} names more than one parent; keeping the first pair"));
+                    }
+                } else {
+                    paired.insert(*copy_id, *parent);
+                    **slot = Some(*parent);
+                }
+            }
+            if unread_parents > 0 {
+                self.warnings.push(format!(
+                    "page {page_name}: OverrideList has {unread_parents} parent items of a kind that is not imported; their copies are not linked"
+                ));
+            }
+        }
     }
 
     pub(super) fn is_parent_item(&self, id: ItemId) -> bool {

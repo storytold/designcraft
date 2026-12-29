@@ -58,9 +58,11 @@ fn target(rule: LiquidRule, b: Rect, old: Rect, new: Rect, liquid: Option<Object
     }
 }
 
-/// Re-flow page `pi` of spread `sr` after it went from `old` to its current bounds (objects are
-/// still placed relative to `old`). Nothing happens with the rule off.
-pub(crate) fn apply(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect) {
+/// Re-flow page `pi` of spread `sr` after it went from `old` to its current bounds (its objects are
+/// still placed relative to `old`). `item_pages` holds the page each of the spread's objects was on
+/// before the resize, so that resizing several pages doesn't give an object to another one. Nothing
+/// happens with the rule off.
+pub(crate) fn apply_with_owners(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect, item_pages: &[Option<usize>]) {
     let Some(sp) = d.spread(sr) else { return };
     let Some(pg) = sp.pages.get(pi) else { return };
     let (rule, new) = (effective_rule(d, sr, pi), pg.bounds());
@@ -69,15 +71,12 @@ pub(crate) fn apply(d: &mut Document, sr: SpreadRef, pi: usize, old: Rect) {
     }
     let liquid_guides = |o: Orientation| pg.guides.iter().filter(|g| g.liquid && g.orientation == o).map(|g| g.position).collect::<Vec<_>>();
     let (vg, hg) = (liquid_guides(Orientation::Vertical), liquid_guides(Orientation::Horizontal));
-    // The page's objects: centres within its old horizontal extent (outer pages take the pasteboard).
-    let Some((leftmost, rightmost)) = sp.outer_page_indices() else { return };
-    let (lo, hi) = (if pi == leftmost { f64::NEG_INFINITY } else { old.x0 }, if pi == rightmost { f64::INFINITY } else { old.x1 });
     let strokes = false;
     let Some(sp) = d.spread_mut(sr) else { return };
-    for it in &mut sp.items {
+    for (idx, it) in sp.items.iter_mut().enumerate() {
         let b = it.bounds();
-        let c = b.center().x;
-        if c < lo || c >= hi || b.width() < 1e-9 || b.height() < 1e-9 {
+        let owned = item_pages.get(idx).copied().flatten() == Some(pi);
+        if !owned || b.width() < 1e-9 || b.height() < 1e-9 {
             continue;
         }
         let to = target(rule, b, old, new, it.liquid, &vg, &hg);
@@ -299,7 +298,10 @@ fn copy_layout(
     let name = unique_layout_name(d, name, None);
     let src = d.clone();
     let last_parent = d.page_loc(n.saturating_sub(1)).and_then(|(si, pi)| d.spreads.get(si).and_then(|sp| sp.pages.get(pi))).and_then(|p| p.parent);
-    d.insert_pages(n.checked_sub(1), count, last_parent)?;
+    let mut owners = d.page_owners();
+    let new = d.insert_pages_owned(&owners, n.checked_sub(1), count, last_parent)?;
+    d.group_copies(&owners, &src.copy_groups(&(from.start..from.end).zip(new.iter().copied()).collect::<Vec<_>>()));
+    let n = d.page_positions(&new).first().copied().unwrap_or(n);
     // The new layout starts numbering at 1 and a spread of its own.
     d.sections.retain(|x| x.start != n);
     d.sections.push(designcraft_doc::Section {
@@ -312,23 +314,14 @@ fn copy_layout(
         layout: Some(name.clone()),
     });
     d.sections.sort_by_key(|x| x.start);
-    d.repaginate();
+    d.repaginate_owned(&owners);
+    // The copies of pages on hidden spreads are hidden too.
+    let hidden = src.hidden_pages().into_iter().filter(|p| (from.start..from.end).contains(p));
+    d.hide_pages(&owners, &hidden.map(|p| n.saturating_add(p.saturating_sub(from.start))).collect::<Vec<_>>());
+    // Every page first: the width of one can move the others of its spread, and the objects go where the pages end up.
     for k in 0..count {
-        let i = from.start + k;
-        let (Some((si, pi)), Some((ti, tj))) = (src.page_loc(i), d.page_loc(n + k)) else { continue };
-        let Some(from_sp) = src.spreads.get(si) else { continue };
-        let Some(from_pg) = from_sp.pages.get(pi) else { continue };
-        let pb = from_pg.bounds();
-        let last = from_sp.pages.len().saturating_sub(1);
-        let ids: Vec<_> = from_sp
-            .items
-            .iter()
-            .filter(|it| {
-                let c = it.bounds().center().x;
-                (pi == 0 || c >= pb.x0) && (pi == last || c < pb.x1)
-            })
-            .map(|it| it.id)
-            .collect();
+        let (Some((si, pi)), Some((ti, tj))) = (src.page_loc(from.start + k), d.page_loc(n + k)) else { continue };
+        let Some(from_pg) = src.spreads.get(si).and_then(|sp| sp.pages.get(pi)) else { continue };
         let Some(sp) = d.spreads.get_mut(ti) else { continue };
         let sp = Arc::make_mut(sp);
         let Some(pg) = sp.pages.get_mut(tj) else { continue };
@@ -338,6 +331,7 @@ fn copy_layout(
         (pg.width, pg.height, pg.margins, pg.columns, pg.parent) =
             (from_pg.width, from_pg.height, from_pg.margins, from_pg.columns.clone(), from_pg.parent);
         pg.liquid = rule.unwrap_or(from_pg.liquid);
+        pg.color_label.clone_from(&from_pg.color_label);
         pg.guides = from_pg
             .guides
             .iter()
@@ -350,8 +344,15 @@ fn copy_layout(
             })
             .collect();
         sp.relayout();
-        let to = sp.pages.get(tj).map_or(pb, |p| p.bounds());
+    }
+    for k in 0..count {
+        let (Some((si, pi)), Some((ti, tj))) = (src.page_loc(from.start + k), d.page_loc(n + k)) else { continue };
+        let Some(from_sp) = src.spreads.get(si) else { continue };
+        let Some(pb) = from_sp.pages.get(pi).map(|p| p.bounds()) else { continue };
+        let ids: Vec<_> = from_sp.items.iter().filter(|it| from_sp.page_at_x(it.bounds().center().x) == Some(pi)).map(|it| it.id).collect();
+        let Some((copy, to)) = d.spreads.get(ti).and_then(|sp| sp.pages.get(tj)).map(|p| (p.id, p.bounds())) else { continue };
         let new = super::object::duplicate_from(d, &src, &ids, SpreadRef::Doc(ti), designcraft_geom::Vec2::new(to.x0 - pb.x0, to.y0 - pb.y0))?;
+        new.iter().for_each(|id| owners.record(*id, copy));
         // The copies' stories stay linked to the originals (Links panel: update when they change).
         for (old, new) in ids.iter().zip(&new) {
             let (Some(os), Some(ns)) =
@@ -367,7 +368,7 @@ fn copy_layout(
     }
     if let Some((w, h)) = size {
         let pages: Vec<usize> = (n + 1..=n + count).collect();
-        super::layout::resize_pages(d, &pages, Some(w), Some(h));
+        super::layout::resize_pages_owned(d, &owners, &pages, Some(w), Some(h));
     }
     Ok(json!({"layout": name, "firstPage": n + 1, "pages": count}))
 }
@@ -483,6 +484,24 @@ mod tests {
         s.execute("layout.pageSize", &json!({"pages": [1], "width": 450, "height": 400})).unwrap();
         let b = bounds(&s, a);
         assert!((b.width() - 100.0).abs() < 1e-6 && (b.height() - 50.0).abs() < 1e-6, "{b:?}");
+    }
+
+    /// Document Setup moves a page's objects and guides with it, and the crossing test judges them
+    /// together: a frame over the guide stretches with the page.
+    #[test]
+    fn document_setup_judges_liquid_guides_where_the_objects_were() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+        let frame = s.execute("frame.create", &json!({"spread": 1, "rect": [750, 100, 850, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 800})).unwrap();
+        s.execute("guide.liquid", &json!({"spread": 1, "page": 1, "index": 0})).unwrap();
+        s.execute("liquid.pageRule", &json!({"rule": "guideBased", "pages": [3]})).unwrap();
+        let before = s.doc().unwrap().doc.page(2).map(|p| p.guides[0].position - p.x).unwrap();
+        s.execute("layout.documentSetup", &json!({"width": 700})).unwrap();
+        let b = bounds(&s, frame);
+        assert!((b.width() - 100.0 * 700.0 / 612.0).abs() < 1e-6, "the guide crossed the frame, so it stretches: {b:?}");
+        let after = s.doc().unwrap().doc.page(2).map(|p| p.guides[0].position - p.x).unwrap();
+        assert!((after - before).abs() < 1e-6, "the guide itself follows its page: {before} pt into it, then {after}");
     }
 
     #[test]

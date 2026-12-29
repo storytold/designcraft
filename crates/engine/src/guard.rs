@@ -35,7 +35,7 @@ pub fn install_panic_hook() {
 /// Rollback record for a document's [`crate::History`] mutated while [`Session::guarded`] is live.
 pub(crate) enum HistoryRollback {
     /// One undo entry pushed via [`Session::record_undo_entry`].
-    Pushed { uid: u64, evicted: Option<Box<crate::HistoryEntry>>, old_redo: Vec<crate::HistoryEntry> },
+    Pushed { uid: u64, pushed: Box<crate::PushedUndo> },
     /// One undo entry popped from `undo` and pushed to `redo` by `edit.undo`.
     Undone { uid: u64, entry: Box<crate::HistoryEntry> },
     /// One redo entry popped from `redo` and pushed to `undo` by `edit.redo`.
@@ -64,11 +64,19 @@ pub(crate) struct GuardFrame {
     known_uids: Vec<u64>,
     snapshotted: Vec<u64>,
     entries: Vec<HistoryRollback>,
+    #[cfg(not(target_arch = "wasm32"))]
+    disk_baselines: std::collections::HashMap<u64, crate::disk_version::DiskVersion>,
 }
 
 impl GuardFrame {
     fn new(docs: &[crate::DocState]) -> Self {
-        Self { known_uids: docs.iter().map(|d| d.uid).collect(), snapshotted: Vec::new(), entries: Vec::new() }
+        Self {
+            known_uids: docs.iter().map(|d| d.uid).collect(),
+            snapshotted: Vec::new(),
+            entries: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_baselines: docs.iter().filter_map(|doc| Some((doc.uid, doc.disk_version.clone()?))).collect(),
+        }
     }
 
     fn needs(&self, uid: u64) -> bool {
@@ -94,12 +102,23 @@ impl GuardFrame {
 }
 
 impl Session {
+    /// A later panic cannot undo a completed filesystem write. Update baselines in every
+    /// enclosing frame whose document still refers to that destination.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn guard_record_disk_write(&mut self, uid: u64, written: &crate::disk_version::DiskVersion) {
+        for frame in &mut self.guard_history {
+            if let Some(baseline) = frame.disk_baselines.get_mut(&uid) {
+                baseline.refresh_after_write(written);
+            }
+        }
+    }
+
     /// Record a `push_undo` rollback if a [`Self::guarded`] call is active.
-    pub(crate) fn guard_record_push(&mut self, uid: u64, evicted: Option<crate::HistoryEntry>, old_redo: Vec<crate::HistoryEntry>) {
+    pub(crate) fn guard_record_push(&mut self, uid: u64, pushed: crate::PushedUndo) {
         if let Some(frame) = self.guard_history.last_mut()
             && frame.needs(uid)
         {
-            frame.push(HistoryRollback::Pushed { uid, evicted: evicted.map(Box::new), old_redo });
+            frame.push(HistoryRollback::Pushed { uid, pushed: Box::new(pushed) });
         }
     }
 
@@ -178,22 +197,41 @@ impl Session {
             }
             Err(payload) => {
                 let msg = panic_message(payload.as_ref());
-                let entries = self.guard_history.pop().map(|f| f.entries).unwrap_or_default();
-                let mut live: std::collections::HashMap<u64, crate::History> = self.docs.drain(..).map(|d| (d.uid, d.history)).collect();
+                let frame = self.guard_history.pop();
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(frame) = &frame {
+                    for doc in &mut docs {
+                        if let Some(baseline) = frame.disk_baselines.get(&doc.uid)
+                            && doc.disk_version.as_ref() != Some(baseline)
+                        {
+                            // The restored in-memory document can now differ from the bytes we wrote.
+                            doc.disk_version = Some(baseline.clone());
+                            if !doc.is_dirty() {
+                                doc.saved_doc = std::sync::Arc::new((*doc.doc).clone());
+                                doc.bump_revision();
+                            }
+                        }
+                    }
+                }
+                let entries = frame.map(|f| f.entries).unwrap_or_default();
+                // The document goes back as it was, but ids the command handed out stay taken.
+                let mut live: std::collections::HashMap<u64, (crate::History, u64)> =
+                    self.docs.drain(..).map(|d| (d.uid, (d.history, d.doc.id_base()))).collect();
                 for d in &mut docs {
-                    if let Some(h) = live.remove(&d.uid) {
+                    if let Some((h, taken)) = live.remove(&d.uid) {
                         d.history = h;
+                        d.doc.id_floor.raise(taken);
                     }
                 }
                 for entry in entries.into_iter().rev() {
                     match entry {
-                        HistoryRollback::Pushed { uid, evicted, old_redo } => {
+                        HistoryRollback::Pushed { uid, pushed } => {
                             if let Some(d) = docs.iter_mut().find(|d| d.uid == uid) {
+                                let crate::PushedUndo { evicted, old_redo, origin } = *pushed;
                                 d.history.undo.pop();
-                                if let Some(old) = evicted {
-                                    d.history.undo.insert(0, *old);
-                                }
+                                d.history.undo.splice(0..0, evicted);
                                 d.history.redo = old_redo;
+                                d.history.origin = origin;
                             }
                         }
                         HistoryRollback::Undone { uid, entry } => {
@@ -225,10 +263,16 @@ impl Session {
                     st.interaction = None;
                     st.bump_revision();
                 }
-                if let Some(dir) = self.recovery_dir.clone()
-                    && let Err(e) = crate::recovery::save(self, &dir)
-                {
-                    log::error!("crash recovery save after `{id}` failed: {e}");
+                if let Some(dir) = self.recovery_dir.clone() {
+                    if let Err(e) = crate::recovery::save(self, &dir) {
+                        log::error!("crash recovery save after `{id}` failed: {e}");
+                    }
+                    // That save wrote every document as it stands, a preview in another tab
+                    // included, without recording the revisions: no checkpoint is known to match
+                    // any revision, so the next tick writes again.
+                    for document in &mut self.docs {
+                        document.recovery_revisions.clear();
+                    }
                 }
                 // The command never got to say that it is done; a command that ran it goes on.
                 self.in_undo_step = in_undo_step;
@@ -263,6 +307,32 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the document is the one from before the command");
         // The session keeps working.
         s.execute("frame.create", &json!({"rect": [36, 236, 200, 400]})).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn panic_rolls_back_edits_but_retains_the_version_of_bytes_already_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guarded.designcraft");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.saveAs", &json!({"path":path})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let original_bytes = std::fs::read(&path).unwrap();
+        let error = s
+            .guarded("test.saveThenPanic", |s| {
+                s.execute("frame.create", &json!({"rect":[25,25,100,100]}))?;
+                s.execute("file.save", &json!({}))?;
+                panic!("after writing");
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("after writing"));
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &before));
+        assert_ne!(std::fs::read(&path).unwrap(), original_bytes);
+        let needs_save = s.doc().unwrap().is_dirty();
+        s.execute("file.save", &json!({})).unwrap();
+        assert!(needs_save);
+        assert!(!s.doc().unwrap().is_dirty());
     }
 
     /// An undoable command that panics is no longer running: the next command records its own
@@ -376,6 +446,31 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&st.history.undo[0].doc, &first_doc));
         assert!(std::sync::Arc::ptr_eq(&st.history.undo[1].doc, &second_doc));
         assert!(st.history.redo.is_empty());
+    }
+
+    /// A limit lowered below the undo count drops several entries in one push; a panic after it
+    /// puts every one back, with the history's origin.
+    #[test]
+    fn a_panicking_command_restores_every_entry_a_lowered_limit_dropped() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for x in [10, 60, 110] {
+            s.execute("frame.create", &json!({"rect": [x, 10, x + 40, 50]})).unwrap();
+        }
+        let before: Vec<_> = s.active().unwrap().history.undo.iter().map(|e| e.doc.clone()).collect();
+        s.active_mut().unwrap().history.limit = 1;
+        let err = s
+            .guarded("test.evict.many", |s| {
+                s.execute("frame.create", &json!({"rect": [160, 10, 200, 50]}))?;
+                assert!(s.active().unwrap().history.origin.is_some(), "the push dropped entries");
+                panic!("boom");
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("boom"), "{err}");
+        let st = s.active().unwrap();
+        assert_eq!(st.history.undo.len(), before.len());
+        assert!(st.history.undo.iter().zip(&before).all(|(e, d)| std::sync::Arc::ptr_eq(&e.doc, d)));
+        assert!(st.history.origin.is_none());
     }
 
     /// Alternating `edit.undo` / `edit.redo` inside a `script.run`-style outer guard keeps the
