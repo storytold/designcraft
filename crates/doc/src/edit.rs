@@ -967,6 +967,15 @@ impl Document {
         });
     }
 
+    /// [`Document::adjust_text_ranges`] for the paragraph returns that a table fix-up inserted in
+    /// `story` at `returns`: ascending offsets in the text before any of them.
+    pub fn adjust_text_ranges_for_returns(&mut self, story: StoryId, returns: &[usize]) {
+        // Highest first, so each offset is still where the return went in.
+        for &at in returns.iter().rev() {
+            self.adjust_text_ranges(story, at..at, 1);
+        }
+    }
+
     /// [`Document::move_text_ranges`] for a [`crate::Story::move_text_reporting`] of `from`:
     /// also shifts the ranges past the paragraph returns the move's delete inserted. A move that
     /// changed nothing (its range is `from`) leaves the ranges as they are.

@@ -404,12 +404,11 @@ fn paste_slice(
     check_paste_depth(&s.doc()?.doc, t.story, t.cell, &slice, "edit.paste")?;
     s.edit(|d, sel| {
         let adopted = adopt_text(d, &mut slice, source, tables)?;
-        let (end, r, inserted, lead, before) = {
+        let (end, edit, lead, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(st.len())..r.end.min(st.len());
-            let len = st.len();
-            st.delete(r.clone());
+            let deleted = st.delete_with_returns(r.clone());
             // The tables still anchored once the selection is gone: a deleted table's id may
             // be handed to a pasted one.
             let before = anchored_table_ids(st);
@@ -421,8 +420,8 @@ fn paste_slice(
             let caption = past_before.then(|| st.paras.get(st.para_at(at)).cloned()).flatten();
             let copied = slice.text.len();
             let padded_last = pad_end_tables(&mut slice, &caret, past_after, past_before);
-            let mut end = st.insert_story(at, &slice);
-            let inserted = at..at + (st.len() + r.len()).saturating_sub(len);
+            let (mut end, returns) = st.insert_story_with_returns(at, &slice);
+            let edit = text_links::Edit { replaced: r, deleted, at, len: slice.text.len(), returns };
             // A paragraph that the paste starts with comes before the copied text.
             let lead = slice.text.len() - copied - usize::from(padded_last);
             if let Some(caption) = caption {
@@ -448,19 +447,13 @@ fn paste_slice(
             if pasted.strip_suffix('\n').is_some_and(|t| t.ends_with(TABLE_ANCHOR)) && st.table_at(end - 1).is_some() {
                 end -= 1;
             }
-            (end, r, inserted, lead, before)
+            (end, edit, lead, before)
         };
-        if t.cell.is_none() {
-            let at = inserted.start;
-            if at == r.start {
-                d.adjust_text_ranges(t.story, r, inserted.len());
-            } else {
-                d.adjust_text_ranges(t.story, r, 0);
-                d.adjust_text_ranges(t.story, at..at, inserted.len());
-            }
-        }
-        let placed = text_links::Placed { slice: &slice, story: t.story, text: inserted, lead, tables: &tables_as_text };
-        text_links::paste(d, source, &adopted, t.cell.is_none().then_some(placed), from);
+        let placed = t.cell.is_none().then(|| {
+            let met = text_links::follow(d, t.story, &edit);
+            text_links::Placed { slice: &slice, story: t.story, edit, met, lead, tables: &tables_as_text }
+        });
+        text_links::paste(d, source, &adopted, placed, from);
         fresh_pasted_tables(d, t.story, t.cell, &before)?;
         sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
         // The paste went in at the caret, as typing does: the cells are no longer selected, so the
@@ -760,7 +753,7 @@ fn paste_text_frame(
         if let Some((mut sl, source)) = slice {
             let adopted = adopt_text(d, &mut sl, &source, copied_tables(&cut_out))?;
             let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-            st.insert_story(0, &sl);
+            let (_, returns) = st.insert_story_with_returns(0, &sl);
             // A first paragraph that captions a pasted table follows that table to its new id. Into
             // an empty story the pasted paragraphs keep their indices.
             let pasted = sl.paras.first().and_then(|p| p.caption_of).and_then(|old| {
@@ -770,7 +763,8 @@ fn paste_text_frame(
             if let (Some(new), Some(p)) = (pasted, st.paras.first_mut()) {
                 p.caption_of = Some(new);
             }
-            let placed = text_links::Placed { slice: &sl, story: sid, text: 0..sl.len(), lead: 0, tables: &[] };
+            let edit = text_links::Edit { replaced: 0..0, deleted: Vec::new(), at: 0, len: sl.text.len(), returns };
+            let placed = text_links::Placed { slice: &sl, story: sid, edit, met: Default::default(), lead: 0, tables: &[] };
             text_links::paste(d, &source, &adopted, Some(placed), from);
         }
         // Shrink to the composed text unless it already fills the frame.

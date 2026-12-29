@@ -47,64 +47,126 @@ pub(crate) fn adopt(d: &mut Document, slice: &mut Story, src: &Document) -> Adop
     Adopted { items, stories, ..Default::default() }
 }
 
-/// Where a copied slice went into a story's own text.
+/// A copied slice put into a story's own text.
+pub(crate) struct Edit {
+    /// The text that was deleted for it, and where that made the story part two tables with a
+    /// return ([`Story::delete_with_returns`]).
+    pub(crate) replaced: Range<usize>,
+    pub(crate) deleted: Vec<usize>,
+    /// Where the slice went in, its length, and where a return went in with it
+    /// ([`Story::insert_story_with_returns`]).
+    pub(crate) at: usize,
+    pub(crate) len: usize,
+    pub(crate) returns: Vec<usize>,
+}
+
+/// The links of a story that an [`Edit`] met.
+#[derive(Default)]
+pub(crate) struct Met {
+    /// A link had text on both sides of the edit, or on one side of it and all the text it
+    /// replaced: the new text belongs to that link, as typed text does.
+    inside: bool,
+    /// The links whose text the edit replaced from some letter to their end.
+    replaced: Vec<u64>,
+}
+
+/// Move the links and other text ranges of `story` along with `edit`. They are looked at first: once
+/// moved, a link the edit cut looks like one around the new text.
+pub(crate) fn follow(d: &mut Document, story: StoryId, edit: &Edit) -> Met {
+    let Edit { at, len, .. } = *edit;
+    let mut r = edit.replaced.clone();
+    // A paste next to a table's caption goes past it, and is not where the text was.
+    let in_place = at == r.start && edit.deleted.iter().all(|&x| x >= at);
+    if !in_place {
+        d.adjust_text_ranges(story, r, 0);
+        d.adjust_text_ranges_for_returns(story, &edit.deleted);
+        r = at..at;
+    }
+    let mut met = Met::default();
+    for h in &d.hyperlinks {
+        let Some(link) = text_of(h, story) else { continue };
+        if link.start <= r.start && r.end <= link.end && link != r && (link.start < r.start || !r.is_empty()) && (r.end < link.end || !r.is_empty()) {
+            met.inside = true;
+        } else if !r.is_empty() && link.start <= r.start && r.start < link.end {
+            met.replaced.push(h.id);
+        }
+    }
+    d.adjust_text_ranges(story, r, len);
+    if in_place {
+        let deleted: Vec<usize> = edit.deleted.iter().map(|x| x + len).collect();
+        d.adjust_text_ranges_for_returns(story, &deleted);
+    }
+    d.adjust_text_ranges_for_returns(story, &edit.returns);
+    met
+}
+
+/// The text of `story` that `h` is on.
+fn text_of(h: &Hyperlink, story: StoryId) -> Option<Range<usize>> {
+    match h.source {
+        HyperlinkSource::Text { story: on, start, end } if on == story => Some(start..end),
+        _ => None,
+    }
+}
+
+/// Where a copied slice went into a story's own text, for the links to go with it.
 pub(crate) struct Placed<'a> {
-    /// The slice as it was inserted, and the text of `story` it became. A return can come with it,
-    /// which parts a table from one next to it.
     pub(crate) slice: &'a Story,
     pub(crate) story: StoryId,
-    pub(crate) text: Range<usize>,
+    pub(crate) edit: Edit,
+    pub(crate) met: Met,
     /// How far into `slice` the copied text starts: a paragraph can come before it.
     pub(crate) lead: usize,
     /// The tables that became text before that ([`super::slice_for_story`]).
     pub(crate) tables: &'a [(usize, usize)],
 }
 
+impl Placed<'_> {
+    /// Where the copied text `r` is in the story now; `None` when nothing is left of it.
+    fn place(&self, r: Range<usize>) -> Option<Range<usize>> {
+        let anchor = TABLE_ANCHOR.len_utf8();
+        let as_text = |(s, e), &(a, len): &(usize, usize)| Document::remap_range(a..a + anchor, len, s, e);
+        let (start, end) = self.tables.iter().try_fold((r.start, r.end), as_text)?;
+        let to = self.edit.at + self.lead;
+        let (start, end) = (to + start, to + end);
+        let returns = &self.edit.returns;
+        Some(start + returns.partition_point(|&r| r <= start)..end + returns.partition_point(|&r| r < end))
+    }
+}
+
 /// Give the text that was pasted and the objects anchored in it copies of the hyperlinks the
 /// originals have in `src`. `placed`: where the text went, unless into a table cell or a footnote,
 /// whose text can't have links. Text has one link at most, as a file can hold: where a link covers
-/// the pasted text, it belongs to that link, as typed text does.
+/// the pasted text, it belongs to that link, as typed text does. A link that lost its end or all of
+/// its text to the paste doesn't take text with links of its own.
 pub(crate) fn paste(d: &mut Document, src: &Document, adopted: &Adopted, placed: Option<Placed>, from: CopyFrom) {
     let mut anchors = copied_anchors(d, src, &adopted.stories);
     let Some(p) = placed else { return copy_hyperlinks(d, src, &adopted.items, &adopted.stories, &anchors, from) };
-    let Placed { slice, text, lead, .. } = p;
-    // Where in the slice a return was put that parts two tables.
-    let mut returns = Vec::new();
+    let at = p.edit.at;
     if let Some(st) = d.story(p.story) {
-        let mut now = st.text.get(text.clone()).unwrap_or_default().chars().peekable();
-        for (i, c) in slice.text.char_indices() {
-            if c != '\n' && now.next_if_eq(&'\n').is_some() {
-                returns.push(i);
-            }
-            now.next();
-        }
-        let before = st.text.get(..text.start).map_or(0, |t| t.matches(designcraft_doc::ANCHOR_MARK).count());
-        anchors.extend(slice.anchors.iter().zip(st.anchors.iter().skip(before)).map(|(old, new)| (old.id, new.id)));
+        let before = st.text.get(..at).map_or(0, |t| t.matches(designcraft_doc::ANCHOR_MARK).count());
+        anchors.extend(p.slice.anchors.iter().zip(st.anchors.iter().skip(before)).map(|(old, new)| (old.id, new.id)));
     }
     let mut stories = adopted.stories.clone();
-    stories.insert(slice.id, p.story);
+    stories.insert(p.slice.id, p.story);
     let first = d.hyperlinks.len();
     copy_hyperlinks(d, src, &adopted.items, &stories, &anchors, from);
-    let copies = d.hyperlinks.split_off(first);
-    let on = |h: &Hyperlink| match h.source {
-        HyperlinkSource::Text { story, start, end } if story == p.story => Some(start..end),
-        _ => None,
-    };
-    // A link whose whole text the paste replaced has gone with it when the new text has its own.
-    if copies.iter().any(|h| on(h).is_some()) {
-        d.hyperlinks.retain(|h| on(h).is_none_or(|r| r != text));
+    let mut copies = d.hyperlinks.split_off(first);
+    let mut linked = false;
+    copies.retain_mut(|h| {
+        let Some(r) = text_of(h, p.story) else { return true };
+        let Some(Range { start, end }) = p.place(r).filter(|_| !p.met.inside) else { return false };
+        h.source = HyperlinkSource::Text { story: p.story, start, end };
+        linked = true;
+        true
+    });
+    if linked {
+        d.hyperlinks.retain_mut(|h| match &mut h.source {
+            HyperlinkSource::Text { start, end, .. } if p.met.replaced.contains(&h.id) => {
+                *end = at.min(*end);
+                *start < *end
+            }
+            _ => true,
+        });
     }
-    let inside = d.hyperlinks.iter().filter_map(on).any(|r| r.start <= text.start && text.end <= r.end);
-    for mut h in copies {
-        if let Some(r) = on(&h) {
-            let anchor = TABLE_ANCHOR.len_utf8();
-            let moved = p.tables.iter().try_fold((r.start, r.end), |(s, e), &(a, len)| Document::remap_range(a..a + anchor, len, s, e));
-            let Some((start, end)) = moved.filter(|_| !inside) else { continue };
-            let (start, end) = (start + lead, end + lead);
-            let start = start + returns.iter().filter(|&&r| r <= start).count();
-            let end = end + returns.iter().filter(|&&r| r < end).count();
-            h.source = HyperlinkSource::Text { story: p.story, start: text.start + start, end: text.start + end };
-        }
-        d.hyperlinks.push(h);
-    }
+    d.hyperlinks.extend(copies);
 }

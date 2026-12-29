@@ -187,6 +187,86 @@ fn text_pasted_into_a_link_belongs_to_it_and_text_pasted_over_one_brings_its_own
     assert_eq!(links(&s, to), [pair("Read", URL)]);
 }
 
+/// Linked text pasted over a part of a link: each keeps its own.
+#[test]
+fn linked_text_pasted_over_the_end_or_the_start_of_a_link_leaves_it_the_rest() {
+    let page = "https://example.com/page";
+    let mut s = session();
+    let (_, from) = frame(&mut s, 72.0, "Read more here");
+    link(&mut s, from, "more", URL);
+    let (_, to) = frame(&mut s, 200.0, "See this page now");
+    link(&mut s, to, "this page", page);
+    let paste_over = |s: &mut Session, copied: &str, over: &str| {
+        select(s, from, copied);
+        run(s, "edit.copy", json!({}));
+        select(s, to, over);
+        run(s, "edit.paste", json!({}));
+        let found = links(s, to);
+        run(s, "edit.undo", json!({}));
+        found
+    };
+    assert_eq!(paste_over(&mut s, "more", "page now"), [pair("this ", page), pair("more", URL)]);
+    assert_eq!(paste_over(&mut s, "more", "See this"), [pair("more", URL), pair(" page", page)]);
+    assert_eq!(paste_over(&mut s, "more", "See this page now"), [pair("more", URL)]);
+    // Text without a link of its own stays in the link whose end it replaces.
+    assert_eq!(paste_over(&mut s, "Read", "page now"), [pair("this Read", page)]);
+    // At a link's first letter nothing of the link is replaced.
+    select(&mut s, from, "more");
+    run(&mut s, "edit.copy", json!({}));
+    caret(&mut s, to, "See ".len());
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(links(&s, to), [pair("more", URL), pair("this page", page)]);
+}
+
+/// Text and a table put before the table of the same paragraph: the return that parts the two
+/// tables goes in after the text that was there, which keeps its link.
+#[test]
+fn a_return_put_in_after_the_text_that_was_there_does_not_move_its_link() {
+    let after = "https://example.com/after";
+    let mut s = session();
+    let (_, from) = frame(&mut s, 200.0, "here");
+    select_all(&mut s, from);
+    run(&mut s, "edit.copy", json!({}));
+    let (_, sid) = frame(&mut s, 72.0, "\nRead more");
+    caret(&mut s, sid, 0);
+    run(&mut s, "table.insert", json!({"rows": 1, "cols": 1}));
+    caret(&mut s, sid, 0);
+    run(&mut s, "edit.paste", json!({}));
+    assert!(text(&s, sid).starts_with(&format!("here{TABLE_ANCHOR}\n")), "{:?}", text(&s, sid));
+    link(&mut s, sid, "here", URL);
+    link(&mut s, sid, "more", after);
+    run(&mut s, "text.select", json!({"story": sid.0, "anchor": 0, "focus": 4 + TABLE_ANCHOR.len_utf8()}));
+    run(&mut s, "edit.copy", json!({}));
+    caret(&mut s, sid, 0);
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(text(&s, sid).matches(TABLE_ANCHOR).count(), 2);
+    assert_eq!(links(&s, sid), [pair("here", URL), pair("here", URL), pair("more", after)], "{:?}", text(&s, sid));
+}
+
+/// On a path a table becomes text, and an empty one leaves none for its link.
+#[test]
+fn a_replaced_link_stays_when_no_link_comes_with_the_text() {
+    let mut s = session();
+    let (_, from) = frame(&mut s, 72.0, "Read\n\nmore");
+    caret(&mut s, from, 5);
+    run(&mut s, "table.insert", json!({"rows": 1, "cols": 1}));
+    let table = text(&s, from).find(TABLE_ANCHOR).unwrap();
+    let source = HyperlinkSource::Text { story: from, start: table, end: table + TABLE_ANCHOR.len_utf8() };
+    add(&mut s, source, HyperlinkDest::Url(URL.into()));
+    run(&mut s, "text.select", json!({"story": from.0, "anchor": 0, "focus": table + TABLE_ANCHOR.len_utf8()}));
+    run(&mut s, "edit.copy", json!({}));
+    let line = run(&mut s, "line.create", json!({"a": [100, 600], "b": [400, 600]}))["id"].clone();
+    let path = StoryId(run(&mut s, "type.onPath", json!({"id": line, "text": "On the line"}))["story"].as_u64().unwrap());
+    let old = "https://example.com/old";
+    link(&mut s, path, "the", old);
+    select(&mut s, path, "the");
+    run(&mut s, "edit.paste", json!({}));
+    let now = text(&s, path);
+    let pasted = now.strip_prefix("On ").and_then(|t| t.strip_suffix(" line")).unwrap();
+    assert!(pasted.starts_with("Read"), "{now:?}");
+    assert_eq!(links(&s, path), [pair(pasted, old)]);
+}
+
 /// A page or an anchor of one document means nothing in another one.
 #[test]
 fn links_to_pages_and_anchors_stay_in_their_document() {
@@ -359,6 +439,32 @@ fn objects_anchored_in_copied_text_and_cells_keep_their_links() {
     run(&mut s, "table.insert", json!({"rows": 2, "cols": 2}));
     run(&mut s, "table.pasteAfter", json!({}));
     assert_eq!(anchored_links(&s), (1, 1, 1, 0));
+}
+
+/// A copied cell that lands where a merge covers the table is left out, and so are its objects,
+/// their stories and their links.
+#[test]
+fn a_cell_left_out_by_a_merge_leaves_no_links_behind() {
+    let mut s = session();
+    let (_, sid) = frame(&mut s, 72.0, "");
+    caret(&mut s, sid, 0);
+    let table = run(&mut s, "table.insert", json!({"rows": 2, "cols": 2}))["table"].clone();
+    anchored(&mut s, json!({"story": sid.0, "table": table, "row": 0, "col": 1, "pos": 0}));
+    let cells = |row: usize| json!({"story": sid.0, "table": table, "rows": [row, row], "cols": [0, 1]});
+    let counts = |s: &Session| (anchored_links(s), s.doc().unwrap().doc.hyperlinks.len(), s.doc().unwrap().doc.stories.len());
+    let before = counts(&s);
+    run(&mut s, "table.select", cells(0));
+    run(&mut s, "edit.copy", json!({}));
+    // Two cells take the object with its links, a merged one has no place for it.
+    run(&mut s, "table.select", cells(1));
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(anchored_links(&s), (2, 2, 2, 2));
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "table.select", cells(1));
+    run(&mut s, "table.merge", json!({}));
+    run(&mut s, "table.select", json!({"story": sid.0, "table": table, "row": 1, "col": 0, "what": "cell"}));
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(counts(&s), before);
 }
 
 /// Paragraphs that the paste puts around a table, and tables that become text on a path, move the

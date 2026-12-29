@@ -406,33 +406,35 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
             tables_as_text = crate::cmd::edit::slice_for_story(d, sid, &mut p);
             piece = Some(p);
         }
-        let (piece_len, moved, inserted, before, report, piece) = {
+        let (piece_len, moved, returns, before, report, piece) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             let before = crate::cmd::edit::anchored_table_ids(st);
-            let len = st.len();
-            let (piece_len, moved, report) = if let Some(piece) = &piece {
-                let end = st.insert_story(b, piece);
-                (piece.text.len(), b..end, None)
+            let (piece_len, moved, returns, report) = if let Some(piece) = &piece {
+                let (end, returns) = st.insert_story_with_returns(b, piece);
+                (piece.text.len(), b..end, returns, None)
             } else {
                 // A move keeps the markers' payloads: anchors keep their ids, objects their captions.
                 // Its tables are inserted again under ids free only in the receiving text.
                 let piece_len = st.slice(r.clone()).len();
                 let report = st.move_text_reporting(r.clone(), b);
-                (piece_len, report.range.clone(), Some(report))
+                (piece_len, report.range.clone(), Vec::new(), Some(report))
             };
             sel.text = Some(TextSel { story: sid, anchor: moved.start, focus: moved.end, frame: Some(frame), cell });
-            (piece_len, moved, st.len().saturating_sub(len), before, report, piece)
+            (piece_len, moved, returns, before, report, piece)
         };
         let at = moved.start;
-        if cell.is_none() {
-            match &report {
-                None => d.adjust_text_ranges(sid, at..at, inserted),
-                Some(m) => d.moved_text_ranges(sid, r, m),
-            }
+        if cell.is_none()
+            && let Some(m) = &report
+        {
+            d.moved_text_ranges(sid, r, m);
         }
         if let (Some((source, adopted)), Some(slice)) = (&copied, &piece) {
-            let placed = text_links::Placed { slice, story: sid, text: at..at + inserted, lead: 0, tables: &tables_as_text };
-            text_links::paste(d, source, adopted, cell.is_none().then_some(placed), crate::cmd::object::CopyFrom::SameDocument);
+            let placed = cell.is_none().then(|| {
+                let edit = text_links::Edit { replaced: at..at, deleted: Vec::new(), at, len: slice.text.len(), returns };
+                let met = text_links::follow(d, sid, &edit);
+                text_links::Placed { slice, story: sid, edit, met, lead: 0, tables: &tables_as_text }
+            });
+            text_links::paste(d, source, adopted, placed, crate::cmd::object::CopyFrom::SameDocument);
         }
         // Copied and moved tables get ids free in the whole story's tree, not only in the
         // receiving text.

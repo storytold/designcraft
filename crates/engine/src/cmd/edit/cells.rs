@@ -320,7 +320,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
     let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
     let copied_from = super::text_links::copied_from(s, slice);
     let (mut slice, source) = ((**slice).clone(), source.clone());
-    let story = target.story;
+    let CellTarget { story, table, r0, c0 } = target;
     paste_over_with(
         s,
         &target,
@@ -331,9 +331,21 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         // copy may come from another document.
         move |d| {
             // Only the cells land: the target keeps its table style, so the copy's doesn't come along.
+            // A cell that lands where a merge covers the target is left out, with all it holds.
+            let (owners, nc) = d.story(story).and_then(|st| st.find_table(table)).map(|t| (t.owners(), t.ncols())).unwrap_or_default();
             for t in slice.tables.values_mut() {
-                if !t.style.is_empty() {
-                    Arc::make_mut(t).style.clear();
+                let t = Arc::make_mut(t);
+                t.style.clear();
+                for i in 0..rows {
+                    for j in 0..cols {
+                        let to = (r0 + i, c0 + j);
+                        if owners.get(to.0 * nc + to.1) != Some(&to)
+                            && t.owner(i, j) == (i, j)
+                            && let Some(cell) = t.cell_mut(i, j)
+                        {
+                            *cell = Cell { graphic: None, row_span: cell.row_span, col_span: cell.col_span, ..cell.blank_like() };
+                        }
+                    }
                 }
             }
             let adopted = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
