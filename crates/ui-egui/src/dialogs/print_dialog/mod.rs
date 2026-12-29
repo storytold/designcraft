@@ -38,8 +38,8 @@ const CARRIED: &str = "carriedSettings";
 /// The document the draft belongs to: see [`document`].
 const DOCUMENT: &str = "doc";
 
-/// Whether the printer was picked for this job; otherwise it is the one used last, or none yet, and gives way to the
-/// system's default when the spooler doesn't list it.
+/// Whether the printer was picked for this job; otherwise it is the system's default, once the spooler has said which
+/// that is.
 const PRINTER_CHOSEN: &str = "printerChosen";
 
 /// The draft's own notes. The control channel reads them and is refused when it sets one: see
@@ -154,15 +154,13 @@ pub(super) fn defaults() -> Value {
     })
 }
 
-/// A draft for the active document: its stored print settings over the defaults, on the printer and
-/// the section used last, with the fields `given` over that; null is a field left out. Every way of
+/// A draft for the active document: its stored print settings over the defaults, on the system's default
+/// printer and the section used last, with the fields `given` over that; null is a field left out. Every way of
 /// opening the dialog makes its draft here.
 pub(crate) fn draft(app: &mut DesignApp, given: Value) -> Dialog {
     let mut d = Dialog::new(ID, json!({}));
     d.unit = super::doc_unit(app);
     d.fields.insert(DOCUMENT.into(), crate::object_style_dialog::document_key(app));
-    // The printer's name is checked once the spooler has listed its queues.
-    d.fields.insert("printer".into(), json!(app.ui.print_printer));
     settings::recall(app, &mut d);
     if let Some(spec) = section(&app.ui.print_section).filter(|spec| (spec.shown)(app, &d)) {
         d.fields.insert("section".into(), json!(spec.id));
@@ -404,9 +402,6 @@ fn finish(app: &mut DesignApp, d: Dialog, params: &Value, result: Result<Value, 
         Ok(r) => r,
         Err(why) => return refuse(app, d, named_section(&why), why),
     };
-    if let Some(printer) = params["printer"].as_str() {
-        app.ui.print_printer = printer.to_owned();
-    }
     // What only follows from the settings is in the Summary, before the job.
     let of_settings = r["settingWarnings"].as_array().map_or(&[][..], Vec::as_slice);
     let warnings = r["warnings"].as_array().into_iter().flatten().filter(|warning| !of_settings.contains(warning));
