@@ -22,11 +22,13 @@ pub fn reading_order(doc: &Document) -> Vec<Block> {
                 let Some(top) = doc.item(*id) else { continue };
                 // A hidden item or group hides everything in it. The layer that counts is the
                 // top-level item's: pages draw a group's members on the group's layer.
+                // Nothing on a hidden spread is exported.
                 if doc.find(*id).is_some_and(|loc| {
-                    (1..=loc.path.len()).any(|n| {
-                        doc.item_at(&designcraft_doc::ItemLoc { spread: loc.spread, path: loc.path[..n].to_vec() })
-                            .is_some_and(|g| g.hidden || n == 1 && hidden_layers.contains(&g.layer))
-                    })
+                    doc.spread(loc.spread).is_some_and(|sp| sp.hidden)
+                        || (1..=loc.path.len()).any(|n| {
+                            doc.item_at(&designcraft_doc::ItemLoc { spread: loc.spread, path: loc.path[..n].to_vec() })
+                                .is_some_and(|g| g.hidden || n == 1 && hidden_layers.contains(&g.layer))
+                        })
                 }) {
                     continue;
                 }
@@ -55,7 +57,7 @@ pub fn reading_order(doc: &Document) -> Vec<Block> {
     let shown = shown_items(doc, &hidden_layers);
     let mut keyed: Vec<((usize, i64, i64), Block)> = Vec::new();
     let mut seen_stories = Vec::new();
-    for (si, sp) in doc.spreads.iter().enumerate() {
+    for (si, sp) in doc.spreads.iter().enumerate().filter(|(_, sp)| !sp.hidden) {
         let first = doc.first_page_of_spread(si);
         for top in &sp.items {
             // Preserve traversal order while carrying each group's transform to spread space.
@@ -107,10 +109,11 @@ pub fn reading_order(doc: &Document) -> Vec<Block> {
     keyed.into_iter().map(|(_, b)| b).collect()
 }
 
-/// The items the page shows: not hidden themselves, in a hidden group, or (top level) on a hidden layer.
+/// The items the exported pages show: not hidden themselves, in a hidden group, (top level) on a hidden layer, or on a
+/// hidden spread.
 fn shown_items(doc: &Document, hidden_layers: &[designcraft_doc::LayerId]) -> std::collections::HashSet<ItemId> {
     let mut shown = std::collections::HashSet::new();
-    for sp in &doc.spreads {
+    for sp in doc.spreads.iter().filter(|sp| !sp.hidden) {
         let mut stack: Vec<(&Item, bool)> = sp.items.iter().map(|i| (&**i, true)).collect();
         while let Some((it, top)) = stack.pop() {
             if it.hidden || top && hidden_layers.contains(&it.layer) {

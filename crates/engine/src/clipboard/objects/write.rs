@@ -122,7 +122,7 @@ fn table_png(doc: &Document, cache: &designcraft_compose::Cache, table: &Table, 
         let rect = Rect::new(0.0, 0.0, wide.max(1.0), height);
         let mut d = doc.clone();
         let page = Page { x: 0.0, width: rect.width(), height: rect.height(), parent: None, ..first.pages.first()?.clone() };
-        d.spreads = vec![Arc::new(Spread { pages: vec![page], items: Vec::new().into(), parent: None, ..(*first).clone() })];
+        d.spreads = vec![Arc::new(Spread { pages: vec![page], items: Vec::new().into(), parent: None, hidden: false, ..(*first).clone() })];
         let (id, sid) = (ItemId(d.alloc()), StoryId(d.alloc()));
         let mut story = designcraft_doc::Story::new(sid);
         story.insert_table(0, table.clone());

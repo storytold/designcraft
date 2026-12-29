@@ -2,8 +2,8 @@
 //!
 //! The lines are the positions Snap to Document Grid snaps to: every `vertical / subdivisions`
 //! on x and `horizontal / subdivisions` on y, counted from the top-left corner of the page that
-//! owns that x (`Spread::page_at_x`: a page owns its own width, the outer pages also own the
-//! pasteboard beside them).
+//! owns that x (`Spread::page_at_x`: a page owns its own width, and the nearest page owns the
+//! pasteboard and the gaps between pages).
 
 use designcraft_doc::{DocumentGrid, Spread};
 use designcraft_geom::Rect;
@@ -45,12 +45,17 @@ fn lines(origin: f64, (step, every): (f64, i64), lo: f64, hi: f64) -> Vec<(f64, 
 /// Page columns of `sp` across `[x0, x1)`: each x range with the bounds origin of its page.
 fn columns(sp: &Spread, x0: f64, x1: f64) -> Vec<(f64, f64, f64, f64)> {
     let mut cuts: Vec<f64> = vec![x0, x1];
-    for p in &sp.pages {
-        for x in [p.x, p.x + p.width] {
-            if x > x0 && x < x1 {
-                cuts.push(x);
-            }
+    let mut cut = |x: f64| {
+        if x > x0 && x < x1 {
+            cuts.push(x);
         }
+    };
+    for p in &sp.pages {
+        let end = p.x + p.width;
+        cut(p.x);
+        cut(end);
+        // Each half of a gap goes with the page beside it.
+        sp.pages.iter().filter(|next| next.x > end).for_each(|next| cut((end + next.x) / 2.0));
     }
     cuts.retain(|x| x.is_finite());
     cuts.sort_by(f64::total_cmp);
@@ -135,5 +140,19 @@ mod tests {
         // A span too wide for the cap draws no lines instead of looping.
         assert!(lines(0.0, (1e-9, 1), 0.0, 1e9).is_empty());
         assert_eq!(lines(10.0, (9.0, 8), 0.0, 30.0), vec![(1.0, false), (10.0, true), (19.0, false), (28.0, false)]);
+    }
+
+    /// The grid in a gap between two pages starts from the page an object there snaps to.
+    #[test]
+    fn each_half_of_a_gap_has_the_grid_of_the_page_beside_it() {
+        let d = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument { pages: 3, ..Default::default() });
+        let mut sp = (*d.spreads[1]).clone();
+        let end = sp.pages[0].x + sp.pages[0].width;
+        sp.pages[1].x = end + 400.0;
+        for (a, b, origin, _) in columns(&sp, -50.0, end + 900.0) {
+            for x in [a + 1e-3, b - 1e-3] {
+                assert_eq!(origin, sp.pages[sp.page_at_x(x).unwrap()].x, "at {x}");
+            }
+        }
     }
 }

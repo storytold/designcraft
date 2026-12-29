@@ -1059,7 +1059,7 @@ pub fn follow_target(app: &mut DesignApp) {
 fn opening_place(app: &DesignApp) -> serde_json::Value {
     const SIZE: (f32, f32) = (560.0, 520.0);
     const MARGIN: f32 = 16.0;
-    match app.canvas_rect {
+    match app.main_canvas_rect() {
         Some(canvas) => {
             let x = canvas.min.x + MARGIN;
             let y = (canvas.max.y - SIZE.1 - MARGIN).max(canvas.min.y + MARGIN);

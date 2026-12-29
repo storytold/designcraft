@@ -4,9 +4,13 @@ use std::sync::Arc;
 
 use designcraft_doc::StoryId;
 use designcraft_engine::Session;
+use designcraft_fonts::FontDb;
 use serde_json::json;
 
 fn text_document(s: &mut Session, title: &str) -> StoryId {
+    // Publication of the initial system-font catalog recomposes cached layouts, and another test of
+    // this process can cause it at any time: load it before a test compares layouts (#3585).
+    let _ = FontDb::global().families();
     s.execute("file.new", &json!({"title":title})).unwrap();
     let result = s.execute("frame.create", &json!({"rect":[36,36,300,300],"content":"text","text":"A retained story."})).unwrap();
     StoryId(result["story"].as_u64().unwrap())
