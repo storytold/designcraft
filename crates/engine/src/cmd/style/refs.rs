@@ -1,7 +1,7 @@
 //! Every stored name of a document style, found by one walk ([`walk`]). Renames, the redirect of a deleted style's uses
 //! and the check of what a deletion can't keep all go through it, so none of them sees a reference the others miss. That
-//! includes names only a later command reads: a link's import options (Update Link) and the settings a table of contents
-//! or the endnote frame is rebuilt from.
+//! includes names only a later command reads: a link's import options (Update Link) and the settings a table of contents,
+//! the index or the endnote frame is rebuilt from.
 //!
 //! Lists with one entry per style (XML tag mappings, a table of contents' entries) keep one, with one exception:
 //! [`one_entry_each`] runs before the walk.
@@ -12,7 +12,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use designcraft_doc::{BASIC_TABLE, Document, NO_CHAR_STYLE, ParaAttrs, Story, StoryId, StyleKind, Styles, TextFileLink, TocEntry, TocScope};
+use designcraft_doc::index::INDEX_STYLES;
+use designcraft_doc::{
+    BASIC_PARAGRAPH, BASIC_TABLE, Document, NO_CHAR_STYLE, NO_PARA_STYLE, ParaAttrs, Story, StoryId, StyleKind, Styles, TextFileLink, TocEntry,
+    TocScope,
+};
 
 /// Where a reference to a style sits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +49,8 @@ pub(crate) enum Site {
     /// character style ([None] is stored as none), and the table's story, which an update rebuilds from them. A TOC
     /// style has none.
     TocFormat(Option<StoryId>),
+    /// The style of the index's title, section headings or a topic level.
+    IndexFormat,
     /// The style a Running Header variable picks up.
     RunningHeader,
     /// The paragraph style EPUB export splits at.
@@ -152,6 +158,13 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
         }
         for (style, _) in &mut d.xml.style_map {
             v.name(|| Site::XmlMap, style);
+        }
+        if let Some(index) = &mut d.index {
+            for (style, made) in index.styles.iter_mut().zip(INDEX_STYLES) {
+                v.or(|| Site::IndexFormat, style, made);
+                // Deleted for a plain style: the next index makes its own again.
+                style.take_if(|n| [NO_PARA_STYLE, BASIC_PARAGRAPH, made].contains(&n.as_str()));
+            }
         }
     }
     if chars {

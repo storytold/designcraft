@@ -334,7 +334,7 @@ struct Reference {
     lost: &'static str,
 }
 
-fn edit(s: &mut Session, change: fn(&mut designcraft_doc::Document)) {
+fn edit(s: &mut Session, change: impl FnOnce(&mut designcraft_doc::Document)) {
     s.edit(|d, _| {
         change(d);
         Ok(())
@@ -383,6 +383,16 @@ fn place_toc(s: &mut Session, entry: Value, title_style: Option<&str>) {
         settings["titleStyle"] = json!(name);
     }
     s.execute("toc.generate", &settings).unwrap();
+}
+
+/// An index with one topic, its lines of the kind `line` (of `INDEX_STYLES`) in style "S".
+fn place_index(s: &mut Session, line: usize) {
+    let sid = s.doc().unwrap().doc.stories.values().next().unwrap().id;
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("index.addReference", &json!({"topic": "Topic"})).unwrap();
+    s.execute("index.generate", &json!({})).unwrap();
+    edit(s, |d| d.index.as_mut().unwrap().styles[line] = Some("S".into()));
+    s.execute("index.update", &json!({})).unwrap();
 }
 
 fn place_endnote(s: &mut Session) {
@@ -762,6 +772,22 @@ fn every_style_reference_follows_rename_and_delete() {
             get: |d| d.tocs[0].entries[0].separator_style.clone(),
             deleted: None,
             lost: "toc",
+        },
+        Reference {
+            what: "the index's title style",
+            kind: "paragraph",
+            set: |s| place_index(s, 0),
+            get: |d| d.index.as_ref()?.styles[0].clone(),
+            deleted: None,
+            lost: "",
+        },
+        Reference {
+            what: "the index's topic style",
+            kind: "paragraph",
+            set: |s| place_index(s, 2),
+            get: |d| d.index.as_ref()?.styles[2].clone(),
+            deleted: None,
+            lost: "",
         },
         Reference {
             what: "linked text file's paragraph style",

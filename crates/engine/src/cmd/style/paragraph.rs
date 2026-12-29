@@ -985,6 +985,8 @@ impl LostLook {
                 | Site::TocEntry
                 | Site::RunningHeader
                 | Site::EpubSplit
+                // Deleted for a plain style, the index makes its own style again.
+                | Site::IndexFormat
                 | Site::XmlMap => {}
                 // Not text style references.
                 Site::TableRegion(_) | Site::Item | Site::Cell | Site::Table => {}

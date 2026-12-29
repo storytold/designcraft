@@ -161,7 +161,8 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
     ))
 }
 
-fn ensure_styles(d: &mut Document) {
+/// Make the paragraph styles `spec` uses that the document lacks.
+fn ensure_styles(d: &mut Document, spec: &IndexSpec) {
     let mut want = vec![
         ("Index Title", ParaAttrs { space_after: Some(12.0), ..Default::default() }, Some(16.0)),
         (
@@ -175,7 +176,8 @@ fn ensure_styles(d: &mut Document) {
         // Hanging indent so turnover lines stand out from subtopics.
         want.push((name, ParaAttrs { left_indent: Some(indent + 12.0), first_line_indent: Some(-12.0), ..Default::default() }, None));
     }
-    let missing: Vec<_> = want.into_iter().filter(|(n, ..)| d.styles.para(n).is_none()).collect();
+    let missing: Vec<_> =
+        want.into_iter().map(|(n, para, size)| (spec.style_for(n), para, size)).filter(|(n, ..)| d.styles.para(n).is_none()).collect();
     if missing.is_empty() {
         return;
     }
@@ -199,7 +201,7 @@ fn fill_index(s: &mut Session, spec: IndexSpec, new_frame: Option<(usize, Option
     let resolved: Vec<Resolved> = refs.into_iter().map(|(_, _, r)| r).collect();
     let paras = designcraft_doc::index::build(&spec, &resolved, &|p| d0.page_name(p));
     s.edit(|d, sel| {
-        ensure_styles(d);
+        ensure_styles(d, &spec);
         let story = match existing {
             Some(sid) => sid,
             None => {
@@ -219,7 +221,7 @@ fn fill_index(s: &mut Session, spec: IndexSpec, new_frame: Option<(usize, Option
             st.replace(0..len, &text);
             for (pi, r) in st.para_ranges().into_iter().enumerate() {
                 if let Some((name, _)) = paras.get(pi) {
-                    st.format_paras(r.start..r.start, |f| *f = ParaFormat { style: name.clone(), ..Default::default() });
+                    st.format_paras(r.start..r.start, |f| *f = ParaFormat { style: spec.style_for(name).into(), ..Default::default() });
                 }
             }
         }
@@ -289,6 +291,50 @@ mod tests {
         let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
         assert!(text.contains("Kerning  2\n"), "{text}");
         s.doc().unwrap().doc.check().unwrap();
+    }
+
+    /// Each line's paragraph style and text in the document's index.
+    fn index_lines(s: &Session) -> Vec<(String, String)> {
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(d.index.as_ref().unwrap().story).unwrap();
+        st.paras.iter().map(|p| p.style.clone()).zip(st.text.lines().map(str::to_string)).collect()
+    }
+
+    #[test]
+    fn the_index_keeps_the_styles_that_were_renamed() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Text", "caret": true})).unwrap();
+        s.execute("index.addReference", &json!({"topic": "Grids > Baseline > Steps > Half"})).unwrap();
+        s.execute("index.generate", &json!({})).unwrap();
+        let made = index_lines(&s);
+        assert_eq!(made.iter().map(|(style, _)| style.as_str()).collect::<Vec<_>>(), designcraft_doc::index::INDEX_STYLES);
+
+        // Twice each: the second rename starts from a name the index no longer has by default.
+        for round in ["Mine", "Ours"] {
+            for (style, _) in index_lines(&s) {
+                let name = format!("{round} {}", style.trim_start_matches("Mine "));
+                s.execute("style.paragraph.edit", &json!({"name": style, "rename": name})).unwrap();
+            }
+            let styles = s.doc().unwrap().doc.styles.paragraph.clone();
+            let bytes = s.doc().unwrap().doc.index.as_ref().map(|i| serde_json::to_string(i).unwrap()).unwrap();
+            let again: IndexSpec = serde_json::from_str(&bytes).unwrap();
+            assert_eq!(Some(&again), s.doc().unwrap().doc.index.as_ref(), "saved and opened again");
+            for update in ["index.generate", "index.update"] {
+                s.execute(update, &json!({})).unwrap();
+                let want: Vec<_> = made.iter().map(|(style, text)| (format!("{round} {style}"), text.clone())).collect();
+                assert_eq!(index_lines(&s), want, "{update}");
+                assert_eq!(s.doc().unwrap().doc.styles.paragraph, styles, "{update} makes no style");
+            }
+        }
+
+        // Deleted for no other style, the title gets its own style back; deleted for another, it takes that one.
+        s.execute("style.paragraph.delete", &json!({"name": "Ours Index Title"})).unwrap();
+        s.execute("index.update", &json!({})).unwrap();
+        assert_eq!(index_lines(&s)[0].0, "Index Title");
+        s.execute("style.paragraph.delete", &json!({"name": "Index Title", "replaceWith": "Ours Index Level 1"})).unwrap();
+        let entries = s.execute("index.generate", &json!({})).unwrap()["entries"].clone();
+        assert_eq!((index_lines(&s)[0].0.as_str(), entries), ("Ours Index Level 1", json!(4)));
     }
 
     /// A sort-as value typed in the form arrives as text; the index lists the topic where its sort key puts it.
