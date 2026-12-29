@@ -310,6 +310,11 @@ const PRESENTATION_LIGATURES: [(&str, char); 5] =
 /// nothing. Left-to-right Latin runs only, and not where `liga` is off (the same switch turns off the
 /// shaper's own: [`liga_on`]).
 ///
+/// Two kinds of text keep letters this would otherwise merge. A monospaced font (its "i" is as wide
+/// as its "m") gives each letter a column, which one glyph for two or three letters would not keep.
+/// And in a language that tells "i" from "ı" ([`tells_i_from_dotless_i`]) the forms that end in "i"
+/// are left out, as they can take its dot: "ffi" is then "ff" and "i" where the font has "ff".
+///
 /// A ligature has the cluster of its first letter, so a hyphenation point inside it ("of-fice")
 /// matches no glyph end and is dropped, as it already is for the shaper's own ligatures; InDesign
 /// breaks inside the ligature there and sets the pieces again.
@@ -329,11 +334,19 @@ fn presentation_ligatures(
     let cmap = font.charmap();
     let metrics = font.glyph_metrics(Size::unscaled(), face.location());
     let advance = |g: u32| Some(metrics.advance_width(skrifa::GlyphId::new(g))?.round() as i32);
+    let glyph = |c: char| cmap.map(c).map(|g| g.to_u32()).filter(|&g| g != 0);
+    let width = |c: char| glyph(c).and_then(advance);
+    // Measured, not read from the font's tables or name, which don't always say (or say it of
+    // "Monotype Corsiva").
+    if width('i').zip(width('m')).is_some_and(|(i, m)| i == m) {
+        return;
+    }
+    let keep_dot = tells_i_from_dotless_i(language);
     merge_presentation_ligatures(
         text,
         glyphs,
         map,
-        |c| cmap.map(c).map(|g| g.to_u32()).filter(|&g| g != 0),
+        |c| glyph(c).filter(|_| !(keep_dot && matches!(c, '\u{FB01}' | '\u{FB03}'))),
         advance,
         // What the shaper's kerning of two characters adds to the first one's advance. The probe is
         // shaped without this pass: a neighbour that maps to an `f` would otherwise make "ff" a
@@ -349,6 +362,15 @@ fn presentation_ligatures(
         },
         |start, end| liga_on(features, start, end),
     );
+}
+
+/// Does `language` (a BCP 47 tag) write "i" and "ı" as two letters, so that the dot tells them
+/// apart? Turkish and Azerbaijani do, and so do the Latin alphabets of Crimean Tatar, Gagauz,
+/// Kazakh and Tatar.
+fn tells_i_from_dotless_i(language: Option<&str>) -> bool {
+    language
+        .and_then(|tag| tag.split('-').next())
+        .is_some_and(|primary| ["tr", "az", "crh", "gag", "kk", "tt"].iter().any(|l| primary.eq_ignore_ascii_case(l)))
 }
 
 /// `features` of a text as they apply to a probe of two characters of it: `pair` is the probe and
@@ -965,6 +987,53 @@ mod tests {
             |_, _| true,
         );
         assert_eq!(again, on, "letters were already ligated by the font's liga");
+    }
+
+    /// How many glyphs `text` shapes to in `language`, in a font with the presentation forms and no
+    /// `liga` for its letters. Each character of `glyphs` is drawn as, and as wide as, the Source
+    /// Sans 3 glyph paired with it.
+    fn glyphs_in(glyphs: &[(char, char)], text: &str, language: &str) -> usize {
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.set_system_fallback(false);
+        db.add_font(testing::font_mapping("DC Test Forms", glyphs).unwrap());
+        let face = db.face("DC Test Forms", "Regular");
+        assert_eq!(face.family, "DC Test Forms");
+        shape_with_context(&face, text, &[], |c| c, ShapeContext { language: Some(language), ..Default::default() }).len()
+    }
+
+    /// f, i, l, m and the five presentation forms, each with a glyph of its own.
+    const PROPORTIONAL: [(char, char); 9] = [
+        ('f', 'a'),
+        ('i', 'b'),
+        ('l', 'c'),
+        ('m', 'm'),
+        ('\u{FB00}', 'd'),
+        ('\u{FB01}', 'e'),
+        ('\u{FB02}', 'g'),
+        ('\u{FB03}', 'h'),
+        ('\u{FB04}', 'k'),
+    ];
+
+    #[test]
+    fn a_language_with_a_dotless_i_keeps_the_dot_of_fi() {
+        for language in ["tr", "tr-TR", "az", "crh"] {
+            assert_eq!(glyphs_in(&PROPORTIONAL, "fi", language), 2, "{language}");
+            // "ff" and "i".
+            assert_eq!(glyphs_in(&PROPORTIONAL, "ffi", language), 2, "{language}");
+            assert_eq!(glyphs_in(&PROPORTIONAL, "fl", language), 1, "{language}");
+        }
+        assert_eq!(glyphs_in(&PROPORTIONAL, "fi", "en-US"), 1);
+        assert_eq!(glyphs_in(&PROPORTIONAL, "ffi", "en-US"), 1);
+    }
+
+    #[test]
+    fn a_monospaced_font_keeps_a_column_for_each_letter() {
+        // The same font with every character as wide as the next.
+        let monospaced = PROPORTIONAL.map(|(c, _)| (c, 'a'));
+        for text in ["ff", "fi", "fl", "ffi", "ffl"] {
+            assert_eq!(glyphs_in(&monospaced, text, "en-US"), text.len(), "{text}");
+            assert_eq!(glyphs_in(&PROPORTIONAL, text, "en-US"), 1, "{text}");
+        }
     }
 
     #[test]
