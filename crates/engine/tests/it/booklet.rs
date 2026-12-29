@@ -398,6 +398,20 @@ fn options_that_dont_apply_are_refused_or_said_to_be_ignored() {
             let stored = plan(&mut s, json!({"useDocumentSettings": true, "print": print}));
             assert_eq!(codes(&stored), ["optionIgnored"], "{mode} {print}");
             assert!(stored["conflicts"][0]["message"].as_str().unwrap().contains("colorMode"));
+            // The mode the booklet leaves out is no conversion beside a destination of its own.
+            let output = json!({"destination": designcraft_engine::cmd::DOCUMENT_CMYK});
+            let given = plan(&mut s, json!({"useDocumentSettings": true, "print": print, "output": output}));
+            assert_eq!(codes(&given), ["optionIgnored", "optionIgnored"], "{mode} {print}: {given}");
         }
     }
+}
+
+/// The plan refuses what the job would, also a parameter only the job reads.
+#[test]
+fn the_plan_and_the_job_refuse_the_same_dry_run() {
+    let mut s = document(4, json!({}));
+    let params = json!({"print": true, "dryRun": "true"});
+    let planned = s.execute("file.bookletPlan", &params).expect_err("refused").to_string();
+    assert!(planned.contains("dryRun") && refusal(&mut s, params).contains("dryRun"), "{planned}");
+    assert!(codes(&plan(&mut s, json!({"print": true, "dryRun": true}))).iter().all(|code| *code != "noPages"));
 }

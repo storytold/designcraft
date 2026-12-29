@@ -56,12 +56,13 @@ fn params(d: &Dialog, p: &mut Value) {
     }
 }
 
-/// Puts the choice `value` of the option `keyword` into the draft; the queue's default takes the option out of the job.
+/// Puts the choice `value` of the option `keyword` into the draft; the queue's default or null takes the option out of
+/// the job.
 #[cfg(unix)]
 pub(super) fn set_option(d: &mut Dialog, keyword: &str, value: &Value) {
     let default = d.print_queue.options().iter().find(|option| option.key == keyword).map(default_choice).unwrap_or_default();
     let mut options = d.fields.get(FIELD).and_then(Value::as_object).cloned().unwrap_or_default();
-    if value.as_str() == Some(default.as_str()) {
+    if value.is_null() || value.as_str() == Some(default.as_str()) {
         options.remove(keyword);
     } else {
         options.insert(keyword.to_owned(), value.clone());

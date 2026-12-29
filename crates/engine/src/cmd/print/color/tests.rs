@@ -190,8 +190,8 @@ fn rule(stored: &Choice, given: &Choice) -> Option<(String, String, String)> {
 }
 
 /// `colorMode`, `grayscale` and `output`'s conversion are one choice. Every way a job can give it over every way it can be
-/// stored: for printing against [`rule`], for a booklet that refuses what printing refuses, and for Export PDF, which has
-/// no colour mode and keeps its own `output` whatever print keys stand beside it.
+/// stored: for printing against [`rule`], for a booklet, which no stored one stops, and for Export PDF, which has no
+/// colour mode and keeps its own `output` whatever print keys stand beside it.
 #[test]
 fn a_jobs_own_choice_wins_over_the_stored_one() {
     let some = |values: &[Value]| -> Vec<Option<Value>> { std::iter::once(None).chain(values.iter().cloned().map(Some)).collect() };
@@ -226,15 +226,8 @@ fn a_jobs_own_choice_wins_over_the_stored_one() {
             let printed = effective_params(&s, "file.print", OutputKind::Print, &over(given)).ok().and_then(|p| job(&p));
             assert_eq!(printed, expected, "{given:?} over {stored:?}");
             if given.mode.is_none() && given.grayscale.is_none() {
-                match (s.execute("file.bookletPlan", &over(given)), expected) {
-                    (Ok(_), Some(_)) => {}
-                    (Err(e), None) => {
-                        let e = e.to_string();
-                        assert!(e.contains("`output.destination`") && e.contains("`colorMode`"), "both keys are named: {e}");
-                        assert!(!e.contains("colorManagement"), "a booklet takes no printer profile: {e}");
-                    }
-                    (booklet, _) => panic!("a booklet with {given:?} over {stored:?}: {booklet:?}"),
-                }
+                let booklet = s.execute("file.bookletPlan", &over(given));
+                assert!(booklet.is_ok(), "a booklet with {given:?} over {stored:?}: {booklet:?}");
             }
         }
     }
@@ -345,7 +338,8 @@ fn labels_and_warnings_say_what_the_file_holds() {
             // A booklet takes no mode that converts and no handling: it leaves the stored ones out.
             if given.mode.is_none() && given.handling.is_none() {
                 p["print"] = json!(true);
-                let own = |c: &Choice| Choice { handling: None, ..c.clone() };
+                let kept = |mode: &Value| mode != "rgb" && mode != "cmyk";
+                let own = |c: &Choice| Choice { handling: None, mode: c.mode.clone().filter(kept), ..c.clone() };
                 let converts = |mode: &str, conversion: &str| mode == "gray" || (mode == "unchanged" && conversion == "destination");
                 let expected = rule(&own(stored), &own(given)).map(|(mode, conversion, _)| converts(&mode, &conversion));
                 let plan = s.execute("file.bookletPlan", &p).ok();

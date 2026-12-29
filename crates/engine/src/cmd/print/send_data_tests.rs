@@ -569,3 +569,23 @@ fn the_summary_says_what_send_data_leaves_out() {
         assert!(says.map_or(warnings == "[]", |says| warnings.contains(says)), "{send}: {warnings}");
     }
 }
+
+/// Two-sided jobs in groups keep both sides of a sheet in one job, and the Summary says how many pages that leaves.
+#[test]
+fn two_sided_page_groups_end_with_a_sheets_back() {
+    let mut s = session(6);
+    let mut jobs = |duplex: &str, limit: u32| {
+        let params = json!({"pagesPerJob": limit, "duplex": duplex});
+        let lengths: Vec<usize> =
+            printed(&mut s, params.clone()).0.iter().map(|pdf| designcraft_render::PrintPages::open(pdf).unwrap().sizes().len()).collect();
+        let summary = s.execute("file.printSummary", &params).unwrap();
+        let mut lines = summary["groups"].as_array().unwrap().iter().flat_map(|group| group["lines"].as_array().unwrap());
+        (lengths, lines.find(|line| line["key"] == "pagesPerJob").unwrap()["value"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(jobs("off", 3), (vec![3, 3], "3".to_owned()));
+    for duplex in ["longEdge", "shortEdge"] {
+        assert_eq!(jobs(duplex, 3), (vec![2, 2, 2], "2".to_owned()), "{duplex}");
+        assert_eq!(jobs(duplex, 1), (vec![2, 2, 2], "2".to_owned()), "{duplex}");
+        assert_eq!(jobs(duplex, 5), (vec![4, 2], "4".to_owned()), "{duplex}");
+    }
+}

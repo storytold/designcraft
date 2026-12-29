@@ -340,6 +340,9 @@ fn story_overrides(
 
 const MAX_OVERRIDE_DEPTH: usize = 64;
 
+/// The resolution PDF/X-1a is flattened at when `flatten` asks for none.
+pub(crate) const X1A_FLATTEN_PPI: f64 = 300.0;
+
 /// The print PDF of `opts`' pages: the transparency flattener with the settings `flatten_with`
 /// (if any), placed PDFs with hidden layers and soft effects as images, the PDF boxes of placed
 /// graphics, the PDF itself and its transparency blend space. Export PDF and File › Print add
@@ -351,9 +354,8 @@ pub(crate) fn print_pdf(
     flatten_with: Option<&FlattenerSettings>,
 ) -> Result<designcraft_pdf::ExportReport> {
     // Before anything is rendered: text in a flattened region or an effects image is black too.
-    if let Some(black) = opts.text_black {
-        let (doc, cache) = designcraft_pdf::text_as_black(d, cache, black);
-        return print_pdf(&doc, &cache, &PdfOptions { text_black: None, ..opts.clone() }, flatten_with);
+    if let Some((doc, cache, opts)) = designcraft_pdf::text_as_black(d, cache, opts) {
+        return print_pdf(&doc, &cache, &opts, flatten_with);
     }
     // Before the passes below draw any graphic into an image.
     let placeholders = opts.placeholder_graphics.then(|| d.with_placeholder_graphics());
@@ -363,7 +365,7 @@ pub(crate) fn print_pdf(
     let ppi = flatten_with.map(crate::flattener::renderer_ppi);
     let mut opts = opts.clone();
     if x1a {
-        opts.flatten_dpi = ppi.unwrap_or(300.0) as f32;
+        opts.flatten_dpi = ppi.unwrap_or(X1A_FLATTEN_PPI) as f32;
     }
     let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
     let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
@@ -469,6 +471,10 @@ pub(crate) fn pdf_report_with(
     let flatten_with = flatten_settings(s, "file.exportPdf", p)?;
     let (cat, dest) = view_options("file.exportPdf", p)?;
     let mut r = print_pdf(doc, cache, &opts, flatten_with.as_ref())?;
+    if let Some(unapplied) = crate::flattener::unapplied(p.get("flatten")) {
+        r.of_settings.push(unapplied.into());
+        r.warnings.push(unapplied.into());
+    }
     let spreads = designcraft_pdf::sheet_spreads(doc, &opts);
     let mut cat = cat;
     if let Some(dest) = dest

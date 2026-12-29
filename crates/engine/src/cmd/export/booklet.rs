@@ -170,6 +170,8 @@ fn request(s: &Session, p: &Value) -> Result<Request> {
         pdf,
     };
     let order = PageOrder::parse(ID, p, false)?;
+    // Read where the job is sent; checked here for the plan too.
+    bool_opt(ID, p, "dryRun", false)?;
     Ok(Request { opts, order, print, notes, params })
 }
 

@@ -112,6 +112,16 @@ impl Standard {
         }
     }
 
+    /// Its name in the export settings, the first that [`Self::parse`] reads.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::PdfX4 => "x4",
+            Self::PdfX1a => "x1a",
+            Self::PdfA2b => "a2b",
+        }
+    }
+
     /// PDF/X: a CMYK output intent, trim boxes, no interpolation.
     pub fn is_pdfx(self) -> bool {
         matches!(self, Self::PdfX4 | Self::PdfX1a)
@@ -268,6 +278,8 @@ pub struct PdfOptions {
     /// [`text_as_black`] for the text this leaves alone), written as it is, without the Output
     /// conversion. `None` keeps the text's colours.
     pub text_black: Option<designcraft_color::Color>,
+    /// The swatch [`text_as_black`] drew the text of its copy in; no other code sets it.
+    pub text_black_swatch: Option<String>,
     /// Flate-compress content streams.
     pub compress: bool,
     /// Title for the metadata; `None` = the document title.
@@ -292,10 +304,12 @@ pub struct PdfOptions {
 impl PdfOptions {
     /// The compression an image of an asset with `role` takes.
     pub(crate) fn compression_of(&self, role: designcraft_doc::AssetRole) -> &CompressionSettings {
-        match role {
-            designcraft_doc::AssetRole::Rendered => &self.compression,
-            _ => self.placed_compression.as_ref().unwrap_or(&self.compression),
-        }
+        self.placed_compression.as_ref().filter(|_| self.compresses_as_placed(role)).unwrap_or(&self.compression)
+    }
+
+    /// Whether [`Self::placed_compression`] is what an image of an asset with `role` takes.
+    pub(crate) fn compresses_as_placed(&self, role: designcraft_doc::AssetRole) -> bool {
+        self.placed_compression.is_some() && role != designcraft_doc::AssetRole::Rendered
     }
 }
 
@@ -324,6 +338,7 @@ impl Default for PdfOptions {
             font_subset_percent: 100.0,
             output: OutputSettings::default(),
             text_black: None,
+            text_black_swatch: None,
             compress: true,
             title: None,
             author: None,

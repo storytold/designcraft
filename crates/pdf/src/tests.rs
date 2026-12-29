@@ -3443,6 +3443,25 @@ fn a_fill_level_gets_its_own_group_and_the_stroke_stays_opaque() {
     assert!(!strokes.is_empty() && strokes.iter().all(|a| *a > 0.999), "the stroke stays opaque: {ops:?}");
 }
 
+/// A document's own swatch can have the name Text As Black would give its own: art and text in it print as in a swatch of
+/// any other name.
+#[test]
+fn text_black_spares_a_swatch_of_its_name() {
+    let export = |name: &str, black: bool| {
+        let mut d = doc_with_text("Link");
+        d.swatches.push(Swatch::color(name, Color::rgb(0.1, 0.2, 0.9)));
+        for style in &mut d.styles_mut().paragraph {
+            style.chars.fill = Some(name.into());
+        }
+        add_box(&mut d, Rect::new(36.0, 400.0, 136.0, 500.0), name);
+        let text_black = black.then_some(Color::cmyk(0.0, 0.0, 0.0, 1.0));
+        uncompressed(&d, PdfOptions { text_black, created: Some(0), ..Default::default() })
+    };
+    let own = export("\u{1}Text As Black", true);
+    assert_eq!(own, export("Blue", true));
+    assert_ne!(own, export("Blue", false), "the text turns black");
+}
+
 /// Text As Black draws coloured and gradient text in black, and leaves [Paper] text, white text
 /// and everything that isn't text.
 #[test]

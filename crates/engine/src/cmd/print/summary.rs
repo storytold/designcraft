@@ -6,7 +6,7 @@
 
 use designcraft_doc::{Document, FlattenerSettings, OutputKind};
 use designcraft_geom::format_measure;
-use designcraft_pdf::PdfOptions;
+use designcraft_pdf::{PdfOptions, Standard};
 use serde_json::{Value, json};
 
 use super::color::{ColorMode, ColorPlan, Handling, PageColors, Pictures};
@@ -107,7 +107,7 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
     let order = PageOrder::parse("file.print", p, opts.spreads)?;
     let job = build_job("file.print", p, doc.title.clone(), craft_print::backend())?;
     let (mut pages, mut sheets) = (Vec::new(), 0);
-    run::check(p, &job)?;
+    groups::check("file.print", p, &job)?;
     let jobs = run::visible_jobs(doc, p, &opts, &order)?.0;
     // The checks each job's PDF makes, under the id it makes them.
     export::check_pdf_options(s, "file.exportPdf", &applied, page_count)?;
@@ -195,11 +195,11 @@ fn bleed_value(cx: &SummaryCx<'_>) -> String {
 }
 
 fn lines_output(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
-    let standard = match str_param(cx.params, "standard") {
-        Some("x1a") => "PDF/X-1a:2003",
-        Some("x4") => "PDF/X-4",
-        Some("a2b") => "PDF/A-2b",
-        _ => "None",
+    let standard = match cx.opts.standard {
+        Standard::PdfX1a => "PDF/X-1a:2003",
+        Standard::PdfX4 => "PDF/X-4",
+        Standard::PdfA2b => "PDF/A-2b",
+        Standard::None => "None",
     };
     let color = match cx.colors.mode {
         ColorMode::Unchanged => match (cx.colors.sent.pictures, &cx.colors.sent.pages) {
@@ -270,6 +270,8 @@ fn lines_advanced(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
     }
     let flatten = |value: &str| Line::new("flatten", FLATTENER, value);
     lines.push(match cx.flatten {
+        // PDF/X-1a has no transparency: its pages are flattened all the same.
+        None if cx.opts.standard == Standard::PdfX1a => flatten(&format!("{} ppi", export::X1A_FLATTEN_PPI)),
         None => flatten("None"),
         // The built-in presets are named in brackets; the dialog names them without.
         Some((name, _)) if name.starts_with('[') => flatten(name.trim_matches(['[', ']'])),
@@ -281,6 +283,7 @@ fn lines_advanced(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
         lines.push(Line::new("driverOptions", "Printer options changed", changed.to_string()));
     }
     if let Some(pages) = groups::pages_per_job("file.print", cx.params)? {
+        let pages = groups::most_pages(pages, groups::two_sided(cx.job), cx.opts.spreads);
         lines.push(Line::new("pagesPerJob", "Pages in each job", pages.to_string()));
     }
     Ok(lines)
@@ -299,6 +302,7 @@ fn warnings(cx: &SummaryCx<'_>) -> Vec<&'static str> {
     {
         out.push("The pages differ in size; the printer's scaling is applied to each");
     }
+    out.extend(crate::flattener::unapplied(cx.params.get("flatten")));
     out.extend(SendData::parse("file.print", cx.params).ok().and_then(SendData::warning));
     if let Ok(Some(dpi)) = bitmap::resolution("file.print", cx.params)
         && bitmap::printer_resolution(cx.job).is_some_and(|printer| printer < dpi)

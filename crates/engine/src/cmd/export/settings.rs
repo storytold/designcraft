@@ -143,9 +143,8 @@ pub fn from_params(s: &Session, kind: OutputKind, id: &str, v: &Value, unknown: 
     if kind == OutputKind::Print {
         let spreads = obj.get("spreads").and_then(Value::as_bool).unwrap_or(false);
         crate::cmd::print::PageOrder::parse(id, &obj, spreads)?;
-        crate::cmd::print::bitmap::resolution(id, &obj)?;
-        crate::cmd::print::groups::pages_per_job(id, &obj)?;
-        crate::cmd::print::build_job(id, &obj, String::new(), None)?;
+        let job = crate::cmd::print::build_job(id, &obj, String::new(), None)?;
+        crate::cmd::print::groups::check(id, &obj, &job)?;
     }
     Ok(OutputParams(m))
 }

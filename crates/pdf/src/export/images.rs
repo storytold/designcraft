@@ -68,8 +68,9 @@ pub(super) const UNCONVERTED_VECTORS_WARNING: &str =
 
 /// A conversion's identity: the bytes converted, the placed width (as `f64` bits) Compression
 /// sized it for, so an image downsampled for a small placement is never reused for a larger one,
-/// and its Image Color Settings ([`ImageColour::key`], 0 for the file as stored).
-pub(super) type ImageContentKey = (Arc<Vec<u8>>, Option<u64>, u64);
+/// its Image Color Settings ([`ImageColour::key`], 0 for the file as stored) and which of the job's
+/// two compressions it takes ([`PdfOptions::compresses_as_placed`]).
+pub(super) type ImageContentKey = (Arc<Vec<u8>>, Option<u64>, u64, bool);
 
 #[cfg(not(test))]
 pub(super) type ImageContentCache = HashMap<ImageContentKey, ConvertedImage>;

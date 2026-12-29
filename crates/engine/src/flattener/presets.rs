@@ -58,6 +58,24 @@ pub fn resolve(_s: &Session, cmd: &str, value: Option<&Value>) -> Result<Option<
     })
 }
 
+/// The job warning for a `flatten` object with settings the flattener doesn't apply.
+const UNAPPLIED: &str = "Of the `flatten` settings only `gradientPpi` changes the output: this version doesn't apply the others.";
+
+/// [`UNAPPLIED`] when `value`, a `flatten` parameter, gives a setting other than the resolution
+/// [`renderer_ppi`](super::renderer_ppi) takes. One that asks for nothing more doesn't count: outlining turned off, or
+/// `lineArtPpi` at that resolution too.
+pub(crate) fn unapplied(value: Option<&Value>) -> Option<&'static str> {
+    let given = value?.as_object()?;
+    let settings: FlattenerSettings = serde_json::from_value(value?.clone()).ok()?;
+    let applied = |(key, v): (&String, &Value)| match key.as_str() {
+        "gradientPpi" => true,
+        "lineArtPpi" => settings.line_art_ppi == settings.gradient_ppi,
+        "outlineText" | "outlineStrokes" => *v == false,
+        _ => false,
+    };
+    (!given.iter().all(applied)).then_some(UNAPPLIED)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

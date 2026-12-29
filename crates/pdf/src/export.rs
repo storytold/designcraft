@@ -102,7 +102,8 @@ pub(crate) struct Exporter<'a> {
     outputs: HashMap<AssetId, Option<Output>>,
     /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
     placed_widths: HashMap<AssetId, f64>,
-    // Immutable export options (including rgb_only) make bytes the complete conversion key.
+    // Immutable export options (including rgb_only) leave the bytes, the size, the colour and the choice of compression as
+    // the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
     #[cfg(test)]

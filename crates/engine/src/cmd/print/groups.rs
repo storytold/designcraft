@@ -31,8 +31,20 @@ pub(crate) fn pages_per_job(id: &str, p: &Value) -> Result<Option<usize>> {
     }
 }
 
+/// Checks the keys of command `id`'s parameters `p` that depend on the rest of `job`, and gives the resolution to print
+/// pages as bitmaps at and the most pages a job may hold, if set.
+pub(crate) fn check(id: &str, p: &Value, job: &craft_print::Job) -> Result<(Option<f64>, Option<usize>)> {
+    let bitmap = bitmap::resolution(id, p)?;
+    if bitmap.is_some() {
+        bitmap::check_mode(id, ColorMode::resolve(id, p)?)?;
+    }
+    let per_job = pages_per_job(id, p)?;
+    check_copies(id, per_job, job)?;
+    Ok((bitmap, per_job))
+}
+
 /// Refuses page groups with copies that must come out as whole sets.
-pub(crate) fn check_copies(id: &str, per_job: Option<usize>, job: &craft_print::Job) -> Result<()> {
+fn check_copies(id: &str, per_job: Option<usize>, job: &craft_print::Job) -> Result<()> {
     if per_job.is_some() && job.copies > 1 && job.collate {
         return Err(bad(id, "`pagesPerJob` can't be combined with several collated copies; the sets would interleave"));
     }
@@ -43,13 +55,21 @@ pub(crate) fn check_copies(id: &str, per_job: Option<usize>, job: &craft_print::
 /// copies and colours, for the Print dialog.
 pub fn check_print_parts(p: &Value) -> Result<()> {
     const ID: &str = "file.print";
-    if bitmap::resolution(ID, p)?.is_some() {
-        bitmap::check_mode(ID, ColorMode::resolve(ID, p)?)?;
-    }
-    check_copies(ID, pages_per_job(ID, p)?, &build_job(ID, p, String::new(), None)?)
+    check(ID, p, &build_job(ID, p, String::new(), None)?).map(drop)
 }
 
-/// The pages of `pages` (0-based, in print order) on each sheet: one, or with `spreads` those of
+/// Whether `job` asks for two pages on each sheet of paper. The printer's own default isn't known.
+pub(super) fn two_sided(job: &craft_print::Job) -> bool {
+    matches!(job.duplex, Some(craft_print::Duplex::LongEdge | craft_print::Duplex::ShortEdge))
+}
+
+/// The most pages a job of a print limited to `limit` holds: single pages printed on both sides stay in pairs. A spread
+/// counts all its pages, so spreads can fill any limit.
+pub(super) fn most_pages(limit: usize, two_sided: bool, spreads: bool) -> usize {
+    if two_sided && !spreads { (limit & !1).max(2) } else { limit }
+}
+
+/// The pages of `pages` (0-based, in print order) on each PDF page: one, or with `spreads` those of
 /// one spread, which prints once, where the first of them comes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn sheets(d: &Document, pages: &[usize], spreads: bool) -> Vec<Vec<usize>> {
@@ -69,8 +89,9 @@ pub(super) fn sheets(d: &Document, pages: &[usize], spreads: bool) -> Vec<Vec<us
 }
 
 /// The jobs that print `pages` with at most `per_job` pages each, in print order, titled after
-/// `title` and the pages they hold; a spread stays whole, also when it alone has more pages. One
-/// job, as given, when all fit.
+/// `title` and the pages they hold; a spread stays whole, and with `two_sided` so do the two pages or
+/// spreads on the sides of one sheet of paper, also when they alone have more pages. One job, as
+/// given, when all fit.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn split(
     d: &Document,
@@ -78,11 +99,14 @@ pub(super) fn split(
     pages: Option<Vec<usize>>,
     per_job: Option<usize>,
     spreads: bool,
+    two_sided: bool,
 ) -> Vec<(String, Option<Vec<usize>>)> {
     let Some(limit) = per_job else { return vec![(title, pages)] };
+    let limit = most_pages(limit, two_sided, spreads);
     let all = pages.clone().unwrap_or_else(|| (0..d.page_count()).collect());
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    for sheet in sheets(d, &all, spreads) {
+    for sides in sheets(d, &all, spreads).chunks(if two_sided { 2 } else { 1 }) {
+        let sheet = sides.concat();
         match groups.last_mut() {
             Some(group) if group.len() + sheet.len() <= limit => group.extend(sheet),
             _ => groups.push(sheet),
@@ -182,10 +206,15 @@ mod tests {
             let forward: Vec<usize> = (0..11).collect();
             for pages in [forward.clone(), forward.iter().rev().copied().collect(), vec![4, 1, 9, 2], vec![7]] {
                 for spreads in [false, true] {
-                    for limit in 1..=12 {
-                        let jobs = split(&d, "T".into(), Some(pages.clone()), Some(limit), spreads);
+                    for (limit, two_sided) in (1..=12).flat_map(|limit| [(limit, false), (limit, true)]) {
+                        let jobs = split(&d, "T".into(), Some(pages.clone()), Some(limit), spreads, two_sided);
                         let sent: Vec<usize> = jobs.iter().flat_map(|(_, group)| group.clone().unwrap()).collect();
-                        let context = format!("{pages:?} spreads {spreads} limit {limit}: {jobs:?}");
+                        let context = format!("{pages:?} spreads {spreads} limit {limit} two-sided {two_sided}: {jobs:?}");
+                        if two_sided {
+                            // Every job but the last ends with the back of a sheet, so no page moves to another side.
+                            let sides = |group: &Option<Vec<usize>>| sheets(&d, group.as_ref().unwrap(), spreads).len();
+                            assert!(jobs.iter().rev().skip(1).all(|(_, group)| sides(group) % 2 == 0), "{context}");
+                        }
                         if spreads {
                             // A spread is on one sheet, so in one job, and all pages are sent.
                             let (mut sorted, mut want) = (sent.clone(), pages.clone());
@@ -198,8 +227,9 @@ mod tests {
                             }
                         } else {
                             assert_eq!(sent, pages, "{context}");
-                            assert!(jobs.iter().all(|(_, group)| group.as_ref().unwrap().len() <= limit), "{context}");
-                            assert_eq!(jobs.len(), pages.len().div_ceil(limit), "{context}");
+                            let most = if two_sided { (limit - limit % 2).max(2) } else { limit };
+                            assert!(jobs.iter().all(|(_, group)| group.as_ref().unwrap().len() <= most), "{context}");
+                            assert_eq!(jobs.len(), pages.len().div_ceil(most), "{context}");
                         }
                         let titles: std::collections::HashSet<_> = jobs.iter().map(|(title, _)| title).collect();
                         assert_eq!(titles.len(), jobs.len(), "each job can be told apart: {context}");

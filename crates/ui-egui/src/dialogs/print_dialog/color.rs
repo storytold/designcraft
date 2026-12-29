@@ -10,7 +10,7 @@ use craft_ui::patterns::form_dialogs::{Param, ParamKind};
 use craft_ui::runtime::env::Label;
 use designcraft_color::cms::{self, ProfileKind};
 use designcraft_engine::cmd::{
-    DOCUMENT_CMYK, PRINT_DOUBLE_CONVERSION, PrintPageColors, PrintPictures, PrintSentColors, check_print_colors, print_sent_colors,
+    DOCUMENT_CMYK, PRINT_DOUBLE_CONVERSION, PdfStandard, PrintPageColors, PrintPictures, PrintSentColors, check_print_colors, print_sent_colors,
 };
 use serde_json::{Map, Value, json};
 
@@ -57,10 +57,10 @@ pub(super) fn adopt_grayscale(d: &mut Dialog) {
 
 /// The mode the PDF standard rules out, with the reason as the pane says it.
 fn ruled_out(d: &Dialog) -> Option<(&'static str, &'static str)> {
-    match d.s("standard").as_str() {
-        "a2b" => Some(("cmyk", "Composite CMYK is unavailable: PDF/A files are RGB.")),
-        "x4" | "x1a" => Some(("rgb", "Composite RGB is unavailable: PDF/X files are CMYK.")),
-        _ => None,
+    match PdfStandard::parse(&d.s("standard"))? {
+        PdfStandard::PdfA2b => Some(("cmyk", "Composite CMYK is unavailable: PDF/A files are RGB.")),
+        PdfStandard::PdfX4 | PdfStandard::PdfX1a => Some(("rgb", "Composite RGB is unavailable: PDF/X files are CMYK.")),
+        PdfStandard::None => None,
     }
 }
 

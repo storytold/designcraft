@@ -474,7 +474,7 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
 fn set_dialog_field(app: &mut DesignApp, p: &Value) -> Outcome {
     let Some(d) = app.ui.dialog.as_mut() else { return err("no dialog open") };
     let Some(field) = p.get("field").and_then(Value::as_str) else { return err("missing `field`") };
-    if let Some(why) = crate::dialogs::print_dialog::note_refusal(&d.id, [field]) {
+    if let Some(why) = crate::dialogs::print_dialog::field_refusal(&d.id, [field]) {
         return err(why);
     }
     if d.set_field(field, p.get("value").cloned().unwrap_or(Value::Null)) {
@@ -671,7 +671,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         "ui.dialog.open" => {
             let Some(id) = s("id") else { return err("missing `id`") };
             if let Some(why) =
-                crate::dialogs::print_dialog::note_refusal(id, p.get("fields").and_then(Value::as_object).into_iter().flat_map(|f| f.keys()))
+                crate::dialogs::print_dialog::field_refusal(id, p.get("fields").and_then(Value::as_object).into_iter().flat_map(|f| f.keys()))
             {
                 return err(why);
             }
@@ -885,6 +885,26 @@ mod automation_contract_tests {
         assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], true);
         let kept = app.run("document.outputSettings", json!({"kind": "print"})).unwrap();
         assert_eq!((&kept["settings"]["copies"], &kept["settings"]["scaling"]), (&json!(6), &json!("exact")));
+    }
+
+    /// A printer option given by the key of its row prints like one given in `driverOptions`, and null takes it out.
+    #[test]
+    fn a_printer_option_is_set_by_its_rows_key() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let (row, whole) = (json!({"driverOptions.OutputMode": "Photo"}), json!({"driverOptions": {"OutputMode": "Photo"}}));
+        let sent = |app: &DesignApp| crate::dialogs::print_dialog::print_params(app.ui.dialog.as_ref().unwrap()).get("driverOptions").cloned();
+        let opened = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "print", "fields": row}));
+        assert_eq!(opened["ok"], cfg!(unix), "only CUPS printers have options: {opened}");
+        if cfg!(unix) {
+            assert_eq!(sent(&app), Some(whole["driverOptions"].clone()));
+        }
+        call(&mut app, &ctx, "ui.dialog.open", json!({"id": "print"}));
+        let set = call(&mut app, &ctx, "ui.dialog.set", json!({"field": "driverOptions.OutputMode", "value": "Photo"}));
+        assert_eq!(set["ok"], cfg!(unix), "{set}");
+        assert_eq!(sent(&app), cfg!(unix).then(|| whole["driverOptions"].clone()));
+        call(&mut app, &ctx, "ui.dialog.set", json!({"field": "driverOptions.OutputMode", "value": null}));
+        assert_eq!(sent(&app), None);
     }
 
     /// The Print draft's own notes say which document it belongs to and what stays stored: a client can't set them.

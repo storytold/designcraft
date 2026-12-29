@@ -1,6 +1,7 @@
 //! Print › Output: the colours the pages print in and the PDF standard.
 
 use craft_ui::patterns::form_dialogs::{Param, ParamKind};
+use designcraft_engine::cmd::PdfStandard;
 use serde_json::{Value, json};
 
 use super::host::choice;
@@ -27,11 +28,16 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
 
 fn seed(d: &mut Dialog, p: &Value) {
     color::output_seed(d, p);
-    // Every value but a name prints without a standard.
     if let Some(standard) = p.get("standard").filter(|v| !v.is_null()) {
-        let name = standard.as_str().filter(|name| !name.trim().is_empty()).unwrap_or("none");
-        d.fields.insert("standard".into(), json!(name));
+        d.fields.insert("standard".into(), standard_choice(standard));
     }
+}
+
+/// The row's choice for the setting `standard`, which can name one in several ways; a name no standard has stays. Every
+/// value but a name prints without a standard.
+pub(super) fn standard_choice(standard: &Value) -> Value {
+    let Some(name) = standard.as_str() else { return json!(PdfStandard::None.id()) };
+    PdfStandard::parse(name).map_or_else(|| standard.clone(), |standard| json!(standard.id()))
 }
 
 fn params(d: &Dialog, p: &mut Value) {

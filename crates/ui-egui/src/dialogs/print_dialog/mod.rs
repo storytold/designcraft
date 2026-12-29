@@ -45,7 +45,7 @@ const DOCUMENT: &str = "doc";
 const PRINTER_CHOSEN: &str = "printerChosen";
 
 /// The draft's own notes. The control channel reads them and is refused when it sets one: see
-/// [`note_refusal`].
+/// [`field_refusal`].
 const BOOKKEEPING: [&str; 4] = [DOCUMENT, PRINTER_CHOSEN, CARRIED, settings::OPENED];
 
 /// Whether the draft field `key` is a note of the dialog itself, no setting.
@@ -53,10 +53,19 @@ fn is_note(key: &str) -> bool {
     BOOKKEEPING.contains(&key)
 }
 
-/// Why the control channel can't set `fields` in the dialog `id`: one of them is a note of this dialog.
-pub(crate) fn note_refusal(id: &str, fields: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
-    let note = fields.into_iter().find(|field| id == ID && is_note(field.as_ref()))?;
-    Some(format!("`{}` is the dialog's own note and can't be set", note.as_ref()))
+/// Why the control channel can't set `fields` in the dialog `id`: one of them is a note of this dialog, or the row of a
+/// printer option where no printer has any.
+pub(crate) fn field_refusal(id: &str, fields: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
+    fields.into_iter().filter(|_| id == ID).find_map(|field| {
+        let field = field.as_ref();
+        if is_note(field) {
+            Some(format!("`{field}` is the dialog's own note and can't be set"))
+        } else if cfg!(not(unix)) && advanced::keyword_of(field).is_some() {
+            Some(format!("`{field}` can't be set: only CUPS printers have options"))
+        } else {
+            None
+        }
+    })
 }
 
 /// One section of the dialog. Its fields in the draft have the names of its rows' keys; no other
@@ -179,15 +188,25 @@ pub(crate) fn draft(app: &mut DesignApp, given: Value) -> Dialog {
             give(&mut d, key, value);
         }
     }
+    let (options, given): (Map<String, Value>, Map<String, Value>) = given.into_iter().partition(|(key, _)| advanced::keyword_of(key).is_some());
     d.fields.extend(given);
+    // Over `driverOptions`, which has them all.
+    for (key, value) in options {
+        give(&mut d, &key, value);
+    }
     d
 }
 
 /// Puts the field `key` a client gives into the draft; as in `file.print`, null leaves the setting out. It counts over
 /// what the document stores, also where the stored setting is in other fields: `marks` for the three marks, `grayscale`
 /// for the color mode, and odd or even pages, which stored spreads have none of. `marks` and `sequence` leave a mark or
-/// spreads that were given or edited themselves, also where that is the stored value.
+/// spreads that were given or edited themselves, also where that is the stored value. A printer option's row key sets
+/// that option.
 pub(super) fn give(d: &mut Dialog, key: &str, value: Value) {
+    if let Some(keyword) = advanced::keyword_of(key) {
+        advanced::set_option(d, keyword, &value);
+        return;
+    }
     claim(d, key);
     // The draft has no `grayscale` to take away, only the color mode it stands for.
     let value = if key == "grayscale" && value.is_null() { json!(false) } else { value };

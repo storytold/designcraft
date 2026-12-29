@@ -8,9 +8,9 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::graphics::{Fonts, SendData};
+use super::{PageOrder, build_job, color, groups};
 #[cfg(not(target_arch = "wasm32"))]
-use super::grayscale;
-use super::{PageOrder, bitmap, build_job, color, groups};
+use super::{bitmap, grayscale};
 use crate::cmd::{bad, export, export_batch};
 use crate::{Result, Session};
 
@@ -23,24 +23,12 @@ pub(super) fn print(s: &mut Session, p: &Value) -> Result<Value> {
         let opts = export::options(p, d.page_count())?;
         let order = PageOrder::parse("file.print", p, opts.spreads)?;
         let job = build_job("file.print", p, String::new(), craft_print::backend())?;
-        check(p, &job)?;
+        groups::check("file.print", p, &job)?;
         visible_jobs(d, p, &opts, &order)?;
         Err(bad("file.print", "printing isn't available on the web: export a PDF and print it"))
     }
     #[cfg(not(target_arch = "wasm32"))]
     print_with(s, p, craft_print::submit)
-}
-
-/// Checks the keys that depend on the rest of `job`, and gives the resolution to print pages as
-/// bitmaps at and the most pages a job may hold, if set.
-pub(super) fn check(p: &Value, job: &craft_print::Job) -> Result<(Option<f64>, Option<usize>)> {
-    let bitmap = bitmap::resolution("file.print", p)?;
-    if bitmap.is_some() {
-        bitmap::check_mode("file.print", color::ColorMode::resolve("file.print", p)?)?;
-    }
-    let per_job = groups::pages_per_job("file.print", p)?;
-    groups::check_copies("file.print", per_job, job)?;
-    Ok((bitmap, per_job))
 }
 
 #[cfg(windows)]
@@ -83,7 +71,7 @@ pub(super) fn print_with_backend(
     let order = PageOrder::parse("file.print", p, opts.spreads)?;
     let base_job = build_job("file.print", p, d.title.clone(), backend)?;
     let (send, fonts) = (SendData::parse("file.print", p)?, Fonts::parse("file.print", p)?);
-    let (bitmap, per_job) = check(p, &base_job)?;
+    let (bitmap, per_job) = groups::check("file.print", p, &base_job)?;
     #[cfg(unix)]
     if let Some((_, requested)) = base_job.options.iter().find(|(key, _)| key == "media")
         && let Some(printer) = &base_job.printer
@@ -98,7 +86,8 @@ pub(super) fn print_with_backend(
     };
     // In groups of `pagesPerJob`.
     let (jobs, skipped_hidden) = visible_jobs(d, p, &opts, &order)?;
-    let mut parts: Vec<_> = jobs.into_iter().flat_map(|(title, pages)| groups::split(d, title, pages, per_job, opts.spreads)).collect();
+    let two_sided = groups::two_sided(&base_job);
+    let mut parts: Vec<_> = jobs.into_iter().flat_map(|(title, pages)| groups::split(d, title, pages, per_job, opts.spreads, two_sided)).collect();
     groups::tell_apart(&mut parts);
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let mut out = Value::Null;

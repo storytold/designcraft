@@ -40,9 +40,9 @@ pub(crate) enum ColorMode {
     Unchanged,
     /// Grey pages.
     Gray,
-    /// Every colour as sRGB.
+    /// Every colour but those in placed PDFs and SVGs as sRGB.
     Rgb,
-    /// Every colour as CMYK in the printer profile.
+    /// Every colour but those in placed PDFs and SVGs as CMYK in the printer profile.
     Cmyk,
 }
 
@@ -304,9 +304,7 @@ impl Conversion {
 
 /// The refusal of a job that says twice what its colours convert into.
 fn two_conversions(id: &str, mode: ColorMode) -> EngineError {
-    let instead = if id == "file.printBooklet" {
-        "give `output.conversion`, which replaces the stored mode"
-    } else if mode == ColorMode::Cmyk {
+    let instead = if mode == ColorMode::Cmyk {
         "choose the profile with `colorManagement.profile`, or give `output.conversion` without the mode"
     } else {
         "give `output.conversion` without the mode to convert into another profile"
@@ -376,7 +374,7 @@ pub(crate) fn without_blank_destination(given: &Map<String, Value>) -> Map<Strin
 /// - `grayscale: true` replaces the stored mode, `grayscale: false` only takes grey away;
 /// - a given `output.conversion`, without a mode beside it, replaces a stored converting mode. A given
 ///   `output.destination` doesn't choose a conversion: alone over a stored converting mode it is
-///   refused.
+///   refused, but not for a booklet, which leaves that mode out.
 ///
 /// A printer profile belongs to the mode it was stored with, and with `handling: "printer"` given the
 /// stored profile and preserve choices don't apply. Keys of `given` that disagree with each other stay
@@ -391,7 +389,7 @@ pub(crate) fn settle_stored(id: &str, base: &mut Map<String, Value>, given: &Map
     {
         if output.given {
             base.remove("colorMode");
-        } else if output.destination {
+        } else if output.destination && id != "file.printBooklet" {
             return Err(two_conversions(id, mode));
         }
     }

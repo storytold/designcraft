@@ -149,16 +149,16 @@ fn is_blank(value: &Value) -> bool {
     value.as_str().is_some_and(|text| text.trim().is_empty())
 }
 
-/// `value` of the setting `key` as the dialog writes it: without null members, those that `marks` or
-/// `colorManagement` leaves out at their defaults, no conversion named by a word for none, and no profile that is the
-/// color mode's default.
+/// `value` of the setting `key` as the dialog writes it: without null members, those that `marks` or `colorManagement`
+/// leaves out at their defaults, a standard as its row names it, no conversion named by a word for none, and no profile
+/// that is the color mode's default.
 /// Members this build doesn't know stay.
 fn in_full(key: &str, value: &Value) -> Value {
     let mut full = match key {
         "marks" => json!({"crop": false, "bleed": false, "pageInfo": false, "weight": 0.25, "offset": 6.0}),
         "colorManagement" => json!({"handling": "app", "preserveRgb": false, "preserveCmyk": false}),
         "output" => json!({}),
-        "standard" if *value == json!(false) => return json!("none"),
+        "standard" if value.is_string() || *value == json!(false) => return super::output::standard_choice(value),
         // The command prints one copy.
         "copies" if value.as_f64() == Some(0.0) => return json!(1),
         _ => return without_nulls(value),

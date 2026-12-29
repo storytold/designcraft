@@ -109,6 +109,7 @@ fn separations(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     let mut warnings = sheet.warnings.clone();
+    warnings.extend(crate::flattener::unapplied(p.get("flatten")).map(String::from));
     let shown = show.map(|names| {
         for name in names.iter().filter(|n| sheet.ink(n).is_none()) {
             warnings.push(format!("this spread prints no `{name}` plate"));

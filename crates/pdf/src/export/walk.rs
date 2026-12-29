@@ -692,7 +692,7 @@ impl Exporter<'_> {
                         }
                         self.tag_story = Some(tfr.story);
                     }
-                    drawn = self.frame_text(s, &cs, ft, text, Some((xf * local, page, tfr.story)));
+                    drawn = self.frame_text(s, &cs, ft, text, xf * local, Some((page, tfr.story)));
                     self.tag_story = outer;
                     self.text_area = outer_area;
                     if local != Affine::IDENTITY {

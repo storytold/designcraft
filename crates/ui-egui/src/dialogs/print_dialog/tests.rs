@@ -1028,6 +1028,18 @@ fn settings_understood_in_part_stay_until_their_control_changes() {
     assert_eq!(kept["bleed"], later["bleed"]);
 }
 
+/// A standard stored by another of its names is the row's choice, and stays as it is stored.
+#[test]
+fn a_standard_is_shown_whatever_name_it_is_stored_under() {
+    let mut app = kit::app(1, false);
+    app.run("document.outputSettings", json!({"kind": "print", "settings": {"standard": "PDF/X-4"}})).unwrap();
+    crate::dialogs::open_print(&mut app);
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!((d.s("standard").as_str(), d.s(NOTICE).as_str()), ("x4", ""));
+    save(&mut app).unwrap();
+    assert_eq!(stored(&mut app)["standard"], "PDF/X-4");
+}
+
 /// The draft belongs to the document it was opened on: with another one active it neither prints nor stores, shows
 /// nothing of the other one, and works again once its own is back.
 #[test]

@@ -55,13 +55,26 @@ fn settings_the_command_would_refuse_are_not_stored() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 2})).unwrap();
     let before = s.doc().unwrap().doc.clone();
-    for (kind, settings) in
-        [("pdfExport", json!({"pages": "1-2"})), ("pdfExport", json!({"standard": "x9"})), ("print", json!({"sequence": "odd", "spreads": true}))]
-    {
+    for (kind, settings) in [
+        ("pdfExport", json!({"pages": "1-2"})),
+        ("pdfExport", json!({"standard": "x9"})),
+        ("print", json!({"sequence": "odd", "spreads": true})),
+        ("print", json!({"colorMode": "cmyk", "asBitmap": true})),
+        ("print", json!({"copies": 2, "collate": true, "pagesPerJob": 1})),
+    ] {
         let r = s.execute("document.outputSettings", &json!({"kind": kind, "settings": settings}));
         assert!(r.is_err(), "{kind} {settings} is refused");
     }
     assert_eq!(s.doc().unwrap().doc, before, "a refused value leaves the document unchanged");
+    for settings in [
+        json!({"colorMode": "rgb", "asBitmap": true}),
+        json!({"asBitmap": true}),
+        json!({"colorMode": "cmyk", "bitmapResolution": 300}),
+        json!({"copies": 2, "collate": false, "pagesPerJob": 1}),
+    ] {
+        let r = s.execute("document.outputSettings", &json!({"kind": "print", "settings": settings}));
+        assert!(r.is_ok(), "{settings} prints: {r:?}");
+    }
 }
 
 /// A `copies` that isn't a whole number is refused by key and value, when printing and when

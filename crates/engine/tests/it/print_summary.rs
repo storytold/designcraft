@@ -172,3 +172,56 @@ fn names_are_told_from_our_words() {
     assert_eq!(named(&mut s, json!({"printer": "None"})), ("None".to_owned(), true));
     assert!(!named(&mut s, json!({})).1, "our words for no printer");
 }
+
+/// The Summary reads the standard as the job does, whatever name it is stored under, and says what PDF/X-1a is flattened
+/// at when no flattener is chosen.
+#[test]
+fn the_summary_names_the_standard_the_file_has() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    for (standard, name, flattener) in [
+        ("PDF/X-4", "PDF/X-4", "None"),
+        ("pdfx4", "PDF/X-4", "None"),
+        ("PDF/A-2b", "PDF/A-2b", "None"),
+        ("PDF/X-1a:2003", "PDF/X-1a:2003", "300 ppi"),
+        ("x1a", "PDF/X-1a:2003", "300 ppi"),
+        ("none", "None", "None"),
+    ] {
+        let summary = s.execute("file.printSummary", &json!({"standard": standard})).unwrap();
+        assert_eq!(
+            (value(&summary, "output", "standard").as_str(), value(&summary, "advanced", "flatten").as_str()),
+            (name, flattener),
+            "{standard}"
+        );
+    }
+    let summary = s.execute("file.printSummary", &json!({"standard": "x1a", "flatten": "low"})).unwrap();
+    assert_eq!(value(&summary, "advanced", "flatten"), "Low Resolution");
+}
+
+/// Flattener settings that don't change the output are said, by the job, the Summary and Export PDF alike.
+#[test]
+fn flattener_settings_without_effect_are_said() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    for (flatten, said) in [
+        (json!({"lineArtPpi": 1200, "gradientPpi": 72}), true),
+        (json!({"lineArtPpi": 1200}), true),
+        (json!({"rasterVectorBalance": 100}), true),
+        (json!({"outlineText": true}), true),
+        (json!({"outlineStrokes": true}), true),
+        (json!({"clipComplexRegions": false}), true),
+        (json!({"gradientPpi": 72}), false),
+        (json!({"gradientPpi": 300, "lineArtPpi": 300, "outlineText": false}), false),
+        (json!("high"), false),
+        (json!(300), false),
+        (json!(null), false),
+    ] {
+        let params = json!({"flatten": flatten});
+        for (command, params) in
+            [("file.print", json!({"flatten": flatten, "dryRun": true})), ("file.printSummary", params.clone()), ("file.exportPdf", params.clone())]
+        {
+            let warnings = s.execute(command, &params).unwrap()["warnings"].to_string();
+            assert_eq!(warnings.contains("`gradientPpi`"), said, "{command} {params}: {warnings}");
+        }
+    }
+}
