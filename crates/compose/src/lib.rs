@@ -6413,7 +6413,7 @@ fn line_metrics(m: LineMetricsInput<'_, '_>) -> RubyLeading {
             let first_up = align.max(0.0);
             tops.typo_ascent = tops.typo_ascent.max(g.typo_ascent + first_up);
             // The em box sits at the unshifted baseline: a baseline shift moves only the drawn glyphs.
-            tops.em = tops.em.max(em_box_top(&g.face, g.size) + align.max(0.0));
+            tops.em = tops.em.max(g.object_em_top.unwrap_or_else(|| em_box_top(&g.face, g.size)) + first_up);
             lead = lead.max(g.leading);
         }
         // The Cap Height and x Height offsets still rise with a raised run (only the Ascent offset
