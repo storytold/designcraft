@@ -10,8 +10,13 @@ use crate::Session;
 /// boxes 200 × 100 inside them). Page n's left half, out to the bleed, is the n-th of cyan,
 /// magenta and yellow.
 fn three_pages() -> String {
+    three_pages_of(200)
+}
+
+/// [`three_pages`] with pages `width` pt wide.
+fn three_pages_of(width: u32) -> String {
     let mut s = Session::new();
-    s.execute("file.new", &json!({"width": 200, "height": 100, "pages": 3, "facingPages": false, "bleed": 10})).unwrap();
+    s.execute("file.new", &json!({"width": width, "height": 100, "pages": 3, "facingPages": false, "bleed": 10})).unwrap();
     for (spread, swatch) in ["C=100 M=0 Y=0 K=0", "C=0 M=100 Y=0 K=0", "C=0 M=0 Y=100 K=0"].into_iter().enumerate() {
         let id = s.execute("frame.create", &json!({"spread": spread, "rect": [-10, -10, 100, 110]})).unwrap()["id"].clone();
         s.execute("object.fill", &json!({"ids": [id], "swatch": swatch})).unwrap();
@@ -300,6 +305,52 @@ fn an_id_reused_after_undo_is_not_the_loaded_page() {
     assert!(s.doc().unwrap().doc.assets.contains_key(&asset), "the id is taken again");
     assert!(s.execute("place.drop", &json!({"x": 0, "y": 0})).is_err());
     assert!(s.loaded.is_none() && s.queued.is_empty());
+    assert_eq!(s.tool_id(), "selection", "an empty place cursor gives the click back to the Selection tool");
+}
+
+/// The same page of the same file under another crop is another asset, whatever its id.
+#[test]
+fn an_id_reused_for_another_crop_is_not_the_loaded_page() {
+    let pdf = three_pages();
+    let mut s = session(1);
+    // Keeps the file's buffer in the document, so the later placement shares it.
+    place(&mut s, &pdf, json!({"pdfPage": 3, "x": 0, "y": 0})).unwrap();
+    s.doc_mut().unwrap().selection = Default::default();
+    place(&mut s, &pdf, json!({"pdfPages": "1-2", "loadCursor": true, "pdfCrop": "trim"})).unwrap();
+    let asset = s.loaded.as_ref().unwrap().asset;
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.doc_mut().unwrap().selection = Default::default();
+    place(&mut s, &pdf, json!({"pdfPage": 1, "pdfCrop": "crop", "x": 0, "y": 0})).unwrap();
+    let a = s.doc().unwrap().doc.assets.get(&asset).cloned().expect("the id is taken again");
+    assert_eq!((a.page, a.pdf_crop), (0, PdfCrop::Crop));
+    let items = s.doc().unwrap().doc.spreads[0].items.len();
+    assert!(s.execute("place.drop", &json!({"x": 0, "y": 0})).is_err());
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), items, "nothing was placed for the old crop");
+    assert!(s.loaded.is_none() && s.queued.is_empty());
+}
+
+/// Update Link gives a loaded page its file's new bytes: the page stays in the cursor.
+#[test]
+fn pages_loaded_from_a_path_survive_updating_their_link() {
+    let dir = std::env::temp_dir().join(format!("dc-place-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("three.pdf");
+    std::fs::write(&path, crate::cmd::file::base64_decode(&three_pages())).unwrap();
+    let mut s = session(1);
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "pdfPages": "1-2", "loadCursor": true})).unwrap();
+    // The file changes on disk (another page size): Update Link reads it again.
+    std::fs::write(&path, crate::cmd::file::base64_decode(&three_pages_of(300))).unwrap();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 2);
+    assert_eq!(s.loaded.iter().chain(&s.queued).count(), 2, "both pages are still in the cursor");
+    for _ in 0..2 {
+        s.execute("place.drop", &json!({"x": 0, "y": 0})).unwrap();
+    }
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 2, "both pages were placed");
+    assert!(s.loaded.is_none() && s.queued.is_empty());
+    assert_eq!(s.tool_id(), "selection");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -3268,6 +3268,29 @@ fn forwarded_keys_run_shortcuts() {
     assert!(app.session.active().unwrap().doc.item(designcraft_doc::ItemId(frame["id"].as_u64().unwrap())).is_none(), "Delete clears the selection");
 }
 
+/// With the last document closed under a loaded place cursor nothing but the keyboard fallback
+/// can take Escape, so it puts the Selection tool back.
+#[test]
+fn escape_leaves_a_place_cursor_left_with_no_document() {
+    use egui::{Event, Key, Modifiers};
+    let escape = [true, false].map(|pressed| Event::Key {
+        key: Key::Escape,
+        physical_key: Some(Key::Escape),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    app.session.set_tool("placeGun");
+    app.session.close_document(0);
+    assert!(app.session.active().is_none());
+    assert_eq!(app.session.tool_id(), "placeGun");
+    forwarded_shortcuts(&mut app, &ctx, escape.to_vec(), Modifiers::NONE);
+    assert_eq!(app.session.tool_id(), "selection");
+}
+
 #[test]
 fn file_menu_ends_with_quit_but_the_macos_menu_bar_leaves_it_to_the_app_menu() {
     let file = |tree: Vec<(&'static str, Vec<Item>)>| {

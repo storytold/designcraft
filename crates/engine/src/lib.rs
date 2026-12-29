@@ -135,9 +135,43 @@ pub struct LoadedGraphic {
     pub inset: [f64; 4],
     /// The document it was loaded in ([`DocState::uid`]): asset ids mean nothing in another.
     pub doc: u64,
-    /// The asset's file and page when it was loaded: undo can give its id to another.
+    /// What the asset was when it was loaded: undo can give its id to another.
+    identity: AssetIdentity,
+}
+
+/// What makes the asset under an id the one a graphic was loaded with: its file (by address), page,
+/// link, pixel size and the crop of a placed PDF with its box. The same page of the same file
+/// under another crop is another asset.
+#[derive(Clone, Debug)]
+struct AssetIdentity {
     file: std::sync::Weak<Vec<u8>>,
     page: u32,
+    link: Option<String>,
+    pixels: Option<(u32, u32)>,
+    crop: designcraft_doc::PdfCrop,
+    pdf_box: Option<[f64; 4]>,
+}
+
+impl AssetIdentity {
+    fn of(a: &designcraft_doc::Asset) -> Self {
+        AssetIdentity { file: Arc::downgrade(&a.data), page: a.page, link: a.link.clone(), pixels: a.pixels, crop: a.pdf_crop, pdf_box: a.pdf_box }
+    }
+
+    fn matches(&self, a: &designcraft_doc::Asset) -> bool {
+        std::ptr::eq(Arc::as_ptr(&a.data), self.file.as_ptr())
+            && self.page == a.page
+            && self.link == a.link
+            && self.pixels == a.pixels
+            && self.crop == a.pdf_crop
+            && self.pdf_box == a.pdf_box
+    }
+}
+
+impl LoadedGraphic {
+    /// A graphic loaded from `asset` (in the document `doc`, under [`LoadedGraphic::asset`]).
+    pub(crate) fn new(doc: u64, asset: &designcraft_doc::Asset, size: (f64, f64), inset: [f64; 4]) -> Self {
+        LoadedGraphic { asset: asset.id, size, inset, doc, identity: AssetIdentity::of(asset) }
+    }
 }
 
 impl Drop for FontScope {
@@ -532,10 +566,26 @@ impl Session {
     }
 
     /// The asset of loaded graphic `g`, in the document it was loaded in, while that document is
-    /// open and still holds the same file under its id.
+    /// open and still holds the same asset under its id: the same file, page, link, size and crop.
     pub fn loaded_asset(&self, g: &LoadedGraphic) -> Option<&designcraft_doc::Asset> {
         let a = self.docs.iter().find(|d| d.uid == g.doc)?.doc.assets.get(&g.asset)?;
-        (a.page == g.page && std::ptr::eq(Arc::as_ptr(&a.data), g.file.as_ptr())).then_some(a)
+        g.identity.matches(a).then_some(a)
+    }
+
+    /// The graphics in the place cursor take `assets` of the active document as they now are: a
+    /// deliberate replacement (`links.update`, `links.relink`, `links.relinkFolder`) keeps them
+    /// loaded, where an id that undo gave to another asset does not match.
+    pub(crate) fn refresh_loaded(&mut self, assets: &[designcraft_doc::AssetId]) {
+        let Some(st) = self.active.and_then(|i| self.docs.get(i)) else { return };
+        let (uid, doc) = (st.uid, st.doc.clone());
+        for g in self.loaded.iter_mut().chain(self.queued.iter_mut()) {
+            if g.doc == uid
+                && assets.contains(&g.asset)
+                && let Some(a) = doc.assets.get(&g.asset)
+            {
+                g.identity = AssetIdentity::of(a);
+            }
+        }
     }
 
     pub fn active(&self) -> Option<&DocState> {

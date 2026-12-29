@@ -101,6 +101,31 @@ impl DesignApp {
         self.pending_pdf.as_ref().map(|f| f.bytes.as_slice()).or(self.pdf_preview.as_deref().map(Vec::as_slice))
     }
 
+    /// Before a Place PDF dialog on a file chosen by path places it: the file as it is now must be
+    /// the bytes the dialog previewed, since the pages and crop were chosen on those. When it isn't
+    /// (replaced while the dialog was open, or the `path` field was set to another file) the
+    /// preview and page count take the new file, and the message says to check the choices and
+    /// confirm again; a file that can't be read is refused the same way. A dialog with no
+    /// preview has nothing to bind.
+    pub(crate) fn recheck_pdf_preview(&mut self, d: &mut dialogs::Dialog) -> Result<(), String> {
+        let Some(shown) = self.pdf_preview.clone() else { return Ok(()) };
+        let path = d.s("path");
+        let now = match self.services.read.as_mut() {
+            Some(read) => read(&path).map_err(|e| format!("{path}: {e}"))?,
+            None => return Ok(()),
+        };
+        if now == *shown {
+            return Ok(());
+        }
+        let pages = designcraft_render::pdf_page_count(&now).unwrap_or(1);
+        d.fields.insert("pages".into(), json!(pages));
+        if d.s("page").trim().parse::<u64>().ok().is_none_or(|n| n > pages as u64) {
+            d.fields.insert("page".into(), json!("1"));
+        }
+        self.pdf_preview = Some(std::sync::Arc::new(now));
+        Err("The file is not the one previewed: check the pages and choices, then confirm again".into())
+    }
+
     /// Places the delivered PDF with the Place PDF dialog's `options` (the `file.place` PDF
     /// parameters), in the document it was chosen for. A placement the engine refuses leaves the
     /// file pending, so the dialog can be put back to correct the choice.
@@ -886,6 +911,56 @@ pub(crate) mod browser_import_tests {
         app.drain_inbox();
         assert!(app.pdf_import_bytes().is_none());
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// The pages and crop were chosen on the preview of one file: a file replaced since, or a
+    /// `path` set to another, is not placed on them. The dialog comes back with the new file's
+    /// preview, and the next confirmation places that.
+    #[test]
+    fn native_pdf_dialog_refuses_a_file_that_is_not_the_one_previewed() {
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("designcraft-preview-bound-{}-{}", std::process::id(), app.session.doc().unwrap().uid));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.pdf");
+        std::fs::write(&path, pdf()).unwrap();
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(path.to_string_lossy().to_string())));
+        app.services.read = Some(Box::new(|path| std::fs::read(path).map_err(|e| e.to_string())));
+        app.pick_and_open("place").unwrap();
+        app.settle_dialogs();
+        let previewed = pdf().len();
+        assert_eq!(app.pdf_import_bytes().map(<[u8]>::len), Some(previewed));
+        // Another file takes the path while the dialog is open.
+        let other = pdf_pages(2);
+        assert_ne!(other.len(), previewed);
+        std::fs::write(&path, &other).unwrap();
+        app.ui.dialog.as_mut().unwrap().fields.insert("page".into(), json!("3"));
+        assert!(dialogs::confirm(&mut app).is_err());
+        assert!(app.session.doc().unwrap().doc.assets.is_empty(), "nothing is placed on the old choices");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.id, "pdfImport");
+        assert!(!d.s("status").is_empty());
+        assert_eq!(app.pdf_import_bytes(), Some(other.as_slice()), "the preview is of the file now there");
+        // The control channel points the dialog at another file: the same refusal.
+        std::fs::write(&path, pdf()).unwrap();
+        let second = dir.join("b.pdf");
+        std::fs::write(&second, pdf()).unwrap();
+        app.ui.dialog.as_mut().unwrap().fields.insert("path".into(), json!(second.to_string_lossy()));
+        assert!(dialogs::confirm(&mut app).is_err());
+        assert!(app.session.doc().unwrap().doc.assets.is_empty());
+        assert_eq!(app.pdf_import_bytes().map(<[u8]>::len), Some(previewed));
+        assert_eq!(app.ui.dialog.as_ref().unwrap().n("pages"), Some(3.0), "the page count is the new file's");
+        // Confirmed on what is shown now, it places.
+        dialogs::confirm(&mut app).unwrap();
+        assert_eq!(app.session.doc().unwrap().doc.assets.len(), 1);
+        // A file that can't be read is refused too.
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(path.to_string_lossy().to_string())));
+        app.pick_and_open("place").unwrap();
+        app.settle_dialogs();
+        std::fs::remove_file(&path).unwrap();
+        assert!(dialogs::confirm(&mut app).is_err());
+        assert_eq!(app.session.doc().unwrap().doc.assets.len(), 1);
+        assert_eq!(app.ui.dialog.as_ref().unwrap().id, "pdfImport");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

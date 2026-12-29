@@ -4592,7 +4592,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(r)
         }
         "pdfImport" => {
-            let options = match pdf_import::params(&d) {
+            let options = match pdf_import::params(&d, &app.ui.language) {
                 Ok(options) => options,
                 Err(e) => {
                     let mut d = d;
@@ -4615,6 +4615,12 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     reopen(app, d, e);
                 }
                 return placed;
+            }
+            // The pages and crop were chosen on the preview: the file must still be its bytes.
+            let mut d = d;
+            if let Err(e) = app.recheck_pdf_preview(&mut d) {
+                reopen(app, d, &e);
+                return Err(e);
             }
             if let Some(target) = d.fields.get("target").and_then(Value::as_u64) {
                 app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target) })?;

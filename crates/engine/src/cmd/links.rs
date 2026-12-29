@@ -497,6 +497,10 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         d.assets.insert(aid, fresh);
         Ok(json!({"name": name}))
     });
+    if r.is_ok() {
+        // The graphic stays loaded in the place cursor, now with the new file.
+        s.refresh_loaded(&[aid]);
+    }
     s.image_link_checks.clear();
     r
 }
@@ -565,12 +569,14 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let n = fresh.len();
     if n > 0 {
+        let ids: Vec<AssetId> = fresh.iter().map(|(aid, _)| *aid).collect();
         s.edit(|d, _| {
             for (aid, a) in fresh {
                 d.assets.insert(aid, a);
             }
             Ok(())
         })?;
+        s.refresh_loaded(&ids);
         images.clear();
     }
     s.image_link_checks = images;
@@ -616,6 +622,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
     if n == 0 {
         return Ok(json!({"updated": 0}));
     }
+    let ids: Vec<AssetId> = fresh.iter().map(|(aid, _)| *aid).collect();
     let r = s.edit(|d, _| {
         for (aid, a) in fresh {
             d.assets.insert(aid, a);
@@ -626,6 +633,9 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(json!({"updated": n, "warnings": warnings}))
     });
+    if r.is_ok() {
+        s.refresh_loaded(&ids);
+    }
     s.image_link_checks.clear();
     r
 }

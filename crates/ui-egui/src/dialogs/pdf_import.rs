@@ -266,7 +266,7 @@ fn inset(d: &Dialog) -> Result<[f64; 4], &'static str> {
 /// The `file.place` parameters the dialog's choices stand for, the file aside, or the message for
 /// the field to correct. The Previewed Page into the place cursor is one page placed as before
 /// (`pdfPage`); anything else is `pdfPages`.
-pub(super) fn params(d: &Dialog) -> Result<Value, String> {
+pub(super) fn params(d: &Dialog, lang: &str) -> Result<Value, String> {
     let crop = match d.s("crop") {
         c if c.is_empty() => "crop".to_string(),
         c => c,
@@ -287,7 +287,7 @@ pub(super) fn params(d: &Dialog) -> Result<Value, String> {
             match designcraft_engine::cmd::page_range(range, count) {
                 Ok(pages) if !range.is_empty() && !pages.is_empty() => json!(range),
                 Ok(_) => return Err("Enter the pages to place, such as 1-3, 5".into()),
-                Err(e) => return Err(format!("{e}: this PDF has {count} page(s)")),
+                Err(e) => return Err(format!("{e}: {}", tr(lang, "This PDF has {count} page(s)").replace("{count}", &count.to_string()))),
             }
         }
         _ => {
@@ -323,6 +323,10 @@ pub(super) fn params(d: &Dialog) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn params(d: &Dialog) -> Result<Value, String> {
+        super::params(d, "en")
+    }
 
     fn dialog(fields: Value) -> Dialog {
         let mut d = Dialog::new("pdfImport", json!({"name": "three.pdf", "async": true, "page": "1", "pages": 3}));

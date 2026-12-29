@@ -146,8 +146,16 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
         }
     }
     // Esc with no shortcut of its own goes back to the Selection tool. The place cursor takes it
-    // itself: it unloads one graphic, and the next one waiting takes its place.
-    if keys.escape && !typing && !matches!(app.session.tool_id(), "selection" | "placeGun") && !app.session.tool_busy() && app.ui.flyout.is_none() {
+    // itself (it unloads one graphic, and the next one waiting takes its place) while a document
+    // is open to show it; with none, nothing can, so Esc ends it here.
+    let canvas_takes_place_gun = app.session.tool_id() == "placeGun" && app.session.active().is_some();
+    if keys.escape
+        && !typing
+        && app.session.tool_id() != "selection"
+        && !canvas_takes_place_gun
+        && !app.session.tool_busy()
+        && app.ui.flyout.is_none()
+    {
         app.select_tool("selection");
     }
 }

@@ -295,7 +295,7 @@ pub(super) fn load_queue(s: &mut Session, graphics: impl IntoIterator<Item = (As
             .into_iter()
             .filter_map(|(asset, size, inset)| {
                 let a = st.doc.assets.get(&asset)?;
-                Some(crate::LoadedGraphic { asset, size, inset, doc: st.uid, file: Arc::downgrade(&a.data), page: a.page })
+                Some(crate::LoadedGraphic::new(st.uid, a, size, inset))
             })
             .collect()
     });
@@ -344,7 +344,10 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Undo can remove the loaded graphic's asset, and closing its document takes it too.
     if s.loaded_asset(&loaded).is_none() {
-        load_next(s);
+        // The cursor goes on to the next graphic waiting; with none left, Selection comes back.
+        if !load_next(s) {
+            s.set_tool("selection");
+        }
         return Err(bad("place.drop", "the loaded graphic is no longer in the document"));
     }
     // What the frame shows (the graphic less its crop inset) is what a click or drag sizes.
