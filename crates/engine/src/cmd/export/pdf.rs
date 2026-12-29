@@ -402,7 +402,9 @@ pub(crate) fn print_pdf(
         }
     }
     if fx_count > 0 {
-        r.warnings.push(format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images"));
+        let images = format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images");
+        r.of_settings.push(images.clone());
+        r.warnings.push(images);
     }
     if interactive_fx > 0 {
         r.warnings.push(format!("{interactive_fx} object(s) with buttons or form fields exported without their soft effects"));
@@ -414,7 +416,9 @@ pub(crate) fn print_pdf(
         }
     }
     if layer_count > 0 {
-        r.warnings.push(format!("{layer_count} placed PDF(s) with hidden layers exported as images"));
+        let images = format!("{layer_count} placed PDF(s) with hidden layers exported as images");
+        r.of_settings.push(images.clone());
+        r.warnings.push(images);
     }
     if let Some((_, n, _)) = &flattened
         && *n > 0

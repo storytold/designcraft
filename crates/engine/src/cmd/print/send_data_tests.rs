@@ -522,7 +522,7 @@ fn page_groups_of_two_sections_have_titles_of_their_own() {
 }
 
 /// A warning that only repeats the settings is told from one about what came of the job, such as a page too large for the
-/// resolution or an effect sent as a picture.
+/// resolution. Effects sent as pictures are what every print of the document does.
 #[test]
 fn warnings_of_the_settings_are_told_from_the_others() {
     let warned = |s: &mut Session, params: &Value| -> (Vec<String>, Vec<String>) {
@@ -546,7 +546,7 @@ fn warnings_of_the_settings_are_told_from_the_others() {
     s.execute("object.dropShadow", &json!({"ids": [frame], "on": true, "distance": 4, "size": 3})).unwrap();
     let has = |warnings: &[String], text: &str| warnings.iter().any(|w| w.contains(text));
     let (repeated, found) = warned(&mut s, &json!({}));
-    assert!(repeated.is_empty() && has(&found, "soft effects"), "{repeated:?}, {found:?}");
+    assert!(found.is_empty() && has(&repeated, "soft effects"), "{repeated:?}, {found:?}");
     let (repeated, _) = warned(&mut s, &json!({"sendData": "none", "flatten": "medium"}));
     assert!(has(&repeated, "replaced by frames") && has(&repeated, "transparency flattened"), "{repeated:?}");
     s.edit(|d, _| {
