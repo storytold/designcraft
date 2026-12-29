@@ -317,6 +317,8 @@ impl serde::Serialize for HashCell<'_> {
             style_direct: _,
             graphic,
             diagonal,
+            // The cell's ID in the file it came from names it for XML export; no edit changes it.
+            source_id: _,
             unlinked,
         } = self.0;
         let head = (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min);
