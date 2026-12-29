@@ -66,7 +66,8 @@ pub(crate) struct Met {
     /// A link had text on both sides of the edit, or on one side of it and all the text it
     /// replaced: the new text belongs to that link, as typed text does.
     inside: bool,
-    /// The links whose text the edit replaced from some letter to their end.
+    /// The links whose text the edit replaced from some letter to their end, with text past it, or
+    /// from their first letter to their last.
     replaced: Vec<u64>,
 }
 
@@ -136,8 +137,9 @@ impl Placed<'_> {
 /// Give the text that was pasted and the objects anchored in it copies of the hyperlinks the
 /// originals have in `src`. `placed`: where the text went, unless into a table cell or a footnote,
 /// whose text can't have links. Text has one link at most, as a file can hold: where a link covers
-/// the pasted text, it belongs to that link, as typed text does. A link that lost its end or all of
-/// its text to the paste doesn't take text with links of its own.
+/// the text the paste replaced and more, or the caret, the pasted text belongs to that link, as
+/// typed text does. Text with links of its own doesn't join a link it replaced whole or whose end
+/// it replaced along with text past it: that link keeps what is left of it.
 pub(crate) fn paste(d: &mut Document, src: &Document, adopted: &Adopted, placed: Option<Placed>, from: CopyFrom) {
     let mut anchors = copied_anchors(d, src, &adopted.stories);
     let Some(p) = placed else { return copy_hyperlinks(d, src, &adopted.items, &adopted.stories, &anchors, from) };

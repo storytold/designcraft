@@ -208,6 +208,9 @@ fn linked_text_pasted_over_the_end_or_the_start_of_a_link_leaves_it_the_rest() {
     assert_eq!(paste_over(&mut s, "more", "page now"), [pair("this ", page), pair("more", URL)]);
     assert_eq!(paste_over(&mut s, "more", "See this"), [pair("more", URL), pair(" page", page)]);
     assert_eq!(paste_over(&mut s, "more", "See this page now"), [pair("more", URL)]);
+    // Only text of the link replaced, also up to its end: the new text belongs to it.
+    assert_eq!(paste_over(&mut s, "more", "page"), [pair("this more", page)]);
+    assert_eq!(paste_over(&mut s, "more", "this"), [pair("more page", page)]);
     // Text without a link of its own stays in the link whose end it replaces.
     assert_eq!(paste_over(&mut s, "Read", "page now"), [pair("this Read", page)]);
     // At a link's first letter nothing of the link is replaced.
