@@ -79,7 +79,7 @@ fn ruler_tick_x(app: &DesignApp, doc: &Document, layout: &CanvasLayout, zoom: f6
 fn snap_gutter(app: &DesignApp, g: &ColumnDrag, want: f64, shift: bool, zoom: f64) -> f64 {
     let Some(st) = app.session.active() else { return want };
     let doc = st.interaction.as_ref().map_or_else(|| st.doc.clone(), |i| i.doc.clone());
-    let layout = CanvasLayout::with_extents(&doc, st.editing_parents, Some(&st.pasteboard_bounds));
+    let layout = CanvasLayout::with_extents(&doc, st.editing_parents, Some(&st.pasteboard_bounds), st.lay_out_hidden);
     let Some(slot) = layout.slots.iter().find(|s| s.spread == g.spread) else { return want };
     let Some(pg) = doc.spread(g.spread).and_then(|sp| sp.pages.get(g.page)) else { return want };
     let m = pg.margin_rect();

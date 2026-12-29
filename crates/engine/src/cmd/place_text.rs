@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use designcraft_doc::{
-    CharacterStyle, Content, Document, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, StyleKind, TextDirection, TextFileLink,
-    TextSel,
+    CharacterStyle, Content, Document, PageOwners, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, StyleKind, TextDirection,
+    TextFileLink, TextSel,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -466,7 +466,7 @@ fn backgrounds(d: &Document, sid: StoryId) -> Backgrounds {
 /// Only a background already visible on the list is safe under another frame.
 /// Compare in page coordinates: the same parent can supply a different side,
 /// and an override can remove an individual item from either page.
-fn parent_clear(d: &Document, backgrounds: &Backgrounds, from: usize, page: usize, live: &[Rect]) -> bool {
+fn parent_clear(d: &Document, owners: &PageOwners, backgrounds: &Backgrounds, from: usize, page: usize, live: &[Rect]) -> bool {
     let Some((si, pi)) = d.page_loc(page) else { return false };
     let candidate = &d.spreads[si].pages[pi];
     let Some(parent) = candidate.parent else { return true };
@@ -474,7 +474,7 @@ fn parent_clear(d: &Document, backgrounds: &Backgrounds, from: usize, page: usiz
         .page(from)
         .filter(|p| p.parent == Some(parent) && p.show_parent_items)
         .and_then(|_| backgrounds.get(&parent).copied().flatten())
-        .and_then(|f| d.page_of_item(f))
+        .and_then(|f| owners.page_of_item(d, f))
         .and_then(|pg| d.page_loc(pg));
     let visible = |it: &designcraft_doc::Item| !it.hidden && d.layer(it.layer).is_some_and(|l| l.visible);
     let mut shared = None;
@@ -527,11 +527,13 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
+    let owners = d.page_owners();
     let backgrounds = if spare { backgrounds(d, sid) } else { Backgrounds::new() };
     // Whether following page `to` can take frames of a story that has got as far as page `from`.
     let free = |d: &Document, from: usize, to: usize| {
         !spare
-            || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, &backgrounds, from, to, &flow_rects(d, dir, vertical, to)))
+            || d.page(to)
+                .is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, &owners, &backgrounds, from, to, &flow_rects(d, dir, vertical, to)))
     };
     let flow = Flow { dir, vertical, primary, spare, backgrounds: &backgrounds };
     let mut added = 0;
@@ -559,8 +561,8 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
             // The pages tried and the empty frames on them go first, or they stay as blank pages in
             // the middle of the document.
             let pages = d.page_count();
-            trim_tail(d, sid, &mut made, &new_pages, &mut added, true)?;
-            let tried = d.story(sid).and_then(|s| s.frames.last()).and_then(|f| d.page_of_item(*f)).unwrap_or(0);
+            trim_tail(d, &owners, sid, &mut made, &new_pages, &mut added, true)?;
+            let tried = d.story(sid).and_then(|s| s.frames.last()).and_then(|f| owners.page_of_item(d, *f)).unwrap_or(0);
             if d.page_count() < pages {
                 following = following.min(tried + 1);
             }
@@ -579,7 +581,7 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
         let rate = held.checked_div(full).map_or(0, |per_frame| len.saturating_sub(at).div_ceil(per_frame.max(1)));
         let want = rate.saturating_add(forced).max(1);
         let last = *d.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
-        let page = d.page_of_item(last).unwrap_or(d.page_count().saturating_sub(1));
+        let page = owners.page_of_item(d, last).unwrap_or(d.page_count().saturating_sub(1));
         let layer = d.item(last).map_or_else(|| d.default_layer(), |it| it.layer);
         let mut prev = last;
         if std::mem::take(&mut first) {
@@ -628,20 +630,20 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
         let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, batch.min(max_pages - added)) };
         let first_frame = made.len();
-        let batch_pages = add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?;
+        let batch_pages = add_flow_pages(d, &owners, (page, pages), flow, prev, &mut made, cmd)?;
         if !usable_frames(d, sid, at, &made[first_frame..]) {
             // The default text frame style leaves the new frames no room: take them and their
             // pages out again and leave the rest overset.
             for f in made.drain(first_frame..).rev() {
                 d.remove_item(f)?;
             }
-            d.delete_pages(&(page + 1..=page + pages).collect::<Vec<_>>())?;
+            d.delete_pages_owned(&owners, &d.page_positions(&batch_pages))?;
             break;
         }
         new_pages.extend(batch_pages);
         added += pages;
     }
-    trim_tail(d, sid, &mut made, &new_pages, &mut added, false)?;
+    trim_tail(d, &owners, sid, &mut made, &new_pages, &mut added, false)?;
     // Not an error when the text left over fits on no page: one big first estimate can spend every
     // page on such text. Pages cut for parity are gone by now too, so `added` can't tell the two
     // apart: try some more pages, as many as the stall limit above, on a copy. A `spare` trial
@@ -653,8 +655,8 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
             let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
             // Where autoflow itself would add them: pages after the last frame may be of another size.
             let end = probe.page_count().saturating_sub(1);
-            let page = if primary { probe.page_of_item(prev).unwrap_or(end) } else { end };
-            add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
+            let page = if primary { owners.page_of_item(&probe, prev).unwrap_or(end) } else { end };
+            add_flow_pages(&mut probe, &owners, (page, 3), flow, prev, &mut Vec::new(), cmd)?;
             let (overset, _, _, _, more_rows) = fit(&probe, sid);
             overset.is_none_or(|a| a > at || more_rows > rows)
         })
@@ -669,6 +671,7 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
 /// the document had are left alone.
 fn trim_tail(
     d: &mut Document,
+    owners: &PageOwners,
     sid: StoryId,
     made: &mut Vec<designcraft_doc::ItemId>,
     new_pages: &[designcraft_doc::PageId],
@@ -682,19 +685,22 @@ fn trim_tail(
         if *tail != f || cs.frame(f).is_some_and(|ft| !ft.range.is_empty()) {
             break;
         }
-        let page = d.page_of_item(f);
-        if d.page_of_item(*before) != page {
+        let page = owners.page_of_item(d, f);
+        if owners.page_of_item(d, *before) != page {
             // The first frame on its page: the estimate asked for more pages than the text needs.
             // Drop the page too when autoflow added it and the frame is all it holds; a page the
             // document had keeps whatever else is on it.
             match page.filter(|pg| d.page(*pg).is_some_and(|p| new_pages.contains(&p.id))) {
                 Some(pg) => {
-                    let alone = d.spreads.iter().flat_map(|sp| sp.items.iter()).all(|it| it.id == f || d.page_of_item(it.id) != Some(pg));
+                    let alone = d
+                        .page_loc(pg)
+                        .and_then(|(si, pi)| Some((d.spreads.get(si)?, pi)))
+                        .is_some_and(|(sp, pi)| sp.items.iter().all(|it| it.id == f || owners.page_on(sp, it) != Some(pi)));
                     if !alone {
                         break;
                     }
                     d.remove_item(f)?;
-                    d.delete_pages(&[pg])?;
+                    d.delete_pages_owned(owners, &[pg])?;
                     *added = added.saturating_sub(1);
                 }
                 None if added_only => break,
@@ -738,12 +744,13 @@ struct Flow<'a> {
     backgrounds: &'a Backgrounds,
 }
 
-/// Insert pages after `page` and thread their frames after `prev`. On generated
+/// Insert `pages` pages after `page` (after its spread, when that can't hold them), each with the frames
+/// autoflow sets on a page, threaded after `prev` and listed in `made`. Returns the new pages. On generated
 /// pages hide parent items only when they would put a new obstacle under a frame.
 fn add_flow_pages(
     d: &mut Document,
-    page: usize,
-    pages: usize,
+    owners: &PageOwners,
+    (page, pages): (usize, usize),
     flow: Flow<'_>,
     mut prev: designcraft_doc::ItemId,
     made: &mut Vec<designcraft_doc::ItemId>,
@@ -752,12 +759,12 @@ fn add_flow_pages(
     let Flow { dir, vertical, primary, spare, backgrounds } = flow;
     let layer = d.item(prev).map_or_else(|| d.default_layer(), |it| it.layer);
     let parent = d.page(page).and_then(|p| p.parent);
-    let new = d.insert_pages(Some(page), pages, parent)?;
-    for pg in page + 1..=page + pages {
+    let new = d.insert_pages_owned(owners, Some(page), pages, parent)?;
+    for pg in d.page_positions(&new) {
         let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
         let columns = d.spreads[si].pages[pi].columns.clone();
         let rects = flow_rects(d, dir, vertical, pg);
-        if spare && !parent_clear(d, backgrounds, page, pg, &rects) {
+        if spare && !parent_clear(d, owners, backgrounds, page, pg, &rects) {
             std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].show_parent_items = false;
         }
         for r in rects {
