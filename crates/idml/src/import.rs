@@ -178,6 +178,7 @@ pub fn import_idml_linked(
     })?;
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
+    warnings.extend(document.show_spreads_if_all_hidden());
     // A file can repeat a table's id inside its own cells; commands find tables by id.
     document.repair_table_ids();
     // Region cells were read as [None], with their region's look; they take the name of that

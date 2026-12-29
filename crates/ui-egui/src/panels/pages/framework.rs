@@ -6,6 +6,7 @@
 //! that paints what the panel gives it and takes the drags and drops of pages and parents. Everything it reports goes
 //! through the engine commands.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use craft_behavior::{
@@ -16,27 +17,33 @@ use craft_ui_widgets::buttons::{Button, IconButton};
 use craft_ui_widgets::contract::overlay::Anchor;
 use craft_ui_widgets::contract::{
     Access, Bind, CollectionEvent, Common, Component, Cx, DisabledLook, DropMark, DropOperation, DropTarget, Focus as _, LeadSource, ListDrag,
-    MeasureCx, NoValue, Outcome, PaintUi, Pointer as _, PopupKind, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
+    MeasureCx, NoValue, Outcome, PaintUi, Pointer as _, PopupKind, Props, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
     ShowContainer as _, Sizing, Trigger,
 };
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::layout_components::Stack;
-use craft_ui_widgets::list::{List, ListRow};
+use craft_ui_widgets::list::{List, ListRow, ThumbAspect};
 use craft_ui_widgets::menu::{Menu, MenuItem};
-use craft_ui_widgets::primitives::IconSpec;
-use craft_ui_widgets::primitives::PaintShape;
+use craft_ui_widgets::primitives::{FacePaint, IconSpec, PaintShape};
 use craft_ui_widgets::runtime::drag::{self, DragPreview, DropZone};
 use craft_ui_widgets::runtime::env::{Direction, Label, with_env};
 use craft_ui_widgets::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx, TypeRole, Variant};
-use designcraft_doc::SpreadId;
+use designcraft_doc::{LabelSource, PageLabel, SpreadId, SpreadRef};
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use serde_json::json;
 
+use super::flow::{HEAD_H, SIDE, flow};
+use super::island::{ShownLabel, shown_label};
+use super::label_bar::{BAR_H, LabelBar};
+use super::menu::{Checked, go_to_page_clicked, section_options};
+use super::spread_drop::{BESIDE, PageDrop, SpreadDropTarget, TrailingDropTarget, apply_drop, single_spread_copyable};
+use super::state_icons::{self, COLUMN_W, Slots, StateIcon, eye_size, paint_crossed_eye, paint_slots};
 use super::{
-    Act, BADGE, DIVIDER_H, FOOTER_H, LAYOUT_HEADER_H, MenuEntry, NEW_PARENT_H, PageDrag, PageDrop, ParentRow, Plan, SELECTED_TINT, ThumbOf,
-    apply_drop, clear_page_selection, empty_entries, explicit_selection, is_noop_move, layout_entries, layout_index, layout_size,
-    open_create_alternate, open_layout_options, page_entries, parent_entries, select_page_range, select_parent, select_single_page,
-    select_spread_pages, spread_label, spread_range, thumb, tile_width, toggle_page_selection, truncate,
+    Act, BADGE, ByName, DIVIDER_H, FOOTER_H, LAYOUT_HEADER_H, MenuEntry, NEW_PARENT_H, NamedList, Naming, PageDrag, ParentRow, Plan, SELECTED_TINT,
+    ThumbOf, clear_page_selection, empty_entries, explicit_selection, layout_entries, layout_index, layout_size, open_create_alternate,
+    open_layout_options, page_entries, parent_menu_entries, select_by_name_entries, select_page_range, select_parent, select_single_page,
+    select_spread_pages, spread_range, thumb, tile_width, toggle_page_selection, truncate,
 };
 use crate::DesignApp;
 use crate::theme::Tokens;
@@ -205,9 +212,10 @@ impl<'a> PageCell<'a> {
         self
     }
 
-    /// A drag that starts on the cell carries `payload`, shown as the badge `name`.
-    pub(super) fn drags(mut self, payload: PageDrag, name: impl Into<Label>) -> Self {
-        self.drag = Some((payload, name.into()));
+    /// A drag that starts on the cell carries `payload`, shown as the badge `name`. None starts while `naming` holds the
+    /// press for Select by Name.
+    pub(super) fn drags(mut self, naming: Naming, payload: PageDrag, name: impl Into<Label>) -> Self {
+        self.drag = (!naming.held).then(|| (payload, name.into()));
         self
     }
 
@@ -340,146 +348,73 @@ fn takes_parent(drag: &PageDrag) -> bool {
     matches!(drag, PageDrag::Parent { .. })
 }
 
-/// Whether the active drag is a single-page spread that Alt-drop can duplicate at any insertion slot.
-fn single_spread_copyable(ctx: &egui::Context, doc: &designcraft_doc::Document) -> bool {
-    drag::active::<PageDrag>(ctx).is_some_and(|d| {
-        matches!(
-            &*d,
-            PageDrag::Pages(ps)
-                if ps.len() == 1
-                    && ps
-                        .first()
-                        .copied()
-                        .and_then(|p| doc.page_loc(p))
-                        .is_some_and(|(si, _)| doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1))
-        )
-    })
+/// A parent's icon: its rendered spread, or blank pages when it has none, the outline of each of its pages, its state icons
+/// beside it and, under it, its colour label.
+struct ParentIcon {
+    tex: Option<egui::TextureHandle>,
+    /// Page outlines (left, width) and the icon's width, for an icon 1 high.
+    pages: Vec<(f32, f32)>,
+    unit_w: f32,
+    h: f32,
+    border: Color32,
+    slots: Slots,
+    label: Option<LabelBar>,
+    label_room: f32,
+    /// What it shows, in words ([`Told`]).
+    told: String,
 }
 
-/// Drop target covering one spread row: resolves a pointer position to an insertion slot before, between, or after
-/// pages (respecting LTR and RTL spread order) and paints a vertical drop-indicator line there.
-pub(super) struct SpreadDropTarget {
-    pub(super) first: usize,
-    /// Visual left-to-right pages `(abs, rect)` on this spread.
-    pub(super) slots: Vec<(usize, Rect)>,
-    pub(super) rtl_spread: bool,
-    pub(super) row: Rect,
-    pub(super) clip: Rect,
-    pub(super) copyable: bool,
-    pub(super) page_count: usize,
-    pub(super) can_reorder: bool,
-}
-
-impl SpreadDropTarget {
-    fn line_for(&self, k: usize) -> Option<(f32, f32, f32)> {
-        let (x, y_top, y_bot) = if k == 0 {
-            let (_, r) = self.slots.first()?;
-            ((r.min.x - 2.0).max(self.row.min.x + 1.0), r.min.y, r.max.y)
-        } else if let Some((_, r)) = (k >= self.slots.len()).then(|| self.slots.last()).flatten() {
-            ((r.max.x + 2.0).min(self.row.max.x - 1.0), r.min.y, r.max.y)
-        } else if let (Some((_, left)), Some((_, right))) = (k.checked_sub(1).and_then(|i| self.slots.get(i)), self.slots.get(k)) {
-            ((left.max.x + right.min.x) * 0.5, left.min.y.min(right.min.y), left.max.y.max(right.max.y))
-        } else {
-            return None;
-        };
-        let y0 = (y_top - 2.0).max(self.clip.min.y);
-        let y1 = (y_bot + 2.0).min(self.clip.max.y);
-        (x >= self.clip.min.x && x <= self.clip.max.x && y1 > y0).then_some((x, y0, y1))
-    }
-}
-
-impl DropTarget<PageDrag> for SpreadDropTarget {
-    type Drop = (PageDrop, (f32, f32, f32));
-
-    fn accept(&self, payload: &PageDrag, at: Pos2, op: DropOperation) -> Option<Self::Drop> {
-        let PageDrag::Pages(pages) = payload else {
-            return None;
-        };
-        if pages.is_empty() || self.slots.is_empty() {
-            return None;
-        }
-        if op == DropOperation::Copy && !self.copyable {
-            return None;
-        }
-        let k = self.slots.iter().position(|(_, r)| at.x < r.center().x).unwrap_or(self.slots.len());
-        let insert_at = if self.rtl_spread { self.first.saturating_add(self.slots.len().saturating_sub(k)) } else { self.first.saturating_add(k) };
-        let copy = op == DropOperation::Copy;
-        // `Document::move_page` and `Document::move_pages` both flatten spreads while keeping locked
-        // multi-page spreads intact, so only end-of-document Alt-copy (`atEnd`) is safe when any
-        // multi-page spread has `allow_shuffle == false`.
-        if !self.can_reorder && !(copy && insert_at == self.page_count) {
-            return None;
-        }
-        if !copy && is_noop_move(pages, insert_at) {
-            return None;
-        }
-        let line = self.line_for(k)?;
-        Some((PageDrop::Reorder { pages: pages.clone(), insert_at, copy }, line))
-    }
-
-    fn mark(&self, &(_, (x, y0, y1)): &Self::Drop) -> DropMark {
-        DropMark::line(pos2(x, y0), pos2(x, y1))
-    }
-}
-
-/// Drop target for the empty space below the last spread, placing dragged page(s) at the end of the document.
-struct TrailingDropTarget {
-    insert_at: usize,
-    line: (f32, f32, f32),
-    copyable: bool,
-    can_reorder: bool,
-}
-
-impl DropTarget<PageDrag> for TrailingDropTarget {
-    type Drop = PageDrop;
-
-    fn accept(&self, payload: &PageDrag, _: Pos2, op: DropOperation) -> Option<Self::Drop> {
-        let PageDrag::Pages(pages) = payload else {
-            return None;
-        };
-        if pages.is_empty() {
-            return None;
-        }
-        if op == DropOperation::Copy && !self.copyable {
-            return None;
-        }
-        let copy = op == DropOperation::Copy;
-        if !self.can_reorder && !copy {
-            return None;
-        }
-        if !copy && is_noop_move(pages, self.insert_at) {
-            return None;
-        }
-        Some(PageDrop::Reorder { pages: pages.clone(), insert_at: self.insert_at, copy })
-    }
-
-    fn mark(&self, _: &Self::Drop) -> DropMark {
-        DropMark::line(pos2(self.line.0, self.line.1), pos2(self.line.0, self.line.2))
-    }
-}
-
-/// A parent's icon in `rect`, `h` high: its rendered spread, or blank pages when it has none, and the outline of each of
-/// its pages.
-fn paint_parent_icon(painter: &egui::Painter, rect: Rect, tex: Option<&egui::TextureHandle>, pages: &[(f32, f32)], h: f32, border: Color32) {
-    match tex {
-        Some(tex) => {
-            painter.image(tex.id(), rect, full_uv(), Color32::WHITE);
-        }
-        None => {
-            painter.rect_filled(rect, 0.0, Color32::WHITE);
+impl ParentIcon {
+    fn new(app: &DesignApp, ctx: &egui::Context, doc: &designcraft_doc::Document, p: &Plan, row: &ParentRow, visible: bool) -> ParentIcon {
+        let parent = row.parent.filter(|_| visible);
+        let slots = parent.map(|(i, _)| state_icons::shown(ctx, doc, p.version, SpreadRef::Parent(i), &p.opts)).unwrap_or_default();
+        let label = parent.and_then(|(i, _)| doc.parents.get(i)?.parent.as_ref()?.color_label.as_ref());
+        let label = label.map(|l| (l, LabelSource::Own));
+        let icons = state_icons::any(&slots);
+        let targeted = row.parent.is_some_and(|(i, _)| p.cur_parent == Some(i));
+        let told = Told { selected: row.chosen(p), targeted, label, icons, hidden: false }.words(&app.ui.language);
+        let t = Tokens::get(ctx);
+        ParentIcon {
+            tex: parent.filter(|_| p.parent_thumbnails).and_then(|(_, id)| thumb(app, ctx, ThumbOf::Parent(id), p.icon_h)),
+            pages: row.pages.clone(),
+            unit_w: row.unit_w,
+            h: p.icon_h,
+            border: t.border,
+            slots: icons,
+            label: label.and_then(|(l, _)| LabelBar::new(l, &t)),
+            label_room: if p.parent_labels { BAR_H } else { 0.0 },
+            told,
         }
     }
-    for (x, w) in pages {
-        let page = Rect::from_min_size(pos2(rect.min.x + x * h, rect.min.y), vec2(w * h, h));
-        painter.rect_stroke(page, 0.0, Stroke::new(0.5, border), StrokeKind::Inside);
-    }
-}
 
-/// Leaves Edit Parents, so the canvas moves on document pages again, and has the canvas refit to the page it goes to.
-fn leave_parent_edit(app: &mut DesignApp) {
-    let _ = app.run("layout.parents.edit", json!({"on": false}));
-    if let Some(view) = app.view_mut() {
-        view.fitted = false;
+    fn size(&self) -> Vec2 {
+        vec2(self.unit_w * self.h, self.h + self.label_room)
+    }
+
+    /// The room its state icons take beside it.
+    fn icons_w(&self) -> f32 {
+        if self.slots.contains(&true) { COLUMN_W } else { 0.0 }
+    }
+
+    /// Paints the icon with its top left corner at `at`, its state icons before `end`.
+    fn paint(self, painter: &egui::Painter, at: Pos2, end: f32, t: &Tokens) {
+        let rect = Rect::from_min_size(at, vec2(self.unit_w * self.h, self.h));
+        match &self.tex {
+            Some(tex) => {
+                painter.image(tex.id(), rect, full_uv(), Color32::WHITE);
+            }
+            None => {
+                painter.rect_filled(rect, 0.0, Color32::WHITE);
+            }
+        }
+        for (x, w) in &self.pages {
+            let page = Rect::from_min_size(pos2(rect.min.x + x * self.h, rect.min.y), vec2(w * self.h, self.h));
+            painter.rect_stroke(page, 0.0, Stroke::new(0.5, self.border), StrokeKind::Inside);
+        }
+        paint_slots(painter, state_icons::column(rect, end), self.slots, t);
+        if let Some(label) = self.label {
+            label.paint(painter, LabelBar::under(rect));
+        }
     }
 }
 
@@ -491,12 +426,28 @@ fn menu_rows(ui: &mut Ui, entries: &[MenuEntry], picked: &mut Option<Act>) {
                 Divider::horizontal().show(ui);
             }
             MenuEntry::Item { label, enabled, check, hint, act } => {
-                let mut item = MenuItem::new(crate::menus::row_label(label)).id_salt(at).enabled(*enabled);
-                if let Some(on) = check {
-                    item = item.check(*on);
+                let item = MenuItem::new(crate::menus::row_label(label)).id_salt(at).enabled(*enabled);
+                let item = match check {
+                    None => item,
+                    Some(Checked::Mixed) => item.check(false).mixed(),
+                    Some(check) => item.check(*check == Checked::On),
+                };
+                let item = match hint {
+                    None => item,
+                    Some(hint) if *enabled => item.tooltip(hint.clone()),
+                    Some(reason) => item.disabled_reason(reason.clone()),
+                };
+                if item.show(ui).ran {
+                    *picked = Some(act.clone());
                 }
-                if let Some(hint) = hint {
-                    item = item.tooltip(hint.clone());
+            }
+            MenuEntry::Choice { label, enabled, chosen, rgb, act } => {
+                let mut item = MenuItem::new(crate::menus::row_label(label)).id_salt(at).enabled(*enabled).radio_mark(*chosen);
+                if let Some([r, g, b]) = *rgb {
+                    let chip = FacePaint::new(u64::from(u32::from_be_bytes([0, r, g, b])), move |cx, rect| {
+                        cx.painter.rect_filled(rect, 0.0, Color32::from_rgb(r, g, b));
+                    });
+                    item = item.sample(ThumbAspect::SQUARE, chip);
                 }
                 if item.show(ui).ran {
                     *picked = Some(act.clone());
@@ -509,23 +460,16 @@ fn menu_rows(ui: &mut Ui, entries: &[MenuEntry], picked: &mut Option<Act>) {
     }
 }
 
-/// The panel menu's rows, for the page `abs` in spread `si`, in the framework `Menu` the dock's menu button opens: the entry
-/// run does what its command does, and the menu closes. Apply Parent to Pages… targets the Pages panel's selected pages,
-/// falling back to the Page tool's page, then the page in view.
+/// The panel menu's rows, `entries`, in the framework `Menu` the dock's menu button opens: the entry run does what its
+/// command does, and the menu closes.
 pub(super) fn panel_menu(
     app: &mut DesignApp,
     ui: &mut Ui,
     (doc, layouts): (&designcraft_doc::Document, &[designcraft_doc::LayoutRange]),
-    selected: &[usize],
-    (abs, si): (usize, usize),
-    allow_delete: bool,
+    entries: &[MenuEntry],
 ) {
-    // With no page selected in the Pages panel, Apply Parent targets the Page tool's page, else the page in view.
-    let unselected = super::explicit_selection(app, doc).is_none_or(|pages| pages.is_empty());
-    let apply_parent_pages = unselected.then(|| vec![crate::dialogs::apply_parent_target_page(app)]);
-    let entries = page_entries(app, (doc, layouts), selected, (abs, si), allow_delete, apply_parent_pages);
     let mut picked = None;
-    menu_rows(ui, &entries, &mut picked);
+    menu_rows(ui, entries, &mut picked);
     if let Some(act) = picked {
         act.run(app, doc, layouts);
     }
@@ -541,7 +485,7 @@ fn context_menu(ui: &mut Ui, label: String, opener: &egui::Response, mut entries
 // ---------------------------------------------------------------------------------------------------------------------
 // The panel
 
-pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan) {
+pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &mut Plan) {
     let direction = if crate::i18n::is_rtl(&app.ui.language) { Direction::Rtl } else { Direction::Ltr };
     let mut drop: Option<PageDrop> = None;
     with_env(
@@ -563,6 +507,9 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
         },
     );
     apply_drop(app, doc, drop);
+    if app.ui.pages_select_by_name.is_some() {
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The divider: drag it to show more or fewer parents.
@@ -586,7 +533,7 @@ fn divider(app: &mut DesignApp, ui: &mut Ui, p: &Plan) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Parents
 
-fn parents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan) {
+fn parents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &mut Plan) {
     if p.opts.parents_vertical {
         parents_list(app, ui, doc, p);
     } else {
@@ -605,6 +552,8 @@ enum ParentKey {
 /// The rows of the parents list.
 struct ParentRows {
     keys: Vec<ParentKey>,
+    /// What a typed name selects a row by: a parent's label.
+    names: Vec<Option<String>>,
     row_h: f32,
 }
 
@@ -620,6 +569,10 @@ impl DisplayOrder<ParentKey> for ParentRows {
     fn index_of(&self, key: &ParentKey) -> Option<usize> {
         self.keys.iter().position(|held| held == key)
     }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.names.get(at)?.as_deref().map(Cow::Borrowed)
+    }
 }
 
 impl ItemSource<ParentKey> for ParentRows {
@@ -634,52 +587,67 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
     let ctx = ui.ctx().clone();
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-    let border = Tokens::get(&ctx).border;
-    let mut keys = vec![ParentKey::None];
-    keys.extend(p.rows.iter().filter_map(|row| row.parent).map(|(_, id)| ParentKey::Parent(id)));
+    // [None] and New Parent have no name to type: New Parent makes a parent when it is picked.
+    let (mut keys, mut names) = (vec![ParentKey::None], vec![None]);
+    for row in &p.rows {
+        if let Some((_, id)) = row.parent {
+            keys.push(ParentKey::Parent(id));
+            names.push(Some(row.label.clone()));
+        }
+    }
     keys.push(ParentKey::New);
-    let source = ParentRows { keys, row_h: p.row_h };
+    names.push(None);
+    let source = ParentRows { keys, names, row_h: p.row_h };
     let active = p.rows.iter().find_map(|row| {
-        let (i, id) = row.parent?;
-        (p.cur_parent == Some(i) || p.selected_parent == Some(id)).then_some(ParentKey::Parent(id))
+        let (_, id) = row.parent?;
+        row.chosen(p).then_some(ParentKey::Parent(id))
     });
     let mut selected = active.map_or_else(Selection::default, Selection::single);
-    let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), p.parents_h));
+    let by_name = ByName::begin(app, ui, NamedList::Parents, p.parents_h);
+    let rect = by_name.rect;
     let new_label = tr("New Parent");
     let drag_pages = p.selected_pages.clone();
-    let out = ui
+    let mut out = ui
         .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             ui.set_min_size(rect.size());
-            List::<ParentKey>::new(tr("Parent Pages"))
-                .id_salt("pages_parents")
+            let mut list = List::<ParentKey>::new(tr("Parent Pages"))
+                .id(by_name.list)
                 .select(SelectMode::Single)
                 .arrows_select(true)
+                .type_ahead(by_name.armed())
                 .sizing(Sizing::Fill)
-                .selection(Bind::bound(&mut selected))
-                .drag_payload(move |drag: &ListDrag<ParentKey>| match drag.grabbed {
+                .selection(Bind::bound(&mut selected));
+            if !by_name.held {
+                list = list.drag_payload(move |drag: &ListDrag<ParentKey>| match drag.grabbed {
                     ParentKey::None => Some(PageDrag::Parent { parent: None, pages: drag_pages.clone() }),
                     ParentKey::Parent(id) => Some(PageDrag::Parent { parent: Some(id), pages: drag_pages.clone() }),
                     ParentKey::New => None,
-                })
-                .show_items(ui, &source, &mut |key, _| {
-                    if *key == ParentKey::New {
-                        return ListRow::new(new_label.clone()).icon(IconSpec::svg(crate::icons::id("plus")));
-                    }
-                    let row = match key {
-                        ParentKey::Parent(id) => p.rows.iter().find(|row| row.parent.is_some_and(|(_, held)| held == *id)),
-                        _ => p.rows.first(),
-                    };
-                    let Some(row) = row else { return ListRow::new(Label::Empty) };
-                    let tex = row.parent.filter(|_| p.parent_thumbnails).and_then(|(_, id)| thumb(app, &ctx, ThumbOf::Parent(id), p.icon_h));
-                    let (pages, h) = (row.pages.clone(), p.icon_h);
-                    let icon = PageCell::plain()
-                        .id_salt("pages_parent_icon")
-                        .sized(vec2(row.unit_w * h, h))
-                        .painted(move |painter, rect, _| paint_parent_icon(painter, rect, tex.as_ref(), &pages, h, border));
-                    ListRow::new(row.label.clone()).trailing_field(icon, |_| {})
-                })
+                });
+            }
+            list.show_items(ui, &source, &mut |key, _| {
+                if *key == ParentKey::New {
+                    return ListRow::new(new_label.clone()).icon(IconSpec::svg(crate::icons::id("plus")));
+                }
+                let row = match key {
+                    ParentKey::Parent(id) => p.rows.iter().find(|row| row.parent.is_some_and(|(_, held)| held == *id)),
+                    _ => p.rows.first(),
+                };
+                let Some(row) = row else { return ListRow::new(Label::Empty) };
+                let mut icon = ParentIcon::new(app, &ctx, doc, p, row, true);
+                let told = std::mem::take(&mut icon.told);
+                let t = Tokens::get(&ctx);
+                let icon = PageCell::plain()
+                    .id_salt("pages_parent_icon")
+                    .sized(icon.size() + vec2(icon.icons_w(), 0.0))
+                    .painted(move |painter, rect, _| icon.paint(painter, rect.min, rect.max.x, &t));
+                described(ListRow::new(row.label.clone()), told).trailing_field(icon, |_| {})
+            })
         })
         .inner;
+    if by_name.held {
+        out.events.clear();
+    }
+    by_name.end(ui);
     let mut picked = None;
     let mut edit = None;
     let mut menu = None;
@@ -732,7 +700,7 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
             .opened_by(&out.response, Trigger::Manual)
             .anchor(Anchor::Point(at))
             .open(Bind::bound(&mut open))
-            .show(ui, |ui, _| menu_rows(ui, &parent_entries(&lang, doc, Some(id), false), &mut chosen));
+            .show(ui, |ui, _| menu_rows(ui, &parent_menu_entries(&lang, doc, id), &mut chosen));
         if !open || chosen.is_some() {
             ctx.data_mut(|d| d.remove_temp::<(SpreadId, Pos2)>(menu_id));
         }
@@ -744,9 +712,21 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
 
 /// The parents side by side (Show Vertically off): a tile of the icon and the prefix each, wrapping, and the New Parent
 /// button under them.
-fn parent_tiles(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan) {
+fn parent_tiles(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &mut Plan) {
     let lang = app.ui.language.clone();
-    Stack::new().id_salt("pages_parents").fill_width().scroll(Scroll::vertical()).room_height(p.parents_h).show(ui, |ui, _| {
+    let mut by_name = ByName::begin(app, ui, NamedList::Parents, p.parents_h);
+    // As in the list, [None] has no name to type.
+    let label = |at: usize| p.rows.get(at).filter(|row| row.parent.is_some()).map(|row| row.label.clone()).unwrap_or_default();
+    let named = by_name.typed(ui, "Parent Pages", p.rows.len(), label, || p.rows.iter().position(|row| row.chosen(p)));
+    if let Some(row) = named.and_then(|at| p.rows.get(at)) {
+        select_parent(app, row.parent.map(|(_, id)| id));
+        by_name.say_selected(ui, &row.label);
+        ui.ctx().request_repaint();
+    }
+    p.tiles_naming = Naming { held: by_name.held, reveal: named };
+    let p = &*p;
+    let height = by_name.rect.height();
+    Stack::new().id_salt("pages_parents").fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
         let width = ui.available_width();
         let tile_h = p.icon_h + 22.0;
         let (mut x, mut y) = (0.0_f32, 0.0_f32);
@@ -761,18 +741,23 @@ fn parent_tiles(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
             x += w + 6.0;
         }
         let (_, area) = ui.allocate_space(vec2(width, y + tile_h));
-        for (row, at) in p.rows.iter().zip(places) {
+        for (k, (row, at)) in p.rows.iter().zip(places).enumerate() {
             let tile = Rect::from_min_size(area.min + at, vec2(tile_width(p.icon_h, row.unit_w), tile_h));
+            if p.tiles_naming.reveal == Some(k) {
+                PageCell::plain().id_salt("pages_parent_named").following().show_at(ui, tile);
+            }
             parent_tile(app, ui, doc, p, row, tile, &lang);
         }
         let (_, new) = ui.allocate_space(vec2(ui.available_width(), NEW_PARENT_H));
         let label = crate::i18n::tr(&lang, "New Parent").to_owned();
         if Button::new(label).id_salt("pages_new_parent").variant(Variant::GHOST).show_at(ui, new).clicked()
+            && !p.tiles_naming.held
             && let Ok(made) = app.run("layout.parents.new", json!({}))
         {
             select_parent(app, made.get("id").and_then(serde_json::Value::as_u64).map(SpreadId));
         }
     });
+    by_name.end(ui);
 }
 
 /// One parent's tile.
@@ -780,29 +765,29 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let id = row.parent.map(|(_, id)| id);
-    let active = row.parent.is_some_and(|(i, id)| p.cur_parent == Some(i) || p.selected_parent == Some(id));
-    let tex =
-        (p.parent_thumbnails && ui.is_rect_visible(tile)).then_some(id).flatten().and_then(|id| thumb(app, &ctx, ThumbOf::Parent(id), p.icon_h));
-    let (pages, h, unit_w) = (row.pages.clone(), p.icon_h, row.unit_w);
+    let active = row.chosen(p);
+    let mut icon = ParentIcon::new(app, &ctx, doc, p, row, ui.is_rect_visible(tile));
     let short = row.prefix.clone().unwrap_or_else(|| row.label.clone());
-    let (hover_fill, ink, border) = (t.hover, t.text_strong, t.border);
-    let out = PageCell::button(row.label.clone())
+    let (hover_fill, ink) = (t.hover, t.text_strong);
+    let cell = described(PageCell::button(row.label.clone()), std::mem::take(&mut icon.told));
+    let held = p.tiles_naming.held;
+    let out = cell
+        .drags(p.tiles_naming, PageDrag::Parent { parent: id, pages: p.selected_pages.clone() }, row.label.clone())
         .id_salt(("pages_parent", id.map(|id| id.0)))
         .chosen(active)
         .fills_selection(Vec2::ZERO, 0)
-        .drags(PageDrag::Parent { parent: id, pages: p.selected_pages.clone() }, row.label.clone())
         .tooltip(row.label.clone())
         .painted(move |painter, rect, look| {
             // The selection's fill is the cell's (`fills_selection`); the pointer's tint shows on the others.
             if !active && look.hovered {
                 painter.rect_filled(rect, 0.0, hover_fill);
             }
-            let icon = Rect::from_min_size(pos2(rect.center().x - h * unit_w / 2.0, rect.min.y + 3.0), vec2(h * unit_w, h));
-            paint_parent_icon(painter, icon, tex.as_ref(), &pages, h, border);
+            let at = pos2(rect.center().x - icon.size().x / 2.0, rect.min.y + 3.0);
+            icon.paint(painter, at, rect.max.x, &t);
             painter.text(pos2(rect.center().x, rect.max.y - 9.0), egui::Align2::CENTER_CENTER, short, egui::FontId::proportional(11.0), ink);
         })
         .show_at(ui, tile);
-    if let Some(click) = out.click {
+    if let Some(click) = out.click.filter(|_| !held) {
         select_parent(app, id);
         if id.is_none() {
             clear_page_selection(app);
@@ -814,8 +799,7 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
         }
     }
     if let Some(id) = id
-        && let Some(act) =
-            context_menu(ui, crate::i18n::tr(lang, "Parent Pages").to_owned(), &out.response, || parent_entries(lang, doc, Some(id), false))
+        && let Some(act) = context_menu(ui, crate::i18n::tr(lang, "Parent Pages").to_owned(), &out.response, || parent_menu_entries(lang, doc, id))
     {
         act.run(app, doc, &p.layouts);
     }
@@ -826,9 +810,21 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
 
 /// The document's spreads, each with its page thumbnails, as InDesign's, in a scroll area of their own. Alternate layouts
 /// stand side by side, each a column with its header.
-fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, drop: &mut Option<PageDrop>) {
+fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &mut Plan, drop: &mut Option<PageDrop>) {
+    let mut by_name = ByName::begin(app, ui, NamedList::Pages, p.pages_h);
+    let named = by_name.typed(ui, "Pages", doc.page_count(), |abs| app.session.page_label(abs), || last_picked(app, doc, p));
+    if let Some(abs) = named {
+        // Selected as a click selects it: the page in view stays the target.
+        select_parent(app, None);
+        select_single_page(app, doc, abs);
+        by_name.say_selected(ui, &crate::i18n::tr(&app.ui.language, "Page {n}").replace("{n}", &app.session.page_label(abs)));
+        ui.ctx().request_repaint();
+    }
+    p.pages_naming = Naming { held: by_name.held, reveal: named };
+    let p = &*p;
+    let height = by_name.rect.height();
     let scroll = if p.columns { Scroll::both() } else { Scroll::vertical() };
-    let room = Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(ui.available_width(), p.pages_h));
+    let room = Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(ui.available_width(), height));
     Stack::new().id_salt("pages_spreads").scroll(scroll).show_at_taking_room(ui, room, |ui, _| {
         ui.add_space(4.0);
         let trailing = if p.columns { layout_columns(app, ui, doc, p, drop) } else { spreads(app, ui, doc, p, 0..doc.spreads.len(), drop) };
@@ -841,12 +837,7 @@ fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &
         if let Some(line) = trailing {
             let visible_empty = empty.intersect(ui.clip_rect());
             if visible_empty.is_positive() {
-                let target = TrailingDropTarget {
-                    insert_at: doc.page_count(),
-                    line,
-                    copyable: single_spread_copyable(ui.ctx(), doc),
-                    can_reorder: doc.supports_multi_page_move(),
-                };
+                let target = TrailingDropTarget { doc, line, copyable: single_spread_copyable(ui.ctx(), doc) };
                 if let Some(resolved) =
                     drag::zone_target::<PageDrag, _>(ui, ui.scope_id().with("pages_empty_drop"), DropZone::new(ui.layer_id(), visible_empty), &target)
                 {
@@ -860,6 +851,17 @@ fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &
             act.run(app, doc, &p.layouts);
         }
     });
+    if p.pages_naming.held {
+        *drop = None;
+    }
+    by_name.end(ui);
+}
+
+/// The selected page a typed name goes on from: the one picked last, else the first.
+fn last_picked(app: &DesignApp, doc: &designcraft_doc::Document, p: &Plan) -> Option<usize> {
+    let anchor = app.ui.pages_selection.as_ref().and_then(|selection| selection.anchor);
+    let picked = anchor.and_then(|id| p.selected_pages.iter().copied().find(|abs| doc.page(*abs).is_some_and(|page| page.id == id)));
+    picked.or_else(|| p.selected_pages.first().copied())
 }
 
 /// The alternate layouts side by side, as InDesign's: a column each, its header over it, and a column to add one more,
@@ -897,7 +899,7 @@ fn layout_columns(
             .variant(Variant::GHOST)
             .tooltip(label)
             .show_at(ui, rect);
-        if add.response.clicked() {
+        if add.response.clicked() && !p.pages_naming.held {
             open_create_alternate(app, doc, &p.layouts, current);
         }
     });
@@ -926,8 +928,8 @@ fn layout_header(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docume
             let galley = painter.layout(name.clone(), crate::theme::semibold(11.0), strong, (rect.width() - 26.0).max(8.0));
             let galley =
                 if galley.rows.len() > 1 { painter.layout_no_wrap(truncate(&name, 14), crate::theme::semibold(11.0), strong) } else { galley };
-            painter.galley(rect.min + vec2(5.0, 5.0), galley, strong);
-            painter.text(rect.min + vec2(5.0, 20.0), egui::Align2::LEFT_TOP, size, egui::FontId::proportional(10.0), dim);
+            painter.galley(rect.min + vec2(6.0, 6.0), galley, strong);
+            painter.text(rect.min + vec2(6.0, 21.0), egui::Align2::LEFT_TOP, size, egui::FontId::proportional(10.0), dim);
         })
         .show_at(ui, rect);
     let label = crate::i18n::tr(&lang, "Layout Options").to_owned();
@@ -942,27 +944,24 @@ fn layout_header(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docume
     let mut chosen = None;
     let _ = Menu::new(label)
         .id(header.response.id.with("layout-menu"))
-        .opened_by(&arrow, Trigger::Click)
+        .opened_by(&arrow, if p.pages_naming.held { Trigger::Manual } else { Trigger::Click })
         .opened_by(&header.response, Trigger::Context)
         .show(ui, |ui, _| menu_rows(ui, &layout_entries(&lang, p.layouts.len(), k), &mut chosen));
     if let Some(act) = chosen {
         act.run(app, doc, &p.layouts);
     }
-    if let Some(click) = header.click {
+    if let Some(click) = header.click.filter(|_| !p.pages_naming.held) {
         if click.double {
             open_layout_options(app, doc, &p.layouts, k);
         } else {
             // As a page click: leave Edit Parents first, so the view moves on document pages.
-            if p.editing_parents {
-                leave_parent_edit(app);
-            }
-            crate::canvas::go_to_page(app, l.start);
+            go_to_page_clicked(app, l.start);
         }
     }
 }
 
-/// The document's spreads `range`, each a row centred on its spine, returning the trailing outer edge `(x, y0, y1)` of
-/// its last spread when visible.
+/// The document's spreads `range`, one to a row or side by side ([`flow`]), returning the trailing outer edge
+/// `(x, y0, y1)` of its last spread when visible.
 fn spreads(
     app: &mut DesignApp,
     ui: &mut Ui,
@@ -972,35 +971,47 @@ fn spreads(
     drop: &mut Option<PageDrop>,
 ) -> Option<(f32, f32, f32)> {
     let followed_id = egui::Id::unique("pages_panel_followed");
-    let center = ui.available_width() / 2.0;
-    // One scale for the whole document: each row is as tall as its spread's tallest page.
+    // One scale for the whole document: each spread is as tall as its tallest page.
     let scale = p.scale(doc);
     let copyable = single_spread_copyable(ui.ctx(), doc);
-    let page_count = doc.page_count();
-    let can_reorder = doc.supports_multi_page_move();
     let mut last_edge = None;
-    for (si, sp) in doc.spreads.iter().enumerate().take(range.end).skip(range.start) {
-        let first = doc.first_page_of_spread(si);
-        let row_h = sp.pages.iter().map(|pg| pg.height as f32 * scale).fold(0.0, f32::max).max(p.th * 0.25);
+    let (width, gap) = (ui.available_width(), ui.spacing().item_spacing.y);
+    let flow = flow(doc, range.clone(), (scale, p.th * 0.25), width, gap, p.opts.pages_vertical);
+    let (_, area) = ui.allocate_space(vec2(width, flow.height));
+    for cell in flow.cells {
+        let (si, first) = (cell.si, cell.first);
+        let sp = &doc.spreads[si];
+        let shown = cell.rect.translate(area.min.to_vec2());
+        // The spread's drops land anywhere in `row`.
+        let row = cell.zone.translate(area.min.to_vec2());
+        let spine_at = area.min.x + cell.spine;
+        let row_h = cell.thumbs_h;
         let spine = sp.spine_x() as f32;
-        let (_, row) = ui.allocate_space(vec2(ui.available_width(), 8.0 + row_h + 22.0));
-        let top = row.min.y + 8.0;
+        let top = shown.min.y + HEAD_H;
         if p.cur_spread == Some(si) && !p.editing_parents {
-            let key = (p.uid, p.cur);
+            let key = (p.version.0, p.cur);
             if ui.data(|d| d.get_temp::<(u64, usize)>(followed_id)) != Some(key) {
                 // The scroll region around brings the current spread into view, once for each page the panel follows.
-                PageCell::plain().id_salt(("pages_follow", si)).following().show_at(ui, row);
+                PageCell::plain().id_salt(("pages_follow", si)).following().show_at(ui, shown);
                 ui.data_mut(|d| d.insert_temp(followed_id, key));
             }
         }
-        // Only the rows in view are shown: their thumbnails, markers and menus.
-        if !ui.is_rect_visible(row) {
+        let named = p.pages_naming.reveal.and_then(|abs| abs.checked_sub(first)).and_then(|pi| sp.pages.get(pi));
+        if let Some(pg) = named {
+            // Across, only the page itself: a spread can be wider than the panel.
+            let left = spine_at + (pg.x as f32 - spine) * scale;
+            let at = Rect::from_x_y_ranges(left..=left + pg.width as f32 * scale, shown.y_range());
+            PageCell::plain().id_salt("pages_named").following().show_at(ui, at);
+        }
+        // Only the spreads in view are shown: their thumbnails, markers and menus.
+        if !ui.is_rect_visible(shown) {
             continue;
         }
+        let icons = state_icons::shown(ui.ctx(), doc, p.version, SpreadRef::Doc(si), &p.opts);
         let mut slots = Vec::with_capacity(sp.pages.len());
         for (pi, pg) in sp.pages.iter().enumerate() {
             let abs = first + pi;
-            let x0 = row.min.x + center + (pg.x as f32 - spine) * scale;
+            let x0 = spine_at + (pg.x as f32 - spine) * scale;
             let at = Rect::from_min_size(pos2(x0, top), vec2(pg.width as f32 * scale, pg.height as f32 * scale));
             slots.push((abs, at));
             // The parent's prefix, in the outer top corner (black on white).
@@ -1008,12 +1019,29 @@ fn spreads(
                 .parent
                 .and_then(|pid| doc.parents.iter().find(|x| x.id == pid))
                 .map(|pp| (pp.parent.as_ref().map(|i| i.prefix.clone()).unwrap_or_default(), pg.side == designcraft_doc::PageSide::Left));
-            page(app, ui, doc, p, Thumbnail { abs, si, at, prefix }, drop);
+            let icons = icons.get(pi).copied().unwrap_or_default();
+            page(app, ui, doc, p, Thumbnail { abs, si, at, prefix, icons }, drop);
             if abs == 0 || doc.sections.iter().any(|s| s.start == abs) {
-                section_marker(app, ui, p, abs, pos2(at.center().x, row.min.y + 4.0));
+                section_marker(app, ui, p, abs, pos2(at.center().x, shown.min.y + 4.0));
             }
         }
-        spread_badge(app, ui, doc, p, (si, first), pos2(row.min.x + center, top + row_h + 11.0));
+        let thumbs = slots.iter().fold(Rect::NOTHING, |all, (_, at)| all.union(*at));
+        let icons = state_icons::any(&icons);
+        if icons.contains(&true) && thumbs.is_positive() {
+            let t = Tokens::get(ui.ctx());
+            PageCell::plain()
+                .id_salt(("pages_state_icons", si))
+                .painted(move |painter, rect, _| paint_slots(painter, rect, icons, &t))
+                .show_at(ui, state_icons::column(thumbs, area.max.x));
+        }
+        if sp.hidden && thumbs.is_positive() {
+            let t = Tokens::get(ui.ctx());
+            PageCell::plain()
+                .id_salt(("pages_hidden", si))
+                .painted(move |painter, rect, _| paint_crossed_eye(painter, rect, &t))
+                .show_at(ui, Rect::from_center_size(thumbs.center(), eye_size(thumbs.height())));
+        }
+        spread_badge(app, ui, doc, p, (si, first), pos2(area.min.x + cell.label_x, top + row_h + 11.0), cell.label_room);
         if !slots.is_empty() {
             slots.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
             let rtl_spread = match (slots.first(), slots.last()) {
@@ -1023,10 +1051,12 @@ fn spreads(
             let clip = ui.clip_rect();
             let visible_row = row.intersect(clip);
             if si + 1 == range.end {
+                // Pages dropped after a spread that doesn't shuffle don't go into it.
+                let off = if sp.allow_shuffle { BESIDE } else { SIDE };
                 let edge = if rtl_spread {
-                    slots.first().map(|(_, r)| ((r.min.x - 2.0).max(row.min.x + 1.0), r.min.y, r.max.y))
+                    slots.first().map(|(_, r)| ((r.min.x - off).max(row.min.x + 1.0), r.min.y, r.max.y))
                 } else {
-                    slots.last().map(|(_, r)| ((r.max.x + 2.0).min(row.max.x - 1.0), r.min.y, r.max.y))
+                    slots.last().map(|(_, r)| ((r.max.x + off).min(row.max.x - 1.0), r.min.y, r.max.y))
                 };
                 if let Some((x, y_top, y_bot)) = edge {
                     let y0 = (y_top - 2.0).max(clip.min.y);
@@ -1037,7 +1067,9 @@ fn spreads(
                 }
             }
             if visible_row.is_positive() {
-                let target = SpreadDropTarget { first, slots, rtl_spread, row, clip, copyable, page_count, can_reorder };
+                let stacked = p.opts.pages_vertical;
+                let gaps = (area.min.x + cell.gaps.0, area.min.x + cell.gaps.1);
+                let target = SpreadDropTarget { doc, si, first, slots, rtl_spread, stacked, row, gaps, clip, copyable };
                 if let Some((resolved, _)) = drag::zone_target::<PageDrag, _>(
                     ui,
                     ui.scope_id().with(("pages_spread_drop", si)),
@@ -1052,34 +1084,80 @@ fn spreads(
     last_edge
 }
 
-/// A page's thumbnail as the panel places it: the page and its spread, where it lies, and its parent's prefix with
-/// whether the badge is at the left.
+/// `shown` with `words` as its accessible description, when there are any.
+fn described<C: Props>(shown: C, words: String) -> C {
+    if words.is_empty() { shown } else { shown.description(words) }
+}
+
+/// The height of the parent's prefix in a thumbnail's corner.
+const PREFIX_H: f32 = 10.0;
+/// How much of its strength the picture of a page on a hidden spread keeps.
+const HIDDEN_FADE: f32 = 0.35;
+
+/// What a thumbnail shows about its page or parent, in words for a screen reader.
+struct Told<'a> {
+    selected: bool,
+    targeted: bool,
+    label: Option<(&'a PageLabel, LabelSource)>,
+    icons: Slots,
+    /// Its spread is hidden.
+    hidden: bool,
+}
+
+impl Told<'_> {
+    fn words(&self, lang: &str) -> String {
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+        let label = self.label.filter(|(label, _)| **label != PageLabel::None).map(|(label, from)| {
+            let pattern = if from == LabelSource::Parent { "colour label {name} from parent" } else { "colour label {name}" };
+            tr(pattern).replace("{name}", &tr(label.name()))
+        });
+        let icons = StateIcon::ALL.into_iter().zip(self.icons).filter(|(_, on)| *on).map(|(icon, _)| tr(icon.words()));
+        let mut words: Vec<String> = Vec::new();
+        words.extend(self.selected.then(|| tr("selected")));
+        words.extend(self.targeted.then(|| tr("targeted")));
+        words.extend(label);
+        words.extend(icons);
+        words.extend(self.hidden.then(|| tr("Hidden")));
+        words.join(", ")
+    }
+}
+
+/// A page's thumbnail as the panel places it: the page and its spread, where it lies, its parent's prefix with
+/// whether the badge is at the left, and its state icons, which show beside the spread.
 struct Thumbnail {
     abs: usize,
     si: usize,
     at: Rect,
     prefix: Option<(String, bool)>,
+    icons: Slots,
 }
 
 /// One page's thumbnail: a single click selects it (with Shift/Cmd range and toggle selection),
 /// a double click (or Enter/Space) navigates to it, a drag moves or copies the dragged pages,
 /// a parent dropped on it applies, and its menu acts on the selection.
 fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, shown: Thumbnail, drop: &mut Option<PageDrop>) {
-    let Thumbnail { abs, si, at, prefix } = shown;
+    let Thumbnail { abs, si, at, prefix, icons } = shown;
     let ctx = ui.ctx().clone();
     let selected = p.selected_pages.contains(&abs);
     let name = app.session.page_label(abs);
     let drag_pages = if selected && p.selected_pages.len() > 1 { p.selected_pages.clone() } else { vec![abs] };
     let badge = if drag_pages.len() > 1 { crate::i18n::count_label(&app.ui.language, "pages", drag_pages.len()) } else { name.clone() };
-    let id = doc.page(abs).map(|page| page.id);
+    let shown_page = doc.page(abs);
+    let id = shown_page.map(|page| page.id);
+    let hidden = doc.spreads.get(si).is_some_and(|sp| sp.hidden);
+    let label = shown_page.map(|page| doc.page_color_label(page)).and_then(|(label, from)| Some((label?, from)));
+    let told = Told { selected, targeted: p.target == Some(abs), label, icons, hidden }.words(&app.ui.language);
+    let label = label.and_then(|(label, _)| LabelBar::new(label, &Tokens::get(&ctx)));
     let tex = (p.thumbnails && ui.is_rect_visible(at)).then_some(id).flatten().and_then(|id| thumb(app, &ctx, ThumbOf::Page(id), p.th));
-    let out = PageCell::button(format!("Page {name}"))
+    let held = p.pages_naming.held;
+    let out = described(PageCell::button(format!("Page {name}")), told)
+        .drags(p.pages_naming, PageDrag::Pages(drag_pages), badge)
         .id_salt(("pages_page", abs))
         .chosen(selected)
-        .drags(PageDrag::Pages(drag_pages), badge)
         .takes(takes_parent, false)
         .painted(move |painter, rect, look| {
             let tint = if selected { SELECTED_TINT } else { Color32::WHITE };
+            let tint = if hidden { tint.gamma_multiply(HIDDEN_FADE) } else { tint };
             match &tex {
                 Some(tex) => {
                     painter.image(tex.id(), rect, full_uv(), tint);
@@ -1093,9 +1171,9 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
                 let galley = painter.layout_no_wrap(prefix, crate::theme::semibold(9.5), Color32::BLACK);
                 let w = galley.size().x + 2.0;
                 let badge = if left {
-                    Rect::from_min_size(rect.left_top(), vec2(w, 10.0))
+                    Rect::from_min_size(rect.left_top(), vec2(w, PREFIX_H))
                 } else {
-                    Rect::from_min_size(rect.right_top() - vec2(w, 0.0), vec2(w, 10.0))
+                    Rect::from_min_size(rect.right_top() - vec2(w, 0.0), vec2(w, PREFIX_H))
                 };
                 painter.rect_filled(badge, 0.0, Color32::WHITE);
                 painter.galley(badge.min + vec2(1.0, -0.5), galley, Color32::BLACK);
@@ -1105,27 +1183,42 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
             }
         })
         .show_at(ui, at);
-    if let Some(click) = out.click {
-        select_parent(app, None);
-        if click.mods.shift {
-            select_page_range(app, doc, p.cur, abs, click.mods.cmd, p.editing_parents);
-        } else if click.mods.cmd {
-            toggle_page_selection(app, doc, p.cur, abs, p.editing_parents);
-        } else {
-            select_single_page(app, doc, abs);
-            if click.double || click.by_key {
-                if p.editing_parents {
-                    leave_parent_edit(app);
-                }
-                crate::canvas::go_to_page(app, abs);
+    if let Some(label) = label {
+        let bar = PageCell::plain().id_salt(("pages_label", abs)).painted(move |painter, rect, _| label.paint(painter, rect));
+        bar.show_at(ui, LabelBar::under(at));
+    }
+    if let Some(click) = out.click.filter(|_| !held) {
+        let goes = !click.mods.shift && !click.mods.cmd && (click.double || click.by_key);
+        let pick = |app: &mut DesignApp| {
+            select_parent(app, None);
+            if click.mods.shift {
+                select_page_range(app, doc, p.cur, abs, click.mods.cmd, p.editing_parents);
+            } else if click.mods.cmd {
+                toggle_page_selection(app, doc, p.cur, abs, p.editing_parents);
+            } else {
+                select_single_page(app, doc, abs);
             }
+        };
+        if goes {
+            // One action: Cancel, when the page is hidden, gives back what was picked before.
+            crate::canvas::hidden::action(app, "", |app| {
+                pick(app);
+                go_to_page_clicked(app, abs);
+            });
+        } else {
+            pick(app);
         }
     }
     if let Some((PageDrag::Parent { parent, pages }, _)) = out.dropped {
         *drop = Some(PageDrop::ApplyParent { parent, pages, target: abs });
     }
     let label = crate::i18n::tr(&app.ui.language, "Pages").to_owned();
-    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, (doc, &p.layouts), &p.selected_pages, (abs, si), true, None)) {
+    let entries = || {
+        let mut entries = page_entries(app, (doc, &p.layouts), &p.selected_pages, (abs, si), true, None);
+        entries.extend(select_by_name_entries(&app.ui.language, NamedList::Pages));
+        entries
+    };
+    if let Some(act) = context_menu(ui, label, &out.response, entries) {
         act.run(app, doc, &p.layouts);
     }
 }
@@ -1143,44 +1236,52 @@ fn section_marker(app: &mut DesignApp, ui: &mut Ui, p: &Plan, abs: usize, center
             painter.add(egui::Shape::convex_polygon(vec![c + vec2(-4.5, -3.0), c + vec2(4.5, -3.0), c + vec2(0.0, 3.0)], ink, Stroke::NONE));
         })
         .show_at(ui, Rect::from_center_size(center, vec2(12.0, 8.0)));
-    if out.click.is_some_and(|click| click.double || click.by_key) {
-        if p.editing_parents {
-            leave_parent_edit(app);
-        }
-        crate::canvas::go_to_page(app, abs);
-        crate::menus::activate(app, "layout.section", &serde_json::Value::Null);
+    if out.click.is_some_and(|click| click.double || click.by_key) && !p.pages_naming.held {
+        section_options(app, abs);
     }
 }
 
-/// A spread's label under its thumbnails, with the badge on the spread of the current page; a click selects its pages
-/// and goes to the spread (Shift/Cmd adjusts selection without navigating).
-fn spread_badge(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, (si, first): (usize, usize), center: Pos2) {
-    let label = spread_label(app, doc, first, doc.spreads[si].pages.len());
+/// A spread's label under its thumbnails, with the badge on the spread of the targeted page; a click selects its pages
+/// and goes to the spread (Shift/Cmd adjusts selection without navigating), and a drag carries all of them. A label
+/// wider than `room` is cut short and shown whole in its tooltip.
+fn spread_badge(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, (si, first): (usize, usize), center: Pos2, room: f32) {
+    let ShownLabel { text: label, spoken } = shown_label(app, doc, si);
     // White on the badge; the theme's text colour elsewhere, so it reads on a light panel.
     let badge = p.cur_spread == Some(si) && !p.editing_parents;
     let ink = if badge { Color32::WHITE } else { Tokens::get(ui.ctx()).text_strong };
-    let galley = ui.painter().layout_no_wrap(label.clone(), crate::theme::semibold(11.0), ink);
+    let mut job = LayoutJob::simple_singleline(label.clone(), crate::theme::semibold(11.0), ink);
+    job.wrap = TextWrapping::truncate_at_width(room - 7.0);
+    let galley = ui.painter().layout_job(job);
     let at = Rect::from_center_size(center, vec2(galley.size().x + 7.0, 12.5));
-    let out = PageCell::button(label)
-        .id_salt(("pages_spread_label", si))
+    let len = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
+    let dragged = if len > 1 { crate::i18n::count_label(&app.ui.language, "pages", len) } else { label.clone() };
+    let mut cell = PageCell::button(spoken.unwrap_or_else(|| label.clone())).id_salt(("pages_spread_label", si)).drags(
+        p.pages_naming,
+        PageDrag::Pages((first..first.saturating_add(len)).collect()),
+        dragged,
+    );
+    if galley.elided {
+        cell = cell.tooltip(label);
+    }
+    let out = cell
         .painted(move |painter, rect, _| {
             if badge {
                 painter.rect_filled(rect, 0.0, BADGE);
             }
-            painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+            let text_at = rect.center() - galley.size() / 2.0;
+            painter.galley(text_at, galley, ink);
         })
         .show_at(ui, at);
-    if let Some(click) = out.click {
-        let len = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
-        select_parent(app, None);
+    if let Some(click) = out.click.filter(|_| !p.pages_naming.held) {
         if click.mods.shift || click.mods.cmd {
+            select_parent(app, None);
             select_spread_pages(app, doc, (first, len), (click.mods.shift, click.mods.cmd), (p.cur, p.editing_parents));
         } else {
-            select_spread_pages(app, doc, (first, len), (false, false), (p.cur, p.editing_parents));
-            if p.editing_parents {
-                leave_parent_edit(app);
-            }
-            crate::canvas::go_to_page(app, first);
+            crate::canvas::hidden::action(app, "", |app| {
+                select_parent(app, None);
+                select_spread_pages(app, doc, (first, len), (false, false), (p.cur, p.editing_parents));
+                go_to_page_clicked(app, first);
+            });
         }
     }
 }
@@ -1239,11 +1340,15 @@ pub(super) fn footer(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Do
     with_env(ui, |scope| scope.direction = Some(direction), |ui| footer_contents(app, ui, doc, cur));
 }
 
+/// The pages the footer's trash deletes: those selected, or page `cur` with no selection.
+pub(super) fn trash_targets(app: &DesignApp, doc: &designcraft_doc::Document, cur: usize) -> Vec<usize> {
+    explicit_selection(app, doc).unwrap_or_else(|| vec![cur])
+}
+
 fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, cur: usize) {
-    let explicit = explicit_selection(app, doc);
-    let delete_targets: Vec<usize> = explicit.clone().unwrap_or_else(|| vec![cur]);
+    let delete_targets = trash_targets(app, doc, cur);
     let can_delete = !delete_targets.is_empty();
-    let fallback_targets: Vec<usize> = explicit.filter(|v| !v.is_empty()).unwrap_or_else(|| vec![cur]);
+    let fallback_targets: Vec<usize> = explicit_selection(app, doc).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![cur]);
     // A page has an absolute index: retire held input when its document, revision or current-page target changes.
     let target = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision, st.editing_parents));
     let footer_id = ui.scope_id().with(("pages-footer", target, cur));
@@ -1285,14 +1390,22 @@ fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
                 None => {
                     if plus.clicked() {
                         let after = fallback_targets.last().copied().unwrap_or(cur);
-                        let _ = app.run("layout.pages.insert", json!({"after": after, "count": 1}));
+                        super::add_pages(app, after, 1);
                     }
                 }
             }
             // Edit page size: InDesign's presets for the selected page(s), or Custom Page Size….
             let lead = fallback_targets.first().copied().unwrap_or(cur);
             let one_based: Vec<usize> = fallback_targets.iter().map(|&p| p + 1).collect();
-            let size = footer_button(ui, "panel-pages", false, true, &tr("Edit page size"), footer_id.with("panel-pages"), true);
+            let size = footer_button(
+                ui,
+                "panel-pages",
+                false,
+                !super::selection::no_page(app, doc),
+                &tr("Edit page size"),
+                footer_id.with("panel-pages"),
+                true,
+            );
             let picked = Menu::new(tr("Edit page size"))
                 .id(footer_id.with("size-menu"))
                 .opened_by(&size, Trigger::Click)

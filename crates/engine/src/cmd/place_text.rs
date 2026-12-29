@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use designcraft_doc::{
-    CharacterStyle, Content, Document, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, StyleKind, TextDirection, TextFileLink,
-    TextSel,
+    CharacterStyle, Content, Document, PageOwners, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, StyleKind, TextDirection,
+    TextFileLink, TextSel,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -414,6 +414,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
     let flow = Flow { dir, vertical, primary };
+    let owners = d.page_owners();
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
@@ -435,7 +436,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         let rate = held.checked_div(full).map_or(0, |per_frame| len.saturating_sub(at).div_ceil(per_frame.max(1)));
         let want = rate.saturating_add(forced).max(1);
         let last = *d.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
-        let page = d.page_of_item(last).unwrap_or(d.page_count().saturating_sub(1));
+        let page = owners.page_of_item(d, last).unwrap_or(d.page_count().saturating_sub(1));
         let layer = d.default_layer();
         let mut prev = last;
         if std::mem::take(&mut first) {
@@ -483,14 +484,14 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
         let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, batch.min(max_pages - added)) };
         let first_frame = made.len();
-        let batch_pages = add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?;
+        let batch_pages = add_flow_pages(d, &owners, (page, pages), flow, prev, &mut made, cmd)?;
         if !usable_frames(d, sid, at, &made[first_frame..]) {
             // The default text frame style leaves the new frames no room: take them and their
             // pages out again and leave the rest overset.
             for f in made.drain(first_frame..).rev() {
                 d.remove_item(f)?;
             }
-            d.delete_pages(&(page + 1..=page + pages).collect::<Vec<_>>())?;
+            d.delete_pages_owned(&owners, &d.page_positions(&batch_pages))?;
             break;
         }
         new_pages.extend(batch_pages);
@@ -503,19 +504,22 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         if *tail != f || cs.frame(f).is_some_and(|ft| !ft.range.is_empty()) {
             break;
         }
-        let page = d.page_of_item(f);
-        if d.page_of_item(*before) != page {
+        let page = owners.page_of_item(d, f);
+        if owners.page_of_item(d, *before) != page {
             // The first frame on its page: the estimate asked for more pages than the text needs.
             // Drop the page too when autoflow added it and the frame is all it holds; a page the
             // document had keeps whatever else is on it.
             match page.filter(|pg| d.page(*pg).is_some_and(|p| new_pages.contains(&p.id))) {
                 Some(pg) => {
-                    let alone = d.spreads.iter().flat_map(|sp| sp.items.iter()).all(|it| it.id == f || d.page_of_item(it.id) != Some(pg));
+                    let alone = d
+                        .page_loc(pg)
+                        .and_then(|(si, pi)| Some((d.spreads.get(si)?, pi)))
+                        .is_some_and(|(sp, pi)| sp.items.iter().all(|it| it.id == f || owners.page_on(sp, it) != Some(pi)));
                     if !alone {
                         break;
                     }
                     d.remove_item(f)?;
-                    d.delete_pages(&[pg])?;
+                    d.delete_pages_owned(&owners, &[pg])?;
                     added = added.saturating_sub(1);
                 }
                 None => {
@@ -537,8 +541,8 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
             let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
             // Where autoflow itself would add them: pages after the last frame may be of another size.
             let end = probe.page_count().saturating_sub(1);
-            let page = if primary { probe.page_of_item(prev).unwrap_or(end) } else { end };
-            add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
+            let page = if primary { owners.page_of_item(&probe, prev).unwrap_or(end) } else { end };
+            add_flow_pages(&mut probe, &owners, (page, 3), flow, prev, &mut Vec::new(), cmd)?;
             let (overset, _, _, _, more_rows) = fit(&probe, sid);
             overset.is_none_or(|a| a > at || more_rows > rows)
         }
@@ -571,12 +575,12 @@ struct Flow {
     primary: bool,
 }
 
-/// Insert `pages` pages after `page`, each with the frames autoflow sets on a page, threaded
+/// Insert `pages` pages after `page` (after its spread, when that can't hold them), each with the frames autoflow sets on a page, threaded
 /// after `prev` and listed in `made`. Returns the new pages.
 fn add_flow_pages(
     d: &mut Document,
-    page: usize,
-    pages: usize,
+    owners: &PageOwners,
+    (page, pages): (usize, usize),
     flow: Flow,
     mut prev: designcraft_doc::ItemId,
     made: &mut Vec<designcraft_doc::ItemId>,
@@ -585,8 +589,8 @@ fn add_flow_pages(
     let Flow { dir, vertical, primary } = flow;
     let layer = d.default_layer();
     let parent = d.page_loc(page).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
-    let new = d.insert_pages(Some(page), pages, parent)?;
-    for pg in page + 1..=page + pages {
+    let new = d.insert_pages_owned(owners, Some(page), pages, parent)?;
+    for pg in d.page_positions(&new) {
         let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
         let columns = d.spreads[si].pages[pi].columns.clone();
         for r in flow_rects(d, dir, vertical, pg) {
