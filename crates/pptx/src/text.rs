@@ -267,7 +267,7 @@ pub(crate) fn segments(ex: &mut Exporter, cs: &ComposedStory, ft: &FrameText, st
 /// inserted or changed it (page numbers, list labels, hyphens, case changes).
 fn glyph_text(ex: &mut Exporter, g: &PlacedGlyph, story: &str, prev_src: &mut Option<usize>) -> Option<String> {
     if g.text_variable {
-        // A variable shares one source byte across clusters. Only the first glyph of each
+        // A variable shares one source offset across clusters. Only the first glyph of each
         // cluster carries its logical text, even when the drawn bracket is mirrored.
         *prev_src = None;
         return g.generated_text.as_deref().filter(|t| !t.is_empty()).map(str::to_owned);
