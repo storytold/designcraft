@@ -21,6 +21,9 @@ pub(super) const ID: &str = "file.printBooklet";
 const SHEET_KEYS: &[&str] = &["marks", "bleed", "output", "sequence", "reverseOrder", "printBlankPages"];
 /// The `file.print` keys about the print job that a booklet takes, with `print: true`.
 const JOB_KEYS: &[&str] = &["printer", "copies", "collate", "duplex", "colorMode", "grayscale", "media", "driverOptions", "dryRun"];
+/// The `file.print` keys about the print job that a booklet takes only as its own parameters: a stored one was chosen for
+/// single pages and is left out.
+const GIVEN_JOB_KEYS: &[&str] = &["scaling"];
 /// The other `file.print` keys a booklet takes, printed or not.
 const OWN_KEYS: &[&str] = &["path", "pages", "pageNumbering", "title", "created", "preset", "useDocumentSettings"];
 
@@ -52,7 +55,7 @@ fn print_requested(p: &Value) -> Result<bool> {
     if print && path {
         return Err(bad(ID, "`path` and `print` can't be combined"));
     }
-    if !print && let Some(k) = JOB_KEYS.iter().find(|k| given(p, k)) {
+    if !print && let Some(k) = JOB_KEYS.iter().chain(GIVEN_JOB_KEYS).find(|k| given(p, k)) {
         return Err(bad(ID, format!("`{k}` is for printing: add `print: true`")));
     }
     Ok(print)
@@ -64,7 +67,7 @@ fn given(p: &Value, key: &str) -> bool {
 }
 
 fn request(s: &Session, p: &Value) -> Result<Request> {
-    let takes = |k: &str| SHEET_KEYS.contains(&k) || JOB_KEYS.contains(&k) || OWN_KEYS.contains(&k);
+    let takes = |k: &str| [SHEET_KEYS, JOB_KEYS, GIVEN_JOB_KEYS, OWN_KEYS].iter().any(|keys| keys.contains(&k));
     let of_print = |k: &str| keys(OutputKind::Print).contains(&k) || PER_JOB_KEYS.contains(&k);
     if let Some(k) = p.as_object().into_iter().flat_map(|m| m.keys()).find(|k| given(p, k) && of_print(k) && !takes(k)) {
         return Err(bad(ID, format!("`{k}` doesn't apply to a booklet")));
@@ -583,6 +586,34 @@ mod tests {
             .unwrap();
             assert!(options.contains(&("media".to_string(), "A4".to_string())), "{options:?}");
         }
+    }
+
+    /// The job has the `scaling` asked for. A stored one was chosen for single pages, so it is left out and named.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_booklets_own_scaling_reaches_the_job() {
+        use craft_print::Scaling::{Exact, ShrinkToFit};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("document.outputSettings", &json!({"kind": "print", "settings": {"scaling": "exact"}})).unwrap();
+        for (params, expected, left_out) in [
+            (json!({}), ShrinkToFit, false),
+            (json!({"scaling": null}), ShrinkToFit, false),
+            (json!({"scaling": "shrinkToFit"}), ShrinkToFit, false),
+            (json!({"scaling": "exact"}), Exact, false),
+            (json!({"useDocumentSettings": true}), ShrinkToFit, true),
+            (json!({"useDocumentSettings": true, "scaling": "exact"}), Exact, false),
+        ] {
+            let mut sent = None;
+            let r = super::print_booklet_with(&mut s, &crate::cmd::with_param(&params, "print", json!(true)), |_, job| {
+                sent = Some(job.scaling);
+                Ok("ok".into())
+            })
+            .unwrap();
+            assert_eq!((sent, r["warnings"].to_string().contains("`scaling`")), (Some(expected), left_out), "{params}: {r}");
+        }
+        let e = s.execute("file.printBooklet", &json!({"print": true, "dryRun": true, "scaling": "stretch"})).unwrap_err().to_string();
+        assert!(e.contains("shrinkToFit, exact"), "{e}");
     }
 
     /// Printing sends the booklet's PDF to one job; Automatic two-sided flips on the short edge of a

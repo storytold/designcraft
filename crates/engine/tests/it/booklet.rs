@@ -345,6 +345,17 @@ fn blank_pages_and_blank_sheets_can_be_left_out() {
 }
 
 #[test]
+fn a_negative_gap_is_none() {
+    let mut s = document(8, json!({}));
+    for kind in ["saddleStitch", "perfectBound", "twoUp", "threeUpConsecutive", "fourUpConsecutive"] {
+        for paper in [json!(null), json!("A4")] {
+            let with = |space: i32| json!({"type": kind, "spaceBetween": space, "paper": paper});
+            assert_eq!(plan(&mut s, with(-12)), plan(&mut s, with(0)), "{kind} on {paper}");
+        }
+    }
+}
+
+#[test]
 fn options_that_dont_apply_are_refused_or_said_to_be_ignored() {
     let mut s = document(16, json!({}));
     for (params, says) in [
@@ -358,9 +369,11 @@ fn options_that_dont_apply_are_refused_or_said_to_be_ignored() {
         (json!({"type": "perfectBound", "spaceBetween": 12, "creep": -24}), "at least 24 pt"),
         (json!({"creep": 2000}), "between -1440 and 1440"),
         (json!({"creep": "5"}), "number of points"),
-        (json!({"spaceBetween": -1}), "0 or more"),
+        (json!({"spaceBetween": "5"}), "number of points"),
+        (json!({"type": "perfectBound", "spaceBetween": -12, "bleedBetween": 2}), "at most half of `spaceBetween` (0 pt)"),
         (json!({"binding": "up"}), "left, right"),
-        (json!({"scaling": "exact"}), "doesn't apply to a booklet"),
+        (json!({"standard": "x4"}), "doesn't apply to a booklet"),
+        (json!({"scaling": "exact"}), "print: true"),
         (json!({"copies": 2}), "print: true"),
         (json!({"margins": {"inside": 3}}), "margins"),
     ] {
