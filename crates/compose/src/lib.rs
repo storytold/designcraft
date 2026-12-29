@@ -9394,7 +9394,7 @@ pub fn hit_char(cs: &ComposedStory, fi: usize, p: Point) -> Option<usize> {
 
 /// A hit on one of the variable's visible glyphs can only put the caret at its source
 /// marker's two ends, even when both are on the same side of the hit.
-fn hit_variable(l: &Line, p: Point) -> Option<CaretHit> {
+fn hit_variable(styles: &[RunStyle], l: &Line, p: Point) -> Option<CaretHit> {
     let g = l.glyphs.iter().find(|g| {
         let (left, right) = x_span(g);
         if !g.text_variable || !g.visible || !(left..right).contains(&p.x) {
@@ -9405,13 +9405,28 @@ fn hit_variable(l: &Line, p: Point) -> Option<CaretHit> {
         (y - asc..=y + desc).contains(&p.y)
     })?;
     let first = variable_glyphs(l, g.byte).find(|g| g.len > 0)?;
-    let before = (p.x - variable_caret_x(l, first, false)).abs();
-    let after = (p.x - variable_caret_x(l, first, true)).abs();
-    Some(if before <= after {
+    // A continuation may overhang the end of a note and cover the following text.
+    if g.len == 0 && styles.get(first.style as usize).is_some_and(|s| s.warichu) {
+        let glyphs = line_glyphs(l);
+        let others = glyphs.iter().copied().filter(|o| o.visible && !o.text_variable && !o.rtl && glyph_contains(l, o, p));
+        let distance = |o: &PlacedGlyph| (l.baseline + o.y - p.y).abs();
+        if on_stacked_row(&glyphs, first)
+            && let Some(other) = others.min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        {
+            return Some(hit_sorted(l, vec![other], p.x).into());
+        }
+    }
+    Some(nearest_variable_side(l, first, p.x))
+}
+
+fn nearest_variable_side(l: &Line, first: &PlacedGlyph, x: f64) -> CaretHit {
+    let before = (x - variable_caret_x(l, first, false)).abs();
+    let after = (x - variable_caret_x(l, first, true)).abs();
+    if before <= after {
         CaretHit { byte: first.byte, variable_side: Some(TextVariableSide::Before) }
     } else {
         CaretHit { byte: first.byte + first.len, variable_side: Some(TextVariableSide::After) }
-    })
+    }
 }
 
 /// A story byte and, after hitting a text variable, the visual side of its marker.
@@ -9434,6 +9449,21 @@ pub fn hit(cs: &ComposedStory, fi: usize, p: Point) -> Option<usize> {
 
 /// As with [`hit`], also returning the side of a text variable under the pointer.
 pub fn hit_with_variable_side(cs: &ComposedStory, fi: usize, p: Point) -> Option<CaretHit> {
+    hit_caret(cs, fi, p, HitMode::Pointer)
+}
+
+/// Project a caret column onto the baseline returned by [`adjacent_row`].
+/// Unlike a click past a row's last midpoint, Up or Down must stay on that row.
+pub fn hit_adjacent_row(cs: &ComposedStory, fi: usize, p: Point) -> Option<CaretHit> {
+    hit_caret(cs, fi, p, HitMode::AdjacentRow)
+}
+
+enum HitMode {
+    Pointer,
+    AdjacentRow,
+}
+
+fn hit_caret(cs: &ComposedStory, fi: usize, p: Point, mode: HitMode) -> Option<CaretHit> {
     let ft = cs.frames.get(fi)?;
     if ft.lines.is_empty() {
         return Some(ft.range.start.into());
@@ -9441,7 +9471,7 @@ pub fn hit_with_variable_side(cs: &ComposedStory, fi: usize, p: Point) -> Option
     // On a drop cap (it reaches down beside the lines after its own): the nearest caret position in it.
     for l in &ft.lines {
         let Some(dc) = l.drop_cap.filter(|dc| dc.rect.contains(p)) else { continue };
-        if let Some(at) = hit_variable(l, p).filter(|at| at.byte <= dc.end) {
+        if let Some(at) = hit_variable(&cs.styles, l, p).filter(|at| at.byte <= dc.end) {
             return Some(at);
         }
         let marks = OwnMarks::of(l);
@@ -9456,7 +9486,10 @@ pub fn hit_with_variable_side(cs: &ComposedStory, fi: usize, p: Point) -> Option
             .map(CaretHit::from);
     }
     let l = hit_line(ft, p)?;
-    if let Some(at) = hit_variable(l, p) {
+    if let Some(at) = hit_warichu_with_variable(cs, l, p, mode) {
+        return Some(at);
+    }
+    if let Some(at) = hit_variable(&cs.styles, l, p) {
         return Some(at);
     }
     if l.glyphs.iter().any(|g| g.rtl) {
@@ -9541,6 +9574,45 @@ fn hit_sorted(l: &Line, mut glyphs: Vec<&PlacedGlyph>, p_x: f64) -> usize {
         return if l.last_in_para { l.range.end } else { l.range.start };
     }
     if saw_last && l.last_in_para { l.range.end } else { marks.past(best).min(l.range.end) }
+}
+
+/// A variable's continuation glyphs can reach across an inline note. Choose the row
+/// from its source glyphs before looking at the variable or the parent line's bidi stops.
+fn hit_warichu_with_variable(cs: &ComposedStory, l: &Line, p: Point, mode: HitMode) -> Option<CaretHit> {
+    if !l.glyphs.iter().any(|g| g.text_variable && cs.styles.get(g.style as usize).is_some_and(|s| s.warichu)) {
+        return None;
+    }
+    let glyphs = line_glyphs(l);
+    let note = warichu::variable_note_at(&cs.styles, &glyphs, p.x, matches!(mode, HitMode::AdjacentRow))?;
+    let dist = |g: &PlacedGlyph| (l.baseline + g.y - p.y).abs();
+    let y = note.iter().min_by(|a, b| dist(a).total_cmp(&dist(b)))?.y;
+    if !note.iter().any(|g| (g.y - y).abs() > ROW_Y) {
+        return None;
+    }
+    let marks = OwnMarks::of(l);
+    let row = note.iter().copied().filter(|g| (g.y - y).abs() <= ROW_Y && !marks.starts_at(g.byte));
+    let under = row.clone().find(|g| {
+        let (left, right) = x_span(g);
+        (left..right).contains(&p.x)
+    });
+    // A pointer can go past the last letter. A vertical move must stay on this row.
+    if let Some(g) = under
+        && matches!(mode, HitMode::Pointer)
+    {
+        return Some(if g.text_variable { nearest_variable_side(l, g, p.x) } else { hit_sorted(l, vec![g], p.x).into() });
+    }
+    let nearest = |a: &&PlacedGlyph, b: &&PlacedGlyph| (a.x - p.x).abs().total_cmp(&(b.x - p.x).abs());
+    let mut target = under.filter(|g| g.text_variable).or_else(|| row.clone().min_by(nearest))?;
+    // A glyph beyond the other rows' edges has a parent-line caret. Use a stop
+    // shared with another row, as caret_with_affinity does.
+    if y.abs() > ROW_Y && !on_stacked_row(note, target) {
+        let across = note.iter().copied().filter(|g| (g.y - y).abs() > ROW_Y).min_by(nearest)?;
+        target = row.filter(|g| x_ranges_overlap(g, across)).min_by(nearest)?;
+    }
+    if target.text_variable {
+        return Some(nearest_variable_side(l, target, p.x));
+    }
+    Some(target.byte.into())
 }
 
 fn hit_stacked(l: &Line, p: Point) -> usize {
