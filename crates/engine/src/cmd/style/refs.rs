@@ -376,6 +376,26 @@ fn link_maps(d: &mut Document, chars: bool, v: &mut Visit) {
     );
 }
 
+/// The linked files of the stories in `used` bring their style `from` in as `to`, which it was renamed to: under its own
+/// name, Update Link would add it to the document again.
+pub(crate) fn map_linked_files(d: &mut Document, kind: StyleKind, used: &HashSet<StoryId>, from: &str, to: &str) {
+    if !matches!(kind, StyleKind::Paragraph | StyleKind::Character) {
+        return;
+    }
+    let styles = Arc::clone(&d.styles);
+    for sid in used {
+        if d.story(*sid).is_none_or(|st| st.file_link.is_none()) {
+            continue;
+        }
+        let Some(link) = d.story_mut(*sid).and_then(|st| st.file_link.as_mut()) else { continue };
+        let mut para = live_map(&styles, StyleKind::Paragraph, link.mapped(false));
+        let mut character = live_map(&styles, StyleKind::Character, link.mapped(true));
+        let own = if kind == StyleKind::Paragraph { &mut para } else { &mut character };
+        own.entry(from.to_string()).or_insert_with(|| to.to_string());
+        link.set_mapped(para, character);
+    }
+}
+
 /// Change every text inside `st` (its own, table cells', footnotes' and endnotes') that `holds` picks, copying only
 /// those.
 pub(crate) fn change_texts(st: &mut Story, holds: &impl Fn(&Story) -> bool, change: &mut impl FnMut(&mut Story)) {
