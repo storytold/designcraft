@@ -628,8 +628,8 @@ pub(super) fn freshness(s: &Session, check: bool) -> Value {
 /// The checked Book snapshot an export reads every chapter from, for a Book with an Entire Book
 /// table of contents.
 pub(super) fn export_snapshot(s: &Session) -> Result<Snapshot> {
-    let mut snapshot = Snapshot::load_reading(s, false, None, |path| super::load_for_export(path, 0))
-        .map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
+    let mut snapshot =
+        Snapshot::load_reading(s, false, None, |path| super::load_for_export(path, 0)).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
     snapshot.check_fresh(s).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
     Ok(snapshot)
 }
