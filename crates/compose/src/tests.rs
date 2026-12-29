@@ -5557,9 +5557,9 @@ fn text_variable_hit_stays_on_its_own_marker_in_mixed_bidi_text() {
 }
 
 #[test]
-fn text_variable_trailing_caret_ignores_the_offset_of_an_arabic_mark() {
+fn text_variable_caret_ignores_arabic_mark_offsets_at_both_ends() {
     let marker = designcraft_doc::vars::var_char(0).unwrap();
-    let (mut d, sid) = text_variable_document(&marker.to_string(), "ببَ", ParaAttrs::default());
+    let (mut d, sid) = text_variable_document(&marker.to_string(), "بَبَ", ParaAttrs::default());
     let db = designcraft_fonts::FontDb::global();
     let Some(face) = db.fallback_for('ب', db.face(designcraft_fonts::DEFAULT_FAMILY, "Regular").id(), None) else { return };
     if !face.covers('َ') {
@@ -5571,9 +5571,12 @@ fn text_variable_trailing_caret_ignores_the_offset_of_an_arabic_mark() {
     });
     let story = compose_story(&d, sid, &ComposeOptions::default());
     let line = all_lines(&story)[0];
-    let base = line.glyphs.iter().rfind(|g| g.text_variable && !face.glyph_is_mark(g.gid)).unwrap();
+    let mut bases = variable_glyphs(line, 0).filter(|g| !face.glyph_is_mark(g.gid));
+    let first = bases.next().unwrap();
+    let last = bases.last().unwrap();
     assert!(variable_glyphs(line, 0).any(|g| face.glyph_is_mark(g.gid)));
-    assert!((caret_x(line, marker.len_utf8()) - base.x).abs() < 1e-6);
+    assert!((caret_x(line, 0) - (first.x + first.adv)).abs() < 1e-6);
+    assert!((caret_x(line, marker.len_utf8()) - last.x).abs() < 1e-6);
 }
 
 #[test]
