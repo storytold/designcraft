@@ -118,6 +118,9 @@ pub(crate) fn lines_for(span: f64, inc: f64, n: u32) -> u32 {
 pub(crate) struct Band {
     /// The block's first reference point without the grid.
     pub natural: f64,
+    /// The highest the block's first reference point may go, also with `fixed` (a rule above kept
+    /// in the frame).
+    pub floor: f64,
     /// First grid line not taken by earlier lines of the column. At the top of a column it is
     /// `None` on the baseline grid and the first row in a frame grid.
     pub free: Option<f64>,
@@ -152,6 +155,7 @@ pub(crate) fn place(grid: (f64, f64), r: Reference, band: Band) -> (f64, f64) {
         Some(y) => from_natural.max(index_at(y, start, inc)),
         None => from_natural,
     };
+    let k = k.max(index_at(band.floor - offset, start, inc));
     let first = start + k * inc;
     (first + offset, first + lines * inc)
 }
@@ -162,7 +166,7 @@ mod tests {
 
     #[test]
     fn bands_hold_their_reference_first_midway_or_last() {
-        let band = Band { natural: 25.0, free: None, pending: 0.0, fixed: false, lines: 1, span: 0.0, at_reference: false };
+        let band = Band { natural: 25.0, floor: f64::NEG_INFINITY, free: None, pending: 0.0, fixed: false, lines: 1, span: 0.0, at_reference: false };
         // One line: the next grid line at or below the natural position, whatever the reference.
         assert_eq!(place((0.0, 12.0), Reference::Baseline, band), (36.0, 48.0));
         assert_eq!(place((0.0, 12.0), Reference::EmTop, band), (36.0, 48.0));
@@ -173,6 +177,11 @@ mod tests {
         // Gyoudori starts on the first free grid line, not where its leading would put it.
         let fixed = Band { natural: 70.0, free: Some(48.0), fixed: true, ..two };
         assert_eq!(place((0.0, 12.0), Reference::EmCenter, fixed).0, 54.0);
+        // But not above the floor, which its reference point keeps to: the second of the two lines.
+        assert_eq!(place((0.0, 12.0), Reference::Baseline, Band { floor: 70.0, ..fixed }), (72.0, 84.0));
+        // The floor is no natural position: the last of two lines, held 12 pt below the first,
+        // takes the first grid line from which it reaches the floor, not the one below it.
+        assert_eq!(place((0.0, 12.0), Reference::Baseline, Band { natural: 12.0, floor: 20.0, ..two }), (24.0, 36.0));
         // A block of two lines 14 pt apart in three grid lines: centred in the room left.
         let block = Band { lines: lines_for(14.0, 12.0, 3), span: 14.0, ..band };
         assert_eq!(block.lines, 3);
@@ -186,7 +195,7 @@ mod tests {
         // Rows 18 apart; a 20 pt line's em centre is 10 below the frame top, the centre of rows
         // 0–1 is 15: the line takes rows 0–1 (InDesign), not rows 1–2. The second number is the
         // next band's first reference point (row 2's centre).
-        let band = Band { natural: 10.0, free: None, pending: 0.0, fixed: false, lines: 2, span: 0.0, at_reference: true };
+        let band = Band { natural: 10.0, floor: f64::NEG_INFINITY, free: None, pending: 0.0, fixed: false, lines: 2, span: 0.0, at_reference: true };
         assert_eq!(place((6.0, 18.0), Reference::EmCenter, band), (15.0, 42.0));
         assert_eq!(place((6.0, 18.0), Reference::EmCenter, Band { at_reference: false, ..band }), (33.0, 60.0));
         // The em bottom of a 30 pt line at 30 is the bottom of rows 0–1.

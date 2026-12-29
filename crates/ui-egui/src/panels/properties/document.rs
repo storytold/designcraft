@@ -38,7 +38,7 @@ fn margin_values(m: &designcraft_doc::Margins) -> [f64; 4] {
 
 /// The page or parent page the Margins fields change: while parent spreads are edited, the parent page in view (they
 /// used to show and change the document pages instead, so nothing changed on the parent); else the current page.
-fn margin_target(app: &DesignApp, d: &designcraft_doc::Document) -> (Option<(usize, usize)>, Option<designcraft_doc::Page>) {
+pub(crate) fn margin_target(app: &DesignApp, d: &designcraft_doc::Document) -> (Option<(usize, usize)>, Option<designcraft_doc::Page>) {
     let parent_target = crate::canvas::current_parent_page(app);
     let shown = match parent_target {
         Some((pi, qi)) => d.parents.get(pi).and_then(|s| s.pages.get(qi)).cloned(),
@@ -92,12 +92,20 @@ fn pick_page(app: &mut DesignApp, d: &designcraft_doc::Document, spread: designc
 }
 
 /// Opens Margins and Columns for `page` of `spread`, shown first.
-fn margins_and_columns(app: &mut DesignApp, d: &designcraft_doc::Document, spread: designcraft_doc::SpreadRef, page: usize) {
-    match spread {
-        designcraft_doc::SpreadRef::Doc(si) => crate::canvas::go_to_page(app, d.first_page_of_spread(si) + page),
-        designcraft_doc::SpreadRef::Parent(_) => crate::canvas::show_spread(app, spread),
-    }
-    crate::menus::activate(app, "layout.marginsAndColumns", &Value::Null);
+pub(crate) fn margins_and_columns(app: &mut DesignApp, d: &designcraft_doc::Document, spread: designcraft_doc::SpreadRef, page: usize) {
+    crate::canvas::hidden::action(app, "", |app| {
+        match spread {
+            designcraft_doc::SpreadRef::Doc(si) => crate::canvas::go_to_page(app, d.first_page_of_spread(si) + page),
+            designcraft_doc::SpreadRef::Parent(_) => crate::canvas::show_spread(app, spread),
+        }
+        // The dialog acts on the page in view, so it waits until the view gets there.
+        let open = |app: &mut DesignApp| crate::menus::activate(app, "layout.marginsAndColumns", &Value::Null);
+        if app.hidden_spreads.alert_open() {
+            crate::canvas::hidden::after_answer(app, open);
+        } else {
+            open(app);
+        }
+    });
 }
 
 /// Sets `page` of `spread` to `size`, about the reference point.
@@ -126,7 +134,7 @@ pub(super) fn page_sections(app: &mut DesignApp, ui: &mut Ui, spread: designcraf
 fn resize_document(app: &mut DesignApp, n: usize, nv: f64) {
     let want = (nv.round() as usize).clamp(1, 9999);
     if want > n {
-        let _ = app.run("layout.pages.insert", json!({"count": want - n, "after": n - 1}));
+        crate::panels::pages::add_pages(app, n - 1, want - n);
     } else if want < n {
         let _ = app.run("layout.pages.delete", json!({"pages": (want..n).collect::<Vec<_>>()}));
     }
@@ -413,7 +421,7 @@ mod framework {
         let id = cid(ui, "delete-page");
         let del = icon_button(ui, sub(b, 198.0, 0.0, 22.0, FIELD_H), id, "trash", crate::i18n::tr(&lang, "Delete Page"), false);
         if add {
-            let _ = app.run("layout.pages.insert", json!({"after": cur, "count": 1}));
+            crate::panels::pages::add_pages(app, cur, 1);
         }
         if del {
             let _ = crate::dialogs::delete_pages(app, vec![cur]);
@@ -474,7 +482,7 @@ mod framework {
         }
         let id = cid(ui, "quick-insert-page");
         if button(ui, Some(sub(b, half + 10.0, 0.0, half, h)), id, crate::i18n::tr(&lang, "Insert Page"), true).clicked() {
-            let _ = app.run("layout.pages.insert", json!({"after": cur, "count": 1}));
+            crate::panels::pages::add_pages(app, cur, 1);
         }
     }
 }

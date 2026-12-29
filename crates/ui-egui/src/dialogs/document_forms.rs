@@ -406,7 +406,7 @@ fn document_setup(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
                 }
             });
         });
-        // Adjust Layout sets `adjustLayout` and accepts at once.
+        // Adjust Layout sets `adjustLayout` and accepts at once; OK leaves it out.
         Row::new().id_salt("document_setup_adjust").fill_width().show(ui, |ui, _| {
             Icon::new(IconSpec::svg(crate::icons::id("info"))).id_salt("document_setup_info").show(ui);
             message(ui, &tr("Adjust page elements to document changes"));
@@ -569,15 +569,15 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
             });
         });
         GroupBox::new(tr("Options"), None).id_salt("adjust_layout_options").show(ui, |ui, _| {
-            check(ui, d, "adjustFontSize", &tr("Scale text with the page size"), true);
+            check(ui, d, "adjustFontSize", &tr("Adjust Font Size"), true);
             let adj_font = d.b("adjustFontSize");
-            check(ui, d, "fontSizeLimits", &tr("Limit scaled text sizes"), adj_font);
+            check(ui, d, "fontSizeLimits", &tr("Set Font Size Limits"), adj_font);
             let limits_on = adj_font && d.b("fontSizeLimits");
-            FieldGroup::new(tr("Limit scaled text sizes")).id_salt("adjust_layout_font_limits").show(ui, |ui, _| {
+            FieldGroup::new(tr("Set Font Size Limits")).id_salt("adjust_layout_font_limits").show(ui, |ui, _| {
                 field(ui, &tr("Min:"), "minFontSize", |ui| font_limit_field(ui, d, "minFontSize", &tr("Min:"), limits_on));
                 field(ui, &tr("Max:"), "maxFontSize", |ui| font_limit_field(ui, d, "maxFontSize", &tr("Max:"), limits_on));
             });
-            check(ui, d, "adjustLockedContent", &tr("Include locked objects and guides"), true);
+            check(ui, d, "adjustLockedContent", &tr("Adjust Locked Content"), true);
         });
         // An error belongs to the input it was raised for: editing anything withdraws it.
         if d.fields.iter().any(|(k, v)| k != "error" && before.get(k) != Some(v)) {
@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(sent.len(), 1, "{sent:?}");
         let p = &sent[0].1;
         assert_eq!(p["margins"]["top"], 10.0);
-        assert_eq!(p["adjustLayout"], false);
+        assert!(p.get("adjustLayout").is_none(), "only the Adjust Layout button asks for an adjustment");
         assert!(p["width"].as_f64().unwrap() > p["height"].as_f64().unwrap());
     }
 
@@ -774,8 +774,8 @@ mod tests {
         kit::type_and_commit(&mut h, "Width:", 0, "306 pt");
         kit::type_and_commit(&mut h, "Height:", 0, "396 pt");
         kit::click(&mut h, CHECK, "Scale margins with the page size", 0);
-        kit::click(&mut h, CHECK, "Scale text with the page size", 0);
-        kit::click(&mut h, CHECK, "Limit scaled text sizes", 0);
+        kit::click(&mut h, CHECK, "Adjust Font Size", 0);
+        kit::click(&mut h, CHECK, "Set Font Size Limits", 0);
         kit::type_and_commit(&mut h, "Min:", 0, "14");
         kit::type_and_commit(&mut h, "Max:", 0, "100");
         kit::click(&mut h, BUTTON, "OK", 0);
@@ -865,7 +865,7 @@ mod tests {
             crate::dialogs::open_adjust_layout(&mut app);
             let mut h = kit::harness(app);
             kit::type_and_commit(&mut h, "Bleed: Top", 0, "9 pt");
-            kit::click(&mut h, CHECK, "Scale text with the page size", 0);
+            kit::click(&mut h, CHECK, "Adjust Font Size", 0);
             kit::click(&mut h, BUTTON, "OK", 0);
             assert!(h.state().ui.dialog.is_none());
 
@@ -1043,8 +1043,8 @@ mod tests {
         let mut app = kit::app(1, false);
         crate::dialogs::open_adjust_layout(&mut app);
         let mut h = kit::harness(app);
-        kit::click(&mut h, CHECK, "Scale text with the page size", 0);
-        kit::click(&mut h, CHECK, "Limit scaled text sizes", 0);
+        kit::click(&mut h, CHECK, "Adjust Font Size", 0);
+        kit::click(&mut h, CHECK, "Set Font Size Limits", 0);
         kit::type_into(&mut h, "Min:", 0, "14");
         assert_eq!(kit::draft(&h).s("minFontSize"), "14", "typed, not yet left");
         kit::type_into(&mut h, "Max:", 0, "100");

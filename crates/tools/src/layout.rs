@@ -191,17 +191,22 @@ fn clamp_pairs(pairs: impl Iterator<Item = (Rect, Rect, Option<Vec2>)> + Clone, 
 }
 
 impl CanvasLayout {
-    /// Layout of the document spreads (or the parent spreads when `parents` is true), using each
-    /// spread's base pasteboard margins.
+    /// Layout of every document spread, hidden ones too (or of the parent spreads when `parents`
+    /// is true), using each spread's base pasteboard margins.
     pub fn new(doc: &Document, parents: bool) -> Self {
-        Self::with_extents(doc, parents, None)
+        Self::with_extents(doc, parents, None, true)
     }
 
     /// Layout of the document spreads (or parent spreads when `parents` is true), enlarging any
     /// spread whose snapshotted item bounds in `extents` reach past its base pasteboard margins.
-    pub fn with_extents(doc: &Document, parents: bool, extents: Option<&HashMap<SpreadId, Rect>>) -> Self {
-        let list: Vec<SpreadRef> =
-            if parents { (0..doc.parents.len()).map(SpreadRef::Parent).collect() } else { (0..doc.spreads.len()).map(SpreadRef::Doc).collect() };
+    /// Without `hidden`, document spreads hidden by Hide Spread get no slot and take no room: a
+    /// slot's index is then not its spread's.
+    pub fn with_extents(doc: &Document, parents: bool, extents: Option<&HashMap<SpreadId, Rect>>, hidden: bool) -> Self {
+        let list: Vec<SpreadRef> = if parents {
+            (0..doc.parents.len()).map(SpreadRef::Parent).collect()
+        } else {
+            doc.spreads.iter().enumerate().filter(|(_, sp)| hidden || !sp.hidden).map(|(si, _)| SpreadRef::Doc(si)).collect()
+        };
         let mut slots = Vec::with_capacity(list.len());
         let mut y_cursor = 0.0;
         let mut pb: Option<Rect> = None;
@@ -292,7 +297,8 @@ impl CanvasLayout {
         self.slots.iter().find(|s| s.spread == r)
     }
 
-    /// Spread → canvas transform of spread `r`.
+    /// Spread → canvas transform of spread `r`; the identity for one that isn't laid out, so ask
+    /// [`Self::slot`] where that can happen.
     pub fn xf(&self, r: SpreadRef) -> Affine {
         self.slot(r).map(|s| s.xf).unwrap_or(Affine::IDENTITY)
     }
@@ -336,10 +342,10 @@ impl CanvasLayout {
         Some(self.slot(sr)?.xf.transform_rect_bbox(doc.spread(sr)?.pages.get(pi)?.bounds()))
     }
 
-    /// Canvas rect of a document page.
+    /// Canvas rect of a document page; `None` when its spread isn't laid out.
     pub fn page_rect(&self, doc: &Document, abs: usize) -> Option<Rect> {
         let (si, pi) = doc.page_loc(abs)?;
-        Some(self.xf(SpreadRef::Doc(si)).transform_rect_bbox(doc.spreads[si].pages[pi].bounds()))
+        self.spread_page_rect(doc, SpreadRef::Doc(si), pi)
     }
 }
 
@@ -401,7 +407,7 @@ mod tests {
         let mut extents = HashMap::new();
         // An object reaching 300 pt below spread 0's bottom edge.
         extents.insert(d.spreads[0].id, Rect::new(50.0, 700.0, 250.0, 1092.0));
-        let grown = CanvasLayout::with_extents(&d, false, Some(&extents));
+        let grown = CanvasLayout::with_extents(&d, false, Some(&extents), true);
         assert!(grown.slots[0].pasteboard.y1 > base.slots[0].pasteboard.y1);
         assert!(grown.slots[0].pasteboard.y1 >= 1092.0);
         assert_eq!(grown.slots[0].pasteboard.y1, grown.slots[1].pasteboard.y0);
@@ -415,6 +421,23 @@ mod tests {
         assert_eq!(grown.spread_containing(below_divider, 4.0).unwrap().0, SpreadRef::Doc(1));
         // Points far outside the outer pasteboard edge are rejected by `spread_containing`.
         assert!(grown.spread_containing(Point::new(100.0, grown.slots[0].pasteboard.y0 - 50.0), 4.0).is_none());
+    }
+
+    #[test]
+    fn a_hidden_spread_takes_no_room_and_the_others_keep_their_own_spread() {
+        // Pages 1 | 2-3 | 4-5 | 6, with 2-3 hidden.
+        let mut d = Document::new(&NewDocument { pages: 6, ..Default::default() });
+        let all = CanvasLayout::new(&d, false);
+        d.set_spreads_hidden(&[1], true).unwrap();
+        let l = CanvasLayout::with_extents(&d, false, None, false);
+        assert_eq!(l.slots.iter().map(|s| s.spread).collect::<Vec<_>>(), [0, 2, 3].map(SpreadRef::Doc));
+        assert_eq!(l.slots[0].pasteboard.y1, l.slots[1].pasteboard.y0, "no gap where the hidden spread was");
+        assert_eq!(l.page_rect(&d, 1), None);
+        // Page 4 is found where it is drawn, on its own spread.
+        let page4 = l.page_rect(&d, 3).unwrap();
+        assert!(page4.y0 < all.page_rect(&d, 3).unwrap().y0);
+        assert_eq!(l.spread_at(page4.center()).map(|(r, _)| r), Some(SpreadRef::Doc(2)));
+        assert_eq!(CanvasLayout::with_extents(&d, false, None, true), all, "shown in place");
     }
 
     #[test]
@@ -435,7 +458,7 @@ mod tests {
         let mut extents = HashMap::new();
         // Spread 1 (a facing spread) reaches far to the left, past spread 0's pasteboard.
         extents.insert(d.spreads[1].id, Rect::new(-3000.0, 0.0, 100.0, 100.0));
-        let l = CanvasLayout::with_extents(&d, false, Some(&extents));
+        let l = CanvasLayout::with_extents(&d, false, Some(&extents), true);
         let y = l.slots[0].pasteboard.y1;
         assert_eq!(y, l.slots[1].pasteboard.y0);
         let x = l.slots[0].pasteboard.x0 - 200.0;

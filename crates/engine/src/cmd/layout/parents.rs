@@ -1,3 +1,4 @@
+use super::adjust::{AdjustOptions, LayoutSnapshot, adjust_layout, adjusts_layout, with_report};
 use super::{Result, SpreadId, Value, bad, json};
 
 /// A parent spread named by prefix, label (`A-Parent`) or index.
@@ -125,7 +126,7 @@ pub(super) fn new_parent(s: &mut crate::Session, p: &Value) -> Result<Value> {
     let base = parent_ref(CMD, &s.doc()?.doc, p.get("basedOn"))?.flatten();
     s.edit(|d, _| {
         let prefix = prefix.unwrap_or_else(|| d.next_parent_prefix());
-        let label = designcraft_doc::ParentInfo { prefix: prefix.clone(), name: name.clone(), based_on: None }.label();
+        let label = designcraft_doc::ParentInfo { prefix: prefix.clone(), name: name.clone(), based_on: None, color_label: None }.label();
         if parent_label_taken(d, &label, None) {
             return Err(bad(CMD, format!("a parent named {label} exists")));
         }
@@ -184,6 +185,7 @@ fn resolved_parent_page_size(
 /// A base that would make a cycle is refused.
 pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layout.parents.options";
+    let asked = adjusts_layout(CMD, p)?;
     let prefix = parent_prefix_param(CMD, p)?;
     let name = parent_name_param(CMD, p)?;
     let pages = parent_pages_param(CMD, p)?;
@@ -214,6 +216,7 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
         prefix: prefix.unwrap_or_else(|| info.prefix.clone()),
         name: name.unwrap_or_else(|| info.name.clone()),
         based_on: base,
+        color_label: info.color_label.clone(),
     };
     let out = json!({
         "parent": new.label(),
@@ -231,6 +234,7 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
     if new == info && !pages_changed && !size_changed {
         return Ok(out);
     }
+    let adjusts = asked && size_changed;
     if new != info && parent_label_taken(d, &new.label(), Some(pi)) {
         return Err(bad(CMD, format!("a parent named {} exists", new.label())));
     }
@@ -261,26 +265,32 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
                 sel.parent_page = Some((id, count - 1));
             }
         }
+        let mut adjusted = None;
         if has_size_param {
             let mut resized = false;
             let sr = designcraft_doc::SpreadRef::Parent(pi);
-            let item_pages = super::pages::spread_item_pages(d, sr);
+            let before = adjusts.then(|| LayoutSnapshot::take(d));
+            // The size of a page, where it differs.
+            let to = |pg: &designcraft_doc::Page| {
+                let (tw, th) = resolved_parent_page_size(pg, preset, width, height, orientation);
+                (tw.filter(|w| (pg.width - *w).abs() > 1e-6), th.filter(|h| (pg.height - *h).abs() > 1e-6))
+            };
+            let item_pages = super::pages::ItemPages::new(d, sr, &Default::default(), 0, &|_, pg| to(pg), before.as_ref());
             let n = d.parents.get(pi).map_or(0, |x| x.pages.len());
             for qi in 0..n {
                 let Some(pg) = d.parents.get(pi).and_then(|x| x.pages.get(qi)) else { continue };
-                let (tw, th) = resolved_parent_page_size(pg, preset, width, height, orientation);
-                let rw = tw.filter(|w| (pg.width - *w).abs() > 1e-6);
-                let rh = th.filter(|h| (pg.height - *h).abs() > 1e-6);
-                if rw.is_some() || rh.is_some() {
-                    super::pages::resize_spread_page_with_owners(d, sr, qi, (rw, rh), 0, &item_pages);
+                let size = to(pg);
+                if size.0.is_some() || size.1.is_some() {
+                    super::pages::resize_spread_page_of(d, sr, qi, size, 0, &item_pages, before.as_ref());
                     resized = true;
                 }
             }
             if resized {
                 d.sync_parent_margins();
+                adjusted = before.map(|b| adjust_layout(CMD, d, &b, &AdjustOptions::default())).transpose()?;
             }
         }
-        Ok(out)
+        Ok(with_report(out, adjusted))
     })
 }
 
@@ -314,10 +324,13 @@ pub(super) fn parent_page_size(s: &mut crate::Session, p: &Value) -> Result<Valu
         None => 0,
         Some(v) => v.as_u64().filter(|n| *n <= 8).ok_or_else(|| bad(ID, "anchor: 0–8"))? as usize,
     };
+    let adjusts = adjusts_layout(ID, p)?;
     s.edit(|d, _| {
-        super::pages::resize_spread_page(d, designcraft_doc::SpreadRef::Parent(si), pi, w, h, anchor);
+        let before = adjusts.then(|| LayoutSnapshot::take(d));
+        super::pages::resize_spread_page(d, designcraft_doc::SpreadRef::Parent(si), pi, (w, h), anchor, &Default::default(), before.as_ref());
         d.sync_parent_margins();
-        Ok(json!({"parent": d.parents[si].id.0, "page": pi}))
+        let adjusted = before.map(|b| adjust_layout(ID, d, &b, &AdjustOptions::default())).transpose()?;
+        Ok(with_report(json!({"parent": d.parents[si].id.0, "page": pi}), adjusted))
     })
 }
 
