@@ -71,6 +71,8 @@ pub(super) struct SummaryCx<'a> {
     pub(super) pages: &'a [usize],
     /// How many PDF pages the jobs have together: a spread is one when spreads print.
     pub(super) sheets: usize,
+    /// The pages of the job that has the most, with `pagesPerJob`.
+    pub(super) largest_group: Option<usize>,
 }
 
 impl SummaryCx<'_> {
@@ -107,8 +109,13 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
     let order = PageOrder::parse("file.print", p, opts.spreads)?;
     let job = build_job("file.print", p, doc.title.clone(), craft_print::backend())?;
     let (mut pages, mut sheets) = (Vec::new(), 0);
-    groups::check("file.print", p, &job)?;
+    let per_job = groups::check("file.print", p, &job)?.1;
     let jobs = run::visible_jobs(doc, p, &opts, &order)?.0;
+    let two_sided = groups::two_sided(&job);
+    let largest_group = per_job.and_then(|_| {
+        let parts = jobs.iter().flat_map(|(_, pages)| groups::split(doc, String::new(), pages.clone(), per_job, opts.spreads, two_sided));
+        parts.map(|(_, pages)| pages.map_or(page_count, |pages| pages.len())).max()
+    });
     // The checks each job's PDF makes, under the id it makes them.
     export::check_pdf_options(s, "file.exportPdf", &applied, page_count)?;
     let flatten = crate::flattener::resolve(s, "file.exportPdf", applied.get("flatten"))?;
@@ -118,8 +125,19 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
         sheets += designcraft_pdf::sheet_spreads(doc, &sheet_opts).len();
         pages.extend(resolved.unwrap_or_else(|| (0..page_count).collect()));
     }
-    let cx =
-        SummaryCx { doc, given, params: p, opts: &opts, colors: &colors, flatten: flatten.as_ref(), order: &order, job: &job, pages: &pages, sheets };
+    let cx = SummaryCx {
+        doc,
+        given,
+        params: p,
+        opts: &opts,
+        colors: &colors,
+        flatten: flatten.as_ref(),
+        order: &order,
+        job: &job,
+        pages: &pages,
+        sheets,
+        largest_group,
+    };
     let mut groups = Vec::new();
     for (id, label, lines) in GROUPS {
         let lines: Vec<Value> = lines(&cx)?.iter().map(Line::to_json).collect();
@@ -282,8 +300,7 @@ fn lines_advanced(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
     if changed > 0 {
         lines.push(Line::new("driverOptions", "Printer options changed", changed.to_string()));
     }
-    if let Some(pages) = groups::pages_per_job("file.print", cx.params)? {
-        let pages = groups::most_pages(pages, groups::two_sided(cx.job), cx.opts.spreads);
+    if let Some(pages) = cx.largest_group {
         lines.push(Line::new("pagesPerJob", "Pages in each job", pages.to_string()));
     }
     Ok(lines)

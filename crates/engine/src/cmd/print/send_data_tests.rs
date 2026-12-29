@@ -588,4 +588,13 @@ fn two_sided_page_groups_end_with_a_sheets_back() {
         assert_eq!(jobs(duplex, 1), (vec![2, 2, 2], "2".to_owned()), "{duplex}");
         assert_eq!(jobs(duplex, 5), (vec![4, 2], "4".to_owned()), "{duplex}");
     }
+    // The spreads 1, 2-3, 4-5 and 6: two fill the sides of a sheet, over the limit.
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 6, "facingPages": true})).unwrap();
+    let params = json!({"pagesPerJob": 2, "duplex": "longEdge", "spreads": true});
+    let titles = printed(&mut s, params.clone()).1["jobs"].to_string();
+    assert!(titles.contains("(pages 1 to 3)") && titles.contains("(pages 4 to 6)"), "{titles}");
+    let summary = s.execute("file.printSummary", &params).unwrap();
+    let mut lines = summary["groups"].as_array().unwrap().iter().flat_map(|group| group["lines"].as_array().unwrap());
+    assert_eq!(lines.find(|line| line["key"] == "pagesPerJob").unwrap()["value"], "3", "the pages of the largest job");
 }

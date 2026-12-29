@@ -27,9 +27,11 @@ const GIVEN_JOB_KEYS: &[&str] = &["scaling"];
 /// The other `file.print` keys a booklet takes, printed or not.
 const OWN_KEYS: &[&str] = &["path", "pages", "pageNumbering", "title", "created", "preset", "useDocumentSettings"];
 
-/// Whether a booklet uses the stored `file.print` setting `key`. The others can't stop it.
-pub(super) fn uses(key: &str, print: bool) -> bool {
-    SHEET_KEYS.contains(&key) || (print && JOB_KEYS.contains(&key))
+/// Whether a booklet uses the stored `file.print` setting `key` with this `value`. The others can't stop it: a colour mode
+/// that converts is one, as a booklet is written without its conversion.
+pub(super) fn uses(key: &str, value: &Value, print: bool) -> bool {
+    let converts = key == "colorMode" && !matches!(value.as_str(), Some("unchanged" | "gray"));
+    !converts && (SHEET_KEYS.contains(&key) || (print && JOB_KEYS.contains(&key)))
 }
 
 /// What the parameters ask for, before the document's pages are planned.
@@ -85,8 +87,7 @@ fn request(s: &Session, p: &Value) -> Result<Request> {
     if let Some(m) = params.as_object_mut() {
         let mut dropped = Vec::new();
         m.retain(|k, v| {
-            let converts = k == "colorMode" && !matches!(v.as_str(), Some("unchanged" | "gray"));
-            let used = given(p, k) || (uses(k, print) && !converts);
+            let used = given(p, k) || uses(k, v, print);
             if !used && !v.is_null() {
                 dropped.push(format!("`{k}`"));
             }

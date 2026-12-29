@@ -2,7 +2,6 @@
 
 use std::ops::RangeInclusive;
 
-#[cfg(not(target_arch = "wasm32"))]
 use designcraft_doc::Document;
 use serde_json::Value;
 
@@ -63,15 +62,14 @@ pub(super) fn two_sided(job: &craft_print::Job) -> bool {
     matches!(job.duplex, Some(craft_print::Duplex::LongEdge | craft_print::Duplex::ShortEdge))
 }
 
-/// The most pages a job of a print limited to `limit` holds: single pages printed on both sides stay in pairs. A spread
-/// counts all its pages, so spreads can fill any limit.
-pub(super) fn most_pages(limit: usize, two_sided: bool, spreads: bool) -> usize {
+/// The limit [`split`] fills jobs to for `limit`: single pages printed on both sides stay in pairs. A spread counts all its
+/// pages, so spreads can fill any limit.
+fn fill_limit(limit: usize, two_sided: bool, spreads: bool) -> usize {
     if two_sided && !spreads { (limit & !1).max(2) } else { limit }
 }
 
 /// The pages of `pages` (0-based, in print order) on each PDF page: one, or with `spreads` those of
 /// one spread, which prints once, where the first of them comes.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn sheets(d: &Document, pages: &[usize], spreads: bool) -> Vec<Vec<usize>> {
     if !spreads {
         return pages.iter().map(|&page| vec![page]).collect();
@@ -92,7 +90,6 @@ pub(super) fn sheets(d: &Document, pages: &[usize], spreads: bool) -> Vec<Vec<us
 /// `title` and the pages they hold; a spread stays whole, and with `two_sided` so do the two pages or
 /// spreads on the sides of one sheet of paper, also when they alone have more pages. One job, as
 /// given, when all fit.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn split(
     d: &Document,
     title: String,
@@ -102,7 +99,7 @@ pub(super) fn split(
     two_sided: bool,
 ) -> Vec<(String, Option<Vec<usize>>)> {
     let Some(limit) = per_job else { return vec![(title, pages)] };
-    let limit = most_pages(limit, two_sided, spreads);
+    let limit = fill_limit(limit, two_sided, spreads);
     let all = pages.clone().unwrap_or_else(|| (0..d.page_count()).collect());
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for sides in sheets(d, &all, spreads).chunks(if two_sided { 2 } else { 1 }) {

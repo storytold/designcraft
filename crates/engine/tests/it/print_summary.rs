@@ -112,7 +112,7 @@ fn the_summary_checks_what_the_pdf_checks() {
 #[test]
 fn settings_without_a_control_are_named() {
     let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.new", &json!({"pages": 8})).unwrap();
     let settings = json!({"outputResolution": 300, "pagesPerJob": 5});
     s.execute("document.outputSettings", &json!({"kind": "print", "settings": settings})).unwrap();
     let summary = s.execute("file.printSummary", &json!({"useDocumentSettings": true})).unwrap();

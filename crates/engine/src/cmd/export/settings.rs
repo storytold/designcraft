@@ -343,7 +343,7 @@ fn stored_base(s: &Session, kind: OutputKind, id: &str, stored: &Map<String, Val
     }
     if id == super::booklet::ID {
         let print = given.get("print") == Some(&Value::Bool(true));
-        trial.retain(|k, _| super::booklet::uses(k, print));
+        trial.retain(|k, v| super::booklet::uses(k, v, print));
     }
     match from_params(s, kind, command, &Value::Object(trial), Unknown::Refuse) {
         Ok(_) => Ok(stored.clone()),

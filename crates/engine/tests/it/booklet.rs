@@ -406,6 +406,34 @@ fn options_that_dont_apply_are_refused_or_said_to_be_ignored() {
     }
 }
 
+/// A stored setting that nothing accepts any more, or that only printing single pages refuses, doesn't bring a stored
+/// colour mode back that the booklet leaves out.
+#[test]
+fn an_invalid_stored_setting_doesnt_bring_the_stored_color_mode_back() {
+    let output = json!({"destination": designcraft_engine::cmd::DOCUMENT_CMYK});
+    for (mode, invalid) in [
+        ("cmyk", json!({"asBitmap": true})),
+        ("cmyk", json!({"colorManagement": {"profile": "Not Installed"}})),
+        ("rgb", json!({"colorManagement": {"profile": "Not Installed"}})),
+        ("rgb", json!({"sendData": "later"})),
+    ] {
+        let mut settings = invalid.as_object().unwrap().clone();
+        settings.insert("colorMode".into(), json!(mode));
+        let mut s = document(4, json!({}));
+        // As a file from another version or computer holds them: the command stores no refused settings.
+        s.edit(|d, _| {
+            d.settings.output.set(designcraft_doc::OutputKind::Print, Some(designcraft_doc::OutputParams(settings.clone())));
+            Ok(())
+        })
+        .unwrap();
+        for print in [false, true] {
+            let params = json!({"useDocumentSettings": true, "print": print, "output": output});
+            let planned = s.execute("file.bookletPlan", &params);
+            assert!(planned.is_ok(), "{settings:?} print {print}: {planned:?}");
+        }
+    }
+}
+
 /// The plan refuses what the job would, also a parameter only the job reads.
 #[test]
 fn the_plan_and_the_job_refuse_the_same_dry_run() {
