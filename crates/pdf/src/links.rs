@@ -174,7 +174,7 @@ struct SheetFrame {
     /// The frame's own bounds, in spread space.
     bounds: Rect,
     /// Where the frames around it cut it off ([`heading::enclosing_clip`]).
-    clip: Option<Rect>,
+    clip: heading::Clip,
 }
 
 /// A story's lines as one sheet draws them.
@@ -230,6 +230,23 @@ fn anchored_shown(
             Some(loc) => shown_with(doc, &loc, true),
             None => anchored_shown(doc, cache, items, host, depth + 1),
         })
+}
+
+/// Whether a frame with pasted-in items is around the frame `fid`, anchored in the text of another
+/// story, or around a frame that holds it: how much of an anchored object it cuts off is not measured.
+fn anchored_clipped(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    items: &[(designcraft_doc::StoryId, &designcraft_doc::Item)],
+    fid: designcraft_doc::ItemId,
+    depth: usize,
+) -> bool {
+    items.iter().any(|(_, it)| it.has_nested_items() && it.children().iter().any(|child| drawn_in(child, fid)))
+        || (depth <= MAX_HOSTS
+            && anchored_hosts(doc, cache, items, fid).into_iter().any(|host| match doc.find(host) {
+                Some(loc) => !matches!(heading::enclosing_clip(doc, &loc), heading::Clip::Open),
+                None => anchored_clipped(doc, cache, items, host, depth + 1),
+            }))
 }
 
 /// Whether the item at `loc`, or an item it is in, is the source of one of `sources`: a hyperlink
@@ -309,7 +326,8 @@ struct PlacedFrames {
     /// whether the PDF draws it there (an anchored frame is drawn with its host).
     by_spread: HashMap<usize, Vec<(usize, FramePlace, bool)>>,
     /// The text of the frames that the PDF does not draw: hidden, on a layer that is not exported,
-    /// in a hidden group, anchored where nothing is drawn, or anchored on a parent page.
+    /// in a hidden group, anchored where nothing is drawn, or anchored on a parent page. Also of
+    /// those cut off in a way their geometry does not tell: they get no generated link either.
     undrawn: Spans,
     /// The text of the frames that a hyperlink of the document's has as its source, or a group or
     /// frame around them does: the link covers them.
@@ -345,7 +363,7 @@ impl PlacedFrames {
                         let SpreadRef::Doc(si) = p.spread else { continue };
                         let drawn = anchored_shown(doc, cache, items, ft.frame, 0);
                         anchored_undrawn |= !drawn;
-                        if drawn {
+                        if drawn && !anchored_clipped(doc, cache, items, ft.frame, 0) {
                             printed.push(range.clone());
                         } else {
                             undrawn.push(range.clone());
@@ -360,7 +378,13 @@ impl PlacedFrames {
                 }
                 continue;
             };
-            if !shown(doc, &loc) {
+            // A parent page's frames are not placed page by page here, so no clip of theirs is measured.
+            let unclear = match heading::enclosing_clip(doc, &loc) {
+                heading::Clip::Open => false,
+                heading::Clip::Rect(_) => matches!(loc.spread, SpreadRef::Parent(_)),
+                heading::Clip::Unresolved => true,
+            };
+            if unclear || !shown(doc, &loc) {
                 undrawn.push(range.clone());
             } else if shown_with(doc, &loc, true) {
                 printed.push(range.clone());
@@ -405,7 +429,7 @@ fn sheet_lines(
     let mut lines = Vec::new();
     let mut ranges = Vec::new();
     let mut add =
-        |xf: Affine, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize, item: &designcraft_doc::Item, clip: Option<Rect>| {
+        |xf: Affine, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize, item: &designcraft_doc::Item, clip: heading::Clip| {
             for (l, line) in cs.frames[index].lines.iter().enumerate() {
                 lines.push((frames.len(), l));
                 ranges.push(line.range.clone());
@@ -429,7 +453,7 @@ fn sheet_lines(
                 }
                 FramePlace::Anchored(p) => {
                     let Some(it) = doc.anchored_item(placed.composed.frames[*index].frame) else { continue };
-                    add(p.xf, &placed.composed, *index, it, None);
+                    add(p.xf, &placed.composed, *index, it, heading::Clip::Open);
                 }
             }
         }
@@ -467,11 +491,22 @@ fn sheet_lines(
                     placement.xf
                 }
             };
-            add(m, &cs, index, it, None);
+            add(m, &cs, index, it, heading::Clip::Open);
         }
     }
     let spans = Spans::new(ranges.into_iter());
     SheetLines { frames, lines, spans }
+}
+
+/// Whether the rectangle `row`, drawn through `xf`, and `target` share some area. The boxes are
+/// compared both ways round: a turned or sheared row's box alone reaches further than the row.
+fn overlaps(xf: Affine, row: Rect, target: Rect) -> bool {
+    let shared = |a: Rect, b: Rect| {
+        let both = a.intersect(b);
+        both.width() > 0. && both.height() > 0.
+    };
+    let det = xf.determinant();
+    det.is_finite() && det.abs() > 1e-12 && shared(xf.transform_rect_bbox(row), target) && shared(row, xf.inverse().transform_rect_bbox(target))
 }
 
 /// The text of a table's lines on document spreads that no exported page shows: the page is left
@@ -491,14 +526,25 @@ fn unexported(
         for &(f, l) in &sheet.lines {
             let Some(frame) = sheet.frames.get(f) else { continue };
             let Some(line) = frame.composed.frames.get(frame.index).and_then(|ft| ft.lines.get(l)) else { continue };
-            // A path's lines are not where their baselines say: its frame stands for them.
-            let area = if frame.on_path {
-                frame.bounds
-            } else {
-                frame.transform.transform_rect_bbox(Rect::new(line.x0, line.baseline - line.ascent, line.x1, line.baseline + line.descent))
+            let clip = match frame.clip {
+                heading::Clip::Rect(clip) => Some(clip),
+                _ => None,
             };
-            let cut_off = frame.clip.is_some_and(|clip| clip.intersect(area).area() <= 0.0);
-            if !line.range.is_empty() && (cut_off || !bleeds.iter().any(|bleed| bleed.intersect(area).area() > 0.0)) {
+            // A path's lines are not where their baselines say: its frame stands for them.
+            let (xf, row) = if frame.on_path {
+                (Affine::IDENTITY, frame.bounds)
+            } else {
+                (frame.transform, Rect::new(line.x0, line.baseline - line.ascent, line.x1, line.baseline + line.descent).abs())
+            };
+            let seen = bleeds.iter().any(|bleed| overlaps(xf, row, clip.map_or(*bleed, |c| c.intersect(*bleed))));
+            // A stroke cut to outside the letters may show nothing of a row the clip crosses.
+            let cut_through = !frame.on_path
+                && clip.is_some_and(|c| {
+                    let b = xf.transform_rect_bbox(row);
+                    (b.x0 < c.x0 || b.y0 < c.y0 || b.x1 > c.x1 || b.y1 > c.y1)
+                        && heading::outside_stroke_only_line(&frame.composed, line, &line.range)
+                });
+            if !line.range.is_empty() && (!seen || cut_through) {
                 out.push(line.range.clone());
             }
         }

@@ -69,11 +69,22 @@ impl<'a> Headings<'a> {
         // A heading can continue in a stationary frame, including on the
         // original page. Never redirect on the evidence of a partial heading.
         let mut hits = Vec::new();
+        let mut undrawn = false;
         for at in spans.overlapping(range.start, range.end) {
             let ft = &cs.frames[at];
-            let Some(place) = self.pages.get(&ft.frame) else { return Some(frame.local) };
-            let Some(pages) = self.ink_pages(doc, clips, place, cs, ft, range.clone()) else { return Some(frame.local) };
-            hits.extend(pages);
+            let Some(place) = self.pages.get(&ft.frame) else {
+                undrawn = true;
+                continue;
+            };
+            match self.ink_pages(doc, clips, place, cs, ft, range.clone()) {
+                // What shows can't be told: no link rather than a guessed one.
+                Ink::Unknown => return None,
+                Ink::Undrawn => undrawn = true,
+                Ink::Pages(pages) => hits.extend(pages),
+            }
+        }
+        if undrawn {
+            return Some(frame.local);
         }
         hits.sort_unstable();
         hits.dedup();
@@ -94,23 +105,24 @@ impl<'a> Headings<'a> {
         cs: &ComposedStory,
         ft: &FrameText,
         range: Range<usize>,
-    ) -> Option<Vec<usize>> {
+    ) -> Ink {
         let loc = &place.loc;
-        let SpreadRef::Doc(si) = loc.spread else { return None };
+        let SpreadRef::Doc(si) = loc.spread else { return Ink::Undrawn };
         if place.widget || !shown_with(doc, loc, true) {
-            return None;
+            return Ink::Undrawn;
         }
-        let item = doc.item_at(loc)?;
+        let Some(item) = doc.item_at(loc) else { return Ink::Undrawn };
+        let Some(text_frame) = item.text_frame() else { return Ink::Undrawn };
         let xf = place.xf;
         if !xf.is_finite() || xf.determinant().abs() <= 1e-12 {
-            return None;
+            return Ink::Undrawn;
         }
         let mut views = Vec::new();
         for (i, page) in doc.spreads[si].pages.iter().enumerate() {
             let abs = place.first + i;
             let trim = page.bounds();
             let clip = self.index.sheet_of_page(abs).map_or(trim, |s| self.sheets[s].bleed);
-            let area = clips.visible_area(doc, loc, abs, trim, clip)?;
+            let Some(area) = clips.visible_area(doc, loc, abs, trim, clip) else { return Ink::Unknown };
             if area.area() > 0. {
                 views.push((abs, area));
             }
@@ -126,7 +138,7 @@ impl<'a> Headings<'a> {
                 }
             });
         };
-        if let Some(pt) = &item.text_frame()?.options.path {
+        if let Some(pt) = &text_frame.options.path {
             // Path lettering is not clipped to the path. Keep glyph positions
             // intact and let the painter place just this paragraph's outlines.
             let path = designcraft_geom::corners::apply(&item.path, &item.corners);
@@ -136,16 +148,35 @@ impl<'a> Headings<'a> {
                 line.glyphs.retain(|g| range.contains(&g.byte));
             }
             for (style, outline) in designcraft_compose::path_glyphs(cs, &heading, &path, pt) {
-                if let Some((_, outline)) = crate::text::path_ink(cs.styles.get(style as usize)?, outline) {
+                let Some(style) = cs.styles.get(style as usize) else { return Ink::Undrawn };
+                if let Some((_, outline)) = crate::text::path_ink(style, outline) {
                     include(xf * outline);
                 }
             }
+        } else if ft.lines.iter().filter(|l| l.range.start < range.end && range.start < l.range.end).any(|l| outside_stroke_only_line(cs, l, &range))
+        {
+            // The painter cuts the stroke to outside the letters, which `heading_ink` does not.
+            return Ink::Unknown;
         } else {
             let text = xf * doc.text_local(item);
             crate::text::heading_ink(cs, ft, range, |outline| include(text * outline));
         }
-        Some(hits)
+        Ink::Pages(hits)
     }
+}
+
+/// Where a heading's letters in one frame show.
+enum Ink {
+    /// The geometry does not tell.
+    Unknown,
+    /// The PDF does not draw the frame.
+    Undrawn,
+    Pages(Vec<usize>),
+}
+
+/// Whether any letter of `line` in `range` is drawn as a stroke outside it only.
+pub(super) fn outside_stroke_only_line(cs: &ComposedStory, line: &designcraft_compose::Line, range: &Range<usize>) -> bool {
+    line.glyphs.iter().any(|g| g.visible && range.contains(&g.byte) && cs.styles.get(g.style as usize).is_some_and(crate::text::outside_stroke_only))
 }
 
 fn walk(it: &designcraft_doc::Item, parent: Affine, loc: &mut ItemLoc, record: &mut impl FnMut(&designcraft_doc::Item, Affine, &ItemLoc)) {
@@ -201,23 +232,44 @@ impl<'a> AncestorClips<'a> {
     }
 }
 
-/// The rectangle outside which the frames around the item at `loc` cut it off: a frame with
-/// pasted-in items clips them. A clip that is not a rectangle counts as its bounds. `None`:
-/// nothing clips it.
-pub(super) fn enclosing_clip(doc: &Document, loc: &ItemLoc) -> Option<Rect> {
-    let (&top, rest) = loc.path.split_first()?;
-    let mut it = doc.spread(loc.spread)?.items.get(top)?.as_ref();
+/// How the frames around an item cut it off: a frame with pasted-in items clips them.
+#[derive(Clone, Copy)]
+pub(super) enum Clip {
+    Open,
+    /// Nothing outside this rectangle shows.
+    Rect(Rect),
+    /// A clip that is not a rectangle: its bounds do not tell what shows.
+    Unresolved,
+}
+
+/// The clip of the frames around the item at `loc`.
+pub(super) fn enclosing_clip(doc: &Document, loc: &ItemLoc) -> Clip {
+    let mut clip = Clip::Open;
+    let Some((&top, rest)) = loc.path.split_first() else { return clip };
+    let Some(mut it) = doc.spread(loc.spread).and_then(|sp| sp.items.get(top)).map(|it| it.as_ref()) else { return clip };
     let mut parent = Affine::IDENTITY;
-    let mut clip: Option<Rect> = None;
     for &child in rest {
         if it.has_nested_items() {
-            let bounds = (parent * it.xf * designcraft_geom::corners::apply(&it.path, &it.corners)).bounding_box();
-            clip = Some(clip.map_or(bounds, |c| c.intersect(bounds)));
+            let Some(bounds) = rect_clip(it, parent) else { return Clip::Unresolved };
+            clip = Clip::Rect(match clip {
+                Clip::Rect(c) => c.intersect(bounds),
+                _ => bounds,
+            });
         }
         parent *= it.xf;
-        it = it.children().get(child)?;
+        let Some(next) = it.children().get(child) else { break };
+        it = next;
     }
     clip
+}
+
+/// The frame `it` under `parent` as a clip, if it is a rectangle with level sides.
+fn rect_clip(it: &designcraft_doc::Item, parent: Affine) -> Option<Rect> {
+    let path = parent * it.xf * designcraft_geom::corners::apply(&it.path, &it.corners);
+    let bounds = path.bounding_box();
+    // The contour sum and width times height round differently for fractional coordinates.
+    let area_error = (path.area().abs() - bounds.area()).abs();
+    (path.segments().count() == 4 && area_error.is_finite() && area_error <= 1e-9 * bounds.area()).then_some(bounds)
 }
 
 /// Apply the painter's sheet culling at every level. A pasted-into frame
@@ -227,14 +279,7 @@ fn visibility(it: &designcraft_doc::Item, parent: Affine, mut area: Rect, clip: 
         return Some(Visibility::Culled);
     }
     if it.has_nested_items() {
-        let path = parent * it.xf * designcraft_geom::corners::apply(&it.path, &it.corners);
-        let bounds = path.bounding_box();
-        // The contour sum and width times height round differently for fractional coordinates.
-        let area_error = (path.area().abs() - bounds.area()).abs();
-        if path.segments().count() != 4 || !area_error.is_finite() || area_error > 1e-9 * bounds.area() {
-            return None;
-        }
-        area = area.intersect(bounds);
+        area = area.intersect(rect_clip(it, parent)?);
     }
     Some(Visibility::Visible(area))
 }

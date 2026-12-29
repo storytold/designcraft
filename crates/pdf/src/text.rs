@@ -115,6 +115,13 @@ pub(crate) fn path_ink(st: &designcraft_compose::RunStyle, outline: BezPath) -> 
     Some((designcraft_doc::Fill { swatch: swatch.clone(), tint, overprint, ..designcraft_doc::Fill::none() }, ink))
 }
 
+/// Whether text in this style shows only the part of its stroke outside the letters
+/// (see [`Exporter::run`]). Path text is not cut that way.
+pub(crate) fn outside_stroke_only(st: &designcraft_compose::RunStyle) -> bool {
+    let none = designcraft_color::swatch::NONE;
+    st.fill == none && st.stroke != none && st.stroke_weight > 0. && st.stroke_behind_fill
+}
+
 /// A heading's glyph ink in text space. PDF text and outlined runs use the same
 /// absolute glyph positions, so each glyph can be measured as a one-glyph run.
 pub(crate) fn heading_ink(cs: &ComposedStory, ft: &FrameText, range: Range<usize>, mut visit: impl FnMut(BezPath)) {
