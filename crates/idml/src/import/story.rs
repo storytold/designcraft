@@ -27,10 +27,26 @@ impl<'r> Importer<'r> {
             link_srcs: Vec::new(),
             index_refs: Vec::new(),
             objects: Vec::new(),
+            table_breaks: Vec::new(),
             literal_marks: 0,
         };
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, literal_marks, .. } = b;
+        let StoryBuilder {
+            text,
+            mut paras,
+            runs,
+            last,
+            tables: tbls,
+            notes,
+            anchors,
+            xrefs,
+            index_refs,
+            objects,
+            link_srcs,
+            table_breaks,
+            literal_marks,
+            ..
+        } = b;
         if literal_marks > 0 {
             self.warnings.push(format!("{literal_marks} private-use character(s) that DesignCraft uses as text markers were left out of a story"));
         }
@@ -42,6 +58,9 @@ impl<'r> Importer<'r> {
             } else {
                 self.link_text_srcs.insert(me, (id, start, end));
             }
+        }
+        for (t, before, after) in table_breaks {
+            self.xml.breaks.insert(t, (before, after));
         }
         let mut chars: Vec<CharRun> = runs.into_iter().filter(|r| r.len > 0).collect();
         if chars.is_empty() {
@@ -193,6 +212,8 @@ impl<'r> Importer<'r> {
         let mut chars = self.char_attrs(&c);
         // A paragraph range inside a tracked change is part of that change.
         chars.change = chars.change.or(cf.over.change);
+        // ... and one inside an inline XML element is that element's text.
+        chars.xml_element = chars.xml_element.or(cf.over.xml_element);
         let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None, caption_of: None };
         if b.fresh
             && let Some(last) = b.paras.last_mut()
@@ -250,10 +271,51 @@ impl<'r> Importer<'r> {
             }
             craft_idml::model::ContainerKind::Footnote => self.footnote_node(container, b, cf),
             craft_idml::model::ContainerKind::Change => self.change_node(container, b, pf, pchars, cf, brk),
-            craft_idml::model::ContainerKind::XMLElement => self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk),
+            craft_idml::model::ContainerKind::XMLElement => self.xml_element_node(container, b, pf, pchars, cf, brk),
             craft_idml::model::ContainerKind::CrossReferenceSource => self.cross_reference_node(container, b, pchars, cf),
             craft_idml::model::ContainerKind::Note | craft_idml::model::ContainerKind::EndnoteRange => {}
         }
+    }
+
+    /// An `XMLElement`: kept in the structure; an inline one marks its text as its content.
+    fn xml_element_node(
+        &mut self,
+        container: &craft_idml::model::Container,
+        b: &mut StoryBuilder,
+        pf: &ParaFormat,
+        pchars: &CharAttrs,
+        cf: &CharFormat,
+        brk: Option<&str>,
+    ) {
+        let (id, inline) = self.xml_element_open(container);
+        if inline {
+            // Boxed: this frame repeats once per nesting level.
+            let mut ncf = Box::new(cf.clone());
+            ncf.over.xml_element = Some(id);
+            let mut npchars = Box::new(pchars.clone());
+            npchars.xml_element = Some(id);
+            self.walk_story_nodes(&container.children, b, pf, &npchars, &ncf, brk);
+        } else {
+            self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk);
+        }
+        self.xml_element_end();
+    }
+
+    /// Registers the `XMLElement` `container`; see [`Importer::xml_element_begin`]. Apart from the
+    /// walk, which repeats once per nesting level, so that what this needs is off the stack by then.
+    #[inline(never)]
+    fn xml_element_open(&mut self, container: &craft_idml::model::Container) -> (u64, bool) {
+        // Only the element itself and its attributes: its content is walked by the caller, and
+        // elements nest deeply, so nothing here copies what is inside.
+        let mut el = crate::xml::from_craft(container.values.element(&container.name));
+        for child in &container.children {
+            if let craft_idml::model::TextNode::Other(other) = child
+                && other.name == "XMLAttribute"
+            {
+                el.children.push(crate::xml::Node::El(crate::xml::from_craft(other.clone())));
+            }
+        }
+        self.xml_element_begin(&el)
     }
 
     fn footnote_node(&mut self, container: &craft_idml::model::Container, b: &mut StoryBuilder, cf: &CharFormat) {
@@ -390,7 +452,7 @@ impl<'r> Importer<'r> {
                     b.push(&designcraft_doc::OBJECT_MARK.to_string(), cf);
                 }
             }
-            "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
+            "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" | "XMLAttribute" => {}
             _ => {
                 if let craft_idml::model::TextNode::Other(other) = node {
                     let nested = craft_idml::model::Story::from_el(other);
@@ -538,11 +600,8 @@ fn content_node(parts: &[craft_idml::model::ContentPart], b: &mut StoryBuilder, 
     for part in parts {
         match part {
             craft_idml::model::ContentPart::Text(text) => {
-                let text: String = text
-                    .chars()
-                    .filter(|c| *c != '\u{FEFF}')
-                    .map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c })
-                    .collect();
+                // U+FEFF stays: InDesign keeps it in the text, and so does a file written from it.
+                let text: String = text.chars().map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c }).collect();
                 b.push_literal(&text, cf);
             }
             craft_idml::model::ContentPart::Ace(ace) => {
@@ -594,7 +653,7 @@ struct StoryBuilder {
     after_table: Option<ParaFormat>,
     /// Footnote texts in reference order.
     notes: Vec<Story>,
-    /// Text destinations (Self, name) and cross-reference sources (Self, format Self) in order.
+    /// Text destinations (Self, name) in order.
     anchors: Vec<(String, String)>,
     index_refs: Vec<designcraft_doc::IndexRef>,
     /// Marker characters found written in `Content` and left out.
@@ -603,6 +662,8 @@ struct StoryBuilder {
     /// `HyperlinkTextSource` Self and the byte range of the text it wrapped (#1446).
     link_srcs: Vec<(String, usize, usize)>,
     objects: Vec<designcraft_doc::AnchoredObject>,
+    /// Tables (id) and whether a paragraph break was added before and after each one's anchor.
+    table_breaks: Vec<(u64, bool, bool)>,
 }
 
 /// A cross-reference source as saved: its id, its format's id, and its text with each page number
@@ -625,6 +686,8 @@ impl StoryBuilder {
     /// A table gets an anchor paragraph of its own.
     fn push_table(&mut self, t: Table, captions: usize, pf: &ParaFormat, cf: &CharFormat) {
         let para_empty = self.text.rsplit('\n').next().is_none_or(str::is_empty);
+        // A table that follows text in its paragraph gets a break the file doesn't have.
+        self.table_breaks.push((t.id, !para_empty, false));
         if !para_empty {
             self.after_table = None;
             self.push("\n", cf);
@@ -644,6 +707,10 @@ impl StoryBuilder {
         if let Some(pf) = self.after_table.take()
             && !s.starts_with('\n')
         {
+            // Text right after a table, in its paragraph: the break is the import's own.
+            if let Some(last) = self.table_breaks.last_mut() {
+                last.2 = true;
+            }
             self.push("\n", f);
             self.paras.push(pf);
         }

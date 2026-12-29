@@ -85,6 +85,22 @@ fn an_empty_graphic_placeholder_with_its_own_object_style_is_picked_by_its_area(
     assert_eq!(pick(120.0), None, "a click inside an unassigned frame passes through");
 }
 
+/// An empty frame with the content type Graphic is written back as one, an unassigned frame as
+/// unassigned (export wrote both as `Unassigned`).
+#[test]
+fn an_empty_graphic_placeholder_keeps_its_content_type_through_export() {
+    let frames = vec![frame(1, 0.0, 0.0, ""), frame(2, 100.0, 0.0, "").replace(r#"ContentType="GraphicType""#, r#"ContentType="Unassigned""#)];
+    let flags = |d: &Document| {
+        let mut v: Vec<(f64, bool)> = d.spreads[0].items.iter().map(|it| (it.bounds().x0, it.graphic_type)).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.into_iter().map(|(_, g)| g).collect::<Vec<_>>()
+    };
+    let d = import_idml(&package(&frames)).unwrap();
+    assert_eq!(flags(&d), [true, false], "the graphic placeholder, then the unassigned frame");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(flags(&back), [true, false], "written back as they were");
+}
+
 #[test]
 fn nested_graphic_layers_preserve_hierarchy_on_roundtrip() {
     let option = r#"<GraphicLayerOption UpdateLinkOption="KeepOverrides">

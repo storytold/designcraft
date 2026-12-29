@@ -6,7 +6,14 @@ impl<'a> Ex<'a> {
 
     /// `designmap.xml`: the document's root element, its parts, and the settings InDesign has no
     /// place for (custom footnote marks) as document labels.
-    pub(super) fn designmap(&mut self, masters: &[(String, Vec<u8>)], spreads: &[(String, Vec<u8>)], stories: &[(String, Vec<u8>)]) -> Vec<u8> {
+    pub(super) fn designmap(
+        &mut self,
+        masters: &[(String, Vec<u8>)],
+        spreads: &[(String, Vec<u8>)],
+        stories: &[(String, Vec<u8>)],
+        tags: bool,
+        backing_story: bool,
+    ) -> Vec<u8> {
         let d = self.d;
         let story_list: Vec<String> = d.stories.keys().map(|k| uid(k.0)).collect();
         let [x, y] = d.zero_point();
@@ -76,6 +83,10 @@ impl<'a> Ex<'a> {
         for v in &d.text_variables {
             root.push(text_variable_el(v));
         }
+        // The XML tags before the layers, the backing story (XML root) before the stories, as InDesign has them.
+        if tags {
+            root.push(El::new("idPkg:Tags").attr("src", "XML/Tags.xml"));
+        }
         // IDML lists layers back to front.
         for l in d.layers.iter().rev() {
             root.push(layer_el(l));
@@ -138,6 +149,9 @@ impl<'a> Ex<'a> {
         // Formats before the stories whose sources apply them.
         for (i, f) in d.xref_formats.iter().enumerate() {
             root.push(xref_format_el(i, f));
+        }
+        if backing_story {
+            root.push(El::new("idPkg:BackingStory").attr("src", "XML/BackingStory.xml"));
         }
         for (name, _) in stories {
             root.push(crate::xml::from_craft(craft_idml::designmap_include("Story", name)));
