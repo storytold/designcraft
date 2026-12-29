@@ -108,6 +108,24 @@ fn pdf_font_warnings_follow_selected_pages_spreads_and_print_visibility() {
 }
 
 #[test]
+fn pdf_font_warnings_exclude_text_on_hidden_spreads() {
+    let family = "Missing Hidden Spread Export Family";
+    let mut s = document(family, "Regular");
+    assert!(warnings(&mut s, json!({})).iter().any(|w| w.contains(family)), "the visible cover uses the missing font");
+    s.execute("layout.spreadVisibility", &json!({"pages":[1],"hidden":true})).unwrap();
+    for (p, pages) in [(json!({}), 2), (json!({"pages":[1,2]}), 1), (json!({"pages":[1,2],"spreads":true}), 1)] {
+        let r = s.execute("file.exportPdf", &p).unwrap();
+        assert_eq!(r["pages"], pages, "{p}");
+        assert_eq!(r["skippedHidden"], 1, "{p}");
+        assert!(!r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains(family))), "{p}: {}", r["warnings"]);
+    }
+    let err = s.execute("file.exportPdf", &json!({"pages":[1]})).unwrap_err();
+    assert!(err.to_string().contains("hidden spread"), "{err}");
+    s.execute("layout.spreadVisibility", &json!({"pages":[1],"hidden":false})).unwrap();
+    assert!(warnings(&mut s, json!({})).iter().any(|w| w.contains(family)), "showing the spread restores its warning");
+}
+
+#[test]
 fn pdf_font_warnings_include_drawn_notes_and_cells_without_repeated_summaries() {
     let mut s = document("Source Sans 3", "Regular");
     let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);

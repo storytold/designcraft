@@ -1025,7 +1025,7 @@ fn open_floating_group(app: &mut DesignApp, params: &Value) -> Option<Result<Val
     }
     let layout = layout_of(app);
     let (w, h) = (290.0, 340.0);
-    let (x, y) = app.canvas_rect.map_or((400.0, 140.0), |r| ((r.right() - w - 24.0).max(r.left()), r.top() + 96.0));
+    let (x, y) = app.main_canvas_rect().map_or((400.0, 140.0), |r| ((r.right() - w - 24.0).max(r.left()), r.top() + 96.0));
     let icon_group = dock_columns(&layout)
         .iter()
         .filter(|c| c.iconic)
@@ -1397,7 +1397,7 @@ fn open_window_drops(app: &mut DesignApp, files: &[craft_ui::runtime::drag::OsFi
 /// Whether a modal (a dialog, About or Quick Apply) is open. Floating panels in their own OS
 /// windows take no input then, as the main window behind the modal doesn't.
 pub(crate) fn modal_open(app: &DesignApp) -> bool {
-    app.ui.dialog.is_some() || app.ui.about || app.ui.palette.is_some()
+    app.ui.dialog.is_some() || app.ui.about || app.ui.palette.is_some() || app.hidden_spreads.alert_open()
 }
 
 /// What the control channel reports: the layout in use (the framework's serialized `Layout`),

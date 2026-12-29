@@ -1,15 +1,20 @@
-use super::flatten::{flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
+use super::flatten::{flatten, interactive_effects_kept, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
+use super::hidden::{visible_options, with_skipped};
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
+use designcraft_doc::page_range::{PageNumbering, resolve_page_range};
 use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
 
-/// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
+/// The `pages` parameter: a range string of positions ("1-3,5"), a list or a number of 1-based
+/// positions. A range of section page names is turned into positions before this, by
+/// `pageNumbering` (see `settings::page_numbering`).
 pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
     Ok(match p.get("pages") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(designcraft_pdf::parse_page_range(s, page_count).map_err(|e| bad(id, e.to_string()))?),
+        Some(Value::String(s)) => Some(resolve_page_range(None, s, page_count, PageNumbering::Absolute).map_err(|e| bad(id, e.to_string()))?),
         Some(Value::Array(a)) => {
             let mut v = Vec::new();
+            let mut seen = vec![false; page_count];
             for x in a {
                 let n = x
                     .as_u64()
@@ -19,7 +24,8 @@ pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
                 // A page named twice is one page, as `"2,2"` already is: the list says which
                 // pages to export, not how many times. `[2, 2]` exported two copies of page 2
                 // while `"2,2"` exported one.
-                if !v.contains(&(n - 1)) {
+                // `n` is in `1..=page_count`, checked above.
+                if !std::mem::replace(&mut seen[n - 1], true) {
                     v.push(n - 1);
                 }
             }
@@ -38,7 +44,7 @@ pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Opti
 }
 
 /// `v` without its null members, at any depth: a null setting is one left out.
-fn without_nulls(v: &Value) -> Value {
+pub(super) fn without_nulls(v: &Value) -> Value {
     match v {
         Value::Object(m) => Value::Object(m.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), without_nulls(v))).collect()),
         v => v.clone(),
@@ -203,7 +209,7 @@ pub(crate) fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize])
 /// The selection is widened to the spreads it touches before the warnings are collected (noted
 /// in review).
 pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<Vec<String>> {
-    let opts = options(p, d.page_count())?;
+    let (opts, _) = visible_options(d, p)?;
     let pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() });
     let mut out = crate::cmd::preflight::overset_warnings_in(d, cache, pages.as_deref());
     out.extend(super::font_warnings::warnings(d, cache, &opts));
@@ -213,15 +219,19 @@ pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraf
 }
 
 pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
+    let p = &super::settings::effective_params(s, "file.exportPdf", designcraft_doc::OutputKind::PdfExport, p)?;
     let mut r = pdf_export(s, p)?;
     r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
-    match str_param(p, "path") {
+    r.warnings.extend(crate::cmd::buttons::export_warnings(&s.doc()?.doc, designcraft_doc::ExportTarget::Pdf));
+    let (_, skipped) = visible_options(&s.doc()?.doc, p)?;
+    let out = match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
-            Ok(json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}))
+            json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings})
         }
-        None => Ok(json!({"base64": crate::cmd::base64_encode(&r.bytes), "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings})),
-    }
+        None => json!({"base64": crate::cmd::base64_encode(&r.bytes), "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}),
+    };
+    Ok(with_skipped(out, skipped))
 }
 
 /// Transparency Flattener presets (`flatten`): High / Medium / Low Resolution, or a ppi.
@@ -278,7 +288,7 @@ fn flattened_overrides(d: &designcraft_doc::Document, regions: &[super::flatten:
 }
 
 fn graphic_chosen(g: &designcraft_doc::Graphic) -> bool {
-    g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+    g.layer_options.as_deref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
 }
 
 fn item_overrides(
@@ -346,6 +356,7 @@ pub(crate) fn print_pdf(
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
     let shadows = if x1a { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
     let (fx_doc, fx_count) = rasterize_effects(base2, cache, &shadows);
+    let interactive_fx = interactive_effects_kept(base2, &shadows);
     let undecodable = if fx_count > 0 { undecodable_in_effects(base2, &shadows) } else { Vec::new() };
     opts.shadows = std::sync::Arc::new(shadows);
     let opts = &opts;
@@ -377,6 +388,9 @@ pub(crate) fn print_pdf(
     if fx_count > 0 {
         r.warnings.push(format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images"));
     }
+    if interactive_fx > 0 {
+        r.warnings.push(format!("{interactive_fx} object(s) with buttons or form fields exported without their soft effects"));
+    }
     for name in undecodable {
         let w = format!("image `{name}` could not be decoded and was skipped");
         if !r.warnings.contains(&w) {
@@ -394,6 +408,14 @@ pub(crate) fn print_pdf(
     Ok(r)
 }
 
+/// What `file.exportPdf` refuses in `p` for the active document before it writes anything: its
+/// page range (in `pageNumbering`) and options, read as the command reads them. The Export PDF
+/// dialog says it before asking where to save.
+pub fn check_export_pdf(s: &Session, p: &Value) -> Result<()> {
+    let p = super::settings::effective_params(s, "file.exportPdf", designcraft_doc::OutputKind::PdfExport, p)?;
+    visible_options(&s.doc()?.doc, &p).map(drop)
+}
+
 /// The PDF that File › Export PDF writes for `p`, with its warnings: the print PDF
 /// ([`print_pdf`]) with its view options, timings and transitions. File › Print prints it.
 pub(crate) fn pdf_export(s: &Session, p: &Value) -> Result<designcraft_pdf::ExportReport> {
@@ -402,7 +424,7 @@ pub(crate) fn pdf_export(s: &Session, p: &Value) -> Result<designcraft_pdf::Expo
 
 /// [`pdf_export`] of `doc`: `file.package` writes its PDF of the packaged copy with it.
 pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<designcraft_pdf::ExportReport> {
-    let opts = options(p, doc.page_count())?;
+    let (opts, _) = visible_options(doc, p)?;
     let ppi = flatten_ppi("file.exportPdf", p)?;
     let (cat, dest) = view_options("file.exportPdf", p)?;
     let mut r = print_pdf(doc, cache, &opts, ppi)?;
@@ -690,7 +712,7 @@ mod page_list_tests {
     }
 
     /// The same selection written two ways exported different files: `"2,2"` is one page, because
-    /// `parse_page_range` keeps the first of a repeat, while `[2, 2]` was two copies of page 2.
+    /// the range reader keeps the first of a repeat, while `[2, 2]` was two copies of page 2.
     /// The list says which pages to export, not how many times.
     #[test]
     fn a_page_named_twice_is_exported_once_either_way() {

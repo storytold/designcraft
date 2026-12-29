@@ -241,7 +241,7 @@ fn with_indesign_layers(doc: &mut designcraft_doc::Document, layers: &[(&str, &s
     let spread = std::sync::Arc::make_mut(&mut doc.spreads[0]);
     for item in &mut spread.items {
         if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(item).content {
-            g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+            g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions {
                 layers: layers
                     .iter()
                     .map(|(name, original, current)| {
@@ -252,7 +252,7 @@ fn with_indesign_layers(doc: &mut designcraft_doc::Document, layers: &[(&str, &s
                     })
                     .collect(),
                 ..Default::default()
-            });
+            }));
         }
     }
 }
@@ -311,13 +311,13 @@ fn indesign_layers_with_only_their_original_visibility_keep_it() {
     for item in &mut spread.items {
         if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(item).content {
             let layer = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+            g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions {
                 layers: vec![
                     layer(&[("Name", "$ID/Shown"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]),
                     layer(&[("Name", "$ID/Hidden"), ("OriginalVisibility", "false")]),
                 ],
                 ..Default::default()
-            });
+            }));
         }
     }
     let report =
@@ -359,7 +359,7 @@ fn an_incomplete_choice_after_an_eligible_one_keeps_the_defaults() {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect()
         });
-        g.layer_options = Some(designcraft_doc::GraphicLayerOptions { layers: layers.collect(), ..Default::default() });
+        g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions { layers: layers.collect(), ..Default::default() }));
     }
     let report =
         export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();

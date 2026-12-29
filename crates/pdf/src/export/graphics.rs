@@ -1,7 +1,8 @@
 use super::common::{device, tf, to_path};
 use super::images::{
-    CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Class, Compression, ConvertedImage, DOWNSAMPLE_SKIPPED_WARNING, OrientedImage,
-    RasterMode, UNCONVERTED_VECTORS_WARNING, UNCONVERTED_WARNING, cmyk_psd, cmyk_tiff, lossless, raster, upright_placement,
+    CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Class, Compression, ConvertedImage, DOWNSAMPLE_SKIPPED_WARNING, ImageColour,
+    OrientedImage, RasterMode, UNCONVERTED_VECTORS_WARNING, UNCONVERTED_WARNING, cmyk_psd, cmyk_tiff, lossless, own_intent_count, own_intent_warning,
+    raster, upright_placement, with_own_profile,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
@@ -98,13 +99,49 @@ impl Exporter<'_> {
         self.asset_output(id).map(|(b, n, _)| (b, n))
     }
 
+    #[cfg(test)]
     pub(super) fn load_image(&mut self, id: AssetId) -> Option<OrientedImage> {
-        if let Some(i) = self.images.get(&id) {
+        self.load_image_as(id, &ImageColour::STORED)
+    }
+
+    /// How graphic `g`'s image goes in under its Image Color Settings and the document's colour
+    /// context: as stored when neither changes anything (no settings of its own, sRGB document
+    /// RGB, colour management on).
+    fn image_colour(&mut self, g: &designcraft_doc::Graphic) -> ImageColour {
+        let cms = designcraft_color::cms::for_document(&self.doc.color_profiles);
+        if g.color.is_none() && cms.rgb_is_srgb() && cms.settings().enabled {
+            return ImageColour::STORED;
+        }
+        match self.asset_bytes(g.asset) {
+            Some((bytes, _)) => ImageColour::of(&bytes, g.color.as_ref(), &cms),
+            None => ImageColour::STORED,
+        }
+    }
+
+    /// Count one more image written unconverted with an intent of its own, in the export's one
+    /// warning about them.
+    fn count_own_intent(&mut self) {
+        match self.warnings.iter().position(|w| own_intent_count(w).is_some()) {
+            Some(i) => {
+                let n = own_intent_count(&self.warnings[i]).unwrap_or(0) + 1;
+                self.warnings[i] = own_intent_warning(n);
+            }
+            None => self.warnings.push(own_intent_warning(1)),
+        }
+    }
+
+    /// Asset `id`'s image read with `colour` (Image Color Settings): images that go in as
+    /// stored share one conversion per asset; others are converted per asset and colour.
+    pub(super) fn load_image_as(&mut self, id: AssetId, colour: &ImageColour) -> Option<OrientedImage> {
+        let stored = colour.key() == 0;
+        if stored && let Some(i) = self.images.get(&id) {
             return i.clone();
         }
         let asset = self.doc.assets.get(&id)?.clone();
         let Some((source, _)) = self.asset_bytes(id) else {
-            self.images.insert(id, None);
+            if stored {
+                self.images.insert(id, None);
+            }
             return None;
         };
         // Use the same EPS preview as the renderer, preserving CMYK TIFF inks below. The
@@ -113,7 +150,9 @@ impl Exporter<'_> {
         let data = if designcraft_images::is_eps(&source) {
             let Some((proxy, _)) = designcraft_images::eps_proxy(&source) else {
                 self.warn(format!("image `{}` could not be decoded and was skipped", asset.name));
-                self.images.insert(id, None);
+                if stored {
+                    self.images.insert(id, None);
+                }
                 return None;
             };
             Arc::new(proxy)
@@ -121,12 +160,14 @@ impl Exporter<'_> {
             source
         };
         let placed = self.placed_widths.get(&id).copied();
-        let key = (data, placed.map(f64::to_bits));
+        let key = (data, placed.map(f64::to_bits), colour.key());
         if let Some(converted) = self.images_by_content.get(&key).cloned() {
             for warning in converted.warnings {
                 self.warn(format!("{}: {warning}", asset.name));
             }
-            self.images.insert(id, Some(converted.image.clone()));
+            if stored {
+                self.images.insert(id, Some(converted.image.clone()));
+            }
             return Some(converted.image);
         }
         let data = &key.0;
@@ -147,6 +188,15 @@ impl Exporter<'_> {
             downsample_skipped: Default::default(),
         };
         let img = match fmt {
+            // An image past the decoding budget can't take its Image Color Settings. The stored
+            // path below can't read it either, so it is skipped with a warning.
+            _ if !stored && !designcraft_images::too_large_to_decode(data) => {
+                let (img, converted) = with_own_profile(data, mode, &compression, colour, &self.cms);
+                if img.is_some() && colour.intent.is_some() && !converted {
+                    self.count_own_intent();
+                }
+                img
+            }
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
             // as four-colour black). PDF/A exports are RGB only.
             Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(data) => {
@@ -193,7 +243,9 @@ impl Exporter<'_> {
             // so collisions cannot merge distinct images or their diagnostics.
             self.images_by_content.insert(key, ConvertedImage { image: image.clone(), warnings });
         }
-        self.images.insert(id, img.clone());
+        if stored {
+            self.images.insert(id, img.clone());
+        }
         img
     }
 
@@ -207,7 +259,7 @@ impl Exporter<'_> {
         // No layer choice of our own: apply the one the placement kept from InDesign, when the
         // placed PDF has those layers; otherwise keep the file's defaults and say so.
         // A choice of our own takes precedence, so the kept options aren't honoured: warn too.
-        let imported = g.layer_options.as_ref();
+        let imported = g.layer_options.as_deref();
         // PDF/A-2b keeps its raster path for layer choices: archival validation was not extended
         // to optional-content changes, so a choice kept from import isn't rewritten into the file.
         let opts = imported.filter(|_| hidden.is_none() && self.opts.standard != Standard::PdfA2b);
@@ -289,7 +341,8 @@ impl Exporter<'_> {
         if self.colorized(s, g) {
             return;
         }
-        let Some(img) = self.load_image(g.asset) else { return };
+        let colour = self.image_colour(g);
+        let Some(img) = self.load_image_as(g.asset, &colour) else { return };
         // The frame holds the upright image, as the canvas shows it (#3212).
         let ((w, h), upright) = upright_placement(img.orientation, (g.size.0.max(1e-3), g.size.1.max(1e-3)));
         let Some(size) = Size::from_wh(w as f32, h as f32) else { return };
