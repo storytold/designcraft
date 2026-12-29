@@ -77,7 +77,9 @@ pub(super) fn flow(doc: &Document, range: Range<usize>, (scale, least_h): (f32, 
         let left_of_spine = (sp.spine_x() - bounds.x0) as f32 * scale;
         let spine = if vertical { width / 2.0 } else { x + (w - icons_w - shown_w) / 2.0 + left_of_spine };
         let gaps = if vertical { (spine - left_of_spine - SIDE, spine - left_of_spine + shown_w + SIDE) } else { (rect.min.x, rect.max.x) };
-        let (label_x, label_room) = if vertical { (spine, f32::INFINITY) } else { (rect.center().x - icons_w / 2.0, w - icons_w - 4.0) };
+        // Under the middle of its pages: a page that stands alone lies on one side of the spine.
+        let label_x = spine - left_of_spine + shown_w / 2.0;
+        let label_room = if vertical { width } else { w - icons_w - 4.0 };
         cells.push(Cell { si, first, rect, zone: rect, gaps, spine, thumbs_h, label_x, label_room });
         first += sp.pages.len();
         x += w;

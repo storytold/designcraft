@@ -1012,6 +1012,24 @@ mod framework_path {
         assert_eq!(document(&h).page_loc(crate::canvas::current_page(h.state()).unwrap()).unwrap().0, 2);
     }
 
+    /// #4937: the number of a page that stands alone is centred under the page, and stays in the panel when the page
+    /// is too wide for that.
+    #[test]
+    fn a_lone_page_has_its_number_under_it_and_in_the_panel() {
+        const PANEL_W: f32 = 240.0;
+        for (width, size, fits) in [(612, IconSize::Medium, true), (612, IconSize::Jumbo, true), (1920, IconSize::Jumbo, false)] {
+            let mut app = app_with(5, true);
+            app.run("layout.documentSetup", json!({"width": width, "height": 1080})).unwrap();
+            app.ui.pages_panel.page_size = size;
+            let h = open(app, vec2(PANEL_W, 1400.0));
+            let number = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("1")).rect();
+            let page = h.get_by_label("Page 1").rect();
+            let case = format!("{width} wide, {size:?}: number {number:?}, page {page:?}");
+            assert!(number.min.x >= 0.0 && number.max.x <= PANEL_W, "{case}");
+            assert_eq!((number.center().x - page.center().x).abs() < 1.0, fits, "{case}");
+        }
+    }
+
     /// A page is reached by Tab and gone to with Enter, as every control of the framework is.
     #[test]
     fn a_page_is_reached_by_tab_and_gone_to_with_enter() {
