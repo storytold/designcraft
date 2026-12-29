@@ -589,6 +589,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:view.screenMode|Slug|{\"mode\": \"slug\"}",
             "ui:view.screenMode|Presentation|{\"mode\": \"presentation\"}",
             "<",
+            "ui:view.showHiddenSpreads",
             ">Display Performance",
             "ui:view.fastDisplay",
             "ui:view.typicalDisplay",

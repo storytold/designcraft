@@ -92,6 +92,10 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     if delete && distinct_pages(&pages) >= count {
         return Err(bad(MOVE, "a document keeps at least one page: leave one here, or copy the pages (deleteAfterMoving: false)"));
     }
+    // Refused here, or the other document would keep the copies.
+    if delete {
+        s.doc()?.doc.check_delete_pages(&pages).map_err(|e| bad(MOVE, e.to_string()))?;
+    }
     // A copy of a previewed state would outlive the preview, a deletion would be taken back with it.
     if s.doc()?.interaction.is_some() {
         return Err(bad(MOVE, "this document has a change in progress: finish or cancel it first"));
@@ -182,26 +186,35 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     // One operation for the parents and the pages, so a button on one can name an object on the other.
     let (parents, parent_items, mut stories) = adopt_parents(d, src, &pages, op, &mut dropped)?;
 
-    // The pages, one by one in their order, with the size, margins and columns they had.
-    let mut copies: Vec<(usize, PageId)> = Vec::with_capacity(pages.len());
-    for (k, &abs) in pages.iter().enumerate() {
-        let parent = src.page(abs).and_then(|pg| pg.parent).and_then(|id| parents.get(&id).copied());
-        let after = at.saturating_add(k).checked_sub(1);
-        let id = d.insert_pages(after, 1, parent)?.first().copied().ok_or_else(|| bad(COPY, "inserting a page failed"))?;
-        copies.push((abs, id));
+    // The pages, in their order and together, with the size, margins and columns they had.
+    let owners = d.page_owners();
+    let copies: Vec<(usize, PageId)> = pages.iter().copied().zip(d.insert_pages_owned(&owners, at.checked_sub(1), pages.len(), None)?).collect();
+    if copies.len() != pages.len() {
+        return Err(bad(COPY, "inserting a page failed"));
     }
+    d.group_copies(&owners, &src.copy_groups(&copies));
+    // A hidden spread that goes with all its pages stays hidden; single pages of one are shown.
+    let whole = |abs: usize| {
+        let Some((si, pi)) = src.page_loc(abs) else { return false };
+        let first = abs.saturating_sub(pi);
+        src.spreads.get(si).is_some_and(|sp| sp.hidden && (first..first.saturating_add(sp.pages.len())).all(|p| pages.binary_search(&p).is_ok()))
+    };
+    let hidden: std::collections::HashSet<PageId> = copies.iter().filter(|(abs, _)| whole(*abs)).map(|(_, id)| *id).collect();
+    d.hide_pages(&owners, &d.pages().filter(|(_, _, pg)| hidden.contains(&pg.id)).map(|(abs, _, _)| abs).collect::<Vec<_>>());
     for &(abs, id) in &copies {
         let Some(from) = src.page(abs) else { continue };
         // The other pages of its spread keep their objects and guides when its width changes.
         if let Some((si, pi)) = page_loc_by_id(d, id) {
-            super::pages::resize_spread_page(d, SpreadRef::Doc(si), pi, Some(from.width), Some(from.height), 0);
+            super::pages::resize_spread_page(d, SpreadRef::Doc(si), pi, (Some(from.width), Some(from.height)), 0, &owners, None);
         }
         let Some((si, pi)) = page_loc_by_id(d, id) else { continue };
         let pg = &mut Arc::make_mut(&mut d.spreads[si]).pages[pi];
+        pg.parent = from.parent.and_then(|id| parents.get(&id).copied());
         let columns = pg.columns_from(from);
         (pg.margins, pg.local_margins, pg.columns, pg.liquid) = (from.margins, from.local_margins, columns, from.liquid);
         (pg.show_parent_items, pg.show_parent_overlay, pg.transition, pg.view_rotation) =
             (from.show_parent_items, from.show_parent_overlay, from.transition, from.view_rotation);
+        pg.color_label.clone_from(&from.color_label);
         pg.overridden = from.overridden.iter().filter_map(|i| parent_items.get(i).copied()).collect();
     }
     // A page that follows its parent's margins and columns takes the ones of the parent it has here.
