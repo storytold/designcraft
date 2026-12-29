@@ -1,4 +1,4 @@
-use super::common::{uid, xref_format_self};
+use super::common::{condition_self, uid, xref_format_self};
 use super::{CHAR_BUILTINS, Document, El, Ex, HashSet, PARA_BUILTINS, names, num};
 
 impl<'a> Ex<'a> {
@@ -64,9 +64,9 @@ impl<'a> Ex<'a> {
         root.push(crate::xml::from_craft(craft_idml::model::NumberingListValues::default_list().to_el()));
         root.push(crate::xml::from_craft(craft_idml::designmap_include("Preferences", "Resources/Preferences.xml")));
         for c in &d.conditions {
+            let self_id = Some(condition_self(&c.name));
             root.push(crate::xml::from_craft(
-                craft_idml::model::ConditionValues { self_id: None, name: Some(c.name.clone()), indicator_rgb: Some(c.color), visible: c.visible }
-                    .to_el(),
+                craft_idml::model::ConditionValues { self_id, name: Some(c.name.clone()), indicator_rgb: Some(c.color), visible: c.visible }.to_el(),
             ));
         }
         // Variables InDesign's cross-reference page/chapter blocks rely on.

@@ -66,8 +66,17 @@ fn tr(app: &DesignApp, s: &str) -> String {
 
 /// A check box over the bool draft field `key`.
 fn check(ui: &mut Ui, d: &mut Dialog, key: &str, label: String, enabled: bool) {
+    check_in(ui, d, key, label, None, enabled);
+}
+
+/// [`check`], described to a screen reader by the `group` it is in, where another group has a check box of the same name.
+fn check_in(ui: &mut Ui, d: &mut Dialog, key: &str, label: String, group: Option<&str>, enabled: bool) {
     let mut on = d.b(key);
-    let out = Checkbox::new(Bind::given(on)).label(label).id_salt(("simple_check", key)).enabled(enabled).show(ui);
+    let mut shown = Checkbox::new(Bind::given(on)).label(label).id_salt(("simple_check", key)).enabled(enabled);
+    if let Some(group) = group {
+        shown = shown.description(group);
+    }
+    let out = shown.show(ui);
     for event in out.events {
         event.apply(&mut on);
     }
@@ -162,9 +171,11 @@ fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         });
     });
     let item = chosen?;
-    if app.run("selection.set", json!({"ids": [item]})).is_ok() {
-        let _ = app.run("view.fitSelection", json!({}));
-    }
+    crate::canvas::hidden::action(app, "", |app| {
+        if app.run("selection.set", json!({"ids": [item]})).is_ok() {
+            let _ = app.run("view.fitSelection", json!({}));
+        }
+    });
     Some(false)
 }
 
@@ -326,9 +337,24 @@ fn go_to_row(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
 
 fn go_to_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let (title, page) = (tr(app, "Go to Page"), tr(app, "Page"));
+    let help = match status(app, d) {
+        Some(refusal) => Help::Status(Tone::Bad, refusal.into()),
+        None => Help::Text(tr(app, "A page number or name, +n for an absolute position, or a parent prefix.").into()),
+    };
+    let typed = d.s("page");
+    let mut text = typed.clone();
     FieldGroup::new(title).show(ui, |ui, _| {
-        Field::new(page.clone()).id_salt("simple_go_to_page").show(ui, |ui, _| text_field(ui, d, "page", page.clone()));
+        Field::new(page.clone()).id_salt("simple_go_to_page").help(help.clone()).show(ui, |ui, _| {
+            let field = TextField::new(page.clone(), Bind::given(typed.clone())).id_salt(("simple_text", "page")).limit(None::<usize>);
+            for event in field.select_on_focus().show(ui).events {
+                event.apply(&mut text);
+            }
+        });
     });
+    if text != typed {
+        d.fields.remove("status");
+        d.fields.insert("page".into(), Value::String(text));
+    }
     None
 }
 
@@ -385,26 +411,37 @@ fn insert_pages(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     None
 }
 
-/// As InDesign's: Pages, Parents, Panel Layout.
+/// Icons, Pages, Parents, Panel Layout.
 fn pages_panel_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     use crate::panels::pages::{IconSize, PanelResize};
     let sizes: Vec<(String, String)> = IconSize::ALL.iter().map(|s| (s.key().to_owned(), tr(app, s.label()))).collect();
     let resizes: Vec<(String, String)> = PanelResize::ALL.iter().map(|r| (r.key().to_owned(), tr(app, r.label()))).collect();
-    let (pages, parents, layout) = (tr(app, "Pages"), tr(app, "Parents"), tr(app, "Panel Layout"));
+    let (icons, pages, parents, layout) = (tr(app, "Icons"), tr(app, "Pages"), tr(app, "Parents"), tr(app, "Panel Layout"));
+    let shown = [
+        ("iconTransparency", tr(app, "Transparency")),
+        ("iconTransition", tr(app, "Page Transitions")),
+        ("iconRotated", tr(app, "Rotated Spread View")),
+    ];
     let (size, thumbnails, vertically, resize) = (tr(app, "Size:"), tr(app, "Show Thumbnails"), tr(app, "Show Vertically"), tr(app, "Resize:"));
     let layouts = [("pagesOnTop", tr(app, "Pages on Top")), ("parentsOnTop", tr(app, "Parents on Top"))];
     Stack::new().id_salt("simple_pages_panel").fill_width().show(ui, |ui, _| {
+        GroupBox::new(icons.clone(), None).id_salt("simple_icons_group").show(ui, |ui, _| {
+            for (key, caption) in &shown {
+                check(ui, d, key, caption.clone(), true);
+            }
+        });
         GroupBox::new(pages.clone(), None).id_salt("simple_pages_group").show(ui, |ui, _| {
             Field::new(size.clone()).id_salt("simple_page_size").show(ui, |ui, _| choice(ui, d, "pageSize", size.clone(), &sizes, true));
             // Extra Small pages have no room for a thumbnail.
             let room = d.s("pageSize") != "extraSmall";
-            check(ui, d, "pageThumbnails", thumbnails.clone(), room);
+            check_in(ui, d, "pagesVertical", vertically.clone(), Some(&pages), true);
+            check_in(ui, d, "pageThumbnails", thumbnails.clone(), Some(&pages), room);
         });
         GroupBox::new(parents.clone(), None).id_salt("simple_parents_group").show(ui, |ui, _| {
             Field::new(size.clone()).id_salt("simple_parent_size").show(ui, |ui, _| choice(ui, d, "parentSize", size.clone(), &sizes, true));
             let room = d.s("parentSize") != "extraSmall";
-            check(ui, d, "parentThumbnails", thumbnails.clone(), room);
-            check(ui, d, "parentsVertical", vertically.clone(), true);
+            check_in(ui, d, "parentsVertical", vertically.clone(), Some(&parents), true);
+            check_in(ui, d, "parentThumbnails", thumbnails.clone(), Some(&parents), room);
         });
         GroupBox::new(layout.clone(), None).id_salt("simple_layout_group").show(ui, |ui, _| {
             let before = d.s("layout");
@@ -1113,12 +1150,34 @@ mod tests {
         type_into(&mut h, Role::TextInput, "Page", "3");
         click(&mut h, Role::Button, "Cancel");
         assert_eq!(crate::canvas::current_page(h.state()), Some(0), "Cancel does not go");
+        // A name that is neither a page nor a parent keeps the dialog open and says so.
+        h.state_mut().ui.dialog = Some(Dialog::new("goToPage", json!({})));
+        steps(&mut h, 3);
+        type_into(&mut h, Role::TextInput, "Page", "x");
+        click(&mut h, Role::Button, "OK");
+        assert!(shows(&h, "No page or parent \"x\""));
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0));
         h.state_mut().ui.dialog = Some(Dialog::new("goToPage", json!({})));
         steps(&mut h, 3);
         type_into(&mut h, Role::TextInput, "Page", "3");
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(crate::canvas::current_page(h.state()), Some(2));
+    }
+
+    /// At Start and At End of Document make spreads of their own next to one that would take the pages.
+    #[test]
+    fn insert_pages_at_an_end_of_the_document_joins_no_spread() {
+        for place in ["At Start of Document", "At End of Document"] {
+            let mut app = app_of(3);
+            app.run("layout.documentShuffle", json!({"allow": false})).unwrap();
+            let spreads = app.session.doc().unwrap().doc.spreads.len();
+            crate::dialogs::open_insert_pages(&mut app, 0);
+            let mut h = open(app);
+            pick(&mut h, "Insert:", place);
+            click(&mut h, Role::Button, "OK");
+            assert_eq!(h.state().session.doc().unwrap().doc.spreads.len(), spreads + 1, "{place}");
+        }
     }
 
     #[test]
@@ -1168,8 +1227,11 @@ mod tests {
         assert_eq!(dialog(&h).s("pageSize"), "jumbo");
         click(&mut h, Role::RadioButton, "Pages on Top");
         assert_eq!(dialog(&h).s("layout"), "pagesOnTop");
-        click(&mut h, Role::CheckBox, "Show Vertically");
-        assert_eq!(dialog(&h).b("parentsVertical"), !was.parents_vertical);
+        let vertical: Vec<_> = h.query_all_by_role_and_label(Role::CheckBox, "Show Vertically").map(|n| n.accesskit_node().description()).collect();
+        assert_eq!(vertical, [Some("Pages".to_owned()), Some("Parents".to_owned())], "a screen reader tells the two apart");
+        let parents = h.query_all_by_role_and_label(Role::CheckBox, "Show Vertically").nth(1).unwrap().rect().center();
+        click_at(&mut h, parents);
+        assert_eq!((dialog(&h).b("pagesVertical"), dialog(&h).b("parentsVertical")), (was.pages_vertical, !was.parents_vertical));
         pick(&mut h, "Resize:", "Proportional");
         assert_eq!(h.state().ui.pages_panel, was, "the draft changes nothing until OK");
         click(&mut h, Role::Button, "OK");

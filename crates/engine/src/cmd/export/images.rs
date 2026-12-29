@@ -3,6 +3,7 @@
 use designcraft_render::ImageColor;
 
 use super::formats::write_file;
+use super::hidden::{with_skipped, without_hidden};
 use super::pdf::pages_param;
 use super::{Result, Session, Value, bad, json};
 
@@ -111,13 +112,16 @@ struct Plan {
     transparent: bool,
     bleed: bool,
     path: Option<String>,
+    /// How many of the pages asked for are left out, on hidden spreads.
+    skipped: usize,
 }
 
 fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
     let p = &super::settings::page_numbering(s, id, p)?;
     let st = s.doc()?;
     let count = st.doc.page_count();
-    let pages = pages_param(id, p, count)?.unwrap_or_else(|| (0..count).collect());
+    let (pages, skipped) = without_hidden(id, &st.doc, pages_param(id, p, count)?)?;
+    let pages = pages.unwrap_or_else(|| (0..count).collect());
     if pages.is_empty() {
         return Err(bad(id, "no pages to export"));
     }
@@ -164,7 +168,7 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
     } else {
         pages.iter().map(|&abs| Target { pages: vec![abs], spread: None }).collect()
     };
-    Ok(Plan { targets, ppi, quality, color, transparent, bleed, path })
+    Ok(Plan { targets, ppi, quality, color, transparent, bleed, path, skipped })
 }
 
 /// The labels (`3`, `2-3`) the images of an export of `p` are numbered by, once its options are
@@ -178,7 +182,7 @@ pub fn image_labels(s: &Session, png: bool, p: &Value) -> Result<Vec<String>> {
 
 fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Value> {
     let st = s.doc()?;
-    let Plan { targets, ppi, quality, color, transparent, bleed, path } = plan(s, p, id, kind)?;
+    let Plan { targets, ppi, quality, color, transparent, bleed, path, skipped } = plan(s, p, id, kind)?;
 
     let scale = ppi / 72.0;
     // Paper is artwork: a transparent background means not drawing it either, or every page would
@@ -243,7 +247,7 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
         }
     }
     let key = if path.is_some() { "files" } else { "images" };
-    Ok(json!({key: out, "pages": shown.len(), "warnings": warnings}))
+    Ok(with_skipped(json!({key: out, "pages": shown.len(), "warnings": warnings}), skipped))
 }
 
 /// Whether `path` ends in a separator, `.` or `..`.

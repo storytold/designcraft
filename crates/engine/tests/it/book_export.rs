@@ -217,3 +217,23 @@ fn characters_a_chapter_draws_as_missing_glyph_boxes_are_warned_about_with_its_f
     assert_eq!(missing(&export(&mut s, json!({"pages": "4"})).0).len(), 1);
     assert!(missing(&export(&mut s, json!({"pages": "1-3,5"})).0).is_empty());
 }
+
+/// Pages on a chapter's hidden spreads stay out of the book, and a chapter with nothing left counts as not exported:
+/// what remains is a single chapter's PDF, which can keep a standard.
+#[test]
+fn a_book_leaves_out_the_pages_on_hidden_spreads() {
+    let (d, mut s) = book();
+    s.execute("file.open", &json!({"path": d.path().join("a.designcraft").to_string_lossy()})).unwrap();
+    // Pages 2 and 3, which one spread holds.
+    s.execute("layout.spreadVisibility", &json!({"pages": [2], "hidden": true})).unwrap();
+    s.execute("file.save", &json!({})).unwrap();
+    s.execute("file.close", &json!({})).unwrap();
+    for (p, pages, skipped) in
+        [(json!({}), 3, json!(2)), (json!({"pages": "3-4", "standard": "x4"}), 1, json!(1)), (json!({"pages": "4-5"}), 2, Value::Null)]
+    {
+        let (r, pdf) = export(&mut s, p.clone());
+        assert_eq!((designcraft_render::pdf_page_count(&pdf), &r["skippedHidden"]), (Some(pages), &skipped), "{p}");
+    }
+    let e = s.execute("book.exportPdf", &json!({"pages": "2-3"})).unwrap_err().to_string();
+    assert!(e.contains("hidden spread"), "{e}");
+}

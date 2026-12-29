@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use designcraft_doc::{CharRun, ListCounter, Story, VerticalJustification};
 
-use crate::{Above, Band, ComposeOptions, ComposedStory, Cursor, FrameSpec, Line, ParaInfo, RunStyle, Snapshot};
+use crate::{Above, Band, ComposeOptions, ComposedStory, Cursor, Deco, FrameSpec, Line, ParaInfo, RunStyle, Snapshot};
 
 #[cfg(test)]
 thread_local! {
@@ -348,13 +348,19 @@ impl Reuse<'_> {
         for (i, (to, from)) in out.frames.iter_mut().zip(&before.frames).enumerate().skip(old.fi) {
             let (lines, decos) = if i == old.fi { (old.lines, old.decos) } else { (0, 0) };
             to.lines.extend(from.lines.get(lines..).unwrap_or_default().iter().map(|l| moved_line(l, plan.bytes, plan.paras)));
-            to.decos.extend(from.decos.get(decos..).unwrap_or_default().iter().cloned());
+            to.decos.extend(from.decos.get(decos..).unwrap_or_default().iter().map(|d| moved_deco(d, plan.paras)));
         }
         out.overset_at = before.overset_at.map(|b| b.wrapping_add_signed(plan.bytes));
         styles.clone_from(&before.styles);
         info.extend(self.trace.info.get(k..).unwrap_or_default().iter().cloned());
         true
     }
+}
+
+/// `deco` with its paragraph numbers moved.
+fn moved_deco(deco: &Deco, paras: isize) -> Deco {
+    let at = |p: usize| p.wrapping_add_signed(paras);
+    Deco { paras: deco.paras.as_ref().map(|p| at(p.start)..at(p.end)), ..deco.clone() }
 }
 
 /// `line` with its story offsets and paragraph number moved, and without the keep-violation
@@ -672,6 +678,37 @@ mod tests {
         check(&cache, &d, sid, "a line added above overset text");
         d.story_mut(sid).unwrap().delete(100..len / 2);
         check(&cache, &d, sid, "a deletion that brings overset text into the frames");
+    }
+
+    /// A return in place of the space at the end of a line moves no line below it, so those are
+    /// copied: the rules of their paragraphs, which have other numbers now, are too.
+    #[test]
+    fn copied_rules_belong_to_the_moved_paragraphs() {
+        for frames in [3, 40] {
+            let (mut d, sid, _) = threaded(60, frames);
+            let cache = Cache::new();
+            let first = cache.get(&d, sid, None);
+            assert_eq!(first.is_overset(), frames == 3);
+            let last = first.frames.iter().flat_map(|f| &f.lines).next_back().unwrap().para;
+            // The end of the first line of a paragraph in the middle.
+            let line = first.frames[1].lines.iter().find(|l| l.first_in_para && !l.last_in_para).unwrap();
+            let (end, above) = (line.range.end, line.para);
+            assert!(above + 1 < last);
+            let ranges = d.story(sid).unwrap().para_ranges();
+            for para in [above + 1, last] {
+                let at = ranges[para].start;
+                d.story_mut(sid).unwrap().format_paras(at..at, |p| {
+                    p.para.rule_above = Some(designcraft_doc::Rule { on: true, weight: 1.0, offset: 12.0, ..Default::default() });
+                });
+            }
+            cache.get(&d, sid, None);
+            let space = d.story(sid).unwrap().text[..end].rfind(' ').unwrap();
+            d.story_mut(sid).unwrap().replace(space..space + 1, "\n");
+            let n = check(&cache, &d, sid, "a return at the end of a line");
+            assert!(n < 10, "{n} of 61 paragraphs composed, so none was copied");
+            let rules = cache.get(&d, sid, None).frames.iter().flat_map(|f| &f.decos).map(|d| d.paras.clone()).collect::<Vec<_>>();
+            assert_eq!(rules, [Some(above + 2..above + 3), Some(last + 1..last + 2)]);
+        }
     }
 
     /// Stories with features a trace does not cover are composed whole after an edit.
