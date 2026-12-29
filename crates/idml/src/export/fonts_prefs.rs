@@ -1,5 +1,5 @@
 use super::common::pkg_root;
-use super::spread::margin_el;
+use super::spread::margin_el_for;
 use super::{El, Ex, PARA_BUILTINS, document, escape_id, names, num, st};
 use craft_idml::model::{CompositeFontDefinition, CompositeFontEntryDefinition, FontDefinition, FontFamilyDefinition, FontsPart};
 
@@ -88,10 +88,21 @@ impl<'a> Ex<'a> {
             document_preference.set(&key, value);
         }
         root.push(document_preference);
-        let page = d.parents.first().and_then(|p| p.pages.first()).or_else(|| d.page(0));
-        if let Some(pg) = page {
-            root.push(margin_el(pg));
-        }
+        let raw_margins = d.default_margins();
+        let default_margins = if raw_margins.fits(s.page_width, s.page_height) {
+            raw_margins
+        } else {
+            d.parents
+                .first()
+                .and_then(|p| p.pages.first())
+                .map(|p| p.margins)
+                .filter(|m| m.fits(s.page_width, s.page_height))
+                .or_else(|| d.page(0).map(|p| p.margins).filter(|m| m.fits(s.page_width, s.page_height)))
+                .unwrap_or_else(|| raw_margins.fitted_to(0.0, 0.0, s.page_width, s.page_height))
+        };
+        let default_columns = d.default_columns();
+        let margin_width = (s.page_width - default_margins.inside - default_margins.outside).max(0.0);
+        root.push(margin_el_for(default_margins, &default_columns, margin_width));
         root.push(crate::xml::from_craft(
             craft_idml::model::ViewPreferenceValues {
                 horizontal_units: names::unit_out(s.horizontal_units).into(),
