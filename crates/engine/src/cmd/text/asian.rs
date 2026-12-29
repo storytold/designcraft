@@ -450,4 +450,47 @@ mod tcy_tests {
         let stayed = s.execute("text.move", &json!({"dir": "down"})).unwrap()["pos"].as_u64().unwrap() as usize;
         assert_eq!(stayed, 8, "down from the character after the note does not fall back into a row");
     }
+
+    #[test]
+    fn warichu_arrows_stay_on_the_destination_row_when_a_variable_spans_rows() {
+        use crate::compose;
+        use designcraft_doc::{
+            StoryId,
+            TextVariableSide::{After, Before},
+            vars::var_char,
+        };
+
+        // @ is the variable and | the starting caret. Cover both directions, a justified gap,
+        // the end of a row and the two saved sides of a marker at the edge of the note.
+        for (sample, value, lines, align, dir, side) in [
+            ("@X|XXXX", "abc", 2, "left", "down", None),
+            ("XXX@X|X", "abc", 2, "left", "up", None),
+            ("@XXXX|X", "abc", 2, "justify", "up", None),
+            ("@XX|XXXX", "abc", 2, "left", "down", None),
+            ("XXXXXX|@", "abc", 2, "left", "down", Some(Before)),
+            ("XXXXX@|", "xאב", 3, "left", "up", Some(After)),
+        ] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("variables.define", &json!({"name": "Tag", "type": "custom", "text": value})).unwrap();
+            let marker = var_char(s.doc().unwrap().doc.variable("Tag").unwrap()).unwrap();
+            let mut note = sample.replace('@', &marker.to_string());
+            let start = note.find('|').unwrap();
+            note.remove(start);
+            let r = s.execute("frame.create", &json!({"rect": [36, 36, 500, 200], "content": "text", "text": format!("{note}Z")})).unwrap();
+            let sid = r["story"].as_u64().unwrap();
+            s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": note.len()})).unwrap();
+            s.execute("type.warichu", &json!({"lines": lines, "align": align})).unwrap();
+            s.execute("text.select", &json!({"story": sid, "anchor": start, "focus": start})).unwrap();
+            let selection = &mut s.doc_mut().unwrap().selection;
+            selection.text_variable_caret = side.map(|side| (selection.text.unwrap(), side));
+            let cs = s.cache.get(&s.doc().unwrap().doc, StoryId(sid), None);
+            let (_, x, from, ..) = compose::caret_with_variable_side(&cs, start, side).unwrap();
+            let to = compose::adjacent_row(&cs.frames[0].lines[0], x, from, dir == "up").unwrap();
+            s.execute("text.move", &json!({"dir": dir})).unwrap();
+            let sel = &s.doc().unwrap().selection;
+            let (_, _, y, ..) = compose::caret_with_variable_side(&cs, sel.text.unwrap().focus, sel.text_variable_side()).unwrap();
+            assert!((y - to).abs() < 1e-6, "{sample} {align} {dir} from {from} landed at {y} instead of {to}");
+        }
+    }
 }
