@@ -81,6 +81,7 @@ fn anchored_objects_are_exported_in_place() {
         let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         item.alt_text = alt.into();
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (1.0, 1.0),
@@ -91,6 +92,7 @@ fn anchored_objects_are_exported_in_place() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         item
     };
@@ -595,6 +597,7 @@ fn images_get_readable_names_and_no_file_name_alt() {
         let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(36.0, y, 72.0, y + 36.0)));
         item.alt_text = alt.into();
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (1.0, 1.0),
@@ -605,6 +608,7 @@ fn images_get_readable_names_and_no_file_name_alt() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
         aid.0
@@ -712,6 +716,7 @@ fn metadata_is_serialized_for_its_output_context() {
     let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(36.0, 120.0, 72.0, 156.0)));
     item.alt_text = "Cover \"A\" & B".into();
     item.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: aid,
         size: (1.0, 1.0),
@@ -722,6 +727,7 @@ fn metadata_is_serialized_for_its_output_context() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
 
@@ -1112,6 +1118,7 @@ fn used_assets_finds_anchored_graphics_and_skips_hidden_ones() {
     let graphic_item = |d: &mut Document, asset: AssetId, poster: Option<AssetId>| {
         let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset,
             size: (10.0, 10.0),
@@ -1122,6 +1129,7 @@ fn used_assets_finds_anchored_graphics_and_skips_hidden_ones() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         if poster.is_some() {
             item.media = Some(MediaOptions { poster, ..Default::default() });

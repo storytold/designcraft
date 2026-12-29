@@ -3,7 +3,8 @@
 //! browser window does, so Create and Close go through the host to [`create`](super::create) and the dialog's cancel.
 
 use super::{
-    Card, DEFAULT_CARD, EDGES, NEW_DOCUMENT_UNITS, TABS, cards, link_edges, measure, paint_page, save_preset, select, set_units, size_text, units,
+    Card, DEFAULT_CARD, EDGES, EDIT_PRESET, NEW_DOCUMENT_UNITS, TABS, cards, link_edges, measure, paint_page, save_preset, select, set_units,
+    size_text, units,
 };
 use crate::DesignApp;
 use crate::dialogs::Dialog;
@@ -39,6 +40,9 @@ pub(crate) const FORM: Form = Form::new(show).width(960.0).opens_at_width().foot
 
 /// Whether the Save Document Preset popover is open: a draft field, as the dialog's other transient state.
 const PRESET_POPOVER: &str = "_presetPopover";
+/// Set while the popover opens with the dialog (Edit… and Edit a Copy… in the preset manager): the dialog places its
+/// first focus a few passes after it opens, which would close the popover again.
+const PRESET_POPOVER_OPENING: &str = "_presetPopoverOpening";
 /// How high the presets and the details may grow before they scroll.
 const PANE_ROOM: f32 = 560.0;
 /// The least room the one column keeps in a very short window.
@@ -106,6 +110,7 @@ impl ItemSource<usize> for Cards<'_> {}
 /// [`PANE_ROOM`], and a window too narrow for the two panes side by side shows the details, then the presets, in one
 /// column that the dialog's body scrolls.
 fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    edit_preset(app, d);
     let mut create = false;
     let window = crate::dialogs::framework::main_window_rect(ui.ctx());
     if one_column(ui.ctx()) {
@@ -290,7 +295,7 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 }
             }
             CollectionEvent::Delete(keys) => {
-                delete = keys.iter().filter_map(|at| list.get(*at)).find(|card| card.key != DEFAULT_CARD).map(|card| card.nd.title.clone());
+                delete = keys.iter().filter_map(|at| list.get(*at)).find_map(|card| card.saved.clone());
             }
             _ => {}
         }
@@ -299,13 +304,19 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         let chosen = list.iter().find(|card| card.key == current && card.key != DEFAULT_CARD);
         let label = tr(app, "Delete Preset");
         if Button::new(label).id_salt("new_document_delete_preset").enabled(chosen.is_some()).show(ui).clicked() {
-            delete = chosen.map(|card| card.nd.title.clone());
+            delete = chosen.and_then(|card| card.saved.clone());
         }
     }
-    if let Some(name) = delete
-        && let Err(e) = app.run("file.deletePreset", json!({"name": name}))
-    {
-        app.status(e);
+    if let Some(name) = delete {
+        match app.run("file.deletePreset", json!({"name": name})) {
+            // Deleted, but a default or old name naming it could not be cleared.
+            Ok(r) => {
+                if let Some(warning) = r["warning"].as_str() {
+                    app.status(warning.to_owned());
+                }
+            }
+            Err(e) => app.status(e),
+        }
     }
     create
 }
@@ -392,6 +403,19 @@ fn cell(ui: &mut Ui, caption: String, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// The saved preset `editPreset` names, once: picked on the Saved tab, with Save Document Preset open on its name.
+fn edit_preset(app: &DesignApp, d: &mut Dialog) {
+    let Some(name) = d.fields.remove(EDIT_PRESET).and_then(|v| v.as_str().map(str::to_owned)) else { return };
+    d.fields.insert("tab".into(), json!("saved"));
+    let key = format!("saved:{name}");
+    if let Some(card) = cards(app, "saved").into_iter().find(|card| card.key == key) {
+        select(d, &card);
+    }
+    d.fields.insert("presetName".into(), json!(name));
+    d.fields.insert(PRESET_POPOVER.into(), json!(true));
+    d.fields.insert(PRESET_POPOVER_OPENING.into(), json!(true));
+}
+
 /// The Save Document Preset button and its popover: the preset's name, then Save Preset (or Enter in the name).
 fn save_preset_control(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let label = tr(app, "Save Document Preset");
@@ -404,7 +428,7 @@ fn save_preset_control(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let mut open = was_open != button.clicked();
     let mut save = None;
     let title = tr(app, "Save Document Preset As:");
-    Popover::new(title.clone(), Bind::bound(&mut open)).opened_by(&button.response).show(ui, |ui, _| {
+    let popover = Popover::new(title.clone(), Bind::bound(&mut open)).opened_by(&button.response).show(ui, |ui, _| {
         Text::new(title.clone()).show(ui);
         let mut name = d.s("presetName");
         let out = TextField::new(tr(app, "Preset Name"), Bind::given(name.clone()))
@@ -424,6 +448,15 @@ fn save_preset_control(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
             save = Some(if name.trim().is_empty() { tr(app, "Custom") } else { name });
         }
     });
+    if let Some(closed) = popover.closed {
+        // The dialog's own first focus, moved by code with no press, reopens the popover once; any other close is the
+        // user's.
+        use craft_ui_widgets::runtime::{focus::FocusMove, overlay::CloseReason};
+        let placed = closed == CloseReason::FocusLeft(FocusMove::Other) && !ui.input(|i| i.pointer.any_pressed());
+        if d.fields.remove(PRESET_POPOVER_OPENING).is_some() && placed {
+            open = true;
+        }
+    }
     if let Some(name) = save {
         match save_preset(app, d, &name) {
             Ok(()) => open = false,
@@ -727,7 +760,9 @@ mod tests {
         type_into(&mut h, "Preset Name", "Flyer");
         key(&mut h, Key::Enter, Modifiers::NONE);
         assert_eq!(journal(&h, "file.savePreset").len(), 1);
-        assert!(h.state().session.prefs.document_presets.iter().any(|p| p.title == "Flyer"));
+        assert!(
+            designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&h.state().session).iter().any(|(name, _)| name == "Flyer")
+        );
         let d = draft(&h);
         assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Flyer".into()));
         assert!(journal(&h, "file.new").is_empty(), "saving a preset creates no document");

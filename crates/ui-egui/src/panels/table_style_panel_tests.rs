@@ -15,8 +15,6 @@ use crate::DesignApp;
 
 const TABLE_STYLE: &str = "Editorial table — complete second style";
 const CELL_STYLE: &str = "Editorial cell — complete second style";
-/// The buttons at the panels' foot; every other button is a style's row.
-const FOOTER: [&str; 5] = ["Cell Styles Menu", "Table Styles Menu", "Clear Overrides", "Create New Style", "Delete Style"];
 
 fn add_table(app: &mut DesignApp) -> Value {
     let frame = app.run("frame.create", json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
@@ -197,25 +195,82 @@ fn tab_to(h: &mut Harness<'_, DesignApp>, label: &str) {
     panic!("natural Tab did not reach {label} within the rendered focus cycle");
 }
 
-/// The label of `name`'s row: the name, with `+` while the target differs from that style.
-fn row(h: &Harness<'_, DesignApp>, name: &str) -> String {
+/// Whether a node of `role` is a row of the style list.
+fn is_row(role: Role) -> bool {
+    matches!(role, Role::TreeItem | Role::ListItem)
+}
+
+/// A list row's visible label: its accessible name up to the description, which follows after ", ".
+fn visible(name: &str) -> &str {
+    name.split_once(", ").map_or(name, |(label, _)| label)
+}
+
+/// The visible label of `name`'s row: the name, with `+` while the target differs from that style.
+fn row<S>(h: &Harness<'_, S>, name: &str) -> String {
     let marked = format!("{name}+");
     let found: Vec<String> = h
-        .query_all_by_role(Role::Button)
+        .query_all_by(|node| is_row(node.role()))
         .filter_map(|node| node.accesskit_node().label())
+        .map(|label| visible(&label).to_owned())
         .filter(|label| *label == name || *label == marked)
         .collect();
     assert_eq!(found.len(), 1, "one row for {name}");
     found[0].clone()
 }
 
+/// The centre of the row whose visible label is `label`.
+fn row_at<S>(h: &Harness<'_, S>, label: &str) -> egui::Pos2 {
+    h.get_by(|node| is_row(node.role()) && node.label().is_some_and(|name| visible(&name) == label)).rect().center()
+}
+
+fn click_row(h: &mut Harness<'_, DesignApp>, label: &str) {
+    let pos = row_at(h, label);
+    click_at(h, pos);
+}
+
 /// The style names of the rows, top to bottom, without the `+` mark.
 fn rows(h: &Harness<'_, DesignApp>) -> Vec<String> {
-    h.query_all_by_role(Role::Button)
+    h.query_all_by(|node| is_row(node.role()))
         .filter_map(|node| node.accesskit_node().label())
-        .filter(|label| !FOOTER.contains(&label.as_str()))
+        .map(|name| visible(&name).to_owned())
         .map(|label| label.strip_suffix('+').map_or(label.clone(), str::to_owned))
         .collect()
+}
+
+/// The visible label of the list row that has the focus.
+fn focused_row(h: &Harness<'_, DesignApp>) -> Option<String> {
+    h.query_all_by(|node| is_row(node.role()) && node.is_focused())
+        .find_map(|node| node.accesskit_node().label())
+        .map(|name| visible(&name).to_owned())
+}
+
+/// Natural Tab to the style list, within one rendered focus cycle, then Home and Down to the row labelled `label`: the
+/// list is one focus stop and its arrow keys move between rows.
+fn focus_row(h: &mut Harness<'_, DesignApp>, label: &str) {
+    let in_list = |h: &Harness<'_, DesignApp>| {
+        h.query_all_by(|node| node.is_focused() && (is_row(node.role()) || matches!(node.role(), Role::Tree | Role::List | Role::ListBox))).count()
+            > 0
+    };
+    let stops = h.query_all_by(|n| matches!(n.role(), Role::Button | Role::TextInput | Role::CheckBox)).count() + 1;
+    for _ in 0..=stops {
+        if in_list(h) {
+            break;
+        }
+        key(h, Key::Tab);
+    }
+    assert!(in_list(h), "natural Tab did not reach the style list within the rendered focus cycle");
+    if focused_row(h).as_deref() != Some(label) {
+        key(h, Key::Home);
+        for _ in 0..rows(h).len() {
+            if focused_row(h).as_deref() == Some(label) {
+                break;
+            }
+            key(h, Key::ArrowDown);
+        }
+    }
+    assert_eq!(focused_row(h).as_deref(), Some(label), "the arrow keys reach the row {label}");
+    let focus = h.query_all_by(|node| node.is_focused()).count();
+    assert_eq!(focus, 1, "exactly one focus stop before activation");
 }
 
 fn calls(app: &DesignApp, from: usize, command: &str) -> Vec<Value> {
@@ -254,7 +309,7 @@ fn with_cell_style(before: &Quiet, made: &Value, name: &str) -> Table {
     expected
 }
 
-/// Focus on a row applies nothing, nor does Escape; Space on it applies that cell style to every selected cell, as one
+/// Focus on a row applies nothing, nor does Escape; Enter on it applies that cell style to every selected cell, as one
 /// undo step that idle frames don't repeat.
 #[test]
 fn cell_styles_keyboard_apply_targets_the_selected_range_and_undoes() {
@@ -264,13 +319,13 @@ fn cell_styles_keyboard_apply_targets_the_selected_range_and_undoes() {
     let before = quiet(h.state());
     let journal = h.state().session.journal.clone();
     let label = row(&h, CELL_STYLE);
-    tab_to(&mut h, &label);
+    focus_row(&mut h, &label);
     assert_quiet(h.state(), &before);
     key(&mut h, Key::Escape);
     assert_quiet(h.state(), &before);
     assert_eq!(h.state().session.journal, journal, "focus and Escape cannot edit or apply a style");
-    tab_to(&mut h, &label);
-    key(&mut h, Key::Space);
+    focus_row(&mut h, &label);
+    key(&mut h, Key::Enter);
     assert_eq!(calls(h.state(), journal.len(), "style.cell.apply"), [json!({"name": CELL_STYLE})]);
     assert_eq!(table(h.state(), &made), with_cell_style(&before, &made, CELL_STYLE));
     assert_eq!(table(h.state(), &other), untouched);
@@ -290,7 +345,7 @@ fn table_styles_pointer_applies_the_complete_catalog_name_to_the_target_table() 
     let before = quiet(h.state());
     let journal = h.state().session.journal.len();
     let label = row(&h, TABLE_STYLE);
-    click(&mut h, Role::Button, &label);
+    click_row(&mut h, &label);
     assert_eq!(calls(h.state(), journal, "style.table.apply"), [json!({"name": TABLE_STYLE})]);
     let mut expected = table_before(&before, &made);
     before.document.styles.resolve_table_style(TABLE_STYLE).apply_to(&mut expected, &before.document.styles.cell);
@@ -353,7 +408,7 @@ fn styles_panel_menu_duplicates_the_current_style_and_opens_its_options_and_dele
         let journal = h.state().session.journal.len();
         click(&mut h, Role::Button, menu);
         click(&mut h, Role::MenuItem, "Duplicate Style");
-        assert_eq!(calls(h.state(), journal, &format!("style.{kind}.duplicate")), [json!({"name": name})]);
+        assert_eq!(calls(h.state(), journal, "style.duplicate"), [json!({"kind": kind, "names": [name]})]);
 
         let (options, edit_id, delete_id) = if cell {
             ("Cell Style Options…", "cellStyleOptions", "deleteCellStyle")
@@ -383,7 +438,7 @@ fn cell_styles_menu_of_a_range_inside_a_merged_cell_names_the_merged_cells_style
     let journal = h.state().session.journal.len();
     click(&mut h, Role::Button, "Cell Styles Menu");
     click(&mut h, Role::MenuItem, "Duplicate Style");
-    assert_eq!(calls(h.state(), journal, "style.cell.duplicate"), [json!({"name": CELL_STYLE})]);
+    assert_eq!(calls(h.state(), journal, "style.duplicate"), [json!({"kind": "cell", "names": [CELL_STYLE]})]);
 }
 
 /// Create New Style asks for the default name even when it is taken; the engine makes the name unique. Without a table at
@@ -437,7 +492,7 @@ fn cell_styles_focus_held_across_changed_range_table_catalog_or_recreated_docume
         let (app, made, other) = fixture();
         let mut h = harness(app, true);
         let label = row(&h, CELL_STYLE);
-        tab_to(&mut h, &label);
+        focus_row(&mut h, &label);
         match change {
             "range" => select(h.state_mut(), &made, [0, 0], [0, 1]),
             "table" => select(h.state_mut(), &other, [0, 1], [1, 2]),
@@ -479,9 +534,9 @@ fn cell_styles_focus_held_across_changed_range_table_catalog_or_recreated_docume
         }
         let expected_name = before.document.styles.cell.last().unwrap().name.clone();
         let label = row(&h, &expected_name);
-        tab_to(&mut h, &label);
+        focus_row(&mut h, &label);
         assert_quiet(h.state(), &before);
-        key(&mut h, Key::Space);
+        key(&mut h, Key::Enter);
         assert_eq!(calls(h.state(), journal, "style.cell.apply"), [json!({"name": expected_name})], "{change}");
         let info = h.state_mut().session.execute("table.get", &json!({"cells": false})).unwrap();
         let target = json!({"story": info["story"], "table": info["table"]});
@@ -591,10 +646,10 @@ fn whole_window_table_styles_panel_applies_to_the_target_table() {
     for _ in 0..3 {
         step(&mut h, None);
     }
-    assert_eq!(h.get_all_by_role_and_label(Role::Button, TABLE_STYLE).count(), 1);
+    let label = row(&h, TABLE_STYLE);
     let before = quiet(&h.state().app);
     let journal = h.state().app.session.journal.len();
-    let pos = h.get_by_role_and_label(Role::Button, TABLE_STYLE).rect().center();
+    let pos = row_at(&h, &label);
     step(&mut h, Some(Event::PointerMoved(pos)));
     for pressed in [true, false] {
         step(&mut h, Some(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
@@ -631,15 +686,15 @@ fn cell_style_reselection_unifies_mixed_range_and_keeps_overrides_once_with_real
         let journal = h.state().session.journal.len();
         let label = row(&h, DISPLAYED);
         if keyboard {
-            tab_to(&mut h, &label);
+            focus_row(&mut h, &label);
             assert_quiet(h.state(), &before);
             key(&mut h, Key::Escape);
             assert_quiet(h.state(), &before);
             assert!(calls(h.state(), journal, "style.cell.apply").is_empty(), "focus cannot reapply the style");
-            tab_to(&mut h, &label);
-            key(&mut h, Key::Space);
+            focus_row(&mut h, &label);
+            key(&mut h, Key::Enter);
         } else {
-            click(&mut h, Role::Button, &label);
+            click_row(&mut h, &label);
         }
         assert_eq!(calls(h.state(), journal, "style.cell.apply"), [json!({"name": DISPLAYED})]);
         let actual = table(h.state(), &made);
@@ -686,15 +741,15 @@ fn table_style_reselection_keeps_the_tables_own_formatting_for_pointer_and_keybo
         let journal = h.state().session.journal.len();
         let label = row(&h, TABLE_STYLE);
         if keyboard {
-            tab_to(&mut h, &label);
+            focus_row(&mut h, &label);
             assert_quiet(h.state(), &before);
             key(&mut h, Key::Escape);
             assert_quiet(h.state(), &before);
             assert!(calls(h.state(), journal, "style.table.apply").is_empty(), "focus is no edit");
-            tab_to(&mut h, &label);
-            key(&mut h, Key::Space);
+            focus_row(&mut h, &label);
+            key(&mut h, Key::Enter);
         } else {
-            click(&mut h, Role::Button, &label);
+            click_row(&mut h, &label);
         }
         assert_eq!(calls(h.state(), journal, "style.table.apply"), [json!({"name": TABLE_STYLE})]);
         let actual = table(h.state(), &made);

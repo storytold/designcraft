@@ -149,7 +149,7 @@ impl<'r> Importer<'r> {
         if let Some(k) = cjk.kenten_kind.as_deref() {
             a.kenten = Some(k != "None");
             a.kenten_character = crate::cjk::kenten_character(k).map(str::to_string);
-            if k == "Custom" {
+            if k == "Custom" || (k == "None" && cjk.kenten_custom_character.is_some()) {
                 a.kenten_character = cjk.kenten_custom_character.clone();
             }
         }
@@ -161,9 +161,10 @@ impl<'r> Importer<'r> {
         a.diacritic_y_offset = special.diacritic_y_offset;
         a.positional_form = special.positional_form;
         self.cjk_settings_chars(&cjk, &mut a);
-        if let Some(v) = special.applied_conditions.as_deref().filter(|v| !v.trim().is_empty()) {
+        if let Some(v) = special.applied_conditions.as_deref() {
             let names: Vec<String> = v.split_whitespace().filter_map(|r| self.condition_names.get(r).cloned()).collect();
-            if !names.is_empty() {
+            // A present empty list clears inherited conditions; missing or unknown ids do not.
+            if v.trim().is_empty() || !names.is_empty() {
                 a.conditions = Some(names);
             }
         }

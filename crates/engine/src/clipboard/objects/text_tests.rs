@@ -23,7 +23,7 @@ fn round_trip(payload: &co::Payload) -> (Arc<Document>, co::Report) {
 }
 
 fn payload_of(d: Document) -> co::Payload {
-    to_objects(&ClipSnapshot { doc: Arc::new(d), origin: 0.0 }, &designcraft_compose::Cache::new())
+    to_objects(&ClipSnapshot { doc: Arc::new(d), origin: 0.0, source: None, copy: None }, &designcraft_compose::Cache::new())
 }
 
 fn body_style(space_after: f64, align: Align) -> ParagraphStyle {
@@ -294,7 +294,7 @@ fn a_pasted_gradient_keeps_its_stops_beside_a_hidden_gradient_of_the_same_name()
         Ok(())
     })
     .unwrap();
-    s.clipboard = Some(ClipSnapshot { doc: clip, origin: 0.0 });
+    s.clipboard = Some(ClipSnapshot { doc: clip, origin: 0.0, source: None, copy: None });
     let ids = s.execute("edit.paste", &json!({})).unwrap()["ids"].clone();
     let d = &s.doc().unwrap().doc;
     let it = d.item(ItemId(ids[0].as_u64().unwrap())).unwrap();

@@ -32,9 +32,12 @@ pub mod export_batch_dialog;
 pub mod i18n;
 mod icon_data;
 pub mod icons;
+mod ink_manager;
 pub mod keys;
+mod layout_report;
 #[cfg(not(target_arch = "wasm32"))]
 mod links_worker;
+pub mod list_select;
 pub mod menus;
 mod new_document;
 mod object_control;
@@ -45,6 +48,7 @@ mod panel_docking;
 pub mod panels;
 mod preflight_worker;
 mod prefs;
+mod presets_dialog;
 pub mod render_worker;
 mod rtl;
 mod screen_picker;
@@ -71,6 +75,7 @@ use serde_json::{Value, json};
 
 pub use control::{ControlRequest, ControlResponse};
 pub use prefs::ReadPreferences;
+pub use prefs::sync::PrefsSync;
 
 mod app;
 mod clock;
@@ -189,6 +194,14 @@ pub(crate) struct WaitingSave {
     pub(crate) save: Box<dyn FnOnce(&mut DesignApp) -> Result<Value, String>>,
 }
 
+/// The session's clipboards as a Paste that asked its profile question saw them: the objects and the formatted
+/// text it was pasting, and what the pasted copy loses.
+pub(crate) struct AskedPaste {
+    pub(crate) clipboard: Option<designcraft_engine::clipboard::ClipSnapshot>,
+    pub(crate) text_clipboard: Option<designcraft_engine::clipboard::TextClip>,
+    pub(crate) dropped: Vec<String>,
+}
+
 pub struct DesignApp {
     pending_pdf: Option<ImportedFile>,
     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
@@ -210,12 +223,22 @@ pub struct DesignApp {
     /// The context the dialogs' wake-up repaints, once the first frame has run.
     #[cfg(not(target_arch = "wasm32"))]
     dialog_wake: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+    /// The id of the dialog open at the last [`DesignApp::show_file_dialogs`].
+    #[cfg(not(target_arch = "wasm32"))]
+    last_dialog: Option<String>,
+    /// The frame a dialog last closed or was replaced in: native dialogs wait until its window has gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    dialog_closed_frame: Option<u64>,
     pub session: Session,
     pub ui: UiState,
     pub services: Services,
     pub views: HashMap<u64, View>,
     /// Layout ▸ Go Back / Go Forward, by view (like `views`).
     pub(crate) page_history: HashMap<u64, page_history::PageHistory>,
+    /// The targeted page of each view, keyed as `views` (session state).
+    pub(crate) page_targets: HashMap<u64, state::PageTarget>,
+    /// View › Show Hidden Spreads of each view, and what goes with it (session state).
+    pub(crate) hidden_spreads: canvas::hidden::HiddenSpreads,
     /// The file name each document's PDF export was last saved under (#2712): its next export
     /// proposes that name instead of the document's. Keyed by the file the document was saved
     /// under, so closing and reopening it in the session finds the name again; a document without
@@ -228,12 +251,16 @@ pub struct DesignApp {
     /// (#2712): filled where the document was opened or saved, because resolving a path can block
     /// on an unreachable share and the export-name proposal must not do that on the UI thread.
     pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
+    /// The preset manager's rows, kept until what they show changes.
+    pub(crate) preset_rows: presets_dialog::RowCache,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an
     /// operating-system timeout.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) links_worker: links_worker::State,
+    pub(crate) link_open: crate::app::link_open::LinkOpen,
+    pub(crate) find_missing: Option<Box<dialogs::find_missing::FindMissing>>,
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,
@@ -252,11 +279,21 @@ pub struct DesignApp {
     /// The document that was active when Home was pressed: the start screen shows over it until another document is
     /// opened or a tab is picked.
     pub(crate) home_over: Option<u64>,
+    /// Home, shown in the main window, passed the focus from its pane to the second window's: the pane takes it back when
+    /// it is drawn again.
+    pub(crate) home_took_focus: bool,
     pub other_pane: Option<(CanvasCache, Option<egui::Rect>)>,
     /// Power Zoom in progress: the zoom to return to and the canvas point it will centre on.
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,
     /// The persisted colour settings have been applied this session.
     pub color_applied: bool,
+    /// Dialogs of opens that finished while an open's profile alert waited for its answer, shown in turn once no
+    /// dialog is open: a later open never replaces or answers an earlier one's question. Each holds the document
+    /// `(uid, identity_epoch)` it is about, if any.
+    pub(crate) queued_open_dialogs: std::collections::VecDeque<(Option<(u64, u64)>, dialogs::Dialog)>,
+    /// What a Paste that asked its profile question took from the clipboard, so its answer pastes that copy even
+    /// when the clipboard holds another one by then.
+    pub(crate) asked_paste: Option<AskedPaste>,
     pub perf: Perf,
     pub synthetic: Vec<egui::Event>,
     /// Control input stays separate from native-menu input until its frame is processed.
@@ -447,6 +484,11 @@ struct QuitState {
     pending: Option<u64>,
     /// The document whose Save answer went to a save dialog that hasn't answered yet.
     saving: Option<u64>,
+    /// The open book whose unsaved changes are being asked about, as `book_mark` gives it.
+    book_pending: Option<(String, Vec<u8>)>,
+    /// The book whose answer was Don't Save, as it was then: a change since needs its own answer (a Save that worked
+    /// leaves nothing unsaved to ask about).
+    book_discarded: Option<(String, Vec<u8>)>,
 }
 
 /// Whether CJK-only interface is shown (Preferences › Type › Show CJK Features): the explicit

@@ -304,12 +304,44 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
         *seen2.borrow_mut() = Some(dialog.kind);
         craft_dialogs::Answer::Paths(vec![dest.clone().into()])
     });
-    super::links::relink_to_folder(&mut app).unwrap();
+    super::links::relink_to_folder(&mut app, None).unwrap();
     app.settle_dialogs();
     assert_eq!(seen.borrow().clone(), Some(craft_dialogs::Kind::Folder), "Relink to Folder opens a folder picker");
     let rows = app.session.execute("links.list", &json!({})).unwrap();
     assert_eq!(rows[0]["status"], "ok", "{rows:?}");
     assert!(app.ui.status.contains("Relinked 1"), "status line says what happened: {:?}", app.ui.status);
+}
+
+/// FND-LINK B9: with Link Options › Search for Missing Links in the Chosen Folder off, Relink…
+/// relinks only the chosen graphic; another graphic missing beside the new file stays missing.
+#[test]
+fn relink_with_the_search_item_off_relinks_only_the_chosen_graphic() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    for (name, shade) in [("a.png", 200), ("b.png", 90)] {
+        let png = designcraft_render::Rendered { width: 10, height: 10, pixels: vec![shade; 400] }.to_png();
+        std::fs::write(from.join(name), crate::tests::past_auto_embed(&png)).unwrap();
+        // Onto the spread: without a placement parameter the second file would replace the first, which is selected.
+        app.run("file.place", json!({"path": from.join(name).to_string_lossy(), "spread": 0})).unwrap();
+        std::fs::rename(from.join(name), to.join(name)).unwrap();
+    }
+    let row = |app: &mut DesignApp, name: &str| {
+        let rows = app.session.execute("links.list", &json!({})).unwrap();
+        rows.as_array().unwrap().iter().find(|r| r["path"].as_str().is_some_and(|p| p.ends_with(name))).cloned().unwrap()
+    };
+    assert_eq!(row(&mut app, "b.png")["status"], "missing");
+    let a = row(&mut app, "a.png")["asset"].as_u64().unwrap();
+    app.ui.relink_search_folder = false;
+    let pick = to.join("a.png").to_string_lossy().to_string();
+    app.answer_dialogs(move |_| craft_dialogs::Answer::Paths(vec![pick.clone().into()]));
+    super::links::relink_link(&mut app, a, false);
+    app.settle_dialogs();
+    assert_eq!(row(&mut app, "a.png")["status"], "ok", "the chosen graphic is relinked");
+    assert_eq!(row(&mut app, "b.png")["status"], "missing", "the other missing graphic is left alone");
 }
 
 #[test]

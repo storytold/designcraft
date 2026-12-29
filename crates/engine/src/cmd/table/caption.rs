@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use designcraft_doc::{CaptionPosition, CellAddr, CharFormat, ParaFormat, Story};
+use designcraft_doc::{CaptionPosition, CellAddr, CharFormat, ItemId, ParaFormat, Story};
 
 use super::options::CaptionEdit;
 use super::target::Tgt;
@@ -75,6 +75,20 @@ fn position_of(st: &Story, table: u64) -> Result<CaptionPosition> {
     st.find_table(table).map(|t| t.options.caption_position).ok_or_else(|| bad(CMD, "no table"))
 }
 
+/// Give back the `(object, caption)` links in `links` that a removal cleared, where both items
+/// are in `st` again.
+fn restore_caption_links(st: &mut Story, links: &[(ItemId, ItemId)]) {
+    let present: std::collections::HashSet<ItemId> = st.objects.iter().map(|o| o.item.id).collect();
+    for obj in &mut st.objects {
+        if obj.caption_id.is_none()
+            && let Some(&(_, caption)) = links.iter().find(|(id, _)| *id == obj.item.id)
+            && present.contains(&caption)
+        {
+            std::sync::Arc::make_mut(obj).caption_id = Some(caption);
+        }
+    }
+}
+
 /// Move the caption paragraphs, with their text and formats, to the `position` side of the anchor
 /// paragraph, and record the position on the table.
 fn move_to(st: &mut Story, table: u64, position: CaptionPosition, changes: &mut Vec<Change>) -> Result<()> {
@@ -117,6 +131,9 @@ fn move_to(st: &mut Story, table: u64, position: CaptionPosition, changes: &mut 
     } else {
         vec![Change::Move(moved, to)]
     };
+    // Objects that name an object in the caption as their caption lose that link when the caption
+    // is removed; the same items come back with it, so the links are put back.
+    let links: Vec<(ItemId, ItemId)> = st.objects.iter().filter_map(|o| Some((o.item.id, o.caption_id?))).collect();
     remove(st, table);
     set_position(st, table, position);
     let anchor = anchor_para(st, table)?;
@@ -127,6 +144,7 @@ fn move_to(st: &mut Story, table: u64, position: CaptionPosition, changes: &mut 
     insert_empty(st, at, 1, mark);
     let start = st.para_ranges()[at].start;
     st.insert_moved(start, &slice);
+    restore_caption_links(st, &links);
     for (k, f) in formats.into_iter().enumerate() {
         if let Some(p) = st.paras.get_mut(at + k) {
             *p = ParaFormat { table: None, caption_of: Some(table), ..f };

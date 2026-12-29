@@ -1,7 +1,7 @@
 //! Text-command fidelity across transformed strings and editor targets.
 
 use designcraft_doc::{ChangeMark, Document, StoryId};
-use designcraft_engine::Session;
+use designcraft_engine::{Session, colormgmt::lock_settings};
 use designcraft_render::Renderer;
 use serde_json::{Value, json};
 
@@ -23,6 +23,8 @@ fn fresh_pixels(s: &Session, r: &mut Renderer) -> Vec<u8> {
 }
 
 fn check_edit(s: &mut Session, params: Value, check: impl Fn(&Document)) {
+    // Colours are converted through settings the tests of this process share.
+    let _settings = lock_settings();
     let before = s.doc().unwrap().doc.clone();
     let undo_len = s.doc().unwrap().history.undo.len();
     let mut renderer = Renderer::new();

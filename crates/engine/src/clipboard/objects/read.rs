@@ -1,10 +1,13 @@
 //! A decoded craft-objects payload as a clipping.
 //!
-//! What DesignCraft cannot hold goes in the report: a path keeps its topmost fill and stroke, and
-//! its fill's opacity when fill and stroke differ; a radial gradient is centred, and its ellipse
-//! follows the object's box; even-odd paths become non-zero ones of the same area; a clip group
-//! whose clipping object is not one path keeps its objects unclipped; stroke dash offsets and
-//! arrowhead scales are left out; colours keep their components without their profiles.
+//! A path's fill and stroke paint opacities become its fill and stroke levels, and a node's
+//! opacity its object level.
+//!
+//! What DesignCraft cannot hold goes in the report: a path keeps its topmost fill and stroke; a
+//! radial gradient is centred, and its ellipse follows the object's box; even-odd paths become
+//! non-zero ones of the same area; a clip group whose clipping object is not one path keeps its
+//! objects unclipped; stroke dash offsets and arrowhead scales are left out; colours keep their
+//! components without their profiles; text and table cell paints lose their opacity.
 
 use std::sync::Arc;
 
@@ -56,7 +59,7 @@ pub(super) fn clipping(decoded: craft_objects::Decoded) -> Result<(ClipSnapshot,
     // Point text pastes as auto-sized frames: fit them to their text now.
     let fit = crate::autosize::candidates(&doc, None);
     crate::autosize::fit(&mut doc, fit);
-    Ok((ClipSnapshot { doc: Arc::new(doc), origin: 0.0 }, report))
+    Ok((ClipSnapshot { doc: Arc::new(doc), origin: 0.0, source: None, copy: None }, report))
 }
 
 fn blend(b: co::BlendMode) -> designcraft_color::BlendMode {
@@ -195,8 +198,7 @@ impl<'a> Reader<'a> {
         it.name = n.name.clone();
         it.hidden = !n.visible;
         it.locked = n.locked;
-        // A path's paint opacity is already in its opacity.
-        it.opacity = (it.opacity * n.opacity as f32).clamp(0.0, 1.0);
+        it.opacity = unit(n.opacity);
         it.blend = blend(n.blend);
         Some(it)
     }
@@ -293,23 +295,13 @@ impl<'a> Reader<'a> {
         }
         let fill = p.fills.last().and_then(|f| self.paint(f, bounds));
         let stroke = p.strokes.last().and_then(|s| self.stroke(s, bounds, open));
-        // DesignCraft has one opacity per object: the fill's, or the stroke's on a path without fill.
-        let opacity = match (&fill, &stroke) {
-            (Some((_, f)), Some((_, s))) => {
-                if (f - s).abs() > 1e-6 {
-                    self.drop(Feature::Opacity);
-                }
-                *f
-            }
-            (Some((_, o)), None) | (None, Some((_, o))) => *o,
-            (None, None) => 1.0,
-        };
-        it.opacity = opacity.clamp(0.0, 1.0) as f32;
-        if let Some((f, _)) = fill {
+        if let Some((f, opacity)) = fill {
             it.fill = f;
+            it.levels.fill.opacity = unit(opacity);
         }
-        if let Some((s, _)) = stroke {
+        if let Some((s, opacity)) = stroke {
             it.stroke = s;
+            it.levels.stroke.opacity = unit(opacity);
         }
         Some(it)
     }
@@ -500,6 +492,7 @@ impl<'a> Reader<'a> {
             self.doc.add_asset(Asset { id, name: "Pasted image".into(), mime: file.mime.clone(), data, pixels: Some((w, h)), ..Default::default() });
         let mut frame = self.new_item(Shape::Rectangle, outline);
         frame.content = Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset,
             size: natural,
@@ -510,7 +503,13 @@ impl<'a> Reader<'a> {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Fill::none(),
+            color: None,
         });
         Some(frame)
     }
+}
+
+/// An opacity from the payload in 0–1; one that isn't a number is opaque.
+fn unit(opacity: f64) -> f32 {
+    if opacity.is_finite() { opacity.clamp(0.0, 1.0) as f32 } else { 1.0 }
 }

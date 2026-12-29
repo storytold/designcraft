@@ -46,20 +46,45 @@ impl<'r> Importer<'r> {
         }
     }
 
-    /// Ink Manager settings: inks converted to process and ink aliases.
-    fn read_inks(&mut self, top: &[TopLevelNode]) {
+    /// Ink Manager settings: inks converted to process, ink aliases, neutral densities and the
+    /// print flag. `swatches` are the imported colour swatches: a spot swatch named `Process Cyan`
+    /// keeps its own ink. Every in-range spot density is kept; the engine drops those equal to the
+    /// default it computes through the working CMYK space.
+    fn read_inks(&mut self, top: &[TopLevelNode], swatches: &[(String, Swatch)]) {
         let model_top: Vec<_> = top.iter().map(TopLevelNode::to_el).collect();
         for e in craft_idml::model::inks(&model_top) {
-            let Some(name) =
-                e.name().filter(|n| !n.starts_with("$ID/") && !["Process Cyan", "Process Magenta", "Process Yellow", "Process Black"].contains(n))
-            else {
+            let Some(raw) = e.name() else { continue };
+            let reserved = raw.starts_with("$ID/");
+            let raw = raw.strip_prefix("$ID/").unwrap_or(raw);
+            // InDesign names its process inks `$ID/Process Cyan`; without `$ID/`, a spot swatch of that name is a spot ink.
+            let spot_swatch =
+                swatches.iter().any(|(_, s)| s.name == raw && matches!(s.value, SwatchValue::Color { color_type: ColorType::Spot, .. }));
+            let process = raw.strip_prefix("Process ").filter(|p| designcraft_doc::is_process_ink(p) && (reserved || !spot_swatch));
+            let name = process.unwrap_or(raw);
+            if name.is_empty() || (process.is_none() && e.name().is_some_and(|n| n.starts_with("$ID/"))) {
                 continue;
-            };
-            if e.convert_to_process() {
-                self.inks.to_process.push(name.to_string());
             }
-            if let Some(a) = e.alias().filter(|a| !a.is_empty() && *a != name && !a.starts_with("$ID/")) {
-                self.inks.aliases.push((name.to_string(), a.to_string()));
+            if process.is_none() {
+                if e.convert_to_process() {
+                    self.inks.to_process.push(name.to_string());
+                }
+                if let Some(a) = e.alias().filter(|a| !a.is_empty() && *a != name && !a.starts_with("$ID/")) {
+                    self.inks.aliases.push((name.to_string(), a.to_string()));
+                }
+            }
+            let default = process.and_then(|p| craft_prepress::Process::ALL.into_iter().find(|q| q.name() == p)).map(|p| p.neutral_density());
+            let density = e
+                .values
+                .get("NeutralDensity")
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .and_then(craft_prepress::checked_neutral_density)
+                .filter(|d| default.is_none_or(|def| (d - def).abs() > 0.0005));
+            let print = e.values.get("PrintInk") != Some("false");
+            if density.is_some() || !print {
+                self.inks.set(name, |s| {
+                    s.neutral_density = density;
+                    s.print = print;
+                });
             }
         }
     }
@@ -110,7 +135,7 @@ impl<'r> Importer<'r> {
             ));
         }
         self.read_stroke_styles(top);
-        self.read_inks(top);
+        self.read_inks(top, &order);
         for e in swatches.iter().filter(|e| e.kind == craft_idml::model::SwatchKind::Gradient) {
             let Some(id) = e.values.self_id() else { continue };
             let mut stops: Vec<GradientStop> = Vec::new();

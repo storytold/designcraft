@@ -4,9 +4,13 @@ use std::sync::Arc;
 
 use designcraft_doc::StoryId;
 use designcraft_engine::Session;
+use designcraft_fonts::FontDb;
 use serde_json::json;
 
 fn text_document(s: &mut Session, title: &str) -> StoryId {
+    // Publication of the initial system-font catalog recomposes cached layouts, and another test of
+    // this process can cause it at any time: load it before a test compares layouts (#3585).
+    let _ = FontDb::global().families();
     s.execute("file.new", &json!({"title":title})).unwrap();
     let result = s.execute("frame.create", &json!({"rect":[36,36,300,300],"content":"text","text":"A retained story."})).unwrap();
     StoryId(result["story"].as_u64().unwrap())
@@ -82,7 +86,7 @@ fn closing_another_document_keeps_open_history_and_cache() {
 fn closing_last_document_preserves_explicit_clipboard_ownership() {
     let mut s = Session::new();
     let sid = text_document(&mut s, "A");
-    s.clipboard = Some(designcraft_engine::clipboard::ClipSnapshot { doc: s.doc().unwrap().doc.clone(), origin: 0.0 });
+    s.clipboard = Some(designcraft_engine::clipboard::ClipSnapshot { doc: s.doc().unwrap().doc.clone(), origin: 0.0, source: None, copy: None });
     let story = Arc::downgrade(&s.doc().unwrap().doc.stories[&sid]);
     s.execute("file.close", &json!({})).unwrap();
     assert_eq!(s.clipboard.as_ref().unwrap().doc.story(sid).unwrap().text, "A retained story.");
