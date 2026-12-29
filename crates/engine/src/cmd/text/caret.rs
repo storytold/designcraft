@@ -100,9 +100,10 @@ fn frame_point(s: &Session, frame: ItemId, pt: Point) -> Option<FramePoint> {
     Some(FramePoint { story, cs, fi, inner })
 }
 
-/// [`hit_byte`] with the hit test: [`compose::hit`] (caret position) or [`compose::hit_char`]
-/// (the character under the point). `None` on a repeated header or footer cell, which is locked
-/// ([`miss`] says so).
+/// [`hit_byte`] with a choice of hit test. Use [`compose::hit`] for a caret position,
+/// [`compose::hit_with_variable_side`] to keep the visual side of a variable, or [`compose::hit_char`]
+/// for the character under the point. A locked, repeated header or footer cell returns `None`
+/// (see [`miss`]).
 pub(super) fn hit_byte_with<T: Default>(
     s: &Session,
     frame: ItemId,
