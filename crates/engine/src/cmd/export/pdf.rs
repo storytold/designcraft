@@ -165,7 +165,7 @@ pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfO
         _ => Marks::NONE,
     };
     let standard = match str_param(p, "standard") {
-        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
+        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown `standard` `{s}` (none, x4, x1a, a2b)")))?,
         None => Standard::None,
     };
     let created = match p.get("created") {

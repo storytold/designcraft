@@ -547,8 +547,10 @@ fn warnings_of_the_settings_are_told_from_the_others() {
     let has = |warnings: &[String], text: &str| warnings.iter().any(|w| w.contains(text));
     let (repeated, found) = warned(&mut s, &json!({}));
     assert!(found.is_empty() && has(&repeated, "soft effects"), "{repeated:?}, {found:?}");
-    let (repeated, _) = warned(&mut s, &json!({"sendData": "none", "flatten": "medium"}));
-    assert!(has(&repeated, "replaced by frames") && has(&repeated, "transparency flattened"), "{repeated:?}");
+    let (repeated, _) = warned(&mut s, &json!({"sendData": "none"}));
+    assert!(has(&repeated, "replaced by frames"), "{repeated:?}");
+    let (repeated, found) = warned(&mut s, &json!({"flatten": "medium"}));
+    assert!(found.is_empty() && has(&repeated, "transparency flattened"), "{repeated:?}, {found:?}");
     s.edit(|d, _| {
         let page = &mut Arc::make_mut(&mut d.spreads[0]).pages[0];
         (page.width, page.height) = (5000.0, 100.0);

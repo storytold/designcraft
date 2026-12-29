@@ -231,11 +231,12 @@ fn a_blank_page_has_nothing_drawn_on_it() {
             }
             assert!(!(check.is_blank(si, clip, &[trim, strip]) && both), "{name}");
             // The generator puts something on the page it says.
-            assert!(PLACES[*place].0 != "on the page" || pi == 0 || both, "{name} draws nothing");
+            // A striped stroke without bands paints nothing.
+            assert!(PLACES[*place].0 != "on the page" || pi == 0 || both || name.contains("without bands"), "{name} draws nothing");
         }
     }
     // The cases that a bound by the stroke's own weight and limit gets wrong do reach the page.
-    for kind in ["scaled object", "scaled group", "needle, dashed, gap colour stroke,", "diamond, striped without bands stroke,"] {
+    for kind in ["scaled object", "scaled group", "needle, dashed, gap colour stroke,"] {
         for side in ["right", "left"] {
             let name = format!("{kind} beyond the bleed, on the {side}");
             assert!(reaching.contains(name.as_str()), "{name} doesn't reach the page");
