@@ -5511,6 +5511,29 @@ fn text_variable_selection_and_caret_use_the_whole_value() {
 }
 
 #[test]
+fn a_warichu_variable_keeps_its_own_hits_without_taking_the_following_letter() {
+    let marker = designcraft_doc::vars::var_char(0).unwrap();
+    let note = format!("{marker}XXXXX");
+    let (mut d, sid) = text_variable_document(&format!("{note}Z"), "abc", ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..note.len(), |f| {
+        f.over.warichu = Some(true);
+        f.over.warichu_alignment = Some(designcraft_doc::cjk::WarichuAlignment::Left);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    let click = |byte, fraction| {
+        let g = line.glyphs.iter().find(|g| g.byte == byte && g.len > 0).unwrap();
+        hit_with_variable_side(&cs, 0, Point::new(g.x + g.adv * fraction, line.baseline + g.y)).unwrap()
+    };
+    // The right half of the first glyph is still closer to the start of the whole value.
+    assert_eq!(click(0, 0.55), CaretHit { byte: 0, variable_side: Some(TextVariableSide::Before) });
+    let top = line.glyphs.iter().find(|g| g.text_variable && g.len > 0).unwrap();
+    let last = line.glyphs.iter().rfind(|g| g.len > 0 && (g.y - top.y).abs() < ROW_Y).unwrap();
+    assert_eq!(click(last.byte, 0.75), CaretHit::from(last.byte + last.len));
+    assert_eq!(click(note.len(), 0.1), CaretHit::from(note.len()));
+}
+
+#[test]
 fn offset_variable_glyphs_do_not_create_a_second_selection_row() {
     let marker = designcraft_doc::vars::var_char(0).unwrap();
     let start = "A".len();
