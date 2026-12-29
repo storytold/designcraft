@@ -641,7 +641,7 @@ mod numbering_noop_guard_tests {
     }
 
     #[test]
-    fn legal_preview_noop_is_quiet_while_real_default_and_invalid_attempts_keep_legacy_prelude() {
+    fn legal_preview_noop_is_quiet_and_only_an_edit_that_runs_ends_the_preview() {
         let mut s = preview_fixture();
         let before = snapshot(&s);
         let template = before.0.preview_stash.as_ref().unwrap().clone();
@@ -660,18 +660,20 @@ mod numbering_noop_guard_tests {
             let template = before.0.preview_stash.as_ref().unwrap().clone();
             let result = s.execute(id, &params);
             assert_eq!(result.is_err(), refused);
-            assert!(s.doc().unwrap().preview_stash.is_none());
-            assert_eq!(s.doc().unwrap().preview_record, None);
             assert!(s.doc().unwrap().revision > before.0.revision);
             assert!(Arc::ptr_eq(&s.doc().unwrap().saved_doc, &before.0.saved_doc));
             if refused {
-                assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &template));
+                assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before.0.doc), "a refused edit keeps the preview");
+                assert!(s.doc().unwrap().preview_stash.as_ref().is_some_and(|stash| Arc::ptr_eq(stash, &template)));
+                assert_eq!(s.doc().unwrap().preview_record, before.0.preview_record);
                 assert_eq!(s.doc().unwrap().selection, before.0.selection);
                 assert_eq!(entries(&s.doc().unwrap().history.undo), entries(&before.0.history.undo));
                 assert_eq!(entries(&s.doc().unwrap().history.redo), entries(&before.0.history.redo));
                 assert_eq!(s.doc().unwrap().history.limit, before.0.history.limit);
                 assert_eq!(s.journal, before.1);
             } else {
+                assert!(s.doc().unwrap().preview_stash.is_none());
+                assert_eq!(s.doc().unwrap().preview_record, None);
                 assert_eq!(s.doc().unwrap().history.undo.len(), before.0.history.undo.len() + 1);
                 assert_eq!(s.journal.len(), before.1.len() + 1);
                 assert_eq!(s.journal.last().unwrap(), &(id.to_owned(), params));

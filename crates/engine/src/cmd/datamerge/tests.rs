@@ -1,6 +1,7 @@
 //! Engine tests for data merge. They drive the commands, not a private copy of the parser.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use designcraft_doc::{
     Content, DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, HyperlinkDest, Selection, SourceStatus, StoryId, TextSel,
@@ -1508,6 +1509,62 @@ fn an_ime_delete_ends_a_preview_and_edits_the_template() {
     assert!(s.doc().unwrap().preview_stash.is_none());
 }
 
+/// #5114: a refused edit leaves the record that was showing, and the template under it, as they were.
+#[test]
+fn a_refused_edit_keeps_the_preview() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "", None);
+    select_csv(&mut s, "Name\nAda\nGrace\n");
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name"}));
+    let shapes =
+        [[300.0, 40.0, 340.0, 80.0], [400.0, 40.0, 440.0, 80.0]].map(|rect| exec(&mut s, "frame.create", json!({"rect": rect}))["id"].clone());
+    exec(&mut s, "selection.set", json!({"ids": shapes}));
+    exec(&mut s, "data.preview", json!({"record": 2}));
+    let (template, undo) = (s.doc().unwrap().preview_stash.clone().unwrap(), s.doc().unwrap().history.undo.len());
+    for _ in 0..2 {
+        err(&mut s, "object.pathfinder", json!({"op": "intersect"}));
+        let st = s.doc().unwrap();
+        assert_eq!(st.preview_record, Some(2));
+        assert!(st.preview_stash.as_ref().is_some_and(|stash| Arc::ptr_eq(stash, &template)), "the template is the one it had");
+        assert_eq!(st.history.undo.len(), undo, "nothing to undo");
+        assert_eq!(texts(&s), ["Grace"]);
+    }
+    exec(&mut s, "object.pathfinder", json!({"op": "add"}));
+    assert!(s.doc().unwrap().preview_stash.is_none(), "an edit that runs ends the preview");
+    assert_eq!(texts(&s), ["<<Name>>"]);
+    exec(&mut s, "edit.undo", json!({}));
+    assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &template), "and its undo brings back the template");
+}
+
+/// A script that turns the preview on and then fails leaves it as it was before the script.
+#[test]
+fn a_failed_script_leaves_the_preview_as_it_was() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "", None);
+    select_csv(&mut s, "Name\nAda\nGrace\n");
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name"}));
+    let shapes =
+        [[300.0, 40.0, 340.0, 80.0], [400.0, 40.0, 440.0, 80.0]].map(|rect| exec(&mut s, "frame.create", json!({"rect": rect}))["id"].clone());
+    exec(&mut s, "selection.set", json!({"ids": shapes}));
+    let refused = "object.pathfinder {\"op\": \"intersect\"}";
+    for before in [None, Some(1)] {
+        if let Some(record) = before {
+            exec(&mut s, "data.preview", json!({"record": record}));
+        }
+        let shown = texts(&s);
+        for script in
+            [format!("data.preview {{\"record\": 2}}\n{refused}"), "data.preview {\"record\": 2}\nno.such.command {}".into(), refused.to_owned()]
+        {
+            err(&mut s, "script.run", json!({"text": script}));
+            let st = s.doc().unwrap();
+            assert_eq!((st.preview_record, st.preview_stash.is_some()), (before, before.is_some()), "{script}, from {before:?}");
+            assert_eq!(texts(&s), shown, "{script}, from {before:?}");
+        }
+    }
+}
+
 fn check_missing_merge_source(dir: &Path) {
     let gone = dir.join("gone.csv");
     write(&gone, "Name\nAda\nGrace\n");
@@ -1954,8 +2011,6 @@ fn merged_records_give_anchored_objects_their_own_ids() {
 #[test]
 fn record_copies_renumber_objects_anchored_in_nested_endnotes() {
     use designcraft_doc::{AnchoredObject, ItemId, SpreadRef};
-    use std::sync::Arc;
-
     let mut s = Session::new();
     new_doc(&mut s, 1);
     let made = text_frame(&mut s, [36.0, 36.0, 400.0, 300.0], "Body", None);
@@ -2008,8 +2063,6 @@ fn record_copies_keep_the_thread_order_of_frames_anchored_in_cells() {
 
 fn thread_order_of_frames_anchored_in_cells(first_in_first_cell: bool) {
     use designcraft_doc::{AnchoredObject, ItemId, SpreadRef};
-    use std::sync::Arc;
-
     let mut s = Session::new();
     new_doc(&mut s, 1);
     let made = text_frame(&mut s, [36.0, 36.0, 400.0, 300.0], "Body", None);
