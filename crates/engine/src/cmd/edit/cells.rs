@@ -336,11 +336,12 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
             for t in slice.tables.values_mut() {
                 let t = Arc::make_mut(t);
                 t.style.clear();
+                let copied = t.owners();
                 for i in 0..rows {
                     for j in 0..cols {
                         let to = (r0 + i, c0 + j);
                         if owners.get(to.0 * nc + to.1) != Some(&to)
-                            && t.owner(i, j) == (i, j)
+                            && copied.get(i * cols + j) == Some(&(i, j))
                             && let Some(cell) = t.cell_mut(i, j)
                         {
                             *cell = Cell { graphic: None, row_span: cell.row_span, col_span: cell.col_span, ..cell.blank_like() };
