@@ -201,9 +201,15 @@ impl Session {
         }
     }
 
+    /// Whether spreads hidden by Hide Spread are laid out, so that tools and commands reach them: in
+    /// a window as its view shows them, without one always.
+    pub fn lays_out_hidden(&self) -> bool {
+        !self.windowed || self.active().is_some_and(|st| st.lay_out_hidden)
+    }
+
     pub fn layout(&self) -> Arc<CanvasLayout> {
         match self.active() {
-            Some(st) => st.canvas_layout(),
+            Some(st) => st.canvas_layout_with(st.editing_parents, self.lays_out_hidden()),
             None => Arc::default(),
         }
     }
@@ -213,7 +219,7 @@ impl Session {
         let doc = st.doc.clone();
         let sel = st.selection.clone();
         let layer = st.active_layer;
-        let layout = st.canvas_layout();
+        let layout = self.layout();
         let cache = self.cache.clone();
         let cx = ToolContext {
             doc: &doc,
