@@ -73,6 +73,11 @@ pub const NOT_UPDATED: &str = "no document was updated";
 pub const CANNOT_CHECK: (&str, &str) =
     ("cannot check the book file for another session's changes", "; write the book to another file with book.saveAs, then run the command again");
 
+/// Why a command that records a table of contents in the book refuses without a book file: the file, its folder or the
+/// target of a link to it is missing.
+pub const BOOK_MISSING: &str =
+    "the book file is missing; write it again with book.save, or to another file with book.saveAs when that fails, then run the command again";
+
 /// Whether the error `e` is a refusal over a book file another session changed.
 pub fn changed_on_disk(e: &str) -> bool {
     e.contains(CHANGED_ON_DISK) || e.contains(CHANGED_SINCE_AGREED)
@@ -144,14 +149,34 @@ fn save_unless_changed(b: &Book, agreed: Option<[u8; 32]>) -> Result<Vec<u8>> {
 
 /// Refuse `command`, which is about to write chapters in the order and with the style source of the session's book `b`,
 /// when the book file no longer holds the bytes this session last read or wrote: another session saved a book the
-/// chapters would no longer fit. The session's own unsaved changes don't count, only the file is compared. A deleted file
-/// holds nobody's newer book, so the command goes on, as Save Book does. A save that lands after this check is not seen.
-/// Returns whether the book file is there.
+/// chapters would no longer fit. The session's own unsaved changes don't count, only the file is compared. A save that lands
+/// after this check is not seen. Returns whether the book file is there: a missing one (deleted, or with a missing folder, a
+/// file in its folder's place or a link that leads nowhere on the way) holds nobody's newer book, so Update Numbering and
+/// Synchronize go on. A path the automation roots refuse can't be compared, whatever is there.
 #[cfg(not(target_arch = "wasm32"))]
 fn refuse_changed_manifest(b: &Book, command: &str) -> Result<bool> {
-    match crate::io::file_matches(&b.path, &known_digest(b)?) {
+    manifest_known(b, command, crate::io::file_matches(&b.path, &known_digest(b)?))
+}
+
+/// [`refuse_changed_manifest`] for a command that records a table of contents in the book, so it needs the book file there
+/// and readable. Compared with read authority only: without it no advice about the file's version would help.
+#[cfg(not(target_arch = "wasm32"))]
+fn require_known_manifest(b: &Book, command: &str) -> Result<()> {
+    let known = known_digest(b)?;
+    if manifest_known(b, command, crate::io::file_digest(&b.path).map(|digest| digest == known))? {
+        return Ok(());
+    }
+    Err(bad(command, format!("{NOT_UPDATED}: {BOOK_MISSING}")))
+}
+
+/// Whether the book file is there, from its comparison with the version this session knows; another version, or one that
+/// can't be compared, refuses `command`.
+#[cfg(not(target_arch = "wasm32"))]
+fn manifest_known(b: &Book, command: &str, same: std::io::Result<bool>) -> Result<bool> {
+    match same {
         Ok(true) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        // `NotADirectory`: a file in the place of the book's folder.
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(false),
         Ok(false) => Err(bad(command, format!("{NOT_UPDATED}: {CHANGED_ON_DISK}, then run the command again"))),
         Err(e) => Err(bad(command, format!("{NOT_UPDATED}: {} ({}: {e}){}", CANNOT_CHECK.0, b.path, CANNOT_CHECK.1))),
     }
@@ -202,7 +227,12 @@ fn save_book(s: &mut Session, replace: Replace) -> Result<Value> {
     let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
     b.on_disk = match replace {
         Replace::Known => save_unless_changed(&b, None)?,
-        Replace::Agreed(digest) => save_unless_changed(&b, Some(digest))?,
+        // Refused before the comparison without read authority, so the answer doesn't tell whether a guess at the file's
+        // contents was right.
+        Replace::Agreed(digest) => {
+            crate::file_access::check_read(&b.path).map_err(|e| bad("book.save", format!("`replaces` needs read access to the book file: {e}")))?;
+            save_unless_changed(&b, Some(digest))?
+        }
         Replace::Any => save(&b)?,
     };
     b.modified = false;
@@ -1809,7 +1839,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ok()
         }),
         cmd!(noundo "book.save", "Save Book", [], None,
-        "{overwrite?: bool, replaces?: string} — write the session's book, with every book change since it was opened or last saved, to its file: recreates a deleted file; a file another session changed is replaced only with overwrite. With replaces, the SHA-256 (64 hex digits) of the file version the caller agreed to replace, overwrite replaces only that version or the one this session last read or saved → {path, bytes}", has_book, |s, p| {
+        "{overwrite?: bool, replaces?: string} — write the session's book, with every book change since it was opened or last saved, to its file: recreates a deleted file; a file another session changed is replaced only with overwrite. With replaces, the SHA-256 (64 hex digits) of the file version the caller agreed to replace, overwrite replaces only that version or the one this session last read or saved (automation needs read access to the file for this) → {path, bytes}", has_book, |s, p| {
             save_book(s, replace_param(p)?)
         }),
         cmd!(noundo "book.saveAs", "Save Book As…", [], None,
@@ -1841,7 +1871,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(query "book.list", "Book", [], None,
         "{} → {path, modified (book changes not yet saved with book.save), styleSource, numberingNeedsUpdate, selection, syncOptions, blockedBy: the index of the first document that is not available, or null, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), status: available|missing|refused|unreadable, error (when not available), pages, firstPage (counted through the available documents), firstName, lastName (the document's own page names), expectedFirstPage (continuous numbering; null from the first unavailable document on), numberingCurrent, open, modified (open with unsaved changes)}]}; a document is read again only when its file's length or modified time changed", has_book, |s, _| list(s)),
-        cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared in the session's book (book.save writes it; the documents are saved at once; chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) → {pages, chapters, outsideFolder}", has_book, |s, p| {
+        cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared in the session's book (book.save writes it; the documents are saved at once; chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) or the file can't be compared (book.saveAs writes another one) → {pages, chapters, outsideFolder}", has_book, |s, p| {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let n = s.book.as_ref().ok_or_else(no_book)?.documents.len();
@@ -1859,7 +1889,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(result)
         }),
-        cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) → {synced, categories, outsideFolder}", has_book, |s, p| {
+        cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) or the file can't be compared (book.saveAs writes another one) → {synced, categories, outsideFolder}", has_book, |s, p| {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let b = s.book.as_ref().ok_or_else(no_book)?;
@@ -1890,7 +1920,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"chapters": chapters}))
         }),
         cmd!(noundo "book.refreshToc", "Refresh Table of Contents", [], None,
-        "{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history, bookTocWarning? (the book file is missing: what to save so that the book records the table)}", refresh_available, refresh_toc),
+        "{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when the book file is missing (book.save writes it again, or book.saveAs another one when that fails), when another session changed it since this one read or saved it (see book.save) or when it can't be compared (book.saveAs) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}", refresh_available, refresh_toc),
         cmd!(query "book.tocFreshness", "Book Table of Contents Freshness", [], None,
         "{check?: bool} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content. configured is false with fresh false and a reason when the Book could not be checked for an Entire Book table (an unreadable chapter, or a size limit). With check false it only looks for an Entire Book table and returns {configured} without fresh when there is one", has_book, |s, p| toc_freshness(s, p)),
         cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?, pages?: \"1-3,5\" or [n] (counted through the book, in book order), pageNumbering?: absolute (section is refused: a book has no single set of sections), preset?: name (a built-in PDF preset, as file.exportPdf; when pages of several chapters are merged, its tagging is left out and a preset with a standard is refused unless standard is given; useDocumentSettings is refused: a book has no single document's settings), …the options of file.exportPdf (bleed, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created, view, pageLayout, fullScreen, bookmarksPanel and advanceSeconds only when the pages come from one chapter)} — every document in order as one PDF; refused while numberingNeedsUpdate is set (reordered, or an Entire Book table of contents not yet saved: Update Numbering or save it first) and while the Book has an Entire Book table of contents that is out of date, see book.tocFreshness → {path, bytes, pages, warnings} (no path: {base64, …})", has_book, |s, p| {

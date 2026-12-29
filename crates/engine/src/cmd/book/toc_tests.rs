@@ -351,6 +351,21 @@ fn heading_selection_text_and_generated_content_changes_are_stale() -> TestResul
 }
 
 #[test]
+fn a_book_file_deleted_while_the_chapters_are_prepared_refuses_the_commit() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f = BookFixture::new(root.path(), "deleted", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Growth", 10, 1)?)])?;
+    f.s.execute("file.close", &json!({}))?;
+    let chapters = |f: &BookFixture| -> TestResult<Vec<Value>> { Ok(vec![value(&read(f, "toc")?)?, value(&read(f, "head")?)?]) };
+    let before = chapters(&f)?;
+    let prepared = Prepared::new(&f.s)?;
+    std::fs::remove_file(f.dir.join("test.dcbook"))?;
+    let e = prepared.commit(&mut f.s).unwrap_err().to_string();
+    assert!(e.contains(super::super::BOOK_MISSING), "{e}");
+    assert_eq!(chapters(&f)?, before, "no chapter was written");
+    Ok(())
+}
+
+#[test]
 fn a_manifest_conflict_refuses_the_commit_and_missing_input_open_alias_and_multiple_tocs_abort_without_writes() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut f =

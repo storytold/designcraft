@@ -106,17 +106,11 @@ impl DesignApp {
                 self.settle_pdf_export_name();
             }
         }
-        // The files were written, but the Book could not record its table of contents as current.
+        // The file was written, but the Book could not record its table of contents as current.
         if let Ok(v) = &r
             && let Some(warning) = v.get("bookTocWarning").and_then(Value::as_str)
         {
-            // A refresh works on the closed chapters of the book, not on the open document.
-            let file = if id == "book.refreshToc" {
-                self.session.book.as_ref().and_then(|b| std::path::Path::new(&b.path).file_name()).map(|n| n.to_string_lossy().into_owned())
-            } else {
-                self.session.active().map(|st| st.doc.title.clone())
-            }
-            .unwrap_or_default();
+            let file = self.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
             if self.quitting.is_none() {
                 self.show_warnings("Book Table of Contents", &file, &json!({"warnings": [warning]}));
             } else {

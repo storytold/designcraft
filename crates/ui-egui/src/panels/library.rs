@@ -242,10 +242,17 @@ pub(crate) fn run_update(app: &mut DesignApp, command: &str, params: serde_json:
     done
 }
 
-/// The engine error `e` as the window shows it. The refusals over a book file another session changed, or that can't be
-/// checked for that, name commands and parameters for automation; here they name the panel's own buttons.
+/// The engine error `e` as the window shows it. The refusals over a book file that another session changed, that is
+/// missing or that can't be checked name commands and parameters for automation; here they name the panel's own buttons.
 pub(crate) fn window_error(language: &str, e: &str) -> String {
-    use designcraft_engine::cmd::book::{CANNOT_CHECK, NOT_UPDATED, changed_on_disk};
+    use designcraft_engine::cmd::book::{BOOK_MISSING, CANNOT_CHECK, NOT_UPDATED, changed_on_disk};
+    if e.contains(BOOK_MISSING) {
+        return crate::i18n::tr(
+            language,
+            "The book file is missing, so no document was updated. In the Book panel, choose Save Book, or Save Book As… if that fails. Then update again.",
+        )
+        .to_string();
+    }
     if !changed_on_disk(e) {
         let reason = e.split_once(CANNOT_CHECK.0).and_then(|(_, rest)| rest.strip_suffix(CANNOT_CHECK.1));
         return reason.map_or_else(
