@@ -9,9 +9,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use craft_behavior::{
-    CursorIcon, CursorPriority, DisplayOrder, ItemSource, Metrics, PointerButton, PressPhase, Selection, SelectionChange, Sense, SizeHint,
-};
+use craft_behavior::{DisplayOrder, ItemSource, Metrics, PointerButton, PressPhase, Selection, SelectionChange, Sense, SizeHint};
+use craft_ui_panels::docking::DockSizes;
 use craft_ui_panels::sections::DropAction;
 use craft_ui_widgets::buttons::{Button, IconButton};
 use craft_ui_widgets::contract::overlay::Anchor;
@@ -33,6 +32,7 @@ use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use serde_json::json;
 
+use super::divider::PanesDivider;
 use super::flow::{HEAD_H, SIDE, flow};
 use super::island::{ShownLabel, shown_label};
 use super::label_bar::{BAR_H, LabelBar};
@@ -53,8 +53,6 @@ use crate::theme::Tokens;
 pub(super) enum Kind {
     /// A button: a page, a spread's label, a section marker, a layout's header, a parent's tile.
     Button,
-    /// The divider's handle: a drag reports how far it moved.
-    Handle,
     /// Shows only: a parent's icon in its row, the empty part of the panel a menu hangs from.
     Plain,
 }
@@ -64,8 +62,6 @@ pub(super) enum Kind {
 pub(super) struct Look {
     /// The pointer is over it.
     pub hovered: bool,
-    /// A press is held on it.
-    pub held: bool,
     /// A drag it takes is over it.
     pub over: bool,
 }
@@ -106,8 +102,6 @@ pub(super) struct PageCellOutput {
     pub click: Option<Click>,
     /// The page or parent dropped on the cell, and whether the drop copies (Alt).
     pub dropped: Option<(PageDrag, DropOperation)>,
-    /// How far a handle was dragged in this pass.
-    pub moved: Option<f32>,
 }
 
 impl Outcome for PageCellOutput {
@@ -159,7 +153,6 @@ pub(super) struct PageCell<'a> {
     look: Look,
     click: Option<Click>,
     dropped: Option<(PageDrag, DropOperation)>,
-    moved: Option<f32>,
     follow: bool,
     /// A chosen cell is filled with the selection colour: how far it is inset from the cell's rect, and its corner radius.
     fills: Option<(Vec2, u8)>,
@@ -178,7 +171,6 @@ impl<'a> PageCell<'a> {
             look: Look::default(),
             click: None,
             dropped: None,
-            moved: None,
             follow: false,
             fills: None,
         }
@@ -188,11 +180,6 @@ impl<'a> PageCell<'a> {
     /// A button named `label`.
     pub(super) fn button(label: impl Into<Label>) -> Self {
         Self::new(label, Kind::Button)
-    }
-
-    /// The divider's handle, named `label`.
-    pub(super) fn handle(label: impl Into<Label>) -> Self {
-        Self::new(label, Kind::Handle)
     }
 
     /// A cell that only shows.
@@ -247,7 +234,7 @@ impl<'a> PageCell<'a> {
 
 impl Component for PageCell<'_> {
     const ROLE: Role = Role::BUTTON;
-    const ALT_ROLES: &'static [Role] = &[Role::SPLITTER, Role::None];
+    const ALT_ROLES: &'static [Role] = &[Role::None];
     const OVERLAYS: bool = false;
     const PARTS: bool = false;
     // The thumbnails are data: they dim with the cell.
@@ -267,7 +254,6 @@ impl Component for PageCell<'_> {
         match self.kind {
             Kind::Button if self.drag.is_some() => Sense::CLICK | Sense::DRAG | Sense::FOCUS,
             Kind::Button => Sense::CLICK | Sense::FOCUS,
-            Kind::Handle => Sense::DRAG | Sense::HOVER,
             Kind::Plain => Sense::HOVER,
         }
     }
@@ -276,7 +262,7 @@ impl Component for PageCell<'_> {
         if self.selected { Flags::SELECTED } else { Flags::empty() }
     }
 
-    /// A press that moves starts the cell's drag, or, for the handle, reports how far it moved; a click, the second
+    /// A press that moves starts the cell's drag; a click, the second
     /// click of a double click and the keyboard are reported as a click; a drag the cell takes is over it or drops on it.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.follow {
@@ -285,20 +271,13 @@ impl Component for PageCell<'_> {
         }
         let phase = cx.press().phase;
         self.look.hovered = cx.hit();
-        self.look.held = phase.button_down();
         match phase {
-            PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
-                if self.kind == Kind::Handle {
-                    self.moved = Some(pos.y - start.origin.y);
-                } else if let Some((payload, name)) = self.drag.clone() {
+            PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary => {
+                if let Some((payload, name)) = self.drag.clone() {
                     cx.start_drag(payload, DragPreview::Badge(name));
                 }
             }
-            PressPhase::Drag { delta, .. } if self.kind == Kind::Handle => self.moved = Some(delta.y),
             _ => {}
-        }
-        if self.kind == Kind::Handle && (self.look.hovered || self.look.held) {
-            cx.cursor(CursorIcon::ResizeVertical, CursorPriority::Hover);
         }
         if let Some(activation) = cx.activation() {
             let double = !activation.by_key && matches!(phase, PressPhase::Release { start, .. } if start.clicks == 2);
@@ -314,9 +293,6 @@ impl Component for PageCell<'_> {
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         match self.kind {
             Kind::Button => {}
-            Kind::Handle => {
-                access.role(Role::SPLITTER);
-            }
             Kind::Plain => {
                 access.role(Role::None);
             }
@@ -334,7 +310,7 @@ impl Component for PageCell<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PageCellOutput {
-        PageCellOutput { response: cx.response.clone(), click: self.click, dropped: self.dropped, moved: self.moved }
+        PageCellOutput { response: cx.response.clone(), click: self.click, dropped: self.dropped }
     }
 }
 
@@ -512,20 +488,16 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
     }
 }
 
-/// The divider: drag it to show more or fewer parents.
+/// The divider: drag it, or press the up and down arrow keys on it, to show more or fewer parents.
 fn divider(app: &mut DesignApp, ui: &mut Ui, p: &Plan) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), DIVIDER_H));
     let t = Tokens::get(ui.ctx());
-    let (idle, lit) = (t.section_divider, t.text_dim);
-    let out = PageCell::handle("Parents and pages divider")
-        .id_salt("pages_divider")
-        .painted(move |painter, rect, look| {
-            let line = Rect::from_center_size(rect.center(), vec2(rect.width() + 20.0, 1.5));
-            painter.rect_filled(line, 0.0, if look.hovered || look.held { lit } else { idle });
-        })
-        .show_at(ui, rect);
+    let name = crate::i18n::tr(&app.ui.language, "Parents and pages divider").to_owned();
+    let (fewer, more) = (p.parents_h - p.parents_min, p.parents_max - p.parents_h);
+    let room = if p.opts.pages_on_top { (more, fewer) } else { (fewer, more) };
+    let out = PanesDivider::new(name, room, DockSizes::of_scope(ui), (t.section_divider, t.text_dim)).id_salt("pages_divider").show_at(ui, rect);
     if let Some(dy) = out.moved {
-        let dy = dy * if p.opts.pages_on_top { -1.0 } else { 1.0 };
+        let dy = if p.opts.pages_on_top { -dy } else { dy };
         app.ui.pages_parents_height = Some([(p.parents_h + dy).clamp(p.parents_min, p.parents_max), p.space]);
     }
 }

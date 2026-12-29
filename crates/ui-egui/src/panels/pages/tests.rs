@@ -613,6 +613,54 @@ mod framework_path {
         assert!(window.contains_rect(h.get_by_label("Create new page").rect()), "the footer is still there");
     }
 
+    /// Tab reaches the divider, and the arrow keys move the line itself, with the parents above it or below (#4946).
+    #[test]
+    fn the_divider_moves_with_the_arrow_keys() {
+        const DIVIDER: &str = "Parents and pages divider";
+        for pages_on_top in [false, true] {
+            // Few enough pages to all show.
+            let mut app = app_with(6, true);
+            app.ui.pages_panel.pages_on_top = pages_on_top;
+            for prefix in ["B", "C", "D", "E", "F", "G"] {
+                app.run("layout.parents.new", json!({"prefix": prefix})).unwrap();
+            }
+            let mut h = open(app, vec2(320.0, 900.0));
+            let y = |h: &Installed| h.get_by_label(DIVIDER).rect().center().y;
+            let focused = |h: &Installed| h.get_by_label(DIVIDER).accesskit_node().is_focused();
+            let start = y(&h);
+            key(&mut h, Key::ArrowDown);
+            assert_eq!(y(&h), start, "the arrows are the canvas's until Tab reaches the divider");
+            for _ in 0..40 {
+                if focused(&h) {
+                    break;
+                }
+                key(&mut h, Key::Tab);
+            }
+            assert!(focused(&h), "Tab reaches the divider");
+
+            key(&mut h, Key::ArrowDown);
+            let down = y(&h);
+            assert!(down > start, "pages on top {pages_on_top}: Down moves it down, {start} → {down}");
+            key(&mut h, Key::ArrowUp);
+            assert!((y(&h) - start).abs() < 0.5, "Up moves it back");
+            key_mods(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+            assert!(y(&h) > down, "Shift moves it further");
+
+            for (k, sign) in [(Key::ArrowUp, -1.0), (Key::ArrowDown, 1.0)] {
+                for _ in 0..80 {
+                    key_mods(&mut h, k, Modifiers::SHIFT);
+                }
+                let end = y(&h);
+                let value = h.get_by_label(DIVIDER).accesskit_node().numeric_value().expect("a splitter tells where it is");
+                assert!((value as f32 - end).abs() < 0.5, "its value is its place: {value} for {end}");
+                let back = if sign > 0.0 { Key::ArrowUp } else { Key::ArrowDown };
+                key(&mut h, back);
+                assert!((y(&h) - end) * sign < 0.0, "one press leaves the end of its range");
+            }
+            assert!(focused(&h), "the divider keeps the keys");
+        }
+    }
+
     /// Panel Options' sizes and arrangement reach the installed panel, from the menu on its empty part.
     #[test]
     fn panel_options_size_and_arrange_the_panel() {
