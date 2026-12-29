@@ -43,7 +43,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut Ui) {
 pub(crate) mod framework {
     use super::{FIELD_H, ROW_PITCH, group};
     use crate::DesignApp;
-    use crate::framework_transform::{self as kit, Artwork, Length, Number, Quantity};
+    use crate::framework_transform::{self as kit, Length, Number, Quantity};
     use crate::panels::{self, properties};
     use craft_theme::ControlSize;
     use craft_ui_widgets::buttons::IconButton;
@@ -107,9 +107,17 @@ pub(crate) mod framework {
         kit::number_field(ui, Some(rect), id(key), n).flatten()
     }
 
-    /// The swatch chip of the fill or the stroke at `rect`: a select of the document's swatches whose face is the
-    /// chip alone, the stroke's drawn as a ring as the native chip is. The swatch picked this pass.
-    fn chip(app: &DesignApp, ui: &mut Ui, rect: Rect, stroke: bool, current: Option<&str>, label: &str) -> Option<String> {
+    /// The swatch chip of the fill or the stroke at `rect`, with the id `control`: a select of the document's swatches
+    /// whose face is the chip alone, the stroke's drawn as a ring as the native chip is. The swatch picked this pass.
+    pub(crate) fn chip(
+        app: &DesignApp,
+        ui: &mut Ui,
+        rect: Rect,
+        control: egui::Id,
+        stroke: bool,
+        current: Option<&str>,
+        label: &str,
+    ) -> Option<String> {
         use craft_ui_widgets::contract::Entry;
         use craft_ui_widgets::pickers::Select;
         use craft_ui_widgets::primitives::ContentPainterCx;
@@ -119,7 +127,7 @@ pub(crate) mod framework {
         let shown = held.clone().map_or(craft_behavior::Mixed::Mixed, craft_behavior::Mixed::Same);
         let inner = crate::theme::Tokens::get(ui.ctx()).panel;
         let picked = Select::new(label.to_owned(), Bind::given(shown), &entries)
-            .id(id(if stroke { "stroke" } else { "fill" }))
+            .id(control)
             .tooltip(label.to_owned())
             .picture(|name: &String, cx: &ContentPainterCx<'_>, at: Rect| {
                 let chip = Rect::from_center_size(at.center(), vec2(18.0, 18.0));
@@ -186,6 +194,9 @@ pub(crate) mod framework {
         let selected = info.is_some();
         let reference = app.ui.ref_point.min(8);
         let geometry = info.as_ref().map(|i| i.page_rect);
+        let object_size = info.as_ref().map(|i| i.object_size);
+        let anchors = panels::selected_anchor_points(app);
+        let single_anchor = anchors.len() == 1;
         // One ruler guide selected: X (vertical guide) or Y (horizontal guide) is where it is.
         let guide = panels::guide_field(app);
         let object_target = kit::object_edit_target(app);
@@ -199,7 +210,10 @@ pub(crate) mod framework {
         group(ui, "dimensions", 236.0, |ui, rect| {
             let constrain = link(ui, rect, 216.0, "constrain_wh", &tr("Constrain proportions"));
             let (fx, fy) = ((reference % 3) as f64 / 2.0, (reference / 3) as f64 / 2.0);
-            let values = geometry.map(|r| [r.x0 + r.width() * fx, r.y0 + r.height() * fy, r.width(), r.height()]);
+            let values = geometry.map(|r| {
+                let (w, h) = if single_anchor { object_size.unwrap_or((r.width(), r.height())) } else { (r.width(), r.height()) };
+                [r.x0 + r.width() * fx, r.y0 + r.height() * fy, w, h]
+            });
             let mut set = serde_json::Map::new();
             for (row, fields) in [[("X:", "x", 0), ("W:", "width", 2)], [("Y:", "y", 1), ("H:", "height", 3)]].into_iter().enumerate() {
                 for (column, (label, key, index)) in fields.into_iter().enumerate() {
@@ -207,7 +221,7 @@ pub(crate) mod framework {
                     cell(ui, rect, x, row, 14.0, true, |ui, at| kit::caption(ui, Some(at), label));
                     let on_guide = guide.filter(|g| g.row() == index);
                     let value = if guide.is_some() { on_guide.map(|g| g.value) } else { values.map(|v| v[index]) };
-                    let enabled = selected || on_guide.is_some();
+                    let enabled = (selected || on_guide.is_some()) && !(single_anchor && index >= 2);
                     let unit = on_guide.map_or(units, |g| g.unit);
                     let name = tr(label.trim_end_matches(':'));
                     let committed = cell(ui, rect, x + 15.0, row, 86.0, enabled, |ui, at| {
@@ -232,7 +246,11 @@ pub(crate) mod framework {
             }
             if !set.is_empty() {
                 set.insert("ref".into(), json!(reference));
-                let _ = app.run("transform.set", Value::Object(set));
+                if anchors.is_empty() {
+                    let _ = app.run("transform.set", Value::Object(set));
+                } else {
+                    let _ = properties::transform_anchors(app, &Value::Object(set));
+                }
             }
         });
         separator(ui);
@@ -285,7 +303,9 @@ pub(crate) mod framework {
                 // The chips open with nothing selected too, as they always have.
                 let current = info.as_ref().map(|i| if stroke { i.stroke.clone() } else { i.fill.clone() });
                 let label = tr(if stroke { "Stroke" } else { "Fill" });
-                let picked = cell(ui, rect, 0.0, row, 30.0, true, |ui, at| chip(app, ui, at, stroke, current.as_deref(), &label));
+                let picked = cell(ui, rect, 0.0, row, 30.0, true, |ui, at| {
+                    chip(app, ui, at, id(if stroke { "stroke" } else { "fill" }), stroke, current.as_deref(), &label)
+                });
                 if let Some(name) = picked {
                     let _ = app.run(if stroke { "object.stroke" } else { "object.fill" }, json!({"swatch": name}));
                 }
@@ -319,12 +339,13 @@ pub(crate) mod framework {
             let shadow = info.as_ref().is_some_and(|i| i.shadow);
             let effects = tr("Effects");
             let ran = cell(ui, rect, 138.0, 1, 20.0, selected, |ui, at| {
-                let opener = IconButton::new(IconSpec::glyph(&Artwork("fx")))
+                let opener = IconButton::new(IconSpec::svg(crate::icons::id("fx")))
                     .id(id("effects"))
                     .label(effects.clone())
                     .tooltip(effects.clone())
                     .selected(shadow)
-                    .show_at(ui, at);
+                    .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
+                    .show_at(ui, crate::icons::small_button_at(ui, at));
                 let drop_shadow = tr("Drop Shadow");
                 let rows = [vec![kit::MenuRow { key: (), label: &drop_shadow, checked: Some(shadow), enabled: true, shortcut: None }]];
                 kit::menu(ui, id("effects_menu"), &effects, &opener, &rows)

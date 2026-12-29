@@ -234,7 +234,9 @@ fn search_in_menu(h: &mut Harness<'static, Window>, at: egui::Rect, what: &str) 
 /// A font popup hangs from its field, rather than expanding its search row across the work surface.
 #[test]
 fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
-    let (mut h, _) = typing_on("Printing and Proofing", vec2(1440.0, 900.0), true);
+    let (mut h, _) = typing_on("Essentials", vec2(1440.0, 900.0), true);
+    h.state_mut().app.ui.control_bar = true;
+    h.run_steps(4);
     let family = designcraft_fonts::DEFAULT_FAMILY;
     let anchors = fields(&h, family);
     assert_eq!(anchors.len(), 3, "Control bar, Contextual Task Bar and Properties fields");
@@ -261,25 +263,27 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
 /// window with the macOS window chrome.
 #[test]
 fn every_font_field_searches_in_every_workspace() {
-    for (name, size, mac, panel) in [
-        ("Advanced", vec2(1440.0, 900.0), false, None),
-        ("Printing and Proofing", vec2(1440.0, 900.0), false, None),
-        ("Essentials", vec2(1440.0, 900.0), false, Some("character")),
-        ("Printing and Proofing", vec2(900.0, 560.0), true, None),
+    // Control bar, Contextual Task Bar and Properties fields (Essentials has no Control bar), and in Essentials the
+    // Character panel's, opened below Layers.
+    for (name, size, mac, panel, shown) in [
+        ("Advanced", vec2(1440.0, 900.0), false, None, 3),
+        ("Book", vec2(1440.0, 900.0), false, None, 3),
+        ("Essentials", vec2(1440.0, 900.0), false, Some("character"), 3),
+        ("Printing and Proofing", vec2(900.0, 560.0), true, None, 3),
     ] {
         let (mut h, story) = typing_on(name, size, mac);
-        if panel.is_some() {
-            h.state_mut().app.ui.open_panel = panel.map(str::to_string);
+        if let Some(panel) = panel {
+            h.state_mut().app.run("window.panel", json!({"panel": panel})).unwrap();
             h.run_steps(4);
         }
         let name = &format!("{name} {size:?} {panel:?}");
         let before = story_text(&mut h, story);
         let count = fields(&h, designcraft_fonts::DEFAULT_FAMILY).len();
-        assert_eq!(count, 3, "{name}: the font fields are shown");
+        assert_eq!(count, shown, "{name}: the font fields are shown");
         for k in 0..count {
             h.state_mut().app.run("type.char", json!({"attrs": {"fontFamily": designcraft_fonts::DEFAULT_FAMILY}})).unwrap();
             h.run_steps(4);
-            // A short Properties group (below it, the workspace's open panel) scrolls to the field.
+            // A short Properties group scrolls to the field.
             let mut nodes: Vec<_> = h
                 .query_all_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some(designcraft_fonts::DEFAULT_FAMILY))
                 .collect();
@@ -309,7 +313,9 @@ fn font_fields_in_panels_and_dialogs_search() {
         let app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         let mut h = test_window::open(app, vec2(1440.0, 900.0));
         let dialog_id = dialog.as_ref().map(|(id, _)| id.to_string());
-        h.state_mut().app.ui.open_panel = panel.map(str::to_string);
+        if let Some(panel) = panel {
+            h.state_mut().app.run("window.panel", json!({"panel": panel})).unwrap();
+        }
         h.state_mut().app.ui.dialog = dialog.map(|(id, fields)| crate::dialogs::Dialog::new(id, fields));
         h.run_steps(4);
         let at = *fields(&h, shown).first().unwrap_or_else(|| panic!("{what}: the font field is shown"));

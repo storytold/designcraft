@@ -47,7 +47,7 @@ pub(super) fn open(mut app: DesignApp, panel: fn(&mut DesignApp, &mut egui::Ui))
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -170,6 +170,7 @@ pub(super) fn graphic_frame(app: &mut DesignApp) -> u64 {
         }),
     );
     doc.item_mut(item).expect("the frame").content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (72.0, 72.0),
@@ -180,6 +181,7 @@ pub(super) fn graphic_frame(app: &mut DesignApp) -> u64 {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     app.run("selection.set", json!({"ids": [item.0]})).expect("the frame is selected");
     item.0

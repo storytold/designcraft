@@ -444,6 +444,7 @@ fn transparent_image_frame(d: &mut Document) -> ItemId {
     );
     let id = rect_item(d, Rect::new(0.0, 0.0, 160.0, 160.0), "[None]");
     d.item_mut(id).unwrap().content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: aid,
         size: (160.0, 160.0),
@@ -454,6 +455,7 @@ fn transparent_image_frame(d: &mut Document) -> ItemId {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Fill::none(),
+        color: None,
     });
     id
 }
@@ -640,6 +642,41 @@ fn spread_keeps_the_shadow_of_glyphs_overhanging_their_frame() {
     }
 }
 
+/// The Text level's inner glow follows the glyphs past their frame: descenders that hang far
+/// below the frame's bottom edge get the glow on their edges too.
+#[test]
+fn a_text_level_inner_glow_reaches_glyphs_overhanging_their_frame() {
+    let text = |glow: bool| {
+        let mut d = doc();
+        let lid = d.default_layer();
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 60.0, 150.0, 80.0), lid, "gyp", ParaFormat::default()).unwrap();
+        let it = d.item_mut(fid).unwrap();
+        let tf = it.text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.first_baseline_min = 20.0;
+        let g = &mut it.levels.text.effects.inner_glow;
+        g.on = glow;
+        g.size = 2.0;
+        g.opacity = 1.0;
+        d.story_mut(sid).unwrap().format_chars(0..3, |f| {
+            f.over.font_family = Some("Source Serif 4".into());
+            f.over.size = Some(70.0);
+        });
+        d
+    };
+    let ink = |img: &Rendered, y: u32| (0..SIZE).any(|x| lum(img.pixel(x, y)) < 384);
+    let plain = render(&text(false));
+    // Well past the frame's bottom (80 pt) and the few points of slack round it.
+    let far = 92;
+    assert!(ink(&plain, far), "the descenders reach well below the frame");
+    let d = text(true);
+    for threads in [0, 3] {
+        let img = render_with(&d, threads);
+        let lit = (far..SIZE).any(|y| (0..SIZE).any(|x| lum(img.pixel(x, y)) > lum(plain.pixel(x, y)) + 60));
+        assert!(lit, "{threads} threads: the inner glow lightens the overhanging descenders");
+    }
+}
+
 /// A group of rectangles (spread space, cyan) on the first spread.
 fn group_of(d: &mut Document, rects: &[Rect]) -> ItemId {
     let lid = d.default_layer();
@@ -778,4 +815,137 @@ fn a_groups_shadow_does_not_count_its_objects_again() {
     ds.spread = 50.0;
     ds.opacity = 1.0;
     assert_eq!(count(&d), plain);
+}
+
+/// A level is its own layer inside the object: a fill level at 0 % shows what is behind the frame
+/// while the stroke still draws; at 100 % the fill covers it.
+#[test]
+fn a_clear_fill_level_shows_whats_behind_and_keeps_the_stroke() {
+    let frame = |fill_opacity: f32| {
+        let mut d = doc();
+        d.swatches.push(designcraft_color::swatch::Swatch::color("Red", designcraft_color::Color::rgb8(255, 0, 0)));
+        d.swatches.push(designcraft_color::swatch::Swatch::color("Blue", designcraft_color::Color::rgb8(0, 0, 255)));
+        rect_item(&mut d, Rect::new(0.0, 0.0, 160.0, 160.0), "Blue");
+        let id = rect_item(&mut d, Rect::new(40.0, 40.0, 120.0, 120.0), "Red");
+        let it = d.item_mut(id).unwrap();
+        it.stroke = designcraft_doc::Stroke { swatch: "[Black]".into(), weight: 6.0, ..Default::default() };
+        it.levels.fill.opacity = fill_opacity;
+        render(&d)
+    };
+    let (clear, solid) = (frame(0.0), frame(1.0));
+    let (c, s) = (clear.pixel(80, 80), solid.pixel(80, 80));
+    assert!(c[2] > c[0] + 100, "blue shows through the clear fill: {c:?}");
+    assert!(s[0] > s[2] + 100, "the opaque fill is red: {s:?}");
+    // The stroke runs along x = 40 in both.
+    for p in [clear.pixel(40, 80), solid.pixel(40, 80)] {
+        assert!(lum(p) < 150, "stroke drawn: {p:?}");
+    }
+}
+
+/// The Text level's shadow is cast by the glyphs alone: it darkens the page beside them, not the
+/// frame's empty part or round its filled box.
+#[test]
+fn a_text_level_shadow_follows_the_glyphs_not_the_frame() {
+    let text = |shadow: bool| {
+        let mut d = doc();
+        let lid = d.default_layer();
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 150.0, 150.0), lid, "Shadow", ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().format_chars(0..6, |f| f.over.size = Some(40.0));
+        let it = d.item_mut(fid).unwrap();
+        it.fill = Fill::swatch(designcraft_color::swatch::PAPER);
+        if shadow {
+            let ds = &mut it.levels.text.effects.drop_shadow;
+            ds.on = true;
+            ds.angle = 135.0;
+            ds.distance = 4.0;
+            ds.size = 3.0;
+        }
+        render(&d)
+    };
+    let (plain, shadowed) = (text(false), text(true));
+    let mut beside = 0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (a, b) = (lum(plain.pixel(x, y)), lum(shadowed.pixel(x, y)));
+            if a == WHITE && b + 30 < a {
+                beside += 1;
+                // The one line of 40 pt text sits at the top of the frame.
+                assert!(y < 80, "shadow away from the glyphs at {x},{y}");
+            }
+        }
+    }
+    assert!(beside > 0, "the glyphs cast a shadow");
+}
+
+/// A red square whose Fill level has an inner shadow (or not), on white.
+fn fill_level_shadow(fill: Fill, shadow: bool) -> Rendered {
+    let mut d = doc();
+    d.swatches.push(designcraft_color::swatch::Swatch::color("Red", designcraft_color::Color::rgb8(255, 0, 0)));
+    let id = rect_item(&mut d, Rect::new(40.0, 40.0, 120.0, 120.0), "Red");
+    let it = d.item_mut(id).unwrap();
+    it.fill = fill;
+    let s = &mut it.levels.fill.effects.inner_shadow;
+    s.on = shadow;
+    s.distance = 8.0;
+    s.size = 8.0;
+    render(&d)
+}
+
+/// The Fill level's inner shadow darkens the inside of the shape and nothing outside it.
+#[test]
+fn a_fill_level_inner_shadow_stays_inside_the_shape() {
+    let red = || Fill::swatch("Red");
+    let (plain, shadowed) = (fill_level_shadow(red(), false), fill_level_shadow(red(), true));
+    let mut inside = 0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (a, b) = (lum(plain.pixel(x, y)), lum(shadowed.pixel(x, y)));
+            let outside = !(38..=122).contains(&x) || !(38..=122).contains(&y);
+            if outside {
+                assert!(a.abs_diff(b) < 30, "inner shadow painted outside the fill at {x},{y}");
+            } else if b + 30 < a {
+                inside += 1;
+            }
+        }
+    }
+    assert!(inside > 0, "the inner shadow darkens the fill");
+}
+
+/// A frame without a fill draws nothing for its Fill level's effects.
+#[test]
+fn a_fill_level_inner_shadow_without_a_fill_paints_nothing() {
+    let (plain, shadowed) = (fill_level_shadow(Fill::none(), false), fill_level_shadow(Fill::none(), true));
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            assert_eq!(lum(shadowed.pixel(x, y)), lum(plain.pixel(x, y)), "Fill-level effect painted without a fill at {x},{y}");
+        }
+    }
+}
+
+/// An open line's Stroke level takes inner effects: a light inner glow lightens the black stroke's
+/// band, and only there.
+#[test]
+fn an_open_paths_stroke_level_inner_glow_lightens_the_stroke() {
+    let line = |glow: bool| {
+        let mut d = doc();
+        let id = ItemId(d.alloc());
+        let path = shapes::line(designcraft_geom::Point::new(20.0, 80.0), designcraft_geom::Point::new(140.0, 80.0));
+        let mut it = Item::new(id, d.default_layer(), Shape::GraphicLine, path);
+        it.stroke = designcraft_doc::Stroke { swatch: designcraft_color::swatch::BLACK.into(), weight: 16.0, ..Default::default() };
+        it.levels.stroke.effects.inner_glow.on = glow;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        render(&d)
+    };
+    let (plain, glowing) = (line(false), line(true));
+    let mut lit = 0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (a, b) = (lum(plain.pixel(x, y)), lum(glowing.pixel(x, y)));
+            if b > a + 30 {
+                lit += 1;
+                assert!((70..=90).contains(&y) && (18..=142).contains(&x), "glow away from the stroke at {x},{y}");
+            }
+        }
+    }
+    assert!(lit > 0, "the inner glow lightens the stroke");
 }

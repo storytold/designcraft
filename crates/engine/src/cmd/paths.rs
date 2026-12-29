@@ -257,7 +257,6 @@ fn release_compound(s: &mut Session, p: &Value) -> Result<Value> {
 fn create_outlines(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p)?;
     s.edit(|d, sel| {
-        let db = designcraft_fonts::FontDb::global();
         let mut out = Vec::new();
         for id in &ids {
             let Some(it) = d.item(*id).cloned() else { continue };
@@ -266,39 +265,7 @@ fn create_outlines(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             };
             let cs = designcraft_compose::compose_story(d, tf.story, &Default::default());
-            let Some(ft) = cs.frame(*id) else { continue };
-            // One compound path per line and text look (fill, stroke), grouped: as in InDesign,
-            // Ungroup then leaves each line on its own.
-            let mut runs: Vec<((usize, String, f32, String, f32, f64, bool), BezPath)> = Vec::new();
-            for (li, l) in ft.lines.iter().enumerate() {
-                for g in l.glyphs.iter().filter(|g| g.visible) {
-                    let st = &cs.styles[g.style as usize];
-                    let outline = db.outline(&g.face, g.gid);
-                    if outline.elements().is_empty() {
-                        continue;
-                    }
-                    let skew = if st.skew != 0.0 { Affine::new([1.0, 0.0, -st.skew.to_radians().tan(), 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
-                    let shatai = st.shatai_xf(g, l.baseline).unwrap_or(Affine::IDENTITY);
-                    let mut a = shatai * Affine::translate((g.x, l.baseline + g.y)) * skew * Affine::scale_non_uniform(g.sx, g.sy);
-                    // Upright in vertical text, as the canvas and the PDF export draw it (#2895):
-                    // without the turn, CJK glyphs lay on their sides along the column.
-                    if ft.vertical
-                        && let Some(turn) = g.vertical_xf(l.baseline)
-                    {
-                        a = turn * a;
-                    }
-                    let key = (li, st.fill.clone(), st.fill_tint, st.stroke.clone(), st.stroke_tint, st.stroke_weight, st.stroke_behind_fill);
-                    let k = match runs.iter().position(|r| r.0 == key) {
-                        Some(k) => k,
-                        None => {
-                            runs.push((key, BezPath::new()));
-                            runs.len() - 1
-                        }
-                    };
-                    let bp = &mut runs[k].1;
-                    bp.extend((a * outline.as_ref().clone()).elements().iter().copied());
-                }
-            }
+            let runs = frame_outlines(&cs, &it);
             if runs.is_empty() {
                 continue;
             }
@@ -307,16 +274,16 @@ fn create_outlines(s: &mut Session, p: &Value) -> Result<Value> {
             let text_xf = d.text_xf(&it);
             // Text space → the item's inner space: a vertical frame's quarter turn (#2895).
             let text_local = d.text_local(&it);
-            let make = |d: &mut Document, ((_, fill, ft, stroke, stt, sw, behind), bp): ((usize, String, f32, String, f32, f64, bool), BezPath)| {
+            let make = |d: &mut Document, (look, bp): (OutlineLook, BezPath)| {
                 let mut o = Item::new(ItemId(d.alloc()), it.layer, Shape::Path, PathData::from_bezpath(&bp));
                 o.xf = text_xf;
-                o.fill = Fill { swatch: fill, tint: ft, ..Fill::none() };
-                o.stroke = if stroke == designcraft_color::swatch::NONE {
+                o.fill = Fill { swatch: look.fill, tint: look.fill_tint, ..Fill::none() };
+                o.stroke = if look.stroke == designcraft_color::swatch::NONE {
                     Stroke::none()
                 } else {
                     // A stroke behind the fill lies wholly outside the letters, as an outside-aligned stroke.
-                    let align = if behind { designcraft_doc::StrokeAlign::Outside } else { designcraft_doc::StrokeAlign::Center };
-                    Stroke { swatch: stroke, tint: stt, weight: sw, align, ..Stroke::default() }
+                    let align = if look.behind { designcraft_doc::StrokeAlign::Outside } else { designcraft_doc::StrokeAlign::Center };
+                    Stroke { swatch: look.stroke, tint: look.stroke_tint, weight: look.stroke_weight, align, ..Stroke::default() }
                 };
                 o
             };
@@ -343,6 +310,80 @@ fn create_outlines(s: &mut Session, p: &Value) -> Result<Value> {
         *sel = Selection::items(out.clone());
         Ok(json!({"ids": out.iter().map(|i| i.0).collect::<Vec<_>>()}))
     })
+}
+
+/// What one compound path of a text frame's outlines is drawn with: its line and text colours.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OutlineLook {
+    pub line: usize,
+    pub fill: String,
+    pub fill_tint: f32,
+    pub stroke: String,
+    pub stroke_tint: f32,
+    pub stroke_weight: f64,
+    pub behind: bool,
+}
+
+/// The glyph outlines of text frame `it` as `cs` composes it, in the frame's text space
+/// ([`Document::text_local`] maps it into the frame's inner space): one compound path per line and
+/// text look, as Create Outlines makes them. Type on a path has its glyphs placed along the path.
+pub(crate) fn frame_outlines(cs: &designcraft_compose::ComposedStory, it: &Item) -> Vec<(OutlineLook, BezPath)> {
+    let Some(ft) = cs.frame(it.id) else { return Vec::new() };
+    let Some(pt) = it.text_frame().and_then(|t| t.options.path.as_ref()) else { return line_outlines(cs, ft) };
+    let mut runs: Vec<(OutlineLook, BezPath)> = Vec::new();
+    for (style, bp) in designcraft_compose::path_glyphs(cs, ft, &it.path.to_bezpath(), pt) {
+        add_outline(&mut runs, outline_look(cs, 0, style), &bp);
+    }
+    runs
+}
+
+/// The glyph outlines of the lines of `ft`, a frame of `cs`, in its text space: one compound path
+/// per line and text look. A table cell's text is a frame of the cell's own composed story.
+pub(crate) fn line_outlines(cs: &designcraft_compose::ComposedStory, ft: &designcraft_compose::FrameText) -> Vec<(OutlineLook, BezPath)> {
+    let db = designcraft_fonts::FontDb::global();
+    let mut runs: Vec<(OutlineLook, BezPath)> = Vec::new();
+    for (li, l) in ft.lines.iter().enumerate() {
+        for g in l.glyphs.iter().filter(|g| g.visible) {
+            let st = &cs.styles[g.style as usize];
+            let outline = db.outline(&g.face, g.gid);
+            if outline.elements().is_empty() {
+                continue;
+            }
+            let skew = if st.skew != 0.0 { Affine::new([1.0, 0.0, -st.skew.to_radians().tan(), 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
+            let shatai = st.shatai_xf(g, l.baseline).unwrap_or(Affine::IDENTITY);
+            let mut a = shatai * Affine::translate((g.x, l.baseline + g.y)) * skew * Affine::scale_non_uniform(g.sx, g.sy);
+            // Upright in vertical text, as the canvas and the PDF export draw it (#2895):
+            // without the turn, CJK glyphs lay on their sides along the column.
+            if ft.vertical
+                && let Some(turn) = g.vertical_xf(l.baseline)
+            {
+                a = turn * a;
+            }
+            add_outline(&mut runs, outline_look(cs, li, g.style), &(a * outline.as_ref().clone()));
+        }
+    }
+    runs
+}
+
+fn outline_look(cs: &designcraft_compose::ComposedStory, line: usize, style: u32) -> OutlineLook {
+    let st = &cs.styles[style as usize];
+    OutlineLook {
+        line,
+        fill: st.fill.clone(),
+        fill_tint: st.fill_tint,
+        stroke: st.stroke.clone(),
+        stroke_tint: st.stroke_tint,
+        stroke_weight: st.stroke_weight,
+        behind: st.stroke_behind_fill,
+    }
+}
+
+/// `bp` added to the compound path of `key`, or as a new one.
+fn add_outline(runs: &mut Vec<(OutlineLook, BezPath)>, key: OutlineLook, bp: &BezPath) {
+    match runs.iter_mut().find(|r| r.0 == key) {
+        Some(r) => r.1.extend(bp.elements().iter().copied()),
+        None => runs.push((key, bp.clone())),
+    }
 }
 
 fn split_path(s: &mut Session, p: &Value) -> Result<Value> {

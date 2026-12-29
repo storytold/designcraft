@@ -123,6 +123,21 @@ fn shapes_keep_geometry_fill_stroke_and_effects() {
     assert!(s.contains("rot=\"1800000\""), "{s}");
 }
 
+/// A fill level's plain opacity goes into the paint alpha of an editable shape; a blend mode on
+/// the level needs a raster.
+#[test]
+fn fill_level_opacity_stays_an_editable_shape() {
+    let mut d = Document::new(&NewDocument::default());
+    let a = rect_item(&mut d, Rect::new(72.0, 72.0, 172.0, 122.0), Shape::Rectangle);
+    edit(&mut d, a, |it| it.levels.fill.opacity = 0.4);
+    let item = |d: &Document| d.spreads[0].items.iter().find(|it| it.id == a).unwrap().clone();
+    assert!(!crate::needs_raster(&d, &item(&d)));
+    let s = part(&mut export(&d, &PptxOptions::default()), "ppt/slides/slide1.xml");
+    assert!(s.contains("<a:alpha val=\"40000\"/>"), "{s}");
+    edit(&mut d, a, |it| it.levels.fill.blend = designcraft_color::BlendMode::Multiply);
+    assert!(crate::needs_raster(&d, &item(&d)));
+}
+
 /// A dashed table edge with no pattern of its own is written with the pattern a dashed frame
 /// gets (three weights on, two off), not PowerPoint's fixed `dash` preset, so it matches the
 /// PDF and the screen.
@@ -276,6 +291,7 @@ fn pictures_are_cropped_to_their_frames() {
         it.fill = Fill::none();
         // 200 × 100 image at 1:1, its left quarter cut off by the frame.
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset,
             size: (200.0, 100.0),
@@ -286,6 +302,7 @@ fn pictures_are_cropped_to_their_frames() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
     });
     let mut z = export(&d, &PptxOptions::default());

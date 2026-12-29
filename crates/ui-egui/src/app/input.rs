@@ -20,17 +20,20 @@ impl DesignApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
     }
 
-    /// The framework's root values for this frame, from the app's: the layout direction of the interface language,
-    /// and light or dark (high contrast) as the interface brightness, so framework surfaces match the native ones.
+    /// The framework's root values for this frame, from the app's: the layout direction of the interface language, and
+    /// the theme DesignCraft shows (with its rules), its variant, contrast and motion, so framework surfaces and the
+    /// native ones draw from one resolved theme.
     fn root_env(&self) -> craft_ui_widgets::runtime::env::RootEnv {
-        use craft_theme::{ContrastChoice, ModeChoice};
+        use craft_theme::{Contrast, ContrastChoice, MotionChoice};
         use craft_ui_widgets::runtime::env::{Direction, RootEnv};
         let direction = if crate::i18n::is_rtl(&self.ui.language) { Direction::Rtl } else { Direction::Ltr };
-        let brightness = self.ui.brightness;
-        let dark = !matches!(brightness, crate::theme::Brightness::Light | crate::theme::Brightness::MediumLight);
-        let contrast = if brightness == crate::theme::Brightness::HighContrast { ContrastChoice::High } else { ContrastChoice::Standard };
-        let mut root = RootEnv::new().direction(direction).mode(if dark { ModeChoice::Dark } else { ModeChoice::Light });
-        root.contrast = contrast;
+        let look = self.appearance.look();
+        let mut root = RootEnv::new().direction(direction).mode(look.mode);
+        if let Some(def) = &look.def {
+            root = root.library_theme(def.clone());
+        }
+        root.contrast = if look.contrast == Contrast::High { ContrastChoice::High } else { ContrastChoice::Standard };
+        root.motion = if look.reduced_motion { MotionChoice::Reduced } else { MotionChoice::Full };
         // The framework sets egui's zoom from this each frame: it has to be the app's UI Size, which `ui_setup` sets too.
         root.scale = craft_ui_widgets::runtime::env::Scale::new(self.ui.ui_scale.clamp(0.5, 3.0));
         // Document tabs cut a long name short (at most 22 digits wide) and shrink before they overflow, so a very long
@@ -77,14 +80,22 @@ impl DesignApp {
     fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
         use craft_ui_widgets::runtime::commands::{FirePhase, FireSource};
         for f in fired {
+            let Some((_, feature)) = APP_DISPATCHED.iter().find(|(id, _)| *id == f.command.id) else { continue };
             if f.phase == FirePhase::Press
                 && f.source != FireSource::Key
-                && APP_DISPATCHED.contains(&f.command.id.as_str())
                 && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
             {
-                self.status_error("Special Characters", e);
+                self.status_error(feature, e);
             }
         }
+    }
+
+    /// Reads the Paragraph panel menu for this frame when the dock asked for its rows in the last frame that drew the
+    /// window (the panel is its group's front tab, the group minimized or not), so the rows the dock lists and their
+    /// states on the board agree; else nothing is read.
+    fn read_paragraph_menu(&mut self) {
+        let asked = self.ui.paragraph_menu_asked;
+        self.ui.paragraph_menu = asked.then(|| crate::panels::properties::paragraph_menu::panel_menu(self));
     }
 
     /// Inject synthetic events (one pointer event per host iteration), retaining control
@@ -100,9 +111,17 @@ impl DesignApp {
         // Only a context the runtime is installed on has the services to route the frame in.
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
-            let fired = take_output(ctx).fired;
-            self.run_fired(fired);
-            set_input(ctx, self.frame_input());
+            let mut output = take_output(ctx);
+            // `.crafttheme` files dropped on a window install into the suite's library; one dropped on a presentation is
+            // let go, as other files are.
+            if self.ui.screen_mode != crate::ScreenMode::Presentation {
+                self.appearance.take_dropped(&mut output);
+            }
+            self.run_fired(output.fired);
+            self.read_paragraph_menu();
+            let mut input = self.frame_input();
+            self.appearance.frame(ctx, &mut input);
+            set_input(ctx, input);
         }
 
         // Windows coming back to the front are seen here, every frame, whether or not the Links panel is drawn: a file
@@ -154,7 +173,12 @@ impl DesignApp {
             // system now, while the pointer is still where the files were let go.
             let system = if pointer.is_none() && !raw.dropped_files.is_empty() { self.system_pointer(ctx, raw) } else { None };
             let batch = self.pending_drops.last().map_or(0, |d| d.batch.wrapping_add(1));
-            for file in std::mem::take(&mut raw.dropped_files) {
+            // A theme file stays in the frame's input: the framework claims it for the suite's library.
+            let (themes, files): (Vec<_>, Vec<_>) = std::mem::take(&mut raw.dropped_files)
+                .into_iter()
+                .partition(|file| file.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case(craft_theme::format::THEME_EXTENSION)));
+            raw.dropped_files = themes;
+            for file in files {
                 let path = file.path().to_string_lossy().to_string();
                 if !path.is_empty() {
                     self.pending_drops.push(PendingDrop { path, pointer, system, batch, viewport: raw.viewport_id, generation });
@@ -188,6 +212,11 @@ impl DesignApp {
         let Some(first) = events.first() else { return };
         let n = match first {
             egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } => 1,
+            // A modifier change travels with the pointer event it precedes, so the frame that
+            // moves or presses sees the new modifiers, as a real key press before a click does.
+            egui::Event::ModifiersChanged(_) => {
+                events.get(1).map_or(1, |next| if matches!(next, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }) { 2 } else { 1 })
+            }
             _ => events.iter().position(|e| matches!(e, egui::Event::Key { pressed: false, .. })).map_or(events.len(), |i| i + 1),
         };
         let batch: Vec<egui::Event> = events.drain(..n).collect();
@@ -248,9 +277,14 @@ impl DesignApp {
 
     /// Open or place the files dropped since the last UI pass, at the pointer. Files dropped
     /// without pointer events (dragged in from another application) are placed where the system
-    /// said the pointer was when they arrived, so one dropped on a frame still fills it.
+    /// said the pointer was when they arrived, so one dropped on a frame still fills it. Presentation is for viewing: files
+    /// dropped there are let go.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_pending_drops(&mut self) {
+        if self.ui.screen_mode == crate::ScreenMode::Presentation {
+            self.pending_drops.clear();
+            return;
+        }
         // Sample the generation once for the whole batch: placing the first valid file must not
         // suppress later files that belong to the same captured batch.
         let current = self.input_generation();
@@ -349,11 +383,16 @@ fn screen_to_window(at: egui::Pos2, zoom: f32, inner: egui::Rect) -> Option<egui
     (local.x.is_finite() && local.y.is_finite()).then_some(local)
 }
 
-/// The commands on the framework's board that the app runs when a menu row or button fires them, by their UI command.
-const APP_DISPATCHED: &[&str] = &[crate::panels::special_characters::VIEW_COMMAND];
+/// The commands on the framework's board that the app runs when a menu row or button fires them, by their UI command,
+/// with the feature an error is reported under.
+const APP_DISPATCHED: &[(&str, &str)] = &[
+    (crate::panels::special_characters::VIEW_COMMAND, "Special Characters"),
+    (crate::panels::properties::paragraph_menu::MENU_COMMAND, "Paragraph"),
+];
 
-/// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked.
-/// The same `Tracked` every frame while the view holds, so the framework reads the states again only when the view changes.
+/// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked,
+/// and the Paragraph panel menu's rows have their labels, checks and enabled states. The same `Tracked` every frame
+/// while these hold, so the framework reads the states again only when one changes.
 fn with_framework_command_states<R>(
     ui: &crate::state::UiState,
     with: impl FnOnce(&craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates>) -> R,
@@ -362,10 +401,12 @@ fn with_framework_command_states<R>(
     use craft_ui_widgets::contract::Tracked;
     use craft_ui_widgets::runtime::commands::{CommandState, CommandStates};
     use std::sync::{Mutex, PoisonError};
-    static HELD: Mutex<Option<(bool, Tracked<CommandStates>)>> = Mutex::new(None);
+    type Paragraph = Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>;
+    static HELD: Mutex<Option<(bool, Paragraph, Tracked<CommandStates>)>> = Mutex::new(None);
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((grid, states)) = held.as_ref()
+    if let Some((grid, paragraph, states)) = held.as_ref()
         && *grid == ui.special_characters_grid
+        && *paragraph == ui.paragraph_menu
     {
         return with(states);
     }
@@ -374,6 +415,9 @@ fn with_framework_command_states<R>(
         let command = CommandRef::with_params(crate::panels::special_characters::VIEW_COMMAND, serde_json::json!({ "view": view }));
         states.set(command, CommandState::new().checked(ui.special_characters_grid == grid));
     }
-    let (_, states) = held.insert((ui.special_characters_grid, Tracked::new(states)));
+    if let Some(menu) = &ui.paragraph_menu {
+        crate::panels::properties::paragraph_menu::set_menu_states(menu, &mut states);
+    }
+    let (_, _, states) = held.insert((ui.special_characters_grid, ui.paragraph_menu.clone(), Tracked::new(states)));
     with(states)
 }
