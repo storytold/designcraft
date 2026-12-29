@@ -369,27 +369,22 @@ fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions, failed:
     })
 }
 
-/// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
-/// instead when the fields can't be added (the export is redone once without this). The redo
-/// also writes buttons as links, without push-button fields or show/hide groups.
-fn export_with_form_fields(
-    doc: &Document,
-    cache: &Cache,
-    opts: &PdfOptions,
-    cms: &designcraft_color::cms::Cms,
-    hide_field_text: bool,
-) -> Result<ExportReport> {
-    crate::check_compression(&opts.compression)?;
+/// How an export writes its colours: what [`color_output`] makes of the options before anything is drawn.
+struct ColorOutput {
+    /// The Output conversion into a CMYK destination.
+    to_cmyk: Option<std::sync::Arc<crate::color_out::CmykConverter>>,
+    /// The conversion of RGB process colour for PDF/X-1a.
+    x1a_process: Option<crate::pdfx1a::ProcessConversion>,
+    /// The writer's settings for the output's colours.
+    base: krilla::SerializeSettings,
+    /// The CMYK profile the file names, for CMYK print output.
+    cmyk_icc: Option<Vec<u8>>,
+}
+
+/// The colours of an export of `doc` with `opts`, in the colour settings `cms`. Everything the export refuses about them
+/// it refuses here, so [`check_colors`] says the same without exporting.
+fn color_output(doc: &Document, opts: &PdfOptions, cms: &designcraft_color::cms::Cms, warnings: &mut Vec<String>) -> Result<ColorOutput> {
     crate::check_output(&opts.output)?;
-    let sheets = sheets(doc, opts)?;
-    let (version, archival) = match opts.standard {
-        Standard::None => (PdfVersion::Pdf17, None),
-        // PDF/X-1a starts as the PDF/X-4 print file, then is flattened.
-        Standard::PdfX4 | Standard::PdfX1a => (PdfVersion::Pdf16, None),
-        Standard::PdfA2b => (PdfVersion::Pdf17, Some(Archival::A2_B)),
-    };
-    let configuration = write::configuration(version, archival)?;
-    let mut warnings = Vec::new();
     // Output: colour conversion to a CMYK destination; PDF/A stays RGB. Into sRGB the export
     // writes RGB only (`rgb_only`), which PDF/X can't be.
     let srgb = crate::srgb_destination(&opts.output);
@@ -407,27 +402,57 @@ fn export_with_form_fields(
         }
         _ => crate::color_out::CmykConverter::with_source(&opts.output, std::sync::Arc::new(cms.clone()))?,
     };
+    if !print_color(doc, opts) {
+        return Ok(ColorOutput { to_cmyk, x1a_process: None, base: krilla::SerializeSettings::default(), cmyk_icc: None });
+    }
+    // An output intent only for PDF/X, as in InDesign; a converting export blends in, and
+    // names as its output intent, the destination.
+    let intent_cms = to_cmyk.as_ref().map_or(cms, |conv| conv.destination());
+    let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(intent_cms, opts.standard.is_pdfx())?;
     let mut x1a_process = None;
-    let (base, cmyk_icc) = if print_color(doc, opts) {
-        // An output intent only for PDF/X, as in InDesign; a converting export blends in, and
-        // names as its output intent, the destination.
-        let intent_cms = to_cmyk.as_ref().map_or(cms, |conv| conv.destination());
-        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(intent_cms, opts.standard.is_pdfx())?;
-        // The profile written then no longer names the space the colours were converted for.
-        let warning = destination_warning(warning, to_cmyk.as_deref());
+    if opts.standard == Standard::PdfX1a {
+        crate::pdfx1a::check_intent(intent_cms, warning.is_some())?;
         // Without an Output conversion only: the converter turns every RGB colour into the
         // destination's CMYK itself, from the same display RGB, intent and black point compensation.
-        if opts.standard == Standard::PdfX1a && to_cmyk.is_none() {
+        if to_cmyk.is_none() {
             let profile = crate::pdfx::output_profile(intent_cms, warning.is_some());
             let colors = intent_cms.settings();
             x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, colors.intent, colors.bpc);
         }
-        warnings.extend(warning);
-        let pdfx_version = (opts.standard == Standard::PdfX4).then(|| "PDF/X-4".to_string());
-        (krilla::SerializeSettings { pdfx_version, ..settings }, Some(icc))
-    } else {
-        (krilla::SerializeSettings::default(), None)
+    }
+    // The profile written then no longer names the space the colours were converted for.
+    warnings.extend(destination_warning(warning, to_cmyk.as_deref()));
+    let pdfx_version = (opts.standard == Standard::PdfX4).then(|| "PDF/X-4".to_string());
+    Ok(ColorOutput { to_cmyk, x1a_process, base: krilla::SerializeSettings { pdfx_version, ..settings }, cmyk_icc: Some(icc) })
+}
+
+/// Refuses what [`export_pdf_with_report`] refuses about the colours of `doc` with `opts`, in the same words, without
+/// exporting.
+pub fn check_colors(doc: &Document, opts: &PdfOptions) -> Result<()> {
+    write::guard(|| color_output(doc, opts, &designcraft_color::cms::for_document(&doc.color_profiles), &mut Vec::new()).map(drop))
+}
+
+/// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
+/// instead when the fields can't be added (the export is redone once without this). The redo
+/// also writes buttons as links, without push-button fields or show/hide groups.
+fn export_with_form_fields(
+    doc: &Document,
+    cache: &Cache,
+    opts: &PdfOptions,
+    cms: &designcraft_color::cms::Cms,
+    hide_field_text: bool,
+) -> Result<ExportReport> {
+    crate::check_compression(&opts.compression)?;
+    let sheets = sheets(doc, opts)?;
+    let (version, archival) = match opts.standard {
+        Standard::None => (PdfVersion::Pdf17, None),
+        // PDF/X-1a starts as the PDF/X-4 print file, then is flattened.
+        Standard::PdfX4 | Standard::PdfX1a => (PdfVersion::Pdf16, None),
+        Standard::PdfA2b => (PdfVersion::Pdf17, Some(Archival::A2_B)),
     };
+    let configuration = write::configuration(version, archival)?;
+    let mut warnings = Vec::new();
+    let ColorOutput { to_cmyk, x1a_process, base, cmyk_icc } = color_output(doc, opts, cms, &mut warnings)?;
     let settings = krilla::SerializeSettings { compress_content_streams: opts.compress, configuration, ..base };
     let title = opts.title.clone().unwrap_or_else(|| doc.title.clone());
     let created = opts.created.or_else(export_time);
@@ -471,7 +496,7 @@ fn export_with_form_fields(
         reverse_cmaps: HashMap::new(),
         used_fonts: HashMap::new(),
         rgb_only: crate::rgb_output(opts),
-        srgb: srgb && crate::rgb_output(opts),
+        srgb: crate::srgb_destination(&opts.output) && crate::rgb_output(opts),
         to_cmyk,
         x1a_process,
         cms: std::sync::Arc::new(cms.clone()),

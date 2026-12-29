@@ -64,7 +64,7 @@ pub use page_images::{RgbPage, rgb_pdf};
 pub(crate) use pipeline::export_pdf_with_cms;
 pub(crate) use pipeline::{MARK_CLEARANCE, MARK_LEN, Sheet, exported_items, mark_start, used_bleed};
 pub use pipeline::{
-    drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
+    check_colors, drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
 };
 pub use walk::drawn_graphics;
 #[cfg(test)]

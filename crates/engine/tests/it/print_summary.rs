@@ -108,6 +108,46 @@ fn the_summary_checks_what_the_pdf_checks() {
     }
 }
 
+/// PDF/X-1a names its CMYK in an ICC v2 profile or by a registered condition. The summary refuses any other CMYK as the job
+/// does, whether it is the document's, the printer profile or the destination of the stored conversion.
+#[test]
+fn the_summary_refuses_the_cmyk_that_pdf_x1a_cannot_name() {
+    use designcraft_color::cms::{COATED_FOGRA39, DocProfile, GENERIC_CMYK};
+    let into = |name: &str| json!({"conversion": "destination", "destination": name});
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 100, "height": 100})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap();
+    for own in [COATED_FOGRA39, GENERIC_CMYK] {
+        s.edit(|d, _| {
+            d.color_profiles.cmyk = Some(DocProfile { name: own.into(), asset: None });
+            Ok(())
+        })
+        .unwrap();
+        for (mut p, cmyk) in [
+            (json!({}), own),
+            (json!({"asBitmap": true, "bitmapResolution": 72}), own),
+            (json!({"colorMode": "gray"}), own),
+            (json!({"colorMode": "cmyk"}), own),
+            (json!({"colorMode": "cmyk", "colorManagement": {"profile": COATED_FOGRA39}}), COATED_FOGRA39),
+            (json!({"colorMode": "cmyk", "colorManagement": {"profile": GENERIC_CMYK}}), GENERIC_CMYK),
+            (json!({"output": into(COATED_FOGRA39)}), COATED_FOGRA39),
+            (json!({"output": into(GENERIC_CMYK)}), GENERIC_CMYK),
+        ] {
+            for standard in ["none", "x4", "x1a"] {
+                p["standard"] = json!(standard);
+                let summary = s.execute("file.printSummary", &p).map(|_| ()).map_err(|e| e.to_string());
+                let mut dry = p.clone();
+                dry["dryRun"] = json!(true);
+                let job = s.execute("file.print", &dry).map(|_| ()).map_err(|e| e.to_string());
+                assert_eq!(summary, job, "{p} in {own}");
+                let refused = standard == "x1a" && cmyk == GENERIC_CMYK;
+                assert_eq!(summary.is_err(), refused, "{p} in {own}: {summary:?}");
+                assert!(summary.err().is_none_or(|why| why.contains(GENERIC_CMYK) && why.contains("ICC v2")), "{p}");
+            }
+        }
+    }
+}
+
 /// A value that is a name says so, so an interface leaves a printer called "None" alone.
 #[test]
 fn names_are_told_from_our_words() {

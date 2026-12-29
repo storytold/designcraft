@@ -13,7 +13,7 @@ use super::color::{ColorMode, ColorPlan, Handling, PageColors, Pictures};
 use super::graphics::{Fonts, SendData};
 use super::{PageOrder, bitmap, build_job, groups, run};
 use crate::cmd::{export, str_param};
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 /// One line: a stable key, its label and its value. Both texts are English, with lengths in the
 /// document's ruler unit; the interface translates them, except a value that is a name.
@@ -112,6 +112,7 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
     // The checks each job's PDF makes, under the id it makes them.
     export::check_pdf_options(s, "file.exportPdf", &applied, page_count)?;
     let flatten = crate::flattener::resolve(s, "file.exportPdf", applied.get("flatten"))?;
+    designcraft_pdf::check_colors(doc, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
     for (_, resolved) in jobs {
         let sheet_opts = PdfOptions { pages: resolved.clone(), spreads: opts.spreads, ..PdfOptions::default() };
         sheets += designcraft_pdf::sheet_spreads(doc, &sheet_opts).len();
