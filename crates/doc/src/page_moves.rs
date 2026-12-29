@@ -88,6 +88,12 @@ pub(crate) fn set_side(p: &mut Page, side: PageSide) {
     p.side = side;
 }
 
+/// Whether the binding decides where the pages of `sp` are: a facing page or pair. A longer spread
+/// is laid out left to right in either binding, and pages without a side stay as they are.
+fn turns_with_binding(sp: &Spread) -> bool {
+    sp.pages.len() <= 2 && sp.pages.iter().all(|p| p.side != PageSide::Single)
+}
+
 /// Store each vertical spread guide of `sp` on the page it lies over.
 fn settle_column_guides(sp: &mut Spread) {
     let mut moves: Vec<(usize, Guide)> = Vec::new();
@@ -325,6 +331,27 @@ impl Document {
             (false, _) => (PageSide::Single, PageSide::Single),
             (true, false) => (PageSide::Left, PageSide::Right),
             (true, true) => (PageSide::Right, PageSide::Left),
+        }
+    }
+
+    /// Bind the document on the other side. The spreads that don't shuffle turn with it, objects and
+    /// guides staying with their pages; the others turn when they regroup.
+    pub fn set_binding(&mut self, right_to_left: bool, owners: &PageOwners) {
+        let was_right_to_left = std::mem::replace(&mut self.settings.right_to_left_binding, right_to_left);
+        self.order_parent_pages();
+        if was_right_to_left == right_to_left {
+            return;
+        }
+        let pair = if right_to_left { (PageSide::Right, PageSide::Left) } else { (PageSide::Left, PageSide::Right) };
+        for sp in self.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && turns_with_binding(sp)) {
+            let sp = Arc::make_mut(sp);
+            if let [page] = sp.pages.as_mut_slice() {
+                set_side(page, page.side.across());
+            } else {
+                let mut lifted = Lifted::default();
+                lifted.take(sp, owners);
+                lifted.put(&mut [sp], pair);
+            }
         }
     }
 

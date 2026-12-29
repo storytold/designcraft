@@ -98,8 +98,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                         unlock_single_pages(d, f);
                     }
                     if let Some(b) = p.get("binding").and_then(Value::as_str) {
-                        d.settings.right_to_left_binding = b == "rightToLeft";
-                        d.order_parent_pages();
+                        d.set_binding(b == "rightToLeft", &owners);
                     }
                     if let Some(b) = bleed {
                         d.settings.bleed = b;
