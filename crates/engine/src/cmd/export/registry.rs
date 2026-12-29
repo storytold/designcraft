@@ -20,6 +20,9 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             output_settings
         ),
+        cmd!(noundo "document.keepPrintSettings", "Keep Print Settings", [], None,
+        "{kind: print, settings?, keep?, clear?: as document.outputSettings takes them} — stores the print settings with the document as a print does: the document is modified, but there is no undo step, and undo and redo leave the settings as they are → {kind, settings: object|null}",
+        has_doc, keep_print_settings),
         cmd!(query "file.pdfPresets", "PDF Presets", [], None,
         "{} → {presets: [{name, settings}]} — the built-in PDF presets in the order Export PDF lists them; file.exportPdf, file.print, book.exportPdf and file.package's pdf take a name as `preset`",
         crate::cmd::always, |_, _| Ok(super::presets::presets_value())),
@@ -75,6 +78,17 @@ pub fn specs() -> Vec<CommandSpec> {
         "{path?, format?: \"txt\"|\"rtf\"|\"tagged\" (Tagged Text; default from the path, else txt), story?, frame?} — the story being edited or of the selected frame → {path, bytes} (no path: {text, bytes})",
         has_story_target, export_text),
     ]
+}
+
+/// `document.keepPrintSettings`.
+fn keep_print_settings(s: &mut Session, p: &Value) -> Result<Value> {
+    let OutputSettingsPlan { kind, current, new } = output_settings_plan(s, p)?;
+    if kind != OutputKind::Print {
+        return Err(bad("document.keepPrintSettings", "`kind`: print"));
+    }
+    let Some(new) = new.filter(|new| *new != current) else { return Ok(output_settings_result(kind, current)) };
+    s.set_output_settings_outside_history(kind, new.clone());
+    Ok(output_settings_result(kind, new))
 }
 
 /// What `document.outputSettings` asks for.

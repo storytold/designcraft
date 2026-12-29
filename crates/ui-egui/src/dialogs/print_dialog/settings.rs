@@ -1,6 +1,6 @@
 //! The document's stored print settings: read when the dialog opens, written by Done and by a
-//! successful Print. They go through `document.outputSettings`, which adds one undo step when they
-//! differ from the stored ones and none when they are the same.
+//! successful Print. Done saves them with `document.outputSettings`, one undo step when they differ from
+//! the stored ones; Print keeps them with `document.keepPrintSettings`, outside the undo history.
 //!
 //! Settings that decide something together are a group ([`GROUPS`]). A group whose result in the draft
 //! is what it was when the dialog opened keeps what the document stores for it, as it is written there,
@@ -17,6 +17,9 @@ use crate::DesignApp;
 use crate::dialogs::Dialog;
 
 pub(super) const COMMAND: &str = "document.outputSettings";
+
+/// What a successful Print stores the settings with: no undo step.
+pub(super) const KEEP: &str = "document.keepPrintSettings";
 
 /// The draft field with the parameters the draft stood for when the dialog opened.
 pub(super) const OPENED: &str = "openedSettings";
@@ -209,14 +212,14 @@ fn same(a: &Value, b: &Value) -> bool {
 /// Keeps the settings of the job `params` of the draft `d` with the document. What is stored for a group
 /// stays, and nothing is added beside it, while the draft gives the group the result it had when the
 /// dialog opened; the other groups are written from `params`. A stored key of no group always stays. The
-/// command gets the draft's settings whole, so whatever the draft can print can be stored.
-pub(super) fn store(app: &mut DesignApp, d: &Dialog, params: &Value) -> Result<Value, String> {
+/// `command`, [`COMMAND`] or [`KEEP`], gets the draft's settings whole, so whatever the draft can print can be stored.
+pub(super) fn store(app: &mut DesignApp, d: &Dialog, params: &Value, command: &str) -> Result<Value, String> {
     let stored = stored(app);
     let (now, opened) = (print_params(d), d.fields.get(OPENED).cloned().unwrap_or_default());
     let stays = |group: &[&str]| group.iter().any(|key| stored.contains_key(*key)) && group.iter().all(|key| same(&opened[*key], &now[*key]));
     let of_groups = GROUPS.iter().copied().filter(|group| stays(group)).flatten().copied();
     let keep: Vec<&str> = of_groups.chain(stored.keys().map(String::as_str).filter(|key| group(key).is_none())).collect();
-    app.run(COMMAND, json!({"kind": OutputKind::Print.id(), "settings": stored_form(params), "keep": keep}))
+    app.run(command, json!({"kind": OutputKind::Print.id(), "settings": stored_form(params), "keep": keep}))
 }
 
 /// The members of `params` a document keeps.

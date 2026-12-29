@@ -1117,19 +1117,35 @@ fn two_printers(_: &str) -> Option<super::super::print_controls::Printers> {
     Some(super::super::print_controls::Printers { names: vec!["Office".into(), "Press".into()], default: Some("Office".into()) })
 }
 
-/// Print opens on the system's default printer, whichever printed last.
+/// A job stores its settings with no undo step, so Undo takes back the edit before it and Redo survives. The next Print
+/// opens on the printer that job went to, whatever another dialog picked without printing.
 #[test]
-fn print_opens_on_the_default_printer() {
+fn a_job_adds_no_undo_step_and_its_printer_is_remembered() {
     let mut app = kit::app(1, false);
     app.print_dialog.spooler = spooler(two_printers);
-    app.ui.dialog = Some(super::draft(&mut app, json!({"printer": "Press"})));
-    let mut h = kit::harness(app);
-    assert_eq!(kit::draft(&h).s("printer"), "Press");
-    finish(h.state_mut(), Ok(sent(&json!({"printer": "Press"})))).unwrap();
-    kit::steps(&mut h, 2);
-    crate::dialogs::open_print(h.state_mut());
-    kit::steps(&mut h, 3);
-    assert_eq!(kit::draft(&h).s("printer"), "Office");
+    // As Done saves them: an undo step of its own.
+    app.run("document.outputSettings", json!({"kind": "print", "settings": {"copies": 2}})).unwrap();
+    app.run("layout.pages.insert", json!({})).unwrap();
+    app.run("layout.pages.insert", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    let pages = |app: &DesignApp| app.session.active().unwrap().doc.page_count();
+    let before = pages(&app);
+    app.ui.dialog = Some(super::draft(&mut app, json!({"printer": "Press", "copies": 3})));
+    finish(&mut app, Ok(sent(&json!({"printer": "Press"})))).unwrap();
+    assert!(app.session.active().unwrap().is_dirty());
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!((pages(&app), &stored(&mut app)["copies"]), (before + 1, &json!(3)));
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((pages(&app), &stored(&mut app)["copies"]), (before - 1, &json!(3)));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(stored(&mut app), Value::Null, "undoing Done still takes its settings back");
+
+    // Picked and not printed to.
+    app.ui.dialog = Some(super::draft(&mut app, json!({"printer": "Office"})));
+    app.ui.dialog = None;
+    let d = super::draft(&mut app, json!({}));
+    assert_eq!(d.s("printer"), "Press");
 }
 
 /// Any change of the draft takes a refusal away, another printer as much as a setting, and it doesn't come back.
@@ -1177,9 +1193,10 @@ fn a_failed_lookup_changes_nothing() {
     assert_eq!(d.s("printer"), "Office");
     assert!(d.s(NOTICE).contains("Press") && !d.fields.contains_key("driverOptions"), "{}", d.s(NOTICE));
 
-    // Picked for the job, a printer the first list lacks stays; none picked is the default.
+    // Picked for the job, a printer the first list lacks stays; the one used last gives way to the default.
     for (given, expected) in [(json!({"printer": "Hidden"}), "Hidden"), (json!({}), "Office")] {
         let mut app = kit::app(1, false);
+        app.ui.print_printer = "Gone".into();
         app.print_dialog.spooler = spooler(two_printers);
         app.ui.dialog = Some(super::draft(&mut app, given));
         let h = kit::harness(app);
@@ -1187,19 +1204,16 @@ fn a_failed_lookup_changes_nothing() {
     }
 }
 
-/// A printer named before the list comes stays when the list lacks it, and so does the system's default queue, which the
-/// draft has already. Null leaves the printer or the paper out, and is never a name.
+/// Naming the printer the draft has is a choice of it too: it stays when the list, which comes later, lacks it. Null leaves
+/// the printer or the paper out, and is never a name.
 #[test]
 fn a_printer_named_again_is_chosen_and_null_is_none() {
-    let named = |name: &str| {
-        let mut app = kit::app(1, false);
-        app.print_dialog.spooler = spooler(two_printers);
-        crate::dialogs::open_print(&mut app);
-        set(&mut app, "printer", json!(name));
-        kit::harness(app)
-    };
-    assert_eq!(kit::draft(&named("")).s("printer"), "");
-    let mut h = named("Hidden");
+    let mut app = kit::app(1, false);
+    app.ui.print_printer = "Hidden".into();
+    app.print_dialog.spooler = spooler(two_printers);
+    crate::dialogs::open_print(&mut app);
+    set(&mut app, "printer", json!("Hidden"));
+    let mut h = kit::harness(app);
     assert_eq!(kit::draft(&h).s("printer"), "Hidden");
 
     set(h.state_mut(), "media", Value::Null);
@@ -1211,6 +1225,7 @@ fn a_printer_named_again_is_chosen_and_null_is_none() {
 
     let given = json!({"printer": null, "media": null, "copies": null});
     let app = h.state_mut();
+    app.ui.print_printer = String::new();
     let draft = super::draft(app, given);
     app.ui.dialog = Some(draft);
     kit::steps(&mut h, 2);

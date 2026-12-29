@@ -40,8 +40,8 @@ const CARRIED: &str = "carriedSettings";
 /// The document the draft belongs to: see [`document`].
 const DOCUMENT: &str = "doc";
 
-/// Whether the printer was picked for this job; otherwise it is the system's default, once the spooler has said which
-/// that is.
+/// Whether the printer was picked for this job; otherwise it is the one used last, or none yet, and gives way to the
+/// system's default when the spooler doesn't list it.
 const PRINTER_CHOSEN: &str = "printerChosen";
 
 /// The draft's own notes. The control channel reads them and is refused when it sets one: see
@@ -165,13 +165,15 @@ pub(super) fn defaults() -> Value {
     })
 }
 
-/// A draft for the active document: its stored print settings over the defaults, on the system's default
-/// printer and the section used last, with the fields `given` over that; null is a field left out. Every way of
+/// A draft for the active document: its stored print settings over the defaults, on the printer and
+/// the section used last, with the fields `given` over that; null is a field left out. Every way of
 /// opening the dialog makes its draft here.
 pub(crate) fn draft(app: &mut DesignApp, given: Value) -> Dialog {
     let mut d = Dialog::new(ID, json!({}));
     d.unit = super::doc_unit(app);
     d.fields.insert(DOCUMENT.into(), crate::object_style_dialog::document_key(app));
+    // The printer's name is checked once the spooler has listed its queues.
+    d.fields.insert("printer".into(), json!(app.ui.print_printer));
     settings::recall(app, &mut d);
     if let Some(spec) = section(&app.ui.print_section).filter(|spec| (spec.shown)(app, &d)) {
         d.fields.insert("section".into(), json!(spec.id));
@@ -409,7 +411,7 @@ pub(super) fn plain(why: &str) -> &str {
 /// The checks of the job's PDF name Export PDF as the command. `None` when it names none.
 fn named_section(why: &str) -> Option<&'static SectionSpec> {
     let mut quoted = why.split('`').skip(1).step_by(2);
-    let key = quoted.find(|name| !["file.print", "file.exportPdf", settings::COMMAND].contains(name))?.split('.').next()?;
+    let key = quoted.find(|name| !["file.print", "file.exportPdf", settings::COMMAND, settings::KEEP].contains(name))?.split('.').next()?;
     PRINT_SECTIONS.iter().find(|spec| spec.keys.contains(&key))
 }
 
@@ -426,7 +428,7 @@ pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Strin
     }
     let params = job_params(app, &d);
     if save {
-        return match settings::store(app, &d, &params) {
+        return match settings::store(app, &d, &params, settings::COMMAND) {
             Ok(stored) => {
                 app.status(crate::i18n::tr(&app.ui.language, "Print settings saved with the document").to_owned());
                 Ok(stored)
@@ -464,13 +466,15 @@ fn finish(app: &mut DesignApp, d: Dialog, params: &Value, result: Result<Value, 
         Ok(r) => r,
         Err(why) => return refuse(app, d, named_section(&why), why),
     };
+    // The printer of this job is the one Print opens on next; none named is the system's default queue.
+    app.ui.print_printer = params["printer"].as_str().unwrap_or_default().to_owned();
     // What only follows from the settings is the same at every print: the Summary has what can be told without making the
     // pages, and the result has all of it.
     let of_settings = r["settingWarnings"].as_array().map_or(&[][..], Vec::as_slice);
     let warnings = r["warnings"].as_array().into_iter().flatten().filter(|warning| !of_settings.contains(warning));
     let mut notes: Vec<String> = warnings.filter_map(Value::as_str).map(str::to_owned).collect();
     // The job is on its way: what couldn't be kept is said beside it.
-    notes.extend(settings::store(app, &d, params).err().map(|why| plain(&why).to_owned()));
+    notes.extend(settings::store(app, &d, params, settings::KEEP).err().map(|why| plain(&why).to_owned()));
     let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
     let said = crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
         .replace("{count}", &r["pages"].to_string())
