@@ -1,7 +1,7 @@
 //! The Print dialog, driven as a user drives it.
 
 use super::super::table_layout_kit as kit;
-use super::{print_params, print_seed, settings::stored_form};
+use super::{host::NOTICE, print_params, print_seed, settings::stored_form};
 use crate::DesignApp;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -110,7 +110,7 @@ fn print_edits_the_draft_and_shows_a_refusal() {
     }
     h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("status".into(), json!("No printer is available"));
     kit::steps(&mut h, 3);
-    assert!(says(&h, "No printer is available"));
+    assert!(says(&h, "Error: No printer is available"));
     kit::click(&mut h, BUTTON, "Cancel", 0);
     assert!(h.state().ui.dialog.is_none());
 }
@@ -373,7 +373,7 @@ fn a_refused_print_shows_its_section_until_an_edit() {
     let why = "Enter the mark weight as a measure.";
     assert_eq!(kit::draft(&h).s("section"), "marksAndBleed");
     assert!(kit::shows(&h, "Crop Marks"), "its rows show");
-    assert!(says(&h, why));
+    assert!(says(&h, &format!("Error: {why}")), "color is not the only sign");
     kit::click(&mut h, CHECK, "Crop Marks", 0);
     assert!(!says(&h, why), "an edit takes it away");
     assert!(stored(h.state_mut()).is_null());
@@ -395,7 +395,10 @@ fn a_stored_value_this_build_refuses_is_left_out() {
     crate::dialogs::open_print(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();
     assert_eq!((d.s("copies"), d.s("duplex")), ("4".to_owned(), "default".to_owned()));
-    assert!(d.s("status").contains("sideways"), "{}", d.s("status"));
+    let said = d.s(NOTICE);
+    assert!(said.contains("`duplex` (unknown `duplex` `sideways`"), "the reason alone, without the command's name: {said}");
+    let h = kit::harness(app);
+    assert!(says(&h, &said) && !says(&h, "Error:"), "it is no refusal");
 }
 
 /// The Summary follows the other sections while the dialog is open.
@@ -447,7 +450,7 @@ fn a_printer_profile_goes_with_its_color_mode() {
     crate::dialogs::open_print(h.state_mut());
     kit::steps(&mut h, 3);
     let d = kit::draft(&h);
-    assert!(d.s("status").is_empty(), "every stored colour is used: {}", d.s("status"));
+    assert!(d.s(NOTICE).is_empty(), "every stored colour is used: {}", d.s(NOTICE));
     assert_eq!((d.s("colorMode"), d.s("printerProfile"), d.b("preserveCmyk")), ("cmyk".to_owned(), press.to_owned(), true));
 
     // With the printer converting, the profile stays in its field but not in the job.
@@ -475,7 +478,7 @@ fn old_gray_opens_and_a_ruled_out_mode_is_refused() {
     assert!(crate::dialogs::confirm(&mut app).is_err());
     let d = app.ui.dialog.as_mut().expect("the dialog stays open");
     assert_eq!(d.s("section"), "output");
-    assert!(d.s("status").contains("PDF/X"), "{}", d.s("status"));
+    assert!(d.s("status").contains("PDF/X") && !d.s("status").contains("invalid parameters"), "{}", d.s("status"));
     d.fields.insert("standard".into(), json!("none"));
     d.fields.insert("save".into(), json!(true));
     crate::dialogs::confirm(&mut app).unwrap();
@@ -700,9 +703,9 @@ fn a_refused_stored_value_survives_save() {
         let mut app = kit::app(1, false);
         store_unchecked(&mut app, &lost);
         crate::dialogs::open_print(&mut app);
-        let status = app.ui.dialog.as_ref().unwrap().s("status");
+        let notice = app.ui.dialog.as_ref().unwrap().s(NOTICE);
         for key in ["duplex", "fromLater", "colorManagement"] {
-            assert!(status.contains(key), "{key} is named: {status}");
+            assert!(notice.contains(key), "{key} is named: {notice}");
         }
         set(&mut app, "copies", json!(5));
         if print {
@@ -914,7 +917,7 @@ fn save_writes_the_groups_that_changed_and_no_others() {
                         .collect::<serde_json::Map<_, _>>()
                 };
                 let opened = app.ui.dialog.as_ref().unwrap().clone();
-                let said = opened.s("status");
+                let said = opened.s(NOTICE);
                 for key in settings.as_object().unwrap().keys() {
                     assert_eq!(said.contains(&format!("`{key}` (")), named.contains(&key.as_str()), "{context}: `{key}` in {said}");
                 }
@@ -967,8 +970,8 @@ fn a_kept_partner_does_not_come_alive() {
         let mut app = kit::app(3, false);
         store_unchecked(&mut app, &settings);
         crate::dialogs::open_print(&mut app);
-        let status = app.ui.dialog.as_ref().unwrap().s("status");
-        assert!(status.contains(&format!("`{named}` (contradicts")), "{status}");
+        let notice = app.ui.dialog.as_ref().unwrap().s(NOTICE);
+        assert!(notice.contains(&format!("`{named}` (contradicts")), "{notice}");
         set(&mut app, field, value);
         assert_eq!(print_params(app.ui.dialog.as_ref().unwrap())[named].as_str().unwrap_or_default(), partner);
         save(&mut app).unwrap();
@@ -990,7 +993,7 @@ fn a_setting_that_says_nothing_is_not_reported() {
         let mut app = kit::app(1, false);
         store_unchecked(&mut app, &settings);
         crate::dialogs::open_print(&mut app);
-        assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "", "{settings}");
+        assert_eq!(app.ui.dialog.as_ref().unwrap().s(NOTICE), "", "{settings}");
     }
 }
 
@@ -1005,7 +1008,7 @@ fn settings_understood_in_part_stay_until_their_control_changes() {
     crate::dialogs::open_print(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();
     for key in ["marks", "bleed", "pageNumbering", "printer"] {
-        assert!(d.s("status").contains(key), "{key} is named: {}", d.s("status"));
+        assert!(d.s(NOTICE).contains(key), "{key} is named: {}", d.s(NOTICE));
     }
     assert_eq!((d.b("marksCrop"), d.b("bleed")), (true, false));
     // With the printers there, the draft has a printer of its own.
@@ -1160,7 +1163,7 @@ fn a_failed_lookup_changes_nothing() {
     kit::steps(&mut h, 2);
     let d = kit::draft(&h);
     assert_eq!(d.s("printer"), "Office");
-    assert!(d.s("status").contains("Press") && !d.fields.contains_key("driverOptions"), "{}", d.s("status"));
+    assert!(d.s(NOTICE).contains("Press") && !d.fields.contains_key("driverOptions"), "{}", d.s(NOTICE));
 
     // Picked for the job, a printer the first list lacks stays; none picked is the default.
     for (given, expected) in [(json!({"printer": "Hidden"}), "Hidden"), (json!({}), "Office")] {
@@ -1220,7 +1223,7 @@ fn a_paper_the_queue_lacks_is_dropped_and_said() {
     kit::steps(&mut h, 2);
     let d = kit::draft(&h);
     assert_eq!(d.s("media"), "");
-    assert!(d.s("status").contains("A4"), "{}", d.s("status"));
+    assert!(d.s(NOTICE).contains("A4"), "{}", d.s(NOTICE));
 }
 
 /// A layout the document no longer has is refused on General, whatever its name reads like, and has a tick to take away.

@@ -26,6 +26,8 @@ use crate::dialogs::print_controls::{Printers, Spooler};
 pub(crate) struct Runtime {
     dialogs: DialogHost,
     pub(in crate::dialogs) spooler: Spooler,
+    /// The [`NOTICE`] said last.
+    noticed: String,
 }
 
 impl Runtime {
@@ -37,12 +39,17 @@ impl Runtime {
     fn close(&mut self, ctx: &egui::Context) {
         self.dialogs.cancel::<HostedPrint>(ctx);
         let _ = self.dialogs.take::<HostedPrint>();
+        self.noticed.clear();
     }
 }
 
+/// The draft's field for what the dialog has to say that is no refusal, in the interface language. An edit takes it away.
+pub(super) const NOTICE: &str = "notice";
+
 /// Draft fields that no row has under their own name: the hosted dialog gets the others. The printer options' rows have
 /// one key each ([`advanced::row_key`]).
-const OWN_FIELDS: [&str; 12] = [
+const OWN_FIELDS: [&str; 13] = [
+    NOTICE,
     "driverOptions",
     "printers",
     "defaultPrinter",
@@ -74,9 +81,16 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
     settle(&lang, &mut d, ctx, &host.spooler);
-    let status = tr(&d.s("status"));
+    let status = shown_error(&lang, &d.s("status"));
     if std::mem::take(&mut d.announce_status) && !status.is_empty() {
         announce(ctx, status.clone(), Politeness::Polite);
+    }
+    let notice = d.s(NOTICE);
+    if notice != host.noticed {
+        if !notice.is_empty() {
+            announce(ctx, notice.clone(), Politeness::Polite);
+        }
+        host.noticed.clone_from(&notice);
     }
 
     let specs: Vec<&'static SectionSpec> = PRINT_SECTIONS.iter().filter(|spec| (spec.shown)(app, &d)).collect();
@@ -119,12 +133,15 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         header.push(Param::content_line("noPrinters", tr("No printers found. The job goes to the system default queue.")));
     }
     if let Err(why) = same_document(app, &d)
-        && tr(&why) != status
+        && shown_error(&lang, &why) != status
     {
         header.push(notice_row("documentChanged", tr(&why)));
     }
     if !status.is_empty() && !in_notice {
         header.push(notice_row("status", status));
+    }
+    if !notice.is_empty() {
+        header.push(Param::content_line(NOTICE, notice));
     }
     // The header is set only while building, so the dialog is taken out and put back.
     let idle = HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
@@ -213,7 +230,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     if answer.is_some() {
         let result = crate::dialogs::confirm(app);
         match (result, app.ui.dialog.as_ref().is_some_and(|d| d.id == ID)) {
-            (Err(why), true) => hosted.answer_ok(Err(tr(&why).into())),
+            (Err(why), true) => hosted.answer_ok(Err(shown_error(&lang, &why).into())),
             // Finished, or another dialog asks something first; the draft it holds opens a new one.
             _ => host.close(ctx),
         }
@@ -248,6 +265,11 @@ fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
             say(d, crate::i18n::tr(lang, "The printer doesn't offer the paper {name}, so it uses its default paper").replace("{name}", &paper));
         }
     }
+}
+
+/// `why`, a refusal or a failure, as the dialog shows it; empty without one.
+fn shown_error(lang: &str, why: &str) -> String {
+    if why.is_empty() { String::new() } else { format!("{} {}", crate::i18n::tr(lang, "Error:"), crate::i18n::tr(lang, why)) }
 }
 
 /// What the dialog says when the printers could not be read, an i18n key.

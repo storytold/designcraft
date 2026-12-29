@@ -220,14 +220,13 @@ fn same_document(app: &DesignApp, d: &Dialog) -> Result<(), String> {
 pub(super) fn edited(d: &mut Dialog) {
     d.fields.remove("status");
     d.fields.remove("statusSection");
+    d.fields.remove(host::NOTICE);
     d.announce_status = false;
 }
 
-/// Shows `text` above the sections until the next change, and announces it.
+/// Shows `text`, which is no refusal, above the sections until the next change; the window reads it out.
 fn say(d: &mut Dialog, text: String) {
-    d.fields.remove("statusSection");
-    d.fields.insert("status".into(), json!(text));
-    d.announce_status = true;
+    d.fields.insert(host::NOTICE.into(), json!(text));
 }
 
 /// Whether the printer `name` is among the draft's printers.
@@ -336,10 +335,16 @@ fn refuse(app: &mut DesignApp, mut d: Dialog, spec: Option<&SectionSpec>, why: S
             d.fields.remove("statusSection");
         }
     }
+    let why = plain(&why).to_owned();
     d.fields.insert("status".into(), json!(why));
     d.announce_status = true;
     app.ui.dialog = Some(d);
     Err(why)
+}
+
+/// The refusal `why` of a command without the words that name the command.
+fn plain(why: &str) -> &str {
+    why.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(why, |(_, message)| message)
 }
 
 /// The section whose parameter, or a member of it, the refusal `why` is about: after the command's own
@@ -402,7 +407,8 @@ fn finish(app: &mut DesignApp, d: Dialog, params: &Value, result: Result<Value, 
         Ok(r) => r,
         Err(why) => return refuse(app, d, named_section(&why), why),
     };
-    // What only follows from the settings is in the Summary, before the job.
+    // What only follows from the settings is the same at every print: the Summary has what can be told without making the
+    // pages, and the result has all of it.
     let of_settings = r["settingWarnings"].as_array().map_or(&[][..], Vec::as_slice);
     let warnings = r["warnings"].as_array().into_iter().flatten().filter(|warning| !of_settings.contains(warning));
     let mut notes: Vec<String> = warnings.filter_map(Value::as_str).map(str::to_owned).collect();

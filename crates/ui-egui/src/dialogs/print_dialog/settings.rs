@@ -12,7 +12,7 @@ use designcraft_engine::Session;
 use designcraft_engine::cmd::{UnknownOutputSetting, output_settings_from_params, print_stored_keys};
 use serde_json::{Map, Value, json};
 
-use super::{print_params, print_seed};
+use super::{plain, print_params, print_seed};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 
@@ -125,7 +125,7 @@ fn usable(
             one.insert(key.clone(), value.clone());
             match output_settings_from_params(s, OutputKind::Print, "file.print", &Value::Object(one), UnknownOutputSetting::Refuse) {
                 Ok(valid) => usable.extend(valid.0.into_iter().filter(|(member, _)| member == key)),
-                Err(e) => refused.push((key.clone(), format!("`{key}` ({e})"))),
+                Err(e) => refused.push((key.clone(), format!("`{key}` ({})", plain(&e.to_string())))),
             }
         }
     }

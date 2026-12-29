@@ -1075,7 +1075,7 @@ mod tests {
         let mut h = kit::harness(app);
         kit::steps(&mut h, 2);
         assert_eq!(kit::draft(&h).s("status"), english, "the status stays English");
-        assert!(h.query_by_label(german).is_some(), "the status line is German");
+        assert!(h.query_all_by_label_contains(german).next().is_some(), "the status line is German");
     }
 
     /// Find/Change keeps its count messages in English and shows them in the interface language.
