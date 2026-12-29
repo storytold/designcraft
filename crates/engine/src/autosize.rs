@@ -22,7 +22,7 @@ pub const REFERENCES: [&str; 9] =
 /// Largest side an auto-sized frame grows to (points).
 pub const MAX_SIDE: f64 = 10_000.0;
 /// Size differences below this are not worth a resize (points).
-const EPS: f64 = 0.01;
+pub(crate) const EPS: f64 = 0.01;
 /// Bisection steps for multi-column and proportional fitting.
 const STEPS: usize = 24;
 

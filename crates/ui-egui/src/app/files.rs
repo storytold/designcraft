@@ -989,7 +989,10 @@ impl DesignApp {
         if progress["checking"].as_bool() == Some(true) || self.waiting_save.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
         }
-        let now = self.waiting_save.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        // Escape answers an open question about a hidden spread first.
+        let now = self.waiting_save.is_some()
+            && !self.hidden_spreads.alert_open()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         self.run_waiting_save(now);
     }
 
@@ -1013,6 +1016,11 @@ impl DesignApp {
             return;
         }
         let Some(waiting) = self.waiting_save.take() else { return };
+        canvas::hidden::unattended(self, |app| app.carry_out_save(waiting));
+    }
+
+    fn carry_out_save(&mut self, waiting: crate::WaitingSave) {
+        let uid = waiting.uid;
         let active = self.session.active().map(|d| d.uid);
         let index_of = |app: &Self, uid: u64| app.session.documents().iter().position(|d| d.uid == uid);
         if active != Some(uid)

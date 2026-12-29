@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, cmd, has_doc, ok, str_param};
 use crate::{Result, Session};
 
+pub(crate) mod adjust;
 mod layers;
 mod margins;
 mod other_document;
@@ -14,7 +15,7 @@ mod parents;
 mod registry;
 mod sections;
 
-pub(crate) use pages::resize_pages;
+pub(crate) use pages::{resize_pages, resize_pages_owned};
 pub use sections::chapter_numbering;
 
 pub fn specs() -> Vec<CommandSpec> {
