@@ -138,6 +138,7 @@ impl DesignApp {
             screen_pick: Default::default(),
             split: false,
             second_window: false,
+            detached: None,
             second_window_place: SecondWindowPlace::default(),
             pane: 0,
             focus_pane: 0,
@@ -427,12 +428,121 @@ impl DesignApp {
                 panel_docking::show(self, ui);
             }
         });
-        // New Window: pane 1 in a window of its own.
-        if !self.second_window {
+        // A detached document closed elsewhere (File › Close) returns the second window to the view
+        // of the active document.
+        if let Some(uid) = self.detached
+            && !self.session.documents().iter().any(|d| d.uid == uid)
+        {
+            self.end_second_ime_viewport();
+            self.detached = None;
+        }
+        // New Window: pane 1 in a window of its own, or the detached document in it.
+        if !self.second_window && self.detached.is_none() {
             // Nothing of it is open: the next New Window is placed from where its parent and its display are then.
             self.second_window_place.closed();
         }
-        if self.second_window
+        let detached = self.detached.and_then(|uid| {
+            let doc = self.session.documents().iter().find(|d| d.uid == uid)?;
+            Some((uid, doc.title()))
+        });
+        if !presenting && let Some((uid, title)) = detached {
+            let fill = t.pasteboard;
+            let band_fill = t.tab_strip;
+            let rule = t.border;
+            let ctx = ui.ctx().clone();
+            // The root viewport's own facts: the parent window in monitor space, the decoration around its content, and
+            // the size of the monitor it is on. They are read to place the window once, when it opens; every pass after
+            // that builds the same viewport, so dragging either window to another display, or plugging one in, cannot
+            // resize or move the window.
+            let (parent, frame, monitor) = ctx.input(|i| {
+                let v = i.viewport();
+                let frame = match (v.outer_rect, v.inner_rect) {
+                    (Some(outer), Some(inner)) => (outer.size() - inner.size()).max(egui::Vec2::ZERO),
+                    _ => egui::Vec2::ZERO,
+                };
+                (v.outer_rect, frame.max(least_frame()), v.monitor_size)
+            });
+            let second = second_window_builder(title, self.second_window_place.opening(parent, frame, monitor, edge_room()));
+            ctx.show_viewport_immediate(second_window_viewport(), second, |ui, class| {
+                let Some(index) = self.session.documents().iter().position(|d| d.uid == uid) else {
+                    self.end_second_ime_viewport();
+                    self.detached = None;
+                    return;
+                };
+                let Some((title, dirty)) = self.session.documents().get(index).map(|d| (d.title(), d.is_dirty())) else {
+                    self.end_second_ime_viewport();
+                    self.detached = None;
+                    return;
+                };
+                let lang = self.ui.language.clone();
+                let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+                let mut events = Vec::new();
+                let band = egui::Panel::top("detached_tab_band").frame(egui::Frame::NONE.fill(band_fill)).resizable(false).show(ui, |ui| {
+                    let tab = craft_ui_widgets::tabs::DocumentTab::new(uid, crate::rtl::isolate(&title))
+                        .modified(dirty)
+                        .close_label(format!("{} {title}", tr("Close")));
+                    let tabs = [tab];
+                    let strip = craft_ui_widgets::tabs::DocumentTabs::new(tr("Documents"), &tabs).selected(uid).reorderable(true).tear_off(true);
+                    strip.show(ui).events
+                });
+                // The rule along the band's bottom edge, as the main strip has it.
+                ui.painter().line_segment([band.response.rect.left_bottom(), band.response.rect.right_bottom()], egui::Stroke::new(1.0, rule));
+                events.extend(band.inner);
+                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| {
+                    let previous = self.session.swap_active(Some(index));
+                    self.switch_pane(1);
+                    if self.view().is_none() {
+                        self.switch_pane(0);
+                        let v = self.view().copied();
+                        self.switch_pane(1);
+                        if let (Some(mut v), Some(m)) = (v, self.view_mut()) {
+                            v.fitted = false;
+                            *m = v;
+                        }
+                    }
+                    if ui.input(|i| i.pointer.any_pressed() || i.viewport().focused == Some(true)) {
+                        self.focus_pane = 1;
+                    }
+                    canvas::show(self, ui);
+                    let count = self.session.documents().len();
+                    let restore = match previous {
+                        Some(i) if count > 0 => Some(i.min(count - 1)),
+                        _ => None,
+                    };
+                    self.session.swap_active(restore);
+                });
+                // The window's own pass ends here: with nothing else focused in it, its canvas takes the keyboard
+                // (Escape, Tab and the clipboard reach it), as the main window's does at the end of its pass. An
+                // embedded viewport draws in the main window's pass, which takes the target there.
+                if class != egui::ViewportClass::EmbeddedWindow {
+                    canvas::take_key_focus(self, ui.ctx());
+                }
+                for event in events {
+                    match event {
+                        craft_ui_widgets::tabs::DocumentTabsEvent::CloseRequested(tab_uid) if tab_uid == uid => {
+                            crate::menus::close_document(self, Some(index));
+                        }
+                        craft_ui_widgets::tabs::DocumentTabsEvent::TornOff { .. } => {
+                            if let Err(e) = self.run("window.attachDocument", json!({})) {
+                                self.status(e);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // Closing the detached document's window returns it to the main window's tabs; it does not close the
+                // document.
+                if ui.input(|i| i.viewport().close_requested()) && self.detached == Some(uid) {
+                    self.end_second_ime_viewport();
+                    self.detached = None;
+                    if let Some(i) = self.session.documents().iter().position(|d| d.uid == uid) {
+                        self.session.set_active(i);
+                    }
+                    self.focus_pane = 0;
+                }
+            });
+            self.switch_pane(0);
+        } else if self.second_window
             && !presenting
             && let Some(title) = self.session.active().map(|d| format!("{} — 2", d.doc.title))
         {
@@ -481,7 +591,7 @@ impl DesignApp {
                 }
             });
             self.switch_pane(self.focus_pane);
-        } else if self.second_window {
+        } else if self.second_window || self.detached.is_some() {
             // The child viewport does not run this pass (Presentation, or no document for its
             // title): its pass counter stops advancing, so treat it as gone and let the tracker
             // start a fresh context when the window is shown again.

@@ -4,7 +4,7 @@ use super::open::{file_open, file_open_bytes, file_open_recent, has_recent, rece
 use super::place::{file_place, place_contact_sheet, place_cycle, place_drop, place_grid, place_load, place_skip, read_source};
 use super::save::{FolderAccess, can_revert, file_revert, file_save, file_save_a_copy, recovery_dir};
 use super::snippets::{snippet_export, snippet_place};
-use super::{CommandSpec, NewDocument, PRESETS, Value, always, bad, cmd, has_doc, json, ok, str_param};
+use super::{CommandSpec, NewDocument, PRESETS, Value, always, any_document, bad, cmd, has_doc, json, ok, str_param};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -113,6 +113,25 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.activate", "Activate Document", [], None, "{index}", has_doc, |s, p| {
             s.set_active(p.get("index").and_then(Value::as_u64).unwrap_or(0) as usize);
             ok()
+        }),
+        cmd!(noundo "file.reorder", "Reorder Documents", [], None,
+        "{order: [uid, …]} — the open documents' uids in their new tab order (a permutation of the open documents; the active document stays active). Unknown, repeated or missing uids are refused and nothing changes → {active: active document index or null, order: [uid]}",
+        any_document, |s, p| {
+            let Some(order) = p.get("order").and_then(Value::as_array) else {
+                return Err(bad("file.reorder", "`order` must be a list of the open documents' uids"));
+            };
+            let mut uids = Vec::with_capacity(order.len());
+            for v in order {
+                let Some(uid) = v.as_u64() else {
+                    return Err(bad("file.reorder", "`order` must list document uids as numbers"));
+                };
+                uids.push(uid);
+            }
+            s.reorder_documents(&uids)?;
+            Ok(json!({
+                "active": s.active_index(),
+                "order": s.documents().iter().map(|d| d.uid).collect::<Vec<_>>(),
+            }))
         }),
         cmd!(query "snippet.export", "Export Selection as Snippet", ["File", "Export"], None,
             "{path?} — the selected items (with their stories, styles and images) as a .designcraft snippet; no path: {base64}", crate::cmd::has_selection, snippet_export),

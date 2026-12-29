@@ -366,6 +366,15 @@ pub fn run_ui(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, 
 }
 
 fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    // A detached document belongs to the second window: activating it leaves the main window's
+    // active document alone.
+    if id == "file.activate"
+        && let Some(index) = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
+        && let Some(uid) = app.session.documents().get(index).map(|d| d.uid)
+        && app.detached == Some(uid)
+    {
+        return Some(Ok(json!({"active": app.session.active_index(), "detached": true})));
+    }
     if id == "app.agentSettings" {
         return Some(agent_settings(app, p));
     }
@@ -389,6 +398,81 @@ fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
 fn flag(b: &mut bool) -> Result<Value, String> {
     *b = !*b;
     Ok(json!(*b))
+}
+
+/// Return the document detached in the second window to the main window's tab strip. When no
+/// document was active in the main window, the returned document becomes active so its tab and
+/// canvas are shown again.
+fn reattach_detached(app: &mut DesignApp) {
+    let Some(uid) = app.detached.take() else { return };
+    app.end_second_ime_viewport();
+    if app.session.active().is_none()
+        && let Some(i) = app.session.documents().iter().position(|d| d.uid == uid)
+    {
+        app.session.set_active(i);
+    }
+}
+
+/// `window.detachDocument`: host the document named by `uid` or `index` (default: the active
+/// one) in the second window. The document stays open; when it was the main window's active
+/// document, the next tab (else the previous) takes the active place, and none if none remain.
+fn detach_document(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let index = {
+        let docs = app.session.documents();
+        match (p.get("uid").and_then(Value::as_u64), p.get("index").and_then(Value::as_u64)) {
+            (Some(uid), _) => docs.iter().position(|d| d.uid == uid),
+            (None, Some(i)) => usize::try_from(i).ok().filter(|&i| i < docs.len()),
+            (None, None) => app.session.active_index(),
+        }
+    };
+    let Some(index) = index else {
+        let given = p.get("uid").is_some_and(|v| !v.is_null()) || p.get("index").is_some_and(|v| !v.is_null());
+        return Err(if given {
+            "window.detachDocument: no open document matches".into()
+        } else {
+            "window.detachDocument: no document is active".into()
+        });
+    };
+    let Some(uid) = app.session.documents().get(index).map(|d| d.uid) else {
+        return Err("window.detachDocument: no open document matches".into());
+    };
+    if app.second_window {
+        app.end_second_ime_viewport();
+        app.second_window = false;
+        app.switch_pane(0);
+        app.focus_pane = 0;
+    }
+    if app.split {
+        app.split = false;
+        app.switch_pane(0);
+        app.focus_pane = 0;
+    }
+    if app.home_over == Some(uid) {
+        app.home_over = None;
+    }
+    app.detached = Some(uid);
+    if app.session.active_index() == Some(index) {
+        let count = app.session.documents().len();
+        if count <= 1 {
+            app.session.clear_active();
+        } else {
+            let next = if index + 1 < count { index + 1 } else { index - 1 };
+            app.session.set_active(next);
+        }
+    }
+    Ok(json!(true))
+}
+
+/// `window.attachDocument`: return the detached document to the main window's tabs and make it
+/// active; false when none was detached or it no longer exists.
+fn attach_document(app: &mut DesignApp) -> Result<Value, String> {
+    let Some(uid) = app.detached.take() else { return Ok(json!(false)) };
+    app.end_second_ime_viewport();
+    let Some(index) = app.session.documents().iter().position(|d| d.uid == uid) else {
+        return Ok(json!(false));
+    };
+    app.session.set_active(index);
+    Ok(json!(true))
 }
 
 /// One slice of the UI commands: `None` if `id` isn't one of them.
@@ -1222,10 +1306,17 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(json!(app.ui.hidden_panels))
         }
         "window.nextDocument" | "window.previousDocument" => {
-            let n = app.session.documents().len();
-            if n > 1 {
-                let cur = app.session.active_index().unwrap_or(0);
-                let next = if id == "window.nextDocument" { (cur + 1) % n } else { (cur + n - 1) % n };
+            let visible: Vec<usize> =
+                app.session.documents().iter().enumerate().filter(|(_, d)| Some(d.uid) != app.detached).map(|(i, _)| i).collect();
+            if visible.len() > 1 {
+                let cur = app.session.active_index();
+                let at = cur.and_then(|c| visible.iter().position(|&i| i == c));
+                let next = match at {
+                    Some(at) if id == "window.nextDocument" => visible[(at + 1) % visible.len()],
+                    Some(at) => visible[(at + visible.len() - 1) % visible.len()],
+                    None if id == "window.nextDocument" => visible[0],
+                    None => visible[visible.len() - 1],
+                };
                 app.session.set_active(next);
                 crate::canvas::apply_view_shifts(app);
             }
@@ -1601,6 +1692,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             let on = p.get("on").and_then(Value::as_bool).unwrap_or(!app.split);
             app.split = on;
             if on {
+                reattach_detached(app);
                 if app.second_window {
                     app.end_second_ime_viewport();
                 }
@@ -1617,6 +1709,9 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             if app.second_window && !on {
                 app.end_second_ime_viewport();
             }
+            if on {
+                reattach_detached(app);
+            }
             app.second_window = on;
             app.split = false;
             if !app.second_window {
@@ -1625,6 +1720,8 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             }
             Ok(json!(app.second_window))
         }
+        "window.detachDocument" => detach_document(app, p),
+        "window.attachDocument" => attach_document(app),
         "window.taskBar" => flag(&mut app.ui.task_bar),
         "window.taskBarPin" => {
             let at = match p.get("at") {

@@ -265,6 +265,9 @@ pub struct DesignApp {
     pub split: bool,
     /// Window › Arrange › New Window: the second view in its own window (pane 1).
     pub second_window: bool,
+    /// The uid of the document hosted by the second window as its own document window
+    /// (`window.detachDocument`); `None` when the second window is not a detached document.
+    pub detached: Option<u64>,
     /// Where that window opened: worked out when it opens and kept while it is open, so a later pass never moves it.
     pub(crate) second_window_place: app::SecondWindowPlace,
     /// The current pane (0 or 1): views, cache and rect refer to it.

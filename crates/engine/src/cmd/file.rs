@@ -7,7 +7,7 @@ use designcraft_doc::{Asset, AssetId, Content, Document, Graphic, Item, ItemId, 
 use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, cmd, f64_or, has_doc, ok, str_param};
+use super::{CommandSpec, always, any_document, bad, cmd, f64_or, has_doc, ok, str_param};
 use crate::{DocState, EngineError, Result, Session};
 
 mod bytes;

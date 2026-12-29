@@ -646,6 +646,18 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("fit.centerContent", "Center Content", Some("Cmd+Shift+E"), "{} — object.fit {mode: centerContent}"),
     ("window.split", "Split Window", None, "{on?: bool} — two views of the document side by side, each with its own zoom and scroll"),
     ("window.newWindow", "New Window", None, "{on?: bool} — another view of the active document in its own window"),
+    (
+        "window.detachDocument",
+        "Detach Document",
+        None,
+        "{uid? | index?} — moves a document's tab into the second window as its own document window (default: the active document); the document stays open with its content, dirty state, history and view; the main window keeps the other tabs; turns off Split Window and a New Window view; detaching another document replaces the detached one (the earlier one returns to the main strip) → true when a document is detached",
+    ),
+    (
+        "window.attachDocument",
+        "Attach Document",
+        None,
+        "{} — returns the document detached in the second window to the main window's tabs and makes it active; false when no document is detached",
+    ),
     ("window.minimize", "Minimize Window", None, "{} — minimize the desktop window"),
     ("window.maximize", "Maximize/Restore Window", None, "{on?: bool} — toggle maximization when omitted"),
     ("window.close", "Close Window", None, "{} — request that the desktop window close"),

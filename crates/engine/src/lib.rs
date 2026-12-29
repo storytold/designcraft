@@ -1249,6 +1249,66 @@ impl Session {
             self.sync_color();
         }
     }
+    /// Reorder the open documents to match `order`, a permutation of their uids. The same
+    /// document stays active; revisions, dirty flags, selections and histories are untouched.
+    /// An order that is not a permutation of the open documents is refused and nothing changes.
+    pub fn reorder_documents(&mut self, order: &[u64]) -> Result<()> {
+        let n = self.docs.len();
+        if order.len() != n {
+            return Err(crate::cmd::bad("file.reorder", format!("`order` lists {} uids; {n} documents are open", order.len())));
+        }
+        let mut seen = vec![false; n];
+        let mut old_of_uid: Vec<(u64, usize)> = Vec::with_capacity(n);
+        for &uid in order {
+            let Some(old) = self.docs.iter().position(|d| d.uid == uid) else {
+                return Err(crate::cmd::bad("file.reorder", format!("no open document has uid {uid}")));
+            };
+            if seen[old] {
+                return Err(crate::cmd::bad("file.reorder", format!("uid {uid} is listed more than once")));
+            }
+            seen[old] = true;
+            old_of_uid.push((uid, old));
+        }
+        if seen.iter().any(|s| !s) {
+            return Err(crate::cmd::bad("file.reorder", "`order` must list every open document"));
+        }
+        let active_uid = self.active.and_then(|i| self.docs.get(i)).map(|d| d.uid);
+        let mut slots: Vec<Option<DocState>> = self.docs.drain(..).map(Some).collect();
+        let mut docs = Vec::with_capacity(n);
+        for (_, old) in old_of_uid {
+            if let Some(d) = slots.get_mut(old).and_then(Option::take) {
+                docs.push(d);
+            }
+        }
+        self.docs = docs;
+        self.active = active_uid.and_then(|u| self.docs.iter().position(|d| d.uid == u));
+        Ok(())
+    }
+    /// Clear the active document without closing it: stop its data preview, unload the place
+    /// cursor, reset the find scope, and let the tool and colour state follow no document. Used
+    /// when the last main-window document is detached into the second window.
+    pub fn clear_active(&mut self) {
+        if self.active.is_some() {
+            if let Err(e) = self.end_composition() {
+                log::warn!("ending the IME composition: {e}");
+            }
+            self.stop_data_preview();
+            self.unload_place_cursor();
+        }
+        self.reset_find_scope();
+        self.active = None;
+        self.sync_tool_doc();
+        self.sync_color();
+    }
+    /// Make the document at `index` active for one pass without [`Self::set_active`]'s session
+    /// side effects (the IME composition, place cursor, data preview, find scope, tool and colour
+    /// state), answering the previous active index. An `index` past the open documents makes none
+    /// active. The caller restores the previous value after the pass. Used by the second window
+    /// to draw a document that is not the main window's active one.
+    pub fn swap_active(&mut self, index: Option<usize>) -> Option<usize> {
+        let next = index.filter(|&i| i < self.docs.len());
+        std::mem::replace(&mut self.active, next)
+    }
     /// Run `f` with document `i` active and make the document that was active active again after,
     /// with the find scope it had. For a command's own edits in another document: none of
     /// [`Session::set_active`]'s changes to the session (the IME composition, the place cursor,

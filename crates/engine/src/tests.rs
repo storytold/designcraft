@@ -3969,6 +3969,91 @@ fn closing_document_refreshes_newly_active_pasteboard() {
 }
 
 #[test]
+fn file_reorder_keeps_the_active_document_and_its_state() {
+    let mut s = Session::new();
+    for title in ["A", "B", "C"] {
+        s.execute("file.new", &json!({"pages": 1, "title": title})).unwrap();
+    }
+    let uids: Vec<u64> = s.documents().iter().map(|d| d.uid).collect();
+    // Edit B and leave it active.
+    s.set_active(1);
+    s.execute("frame.create", &json!({"rect": [36, 36, 100, 100]})).unwrap();
+    let rec = s.execute("file.reorder", &json!({"order": [uids[2], uids[1], uids[0]]})).unwrap();
+    assert_eq!(rec["order"], json!([uids[2], uids[1], uids[0]]));
+    assert_eq!(rec["active"], json!(1), "B stays active at its new index");
+    assert_eq!(s.active().map(|d| d.uid), Some(uids[1]));
+    assert_eq!(s.documents().iter().map(|d| d.uid).collect::<Vec<_>>(), vec![uids[2], uids[1], uids[0]]);
+    let b = &s.documents()[1];
+    assert_eq!(b.title(), "B");
+    assert!(b.is_dirty(), "B keeps its dirty flag");
+    assert_eq!(b.doc.spreads.iter().flat_map(|sp| &sp.items).count(), 1, "B keeps its content");
+    assert!(!s.documents()[0].is_dirty() && !s.documents()[2].is_dirty(), "other dirty flags unchanged");
+
+    // A one-document session reorders to itself.
+    let mut one = Session::new();
+    one.execute("file.new", &json!({"pages": 1})).unwrap();
+    let uid = one.documents()[0].uid;
+    let r = one.execute("file.reorder", &json!({"order": [uid]})).unwrap();
+    assert_eq!(r["active"], json!(0));
+    assert_eq!(r["order"], json!([uid]));
+}
+
+#[test]
+fn file_reorder_refuses_non_permutations_and_leaves_the_order_unchanged() {
+    let mut s = Session::new();
+    for title in ["A", "B", "C"] {
+        s.execute("file.new", &json!({"pages": 1, "title": title})).unwrap();
+    }
+    s.set_active(1);
+    let before: Vec<u64> = s.documents().iter().map(|d| d.uid).collect();
+    let bad_orders = vec![
+        json!({"order": [before[0], before[1], 999_999]}),
+        json!({"order": [before[0], before[0], before[2]]}),
+        json!({"order": [before[0], before[1]]}),
+        json!({"order": [before[0], before[1], before[2], before[0]]}),
+        json!({"order": "nope"}),
+        json!({}),
+    ];
+    for params in bad_orders {
+        assert!(s.execute("file.reorder", &params).is_err(), "{params} must be refused");
+        assert_eq!(s.documents().iter().map(|d| d.uid).collect::<Vec<_>>(), before, "order unchanged after {params}");
+        assert_eq!(s.active_index(), Some(1), "active unchanged after {params}");
+    }
+    // No document open: refused.
+    let mut empty = Session::new();
+    assert!(empty.execute("file.reorder", &json!({"order": []})).is_err());
+}
+
+#[test]
+fn swap_active_and_clear_active_leave_other_session_state_alone() {
+    let mut s = Session::new();
+    for title in ["A", "B"] {
+        s.execute("file.new", &json!({"pages": 1, "title": title})).unwrap();
+    }
+    assert_eq!(s.active_index(), Some(1));
+    // swap_active switches without set_active's side effects and returns the previous index.
+    assert_eq!(s.swap_active(Some(0)), Some(1));
+    assert_eq!(s.active_index(), Some(0));
+    assert_eq!(s.swap_active(Some(1)), Some(0));
+    assert_eq!(s.active_index(), Some(1));
+    assert_eq!(s.swap_active(Some(9)), Some(1), "an index past the documents makes none active");
+    assert_eq!(s.active_index(), None);
+    // clear_active leaves the documents open with no active one; reordering keeps active None.
+    s.set_active(0);
+    s.clear_active();
+    assert_eq!(s.active_index(), None);
+    assert_eq!(s.documents().len(), 2);
+    let uids: Vec<u64> = s.documents().iter().map(|d| d.uid).collect();
+    s.reorder_documents(&[uids[1], uids[0]]).unwrap();
+    assert_eq!(s.active_index(), None);
+    assert_eq!(s.documents()[0].uid, uids[1]);
+    let r = s.execute("file.reorder", &json!({"order": [uids[0], uids[1]]})).unwrap();
+    assert_eq!(r["active"], json!(null));
+    assert_eq!(r["order"], json!([uids[0], uids[1]]));
+    assert_eq!(s.active_index(), None);
+}
+
+#[test]
 fn autosize_shrink_updates_pasteboard_and_skips_previews() {
     let mut s = session();
     let base_pb = s.layout().slots[0].pasteboard;
