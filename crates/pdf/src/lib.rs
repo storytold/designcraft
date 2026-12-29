@@ -349,7 +349,7 @@ pub struct ExportReport {
     pub subset_fallbacks: Vec<String>,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq)]
 pub enum PdfError {
     #[error("nothing to export (no pages selected)")]
     NoPages,

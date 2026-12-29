@@ -30,6 +30,7 @@ use crate::{ExportReport, PdfError, PdfOptions, Result, Standard};
 
 mod blank;
 mod booklet;
+mod color_check;
 mod common;
 mod graphics;
 mod grayscale;
@@ -48,6 +49,7 @@ pub use booklet::{
     BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, MAX_BOOKLET_PARTS,
     export_booklet, merge_pdfs, plan_booklet, write_booklet,
 };
+pub use color_check::check_colors;
 use common::TagEntry;
 pub(crate) use common::{norm, q, registration, regular, solid_fill, tf, to_path};
 use graphics::CoverageImage;
@@ -64,7 +66,7 @@ pub use page_images::{RgbPage, rgb_pdf};
 pub(crate) use pipeline::export_pdf_with_cms;
 pub(crate) use pipeline::{MARK_CLEARANCE, MARK_LEN, Sheet, exported_items, mark_start, used_bleed};
 pub use pipeline::{
-    check_colors, drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
+    drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
 };
 pub use walk::drawn_graphics;
 #[cfg(test)]

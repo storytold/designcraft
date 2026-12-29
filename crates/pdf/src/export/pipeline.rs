@@ -370,7 +370,7 @@ fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions, failed:
 }
 
 /// How an export writes its colours: what [`color_output`] makes of the options before anything is drawn.
-struct ColorOutput {
+pub(super) struct ColorOutput {
     /// The Output conversion into a CMYK destination.
     to_cmyk: Option<std::sync::Arc<crate::color_out::CmykConverter>>,
     /// The conversion of RGB process colour for PDF/X-1a.
@@ -381,9 +381,24 @@ struct ColorOutput {
     cmyk_icc: Option<Vec<u8>>,
 }
 
-/// The colours of an export of `doc` with `opts`, in the colour settings `cms`. Everything the export refuses about them
-/// it refuses here, so [`check_colors`] says the same without exporting.
-fn color_output(doc: &Document, opts: &PdfOptions, cms: &designcraft_color::cms::Cms, warnings: &mut Vec<String>) -> Result<ColorOutput> {
+/// All that [`color_output`] reads of a document and the export options.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ColorRequest {
+    standard: Standard,
+    output: crate::OutputSettings,
+    /// Whether the export is CMYK print output ([`print_color`]).
+    print: bool,
+}
+
+impl ColorRequest {
+    pub(super) fn of(doc: &Document, opts: &PdfOptions) -> Self {
+        Self { standard: opts.standard, output: opts.output.clone(), print: print_color(doc, opts) }
+    }
+}
+
+/// The colours of an export that asks for `opts`, in the colour settings `cms`. Everything the export refuses about them
+/// it refuses here, so [`super::check_colors`] says the same without exporting.
+pub(super) fn color_output(opts: &ColorRequest, cms: &designcraft_color::cms::Cms, warnings: &mut Vec<String>) -> Result<ColorOutput> {
     crate::check_output(&opts.output)?;
     // Output: colour conversion to a CMYK destination; PDF/A stays RGB. Into sRGB the export
     // writes RGB only (`rgb_only`), which PDF/X can't be.
@@ -402,7 +417,7 @@ fn color_output(doc: &Document, opts: &PdfOptions, cms: &designcraft_color::cms:
         }
         _ => crate::color_out::CmykConverter::with_source(&opts.output, std::sync::Arc::new(cms.clone()))?,
     };
-    if !print_color(doc, opts) {
+    if !opts.print {
         return Ok(ColorOutput { to_cmyk, x1a_process: None, base: krilla::SerializeSettings::default(), cmyk_icc: None });
     }
     // An output intent only for PDF/X, as in InDesign; a converting export blends in, and
@@ -426,12 +441,6 @@ fn color_output(doc: &Document, opts: &PdfOptions, cms: &designcraft_color::cms:
     Ok(ColorOutput { to_cmyk, x1a_process, base: krilla::SerializeSettings { pdfx_version, ..settings }, cmyk_icc: Some(icc) })
 }
 
-/// Refuses what [`export_pdf_with_report`] refuses about the colours of `doc` with `opts`, in the same words, without
-/// exporting.
-pub fn check_colors(doc: &Document, opts: &PdfOptions) -> Result<()> {
-    write::guard(|| color_output(doc, opts, &designcraft_color::cms::for_document(&doc.color_profiles), &mut Vec::new()).map(drop))
-}
-
 /// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
 /// instead when the fields can't be added (the export is redone once without this). The redo
 /// also writes buttons as links, without push-button fields or show/hide groups.
@@ -452,7 +461,7 @@ fn export_with_form_fields(
     };
     let configuration = write::configuration(version, archival)?;
     let mut warnings = Vec::new();
-    let ColorOutput { to_cmyk, x1a_process, base, cmyk_icc } = color_output(doc, opts, cms, &mut warnings)?;
+    let ColorOutput { to_cmyk, x1a_process, base, cmyk_icc } = color_output(&ColorRequest::of(doc, opts), cms, &mut warnings)?;
     let settings = krilla::SerializeSettings { compress_content_streams: opts.compress, configuration, ..base };
     let title = opts.title.clone().unwrap_or_else(|| doc.title.clone());
     let created = opts.created.or_else(export_time);
