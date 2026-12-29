@@ -81,6 +81,11 @@ impl DesignApp {
         if self.opening.is_empty() {
             return;
         }
+        // A question about a hidden spread is answered first: the document that opens would close it. Escape goes to it too.
+        if self.hidden_spreads.alert_open() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             // Dropping them tells their workers to stop.
             self.opening.clear();
@@ -111,7 +116,9 @@ impl DesignApp {
                 Ok(read) => {
                     self.session.stage_open(read);
                     let roots = o.roots.clone();
-                    let _ = designcraft_engine::file_access::confine(roots.as_ref(), || self.open_named_file("file.open", params, o.name.clone()));
+                    let name = o.name.clone();
+                    let open = |app: &mut Self| app.open_named_file("file.open", params, name);
+                    let _ = designcraft_engine::file_access::confine(roots.as_ref(), || crate::canvas::hidden::unattended(self, open));
                 }
                 Err(e) => {
                     let alert = json!({"title": "Can't Open the File", "file": o.name, "message": e});
@@ -166,5 +173,29 @@ mod tests {
         let titles: Vec<_> = app.session.documents().iter().map(|document| document.doc.title.as_str()).collect();
         assert_eq!(titles, ["First", "Second"]);
         assert_eq!(app.session.active().unwrap().doc.title, "Second");
+    }
+
+    #[test]
+    fn a_file_waits_until_the_question_about_a_hidden_spread_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Later.designcraft").to_string_lossy().into_owned();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"title": "Later"})).unwrap();
+        app.run("file.saveAs", json!({"path": path})).unwrap();
+        app.run("file.new", json!({"title": "Asked about", "pages": 4})).unwrap();
+        app.run("layout.spreadVisibility", json!({"pages": [4], "hidden": true})).unwrap();
+        app.run("view.goToPage", json!({"page": 4})).unwrap();
+        assert!(app.hidden_spreads.alert_open());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let document = designcraft_engine::cmd::read_document(&path, &cancel).unwrap();
+        let (send, read) = std::sync::mpsc::channel();
+        assert!(send.send(Ok(document)).is_ok());
+        app.opening.push(Opening { path, name: "Later".into(), cancel, read, roots: None });
+        let ctx = egui::Context::default();
+        app.poll_opening(&ctx);
+        assert!(app.hidden_spreads.alert_open() && app.session.active().unwrap().doc.title == "Asked about");
+        crate::canvas::hidden::cancel_alert(&mut app);
+        app.poll_opening(&ctx);
+        assert_eq!(app.session.active().unwrap().doc.title, "Later");
     }
 }

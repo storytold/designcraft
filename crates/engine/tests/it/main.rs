@@ -26,6 +26,8 @@ mod find_footnotes;
 mod find_objects;
 mod find_scope;
 mod find_tables;
+#[cfg(not(target_arch = "wasm32"))]
+mod hidden_spreads;
 mod hyperlink_cell_text;
 mod image_color_settings;
 mod insert_pages_bounds;
@@ -37,6 +39,7 @@ mod layer_merge_descendants;
 mod list_deletes;
 #[cfg(not(target_arch = "wasm32"))]
 mod output_settings;
+mod page_owners;
 mod param_keys;
 mod paste_levels;
 mod pdf_backend;
@@ -46,12 +49,14 @@ mod preflight_resolution;
 mod presets;
 mod primary_frame_columns;
 mod removed_words;
+mod resolve_destination;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_readability;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_state_atomicity;
 #[cfg(not(target_arch = "wasm32"))]
 mod scripting_guide;
+mod spread_shuffle;
 mod story_marks;
 mod stroke_tint_range;
 mod structure;
