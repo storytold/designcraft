@@ -357,6 +357,46 @@ fn chapters_split_before_a_single_paragraph_style() {
     assert!(!html.contains(CHAPTER_MARK) && html.contains("Second text"));
 }
 
+/// Splitting on an ordinary paragraph style (for example an imported DOCX heading mapped
+/// to a paragraph, not an h1) still gives every chapter a working navigation entry.
+#[test]
+fn chapter_navigation_follows_the_selected_split_style_without_heading_tags() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    d.styles_mut().paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Chapter".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: CharAttrs::default(),
+        shortcut: String::new(),
+    });
+    let (_, sid) = d
+        .add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 300.0), lid, "One\ntext\nTwo\ntext\nThree\ntext", ParaFormat::default())
+        .unwrap();
+    let st = d.story_mut(sid).unwrap();
+    for i in [0, 2, 4] {
+        st.paras[i].style = "Chapter".into();
+    }
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 400.0, 300.0, 100.0), lid, "Contents", ParaFormat::default()).unwrap();
+    let opts = EpubOptions { split: Some(EpubSplit::Style("Chapter".into())), ..Default::default() };
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(export_epub(&d, &opts).unwrap())).unwrap();
+    let mut read = |path: &str| {
+        let mut s = String::new();
+        z.by_name(path).unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    let nav = read("OEBPS/nav.xhtml");
+    for (file, id, label) in [("content.xhtml", "s0-p0", "One"), ("content2.xhtml", "s0-p2", "Two"), ("content3.xhtml", "s0-p4", "Three")] {
+        let text = read(&format!("OEBPS/{file}"));
+        assert!(text.contains(&format!("<p id=\"{id}\" class=\"chapter\">{label}</p>")), "{text}");
+        assert!(nav.contains(&format!("<a href=\"{file}#{id}\">{label}</a>")), "{nav}");
+    }
+    assert!(!nav.contains(">Contents</a>"), "{nav}");
+    let html = export_html(&d, &HtmlOptions::default());
+    assert!(!html.contains("id=\"s0-p0\"") && html.contains("Three"));
+}
+
 /// Based on export tags, a style with Split Document on starts each chapter file and an h1
 /// without it doesn't; navigation and endnote links point at the files their targets ended
 /// up in.
@@ -1061,7 +1101,8 @@ fn text_hidden_by_inherited_conditions_or_deletion_is_not_exported() {
     for gone in ["classified line", "dropped", "On a hidden layer"] {
         assert!(!html.contains(gone), "{gone} must not be exported: {html}");
     }
-    let labels: Vec<String> = chapters::toc_entries(&d, &html::reading_order(&d)).into_iter().map(|(_, label, _)| label).collect();
+    let labels: Vec<String> =
+        chapters::toc_entries(&d, &html::reading_order(&d), &Default::default()).into_iter().map(|(_, label, _)| label).collect();
     assert_eq!(labels, ["Public heading"]);
 }
 
