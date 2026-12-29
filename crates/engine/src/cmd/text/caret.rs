@@ -733,7 +733,7 @@ fn vertical(
     let lines: Vec<(usize, &compose::Line)> = cs.frames.iter().enumerate().flat_map(|(i, f)| f.lines.iter().map(move |l| (i, l))).collect();
     let cur = lines.iter().position(|(i, candidate)| *i == fi && std::ptr::eq(*candidate, l))?;
     if let Some(y) = compose::adjacent_row(l, x, caret_y, up)
-        && let Some(p) = compose::hit_with_variable_side(cs, fi, Point::new(x, y))
+        && let Some(p) = compose::hit_adjacent_row(cs, fi, Point::new(x, y))
         && (p.byte, p.variable_side) != (pos, side)
     {
         return Some(p);
