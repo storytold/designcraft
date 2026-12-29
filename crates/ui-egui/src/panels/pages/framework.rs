@@ -36,7 +36,7 @@ use serde_json::json;
 use super::flow::{HEAD_H, SIDE, flow};
 use super::island::{ShownLabel, shown_label};
 use super::label_bar::{BAR_H, LabelBar};
-use super::menu::{Checked, go_to_page_clicked};
+use super::menu::{Checked, go_to_page_clicked, section_options};
 use super::spread_drop::{BESIDE, PageDrop, SpreadDropTarget, TrailingDropTarget, apply_drop, single_spread_copyable};
 use super::state_icons::{self, COLUMN_W, Slots, StateIcon, eye_size, paint_crossed_eye, paint_slots};
 use super::{
