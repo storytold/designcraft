@@ -2340,6 +2340,91 @@ fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
     assert!(rect.contains(a) && rect.contains(b), "the footnote's caret shows: {a:?} {b:?}");
 }
 
+/// An app with `pages` single pages and a canvas, for Find Next across the parent pages.
+fn find_app(pages: u64) -> DesignApp {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": pages, "facingPages": false})).unwrap();
+    app.canvas_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0)));
+    // A fitted view, as the canvas gives a document it has drawn.
+    super::show_spread(&mut app, SpreadRef::Doc(0));
+    app
+}
+
+/// A text frame holding "zebra" on `spread`, nothing selected after: its story.
+fn zebra_on(app: &mut DesignApp, spread: serde_json::Value) -> u64 {
+    let r = app.run("frame.create", json!({"spread": spread, "rect": [72, 72, 300, 200], "content": "text", "text": "zebra"})).unwrap();
+    app.run("selection.set", json!({"ids": []})).unwrap();
+    r["story"].as_u64().unwrap()
+}
+
+/// Find Next shows a match on a parent page from the document pages, and one on a document page
+/// from the parent pages: parent editing switches, the view goes to the match's spread, and the
+/// match stays selected for Change.
+#[test]
+fn find_next_shows_a_match_on_the_other_side_of_parent_editing() {
+    let mut app = find_app(2);
+    let sid = zebra_on(&mut app, json!({"kind": "parent", "index": 0}));
+    assert!(!app.session.doc().unwrap().editing_parents);
+    app.run("find.next", json!({"find": "zebra"})).unwrap();
+    let st = app.session.doc().unwrap();
+    assert!(st.editing_parents, "the parent page is shown");
+    assert_eq!(st.selection.text.map(|t| (t.story.0, t.range())), Some((sid, 0..5)), "the match stays selected");
+    assert_eq!(super::view_centre(&app).map(|(s, _)| s), Some(SpreadRef::Parent(0)));
+    // From a caret after that match, the next one is on a document page: parent editing ends.
+    app.run("layout.parents.edit", json!({"on": false})).unwrap();
+    let doc_sid = zebra_on(&mut app, json!(1));
+    app.run("layout.parents.edit", json!({"on": true})).unwrap();
+    app.run("text.select", json!({"story": sid, "anchor": 5, "focus": 5})).unwrap();
+    app.run("find.next", json!({"find": "zebra"})).unwrap();
+    let st = app.session.doc().unwrap();
+    assert!(!st.editing_parents);
+    assert_eq!(st.selection.text.map(|t| (t.story.0, t.range())), Some((doc_sid, 0..5)));
+    assert_eq!(super::view_centre(&app).map(|(s, _)| s), Some(SpreadRef::Doc(1)), "the view went to the page with the match");
+}
+
+/// Showing a match on a parent page (or back on a document page) keeps the search's place: each
+/// match is found once, then Find Next reports no more.
+#[test]
+fn find_next_goes_on_after_switching_to_and_from_the_parent_pages() {
+    let mut app = find_app(2);
+    let parent_sid = zebra_on(&mut app, json!({"kind": "parent", "index": 0}));
+    let found = |app: &mut DesignApp| {
+        let mut stories = vec![];
+        for _ in 0..4 {
+            if app.run("find.next", json!({"find": "zebra"})).unwrap().is_null() {
+                break;
+            }
+            stories.push(app.session.doc().unwrap().selection.text.unwrap().story.0);
+        }
+        stories
+    };
+    assert_eq!(found(&mut app), vec![parent_sid], "a lone match on a parent page is found once");
+    app.run("layout.parents.edit", json!({"on": false})).unwrap();
+    let doc_sid = zebra_on(&mut app, json!(0));
+    let mut stories = found(&mut app);
+    stories.sort_unstable();
+    let mut both = vec![parent_sid, doc_sid];
+    both.sort_unstable();
+    assert_eq!(stories, both, "matches on a parent and a document page are each found once, then no more");
+}
+
+/// Leaving the parent pages through Find Next keeps Go Back's last document page: the parent view
+/// left behind is no place in the document, and must not be recorded as one.
+#[test]
+fn find_next_out_of_the_parent_pages_keeps_the_page_go_back_returns_to() {
+    let mut app = find_app(5);
+    zebra_on(&mut app, json!(0));
+    super::go_to_page(&mut app, 1);
+    super::go_to_page(&mut app, 3);
+    assert_eq!(super::current_page(&app), Some(3));
+    app.run("layout.parents.edit", json!({"on": true})).unwrap();
+    app.run("find.next", json!({"find": "zebra"})).unwrap();
+    assert!(!app.session.doc().unwrap().editing_parents);
+    assert_eq!(super::current_page(&app), Some(0), "the match's page is in view");
+    super::go_through_history(&mut app, -1);
+    assert_eq!(super::current_page(&app), Some(3), "Go Back returns to the page viewed before the parent pages");
+}
+
 /// In a split, only the pane with the keyboard follows the caret: the other keeps its place, also
 /// when it then takes the keyboard.
 #[test]

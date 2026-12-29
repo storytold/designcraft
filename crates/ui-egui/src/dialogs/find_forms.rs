@@ -96,6 +96,16 @@ fn find_change(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
     None
 }
 
+/// Whether Enter was pressed for Find/Change itself in this pass: an Enter no field, picker or focused button of the
+/// form took, while neither the Format Settings nor the Object Format Options are open over it. It is Find Next, as in
+/// InDesign, never OK, which changes all. Read after the fields are drawn, so a field has committed what was typed into it.
+fn take_enter(ui: &Ui, d: &Dialog) -> bool {
+    !ui.is_sizing_pass()
+        && !d.fields.get(FORMAT_EDIT).is_some_and(Value::is_object)
+        && !d.fields.get(super::object_format::EDIT).is_some_and(Value::is_object)
+        && craft_ui_widgets::runtime::keys::take_submit(ui.ctx())
+}
+
 /// Find/Change › Object: the Find and Change Object Format boxes, kind, layer and label, and Find Next, Change, Change
 /// All, Change/Find and Find All over objects.
 fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
@@ -139,8 +149,10 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         Err(e) => e,
     };
     let mut status = None;
+    let enter = take_enter(ui, d);
     Row::new().id_salt("find_objects_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find Next")).id_salt("find_next_object").show(ui).clicked() {
+        // Enter is Find Next here too.
+        if Button::new(tr("Find Next")).id_salt("find_next_object").show(ui).clicked() || enter {
             status = Some(next_status(app.run("find.nextObject", criteria.clone())));
         }
         // Change acts on the selected objects that meet the criteria; nothing changes without a Change Object Format.
@@ -301,8 +313,9 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     // What a Change left alone or left out goes under the count.
     let mut status = None;
     let mut change = None;
+    let enter = take_enter(ui, d);
     Row::new().id_salt("find_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() {
+        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() || enter {
             let r = app.run("find.next", params.clone());
             status = Some(next_status(r));
         }

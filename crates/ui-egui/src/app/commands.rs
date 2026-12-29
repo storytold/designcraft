@@ -137,6 +137,8 @@ impl DesignApp {
                     self.ui.status_announce = Some(e.clone());
                 }
             }
+            // Find Next shows text it found on a parent page from the document pages, and the reverse.
+            Ok(v) if id == "find.next" && !v.is_null() => self.show_found_text(),
             // What was copied goes to the system clipboard too, whichever way Copy was chosen.
             Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
             // Under control it goes to the control clipboard, never the user's.
@@ -195,6 +197,15 @@ impl DesignApp {
             dialog.fields.remove("_fonts");
         }
         r
+    }
+
+    /// Show the text Find Next found when its frame is on the other kind of page than the view: a
+    /// match on a parent page turns parent editing on, one on a document page turns it off, and the
+    /// found text stays selected for Change with the search at its place. On the pages in view the
+    /// canvas follows the caret to it.
+    fn show_found_text(&mut self) {
+        let Some(frame) = self.session.active().and_then(|st| st.selection.text).and_then(|t| t.frame) else { return };
+        canvas::show_item_across_parents(self, frame);
     }
 
     /// Handle requests produced by tools/commands (dialogs, view changes, file pickers), and keep
