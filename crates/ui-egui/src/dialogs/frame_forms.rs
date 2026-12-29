@@ -787,6 +787,47 @@ mod tests {
         assert_eq!((own.min_spacing, own.space_between), (doc.space_before, doc.space_between), "the spacing starts as the document's");
     }
 
+    /// With several frames selected, turning "Use Custom Footnote Options" on (the page showing the first frame, which
+    /// follows the document) gives a frame that follows the document the document's options, and leaves another frame's
+    /// own options as they were; a field changed on the page goes to every frame.
+    #[test]
+    fn text_frame_options_footnotes_turned_on_keep_other_frames_own_options() {
+        let (mut app, a) = app_with_text_frame();
+        let doc = app.session.active().unwrap().doc.footnote_options.clone();
+        let r = app.run("frame.create", json!({"rect": [36, 300, 336, 500], "content": "text", "text": "Hello"})).unwrap();
+        let b = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        let theirs = json!({"spanColumns": !doc.span_columns, "minSpacing": doc.space_before + 7.0, "spaceBetween": doc.space_between + 3.0});
+        app.run("object.textFrameOptions", json!({"id": b.0, "footnotes": theirs})).unwrap();
+        let b_own = frame_options_of(&app, b).footnotes.expect("b has its own footnote options");
+        app.run("selection.set", json!({"ids": [a.0, b.0]})).unwrap();
+        crate::menus::activate(&mut app, "object.textFrameOptions", &Value::Null);
+        let mut h = harness(app);
+        click(&mut h, Role::ListItem, "Footnotes");
+        assert!(!dialog(&h).b("frameFootnotes"), "the page shows the first frame, which follows the document");
+        click(&mut h, Role::CheckBox, "Use Custom Footnote Options");
+        click(&mut h, Role::Button, "OK");
+        let a_own = frame_options(&h, a).footnotes.expect("a has its own footnote options now");
+        assert_eq!(
+            (a_own.span_columns, a_own.min_spacing, a_own.space_between),
+            (doc.span_columns, doc.space_before, doc.space_between),
+            "a starts from the document's"
+        );
+        assert_eq!(frame_options(&h, b).footnotes, Some(b_own), "b keeps its own");
+        // A field changed on the page goes to both.
+        crate::menus::activate(h.state_mut(), "object.textFrameOptions", &Value::Null);
+        h.run();
+        click(&mut h, Role::ListItem, "Footnotes");
+        click(&mut h, Role::CheckBox, "Span Footnotes Across Columns");
+        click(&mut h, Role::Button, "OK");
+        let (a_own, b_now) = (frame_options(&h, a).footnotes.unwrap(), frame_options(&h, b).footnotes.unwrap());
+        assert_eq!(a_own.span_columns, b_now.span_columns, "the span, changed, goes to both");
+        assert_eq!((b_now.min_spacing, b_now.space_between), (b_own.min_spacing, b_own.space_between), "b's spacing, not changed, stays");
+    }
+
+    fn frame_options_of(app: &DesignApp, id: designcraft_doc::ItemId) -> designcraft_doc::TextFrameOptions {
+        app.session.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().options.clone()
+    }
+
     /// Turning the frame's own options on without touching the spacing gives the frame the document's spacing exactly,
     /// not the rounded text the fields show.
     #[test]

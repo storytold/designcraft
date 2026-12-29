@@ -3038,7 +3038,9 @@ pub(super) fn show_effective_footnotes(d: &mut Dialog) {
 }
 
 /// The frame's own footnote options of Text Frame Options: `None` if nothing about them was edited, else off (null) or
-/// the fields the user changed (all of them when they are turned on, since they show the document's).
+/// the fields the user changed. Turned on, a field left as it was isn't sent: each frame keeps its own value, and a frame
+/// that follows the document starts from the document's, which is what the page shows. So with several frames selected,
+/// turning the options on doesn't put the first frame's values on the others.
 fn text_frame_footnotes(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<Option<Value>, String> {
     let keys = ["frameFootnotes", "footnoteSpan", "footnoteMinSpacing", "footnoteSpaceBetween"];
     if !keys.iter().any(|k| edited(d, k)) {
@@ -3047,16 +3049,15 @@ fn text_frame_footnotes(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<Opti
     if !d.b("frameFootnotes") {
         return Ok(Some(Value::Null));
     }
-    let all = edited(d, "frameFootnotes");
     let mut f = Map::new();
-    if all || edited(d, "footnoteSpan") {
+    if edited(d, "footnoteSpan") {
         f.insert("spanColumns".into(), json!(d.b("footnoteSpan")));
     }
     for (key, param, what) in [
         ("footnoteMinSpacing", "minSpacing", "the space before the first footnote is not a measure"),
         ("footnoteSpaceBetween", "spaceBetween", "the space between footnotes is not a measure"),
     ] {
-        if all || edited(d, key) {
+        if edited(d, key) {
             f.insert(param.into(), json!(d.m(key).filter(|v| *v >= 0.0).ok_or_else(|| bad(what))?));
         }
     }
