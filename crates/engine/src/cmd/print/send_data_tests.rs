@@ -79,6 +79,12 @@ fn mentions(result: &Value, text: &str) -> bool {
     result["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains(text))
 }
 
+/// The Summary's page count, with the range typed.
+fn printed_pages(summary: &Value) -> Value {
+    let mut lines = summary["groups"].as_array().unwrap().iter().flat_map(|group| group["lines"].as_array().unwrap());
+    lines.find(|line| line["key"] == "pages").unwrap()["value"].clone()
+}
+
 fn widest(s: &mut Session, params: Value) -> u32 {
     *image_widths(&printed(s, params).0[0]).iter().max().expect("a picture")
 }
@@ -268,7 +274,8 @@ fn hidden_spreads_are_left_out_before_odd_pages_are_counted() {
                 assert_eq!(heights, want, "{context}");
                 let left_out = asked.iter().filter(|page| hidden.contains(page)).count();
                 assert_eq!(result.get("skippedHidden"), (left_out > 0).then(|| json!(left_out)).as_ref(), "{context}");
-                let summary = s.execute("file.printSummary", &params).unwrap()["groups"][1]["lines"][0]["value"].clone();
+                let summary = s.execute("file.printSummary", &params).unwrap();
+                let summary = printed_pages(&summary);
                 assert_eq!(summary.as_str().unwrap().split(' ').next().unwrap(), want.len().to_string(), "{context}");
             }
         }
@@ -427,7 +434,7 @@ fn bitmap_art_with_a_shadow_goes_out_at_the_output_resolution() {
     assert!(widest(&mut s, json!({"sendData": "optimized", "outputResolution": 300})) >= 300);
 }
 
-/// A layout that Odd Pages leaves nothing of makes no job, and the Summary counts the same pages.
+/// A layout that Odd Pages Only leaves nothing of makes no job, and the Summary counts the same pages.
 #[test]
 fn a_layout_without_a_page_of_the_sequence_is_no_job() {
     let mut s = session(1);
@@ -437,7 +444,8 @@ fn a_layout_without_a_page_of_the_sequence_is_no_job() {
         let (sent, result) = printed(&mut s, params.clone());
         let titles = result["jobs"].as_array().unwrap();
         assert!(sent.len() == 1 && titles.len() == 1 && titles[0].as_str().unwrap().contains(layout), "{result}");
-        let summary = s.execute("file.printSummary", &params).unwrap()["groups"][1]["lines"][0]["value"].clone();
+        let summary = s.execute("file.printSummary", &params).unwrap();
+        let summary = printed_pages(&summary);
         assert_eq!(summary.as_str().unwrap().split(' ').next(), Some("1"), "{summary}");
     }
     let refused = json!({"layouts": ["Wide"], "separateJobs": true, "sequence": "odd"});

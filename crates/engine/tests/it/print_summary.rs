@@ -33,7 +33,7 @@ fn the_summary_and_the_dry_run_agree() {
                     let count = value(&summary, "general", "pages");
                     assert_eq!(count.split(' ').next().unwrap(), job["pages"].to_string(), "{p}");
                     assert_eq!(value(&summary, "printer", "printer"), job["printer"].as_str().unwrap());
-                    assert_eq!(value(&summary, "printer", "copies"), job["copies"].to_string());
+                    assert_eq!(value(&summary, "general", "copies"), job["copies"].to_string());
                 }
                 (Err(summary), Err(job)) => {
                     refused += 1;
@@ -101,11 +101,22 @@ fn the_summary_checks_what_the_pdf_checks() {
         let summary = s.execute("file.printSummary", &p);
         p["dryRun"] = json!(true);
         match (summary, s.execute("file.print", &p), flattener) {
-            (Ok(summary), Ok(_), Some(name)) => assert_eq!(self::value(&summary, "output", "flatten"), name, "{p}"),
+            (Ok(summary), Ok(_), Some(name)) => assert_eq!(self::value(&summary, "advanced", "flatten"), name, "{p}"),
             (Err(summary), Err(job), None) => assert_eq!(summary.to_string(), job.to_string(), "{p}"),
             (summary, job, _) => panic!("{p}: the summary says {summary:?}, the job {job:?}"),
         }
     }
+}
+
+/// Settings the dialog has no control for are named: a stored output resolution also where nothing uses it, and page groups.
+#[test]
+fn settings_without_a_control_are_named() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let settings = json!({"outputResolution": 300, "pagesPerJob": 5});
+    s.execute("document.outputSettings", &json!({"kind": "print", "settings": settings})).unwrap();
+    let summary = s.execute("file.printSummary", &json!({"useDocumentSettings": true})).unwrap();
+    assert_eq!((value(&summary, "graphics", "outputResolution").as_str(), value(&summary, "advanced", "pagesPerJob").as_str()), ("300 dpi", "5"));
 }
 
 /// PDF/X-1a names its CMYK in an ICC v2 profile or by a registered condition. The summary refuses any other CMYK as the job

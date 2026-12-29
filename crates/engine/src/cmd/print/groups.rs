@@ -134,7 +134,7 @@ pub(super) fn size_warning(bytes: usize, jobs: usize) -> Option<String> {
     let job = if jobs > 1 { "The largest job" } else { "This job" };
     (bytes > LARGE_JOB).then(|| {
         format!(
-            "{job} is {} MB. If the printer stops or leaves out graphics, print fewer pages at a time, lower Output Resolution or set Send Data to Optimized Subsampling.",
+            "{job} is {} MB. If the printer stops or leaves out graphics, print fewer pages at a time or set Send Data to Optimized Subsampling.",
             bytes >> 20
         )
     })

@@ -724,8 +724,7 @@ fn check_said(s: &mut Session, p: &Value, job: &Value, sent: &super::color::Sent
     let pictures = sent.pictures.map(|p| json!(if p == Pictures::Gray { "Gray pictures" } else { "RGB pictures" }));
     assert_eq!(line("colorManagement", "pictures"), pictures, "{what}: {summary}");
     assert_eq!(line("colorManagement", "preserveNumbers"), sent.preserved.map(|kept| json!(kept)), "{what}: {summary}");
-    let handled = (sent.converted() || sent.pictures.is_some()).then(|| json!("DesignCraft"));
-    assert_eq!(line("colorManagement", "colorHandling"), handled, "{what}: {summary}");
+    assert_eq!(line("colorManagement", "colorHandling"), Some(json!("Let DesignCraft Determine Colors")), "{what}: {summary}");
     let as_it_is = sent.pictures.is_none() && sent.pages == PageColors::Document;
     assert_eq!(line("output", "colorMode") == Some(json!("Composite Leave Unchanged")), as_it_is, "{what}: {summary}");
     for told in [&summary["warnings"], &job["warnings"]] {

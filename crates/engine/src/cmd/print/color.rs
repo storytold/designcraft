@@ -119,10 +119,10 @@ pub(crate) struct ColorPlan {
     pub(crate) mode: ColorMode,
     pub(crate) handling: Handling,
     pub(crate) text_as_black: bool,
-    /// The printer profile by name; `None` is Same as Source.
+    /// The printer profile by name; `None` is the document's CMYK, and sRGB for RGB.
     profile: Option<String>,
     /// The mode's own colours keep their numbers.
-    preserve: bool,
+    pub(crate) preserve: bool,
     /// What the file the job sends holds.
     pub(crate) sent: SentColors,
     /// `output` names a destination that nothing converts into.

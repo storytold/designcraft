@@ -255,10 +255,10 @@ fn a_jobs_own_choice_wins_over_the_stored_one() {
     assert_eq!(job(&printed), rule(&Choice::default(), &Choice { mode: Some(json!("cmyk")), ..Default::default() }));
 }
 
-/// Whether a summary has `line` in its Color Management group, or the group at all without a line.
-fn color_management(summary: &Value, line: Option<&str>) -> bool {
-    let group = summary["groups"].as_array().unwrap().iter().find(|g| g["id"] == "colorManagement");
-    group.is_some_and(|g| line.is_none_or(|key| g["lines"].as_array().unwrap().iter().any(|l| l["key"] == key)))
+/// The value of the line `key` in a summary's Color Management group.
+fn color_management<'a>(summary: &'a Value, key: &str) -> Option<&'a str> {
+    let group = summary["groups"].as_array().unwrap().iter().find(|g| g["id"] == "colorManagement")?;
+    group["lines"].as_array().unwrap().iter().find(|l| l["key"] == key)?["value"].as_str()
 }
 
 /// Every label, warning and refusal about conversion says what the file holds, whether the mode or `output` converts it:
@@ -302,9 +302,10 @@ fn labels_and_warnings_say_what_the_file_holds() {
                 let warned = |w: &str| summary["warnings"].as_array().unwrap().iter().any(|said| said == w);
                 assert_eq!(warned(DOUBLE_CONVERSION), !by_printer && (converted || mode == "gray"), "{what}: {summary}");
                 assert_eq!(warned(IDLE_DESTINATION), !converted && !destination.is_empty(), "{what}: {summary}");
-                assert_eq!(color_management(&summary, None), by_printer || converted || mode == "gray", "{what}: {summary}");
-                assert_eq!(color_management(&summary, Some("printerProfile")), converted && mode != "gray", "{what}: {summary}");
-                assert_eq!(color_management(&summary, Some("pictures")), mode == "gray", "{what}: {summary}");
+                let handling = if by_printer { "Let Printer Determine Colors" } else { "Let DesignCraft Determine Colors" };
+                assert_eq!(color_management(&summary, "colorHandling"), Some(handling), "{what}: {summary}");
+                assert_eq!(color_management(&summary, "printerProfile").is_some(), converted && mode != "gray", "{what}: {summary}");
+                assert_eq!(color_management(&summary, "pictures").is_some(), mode == "gray", "{what}: {summary}");
                 let output = summary["groups"].as_array().unwrap().iter().find(|g| g["id"] == "output").unwrap();
                 let unchanged = output["lines"][0]["value"] == "Composite Leave Unchanged";
                 assert_eq!(unchanged, mode == "unchanged" && !converted, "{what}: {summary}");

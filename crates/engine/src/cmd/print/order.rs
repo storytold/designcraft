@@ -59,9 +59,9 @@ impl PageOrder {
     /// `sequence` as the Print dialog names it.
     pub(super) fn sequence_label(&self) -> &'static str {
         match self.sequence {
-            PageSequence::All => "All",
-            PageSequence::Odd => "Odd Pages",
-            PageSequence::Even => "Even Pages",
+            PageSequence::All => "All Pages",
+            PageSequence::Odd => "Odd Pages Only",
+            PageSequence::Even => "Even Pages Only",
         }
     }
 
