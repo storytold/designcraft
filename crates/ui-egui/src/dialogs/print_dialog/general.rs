@@ -4,18 +4,20 @@ use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKin
 use craft_ui_widgets::choice::Checkbox;
 use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::layout_components::Row;
+use designcraft_engine::cmd::check_print_parts;
 use serde_json::{Value, json};
 
 use super::host::choice;
-use super::{SectionSpec, print_choice, seed_field};
+use super::{CARRIED, SectionSpec, print_choice, seed_field};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 
 pub(super) const SECTION: SectionSpec = SectionSpec {
-    keys: &["copies", "collate", "pages", "layouts", "separateJobs", "sequence", "reverseOrder", "spreads"],
+    keys: &["copies", "collate", "reverseOrder", "pages", "layouts", "separateJobs", "sequence", "spreads"],
     seed,
     params,
     check,
+    announcement,
     ..SectionSpec::new("general", "General", rows)
 };
 
@@ -68,7 +70,9 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     let ranges: Vec<(&str, &str)> = RANGES.into_iter().filter(|(id, _)| *id != "layouts" || !layouts.is_empty()).collect();
     let mut rows = vec![
         Param::new("copies", tr("Copies:"), ParamKind::int(Some(1), Some(999), 1)),
-        Param::new("collate", tr("Collate"), ParamKind::bool(true)),
+        // One copy has nothing to collate.
+        Param::new("collate", tr("Collate"), ParamKind::bool(true)).enabled_above("copies", 1.0),
+        Param::new("reverseOrder", tr("Reverse Order"), ParamKind::bool(false)),
         Param::new("range", tr("Pages:"), choice(lang, &ranges, ParamKind::radio)),
         // Under the option, not beside it: craft-libs can lose the radio of an option with a row beside it, and the click on
         // it. `beside_previous` comes back once the pinned craft-libs builds that radio in every run of its body.
@@ -78,12 +82,11 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
         rows.push(layouts_row(tr("Layouts:"), layouts).enabled_when("range", "layouts"));
         rows.push(Param::new("separateJobs", tr("Print each layout separately"), ParamKind::bool(false)).enabled_when("range", "layouts"));
     }
-    let sequences = [("all", "All"), ("odd", "Odd Pages"), ("even", "Even Pages")];
+    let sequences = [("all", "All Pages"), ("even", "Even Pages Only"), ("odd", "Odd Pages Only")];
     rows.extend([
         Param::section(tr("Page Order")),
         // Odd and even are positions of single pages, which a job of spreads has none of.
         Param::new("sequence", tr("Sequence:"), choice(lang, &sequences, ParamKind::choice)).enabled_when("spreads", false),
-        Param::new("reverseOrder", tr("Reverse Order"), ParamKind::bool(false)),
         Param::new("spreads", tr("Spreads"), ParamKind::bool(false)).on_change(|fields| {
             if fields.bool("spreads") == Some(true) {
                 fields.set("sequence", "all");
@@ -151,7 +154,7 @@ fn params(d: &Dialog, p: &mut Value) {
 }
 
 fn check(d: &Dialog) -> Option<String> {
-    copies_error(d).or_else(|| {
+    copies_error(d).or_else(|| groups_error(d)).or_else(|| {
         let none = d.fields.get("layouts").is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
         (d.s("range") == "layouts" && none).then(|| "Choose at least one layout.".to_string())
     })
@@ -169,4 +172,25 @@ fn copies_error(d: &Dialog) -> Option<String> {
         Some(n) if n.fract() == 0.0 && (1.0..=999.0).contains(&n) => None,
         _ => Some("Copies must be a whole number from 1 to 999.".to_string()),
     }
+}
+
+/// Why several copies can't come out as whole sets: the document's stored settings split the job by pages, which no row
+/// shows.
+fn groups_error(d: &Dialog) -> Option<String> {
+    let mut job = json!({"pagesPerJob": d.fields.get(CARRIED)?.get("pagesPerJob")?});
+    params(d, &mut job);
+    let why = "The saved print settings split the job into groups of pages. Turn Collate off to print several copies.";
+    check_print_parts(&job).err().map(|_| why.to_owned())
+}
+
+/// What to say through the polite live region when an edit turned `before` into `after`: that Collate, away from the
+/// copies that changed, became available or stopped being so.
+fn announcement(lang: &str, before: &Dialog, after: &Dialog) -> Option<String> {
+    let several = |d: &Dialog| d.n("copies").is_some_and(|n| n > 1.0);
+    let said = match (several(before), several(after)) {
+        (false, true) => "Collate available",
+        (true, false) => "Collate unavailable: there is one copy",
+        _ => return None,
+    };
+    Some(crate::i18n::tr(lang, said).to_owned())
 }

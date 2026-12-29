@@ -80,10 +80,8 @@ pub use print::color::{
     DOUBLE_CONVERSION as PRINT_DOUBLE_CONVERSION, PageColors as PrintPageColors, Pictures as PrintPictures, SentColors as PrintSentColors,
     check_print_colors, print_sent_colors,
 };
-pub use print::graphics::{
-    DEFAULT_OUTPUT_RESOLUTION as DEFAULT_PRINT_OUTPUT_RESOLUTION, OUTPUT_RESOLUTIONS as PRINT_OUTPUT_RESOLUTIONS, check_print_graphics,
-};
-pub use print::groups::{PAGES_PER_JOB as PRINT_PAGES_PER_JOB, check_print_parts};
+pub use print::graphics::check_print_graphics;
+pub use print::groups::check_print_parts;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print::job_options as print_job_options;
 mod qr;

@@ -11,7 +11,7 @@ use crate::Result;
 use crate::cmd::bad;
 
 /// `pagesPerJob`'s range.
-pub const PAGES_PER_JOB: RangeInclusive<usize> = 1..=999;
+const PAGES_PER_JOB: RangeInclusive<usize> = 1..=999;
 
 /// A job larger than this gets a warning.
 #[cfg(not(target_arch = "wasm32"))]

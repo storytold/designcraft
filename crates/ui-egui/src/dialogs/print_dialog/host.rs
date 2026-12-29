@@ -40,9 +40,6 @@ impl Runtime {
     }
 }
 
-/// Craft words this dialog replaces: its third button keeps the settings with the document.
-const RENAMED: &[(&str, &str)] = &[("printDialog.done", "Save")];
-
 /// Draft fields that no row has under their own name: the hosted dialog gets the others. The printer options' rows have
 /// one key each ([`advanced::row_key`]).
 const OWN_FIELDS: [&str; 12] = [
@@ -111,7 +108,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         host.dialogs.open_in(ctx, hosted);
     }
     let Some(hosted) = host.dialogs.get_mut::<HostedPrint>() else { return };
-    // A refusal of Print or Save already stands under the rows.
+    // A refusal of Print or Done already stands under the rows.
     let in_notice = matches!(hosted.held_state(), Some(HeldOk::Refused(reason)) if reason.as_str() == status);
     let mut header = Vec::new();
     if d.print_printers.list.failed() {
@@ -141,7 +138,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     fields.clone_into(hosted.fields_mut());
     let _ = hosted.set_json_field(ctx, "section", json!(tr(current.label)));
 
-    let words = crate::framework_host::words_with(&lang, RENAMED);
+    let words = crate::framework_host::words(&lang);
     let direction = if crate::i18n::is_rtl(&lang) { Direction::Rtl } else { Direction::Ltr };
     // The area only gives the dialog a parent: it mounts its own modal layer.
     egui::Area::new(egui::Id::unique("designcraft_print_host")).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -168,7 +165,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         && now.bool("spreads") == Some(true)
         && fields.text("sequence").is_some_and(|s| !s.is_empty() && s != "all")
     {
-        announce(ctx, tr("Sequence reset to All for spreads"), Politeness::Polite);
+        announce(ctx, tr("Sequence reset to All Pages for spreads"), Politeness::Polite);
     }
     let before = d.clone();
     if write_back(&mut d, &fields, &now) {
@@ -184,7 +181,6 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     };
     if let Some(name) = picked {
         choose_printer(&mut d, &name);
-        app.ui.print_printer = name;
     }
     if hosted.take_refresh() {
         edited(&mut d);
@@ -209,6 +205,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         ctx.request_repaint();
     }
     let answer = hosted.take_ok();
+    // Done keeps the settings with the document.
     if answer.as_ref().is_some_and(|answer| answer.finish == PrintFinish::Done) {
         d.fields.insert(SAVE.into(), json!(true));
     }
@@ -217,7 +214,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         let result = crate::dialogs::confirm(app);
         match (result, app.ui.dialog.as_ref().is_some_and(|d| d.id == ID)) {
             (Err(why), true) => hosted.answer_ok(Err(tr(&why).into())),
-            // Done, or another dialog asks something first; the draft it holds opens a new one.
+            // Finished, or another dialog asks something first; the draft it holds opens a new one.
             _ => host.close(ctx),
         }
         ctx.request_repaint();

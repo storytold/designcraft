@@ -1,4 +1,4 @@
-//! The document's stored print settings: read when the dialog opens, written by Save and by a
+//! The document's stored print settings: read when the dialog opens, written by Done and by a
 //! successful Print. They go through `document.outputSettings`, which adds one undo step when they
 //! differ from the stored ones and none when they are the same.
 //!
@@ -150,7 +150,8 @@ fn is_blank(value: &Value) -> bool {
 }
 
 /// `value` of the setting `key` as the dialog writes it: without null members, those that `marks` or
-/// `colorManagement` leaves out at their defaults, and no conversion or profile named by a word for none.
+/// `colorManagement` leaves out at their defaults, no conversion named by a word for none, and no profile that is the
+/// color mode's default.
 /// Members this build doesn't know stay.
 fn in_full(key: &str, value: &Value) -> Value {
     let mut full = match key {
@@ -170,7 +171,7 @@ fn in_full(key: &str, value: &Value) -> Value {
         }
         Value::Object(given) => {
             let none = |member: &str, v: &Value| match member {
-                "profile" => is_blank(v) || *v == designcraft_engine::cmd::DOCUMENT_CMYK,
+                "profile" => is_blank(v) || *v == designcraft_engine::cmd::DOCUMENT_CMYK || *v == designcraft_color::cms::SRGB,
                 "conversion" => *v == "none",
                 "destination" => is_blank(v),
                 _ => false,

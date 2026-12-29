@@ -1,25 +1,25 @@
 //! File › Print: the table of the dialog's sections, the `file.print` parameters its draft stands
-//! for, and what Print and Save do.
+//! for, and what Print and Done do.
 //!
 //! The draft is the app's [`Dialog`] with the id [`ID`]: the control channel sets its fields and
 //! confirms it. [`host`] shows it in craft-print's dialog. A section is one [`SectionSpec`] in
 //! [`PRINT_SECTIONS`] and one file here; a new one needs both and nothing else.
 
 use craft_ui::patterns::form_dialogs::Param;
-use designcraft_engine::cmd::{DEFAULT_PRINT_BITMAP_RESOLUTION, DEFAULT_PRINT_OUTPUT_RESOLUTION};
+use designcraft_engine::cmd::DEFAULT_PRINT_BITMAP_RESOLUTION;
 use serde_json::{Map, Value, json};
 
 use super::{Dialog, link_forms, page_numbering_param};
 use crate::DesignApp;
 
 mod advanced;
+mod bitmap;
 mod color;
 mod general;
 mod graphics;
 pub(crate) mod host;
 mod marks_bleed;
 mod output;
-mod parts;
 mod settings;
 mod setup;
 mod summary;
@@ -145,15 +145,12 @@ pub(super) fn defaults() -> Value {
         "marksWeight": "0.25 pt",
         "marksOffset": "6 pt",
         "standard": "none",
-        "flatten": "",
         "compressImages": false,
         "sendData": "all",
-        "outputResolution": DEFAULT_PRINT_OUTPUT_RESOLUTION,
         "fonts": "subset",
         "asBitmap": false,
         "bitmapResolution": DEFAULT_PRINT_BITMAP_RESOLUTION,
-        "splitJobs": false,
-        "pagesPerJob": parts::PAGES,
+        "flatten": "",
     })
 }
 
@@ -356,10 +353,10 @@ fn named_section(why: &str) -> Option<&'static SectionSpec> {
     PRINT_SECTIONS.iter().find(|spec| spec.keys.contains(&key))
 }
 
-/// Print, or Save when the draft has [`SAVE`]: the sections' checks, then the job or the store. A
+/// Print, or Done when the draft has [`SAVE`]: the sections' checks, then the job or the store. A
 /// refusal keeps the dialog open, saying why.
 pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
-    // Taken off the draft, so a refused Save doesn't turn the next Print into one.
+    // Taken off the draft, so a refused Done doesn't turn the next Print into one.
     let save = d.fields.remove(SAVE).is_some_and(|v| v == true);
     if let Err(why) = same_document(app, &d) {
         return refuse(app, d, None, why);

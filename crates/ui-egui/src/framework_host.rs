@@ -64,21 +64,14 @@ fn pinned_region() -> Arc<craft_i18n::I18n> {
 /// The words of a framework component in `lang`: each word reads as the app's translation of its English text, and stays
 /// English where the tables have none. A count reads the singular or the plural form of its English texts, with `{n}` filled.
 pub(crate) fn words(lang: &str) -> Arc<Words> {
-    words_with(lang, &[])
-}
-
-/// [`words`] for a dialog that gives some of them other English texts: `renamed` has the word's id and its text there.
-pub(crate) fn words_with(lang: &str, renamed: &'static [(&'static str, &'static str)]) -> Arc<Words> {
-    type Kept = (String, &'static [(&'static str, &'static str)], Arc<Words>);
-    static WORDS: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+    static WORDS: Mutex<Vec<(String, Arc<Words>)>> = Mutex::new(Vec::new());
     let mut cache = WORDS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((.., words)) = cache.iter().find(|(code, names, _)| code == lang && *names == renamed) {
+    if let Some((_, words)) = cache.iter().find(|(code, _)| code == lang) {
         return words.clone();
     }
     let (single, plural) = (lang.to_owned(), lang.to_owned());
     let words = Words::new(move |word| {
-        let english = renamed.iter().find(|(id, _)| *id == word.id).map_or(word.english, |(_, text)| *text);
-        let text = crate::i18n::tr(&single, english);
+        let text = crate::i18n::tr(&single, word.english);
         (text != word.english).then(|| text.to_owned())
     })
     .with_plural(move |_id, n, one, other| {
@@ -87,6 +80,6 @@ pub(crate) fn words_with(lang: &str, renamed: &'static [(&'static str, &'static 
         (text != form).then(|| text.replace("{n}", &n.to_string()))
     });
     let words = Arc::new(words);
-    cache.push((lang.to_owned(), renamed, words.clone()));
+    cache.push((lang.to_owned(), words.clone()));
     words
 }

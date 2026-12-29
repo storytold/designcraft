@@ -10,9 +10,9 @@ use crate::Result;
 use crate::cmd::bad;
 
 /// `outputResolution`'s range, in dpi.
-pub const OUTPUT_RESOLUTIONS: RangeInclusive<f64> = 72.0..=4800.0;
+const OUTPUT_RESOLUTIONS: RangeInclusive<f64> = 72.0..=4800.0;
 /// `outputResolution` when it isn't given.
-pub const DEFAULT_OUTPUT_RESOLUTION: f64 = 600.0;
+const DEFAULT_OUTPUT_RESOLUTION: f64 = 600.0;
 
 /// `sendData`: how much of the placed graphics goes to the printer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

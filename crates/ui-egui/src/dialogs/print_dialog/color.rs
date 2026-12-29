@@ -2,9 +2,9 @@
 //! Management section.
 //!
 //! The dialog's fields: `colorMode`, `textAsBlack`, `colorHandling` (`app` or `printer`),
-//! `printerProfile` (empty: Same as Source), `preserveRgb` and `preserveCmyk`. A profile stays in
-//! its field while the chosen mode has no use for it, and comes back with the mode; the job's
-//! parameters carry it only where it applies.
+//! `printerProfile` (the profile Composite CMYK prints into; empty: the document's), `preserveRgb`
+//! and `preserveCmyk`. A profile stays in its field while the chosen mode has no use for it, and
+//! comes back with the mode; the job's parameters carry it only where it applies.
 
 use craft_ui::patterns::form_dialogs::{Param, ParamKind};
 use craft_ui::runtime::env::Label;
@@ -70,7 +70,8 @@ pub(super) fn output_rows(app: &DesignApp, d: &Dialog) -> Vec<Param> {
     if let Some((id, why)) = ruled_out {
         color = color.disabled_option(id, tr(lang, why).to_owned());
     }
-    let mut rows = vec![color];
+    let black = Param::new("textAsBlack", tr(lang, "Text As Black").to_owned(), ParamKind::bool(false)).beside_previous();
+    let mut rows = vec![color, black];
     if let Some((_, why)) = ruled_out {
         rows.push(line(lang, "colorModeNote", why));
     }
@@ -84,7 +85,6 @@ pub(super) fn output_rows(app: &DesignApp, d: &Dialog) -> Vec<Param> {
         let said = tr(lang, "With these PDF settings, the colors are written in {profile}.").replace("{profile}", profile);
         rows.push(Param::content_line("outputNote", said));
     }
-    rows.push(Param::new("textAsBlack", tr(lang, "Text As Black").to_owned(), ParamKind::bool(false)));
     rows
 }
 
@@ -133,14 +133,9 @@ fn converts(d: &Dialog) -> bool {
     matches!(mode(d).as_str(), "rgb" | "cmyk")
 }
 
-/// Whether the printer profile has a use: DesignCraft converts, into RGB or CMYK.
+/// Whether the printer profile is a choice: DesignCraft converts, into CMYK.
 fn takes_profile(d: &Dialog) -> bool {
-    chosen(d, "colorHandling", "app") == "app" && converts(d)
-}
-
-/// The chosen printer profile; empty for Same as Source, which the document's CMYK named as a profile is too.
-fn profile(d: &Dialog) -> String {
-    Some(chosen(d, "printerProfile", "")).filter(|name| name != DOCUMENT_CMYK).unwrap_or_default()
+    chosen(d, "colorHandling", "app") == "app" && mode(d) == "cmyk"
 }
 
 /// What the note says when the printer handles the colours: what the pages it gets are written as.
@@ -154,41 +149,43 @@ fn printer_note(sent: &PrintSentColors) -> &'static str {
     }
 }
 
-/// Same as Source, sRGB and the CMYK profiles the colour settings know. Those the mode can't print
-/// into are disabled; a chosen profile that is no longer loaded stays listed, so the row shows what
-/// the job is refused for.
-fn profile_row(lang: &str, d: &Dialog) -> Param {
-    let picked = profile(d);
-    let cmyk: Vec<String> = cms::profiles().into_iter().filter(|p| p.kind == ProfileKind::Cmyk).map(|p| p.name).collect();
-    let mut options = vec![(String::new(), Label::from(tr(lang, "Same as Source").to_owned()))];
-    let known = picked.is_empty() || picked == cms::SRGB || cmyk.contains(&picked);
-    options.extend(std::iter::once(cms::SRGB.to_owned()).chain(cmyk.iter().cloned()).map(|n| (n.clone(), Label::from(n))));
-    if !known {
-        options.push((picked.clone(), Label::from(tr(lang, "{name} (not loaded)").replace("{name}", &picked))));
+/// What the pages are printed into. Composite RGB writes sRGB and nothing else. The other modes list the document's CMYK,
+/// whose profile is `own`, and the CMYK profiles the colour settings know; a chosen one that isn't among them stays listed,
+/// so the row shows what the job is refused for.
+fn profile_row(lang: &str, d: &Dialog, own: Option<&str>) -> Param {
+    let label = tr(lang, "Printer Profile:").to_owned();
+    if mode(d) == "rgb" {
+        let row = Param::read_only_text("printerProfileRgb", label, cms::SRGB.to_owned());
+        return if chosen(d, "colorHandling", "app") == "app" { row } else { row.disabled() };
     }
-    let mut row = Param::new("printerProfile", tr(lang, "Printer Profile:").to_owned(), ParamKind::choice(options, Some(String::new())));
-    if !takes_profile(d) {
-        return row.disabled();
+    let document = tr(lang, DOCUMENT_CMYK);
+    let document = own.map_or_else(|| document.to_owned(), |own| format!("{document} - {own}"));
+    let known = cms::profiles();
+    let picked = chosen(d, "printerProfile", "");
+    // The control channel may give it by its name.
+    let by_default = if picked == DOCUMENT_CMYK { picked.clone() } else { String::new() };
+    let mut options = vec![(by_default, Label::from(document))];
+    options.extend(known.iter().filter(|p| p.kind == ProfileKind::Cmyk).map(|p| (p.name.clone(), Label::from(p.name.clone()))));
+    if !options.iter().any(|(name, _)| *name == picked) {
+        let loaded = known.iter().any(|p| p.name == picked);
+        let shown = if loaded { picked.clone() } else { tr(lang, "{name} (not loaded)").replace("{name}", &picked) };
+        options.push((picked, Label::from(shown)));
     }
-    if mode(d) == "cmyk" {
-        return row.disabled_option(cms::SRGB, tr(lang, "Composite CMYK needs a CMYK profile.").to_owned());
-    }
-    for name in cmyk {
-        row = row.disabled_option(name, tr(lang, "Composite RGB prints into sRGB.").to_owned());
-    }
-    row
+    let row = Param::new("printerProfile", label, ParamKind::choice(options, Some(String::new())));
+    if takes_profile(d) { row } else { row.disabled() }
 }
 
 fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     let lang = &app.ui.language;
     let (mode, by_app) = (mode(d), chosen(d, "colorHandling", "app") == "app");
+    let own = super::document(app, d).map(|st| cms::for_document(&st.doc.color_profiles).settings().cmyk.clone());
     let sent = sent(d);
     let mut handling = Param::new("colorHandling", tr(lang, "Color Handling:").to_owned(), choice(lang, &HANDLING, ParamKind::choice));
     if sent.rules_printer_out() {
         handling = handling.disabled_option("printer", tr(lang, SETTINGS_CONVERT).to_owned());
     }
-    let mut rows =
-        vec![Param::read_only_text("printSource", tr(lang, "Print:").to_owned(), tr(lang, "Document").to_owned()), handling, profile_row(lang, d)];
+    let source = Param::read_only_text("printSource", tr(lang, "Print:").to_owned(), tr(lang, "Document").to_owned());
+    let mut rows = vec![source, handling, profile_row(lang, d, own.as_deref())];
     if let Some(why) = unavailable(&mode, by_app) {
         rows.push(line(lang, "printerProfileNote", why));
     }
@@ -205,29 +202,7 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     } else if sent.converted() {
         rows.push(line(lang, "colorNote", PRINT_DOUBLE_CONVERSION));
     }
-    rows.extend(printer_color_rows(lang, d));
     rows
-}
-
-/// The colour options of the printer's own driver, under a heading; none without such options. Advanced lists them among
-/// the driver's others.
-#[cfg(unix)]
-fn printer_color_rows(lang: &str, d: &Dialog) -> Vec<Param> {
-    const ABOUT_COLOR: [&str; 5] = ["colormatching", "colorsync", "colormanagement", "iccprofile", "colormodel"];
-    let about_color = |option: &&craft_print::PrinterOption| {
-        let keyword = option.key.to_ascii_lowercase();
-        ABOUT_COLOR.iter().any(|part| keyword.contains(part))
-    };
-    let mut rows: Vec<Param> = d.print_queue.options().iter().filter(about_color).map(|option| super::advanced::option_row(lang, option)).collect();
-    if !rows.is_empty() {
-        rows.insert(0, Param::section(tr(lang, "Printer Color Options").to_owned()));
-    }
-    rows
-}
-
-#[cfg(not(unix))]
-fn printer_color_rows(_: &str, _: &Dialog) -> Vec<Param> {
-    Vec::new()
 }
 
 /// Why the printer profile and both preserve choices are disabled.
@@ -267,14 +242,14 @@ fn seed(d: &mut Dialog, params: &Value) {
         ("preserveCmyk", "preserveCmyk", json!(false)),
     ] {
         let value = management.get(key).filter(|v| !v.is_null()).cloned().unwrap_or(default);
-        // Same as Source, left blank or by the name the engine gives it.
-        let source = |name: &str| name.trim().is_empty() || name == DOCUMENT_CMYK;
-        let value = if key == "profile" && value.as_str().is_some_and(source) { json!("") } else { value };
+        // The mode's default, left blank or by its name.
+        let by_default = |name: &str| name.trim().is_empty() || name == DOCUMENT_CMYK || name == cms::SRGB;
+        let value = if key == "profile" && value.as_str().is_some_and(by_default) { json!("") } else { value };
         d.fields.insert(field.into(), value);
     }
 }
 
-/// The handling, and what applies with it: a profile only in the modes that print into one.
+/// The handling, and what applies with it: a profile only for the mode that prints into one of several.
 fn params(d: &Dialog, params: &mut Value) {
     let handling = print_choice(d, "colorHandling", json!("app"));
     let mut management = Map::new();
@@ -300,33 +275,4 @@ fn check(d: &Dialog) -> Option<String> {
         return Some(SETTINGS_CONVERT.to_owned());
     }
     check_print_colors(&super::print_params(d)).err().map(|e| e.to_string())
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use crate::dialogs::print_controls::QueueDraft;
-    use crate::dialogs::print_dialog::advanced::row_key;
-
-    /// The driver's colour options stand beside the warning about converting twice, which shows without them too.
-    #[test]
-    fn the_printers_color_options_are_listed_with_the_note() {
-        let option = |key: &str| craft_print::PrinterOption {
-            key: key.into(),
-            label: key.into(),
-            group: String::new(),
-            choices: vec![("Off".into(), "Off".into()), ("Vendor".into(), "Vendor".into())],
-            default: "Vendor".into(),
-        };
-        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
-        let mut keys = |options: &[&str]| -> Vec<String> {
-            let mut d = Dialog::new("print", json!({"printer": "Office", "colorMode": "cmyk"}));
-            d.print_queue = QueueDraft::answered("Office", options.iter().map(|key| option(key)).collect());
-            rows(&mut app, &d).into_iter().map(|row| row.key).collect()
-        };
-        let with = keys(&["APColorMatching", "OutputMode"]);
-        assert!(with.contains(&row_key("APColorMatching")) && !with.contains(&row_key("OutputMode")), "{with:?}");
-        assert_eq!(with.len(), keys(&["OutputMode"]).len() + 2, "a heading and the option");
-        assert!(keys(&["OutputMode"]).contains(&"colorNote".to_owned()));
-    }
 }
