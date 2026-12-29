@@ -962,6 +962,93 @@ fn buttons_name_the_overrides_on_their_page_whatever_the_order() {
     }
 }
 
+/// Facing-page parent actions name the other page's overrides on their own document spread,
+/// irrespective of override order. Removing that page's overrides restores the parent references.
+#[test]
+fn buttons_name_cross_page_overrides_on_their_own_spread() {
+    for order in [[1, 2], [2, 1]] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 5, "facingPages": true})).unwrap();
+        let mut on_parent = |x, y| {
+            s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [x, y, x + 30.0, y + 30.0]})).unwrap()["id"]
+                .as_u64()
+                .unwrap()
+        };
+        let go = on_parent(72.0, 72.0);
+        let target = on_parent(684.0, 72.0);
+        let one = on_parent(684.0, 120.0);
+        let two = on_parent(724.0, 120.0);
+        s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+        let states = s.execute("states.create", &json!({"ids": [one, two]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("button.set", &json!({"ids": [go], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+        s.execute("button.addAction", &json!({"ids": [go], "event": "rollOver", "action": "nextState", "object": states})).unwrap();
+        s.execute("button.set", &json!({"ids": [target], "action": "showHide", "targets": [{"id": go, "show": true}]})).unwrap();
+        let copy_on = |s: &Session, page, id| {
+            let d = &s.doc().unwrap().doc;
+            d.all_items()
+                .into_iter()
+                .find(|i| d.item(*i).unwrap().overrides.is_some_and(|o| o.0 == id) && d.page_of_item(*i) == Some(page))
+                .unwrap()
+                .0
+        };
+        for page in order {
+            s.execute("layout.overrideParentItems", &json!({"page": page})).unwrap();
+        }
+        let go1 = copy_on(&s, 1, go);
+        let target1 = copy_on(&s, 2, target);
+        let states1 = copy_on(&s, 2, states);
+        assert_eq!(named_objects(&mut s, go1), [target1, states1], "override order {order:?}");
+        assert_eq!(named_objects(&mut s, target1), [go1]);
+        let issues = s.execute("button.issues", &json!({"target": "pdf"})).unwrap();
+        assert!(!issues.as_array().unwrap().iter().any(|i| (i["id"] == go1 || i["id"] == target1) && i["reason"] == "placement"));
+        let preview = s.execute("button.issues", &json!({"target": "preview"})).unwrap();
+        assert!(!preview.as_array().unwrap().iter().any(|i| i["id"] == go1 || i["id"] == target1));
+        for page in [3, 4] {
+            s.execute("layout.overrideParentItems", &json!({"page": page})).unwrap();
+        }
+        let go2 = copy_on(&s, 3, go);
+        let target2 = copy_on(&s, 4, target);
+        let states2 = copy_on(&s, 4, states);
+        assert_eq!(named_objects(&mut s, go2), [target2, states2]);
+        assert_eq!(named_objects(&mut s, target2), [go2]);
+        assert_eq!(named_objects(&mut s, go1), [target1, states1]);
+        assert_eq!(named_objects(&mut s, go), [target, states]);
+
+        s.execute("layout.removeOverrides", &json!({"page": 2})).unwrap();
+        assert_eq!(named_objects(&mut s, go1), [target, states]);
+        assert_eq!(named_objects(&mut s, go2), [target2, states2]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(named_objects(&mut s, go1), [target1, states1]);
+    }
+}
+
+/// When a single-page parent is used on both pages, its target is local, even if only the
+/// other page has an override yet.
+#[test]
+fn repeated_parent_targets_prefer_the_buttons_page() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+    let parent = s.execute("layout.parents.new", &json!({"prefix": "B", "pages": 1})).unwrap()["id"].as_u64().unwrap();
+    s.execute("layout.pages.applyParent", &json!({"pages": [1, 2], "parent": parent})).unwrap();
+    let mut frame_on_parent = |x| {
+        s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 1}, "rect": [x, 72, x + 30, 102]})).unwrap()["id"].as_u64().unwrap()
+    };
+    let go = frame_on_parent(72);
+    let target = frame_on_parent(120);
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    s.execute("button.set", &json!({"ids": [go], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+    let mut override_one =
+        |page, id| s.execute("layout.overrideParentItems", &json!({"page": page, "ids": [id]})).unwrap()["ids"][0].as_u64().unwrap();
+    let right = override_one(2, target);
+    let left_button = override_one(1, go);
+    assert_eq!(named_objects(&mut s, left_button), [target], "the target still shows on the left page");
+    let left = s.execute("layout.overrideParentItems", &json!({"page": 1, "ids": [target]})).unwrap()["ids"][0].as_u64().unwrap();
+    assert_ne!(left, right);
+    assert_eq!(named_objects(&mut s, left_button), [left]);
+    let right_button = s.execute("layout.overrideParentItems", &json!({"page": 2, "ids": [go]})).unwrap()["ids"][0].as_u64().unwrap();
+    assert_eq!(named_objects(&mut s, right_button), [right]);
+}
+
 /// An object released from text, or from a table cell, is still the one that a button, a hyperlink and an article name;
 /// so it is after Undo and Redo. One that shares its id with another object gets an id of its own.
 #[test]
