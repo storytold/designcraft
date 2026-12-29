@@ -146,7 +146,7 @@ fn a_framework_menu_row_is_chosen_by_a_click_at_its_far_end() {
     let window = h.ctx.content_rect();
     let menu = menu_bounds(&h, "Preferences").unwrap_or_else(|| panic!("the Edit menu is open: {}", menus_seen(&h, "Preferences")));
     assert!(window.contains_rect(rect) && menu.contains(rect.center()), "Preferences… is in view: {rect:?} in the menu {menu:?}, window {window:?}");
-    assert!(rect.width() >= 200.0, "the row is the menu's full width: {rect:?}");
+    assert!(rect.left() <= menu.left() + 1.0 && rect.right() >= menu.right() - 1.0, "the row is the menu's full width: {rect:?} in {menu:?}");
     let far = egui::pos2(rect.right() - 6.0, rect.center().y);
     test_window::click_at(&mut h, far);
     assert!(h.state().app.ui.dialog.is_some(), "clicking the empty end of the Preferences… row chooses it");
@@ -239,6 +239,17 @@ fn index_page_reference_accepts_a_typed_topic_at_a_caret() {
     type_topic(&mut h, "Measure");
     click_reference_button(&mut h, "OK");
     assert_reference(&mut h, story, json!(["Measure"]));
+}
+
+#[test]
+fn index_page_reference_takes_a_typed_sort_as_text() {
+    let (mut h, story) = index_page_reference_window("Kerning adjusts pairs.", 0);
+    open_index_page_reference(&mut h);
+    type_topic(&mut h, "Beta");
+    h.state_mut().app.ui.dialog.as_mut().unwrap().fields.insert("sort".into(), json!("null"));
+    click_reference_button(&mut h, "OK");
+    assert_reference(&mut h, story, json!(["Beta"]));
+    assert_eq!(index_references(&mut h)[0]["sort"], json!(["null"]), "a sort key typed as null is kept as text");
 }
 
 #[test]

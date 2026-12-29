@@ -1,4 +1,5 @@
-//! Object › Object Layer Options: show or hide the layers (optional content) of a placed PDF.
+//! Placed PDF object commands: Object › Object Layer Options (show or hide the layers, optional
+//! content) and Object › Placed PDF Page (show another page or artboard).
 
 use serde_json::{Value, json};
 
@@ -28,6 +29,16 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect(),
             ))
         }),
+        cmd!(query "object.pdfPageInfo", "Placed PDF Page", [], None, "{id?} → {id, page (1-based), pages, crop, artboards (the file is an .ai)} — the page shown by the placed PDF", has_selection, |s, p| super::file::pdf_page_info(s, p)),
+        cmd!(
+            "object.pdfPage",
+            "Placed PDF Page…",
+            ["Object"],
+            None,
+            "{ids?, page: n (1-based), crop?: crop|art|trim|bleed|media|contentVisible|contentAll (default: keep the current one)} — show another page (or artboard) of the selected placed PDFs, in place of the one shown",
+            has_selection,
+            |s, p| super::file::pdf_page(s, p)
+        ),
         cmd!(
             "object.layerOptions",
             "Object Layer Options…",

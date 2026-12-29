@@ -1,6 +1,8 @@
 use super::common::{device, tf, to_path};
 use super::images::{
-    CMYK_FALLBACK_WARNING, ConvertedImage, OrientedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, lossless, recompress, upright_placement,
+    CMYK_FALLBACK_CONVERTED_WARNING, CMYK_FALLBACK_WARNING, Class, Compression, ConvertedImage, DOWNSAMPLE_SKIPPED_WARNING, ImageColour,
+    OrientedImage, RasterMode, UNCONVERTED_VECTORS_WARNING, UNCONVERTED_WARNING, cmyk_psd, cmyk_tiff, lossless, own_intent_count, own_intent_warning,
+    raster, upright_placement, with_own_profile,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
@@ -97,58 +99,136 @@ impl Exporter<'_> {
         self.asset_output(id).map(|(b, n, _)| (b, n))
     }
 
+    #[cfg(test)]
     pub(super) fn load_image(&mut self, id: AssetId) -> Option<OrientedImage> {
-        if let Some(i) = self.images.get(&id) {
+        self.load_image_as(id, &ImageColour::STORED)
+    }
+
+    /// How graphic `g`'s image goes in under its Image Color Settings and the document's colour
+    /// context: as stored when neither changes anything (no settings of its own, sRGB document
+    /// RGB, colour management on).
+    fn image_colour(&mut self, g: &designcraft_doc::Graphic) -> ImageColour {
+        let cms = designcraft_color::cms::for_document(&self.doc.color_profiles);
+        if g.color.is_none() && cms.rgb_is_srgb() && cms.settings().enabled {
+            return ImageColour::STORED;
+        }
+        match self.asset_bytes(g.asset) {
+            Some((bytes, _)) => ImageColour::of(&bytes, g.color.as_ref(), &cms),
+            None => ImageColour::STORED,
+        }
+    }
+
+    /// Count one more image written unconverted with an intent of its own, in the export's one
+    /// warning about them.
+    fn count_own_intent(&mut self) {
+        match self.warnings.iter().position(|w| own_intent_count(w).is_some()) {
+            Some(i) => {
+                let n = own_intent_count(&self.warnings[i]).unwrap_or(0) + 1;
+                self.warnings[i] = own_intent_warning(n);
+            }
+            None => self.warnings.push(own_intent_warning(1)),
+        }
+    }
+
+    /// Asset `id`'s image read with `colour` (Image Color Settings): images that go in as
+    /// stored share one conversion per asset; others are converted per asset and colour.
+    pub(super) fn load_image_as(&mut self, id: AssetId, colour: &ImageColour) -> Option<OrientedImage> {
+        let stored = colour.key() == 0;
+        if stored && let Some(i) = self.images.get(&id) {
             return i.clone();
         }
         let asset = self.doc.assets.get(&id)?.clone();
         let Some((source, _)) = self.asset_bytes(id) else {
-            self.images.insert(id, None);
+            if stored {
+                self.images.insert(id, None);
+            }
             return None;
         };
         // Use the same EPS preview as the renderer, preserving CMYK TIFF inks below. The
-        // content cache is keyed on the bytes actually converted, so equal previews share one.
+        // content cache is keyed on the bytes actually converted (and the placed width they are
+        // sized for), so equal previews share one.
         let data = if designcraft_images::is_eps(&source) {
             let Some((proxy, _)) = designcraft_images::eps_proxy(&source) else {
                 self.warn(format!("image `{}` could not be decoded and was skipped", asset.name));
-                self.images.insert(id, None);
+                if stored {
+                    self.images.insert(id, None);
+                }
                 return None;
             };
             Arc::new(proxy)
         } else {
             source
         };
-        if let Some(converted) = self.images_by_content.get(&data).cloned() {
-            if let Some(warning) = converted.warning {
+        let placed = self.placed_widths.get(&id).copied();
+        let key = (data, placed.map(f64::to_bits), colour.key());
+        if let Some(converted) = self.images_by_content.get(&key).cloned() {
+            for warning in converted.warnings {
                 self.warn(format!("{}: {warning}", asset.name));
             }
-            self.images.insert(id, Some(converted.image.clone()));
+            if stored {
+                self.images.insert(id, Some(converted.image.clone()));
+            }
             return Some(converted.image);
         }
-        let fmt = craft_image_codecs::detect(&data);
+        let data = &key.0;
+        let fmt = craft_image_codecs::detect(data);
         #[cfg(test)]
         {
             self.image_conversions += 1;
         }
-        let mut warning = None;
+        let mut warnings = Vec::new();
         let mode = RasterMode::for_standard(self.opts.standard);
+        let compression = Compression {
+            settings: &self.opts.compression,
+            legacy_jpeg: self.opts.compress_images,
+            placed,
+            to_cmyk: if self.rgb_only { None } else { self.to_cmyk.clone() },
+            rgb_only: self.rgb_only,
+            unconverted: Default::default(),
+            downsample_skipped: Default::default(),
+        };
         let img = match fmt {
-            // Passed through, so it keeps its orientation.
-            Some(craft_image_codecs::Format::Jpeg) => jpeg(data.clone().into(), || embedded_icc(&data), mode)
-                .map(|image| OrientedImage { image, orientation: designcraft_images::orientation(&data) }),
+            // An image past the decoding budget can't take its Image Color Settings. The stored
+            // path below can't read it either, so it is skipped with a warning.
+            _ if !stored && !designcraft_images::too_large_to_decode(data) => {
+                let (img, converted) = with_own_profile(data, mode, &compression, colour, &self.cms);
+                if img.is_some() && colour.intent.is_some() && !converted {
+                    self.count_own_intent();
+                }
+                img
+            }
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
             // as four-colour black). PDF/A exports are RGB only.
-            Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(&data) => match cmyk_tiff(&data, mode) {
-                Some(img) => Some(img),
-                None => {
-                    warning = Some(CMYK_FALLBACK_WARNING);
-                    self.warn(format!("{}: {CMYK_FALLBACK_WARNING}", asset.name));
-                    lossless(&data, fmt, mode)
+            Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(data) => {
+                match cmyk_tiff(data, mode, &compression) {
+                    Some(img) => Some(img),
+                    None => {
+                        // Output conversion takes the RGB on to the destination.
+                        let (w, img) = if compression.to_cmyk.is_some() {
+                            (CMYK_FALLBACK_CONVERTED_WARNING, raster(data, fmt, mode, &compression))
+                        } else {
+                            (CMYK_FALLBACK_WARNING, lossless(data, fmt, mode))
+                        };
+                        warnings.push(w);
+                        self.warn(format!("{}: {w}", asset.name));
+                        img
+                    }
                 }
-            },
-            _ if self.opts.compress_images => recompress(&data, mode).map(OrientedImage::upright).or_else(|| lossless(&data, fmt, mode)),
-            _ => lossless(&data, fmt, mode),
+            }
+            // A CMYK Photoshop file keeps its inks as a CMYK TIFF does.
+            _ if !self.rgb_only && designcraft_images::is_cmyk_psd(data) => {
+                cmyk_psd(data, mode, &compression).or_else(|| raster(data, fmt, mode, &compression))
+            }
+            _ => raster(data, fmt, mode, &compression),
         };
+        if img.is_some() && compression.unconverted.get() {
+            warnings.push(UNCONVERTED_WARNING);
+            self.warn(format!("{}: {UNCONVERTED_WARNING}", asset.name));
+        }
+        if img.is_some() && compression.downsample_skipped.get() {
+            warnings.push(DOWNSAMPLE_SKIPPED_WARNING);
+            self.warn(format!("{}: {DOWNSAMPLE_SKIPPED_WARNING}", asset.name));
+        }
         if img.is_none() {
             if data.is_empty() {
                 // A linked file that wasn't found when the document was opened: nothing to decode.
@@ -161,9 +241,11 @@ impl Exporter<'_> {
         if let Some(image) = &img {
             // Share the original encoded payload. HashMap checks exact bytes after hashing,
             // so collisions cannot merge distinct images or their diagnostics.
-            self.images_by_content.insert(data, ConvertedImage { image: image.clone(), warning });
+            self.images_by_content.insert(key, ConvertedImage { image: image.clone(), warnings });
         }
-        self.images.insert(id, img.clone());
+        if stored {
+            self.images.insert(id, img.clone());
+        }
         img
     }
 
@@ -177,7 +259,7 @@ impl Exporter<'_> {
         // No layer choice of our own: apply the one the placement kept from InDesign, when the
         // placed PDF has those layers; otherwise keep the file's defaults and say so.
         // A choice of our own takes precedence, so the kept options aren't honoured: warn too.
-        let imported = g.layer_options.as_ref();
+        let imported = g.layer_options.as_deref();
         // PDF/A-2b keeps its raster path for layer choices: archival validation was not extended
         // to optional-content changes, so a choice kept from import isn't rewritten into the file.
         let opts = imported.filter(|_| hidden.is_none() && self.opts.standard != Standard::PdfA2b);
@@ -259,7 +341,8 @@ impl Exporter<'_> {
         if self.colorized(s, g) {
             return;
         }
-        let Some(img) = self.load_image(g.asset) else { return };
+        let colour = self.image_colour(g);
+        let Some(img) = self.load_image_as(g.asset, &colour) else { return };
         // The frame holds the upright image, as the canvas shows it (#3212).
         let ((w, h), upright) = upright_placement(img.orientation, (g.size.0.max(1e-3), g.size.1.max(1e-3)));
         let Some(size) = Size::from_wh(w as f32, h as f32) else { return };
@@ -283,7 +366,9 @@ impl Exporter<'_> {
         tri.close_path();
         s.push_transform(&tf(g.xf));
         s.set_stroke(None);
-        for (bp, c) in [(Rect::new(0.0, 0.0, w, h).to_path(0.1), rgb::Color::new(48, 48, 52)), (tri, rgb::Color::new(235, 235, 235))] {
+        // In the export's colours, so an Output conversion leaves no RGB behind.
+        let fills = [(Rect::new(0.0, 0.0, w, h).to_path(0.1), Color::rgb8(48, 48, 52)), (tri, Color::rgb8(235, 235, 235))];
+        for (bp, c) in fills.map(|(bp, c)| (bp, device(&c, self.color_out()))) {
             if let Some(p) = to_path(&bp) {
                 s.set_fill(Some(Fill { paint: c.into(), ..Default::default() }));
                 s.draw_path(&p);
@@ -344,6 +429,7 @@ impl Exporter<'_> {
         if let Some(warning) = variant.warning {
             self.warn(format!("{}: {warning}", asset.name));
         }
+        self.warn_unconverted_vectors(&asset.name);
         let key = (g.asset, variant.hidden);
         let placed = match self.pdfs.get(&key) {
             Some(p) => p.clone(),
@@ -378,6 +464,15 @@ impl Exporter<'_> {
         true
     }
 
+    /// With an Output conversion, says that a placed PDF or SVG keeps its own colours: its content
+    /// goes in as it is, not converted into the destination (into sRGB, a CMYK image in an SVG or
+    /// CMYK in a PDF stays CMYK).
+    fn warn_unconverted_vectors(&mut self, name: &str) {
+        if (self.to_cmyk.is_some() && !self.rgb_only) || self.srgb {
+            self.warn(format!("{name}: {UNCONVERTED_VECTORS_WARNING}"));
+        }
+    }
+
     /// A placed SVG goes in as vectors too. `false` when `g` is not one.
     fn graphic_placed_svg(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic) -> bool {
         let doc = self.doc;
@@ -386,6 +481,7 @@ impl Exporter<'_> {
             return false;
         }
         let Some((bytes, _, false)) = self.asset_output(g.asset) else { return false };
+        self.warn_unconverted_vectors(&asset.name);
         let Some(size) = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32) else { return true };
         let tree = self
             .svgs
@@ -414,12 +510,14 @@ impl Exporter<'_> {
     /// through the image's ink coverage (its darkness), over 0% ink for a greyscale image, whose
     /// white is opaque, and with transparent white for a bitmap image. `false`, drawing nothing,
     /// when the image keeps its own colours: a colour image, an uncoloured greyscale image, or
-    /// one with a missing swatch. With `compress_images` the coverage is a grey JPEG for
-    /// greyscale images, as the image itself would be.
+    /// one with a missing swatch. The coverage follows Compression as the image itself would:
+    /// downsampled for its widest placement per the grey class (the monochrome class for a
+    /// bitmap image), and for a greyscale image a grey JPEG when the grey class's codec makes a
+    /// decoded image JPEG (`jpeg`, or `auto` with `compress_images`); a bitmap's stays lossless.
     fn colorized(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic) -> bool {
         let Some((bytes, _)) = self.asset_bytes(g.asset) else { return false };
         let default_black =
-            || self.swatch_color(designcraft_color::swatch::BLACK, 1.0).unwrap_or_else(|| device(&Color::cmyk(0.0, 0.0, 0.0, 1.0), self.rgb_only));
+            || self.swatch_color(designcraft_color::swatch::BLACK, 1.0).unwrap_or_else(|| device(&Color::cmyk(0.0, 0.0, 0.0, 1.0), self.color_out()));
         let (tone, paint) = if g.fill.is_none() {
             if !designcraft_images::is_bitmap(&bytes) {
                 return false;
@@ -434,16 +532,39 @@ impl Exporter<'_> {
             };
             (tone, paint)
         };
-        let Some(coverage) = designcraft_images::decode_rgba(&bytes).and_then(|img| CoverageImage::new(&img)) else { return false };
+        let Some(rgba) = designcraft_images::decode_rgba(&bytes) else { return false };
+        let compression = Compression {
+            settings: &self.opts.compression,
+            legacy_jpeg: self.opts.compress_images,
+            placed: self.placed_widths.get(&g.asset).copied(),
+            to_cmyk: None,
+            rgb_only: false,
+            unconverted: Default::default(),
+            downsample_skipped: Default::default(),
+        };
+        let class = if tone == designcraft_images::Tone::Bitmap { Class::Mono } else { Class::Gray };
+        let plan = compression.plan(class, rgba.dimensions(), false);
+        if compression.downsample_skipped.get()
+            && let Some(asset) = self.doc.assets.get(&g.asset)
+        {
+            let w = format!("{}: {DOWNSAMPLE_SKIPPED_WARNING}", asset.name);
+            self.warn(w);
+        }
+        let Some(coverage) = CoverageImage::new(&rgba).and_then(|c| c.resampled(&plan)) else { return false };
+        drop(rgba);
         let interpolate = RasterMode::for_standard(self.opts.standard).interpolate;
-        let mask = if self.opts.compress_images && tone == designcraft_images::Tone::Gray { coverage.jpeg(interpolate) } else { None };
+        let mask = match plan.quality {
+            Some(q) if tone == designcraft_images::Tone::Gray => coverage.jpeg(q, interpolate),
+            _ => None,
+        };
         let Some(mask) = mask.or_else(|| Image::from_custom(coverage, interpolate).ok()) else { return false };
         let size = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32);
         let (Some(size), Some(rect)) = (size, to_path(&Rect::new(0.0, 0.0, g.size.0, g.size.1).to_path(0.1))) else { return false };
         s.push_transform(&tf(g.xf));
         if tone == designcraft_images::Tone::Gray {
-            let blank =
-                self.swatch_color(designcraft_color::swatch::PAPER, 1.0).unwrap_or_else(|| device(&Color::cmyk(0.0, 0.0, 0.0, 0.0), self.rgb_only));
+            let blank = self
+                .swatch_color(designcraft_color::swatch::PAPER, 1.0)
+                .unwrap_or_else(|| device(&Color::cmyk(0.0, 0.0, 0.0, 0.0), ColorOut { to_cmyk: None, ..self.color_out() }));
             s.set_fill(Some(Fill { paint: blank.into(), ..Default::default() }));
             s.draw_path(&rect);
         }

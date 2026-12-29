@@ -240,3 +240,82 @@ fn control_bar_vertical_justification_handles_multi_select_and_hides_when_inappl
         }
     }
 }
+
+/// Types `text` over what the Control bar field named `name` holds, then Tab to commit it.
+fn type_into_field(h: &mut egui_kittest::Harness<'static, test_window::Window>, name: &str, text: &str) {
+    let at = field(h, name).rect().center();
+    test_window::click_at(h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.input_mut().events.push(egui::Event::Text(text.into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+}
+
+fn frame_options(h: &egui_kittest::Harness<'static, test_window::Window>, id: u64) -> designcraft_doc::TextFrameOptions {
+    h.state().app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.clone()
+}
+
+/// With a text frame selected the Control bar sets its gutter, its inset on all four sides and its auto-size, each in
+/// one undo step; with a plain frame selected the inset and auto-size controls are gone.
+#[test]
+fn control_bar_sets_gutter_inset_and_auto_size_of_a_text_frame() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.workspace", json!({"name": "Essentials Classic"})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "text", "text": "Hello", "caret": false})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    app.run("object.textFrameOptions", json!({"ids": [id], "columns": 2})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    // Wide enough that the bar shows its last group without scrolling.
+    let mut h = test_window::open_stepped(app, vec2(1800.0, 900.0), 1.0, 0.05);
+    let before = frame_options(&h, id);
+
+    let steps = undo_steps(&h);
+    type_into_field(&mut h, "Gutter", "30pt");
+    let after = frame_options(&h, id);
+    assert!(
+        (after.gutter - 30.0).abs() < 1e-6 && after.gutter != before.gutter,
+        "the gutter field sets the gutter: {} -> {}",
+        before.gutter,
+        after.gutter
+    );
+    assert_eq!(undo_steps(&h), steps + 1, "the gutter is one undo step");
+
+    let steps = undo_steps(&h);
+    type_into_field(&mut h, "Inset Spacing", "9pt");
+    let inset = frame_options(&h, id).inset;
+    assert!(inset.iter().all(|side| (side - 9.0).abs() < 1e-6), "the inset field sets all four sides: {inset:?}");
+    assert_eq!(undo_steps(&h), steps + 1, "the inset is one undo step");
+
+    // Uneven sides show no single inset value.
+    h.state_mut().app.run("object.textFrameOptions", json!({"ids": [id], "inset": [1, 2, 3, 4]})).unwrap();
+    h.run_steps(3);
+    let shown = field(&h, "Inset Spacing").accesskit_node().value().unwrap_or_default().to_owned();
+    assert!(!shown.chars().any(|c| c.is_ascii_digit()), "uneven insets show no value: {shown:?}");
+
+    let steps = undo_steps(&h);
+    let bar_rect = bar(&h);
+    let select = h
+        .query_all_by_label("Auto-Sizing")
+        .find(|n| n.accesskit_node().role() == Role::ComboBox && bar_rect.contains(n.rect().center()))
+        .expect("the Auto-Sizing select is in the Control bar")
+        .rect()
+        .center();
+    test_window::click_at(&mut h, select);
+    h.run_steps(2);
+    let option = h.query_all_by_label("Height Only").last().expect("Height Only is listed").rect().center();
+    test_window::click_at(&mut h, option);
+    h.run_steps(3);
+    assert_eq!(frame_options(&h, id).auto_size, designcraft_doc::AutoSize::HeightOnly);
+    assert_eq!(undo_steps(&h), steps + 1, "auto-size is one undo step");
+
+    let plain = h.state_mut().app.run("frame.create", json!({"rect": [400, 72, 500, 200]})).unwrap()["id"].as_u64().unwrap();
+    h.state_mut().app.run("selection.set", json!({"ids": [plain]})).unwrap();
+    h.run_steps(3);
+    let bar_rect = bar(&h);
+    let in_bar = |label: &str| h.query_all_by_label(label).any(|n| bar_rect.contains(n.rect().center()));
+    assert!(!in_bar("Inset Spacing") && !in_bar("Auto-Sizing"), "a plain frame shows no inset or auto-size controls");
+}

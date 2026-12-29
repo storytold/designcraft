@@ -2,7 +2,7 @@
 use super::json;
 #[cfg(test)]
 use super::view::set_zoom;
-use super::{CanvasLayout, DesignApp, Mods, Point, PointerEvent, PointerKind, Rect, SCROLLBAR, Sense, Tokens, Xf, pos2, vec2};
+use super::{DesignApp, Mods, Point, PointerEvent, PointerKind, Rect, SCROLLBAR, Sense, Tokens, Xf, pos2, vec2};
 #[cfg(test)]
 use egui::Pos2;
 
@@ -181,7 +181,7 @@ pub(super) fn scrollbars(app: &mut DesignApp, ui: &mut egui::Ui, outer: Rect, sc
         let st = app.session.active()?;
         let v = app.view()?;
         let xf = Xf::new(rect, v);
-        Some((xf, xf.rect(CanvasLayout::new(&st.doc, st.editing_parents).pasteboard)))
+        Some((xf, xf.rect(st.canvas_layout().pasteboard)))
     };
     let Some((xf, cb)) = content(app) else { return };
     let press = ui.input(|i| i.pointer.press_origin());
@@ -249,7 +249,7 @@ mod scrollbar_tests {
         let rect = app.canvas_rect.unwrap();
         let st = app.session.active().unwrap();
         let xf = Xf::new(rect, app.view().unwrap());
-        let cb = xf.rect(CanvasLayout::new(&st.doc, st.editing_parents).pasteboard);
+        let cb = xf.rect(st.canvas_layout().pasteboard);
         let outer = Rect::from_min_max(rect.min, rect.max + vec2(SCROLLBAR, SCROLLBAR));
         scrollbar_rects(outer, rect, cb, vertical)
     }

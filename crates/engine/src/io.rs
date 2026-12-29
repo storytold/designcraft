@@ -183,8 +183,46 @@ pub fn replace_with(path: impl AsRef<Path>, staged: impl AsRef<Path>) -> std::io
     let path = path.as_ref();
     touch(path);
     crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    copy_staged(path, staged.as_ref(), || Ok(()))
+}
+
+/// [`replace_with`], replacing the file only when `verify` passes. `verify` runs after staging,
+/// just before the flush and rename, with the cross-session write lock on `path` held through both
+/// (#4290).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn replace_checked(path: impl AsRef<Path>, staged: impl AsRef<Path>, verify: impl FnOnce() -> Result<(), String>) -> std::io::Result<()> {
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    let _lock = write_lock(path);
+    copy_staged(path, staged.as_ref(), verify)
+}
+
+/// The cross-session write lock on `path`, shared by every DesignCraft process of this user, so a
+/// second writer's check runs only after the first has renamed. `None` when it can't be taken
+/// (no lock folder, or no file locks on this system): the write then goes ahead unlocked, as
+/// `craft_atomic::atomic_write_checked_locked` does.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_lock(path: &Path) -> Option<craft_atomic::WriteLock> {
+    craft_atomic::WriteLock::hold(&locks_dir()?, path).ok()
+}
+
+/// Beside the recovery folder; tests keep their locks out of the home folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn locks_dir() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join("designcraft-test-locks"));
+    }
+    crate::recovery::default_dir().map(|d| d.with_file_name("locks"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_staged(path: &Path, staged: &Path, verify: impl FnOnce() -> Result<(), String>) -> std::io::Result<()> {
     let mut input = std::fs::File::open(staged)?;
-    crate::atomic::write_atomic_with(path, |file| std::io::copy(&mut input, file).map(|_| ()))
+    crate::atomic::write_atomic_with(path, |file| {
+        std::io::copy(&mut input, file)?;
+        verify().map_err(std::io::Error::other)
+    })
 }
 
 /// Could the file at `path` be opened for writing (without truncating it)? Inside the automation
@@ -279,9 +317,14 @@ pub(crate) fn same_existing_write_file(original: &WriteTarget, target: &WriteTar
 /// outside the read roots; own-file verification separately requires write authority.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String> {
-    let path = path.as_ref();
+    find_write_target(path.as_ref()).map_err(|e| e.to_string())
+}
+
+/// [`write_target`], with the kind of error kept: `NotFound` when the folder is missing.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_write_target(path: &Path) -> std::io::Result<WriteTarget> {
     touch(path);
-    crate::file_access::check_write(path)?;
+    crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
     let resolve = || -> std::io::Result<WriteTarget> {
         let resolved = follow_write_links(path)?;
         let path = resolved.as_path();
@@ -302,7 +345,7 @@ pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String
             Err(e) => Err(e),
         }
     };
-    resolve().map_err(|e| format!("{}: {e}", path.display()))
+    resolve().map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
 /// Match the atomic writer's treatment of a final symbolic link, including a dangling link
@@ -331,8 +374,36 @@ fn follow_write_links(path: &Path) -> std::io::Result<PathBuf> {
 /// Metadata alone cannot detect another writer preserving the size and modification time.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
-    let target = write_target(path).map_err(std::io::Error::other)?;
-    let path = target.path.as_path();
+    let target = find_write_target(path.as_ref())?;
+    regular_file_digest(&target.path).map(|actual| actual == *expected)
+}
+
+/// Compare the file at `path` with a version this session knows, for a caller that doesn't replace the file itself:
+/// with read authority, or with write authority alone where only that is granted. A path that both refuse
+/// is `PermissionDenied`, also where nothing is there (a link that leads nowhere).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_matches(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
+    let path = path.as_ref();
+    match file_digest(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && crate::file_access::check_write(path).is_ok() => {
+            file_matches_for_write(path, expected)
+        }
+        digest => digest.map(|actual| actual == *expected),
+    }
+}
+
+/// The sha256 of the regular file at `path`, inside the automation read root when there is one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_digest(path: impl AsRef<Path>) -> std::io::Result<[u8; 32]> {
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    regular_file_digest(path)
+}
+
+/// The sha256 of the regular file at `path`, at most [`MAX_FILE_BYTES`] (the path checked already).
+#[cfg(not(target_arch = "wasm32"))]
+fn regular_file_digest(path: &Path) -> std::io::Result<[u8; 32]> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
     }
@@ -341,7 +412,7 @@ pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a bounded regular file"));
     }
-    digest_stream(file).map(|actual| actual == *expected)
+    digest_stream(file)
 }
 
 /// Hash a bounded stream already opened by its caller.
@@ -371,13 +442,15 @@ pub(crate) fn digest_stream(input: impl std::io::Read) -> std::io::Result<[u8; 3
 }
 
 /// Stage a document, then verify its known disk version before the atomic writer flushes and
-/// replaces it. A refused check cleans up staging and never replaces the destination.
+/// replaces it, holding the cross-session write lock through both. A refused check cleans up
+/// staging and never replaces the destination.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_file_checked(path: impl AsRef<Path>, bytes: &[u8], verify: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     use std::io::Write;
     let path = path.as_ref();
     touch(path);
     crate::file_access::check_write(path)?;
+    let _lock = write_lock(path);
     crate::atomic::write_atomic_with(path, |file| {
         file.write_all(bytes)?;
         verify().map_err(std::io::Error::other)

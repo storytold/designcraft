@@ -58,6 +58,11 @@ impl DiskVersion {
                 .is_some_and(|(original, target)| crate::io::same_existing_write_file(&original, &target))
     }
 
+    /// Whether the file at `path` still holds the bytes this version recorded.
+    pub(crate) fn check_unchanged(&self, path: &str) -> Result<()> {
+        self.verify(path).map_err(EngineError::Other)
+    }
+
     fn verify(&self, path: &str) -> std::result::Result<(), String> {
         let matches =
             crate::io::file_matches_for_write(path, &self.hash).map_err(|e| unverifiable(path, &format!("cannot verify the file on disk: {e}")))?;
