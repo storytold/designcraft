@@ -97,6 +97,7 @@ fn number_probe(text: &str, label: &str, width: f64, separator: &str) -> TestRes
         source: (StoryId(1), 0),
         level: 1,
         text: text.into(),
+        heading: text.into(),
         page: label.into(),
         entry: 0,
         key: (0, 0, 0),
