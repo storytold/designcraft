@@ -145,6 +145,7 @@ impl DesignApp {
             pane: 0,
             focus_pane: 0,
             home_over: None,
+            home_without_document: false,
             home_took_focus: false,
             other_pane: None,
             power_zoom: None,

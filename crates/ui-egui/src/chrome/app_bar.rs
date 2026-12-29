@@ -415,7 +415,7 @@ mod framework {
         };
         let title = if title.1 { Title::unsaved(title.0) } else { Title::new(title.0) };
         let native_menu = app.native_menu;
-        let no_doc = app.session.active().is_none();
+        let at_home = app.session.active().is_none() && app.home_visible();
         let asks: RefCell<Vec<Ask>> = RefCell::new(Vec::new());
         let app_ref: &DesignApp = app;
         let mut close = false;
@@ -430,7 +430,7 @@ mod framework {
                             .id_salt("app_bar_home")
                             .label(tr("Home"))
                             .tooltip(tr("Home"))
-                            .selected(no_doc)
+                            .selected(at_home)
                             .show(ui)
                     };
                     if home.clicked() {

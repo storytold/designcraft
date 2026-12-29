@@ -1800,3 +1800,43 @@ fn the_in_window_menu_bar_keeps_ampersands_in_names() {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
 }
+
+/// Preferences › General › Show the Home Screen When No Documents Are Open (#5071).
+#[test]
+fn an_empty_window_follows_the_home_screen_preference() {
+    type Harness = egui_kittest::Harness<'static, test_window::Window>;
+    let click = |h: &mut Harness, at: egui::Pos2| {
+        test_window::click_at(h, at);
+        h.run_steps(4);
+    };
+    let run = |h: &mut Harness, command: &str, params| {
+        h.state_mut().app.run(command, params).unwrap();
+        h.run_steps(4);
+    };
+    let shows_home = |h: &Harness| h.query_by_label("Open sample magazine").is_some();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    let mut h = test_window::open(app, vec2(1440.0, 900.0));
+    run(&mut h, "file.close", serde_json::json!({}));
+    let home = in_bar(&h, "Home").center();
+    click(&mut h, home);
+    assert!(shows_home(&h), "on by default");
+
+    run(&mut h, "app.preferences", serde_json::json!({}));
+    let option = h.get_by_label("Show the Home Screen When No Documents Are Open").rect().center();
+    click(&mut h, option);
+    let ok = h.get_by_label("OK").rect().center();
+    click(&mut h, ok);
+    assert!(!shows_home(&h), "off: the window stays empty");
+
+    click(&mut h, home);
+    assert!(shows_home(&h), "the Home button still opens it");
+    run(&mut h, "file.new", serde_json::json!({}));
+    assert!(!shows_home(&h));
+    run(&mut h, "file.close", serde_json::json!({}));
+    assert!(!shows_home(&h), "closing the last document leaves the window empty");
+    run(&mut h, "file.new", serde_json::json!({}));
+    click(&mut h, home);
+    run(&mut h, "file.close", serde_json::json!({}));
+    assert!(shows_home(&h), "Home stays when the document under it closes");
+}

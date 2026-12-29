@@ -279,6 +279,8 @@ pub struct DesignApp {
     /// The document that was active when Home was pressed: the start screen shows over it until another document is
     /// opened or a tab is picked.
     pub(crate) home_over: Option<u64>,
+    /// Home was pressed with no document open: the start screen shows, whatever Preferences say, until one opens.
+    pub(crate) home_without_document: bool,
     /// Home, shown in the main window, passed the focus from its pane to the second window's: the pane takes it back when
     /// it is drawn again.
     pub(crate) home_took_focus: bool,

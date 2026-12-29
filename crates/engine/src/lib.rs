@@ -599,6 +599,9 @@ pub struct Prefs {
     /// Preferences › General › Page Numbering View: Absolute (1, 2, 3… from the first page) instead
     /// of section numbering (the page names, e.g. "iv", "A-3").
     pub absolute_page_numbers: bool,
+    /// Preferences › General › Show the Home Screen When No Documents Are Open. Off, the document area stays empty
+    /// until Home is pressed.
+    pub show_home_screen: bool,
     /// Preferences › Composition › Highlight: H&J violations, custom tracking/kerning, substituted
     /// fonts (screen only).
     pub highlight_hj: bool,
@@ -887,6 +890,7 @@ impl Default for Prefs {
             dimensions_include_stroke: true,
             transformations_are_totals: true,
             absolute_page_numbers: false,
+            show_home_screen: true,
             highlight_hj: false,
             highlight_keeps: false,
             highlight_custom_tracking: false,
