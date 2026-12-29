@@ -2047,8 +2047,7 @@ pub(crate) fn sync_booklet_orientation(app: &DesignApp, d: &mut Dialog) {
         return;
     }
     let Some(st) = app.session.active() else { return };
-    // Saddle-stitched pages meet at the fold.
-    let gap = if d.s("type") == "saddleStitch" { 0.0 } else { d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0) };
+    let gap = if booklet_has_gap(d) { d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0) } else { 0.0 };
     let landscape = designcraft_engine::cmd::booklet_spread_is_landscape(&st.doc, gap);
     let shown = if landscape { "landscape" } else { "portrait" };
     d.fields.insert("orientation".into(), json!(shown));
@@ -2112,19 +2111,24 @@ fn checked_image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, Str
 /// presets (`designcraft_doc::build::PRESETS`) by name, which `file.printBooklet` takes as `paper`.
 const BOOKLET_PAPERS: &[&str] = &["Letter", "Legal", "Tabloid", "A5", "A4", "A3", "B5"];
 
+/// Whether Print Booklet's type takes a Space Between Pages: saddle-stitched pages meet at the fold.
+pub(crate) fn booklet_has_gap(d: &Dialog) -> bool {
+    d.s("type") != "saddleStitch"
+}
+
 /// The `file.printBooklet` options Print Booklet's fields stand for, or what is wrong with them.
 fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
-    let gap = match d.s("spaceBetween").trim() {
-        "" => 0.0,
-        _ => d
-            .m("spaceBetween")
-            .filter(|g| g.is_finite() && (0.0..=14_400.0).contains(g))
-            .ok_or("Space Between Pages must be a measure between 0 and 200 in.")?,
-    };
     let kind = match d.s("type").as_str() {
         "saddleStitch" => "saddleStitch",
         "twoUpConsecutive" | "twoUp" => "twoUpConsecutive",
         other => return Err(format!("Booklet Type must be 2-up Saddle Stitch or 2-up Consecutive, not {other}.")),
+    };
+    let gap = match d.s("spaceBetween").trim() {
+        typed if typed.is_empty() || !booklet_has_gap(d) => 0.0,
+        _ => d
+            .m("spaceBetween")
+            .filter(|g| g.is_finite() && (0.0..=14_400.0).contains(g))
+            .ok_or("Space Between Pages must be a measure between 0 and 200 in.")?,
     };
     let mut params = json!({"type": kind, "spaceBetween": gap});
     let paper = d.s("paper");

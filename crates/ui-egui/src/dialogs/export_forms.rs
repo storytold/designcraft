@@ -423,7 +423,8 @@ fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
         FieldGroup::new(tr("Print Booklet")).id_salt("print_booklet_fields").show(ui, |ui, _| {
             field(ui, &tr("Booklet Type:"), "booklet_type", |ui| select(ui, d, "type", &tr("Booklet Type:"), &kinds, true));
             field(ui, &tr("Space Between Pages:"), "booklet_gap", |ui| {
-                text_chars(ui, d, "spaceBetween", &tr("Space Between Pages:"), true, MARK_CHARS);
+                let gap = super::booklet_has_gap(d);
+                text_chars(ui, d, "spaceBetween", &tr("Space Between Pages:"), gap, MARK_CHARS);
             });
         });
         GroupBox::new(tr("Paper"), None).id_salt("print_booklet_paper").show(ui, |ui, _| {
@@ -528,6 +529,27 @@ mod tests {
         for (w, h) in sizes {
             assert!((w - a4.width).abs() < 0.5 && (h - a4.height).abs() < 0.5, "an A4 portrait sheet: {w} × {h}");
         }
+    }
+
+    /// Saddle-stitched pages meet at the fold: Space Between Pages takes no input for them and stays out of the job, also a
+    /// text that is no measure, and it comes back with the other type.
+    #[test]
+    fn a_saddle_stitched_booklet_has_no_space_between_pages() {
+        let mut app = kit::app(4, false);
+        crate::dialogs::open_print_booklet(&mut app, &json!({"type": "twoUpConsecutive", "spaceBetween": "18 pt"})).unwrap();
+        let mut h = kit::harness(app);
+        let gap = |h: &egui_kittest::Harness<'_, DesignApp>| {
+            let sent = crate::dialogs::print_booklet_params(kit::draft(h)).map(|params| params["spaceBetween"].as_f64().unwrap());
+            (kit::disabled(h, kit::FIELD, "Space Between Pages:", 0), sent)
+        };
+        assert_eq!(gap(&h), (false, Ok(18.0)));
+        kit::pick(&mut h, "Booklet Type:", "2-up Saddle Stitch");
+        kit::steps(&mut h, 2);
+        assert_eq!(gap(&h), (true, Ok(0.0)));
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("spaceBetween".into(), json!("abc"));
+        assert_eq!(gap(&h).1, Ok(0.0));
+        kit::pick(&mut h, "Booklet Type:", "2-up Consecutive");
+        assert!(gap(&h).1.is_err());
     }
 
     /// Print Booklet's Print To picks a printer, with Copies and Two-sided, and the options it gives `file.printBooklet` name
