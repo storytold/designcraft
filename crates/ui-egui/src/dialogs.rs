@@ -140,8 +140,8 @@ pub struct Dialog {
     print_queue: print_controls::QueueDraft,
     #[serde(skip)]
     print_printers: print_controls::PrinterDraft,
-    /// The fields of the Print dialog's draft that a client gave or the user edited since it opened: the others have
-    /// what the document stores, or the defaults.
+    /// The fields of the Print dialog's draft that a client gave or the user edited since it opened. Only `spreads` and
+    /// the three marks are read, and the set is complete for those alone.
     #[serde(skip)]
     print_given: std::collections::BTreeSet<String>,
 }
