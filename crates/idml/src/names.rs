@@ -686,6 +686,25 @@ pub fn layer_color_in(s: &str) -> Option<[u8; 3]> {
     designcraft_doc::LAYER_COLORS.iter().find(|(n, _)| n.replace(' ', "") == s).map(|(_, v)| *v)
 }
 
+/// The `PageColor` of a page that shows its parent's label.
+pub const PARENT_PAGE_COLOR: &str = "UseMasterColor";
+
+/// A page's `PageColor`: the label colour's enumeration name, or [`PARENT_PAGE_COLOR`] for a page
+/// without a label of its own. An own "no label" is written the same and so doesn't survive IDML:
+/// no IDML file seen has a value for it.
+pub fn page_label_out(label: Option<&designcraft_doc::PageLabel>) -> String {
+    label.and_then(|l| l.rgb()).and_then(layer_color_out).unwrap_or_else(|| PARENT_PAGE_COLOR.into())
+}
+/// The own label a `PageColor` other than [`PARENT_PAGE_COLOR`] gives; `None` for a colour outside
+/// the label table. `Nothing` is read as "no label" by analogy with the scripting value of that name.
+pub fn page_label_in(s: &str) -> Option<designcraft_doc::PageLabel> {
+    if s == "Nothing" {
+        return Some(designcraft_doc::PageLabel::None);
+    }
+    let (name, _) = designcraft_doc::LAYER_COLORS.iter().find(|(n, _)| n.replace(' ', "") == s)?;
+    designcraft_doc::PageLabel::named(name)
+}
+
 /// Format a number compactly (no trailing zeros, no `-0`).
 pub fn num(v: f64) -> String {
     if !v.is_finite() {

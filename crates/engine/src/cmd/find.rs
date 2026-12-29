@@ -77,18 +77,25 @@ pub fn specs() -> Vec<CommandSpec> {
         "{…the criteria of find.objects} → {id} or null — selects the first object that meets the criteria after the selected object, in find.objects' order; with no selection, or one that isn't a single object of that order, from the beginning; null after the last (no wrap)",
         has_doc, |s, p| {
             s.reset_find_scope();
+            let found = s.object_found.take();
             let st = s.doc()?;
             let order = objects::Criteria::parse(&st.doc, p, "find.nextObject")?.walk(&st.doc);
-            let start = match st.selection.items.as_slice() {
-                [one] => order.iter().position(|(id, _)| id == one).map_or(0, |k| k + 1),
-                _ => 0,
+            let selected = match st.selection.items.as_slice() {
+                [one] => Some(*one),
+                _ => None,
             };
+            let found = found.filter(|f| f.is_current(st) && f.criteria == *p);
+            let after = found.as_ref().map(|f| f.id).or(selected);
+            let start = after.and_then(|one| order.iter().position(|(id, _)| *id == one)).map_or(0, |k| k + 1);
             let Some(id) = order.get(start..).unwrap_or_default().iter().find_map(|(id, ok)| ok.then_some(*id)) else {
+                s.object_found = found;
                 return Ok(Value::Null);
             };
             let st = s.doc_mut()?;
             st.selection = designcraft_doc::Selection::items(vec![id]);
             st.bump_revision();
+            let (uid, revision) = (st.uid, st.revision);
+            s.object_found = Some(ObjectFound { uid, revision, criteria: p.clone(), id });
             Ok(json!({"id": id.0}))
         }),
         cmd!(query "find.find", "Find", ["Edit", "Find/Change"], None,
@@ -600,6 +607,25 @@ impl Matcher {
 /// A searched text: a story, or one table cell of it, and the byte range inside.
 type Target = (StoryId, Option<CellAddr>, Range<usize>);
 
+/// What Find Next (Object) found last. The search goes on after it, also when the selection went back to
+/// what it was before, until something is selected or edited or the criteria change.
+pub(crate) struct ObjectFound {
+    uid: u64,
+    revision: u64,
+    criteria: Value,
+    id: designcraft_doc::ItemId,
+}
+
+impl ObjectFound {
+    pub(crate) fn is_current(&self, st: &DocState) -> bool {
+        self.uid == st.uid && self.revision == st.revision
+    }
+
+    pub(crate) fn selection_replaced(&mut self, st: &DocState) {
+        self.revision = st.revision;
+    }
+}
+
 /// A search owns its original domain, not the selection used to paint the latest hit.
 /// Weak identity avoids retaining an old document merely for this transient cache.
 #[derive(Clone)]
@@ -629,6 +655,12 @@ impl FindContext {
     fn acknowledge(&mut self, st: &DocState) {
         self.revision = st.revision;
         self.selection = st.selection.clone();
+    }
+
+    /// The match is no longer selected, and the search goes on after it all the same.
+    pub(crate) fn selection_replaced(&mut self, st: &DocState) {
+        self.acknowledge(st);
+        self.found_from = None;
     }
 
     /// After Change put `new_len` bytes in place of `old` in story `sid`: the domain keeps the

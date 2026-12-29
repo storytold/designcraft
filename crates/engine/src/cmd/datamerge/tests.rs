@@ -1427,6 +1427,63 @@ fn a_two_page_template_merges_onto_consecutive_pages() {
     d.check().unwrap();
 }
 
+/// Every record hides the pages the template hides, also where a hidden page and one of the next
+/// record would share a spread (facing pages, an odd number of template pages).
+#[test]
+fn every_merged_record_keeps_the_hidden_pages_of_the_template() {
+    for facing in [false, true] {
+        let mut s = Session::new();
+        exec(&mut s, "file.new", json!({"facingPages": facing, "pages": 3}));
+        text_frame(&mut s, [72.0, 72.0, 172.0, 172.0], "<<Name>>", None);
+        exec(&mut s, "layout.spreadVisibility", json!({"pages": [3], "hidden": true}));
+        let hidden = s.doc().unwrap().doc.hidden_pages();
+        select_csv(&mut s, "Name\nA\nB\nC\n");
+        exec(&mut s, "data.merge", json!({}));
+        let d = &s.doc().unwrap().doc;
+        let want: Vec<usize> = (0..3).flat_map(|record| hidden.iter().map(move |p| record * 3 + p)).collect();
+        assert_eq!((d.page_count(), d.hidden_pages()), (9, want), "facing {facing}");
+        d.check().unwrap();
+    }
+}
+
+/// The hidden page of the next record lies under an object beside the page before it until it gets a
+/// spread of its own.
+#[test]
+fn an_object_beside_a_page_stays_there_when_the_next_record_starts_hidden() {
+    let mut s = Session::new();
+    exec(&mut s, "file.new", json!({"pages": 2}));
+    text_frame(&mut s, [72.0, 72.0, 172.0, 172.0], "<<Name>>", None);
+    let width = s.doc().unwrap().doc.page(1).unwrap().width;
+    exec(&mut s, "frame.create", json!({"spread": 1, "rect": [width + 40.0, 50.0, width + 60.0, 83.0]}));
+    exec(&mut s, "layout.spreadVisibility", json!({"pages": [1], "hidden": true}));
+    select_csv(&mut s, "Name\nA\nB\n");
+    exec(&mut s, "data.merge", json!({}));
+    let d = &s.doc().unwrap().doc;
+    let objects = d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| (it.bounds().height() - 33.0).abs() < 1e-6);
+    let mut at: Vec<(usize, i64)> = objects
+        .map(|it| {
+            let page = d.page_of_item(it.id).unwrap();
+            (page, (it.bounds().center().x - d.page(page).unwrap().x).round() as i64)
+        })
+        .collect();
+    at.sort_unstable();
+    let beside = (width + 50.0).round() as i64;
+    assert_eq!(at, [(1, beside), (3, beside)]);
+}
+
+/// In a template whose pages don't shuffle, each record gets the template's spreads.
+#[test]
+fn every_merged_record_keeps_the_spreads_of_a_template_that_does_not_shuffle() {
+    let mut s = Session::new();
+    exec(&mut s, "file.new", json!({"facingPages": true, "pages": 5}));
+    text_frame(&mut s, [72.0, 72.0, 172.0, 172.0], "<<Name>>", None);
+    exec(&mut s, "layout.documentShuffle", json!({"allow": false}));
+    select_csv(&mut s, "Name\nA\nB\n");
+    exec(&mut s, "data.merge", json!({}));
+    let sizes: Vec<usize> = s.doc().unwrap().doc.spreads.iter().map(|sp| sp.pages.len()).collect();
+    assert_eq!(sizes, [1, 2, 2, 1, 2, 2]);
+}
+
 /// An IME delete-surrounding while a record is previewed edits the template, not the filled
 /// record, and its undo step restores the template.
 #[test]

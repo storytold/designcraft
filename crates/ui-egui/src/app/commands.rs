@@ -42,6 +42,10 @@ impl DesignApp {
     }
 
     fn run_command(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
+        canvas::hidden::action(self, id, |app| app.run_in_action(id, params, clipboard_event))
+    }
+
+    fn run_in_action(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }
@@ -74,7 +78,7 @@ impl DesignApp {
                 }
                 None => Vec::new(),
             };
-            app.run_with_input(id, params, true, &dropped)
+            canvas::hidden::action(app, id, |app| app.run_with_input(id, params, true, &dropped))
         })
     }
 
@@ -89,6 +93,8 @@ impl DesignApp {
             p.entry("spread").or_insert(json!(spread));
         }
         Self::ask_paste_profiles(id, &mut params, !self.in_control);
+        // How the views stand before the command, for what it hides or unhides.
+        canvas::hidden::settle(self);
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
         if self.ask_paste_question(id, &params, &r, dropped) {
@@ -131,7 +137,7 @@ impl DesignApp {
         let status_before = std::mem::take(&mut self.ui.status);
         match &r {
             Err(e) => {
-                self.status(e.clone());
+                self.status(crate::panels::library::window_error(&self.ui.language, e));
                 // A refused paste happens away from the keyboard focus: say it aloud too.
                 if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteWithoutFormatting" | "edit.pasteSvg") {
                     self.ui.status_announce = Some(e.clone());
@@ -159,9 +165,15 @@ impl DesignApp {
             {
                 self.paste_notice(dropped, v.get("warnings"))
             }
-            Ok(v) => self.row_start_notice(id, v),
+            Ok(v) => {
+                self.row_start_notice(id, v);
+                self.layout_adjusted_notice(v);
+            }
         }
         self.note_dropped_actions(&r, status_before);
+        if let Ok(v) = &r {
+            canvas::hidden::after_jump(self, id, v);
+        }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont") {
                 self.ui.dialog = None;
@@ -201,6 +213,8 @@ impl DesignApp {
     /// the agent roots of a document a command just opened ([`Self::note_link_open_roots`]).
     pub fn after_engine(&mut self) {
         self.note_link_open_roots();
+        // A document the command opened is laid out as this window shows it before a request below looks at it.
+        canvas::hidden::sync(self);
         let reqs = std::mem::take(&mut self.session.ui_requests);
         for r in reqs {
             let was_find = self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
@@ -228,7 +242,10 @@ impl DesignApp {
             let uid = st.uid;
             self.views.entry(uid).or_default();
         }
+        // Nor does the second pane wait for a document it hasn't shown to be drawn, if commands act on it.
+        self.start_second_view();
         crate::panels::pages::reconcile_selection(self);
+        crate::panels::pages::follow_parent(self);
     }
 
     pub fn select_tool(&mut self, id: &str) {

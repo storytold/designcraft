@@ -1,4 +1,5 @@
 use super::flatten::{rasterize_where, threaded_within};
+use super::hidden::{with_skipped, without_hidden};
 use super::pdf::pages_param;
 use super::{Arc, Cow, EngineError, Result, Session, Value, bad, json, str_param};
 
@@ -89,6 +90,7 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
         return Err(bad(ID, "`spaceBetween` is at most 14400 pt"));
     }
     let paper = booklet_paper(p, &st.doc)?;
+    let (pages, skipped) = without_hidden(ID, &st.doc, None)?;
     let mut notes = Vec::new();
     let has = |key: &str| !matches!(p.get(key), None | Some(Value::Null));
     if paper.is_none() && has("orientation") {
@@ -109,7 +111,7 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
     } else {
         (None, false)
     };
-    let opts = designcraft_pdf::BookletOptions { kind, space_between, title: None, paper };
+    let opts = designcraft_pdf::BookletOptions { kind, space_between, title: None, paper, pages };
     let r = designcraft_pdf::export_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &opts)
         .map_err(|e| EngineError::Other(e.to_string()))?;
     let mut warnings = r.warnings.clone();
@@ -120,17 +122,19 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
         if !dry_run && let Some(submit) = submit {
             submit(&r.bytes, &job).map_err(|e| bad(ID, e.to_string()))?;
         }
-        return Ok(
-            json!({"printer": job.printer, "copies": job.copies, "sheets": r.pages, "bytes": r.bytes.len(), "command": command, "warnings": warnings}),
-        );
+        let out = json!({"printer": job.printer, "copies": job.copies, "sheets": r.pages, "bytes": r.bytes.len(), "command": command, "warnings": warnings});
+        return Ok(with_skipped(out, skipped));
     }
     match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
             crate::io::write_file(path, &r.bytes).map_err(EngineError::Other)?;
-            Ok(json!({"path": path, "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings}))
+            Ok(with_skipped(json!({"path": path, "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings}), skipped))
         }
-        None => Ok(json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings})),
+        None => Ok(with_skipped(
+            json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings}),
+            skipped,
+        )),
     }
 }
 
@@ -170,11 +174,11 @@ fn booklet_paper(p: &Value, doc: &designcraft_doc::Document) -> Result<Option<(f
 
 /// Whether Print Booklet's printer spread, as the writer lays it out (two pages side by side, each
 /// as wide as the widest page, with `space_between` (a negative gap is none) between them, and as
-/// tall as the tallest page), is wider than tall: the paper orientation it takes by default. With
+/// tall as the tallest page; the pages on hidden spreads left out), is wider than tall: the paper orientation it takes by default. With
 /// pages of different shapes, that size is no single page's.
 pub fn booklet_spread_is_landscape(doc: &designcraft_doc::Document, space_between: f64) -> bool {
     let (mut pw, mut ph) = (0.0f64, 0.0f64);
-    for page in doc.spreads.iter().flat_map(|s| &s.pages) {
+    for page in doc.spreads.iter().filter(|s| !s.hidden).flat_map(|s| &s.pages) {
         pw = pw.max(page.width);
         ph = ph.max(page.height);
     }
@@ -303,6 +307,7 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
 
 pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
+    let (_, skipped) = without_hidden("file.exportHtml", &st.doc, None)?;
     let opts = designcraft_epub::HtmlOptions {
         title: str_param(p, "title").map(str::to_string),
         language: str_param(p, "language").map(str::to_string),
@@ -320,6 +325,7 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => Ok(json!({"bytes": text.len(), "text": text, "warnings": warnings})),
     }
+    .map(|r| with_skipped(r, skipped))
 }
 
 pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
@@ -331,8 +337,9 @@ pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
         Some("reflow") => designcraft_pptx::LineBreaks::Reflow,
         Some(x) => return Err(bad(ID, format!("unknown lineBreaks `{x}` (keep, reflow)"))),
     };
+    let (pages, skipped) = without_hidden(ID, &st.doc, pages_param(ID, p, st.doc.page_count())?)?;
     let opts = designcraft_pptx::PptxOptions {
-        pages: pages_param(ID, p, st.doc.page_count())?,
+        pages,
         line_breaks,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
@@ -360,6 +367,7 @@ pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => Ok(json!({"base64": crate::cmd::file::base64_encode(&r.bytes), "bytes": r.bytes.len(), "slides": r.slides, "warnings": r.warnings})),
     }
+    .map(|r| with_skipped(r, skipped))
 }
 
 pub(super) fn has_story_target(s: &Session) -> std::result::Result<(), String> {
@@ -493,6 +501,8 @@ pub(crate) fn epub_split_param(id: &str, doc: &designcraft_doc::Document, v: &Va
 
 pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
+    let (_, skipped) = without_hidden("file.exportEpub", &st.doc, None)?;
+    let (shown, _) = st.doc.visible_pages(None);
     let split = p.get("split").map(|v| epub_split_param("file.exportEpub", &st.doc, v)).transpose()?;
     // Object Export Options › Rasterize: those objects go in as images.
     let (raster, _) = rasterize_where(&st.doc, &s.cache, 144.0, false, |it| it.export_options.rasterize && !threaded_within(&st.doc, it, 0));
@@ -504,12 +514,13 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let ropts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
     let target = if fixed { designcraft_doc::ExportTarget::EpubFixed } else { designcraft_doc::ExportTarget::Epub };
     let mut warnings: Vec<String> = crate::cmd::buttons::export_warnings(&st.doc, target);
+    let first = shown.first().copied().unwrap_or(0);
     // A cover image file (PNG or JPEG), else the first page rendered when `cover` asks for it.
     let cover = match p.get("coverImage").and_then(Value::as_str).filter(|_| !fixed) {
         Some(path) => {
             Some(crate::cmd::datamerge::read_path_capped(path, crate::cmd::datamerge::MAX_IMAGE_FILE_BYTES).map_err(crate::EngineError::Other)?)
         }
-        None => (want_cover && !fixed).then(|| rr.render_page(&st.doc, &s.cache, 0, 2.0, false, &ropts).map(|img| img.to_png())).flatten(),
+        None => (want_cover && !fixed).then(|| rr.render_page(&st.doc, &s.cache, first, 2.0, false, &ropts).map(|img| img.to_png())).flatten(),
     };
     if let Some(c) = &cover
         && !(c.starts_with(b"\x89PNG") || c.starts_with(&[0xFF, 0xD8, 0xFF]))
@@ -539,7 +550,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     if fixed {
         let d = &st.doc;
         let mut pages = Vec::new();
-        for i in 0..d.page_count() {
+        for i in shown {
             let Some((si, pi)) = d.page_loc(i) else {
                 continue;
             };
@@ -558,7 +569,8 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
             None => {
                 Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len(), "warnings": warnings}))
             }
-        };
+        }
+        .map(|r| with_skipped(r, skipped));
     }
     let paged = with_xref_pages(epub_doc, &st.doc, &s.cache);
     let (epub_doc, eps_warnings) = eps_previews(&paged);
@@ -577,6 +589,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => Ok(serde_json::json!({"base64": crate::cmd::file::base64_encode(&bytes), "bytes": bytes.len(), "warnings": warnings})),
     }
+    .map(|r| with_skipped(r, skipped))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

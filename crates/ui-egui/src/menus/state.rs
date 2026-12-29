@@ -138,6 +138,7 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             super::shown_types(&app.ui).contains(&kind)
         }
         "view.frameEdges" => app.ui.frame_edges,
+        "view.showHiddenSpreads" => crate::canvas::shows_hidden_spreads(app),
         "view.overprintPreview" => app.ui.overprint_preview,
         "view.separations" => {
             let sep = app.ui.separations.as_ref();
