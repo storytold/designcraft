@@ -8973,9 +8973,9 @@ fn variable_caret_x(l: &Line, first: &PlacedGlyph, after: bool) -> f64 {
             boundary = g;
             advance = g.adv;
         } else {
-            // A mark can carry the cluster text before its base. Its drawing offset must
-            // not move the trailing caret away from the base.
-            if after && boundary.face.glyph_is_mark(boundary.gid) && !g.face.glyph_is_mark(g.gid) {
+            // A mark can carry the cluster text before its base. At either end of the
+            // variable, anchor the caret to the base so it ignores the mark's offset.
+            if boundary.face.glyph_is_mark(boundary.gid) && !g.face.glyph_is_mark(g.gid) {
                 boundary = g;
             }
             advance += g.adv;
