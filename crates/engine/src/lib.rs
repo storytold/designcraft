@@ -1765,6 +1765,7 @@ impl Session {
             }
         } else {
             // Drop the last pages while all they hold is empty frames of the story.
+            let mut removed_any = false;
             while let Some(story) = d.story(sid) {
                 let Some(&last) = story.frames.last() else { break };
                 let Some(page) = d.page_of_item(last) else { break };
@@ -1778,6 +1779,12 @@ impl Session {
                 if on_page.iter().any(|id| d.remove_item(*id).is_err()) || d.delete_pages(&[page]).is_err() {
                     break;
                 }
+                removed_any = true;
+            }
+            // Nothing to remove (for example the last page holds another object): keep the
+            // document as it is, so the command records no undo step.
+            if !removed_any {
+                return;
             }
         }
         if let Some(st) = self.active_mut() {
