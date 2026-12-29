@@ -187,9 +187,6 @@ pub(super) fn print_with_backend(
     if bitmap.is_some() {
         let spots = if base_job.grayscale { "grey" } else { "RGB" };
         warnings.of_setting(format!("Print as Bitmap: pages are printed as pictures; text is not selectable and spot colours are {spots}"));
-        if opts.standard != designcraft_pdf::Standard::None {
-            warnings.of_setting(bitmap::STANDARD_LOST);
-        }
     }
     if let Some(warning) = groups::size_warning(ready.iter().map(|(pdf, _)| pdf.len()).max().unwrap_or(0), ready.len()) {
         warnings.found(warning);
@@ -212,8 +209,9 @@ pub(super) fn print_with_backend(
 #[derive(Default)]
 struct Warnings {
     all: Vec<String>,
-    /// Those that only say what the job's settings do, or what they ask of the user. The settings themselves and the
-    /// Summary say it before the job; the others are about what came of it.
+    /// Those that only say what the job's settings do, or what they ask of the user; the others are about what came of
+    /// the job. The Summary has those it can tell without making the pages: not the objects with soft effects, the
+    /// regions the flattener rasterised and the placed PDFs with hidden layers.
     of_settings: Vec<String>,
 }
 

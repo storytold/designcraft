@@ -28,6 +28,10 @@ const IDLE_DESTINATION: &str = "`output.destination` has no effect without `outp
 /// The job warning for grey pages.
 const GRAY_PAGES: &str = "Composite Gray prints each page as an image, placed graphics included.";
 
+/// The job warning for a PDF standard on pages that are sent as pictures: the file is made of the pictures, whatever made
+/// them.
+const STANDARD_LOST: &str = "Pages are sent as pictures, which don't keep the PDF standard.";
+
 /// `colorMode`: what the sent pages' colours are written as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ColorMode {
@@ -127,6 +131,8 @@ pub(crate) struct ColorPlan {
     pub(crate) sent: SentColors,
     /// `output` names a destination that nothing converts into.
     idle_destination: bool,
+    /// The job's PDF standard is not the sent file's.
+    standard_lost: bool,
 }
 
 impl ColorPlan {
@@ -205,6 +211,7 @@ impl ColorPlan {
             };
             return Err(bad(id, format!("`colorManagement.handling` `printer` can't be used with {by}")));
         }
+        let standard_lost = standard != Standard::None && sent.pictures.is_some();
         Ok(Self {
             mode,
             handling,
@@ -213,6 +220,7 @@ impl ColorPlan {
             preserve,
             sent,
             idle_destination: output.destination && !output.converts,
+            standard_lost,
         })
     }
 
@@ -240,6 +248,9 @@ impl ColorPlan {
         }
         if self.mode == ColorMode::Gray {
             out.push(GRAY_PAGES);
+        }
+        if self.standard_lost {
+            out.push(STANDARD_LOST);
         }
         out.extend(self.idle_destination());
         out

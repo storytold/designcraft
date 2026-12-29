@@ -3,7 +3,7 @@ use designcraft_doc::OutputKind;
 use designcraft_pdf::{ColorConversion, DOCUMENT_CMYK};
 use serde_json::{Value, json};
 
-use super::{ColorPlan, DOUBLE_CONVERSION, IDLE_DESTINATION};
+use super::{ColorPlan, DOUBLE_CONVERSION, IDLE_DESTINATION, STANDARD_LOST};
 use crate::Session;
 use crate::cmd::export::effective_params;
 
@@ -259,6 +259,38 @@ fn a_jobs_own_choice_wins_over_the_stored_one() {
 fn color_management<'a>(summary: &'a Value, key: &str) -> Option<&'a str> {
     let group = summary["groups"].as_array().unwrap().iter().find(|g| g["id"] == "colorManagement")?;
     group["lines"].as_array().unwrap().iter().find(|l| l["key"] == key)?["value"].as_str()
+}
+
+/// Pages sent as pictures lose the PDF standard, whatever makes the pictures. The Summary and the job both say so, exactly
+/// then, and the job counts it among what its settings do.
+#[test]
+fn a_standard_lost_to_pictures_is_said() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 100, "height": 100})).unwrap();
+    let mut lost = Vec::new();
+    for standard in [Value::Null, json!("none"), json!("x1a"), json!("x4"), json!("a2b")] {
+        for mode in ["unchanged", "gray", "rgb", "cmyk"] {
+            for bitmap in [false, true] {
+                let mut p = json!({"standard": standard, "colorMode": mode, "asBitmap": bitmap, "bitmapResolution": 72});
+                let summary = s.execute("file.printSummary", &p);
+                p["dryRun"] = json!(true);
+                let job = s.execute("file.print", &p);
+                let (Ok(summary), Ok(job)) = (&summary, &job) else {
+                    assert!(summary.is_err() && job.is_err(), "{p}: {summary:?}, {job:?}");
+                    continue;
+                };
+                let expected = (mode == "gray" || bitmap) && standard.as_str().is_some_and(|name| name != "none");
+                for warnings in [&summary["warnings"], &job["warnings"], &job["settingWarnings"]] {
+                    let times = warnings.as_array().unwrap().iter().filter(|w| *w == STANDARD_LOST).count();
+                    assert_eq!(times, usize::from(expected), "{p}: {warnings}");
+                }
+                if expected {
+                    lost.push((mode, bitmap));
+                }
+            }
+        }
+    }
+    assert!(lost.contains(&("gray", false)) && lost.contains(&("unchanged", true)), "{lost:?}");
 }
 
 /// Every label, warning and refusal about conversion says what the file holds, whether the mode or `output` converts it:

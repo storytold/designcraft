@@ -6,7 +6,7 @@
 
 use designcraft_doc::{Document, FlattenerSettings, OutputKind};
 use designcraft_geom::format_measure;
-use designcraft_pdf::{PdfOptions, Standard};
+use designcraft_pdf::PdfOptions;
 use serde_json::{Value, json};
 
 use super::color::{ColorMode, ColorPlan, Handling, PageColors, Pictures};
@@ -300,13 +300,10 @@ fn warnings(cx: &SummaryCx<'_>) -> Vec<&'static str> {
         out.push("The pages differ in size; the printer's scaling is applied to each");
     }
     out.extend(SendData::parse("file.print", cx.params).ok().and_then(SendData::warning));
-    if let Ok(Some(dpi)) = bitmap::resolution("file.print", cx.params) {
-        if bitmap::printer_resolution(cx.job).is_some_and(|printer| printer < dpi) {
-            out.push("Printer resolution is lower than the bitmap resolution");
-        }
-        if cx.opts.standard != Standard::None {
-            out.push(bitmap::STANDARD_LOST);
-        }
+    if let Ok(Some(dpi)) = bitmap::resolution("file.print", cx.params)
+        && bitmap::printer_resolution(cx.job).is_some_and(|printer| printer < dpi)
+    {
+        out.push("Printer resolution is lower than the bitmap resolution");
     }
     out
 }
