@@ -21,7 +21,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Move Pages to Document…",
             ["Layout", "Pages"],
             None,
-            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
+            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is; an incoming style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
             has_other_document,
             move_to_document
         ),
@@ -30,7 +30,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Copy Pages from Document",
             [],
             None,
-            "{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many, droppedActions?: as `layout.pages.moveToDocument`, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — as `layout.pages.moveToDocument` brings them",
+            "{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many, droppedActions?: as `layout.pages.moveToDocument`, warnings?: [the shortcuts of incoming styles that were not kept]} — as `layout.pages.moveToDocument` brings them",
             has_other_document,
             copy_from_document
         ),
@@ -155,21 +155,15 @@ fn copy_from_document(s: &mut Session, p: &Value) -> Result<Value> {
     let source = crate::cmd::object::CopySource::other(&src, s.documents().get(from).and_then(|st| st.path.as_deref()), s.doc()?.path.as_deref());
     s.edit(|d, _| {
         let mut op = CopiedFieldNames::from_source(source);
-        let (page, warnings) = copy_pages(d, &src, &pages, at, &mut op)?;
-        let mut out = crate::cmd::object::with_dropped_actions(json!({"page": page, "pages": distinct_pages(&pages)}), &op);
-        // Only when a shortcut was not kept.
-        if !warnings.is_empty() {
-            out["warnings"] = json!(warnings);
-        }
-        Ok(out)
+        let page = copy_pages(d, &src, &pages, at, &mut op)?;
+        Ok(crate::cmd::object::with_dropped_actions(json!({"page": page, "pages": distinct_pages(&pages)}), &op))
     })
 }
 
 /// Copy pages `pages` of `src` (in their order) into `d` before its page `at`, with the objects on
-/// them and what those need; returns the index of the first copy and a sentence for each shortcut
-/// of an incoming style that was not kept. `op` names `src` for the copies' button actions and
-/// counts the ones they lost.
-pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize, op: &mut CopiedFieldNames) -> Result<(usize, Vec<String>)> {
+/// them and what those need; returns the index of the first copy. `op` names `src` for the copies'
+/// button actions, counts the ones they lost and names the style shortcuts that were not kept.
+pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: usize, op: &mut CopiedFieldNames) -> Result<usize> {
     let mut pages = pages.to_vec();
     pages.sort_unstable();
     pages.dedup();
@@ -182,9 +176,8 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     adopt_layers(d, &mut src, &pages, &copied_parents);
     let src = &src;
     let before = d.styles.clone();
-    let mut dropped = Vec::new();
     // One operation for the parents and the pages, so a button on one can name an object on the other.
-    let (parents, parent_items, mut stories) = adopt_parents(d, src, &pages, op, &mut dropped)?;
+    let (parents, parent_items, mut stories) = adopt_parents(d, src, &pages, op)?;
 
     // The pages, in their order and together, with the size, margins and columns they had.
     let owners = d.page_owners();
@@ -236,7 +229,6 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
         }
     }
     let copied = crate::cmd::object::duplicate_from_other_with_story_map(d, src, &placed, op)?;
-    dropped.extend(copied.dropped);
     let new = copied.items;
     // Cross-references between the pages' text and the parents' follow the copies.
     stories.extend(copied.stories);
@@ -250,12 +242,12 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     let mut roots = new;
     let copies_of_parents: HashSet<SpreadId> = copied_parents.iter().filter_map(|id| parents.get(id).copied()).collect();
     roots.extend(d.parents.iter().filter(|sp| copies_of_parents.contains(&sp.id)).flat_map(|sp| sp.items.iter().map(|it| it.id)));
-    adopt_styles(d, src, &roots, &before)?;
+    op.dropped_shortcuts.extend(adopt_styles(d, src, &roots, &before)?);
     let first = copies
         .first()
         .and_then(|(_, id)| d.pages().find(|(_, _, pg)| pg.id == *id).map(|(abs, _, _)| abs))
         .ok_or_else(|| bad(COPY, "inserting a page failed"))?;
-    Ok((first, dropped))
+    Ok(first)
 }
 
 /// Change `it` and its members, down to [`MAX_DEPTH`] groups.
@@ -443,11 +435,10 @@ fn map_parent_items(sp: &designcraft_doc::Spread, same: &designcraft_doc::Spread
 
 /// Give `d` the parents the pages `pages` of `src` use, and the parents those are based on: the
 /// parent of the same name in `d`, or a copy (with its objects) under a free prefix. Returns the
-/// parent each of `src` is in `d`, and the copy of each copied parent object. `dropped` gains a
-/// sentence for each shortcut of a style that came with their tables that was not kept.
+/// parent each of `src` is in `d`, and the copy of each copied parent object.
 type Adopted = (HashMap<SpreadId, SpreadId>, HashMap<ItemId, ItemId>, HashMap<StoryId, StoryId>);
 
-fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], op: &mut CopiedFieldNames, dropped: &mut Vec<String>) -> Result<Adopted> {
+fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], op: &mut CopiedFieldNames) -> Result<Adopted> {
     let needed = needed_parents(d, src, pages);
     let mut stories = HashMap::new();
     let mut map = HashMap::new();
@@ -503,7 +494,6 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], op: &mut Cop
         let made = crate::cmd::object::duplicate_from_other_with_story_map(d, src, &entries, op)?;
         items.extend(ids.into_iter().zip(made.items));
         stories.extend(made.stories);
-        dropped.extend(made.dropped);
     }
     for &(_, at) in &copied {
         let Some(sp) = d.parents.get_mut(at) else { continue };
@@ -525,8 +515,9 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], op: &mut Cop
 /// The styles the objects `roots` of `d` (copied from `src`) use, with their text, tables and
 /// anchored objects: the ones `d` has no style of that name for come from `src`, with the styles
 /// they are based on or name and the swatches those use. Table and cell styles came with the
-/// copies. `before`: the styles `d` had before those.
-fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId], before: &Styles) -> Result<()> {
+/// copies. `before`: the styles `d` had before those. Returns a sentence for each shortcut that was
+/// not kept.
+fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId], before: &Styles) -> Result<Vec<String>> {
     let mut used = UsedStyles::default();
     let mut stories: Vec<StoryId> = Vec::new();
     for id in roots {
@@ -562,7 +553,7 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId], before: &Sty
     }
     let paragraph: Vec<String> = used.paragraph.into_iter().collect();
     let character: Vec<String> = used.character.into_iter().collect();
-    crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, &[], &[], COPY)?;
+    let dropped = crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, &[], &[], COPY)?;
     d.adopt_style_swatches(src, before);
     // The conditions of the text, and of the paragraph and character styles that came with it.
     let mut conditions = used.conditions;
@@ -571,7 +562,7 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId], before: &Sty
     conditions.extend(new_paragraph.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
     conditions.extend(new_character.flat_map(|s| s.chars.conditions.iter().flatten().cloned()));
     adopt_conditions(d, src, &conditions);
-    Ok(())
+    Ok(dropped)
 }
 
 /// The conditions `names` that `src` defines and `d` does not, with their visibility: text under

@@ -148,7 +148,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Snippet",
             [],
             None,
-            "{path | base64, spread?, x?, y?} → {ids, droppedActions?: button actions the copies lost because what they act on is not in the snippet} — items keep their positions unless x/y given (top-left)",
+            "{path | base64, spread?, x?, y?} → {ids, droppedActions?: button actions the copies lost because what they act on is not in the snippet, warnings?: the shortcuts of incoming styles that were not kept} — items keep their positions unless x/y given (top-left)",
             has_doc,
             snippet_place
         ),

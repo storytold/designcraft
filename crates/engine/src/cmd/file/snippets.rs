@@ -53,7 +53,7 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
         let from = crate::cmd::object::CopyFrom::OtherDocument;
         let copied = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, from)?;
         let new = copied.items;
-        add_missing_styles_and_swatches(d, &src, had, copied.swatches);
+        add_missing_styles_and_swatches(d, &src, had, copied.swatches, &mut op.dropped_shortcuts);
         *sel = Selection::items(new.clone());
         Ok(crate::cmd::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &op))
     })
@@ -65,7 +65,14 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
 /// copy brought under new names (the source's hidden swatch → its name here), so a style added
 /// here follows the swatch the copied objects use rather than getting another copy of it. `had` is
 /// how many swatches and styles `d` held before that copy: the ones after it are put in `src`'s order.
-pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, had: Held, mut renamed: std::collections::BTreeMap<String, String>) {
+/// `dropped` gains a sentence for each shortcut that was not kept.
+pub(super) fn add_missing_styles_and_swatches(
+    d: &mut Document,
+    src: &Document,
+    had: Held,
+    mut renamed: std::collections::BTreeMap<String, String>,
+    dropped: &mut Vec<String>,
+) {
     let missing_p: Vec<_> = src.styles.paragraph.iter().filter(|ps| d.styles.para(&ps.name).is_none()).cloned().collect();
     let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
     if !missing_p.is_empty() || !missing_c.is_empty() {
@@ -79,7 +86,7 @@ pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, 
         st.paragraph.extend(missing_p);
         st.character.extend(missing_c);
         d.adopt_swatches_of_styles_since(src, &before, &mut adopted);
-        crate::cmd::style::drop_adopted_taken_shortcuts(d, &adopted);
+        dropped.extend(crate::cmd::style::drop_adopted_taken_shortcuts(d, &adopted));
         renamed = adopted.swatches;
     }
     // After the styles: the remaining tints and gradients follow the renamed swatches they are built from.

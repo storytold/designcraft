@@ -320,7 +320,8 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
     let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
     let (mut slice, source) = ((**slice).clone(), source.clone());
     let story = target.story;
-    paste_over_with(
+    let mut dropped = Vec::new();
+    let mut result = paste_over_with(
         s,
         &target,
         rows,
@@ -328,22 +329,23 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         // The swatches, styles and graphics the copied cells name, and fresh ids for the objects
         // anchored in their text and the tables nested in them, as a text paste brings them; the
         // copy may come from another document.
-        move |d| {
+        |d| {
             // Only the cells land: the target keeps its table style, so the copy's doesn't come along.
             for t in slice.tables.values_mut() {
                 if !t.style.is_empty() {
                     Arc::make_mut(t).style.clear();
                 }
             }
-            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
+            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells, &mut dropped)?;
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
             let chains = from.copied_chains(&regions, &copy.cells);
             Ok((copy, chains))
         },
         |(pasted, chains): &(Arc<Table>, Vec<CellChain>), cell, i, j, landing: &Landing| write_copied(cell, pasted, chains, i, j, landing),
-    )
-    .map(Some)
+    )?;
+    super::add_warnings(&mut result, &dropped);
+    Ok(Some(result))
 }
 
 /// P4-4: copied cell `(i, j)` of `copy` replaces `cell` whole (text, fill, strokes, insets, style,

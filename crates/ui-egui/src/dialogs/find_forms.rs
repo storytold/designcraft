@@ -213,25 +213,25 @@ pub(super) fn find_change_announcement(lang: &str, d: &Dialog) -> String {
 
 /// The notes under Find/Change's status, in `lang`: what the Change that made it left alone or left out.
 fn status_notes(lang: &str, d: &Dialog) -> Vec<String> {
-    let tables = d.fields.get(TABLE_NOTES).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-    let mut notes: Vec<String> = tables.map(|note| find_change_status(lang, note)).collect();
+    let change = d.fields.get(CHANGE_NOTES).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    let mut notes: Vec<String> = change.map(|note| find_change_status(lang, note)).collect();
     if d.b(OBJECTS_LEFT_OUT) {
         notes.push(crate::i18n::tr(lang, "Objects in the clipboard were left out").to_string());
     }
     notes
 }
 
-/// What the `find.change` result `r` says it left alone because of tables, as status messages in English.
-fn table_notes(r: &Value) -> Vec<String> {
-    [("tablesSkipped", TABLES_SKIPPED), ("returnsKept", RETURNS_KEPT)]
+/// What the `find.change` result `r` says it left alone because of tables, and its warnings, as status messages in English.
+fn change_notes(r: &Value) -> Vec<String> {
+    let tables = [("tablesSkipped", TABLES_SKIPPED), ("returnsKept", RETURNS_KEPT)]
         .into_iter()
-        .filter_map(|(key, note)| Some(note.replace("{count}", &r[key].as_u64().filter(|n| *n > 0)?.to_string())))
-        .collect()
+        .filter_map(|(key, note)| Some(note.replace("{count}", &r[key].as_u64().filter(|n| *n > 0)?.to_string())));
+    tables.chain(r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned)).collect()
 }
 
-/// The status line for a Change All made as Find/Change closes: what it left alone because of tables, if anything.
+/// The status line for a Change All made as Find/Change closes: its notes, if any.
 pub(super) fn closing_status(lang: &str, r: &Value) -> Option<String> {
-    let notes = table_notes(r);
+    let notes = change_notes(r);
     let made = format!("{} replacement(s) made", r["count"]);
     (!notes.is_empty()).then(|| std::iter::once(&made).chain(&notes).map(|line| find_change_status(lang, line)).collect::<Vec<_>>().join(". "))
 }
@@ -355,15 +355,15 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
 pub(super) fn set_status(d: &mut Dialog, status: String, change: Option<&Value>) {
     d.fields.insert("status".into(), json!(status));
     d.fields.insert(OBJECTS_LEFT_OUT.into(), json!(change.is_some_and(|r| r["clipboardObjectsLeftOut"] == json!(true))));
-    d.fields.insert(TABLE_NOTES.into(), json!(change.map(table_notes).unwrap_or_default()));
+    d.fields.insert(CHANGE_NOTES.into(), json!(change.map(change_notes).unwrap_or_default()));
     d.announce_status = true;
 }
 
 /// The draft field that says the last Change left the clipboard's objects out.
 const OBJECTS_LEFT_OUT: &str = "statusObjectsLeftOut";
 
-/// The draft field with the last Change's [`table_notes`].
-const TABLE_NOTES: &str = "statusTableNotes";
+/// The draft field with the last Change's [`change_notes`].
+const CHANGE_NOTES: &str = "statusChangeNotes";
 
 #[derive(Clone, Default)]
 struct FieldCaret {
@@ -1284,6 +1284,8 @@ mod tests {
 
         let line = closing_status("", &json!({"count": 3, "tablesSkipped": 1})).unwrap();
         assert!(line.contains("3 replacement(s) made") && line.contains(skipped), "{line}");
+        let line = closing_status("", &json!({"count": 1, "warnings": ["Body: no shortcut"]})).unwrap();
+        assert!(line.contains("Body: no shortcut"), "{line}");
         assert_eq!(closing_status("", &json!({"count": 3})), None);
     }
 
