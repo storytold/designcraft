@@ -465,6 +465,10 @@ fn go_to_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
         });
     });
     d.fields.insert("listOpen".into(), json!(open));
+    if text != typed {
+        // What was picked before is typed over.
+        d.fields.remove("entry");
+    }
     if let Some((at, next)) = picked.and_then(|at| Some((at, texts.get(at)?))) {
         text.clone_from(next);
         d.fields.insert("entry".into(), json!(at));
@@ -1431,6 +1435,17 @@ mod tests {
         pick_page(&mut h, twin);
         click(&mut h, Role::Button, "OK");
         assert!(h.state().session.active().unwrap().editing_parents, "the parent, not the page of its name");
+        // Typed anew, the name reads as the page again.
+        reopen_go_to_page(&mut h);
+        pick_page(&mut h, twin);
+        event(&mut h, Event::Text("3".into()));
+        steps(&mut h, 3);
+        key(&mut h, Key::Backspace);
+        event(&mut h, Event::Text("A-1".into()));
+        steps(&mut h, 3);
+        assert_eq!(dialog(&h).s("page"), "A-1");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!((h.state().session.active().unwrap().editing_parents, crate::canvas::current_page(h.state())), (false, Some(2)));
     }
 
     /// What is typed need not be the name in the list: the steps go on from the page it reads as.
