@@ -1864,9 +1864,14 @@ impl Session {
                 if page + 1 != d.page_count() || d.page_count() < 2 || !on_page.iter().all(empty) || on_page.len() >= story.frames.len() {
                     break;
                 }
-                if on_page.iter().any(|id| d.remove_item(*id).is_err()) || d.delete_pages_owned(&owners, &[page]).is_err() {
+                // It takes the page's frames along, and leaves them when it refuses.
+                if d.delete_pages_owned(&owners, &[page]).is_err() {
                     break;
                 }
+            }
+            // No page could go: no new revision for it.
+            if d.page_count() == st.doc.page_count() {
+                return;
             }
         }
         if let Some(st) = self.active_mut() {

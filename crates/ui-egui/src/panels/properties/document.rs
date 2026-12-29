@@ -98,9 +98,12 @@ pub(crate) fn margins_and_columns(app: &mut DesignApp, d: &designcraft_doc::Docu
             designcraft_doc::SpreadRef::Doc(si) => crate::canvas::go_to_page(app, d.first_page_of_spread(si) + page),
             designcraft_doc::SpreadRef::Parent(_) => crate::canvas::show_spread(app, spread),
         }
-        // The dialog acts on the page in view, so not when the view didn't get there.
-        if !app.hidden_spreads.alert_open() {
-            crate::menus::activate(app, "layout.marginsAndColumns", &Value::Null);
+        // The dialog acts on the page in view, so it waits until the view gets there.
+        let open = |app: &mut DesignApp| crate::menus::activate(app, "layout.marginsAndColumns", &Value::Null);
+        if app.hidden_spreads.alert_open() {
+            crate::canvas::hidden::after_answer(app, open);
+        } else {
+            open(app);
         }
     });
 }

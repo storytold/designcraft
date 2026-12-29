@@ -130,6 +130,8 @@ struct Relocation<'a> {
     out: Vec<Arc<Spread>>,
     units: Vec<Arc<Spread>>,
     joining: Vec<Page>,
+    /// The spread being taken apart is the one the pages join.
+    at_home: bool,
     /// Where in `out` they go; none: at the end.
     dest: Option<usize>,
     /// The page of the spread they join that they go before, counting only the pages that stay.
@@ -159,6 +161,7 @@ impl<'a> Relocation<'a> {
             out: Vec::new(),
             units: Vec::new(),
             joining: Vec::new(),
+            at_home: false,
             dest: None,
             join_at: 0,
             head: (None, 0),
@@ -219,7 +222,9 @@ impl<'a> Relocation<'a> {
         let mut sp = Arc::unwrap_or_clone(sp);
         self.head = head_of(&sp);
         // No page of a spread that pages join gets a spread of its own.
+        self.at_home = true;
         sp.pages = self.take_pages(&mut sp, goes, &mut || SpreadId(0));
+        self.at_home = false;
         sp.allow_shuffle = false;
         self.join_at = goes.iter().take(at).filter(|go| !**go).count();
         self.dest = Some(self.out.len());
@@ -232,7 +237,8 @@ impl<'a> Relocation<'a> {
         let (joins, gone) = (matches!(self.slot, Slot::Join(..)), matches!(self.slot, Slot::Gone));
         let island = !sp.allow_shuffle;
         let head = head_of(sp);
-        // Horizontal spread guides stay with an island, and each page that leaves it gets its own.
+        // Horizontal spread guides stay with an island, and each page that leaves it gets its own; pages that join another
+        // spread bring them along once.
         let mut rows = if island { take_row_guides(sp) } else { Vec::new() };
         if gone {
             settle_column_guides(sp);
@@ -265,6 +271,9 @@ impl<'a> Relocation<'a> {
         if let Some(p) = stay.first_mut() {
             if island {
                 (p.transition, p.view_rotation) = head;
+            }
+            if let Some(joins) = self.joining.get_mut(joining).filter(|_| !self.at_home) {
+                joins.guides.extend(rows.iter().cloned());
             }
             p.guides.append(&mut rows);
         } else if let Some(p) = self.joining.get_mut(joining) {

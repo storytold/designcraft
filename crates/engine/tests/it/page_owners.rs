@@ -271,11 +271,6 @@ fn objects_stay_with_their_pages_through_every_page_command() {
             // The document pages are copied from.
             base.execute("file.new", &json!({"pages": 1, "width": 555, "height": 400})).unwrap();
             for (id, params, copies) in commands(kind, &start) {
-                // Known: an alternate layout bound right to left misplaces objects when its pages
-                // differ in width.
-                if id == "layout.alternate.duplicate" && kind == Kind::RightToLeft {
-                    continue;
-                }
                 let case = format!("{kind:?}, shuffle {shuffle}, {id} {params}");
                 base.set_active(0);
                 base.edit(|d, _| {

@@ -5204,10 +5204,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                                 [] => String::new(),
                                 _ => format!("{}: {}", crate::i18n::tr(&app.ui.language, "Book"), warnings.join("; ")),
                             };
-                            let said = app.with_hidden_note(&said, result);
-                            if !said.is_empty() {
-                                app.status(said);
-                            }
+                            app.status(app.with_hidden_note(&said, result));
                         })
                         // As the Book panel's other actions: the status line keeps the "Book" prefix, and the failure is
                         // reported here rather than returned to be shown again without it.

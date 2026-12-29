@@ -1188,16 +1188,25 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
         bar.show_at(ui, LabelBar::under(at));
     }
     if let Some(click) = out.click.filter(|_| !held) {
-        select_parent(app, None);
-        if click.mods.shift {
-            select_page_range(app, doc, p.cur, abs, click.mods.cmd, p.editing_parents);
-        } else if click.mods.cmd {
-            toggle_page_selection(app, doc, p.cur, abs, p.editing_parents);
-        } else {
-            select_single_page(app, doc, abs);
-            if click.double || click.by_key {
-                go_to_page_clicked(app, abs);
+        let goes = !click.mods.shift && !click.mods.cmd && (click.double || click.by_key);
+        let pick = |app: &mut DesignApp| {
+            select_parent(app, None);
+            if click.mods.shift {
+                select_page_range(app, doc, p.cur, abs, click.mods.cmd, p.editing_parents);
+            } else if click.mods.cmd {
+                toggle_page_selection(app, doc, p.cur, abs, p.editing_parents);
+            } else {
+                select_single_page(app, doc, abs);
             }
+        };
+        if goes {
+            // One action: Cancel, when the page is hidden, gives back what was picked before.
+            crate::canvas::hidden::action(app, "", |app| {
+                pick(app);
+                go_to_page_clicked(app, abs);
+            });
+        } else {
+            pick(app);
         }
     }
     if let Some((PageDrag::Parent { parent, pages }, _)) = out.dropped {
@@ -1227,8 +1236,8 @@ fn section_marker(app: &mut DesignApp, ui: &mut Ui, p: &Plan, abs: usize, center
             painter.add(egui::Shape::convex_polygon(vec![c + vec2(-4.5, -3.0), c + vec2(4.5, -3.0), c + vec2(0.0, 3.0)], ink, Stroke::NONE));
         })
         .show_at(ui, Rect::from_center_size(center, vec2(12.0, 8.0)));
-    if out.click.is_some_and(|click| click.double || click.by_key) && !p.pages_naming.held && go_to_page_clicked(app, abs) {
-        crate::menus::activate(app, "layout.section", &serde_json::Value::Null);
+    if out.click.is_some_and(|click| click.double || click.by_key) && !p.pages_naming.held {
+        section_options(app, abs);
     }
 }
 
@@ -1264,12 +1273,15 @@ fn spread_badge(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
         })
         .show_at(ui, at);
     if let Some(click) = out.click.filter(|_| !p.pages_naming.held) {
-        select_parent(app, None);
         if click.mods.shift || click.mods.cmd {
+            select_parent(app, None);
             select_spread_pages(app, doc, (first, len), (click.mods.shift, click.mods.cmd), (p.cur, p.editing_parents));
         } else {
-            select_spread_pages(app, doc, (first, len), (false, false), (p.cur, p.editing_parents));
-            go_to_page_clicked(app, first);
+            crate::canvas::hidden::action(app, "", |app| {
+                select_parent(app, None);
+                select_spread_pages(app, doc, (first, len), (false, false), (p.cur, p.editing_parents));
+                go_to_page_clicked(app, first);
+            });
         }
     }
 }

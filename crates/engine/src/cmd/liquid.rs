@@ -318,13 +318,10 @@ fn copy_layout(
     // The copies of pages on hidden spreads are hidden too.
     let hidden = src.hidden_pages().into_iter().filter(|p| (from.start..from.end).contains(p));
     d.hide_pages(&owners, &hidden.map(|p| n.saturating_add(p.saturating_sub(from.start))).collect::<Vec<_>>());
+    // Every page first: the width of one can move the others of its spread, and the objects go where the pages end up.
     for k in 0..count {
-        let i = from.start + k;
-        let (Some((si, pi)), Some((ti, tj))) = (src.page_loc(i), d.page_loc(n + k)) else { continue };
-        let Some(from_sp) = src.spreads.get(si) else { continue };
-        let Some(from_pg) = from_sp.pages.get(pi) else { continue };
-        let pb = from_pg.bounds();
-        let ids: Vec<_> = from_sp.items.iter().filter(|it| from_sp.page_at_x(it.bounds().center().x) == Some(pi)).map(|it| it.id).collect();
+        let (Some((si, pi)), Some((ti, tj))) = (src.page_loc(from.start + k), d.page_loc(n + k)) else { continue };
+        let Some(from_pg) = src.spreads.get(si).and_then(|sp| sp.pages.get(pi)) else { continue };
         let Some(sp) = d.spreads.get_mut(ti) else { continue };
         let sp = Arc::make_mut(sp);
         let Some(pg) = sp.pages.get_mut(tj) else { continue };
@@ -347,7 +344,13 @@ fn copy_layout(
             })
             .collect();
         sp.relayout();
-        let Some((copy, to)) = sp.pages.get(tj).map(|p| (p.id, p.bounds())) else { continue };
+    }
+    for k in 0..count {
+        let (Some((si, pi)), Some((ti, tj))) = (src.page_loc(from.start + k), d.page_loc(n + k)) else { continue };
+        let Some(from_sp) = src.spreads.get(si) else { continue };
+        let Some(pb) = from_sp.pages.get(pi).map(|p| p.bounds()) else { continue };
+        let ids: Vec<_> = from_sp.items.iter().filter(|it| from_sp.page_at_x(it.bounds().center().x) == Some(pi)).map(|it| it.id).collect();
+        let Some((copy, to)) = d.spreads.get(ti).and_then(|sp| sp.pages.get(tj)).map(|p| (p.id, p.bounds())) else { continue };
         let new = super::object::duplicate_from(d, &src, &ids, SpreadRef::Doc(ti), designcraft_geom::Vec2::new(to.x0 - pb.x0, to.y0 - pb.y0))?;
         new.iter().for_each(|id| owners.record(*id, copy));
         // The copies' stories stay linked to the originals (Links panel: update when they change).

@@ -1601,7 +1601,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     app.end_second_ime_viewport();
                 }
                 app.second_window = false;
-            } else {
+            } else if !app.second_window {
                 close_second_pane(app);
             }
             Ok(json!(on))

@@ -4,7 +4,7 @@ use designcraft_doc::{AssetId, Content, Fill, Fitting, Graphic, Item, ItemId, La
 use designcraft_geom::{Affine, PathData, Point, Rect, SubPath, Vec2, shapes};
 use serde_json::{Value, json};
 
-use super::place::{overlaps, visible_extent};
+use super::place::{clear_of, overlaps, visible_extent};
 use super::{AdjustOptions, LayoutSnapshot, adjust_layout};
 use crate::Session;
 
@@ -1318,4 +1318,14 @@ fn a_hidden_object_goes_exactly_as_far_as_its_page() {
             undo(&mut s);
         }
     }
+}
+
+/// An imported spread can keep a gap between its pages: what fits in it stays there.
+#[test]
+fn a_pasteboard_object_clears_a_page_into_the_gap_beside_it() {
+    let pages = [Rect::new(-9.0, -9.0, 609.0, 809.0), Rect::new(651.0, -9.0, 1269.0, 809.0)];
+    assert_eq!(clear_of(Rect::new(605.0, 100.0, 615.0, 200.0), &pages), Vec2::new(4.0, 0.0));
+    let wide = Rect::new(605.0, 100.0, 655.0, 200.0);
+    let by = clear_of(wide, &pages);
+    assert!(by != Vec2::ZERO && pages.iter().all(|page| !overlaps(wide + by, *page)), "too wide for the gap: {by:?}");
 }

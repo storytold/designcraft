@@ -394,3 +394,23 @@ fn a_page_rule_and_an_anchor_place_an_object_of_the_page_that_is_in_a_gap() {
         assert!((past - want).abs() < 1e-6, "scale {scale}: {past} past the page's edge");
     }
 }
+
+/// The last visible page can't be deleted: Smart Text Reflow then leaves its empty frame there too.
+#[test]
+fn smart_text_reflow_leaves_the_frame_of_the_last_visible_page() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false, "primaryTextFrame": true})).unwrap();
+    let sid = s.doc().unwrap().doc.settings.primary_story.unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("text.insert", &json!({"text": "Words keep coming and the page fills up quickly with them. ".repeat(250)})).unwrap();
+    let count = s.doc().unwrap().doc.page_count();
+    assert!(count > 1, "pages were added");
+    s.execute("layout.spreadVisibility", &json!({"pages": (1..count).collect::<Vec<_>>(), "hidden": true})).unwrap();
+    let frames = s.doc().unwrap().doc.story(sid).unwrap().frames.clone();
+    let end = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 10, "focus": end})).unwrap();
+    s.execute("text.insert", &json!({"text": "."})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!((d.page_count(), &d.story(sid).unwrap().frames), (count, &frames));
+    assert!(frames.iter().all(|f| d.item(*f).is_some()));
+}

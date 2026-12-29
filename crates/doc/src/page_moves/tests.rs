@@ -462,6 +462,22 @@ fn splitting_the_first_page_off_an_island_keeps_what_the_spread_stores_on_it() {
     }
 }
 
+/// Pages of an island that join another spread bring its horizontal guides there once, and the island keeps them.
+#[test]
+fn pages_joining_another_spread_bring_the_horizontal_guides_of_their_island() {
+    let mut d = island();
+    let guide = Guide { orientation: Orientation::Horizontal, position: 70.0, spread: true, locked: false, layer: None, liquid: false };
+    Arc::make_mut(&mut d.spreads[1]).pages[0].guides.push(guide);
+    let rows = |d: &Document, si: usize| d.spreads[si].pages.iter().map(|p| p.guides.len()).sum::<usize>();
+    for moving in [&[1][..], &[2], &[1, 3]] {
+        let mut d = d.clone();
+        d.pages_to_spread(moving, 2, None).unwrap();
+        assert_eq!((rows(&d, 1), rows(&d, 2)), (1, 1), "{moving:?}");
+    }
+    d.pages_to_spread(&[1], 1, Some(3)).unwrap();
+    assert_eq!(rows(&d, 1), 1, "a page that changes places in its spread");
+}
+
 #[test]
 fn split_page_says_why_it_refuses() {
     let mut d = island();

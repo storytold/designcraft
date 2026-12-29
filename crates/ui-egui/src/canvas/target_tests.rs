@@ -196,6 +196,18 @@ fn a_parent_step_goes_past_the_page_tools_selection() {
     assert_eq!(crate::panels::pages::target_parent(app, doc), Some(parents[1]));
 }
 
+/// First Page goes to the first page of the first parent also from its second one, which the Page tool holds.
+#[test]
+fn a_parent_step_takes_over_from_another_page_of_the_same_parent() {
+    let mut h = zoomed_out(4);
+    let app = h.state_mut();
+    app.run("layout.parents.edit", json!({"on": true})).unwrap();
+    let parent = app.session.active().unwrap().doc.parents[0].id;
+    app.run("layout.selectParentPage", json!({"parent": parent.0, "page": 1})).unwrap();
+    app.run("view.firstPage", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().selection.parent_page, None);
+}
+
 /// Power Zoom zooms out to the spread in the middle of the view, whichever page is targeted.
 #[test]
 fn power_zoom_starts_from_the_spread_in_the_middle() {

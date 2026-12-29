@@ -1256,8 +1256,16 @@ mod framework_path {
             "Allow Selected Spread to Shuffle",
             "Hide Spread",
         ];
-        let asking =
-            ["Insert Pages…", "Move Pages…", "Apply Parent to Pages…", "Allow Document Pages to Shuffle", "Show Hidden Spreads", "Panel Options…"];
+        let asking = [
+            "Insert Pages…",
+            "Move Pages…",
+            "Apply Parent to Pages…",
+            "Page Attributes",
+            "Color Label",
+            "Allow Document Pages to Shuffle",
+            "Show Hidden Spreads",
+            "Panel Options…",
+        ];
         let none = on(&h);
         for label in page_rows {
             assert!(!find(&none, label), "{label} without a page");
@@ -2572,6 +2580,22 @@ mod framework_path {
         let doc = document(&h);
         assert_eq!(doc.spreads.iter().map(|sp| sp.pages.len()).collect::<Vec<_>>(), [1, 2, 3]);
         assert_eq!(explicit_selection(h.state(), &doc), Some(vec![4, 5]));
+    }
+
+    /// A click on the number of a hidden spread picks its pages and asks: Cancel gives back what was picked.
+    #[test]
+    fn cancelling_a_jump_gives_back_the_pages_picked_before() {
+        let mut app = app_with(6, true);
+        app.run("layout.spreadVisibility", json!({"pages": [4], "hidden": true})).unwrap();
+        let mut h = open(app, vec2(300.0, 900.0));
+        steps(&mut h, 3);
+        click(&mut h, "Page 2");
+        let picked = h.state().ui.pages_selection.as_ref().map(|sel| sel.pages.clone());
+        click(&mut h, "4–5");
+        assert!(h.state().hidden_spreads.alert_open());
+        assert_ne!(h.state().ui.pages_selection.as_ref().map(|sel| sel.pages.clone()), picked);
+        crate::canvas::hidden::cancel_alert(h.state_mut());
+        assert_eq!(h.state().ui.pages_selection.as_ref().map(|sel| sel.pages.clone()), picked);
     }
 
     /// Hide Spread needs a visible spread that isn't the last one, Unhide Spread a hidden one; a disabled row says why.

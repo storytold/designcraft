@@ -199,6 +199,10 @@ fn automation_names_how_to_reach_a_hidden_page() {
     assert!(app.run("view.goToPage", json!({"page": 4, "reveal": "peek"})).is_err());
     app.run("view.goToPage", json!({"page": 4, "reveal": "unhide"})).unwrap();
     assert!(!is_hidden(app, 2) && current_page(app) == Some(3));
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("view.showHiddenSpreads", json!({"show": true})).unwrap();
+    app.run("view.goToPage", json!({"page": 4, "reveal": "unhide"})).unwrap();
+    assert!(!is_hidden(app, 2), "also when the view shows it");
 }
 
 #[test]
@@ -501,6 +505,8 @@ fn a_second_jump_asks_about_its_own_page() {
         answer(&mut h, "Unhide Spread");
         assert_eq!((is_hidden(h.state(), 2), is_hidden(h.state(), 3)), (true, false), "{jump}: the spread of the second page");
         assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(3)), "{jump}");
+        let dialog = h.state_mut().ui.dialog.take();
+        assert_eq!(dialog.is_some(), jump == "Margins and Columns", "{jump}: what was asked for goes on after the answer");
 
         let app = h.state_mut();
         find_next_object(app);
@@ -667,5 +673,63 @@ fn a_caret_given_back_fits_the_text_as_it_is_now() {
             assert!(text(app).is_char_boundary(caret.focus) && text(app).is_char_boundary(caret.anchor), "{odd}");
         }
         std::fs::write(old.join("g.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#).unwrap();
+    }
+}
+
+/// Turning the split off leaves the New Window, which is open instead of it, as it is.
+#[test]
+fn ending_a_split_keeps_what_the_new_window_shows() {
+    let Scene { mut h, .. } = scene();
+    h.state_mut().run("window.newWindow", json!({})).unwrap();
+    h.run_steps(3);
+    let app = h.state_mut();
+    app.switch_pane(1);
+    app.run("view.showHiddenSpreads", json!({"show": true})).unwrap();
+    app.run("window.split", json!({"on": false})).unwrap();
+    app.switch_pane(1);
+    assert!(app.second_window && shows_hidden_spreads(app));
+}
+
+/// Cancel gives a caret back that the view had been scrolled away from: the view stays.
+#[test]
+fn a_caret_given_back_does_not_pull_the_view() {
+    let Scene { mut h, later, .. } = scene();
+    let app = h.state_mut();
+    let story = app.session.active().unwrap().doc.item(later).unwrap().text_frame().unwrap().story;
+    app.run("text.select", json!({"story": story.0, "anchor": 1, "focus": 1})).unwrap();
+    h.run_steps(3);
+    let v = h.state_mut().view_mut().unwrap();
+    v.origin.y -= 20_000.0;
+    let away = v.origin;
+    h.run_steps(3);
+    assert_eq!(h.state().view().unwrap().origin, away);
+    find_next_object(h.state_mut());
+    answer(&mut h, "Cancel");
+    assert!(selection(h.state()).text.is_some(), "the caret is back");
+    assert_eq!(h.state().view().unwrap().origin, away);
+}
+
+/// Unhiding pairs page 5 with page 6, which moves it on its spread: the view still goes to the place on it.
+#[test]
+fn a_place_on_a_page_that_unhiding_moves_is_still_gone_to() {
+    let mut h = with_hidden_spread(1);
+    // Pages 1 | 2-3 | 4 | (5) | (6) | 7 | 8-9.
+    let app = h.state_mut();
+    app.run("layout.pages.insert", json!({"after": 0})).unwrap();
+    app.run("layout.spreadVisibility", json!({"pages": [5, 6], "hidden": true})).unwrap();
+    for abs in [4, 5] {
+        let app = h.state_mut();
+        let page = app.session.active().unwrap().doc.page(abs).unwrap().id;
+        let (si, bounds) = page_bounds(app, abs);
+        app.view_mut().unwrap().zoom = 2.0;
+        go_to_spread_rect(app, SpreadRef::Doc(si), bounds);
+        assert!(app.hidden_spreads.alert_open());
+        answer(&mut h, "Unhide Spread");
+        let app = h.state_mut();
+        let now = current_page(app).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.page(now).unwrap().id, page, "page {}", abs + 1);
+        app.run("edit.undo", json!({})).unwrap();
+        go_to_page(app, 0);
+        h.run_steps(2);
     }
 }

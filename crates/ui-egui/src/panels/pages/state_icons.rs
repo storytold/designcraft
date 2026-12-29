@@ -186,7 +186,11 @@ pub(super) fn page_states(doc: &Document, sr: SpreadRef) -> Vec<PageState> {
 /// Whether `item`, at the top level of its spread, draws and involves transparency. The layer of a top-level item decides
 /// for everything grouped in it, as in rendering.
 fn shows_transparency(doc: &Document, item: &Item) -> bool {
-    !item.hidden && doc.layer(item.layer).is_some_and(|l| l.visible) && item.involves_transparency()
+    doc.layer(item.layer).is_some_and(|l| l.visible) && draws_transparency(item)
+}
+
+fn draws_transparency(item: &Item) -> bool {
+    !item.hidden && (item.is_transparent_itself() || item.shown_children().any(|child| draws_transparency(child)))
 }
 
 /// Whether a box touches the page: off it, on the pasteboard, an item is no page's.
@@ -315,6 +319,23 @@ mod tests {
         assert_eq!(transparent(&d, PAIR), [false, true]);
         d.layers[0].visible = false;
         assert_eq!(transparent(&d, PAIR), [false, false], "a hidden layer");
+    }
+
+    #[test]
+    fn a_hidden_object_in_a_group_doesnt_count() {
+        let mut d = document(3);
+        add_translucent(&mut d, PAIR, (50.0, 50.0));
+        let mut child = (*d.spreads[1].items[0]).clone();
+        let group = child.id;
+        child.id = ItemId(d.alloc());
+        d.item_mut(group).map(|it| {
+            it.opacity = 1.0;
+            it.shape = Shape::Group;
+            it.content = designcraft_doc::Content::Group { items: vec![Arc::new(child)] };
+        });
+        assert_eq!(transparent(&d, PAIR), [true, false]);
+        Arc::make_mut(&mut d.item_mut(group).unwrap().children_mut().unwrap()[0]).hidden = true;
+        assert_eq!(transparent(&d, PAIR), [false, false]);
     }
 
     #[test]

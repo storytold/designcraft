@@ -172,10 +172,7 @@ impl Act {
                 }
             }
             Act::Section(page) => {
-                // The dialog opens on the page in view, so the clicked page is brought into view first.
-                if go_to_page_clicked(app, page) {
-                    crate::menus::activate(app, "layout.section", &serde_json::Value::Null);
-                }
+                section_options(app, page);
             }
             Act::Spread(act) => act.run(app, doc),
             Act::ColorLabel { target, color } => {
@@ -219,6 +216,16 @@ pub(super) fn go_to_page_clicked(app: &mut DesignApp, page: usize) -> bool {
     }
     crate::canvas::go_to_page(app, page);
     !asks
+}
+
+/// Opens Numbering & Section Options for `page`, which it goes to first: the dialog is about the page in view.
+pub(super) fn section_options(app: &mut DesignApp, page: usize) {
+    let open = |app: &mut DesignApp| crate::menus::activate(app, "layout.section", &serde_json::Value::Null);
+    if go_to_page_clicked(app, page) {
+        open(app);
+    } else {
+        crate::canvas::hidden::after_answer(app, open);
+    }
 }
 
 /// An entry of a Pages panel menu.
@@ -445,7 +452,12 @@ pub(super) fn disable_page_rows(entries: &mut [MenuEntry], reason: &str) {
             MenuEntry::Choice { enabled, chosen, act, .. } if act.needs_page() => (*enabled, *chosen) = (false, false),
             MenuEntry::Sub { enabled, items, .. } => {
                 disable_page_rows(items, reason);
-                let runs = |item: &MenuEntry| matches!(item, MenuEntry::Item { enabled: true, .. } | MenuEntry::Choice { enabled: true, .. });
+                let runs = |item: &MenuEntry| {
+                    matches!(
+                        item,
+                        MenuEntry::Item { enabled: true, .. } | MenuEntry::Choice { enabled: true, .. } | MenuEntry::Sub { enabled: true, .. }
+                    )
+                };
                 *enabled &= items.iter().any(runs);
             }
             _ => {}

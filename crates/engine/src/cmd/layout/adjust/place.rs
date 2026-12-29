@@ -229,16 +229,12 @@ pub(crate) fn clear_of(b: Rect, areas: &[Rect]) -> Vec2 {
     if !areas.iter().any(|a| overlaps(b, *a)) {
         return Vec2::ZERO;
     }
-    // A sideways move must clear every area level with `b`, not only those under it now.
-    let level: Vec<&Rect> = areas.iter().filter(|a| b.y0 < a.y1 - SAME && b.y1 > a.y0 + SAME).collect();
-    let above: Vec<&Rect> = areas.iter().filter(|a| b.x0 < a.x1 - SAME && b.x1 > a.x0 + SAME).collect();
-    let least = |v: &[&Rect], f: fn(&Rect) -> f64| v.iter().map(|a| f(a)).fold(f64::INFINITY, f64::min);
-    let most = |v: &[&Rect], f: fn(&Rect) -> f64| v.iter().map(|a| f(a)).fold(f64::NEG_INFINITY, f64::max);
-    let moves = [
-        Vec2::new(least(&level, |a| a.x0) - b.x1, 0.0),
-        Vec2::new(most(&level, |a| a.x1) - b.x0, 0.0),
-        Vec2::new(0.0, least(&above, |a| a.y0) - b.y1),
-        Vec2::new(0.0, most(&above, |a| a.y1) - b.y0),
-    ];
-    moves.into_iter().filter(|v| v.is_finite()).min_by(|p, q| p.hypot().total_cmp(&q.hypot())).unwrap_or(Vec2::ZERO)
+    // Up against a side of any area, so that a gap between two pages counts too, as long as no other area is there.
+    let beside = |a: &Rect| [Vec2::new(a.x0 - b.x1, 0.0), Vec2::new(a.x1 - b.x0, 0.0), Vec2::new(0.0, a.y0 - b.y1), Vec2::new(0.0, a.y1 - b.y0)];
+    areas
+        .iter()
+        .flat_map(beside)
+        .filter(|by| by.is_finite() && !areas.iter().any(|a| overlaps(b + *by, *a)))
+        .min_by(|p, q| p.hypot().total_cmp(&q.hypot()))
+        .unwrap_or(Vec2::ZERO)
 }

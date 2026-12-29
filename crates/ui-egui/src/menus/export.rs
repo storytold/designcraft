@@ -8,8 +8,7 @@ pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, S
     };
     let result = app.run("book.exportPdf", json!({"path":path}));
     if let Ok(done) = &result {
-        let said = app.with_hidden_note(&app.ui.status, done);
-        app.status(said);
+        app.status(app.with_hidden_note("", done));
     }
     if let Err(error) = &result {
         app.ui.dialog = Some(crate::dialogs::Dialog::new(
@@ -282,15 +281,13 @@ pub(super) fn export_bytes(app: &mut DesignApp, p: &Value, ext: &str, cmd: &str)
 }
 
 /// What an export written to `path` left out or changed (`result["warnings"]`), shown to the user
-/// as an import's warnings are; scripts and the CLI read them from the result.
+/// as an import's warnings are; scripts and the CLI read them from the result. The status line then says nothing of an
+/// earlier export.
 fn show_export_warnings(app: &mut DesignApp, path: &str, result: &Value) {
     let file = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
+    app.status("");
     app.show_warnings("Export Warnings", &file, result);
-    if result["skippedHidden"].as_u64().is_some_and(|n| n > 0) {
-        // Without warnings the status line still holds an earlier message.
-        let warned = result["warnings"].as_array().is_some_and(|w| !w.is_empty());
-        app.status(app.with_hidden_note(if warned { app.ui.status.as_str() } else { "" }, result));
-    }
+    app.status(app.with_hidden_note(&app.ui.status, result));
 }
 
 /// `out`, a result made for the caller, with what the engine's result `r` says of hidden spreads.

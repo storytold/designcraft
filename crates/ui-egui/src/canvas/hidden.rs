@@ -5,13 +5,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use designcraft_doc::{ItemId, PageId, Selection, SpreadId};
+use designcraft_doc::{ItemId, PageId, Selection, SpreadId, TextSel};
 use designcraft_engine::{Destination, DocState};
 
 use super::view::{
     centred_origin, fit, go_through_history, go_to_destination, go_to_spread_rect, page_ids, show_page, slot_near_centre, went_to_selection,
 };
-use super::{CanvasLayout, DRect, DesignApp, Document, Point, Rect, ScreenMode, SpreadRef, SpreadSlot, Value, View, json};
+use super::{CanvasLayout, DRect, DVec2, DesignApp, Document, Point, Rect, ScreenMode, SpreadRef, SpreadSlot, Value, View, json};
 use crate::i18n::tr;
 
 /// What sets the second pane's view key apart from the first's (`DesignApp::view_key`).
@@ -33,6 +33,21 @@ pub(crate) struct HiddenSpreads {
     acting: Option<Before>,
     /// The selection automation last made in each document, by document uid: it may reach a hidden spread.
     automated: HashMap<u64, Selection>,
+    /// The caret Cancel gave back, by document uid, until the view has taken note of it ([`caret_came_back`]).
+    given_back: Option<(u64, TextSel)>,
+}
+
+/// What is picked in the Pages panel: its pages and its parent.
+type PanelPick = (Option<crate::state::PagesSelection>, Option<(u64, SpreadId)>);
+
+fn panel_pick(app: &DesignApp) -> PanelPick {
+    (app.ui.pages_selection.clone(), app.ui.pages_selected_parent)
+}
+
+/// Whether both pick the same pages and parent, also when the panel has checked one against a later revision.
+fn same_pick(a: &PanelPick, b: &PanelPick) -> bool {
+    let pages = |pick: &PanelPick| pick.0.as_ref().map(|sel| (sel.uid, sel.pages.clone()));
+    pages(a) == pages(b) && a.1 == b.1
 }
 
 /// A document's selection before an action and after it.
@@ -44,12 +59,13 @@ struct Replaced {
     after: Selection,
 }
 
-/// Every document's selection as it is before an action.
-pub(crate) struct Before(Vec<(u64, usize, Selection)>);
+/// Every document's selection as it is before an action, and what is picked in the Pages panel.
+pub(crate) struct Before(Vec<(u64, usize, Selection)>, PanelPick);
 
 impl Before {
     pub(crate) fn of(app: &DesignApp) -> Self {
-        Before(app.session.documents().iter().map(|st| (st.uid, Arc::as_ptr(&st.doc) as usize, st.selection.clone())).collect())
+        let selections = app.session.documents().iter().map(|st| (st.uid, Arc::as_ptr(&st.doc) as usize, st.selection.clone()));
+        Before(selections.collect(), panel_pick(app))
     }
 
     /// What `st`'s selection replaced, if the action changed it.
@@ -278,7 +294,7 @@ pub(crate) fn unattended<R>(app: &mut DesignApp, act: impl FnOnce(&mut DesignApp
     let done = act(app);
     let before = app.hidden_spreads.acting.take();
     // The document as this leaves it is still the one the alert asks about: Cancel gives the selection back.
-    if let Some(Before(before)) = before
+    if let Some(Before(before, _)) = before
         && let Some(replaced) = app.hidden_spreads.alert.as_mut().and_then(|alert| alert.replaced.as_mut())
         && before.iter().any(|(uid, doc, _)| (*uid, *doc) == (replaced.uid, replaced.doc))
         && let Some(st) = app.session.documents().iter().find(|st| st.uid == replaced.uid)
@@ -314,7 +330,14 @@ fn deselect_unseen(app: &mut DesignApp) -> bool {
 /// Whether any of the objects `ids` is on a hidden spread that isn't shown.
 pub(crate) fn any_unseen(app: &DesignApp, ids: &[ItemId]) -> bool {
     let Some(st) = app.session.active().filter(|st| !shown_somewhere(app, st.uid)) else { return false };
-    ids.iter().any(|id| st.doc.find(*id).and_then(|at| st.doc.spread(at.spread)).is_some_and(|sp| sp.hidden))
+    let mut unseen = st.doc.spreads.iter().filter(|sp| sp.hidden).peekable();
+    if unseen.peek().is_none() {
+        return false;
+    }
+    let ids: HashSet<ItemId> = ids.iter().copied().collect();
+    let mut found = false;
+    unseen.flat_map(|sp| &sp.items).for_each(|item| item.walk(&mut |it| found |= ids.contains(&it.id)));
+    found
 }
 
 /// Whether Show Hidden Spreads is on in a view of document `uid`.
@@ -558,7 +581,13 @@ pub(super) enum Goal {
 struct Alert {
     uid: u64,
     page: PageId,
+    /// Where the page starts on its spread: unhiding can pair it with another page and move it.
+    x: f64,
     goal: Goal,
+    /// What else the action does once the page is in view.
+    next: Option<fn(&mut DesignApp)>,
+    /// What the stopped action picked in the Pages panel on its way: what was picked before and after, if that changed.
+    picked: Option<(PanelPick, PanelPick)>,
     /// The selection the stopped action replaced on its way, if it did.
     replaced: Option<Replaced>,
     serial: u64,
@@ -586,12 +615,22 @@ pub(super) fn stops(app: &mut DesignApp, abs: usize, goal: Goal) -> bool {
     }
     let serial = app.hidden_spreads.raised.wrapping_add(1);
     let alert = app.session.active().and_then(|st| {
-        let replaced = app.hidden_spreads.acting.as_ref().and_then(|before| before.replaced(st));
-        Some(Alert { uid: st.uid, page: st.doc.page(abs)?.id, goal, replaced, serial, announced: false, focused: false })
+        let acting = app.hidden_spreads.acting.as_ref();
+        let replaced = acting.and_then(|before| before.replaced(st));
+        let picked = acting.map(|before| (before.1.clone(), panel_pick(app))).filter(|(before, after)| !same_pick(before, after));
+        let page = st.doc.page(abs)?;
+        Some(Alert { uid: st.uid, page: page.id, x: page.x, goal, next: None, picked, replaced, serial, announced: false, focused: false })
     });
     app.hidden_spreads.raised = serial;
     app.hidden_spreads.alert = alert;
     true
+}
+
+/// The action that the alert stopped goes on with `next` once the answer has brought its page into view.
+pub(crate) fn after_answer(app: &mut DesignApp, next: fn(&mut DesignApp)) {
+    if let Some(alert) = app.hidden_spreads.alert.as_mut() {
+        alert.next = Some(next);
+    }
 }
 
 /// [`stops`] for a rectangle on `spread`.
@@ -660,20 +699,20 @@ fn reveal(app: &mut DesignApp, how: Reveal, page: PageId) -> Result<(), String> 
     Ok(())
 }
 
-/// Do what the alert's button asked, then go where the stopped action was going.
-fn go_on(app: &mut DesignApp, alert: &Alert, how: Reveal) {
+/// Do what the alert's button asked, then go where the stopped action was going. Whether that worked.
+fn go_on(app: &mut DesignApp, alert: &Alert, how: Reveal) -> bool {
     if let Err(e) = reveal(app, how, alert.page) {
         app.status_announced(e);
-        return;
+        return false;
     }
     let place = app.session.active().and_then(|st| {
         let page = page_ids(&st.doc).iter().position(|id| *id == alert.page)?;
-        Some((page, SpreadRef::Doc(st.doc.page_loc(page)?.0)))
+        Some((page, SpreadRef::Doc(st.doc.page_loc(page)?.0), st.doc.page(page)?.x))
     });
-    let Some((page, spread)) = place else { return };
+    let Some((page, spread, x)) = place else { return false };
     match alert.goal {
         Goal::Page => show_page(app, page),
-        Goal::Rect(r) => go_to_spread_rect(app, spread, r),
+        Goal::Rect(r) => go_to_spread_rect(app, spread, r + DVec2::new(x - alert.x, 0.0)),
         Goal::FitSelection => {
             if let Some(rect) = app.canvas_rect {
                 fit(app, rect, "selection");
@@ -686,12 +725,19 @@ fn go_on(app: &mut DesignApp, alert: &Alert, how: Reveal) {
         }
         Goal::History(step) => go_through_history(app, step),
     }
+    true
 }
 
 /// The alert closed. Every way out of it ends here.
 fn end(app: &mut DesignApp, alert: &Alert) {
     if let Some(replaced) = &alert.replaced {
         put_back(app, alert.page, replaced);
+    }
+    if let Some((before, after)) = &alert.picked {
+        let page = app.session.active().filter(|st| st.uid == alert.uid).and_then(|st| page_ids(&st.doc).iter().position(|id| *id == alert.page));
+        if page.is_some_and(|abs| out_of_sight(app, abs)) && same_pick(&panel_pick(app), after) {
+            (app.ui.pages_selection, app.ui.pages_selected_parent) = before.clone();
+        }
     }
     deselect_unseen(app);
 }
@@ -716,7 +762,16 @@ fn put_back(app: &mut DesignApp, page: PageId, replaced: &Replaced) {
         app.session.deselect_on_spreads(uid, &hidden, caret) && app.session.documents().iter().any(|st| st.uid == uid && st.selection.is_empty());
     if left && unchanged {
         app.session.give_back_selection(uid, replaced.before.clone());
+        let caret = app.session.documents().iter().find(|st| st.uid == uid).and_then(|st| st.selection.text);
+        app.hidden_spreads.given_back = caret.map(|caret| (uid, TextSel { anchor: caret.focus, ..caret }));
     }
+}
+
+/// Whether `caret`, new to the pane with the keyboard, is the one Cancel gave back: the view then stays where it is.
+pub(super) fn caret_came_back(app: &mut DesignApp, caret: Option<TextSel>) -> bool {
+    let Some(uid) = app.session.active().map(|st| st.uid).filter(|_| super::input::keyboard_pane(app)) else { return false };
+    let back = app.hidden_spreads.given_back.take();
+    back.is_some_and(|(of, back)| of == uid && caret == Some(back))
 }
 
 /// Why automation can't go to page `abs`, when it is on a hidden spread that isn't shown. A window
@@ -751,8 +806,13 @@ pub(crate) fn go_to_page_command(app: &mut DesignApp, p: &Value) -> Result<Value
             return Ok(Value::Null);
         }
     };
+    let covered = |app: &mut DesignApp, how: Reveal, abs: usize| match how {
+        Reveal::Show => out_of_sight(app, abs),
+        // Also when the view shows it.
+        Reveal::Unhide => app.session.active().is_some_and(|st| spread_of_page(&st.doc, abs).is_some_and(|sp| sp.hidden)),
+    };
     if let (Some(how), Some(abs)) = (how, abs)
-        && out_of_sight(app, abs)
+        && covered(app, how, abs)
         && let Some(page) = app.session.active().and_then(|st| st.doc.page(abs)).map(|page| page.id)
     {
         reveal(app, how, page)?;
@@ -831,9 +891,12 @@ pub(crate) fn show_alert(app: &mut DesignApp, ctx: &egui::Context) {
     match picked {
         Some(Some(how)) => {
             app.hidden_spreads.answering = true;
-            go_on(app, &alert, how);
+            let there = go_on(app, &alert, how);
             app.hidden_spreads.answering = false;
             end(app, &alert);
+            if let Some(next) = alert.next.filter(|_| there) {
+                next(app);
+            }
         }
         None if shown.inner.closed.is_none() => app.hidden_spreads.alert = Some(alert),
         _ => end(app, &alert),

@@ -575,6 +575,11 @@ pub fn step_page(app: &mut DesignApp, step: PageStep) -> Option<String> {
     if app.session.active()?.editing_parents {
         let id = app.session.active()?.doc.parents.get(to)?.id;
         let (page, label) = parent_page_and_label(app, id)?;
+        // A page the Page tool holds gives way, also another one of the same parent.
+        if let Some(st) = app.session.active_mut().filter(|st| st.selection.parent_page.is_some_and(|held| held != (id, 0))) {
+            st.selection.parent_page = None;
+            st.bump_revision();
+        }
         centre_spread_page(app, SpreadRef::Parent(to), 0);
         took_parent(app, SpreadRef::Parent(to));
         if let Some(page) = page {
@@ -680,6 +685,10 @@ pub(crate) fn follow_caret(app: &mut DesignApp, ctx: &egui::Context, rect: Rect)
         return;
     }
     ctx.data_mut(|d| d.insert_temp(key, now));
+    // A caret that Cancel gave back is where it was, and so is the view.
+    if hidden::caret_came_back(app, now.2) {
+        return;
+    }
     // A document (or its parent pages) just shown keeps its view. In a split, only the pane with the
     // keyboard follows the caret; the other keeps its place, and having recorded the caret, it
     // doesn't jump when it takes the keyboard.
