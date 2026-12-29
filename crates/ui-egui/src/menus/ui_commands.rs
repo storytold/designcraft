@@ -383,6 +383,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.insertEmSpace", "Em Space", Some("Cmd+Shift+M"), "{} — an em space at the insertion point"),
     ("app.insertEnSpace", "En Space", Some("Cmd+Shift+N"), "{} — an en space at the insertion point"),
     ("app.insertIndentToHere", "Indent to Here", Some("Cmd+\\"), "{} — an Indent to Here character in the selected text"),
+    ("app.insertNonJoiner", "Zero Width Non-Joiner", Some("Cmd+Shift+2"), "{} — a zero-width non-joiner at the insertion point"),
     ("app.storyEditor", "Edit in Story Editor", Some("Cmd+Y"), "{story?}"),
     (
         "app.storyEditorTable",

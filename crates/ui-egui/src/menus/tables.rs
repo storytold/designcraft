@@ -268,6 +268,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:app.insertIndentToHere",
             "cmd:text.insert|Left-to-Right Mark|{\"text\": \"\u{200e}\", \"raw\": true}",
             "cmd:text.insert|Right-to-Left Mark|{\"text\": \"\u{200f}\", \"raw\": true}",
+            "ui:app.insertNonJoiner",
             "<",
             "<",
             ">Insert White Space",

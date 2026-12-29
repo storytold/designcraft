@@ -3333,6 +3333,34 @@ fn indent_to_here_types_from_its_shortcut_and_from_a_key_of_the_users_own() {
     assert!(count(&app) > 1, "the user's key types it");
 }
 
+/// Persian writes this character, its half-space, inside many words.
+#[test]
+fn the_zero_width_non_joiner_types_from_its_shortcut_inside_a_word() {
+    use egui::{Key, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    assert!(!menu_enabled(&app, "app.insertNonJoiner"), "no text to type in");
+    let story = app
+        .run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "\u{645}\u{6cc}\u{631}\u{648}\u{62f}"}))
+        .unwrap()["story"]
+        .clone();
+    app.run("text.select", json!({"story": story, "anchor": 4, "focus": 4})).unwrap();
+    native_frame(&mut app, &ctx, vec![], None);
+    press(&mut app, &ctx, Key::Num2, Modifiers::COMMAND | Modifiers::SHIFT);
+    let typed = "\u{645}\u{6cc}\u{200c}\u{631}\u{648}\u{62f}";
+    assert_eq!(story_text(&app, &story), typed);
+    app.run("text.select", json!({"story": story, "anchor": 0, "focus": 4})).unwrap();
+    press(&mut app, &ctx, Key::Num2, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(story_text(&app, &story), typed, "selected text stays");
+    app.run("text.select", json!({"story": story, "anchor": typed.len(), "focus": typed.len()})).unwrap();
+    app.run("table.insert", json!({"bodyRows": 1, "columns": 1})).unwrap();
+    app.run("table.selectCell", json!({})).unwrap();
+    assert!(!menu_enabled(&app, "app.insertNonJoiner"), "a selected cell keeps its text");
+    let owners: Vec<String> = effective_shortcuts(&app).into_iter().filter(|(_, s)| s == "Cmd+Shift+2").map(|(id, _)| id).collect();
+    assert_eq!(owners, ["app.insertNonJoiner"]);
+}
+
 #[test]
 fn native_insert_shortcuts_leave_the_document_alone_while_a_field_has_focus() {
     // On the Mac the menu bar takes ⇧⌘M before the window: with Quick Apply's field focused it
@@ -3347,7 +3375,7 @@ fn native_insert_shortcuts_leave_the_document_alone_while_a_field_has_focus() {
         native_frame(&mut app, &ctx, vec![], None);
     }
     assert!(ctx.text_edit_focused());
-    for id in ["app.insertEmSpace", "app.insertEnSpace", "app.insertCurrentPageNumber"] {
+    for id in ["app.insertEmSpace", "app.insertEnSpace", "app.insertCurrentPageNumber", "app.insertNonJoiner"] {
         native_frame(&mut app, &ctx, vec![], Some(id));
         native_frame(&mut app, &ctx, vec![], None);
         assert_eq!(story_text(&app, &story), "ab", "{id}");
