@@ -8,9 +8,21 @@ description = "DesignCraft engine: session, documents, history, selection, comma
 [lints]
 workspace = true
 
+[features]
+# Recovery-writer handshakes for other crates' tests (`designcraft_engine::recovery::testing`), and
+# a preset kind that travels in documents (`designcraft_engine::presets::testing`).
+testing = []
+
 [dependencies]
+craft-mime = { workspace = true }
 craft-print = { workspace = true }
 craft-docpath = { workspace = true }
+# Style shortcuts are stored and compared as the keymap reads chords.
+craft-keymap = { workspace = true }
+craft-proof = { workspace = true }
+# The preset store: `PresetFolder` over a folder or a `SectionStore` (`presets`).
+craft-host = { workspace = true }
+craft-settings = { workspace = true }
 designcraft-images = { workspace = true }
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
@@ -26,14 +38,22 @@ designcraft-pdf = { workspace = true }
 craft-prepress = { workspace = true }
 designcraft-tools = { workspace = true }
 designcraft-idml = { workspace = true }
-indd = { workspace = true }
+craft-file-formats = { workspace = true }
+craft-csv = { workspace = true }
+craft-indd = { workspace = true }
+craft-objects = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
-quick-xml = { workspace = true }
+craft-xml = { workspace = true }
+craft-svg = { workspace = true }
 caseless = { workspace = true }
 unicode-segmentation = { workspace = true }
+# Zipped packages (file.openBytes); designcraft-format already builds it, on the web too.
+zip = { workspace = true }
+# Content hashes of linked files (`asset_io::content_hash`).
+sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-atomic = { workspace = true }
@@ -43,8 +63,14 @@ tempfile = { workspace = true }
 same-file = { workspace = true }
 
 [dev-dependencies]
+# The integration tests use the `testing` items too.
+designcraft-engine = { workspace = true, features = ["testing"] }
+craft-xls = { workspace = true, features = ["test-support"] }
 designcraft-fonts = { workspace = true, features = ["testing"] }
+# Writes password-protected PDFs for the placing tests.
+craft-pdf = { workspace = true, features = ["cos"] }
 zip = { workspace = true }
+image = { workspace = true, features = ["png"] }
 hayro-syntax = "0.7.2"
 hayro-interpret = { version = "0.7.0", default-features = false, features = ["embed-fonts"] }
 hayro-cmap = "0.1"

@@ -2,34 +2,74 @@
 use super::DocState;
 #[cfg(not(target_arch = "wasm32"))]
 use super::bytes::from_bytes;
-use super::bytes::{to_bytes_with_preview, with_document_extension};
+use super::bytes::{bytes_for_path, title_from_path, with_save_extension};
 #[cfg(not(target_arch = "wasm32"))]
-use super::open::load_document_fonts;
+use super::open::document_fonts;
 #[cfg(test)]
 use super::place::image_place_tests;
-use super::{Arc, EngineError, Result, Session, Value, bad, json, str_param};
+use super::{Arc, Document, EngineError, Result, Session, Value, bad, json, str_param};
+
+/// Undo and redo swap whole documents; the saved file's title stays as it is now.
+pub(crate) fn keep_title(now: &Document, to: &mut Arc<Document>) {
+    if to.title != now.title {
+        Arc::make_mut(to).title.clone_from(&now.title);
+    }
+}
 
 pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc_mut()?;
     // Saving to the document's own file keeps its name, even one opened without the extension.
     let path = str_param(p, "path")
-        .map(with_document_extension)
+        .map(with_save_extension)
         .or_else(|| st.path.clone())
         .ok_or_else(|| bad("file.save", "missing `path` (document has never been saved)"))?;
     // Before anything about the document changes: a refused save leaves it as it was.
     crate::file_access::check_write(&path).map_err(EngineError::Other)?;
     // Prepare paths for the destination without changing the live document until persistence succeeds.
-    let mut saved = (*st.doc).clone();
-    crate::cmd::datamerge::refresh_relative_paths(&mut saved, std::path::Path::new(&path));
-    let paths_changed = saved.data_merge != st.doc.data_merge;
-    let saved = if paths_changed { Arc::new(saved) } else { st.doc.clone() };
-    let bytes = to_bytes_with_preview(&saved, &s.cache)?;
+    let destination = std::path::Path::new(&path);
+    let from = st.path.as_deref().map(std::path::Path::new);
+    let linked = crate::cmd::native_links::for_destination(&st.doc, from, destination);
+    let links_changed = linked.is_some();
+    let mut saved = linked.unwrap_or_else(|| (*st.doc).clone());
+    let left = from.and_then(|from| crate::cmd::buttons::folder_left(from, destination));
+    let refs = left.as_deref().and_then(|dir| crate::cmd::buttons::rebase_files(&saved, dir, Some(&path)));
+    let refs_changed = refs.is_some();
+    saved = refs.unwrap_or(saved);
+    let title_changed = title_from_path(destination).is_some_and(|title| {
+        if saved.title != title {
+            saved.title = title;
+            true
+        } else {
+            false
+        }
+    });
+    crate::cmd::datamerge::refresh_relative_paths(&mut saved, destination);
+    // Proxies the background job hasn't made yet are made here, on this thread: the save is
+    // synchronous. The document keeps them.
+    let proxied = crate::cmd::native_links::with_proxies(&saved, || false);
+    let proxies_made = proxied.is_some();
+    let saved = proxied.unwrap_or(saved);
+    let changed = links_changed || refs_changed || proxies_made || title_changed || saved.data_merge != st.doc.data_merge;
+    let saved = if changed { Arc::new(saved) } else { st.doc.clone() };
+    let mut warnings = crate::cmd::native_links::web_save_warnings(&saved);
+    let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
+    let (bytes, written) = bytes_for_path(&saved, &path, &s.cache, allow_loss)?;
+    warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
-    crate::io::write_file(&path, &bytes).map_err(EngineError::Other)?;
+    let (disk_version, _) = s.write_document_disk_version(&path, &bytes)?;
     let st = s.doc_mut()?;
-    if paths_changed {
-        st.doc = saved;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        st.disk_version = Some(disk_version);
+    }
+    // Images saved as links let go of their bytes; linked files resolve against the new file.
+    let doc = crate::cmd::native_links::after_save(&saved, destination).map_or(saved, Arc::new);
+    if !Arc::ptr_eq(&doc, &st.doc) {
+        st.doc = doc;
         st.bump_revision();
+    }
+    if let Some(dir) = &left {
+        crate::cmd::buttons::rebase_history(st, dir, &path);
     }
     st.path = Some(path.clone());
     st.saved_revision = st.revision;
@@ -40,8 +80,56 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
         let index = s.active_index().ok_or(EngineError::NoDocument)?;
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());
         s.prefs.note_recent_file(&path);
+        // The document is written; a Book TOC freshness that could not be recorded is a warning.
+        if let Some(warning) = crate::cmd::book::finish_toc_save(s) {
+            warnings.push(warning.clone());
+            return Ok(json!({"path": path, "bytes": bytes.len(), "warnings": warnings, "bookTocWarning": warning}));
+        }
     }
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    Ok(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}))
+}
+
+/// `file.saveACopy`: the document written to `path` without changing which file it is or its
+/// unsaved state. With `embedLinks`, every linked file is copied in: a document that opens
+/// anywhere.
+pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = str_param(p, "path").ok_or_else(|| bad("file.saveACopy", "missing `path`"))?;
+    let path = with_save_extension(path);
+    let embed = match p.get("embedLinks") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("file.saveACopy", "`embedLinks` must be true or false"))?,
+    };
+    let st = s.doc()?;
+    let destination = std::path::Path::new(&path);
+    let from = st.path.as_deref().map(std::path::Path::new);
+    let mut copy = crate::cmd::native_links::for_destination(&st.doc, from, destination).unwrap_or_else(|| (*st.doc).clone());
+    if let Some(dir) = from.and_then(|from| crate::cmd::buttons::folder_left(from, destination))
+        && let Some(refs) = crate::cmd::buttons::rebase_files(&copy, &dir, Some(&path))
+    {
+        copy = refs;
+    }
+    if let Some(title) = title_from_path(destination) {
+        copy.title = title;
+    }
+    crate::cmd::datamerge::refresh_relative_paths(&mut copy, destination);
+    if embed {
+        crate::cmd::native_links::embed_linked(&mut copy, "file.saveACopy")?;
+    }
+    if let Some(proxied) = crate::cmd::native_links::with_proxies(&copy, || false) {
+        copy = proxied;
+    }
+    let mut warnings = crate::cmd::native_links::web_save_warnings(&copy);
+    let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
+    let (bytes, written) = bytes_for_path(&copy, &path, &s.cache, allow_loss)?;
+    warnings.extend(written);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (disk_version, own) = s.write_document_disk_version(&path, &bytes)?;
+        if own {
+            s.doc_mut()?.disk_version = Some(disk_version);
+        }
+    }
+    Ok(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}))
 }
 
 /// Which access a recovery command needs to the folder it is given.
@@ -89,23 +177,39 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.doc()?.path.clone().ok_or_else(|| bad("file.revert", "the document has never been saved"))?;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut d = if path.to_ascii_lowercase().ends_with(".idml") {
-            let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
-            crate::cmd::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(&path))).map_err(|e| EngineError::Other(e.to_string()))?
+        let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
+        let disk_version = crate::disk_version::DiskVersion::read(&path, &bytes)?;
+        // As opened again: the fonts beside it now (unchanged files are shared, not read again),
+        // loaded first so an IDML's glyph bullets find a font it ships, and its linked files found again.
+        let (fonts, _, _) = document_fonts(&path);
+        let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
+        let mut d = if craft_file_formats::detect(&path, &bytes) == Some(craft_file_formats::Format::Idml) {
+            crate::cmd::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(&path)), font_scope)
+                .map_err(|e| EngineError::Other(e.to_string()))?
         } else {
-            from_bytes(&crate::io::read_file(&path).map_err(EngineError::Other)?)?
+            from_bytes(&bytes)?
         };
-        // As opened again: the fonts beside it now (unchanged files are shared, not read again).
-        let (fonts, _, _) = load_document_fonts(&mut d, &path);
+        d.font_scope = font_scope;
+        if let Some(title) = title_from_path(std::path::Path::new(&path)) {
+            d.title = title;
+        }
+        let links = crate::cmd::native_links::resolve(&mut d, Some(std::path::Path::new(&path)), true);
         let uid = s.doc()?.uid;
         let recovery_dir = s.recovery_dir.clone();
         let index = s.active_index().ok_or(EngineError::NoDocument)?;
         let mut fresh = DocState::new(d, Some(path.clone()));
+        fresh.disk_version = Some(disk_version);
         fresh.fonts = fonts;
         fresh.uid = uid;
+        // The file's ids may be below those this session handed out since it was saved.
+        fresh.doc.id_floor.raise(s.doc()?.doc.id_base());
+        crate::cmd::native_links::start(&mut fresh, links);
         // A new state has a revision no state had before, so caches don't show the old document.
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());
-        *s.doc_mut()? = fresh;
+        let old = std::mem::replace(s.doc_mut()?, fresh);
+        // The Book TOC this document held was confirmed for the edits just discarded.
+        crate::cmd::book::discard_pending_toc(s, old.uid);
+        s.guard_save_removed_history(old.uid, old.history);
         Ok(json!({"path": path}))
     }
     #[cfg(target_arch = "wasm32")]

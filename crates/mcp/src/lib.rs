@@ -11,10 +11,15 @@
 //!   engine-level control-channel methods itself (rendering pages with `designcraft-render`), so
 //!   agents can build layouts and look at them without a window.
 //!
+//! - [`agents::Live`] is plain `designcraft-cli mcp`: before every call it looks for the open
+//!   window the ArtCraft Launcher's switch lets agents into (a [`Remote`] on the window's agents
+//!   channel, signed in with its token), and otherwise uses a [`Headless`] session.
+//!
 //! Entry points: [`Server::serve`] (stdio loop) and [`Server::handle_line`] (one message).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod agents;
 mod backend;
 mod headless;
 mod server;

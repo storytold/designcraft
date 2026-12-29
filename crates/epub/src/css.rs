@@ -7,14 +7,18 @@ use super::*;
 fn class_names<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<&'a str, String> {
     let mut out = BTreeMap::new();
     let mut used = std::collections::BTreeSet::new();
+    // The last suffix given for each slug: the next name that slugs alike carries on from it
+    // (still checked against every class, since a name can itself end in `-2`).
+    let mut last: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for name in names {
         let base = slug(name);
         let mut class = base.clone();
-        let mut n = 1;
+        let mut n = last.get(&base).copied().unwrap_or(1);
         while !used.insert(class.clone()) {
             n += 1;
             class = format!("{base}-{n}");
         }
+        last.insert(base, n);
         out.insert(name, class);
     }
     out
@@ -108,6 +112,12 @@ pub(crate) fn stylesheet_with(doc: &Document, generics: &BTreeMap<String, String
         char_css(doc, &cp, base, generics, &mut rule);
         let (tag, class) = export_mapping(st, &ps.name, false, &pc);
         if let Some(selector) = class_selector(tag, &class) {
+            let _ = writeln!(css, "{selector} {{ {rule}}}");
+        }
+        // A list paragraph of an untagged style is written as an `li`.
+        if st.export_tag(&ps.name, false).is_none_or(|e| e.tag.is_empty())
+            && let Some(selector) = class_selector("li", &class)
+        {
             let _ = writeln!(css, "{selector} {{ {rule}}}");
         }
     }
@@ -226,7 +236,7 @@ pub(crate) fn export_mapping<'a>(st: &'a Styles, name: &str, character: bool, cl
     let tag = et.map(|e| e.tag.as_str()).filter(|t| is_tag(t, character)).unwrap_or(if character { "span" } else { "p" });
     let class = et.map(|e| e.class.clone()).filter(|c| !c.is_empty()).or_else(|| classes.get(name).cloned()).unwrap_or_else(|| slug(name));
     // Match the characters xml_attr actually emits, before escaping either output context.
-    let class = class.chars().filter(|c| valid_xml_char(*c) && !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+    let class = class.chars().filter(|c| valid_xml_char(*c) && !designcraft_doc::is_story_marker(*c)).collect();
     (tag, class)
 }
 
@@ -250,4 +260,26 @@ fn class_selector(tag: &str, class: &str) -> Option<String> {
         }
     }
     Some(selector)
+}
+
+#[cfg(test)]
+mod class_name_tests {
+    use super::class_names;
+
+    /// Names that slug alike are numbered in order, each carrying on from the last number given,
+    /// and a name that already ends in a number never takes another's class.
+    #[test]
+    fn colliding_names_get_unique_classes_in_one_pass() {
+        // 20,000 distinct names that all slug to `body-text` (any non-ASCII letter is a `-`).
+        let names: Vec<String> = (0..20_000u32).filter_map(|i| char::from_u32(0x4E00 + i)).map(|c| format!("Body{c}Text")).collect();
+        let mut all: Vec<&str> = vec!["Body Text", "body-text-3"];
+        all.extend(names.iter().map(String::as_str));
+        let classes = class_names(all.iter().copied());
+        assert_eq!(classes["Body Text"], "body-text");
+        assert_eq!(classes["body-text-3"], "body-text-3");
+        assert_eq!(classes[names[0].as_str()], "body-text-2");
+        assert_eq!(classes[names[1].as_str()], "body-text-4", "-3 is the class of the name that is it");
+        let distinct: std::collections::HashSet<&String> = classes.values().collect();
+        assert_eq!(distinct.len(), classes.len());
+    }
 }

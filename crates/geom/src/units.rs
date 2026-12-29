@@ -88,7 +88,7 @@ impl Unit {
             Unit::Agates => "Agates",
             Unit::Pixels => "Pixels",
             Unit::Q => "Q",
-            Unit::Ha => "Ha",
+            Unit::Ha => "H",
         }
     }
 
@@ -115,7 +115,8 @@ impl Unit {
         // the spacing calculation before the view restores a usable zoom.
         let zoom = if zoom.is_finite() && zoom > 0.0 { zoom.clamp(1e-6, 1e6) } else { 1.0 };
         let (base, subs): (f64, &[u32]) = match self {
-            Unit::Inches | Unit::InchesDecimal => (PT_PER_INCH, &[8, 4, 2]),
+            Unit::Inches => (PT_PER_INCH, &[8, 4, 2]),
+            Unit::InchesDecimal => (PT_PER_INCH, &[10, 5, 2]),
             Unit::Picas => (PT_PER_PICA, &[6, 3, 2]),
             Unit::Ciceros => (PT_PER_CICERO, &[6, 3, 2]),
             Unit::Millimeters => (10.0 * PT_PER_MM, &[10, 5, 2]),
@@ -124,7 +125,7 @@ impl Unit {
             Unit::Q | Unit::Ha => (40.0 * PT_PER_Q, &[4, 2]),
             Unit::Points | Unit::Pixels => (72.0, &[8, 4, 2]),
         };
-        // Choose a major spacing (base × 1, 2, 5, 10…) at least ~60 px apart, or base / 2^n when zoomed in.
+        // Choose a major spacing (base × 1, 2, 5, 10…) at least 50 px apart when zoomed out.
         let mut major = base;
         while major * zoom < 50.0 {
             let ratio = major / base;
@@ -132,8 +133,18 @@ impl Unit {
             // 1 -> 2 -> 5 -> 10: double at mantissa 1 or 5, ×2.5 at mantissa 2.
             major *= if (mantissa - 2.0).abs() < 1e-6 { 2.5 } else { 2.0 };
         }
-        while major * zoom > 160.0 && major > base / 64.0 {
-            major /= 2.0;
+        if self == Unit::InchesDecimal {
+            // Keep the 1–2–5 progression below one inch, rather than stepping through eighths.
+            for multiple in [0.5, 0.2, 0.1, 0.05, 0.02, 0.01] {
+                if major * zoom <= 160.0 {
+                    break;
+                }
+                major = base * multiple;
+            }
+        } else {
+            while major * zoom > 160.0 && major > base / 64.0 {
+                major /= 2.0;
+            }
         }
         let px = major * zoom;
         let sub = subs.iter().copied().find(|s| px / *s as f64 >= 6.0).unwrap_or(1);
@@ -155,7 +166,14 @@ pub fn parse_measure(input: &str, default: Unit) -> Result<f64, MeasureError> {
 /// Like [`parse_measure`] but `%` is resolved against `percent_base` (points).
 pub fn parse_measure_rel(input: &str, default: Unit, percent_base: Option<f64>) -> Result<f64, MeasureError> {
     let err = || MeasureError(input.to_string());
-    let s: String = input.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    let s: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from((c as u32 - 0xfee0) as u8).to_ascii_lowercase(),
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect();
     if s.is_empty() {
         return Err(err());
     }
@@ -245,14 +263,15 @@ fn parse_single(tok: &str, default: Unit, percent_base: Option<f64>) -> Option<f
     let n: f64 = num.parse().ok()?;
     let unit = match suffix {
         "" => default,
-        "pt" | "pts" | "point" | "points" => Unit::Points,
+        "pt" | "pts" | "point" | "points" | "磅" | "点" | "點" | "ポイント" | "포인트" => Unit::Points,
         "px" | "pixel" | "pixels" => Unit::Pixels,
-        "in" | "inch" | "inches" | "\"" | "i" => Unit::Inches,
-        "mm" | "millimeter" | "millimeters" => Unit::Millimeters,
-        "cm" | "centimeter" | "centimeters" => Unit::Centimeters,
+        "in" | "inch" | "inches" | "\"" | "i" | "英寸" | "インチ" | "인치" | "˝" => Unit::Inches,
+        "mm" | "millimeter" | "millimeters" | "毫米" | "ミリ" | "㎜" | "밀리미터" => Unit::Millimeters,
+        "cm" | "centimeter" | "centimeters" | "厘米" | "公分" | "センチ" | "센티미터" => Unit::Centimeters,
         "ag" | "agate" | "agates" => Unit::Agates,
-        "q" => Unit::Q,
-        "h" | "ha" => Unit::Ha,
+        "q" | "級" | "급" | "gp" => Unit::Q,
+        "h" | "ha" | "歯" => Unit::Ha,
+        "pi" => Unit::Picas,
         _ => return None,
     };
     Some(unit.to_pt(n))
@@ -302,6 +321,24 @@ pub fn format_measure_prec(pt: f64, unit: Unit, decimals: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurement_fields_accept_full_width_input_and_unit_words() {
+        for (input, ascii) in [
+            ("１２ｍｍ", "12mm"),
+            ("１３Ｑ", "13Q"),
+            ("５．５毫米　＋　２點", "5.5mm + 2pt"),
+            ("2公分", "2cm"),
+            ("1英寸", "1in"),
+            ("5㎜", "5mm"),
+            ("13級", "13Q"),
+            ("22歯", "22H"),
+            ("12포인트", "12pt"),
+            ("2pi", "2p"),
+        ] {
+            assert_eq!(parse_measure(input, Unit::Points), parse_measure(ascii, Unit::Points), "{input}");
+        }
+    }
 
     #[test]
     fn ruler_major_spacing_steps_1_2_5_10() {
@@ -415,6 +452,48 @@ mod tests {
         }
     }
 
+    /// Q (級) and H (歯) are the Japanese DTP units: a quarter millimetre each, distinct in name
+    /// and display though equal in length.
+    #[test]
+    fn japanese_q_and_h_units() {
+        assert_eq!(Unit::Q.points(), 0.25 * PT_PER_MM);
+        assert_eq!(Unit::Ha.points(), 0.25 * PT_PER_MM);
+        assert!(close(Unit::Q.to_pt(4.0), PT_PER_MM), "4 Q = 1 mm");
+        assert!(close(Unit::Ha.to_pt(4.0), PT_PER_MM), "4 H = 1 mm");
+        assert!(close(Unit::Q.to_pt(1.0), 0.708_661_417_322_834_6), "1 Q = 0.7086614 pt");
+        assert!(close(Unit::Q.from_pt(PT_PER_MM), 4.0));
+        assert!(close(Unit::Ha.from_pt(Unit::Q.to_pt(13.0)), 13.0));
+        // Parsing: either case, surrounding spaces, a negative value and the word form "ha".
+        for s in ["12Q", "12q", "12 q", " 12Q ", "12H", "12h", "12ha"] {
+            assert!(close(p(s), Unit::Q.to_pt(12.0)), "{s}");
+        }
+        assert!(close(p("-6Q"), -6.0 * 0.25 * PT_PER_MM));
+        assert!(close(p("13Q+1mm"), 13.0 * PT_PER_MM / 4.0 + PT_PER_MM));
+        for bad in ["12Z", "Q", "12Q2", "12Qx"] {
+            assert!(parse_measure(bad, Unit::Points).is_err(), "{bad}");
+        }
+        // Display: the unit's own symbol after the number, trimmed as before.
+        assert_eq!(format_measure(Unit::Q.to_pt(13.0), Unit::Q), "13 Q");
+        assert_eq!(format_measure(Unit::Ha.to_pt(22.5), Unit::Ha), "22.5 H");
+        assert_eq!(format_measure(Unit::Q.to_pt(12.0), Unit::Millimeters), "3 mm");
+        // Existing units are unchanged.
+        assert_eq!(format_measure(72.0, Unit::Points), "72 pt");
+        assert_eq!(format_measure(72.0, Unit::Millimeters), "25.4 mm");
+    }
+
+    /// The unit list Preferences draws from holds both, with the symbols the Japanese edition shows.
+    #[test]
+    fn every_unit_has_a_label_and_a_symbol() {
+        for u in Unit::ALL {
+            assert!(!u.label().is_empty() && !u.suffix().is_empty(), "{u:?}");
+        }
+        assert!(Unit::ALL.contains(&Unit::Q) && Unit::ALL.contains(&Unit::Ha), "the Preferences list holds Q and H");
+        assert_eq!(Unit::Q.label(), "Q");
+        assert_eq!(Unit::Ha.label(), "H");
+        assert_eq!(Unit::Q.suffix(), " Q");
+        assert_eq!(Unit::Ha.suffix(), " H");
+    }
+
     #[test]
     fn ruler_ticks_reject_invalid_zoom_without_hanging_or_overflowing() {
         for unit in Unit::ALL {
@@ -426,6 +505,25 @@ mod tests {
                 let (major, subdivisions) = unit.ruler_ticks(extreme);
                 assert!(major.is_finite() && major > 0.0 && subdivisions > 0, "{unit:?}: {extreme}");
             }
+        }
+    }
+
+    #[test]
+    fn decimal_inches_use_tenths_at_actual_size() {
+        let (major, sub) = Unit::InchesDecimal.ruler_ticks(1.0);
+        assert!(close(Unit::InchesDecimal.from_pt(major) / f64::from(sub), 0.1));
+
+        let (major, sub) = Unit::Inches.ruler_ticks(1.0);
+        assert!(close(Unit::Inches.from_pt(major) / f64::from(sub), 0.125));
+    }
+
+    #[test]
+    fn decimal_inch_major_ticks_stay_on_decimal_intervals_when_zoomed_in() {
+        for zoom in [4.0, 8.0, 16.0, 40.0] {
+            let (major, _) = Unit::InchesDecimal.ruler_ticks(zoom);
+            let hundredths = Unit::InchesDecimal.from_pt(major) * 100.0;
+            assert!(close(hundredths, hundredths.round()), "zoom {zoom}: {hundredths} hundredths");
+            assert!((50.0..=160.0).contains(&(major * zoom)), "zoom {zoom}: {major} pt");
         }
     }
 

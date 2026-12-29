@@ -4,6 +4,10 @@ use super::cell::{RowHeightMode, RowKind};
 use super::grid::CellRange;
 use super::story::append_story;
 use super::{Story, Table};
+use crate::StartParagraph;
+
+/// Most merged-cell owners one `split_cells` call splits.
+const MAX_SPLIT_OWNERS: usize = 1024;
 
 impl Table {
     /// The smallest range containing `r` that doesn't cut through a merged region.
@@ -77,6 +81,11 @@ impl Table {
                 let owner = owners.get(r * self.ncols() + c).ok_or("missing cell owner")?;
                 selected.insert(*owner);
             }
+        }
+        // Each owner is split by a transformation that rebuilds the grid's ownership: quadratic in the
+        // owners, so a very large selection is refused (a table this size is split in parts).
+        if selected.len() > MAX_SPLIT_OWNERS {
+            return Err(format!("too many cells to split at once (at most {MAX_SPLIT_OWNERS})"));
         }
         let mut targets = Vec::new();
         for (r, c) in selected {
@@ -164,8 +173,9 @@ impl Table {
             let row = self.rows[or].clone();
             self.insert_rows(or + 1, 1);
             self.rows[or].height = row.height / 2.0;
-            // Both halves keep the split row's height mode and header/body/footer role.
-            self.rows[or + 1] = Row { height: row.height / 2.0, ..row };
+            // Both halves keep the split row's height mode and header/body/footer role. Only the
+            // upper half keeps its Start Row option: the lower half follows it.
+            self.rows[or + 1] = Row { height: row.height / 2.0, start: StartParagraph::Anywhere, ..row };
             // insert_rows doesn't grow regions that end at the split row; everything else on it
             // spans the new row now.
             let mut regions: Vec<_> = self.regions();
@@ -231,6 +241,18 @@ impl Table {
 #[cfg(test)]
 mod split_tests {
     use super::*;
+
+    #[test]
+    fn splitting_a_huge_selection_is_refused() {
+        let mut t = Table::new(1, 40, 40, 0, 0, 400.0);
+        let all = CellRange { r0: 0, c0: 0, r1: 39, c1: 39 };
+        let before = (t.nrows(), t.ncols());
+        assert!(t.split_cells(all, true).unwrap_err().contains("too many cells"));
+        assert_eq!((t.nrows(), t.ncols()), before, "nothing was split");
+        // A selection within the limit still splits.
+        let some = CellRange { r0: 0, c0: 0, r1: 1, c1: 1 };
+        assert!(t.split_cells(some, true).is_ok());
+    }
 
     #[test]
     fn split_single_and_merged_cells() {

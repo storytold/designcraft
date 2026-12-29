@@ -18,7 +18,18 @@ impl DesignApp {
     ///
     /// Admission happens before any capture is issued: the checked, current viewport dimensions
     /// reserve their RGBA bytes, and queued plus completed images are counted together.
+    #[cfg(test)]
     pub(crate) fn admit_screenshot(&mut self, path: Option<String>, reply: Sender<ControlResponse>) -> Result<u64, serde_json::Value> {
+        self.admit_screenshot_as(path, false, reply)
+    }
+
+    /// [`Self::admit_screenshot`]; `inline` puts the PNG in the reply when there is no `path`.
+    pub(crate) fn admit_screenshot_as(
+        &mut self,
+        path: Option<String>,
+        inline: bool,
+        reply: Sender<ControlResponse>,
+    ) -> Result<u64, serde_json::Value> {
         let Some(mut geometry) = self.screenshot_geometry else {
             return Err(json!({"ok": false, "error": "the window geometry is not known yet"}));
         };
@@ -54,6 +65,7 @@ impl DesignApp {
         self.pending_shots.push(ShotRequest {
             token,
             path,
+            inline,
             reply,
             deadline: now + 8000.0,
             viewport: egui::ViewportId::ROOT,
@@ -142,11 +154,10 @@ impl DesignApp {
                 shot.reserved_bytes = bytes;
             }
             let shot = &mut self.pending_shots[index];
-            let (slot, callback) = craft_ui::capture::CaptureSlot::new(ctx, shot.viewport, SCREENSHOT_MAX_IMAGE_BYTES);
-            shot.slot = Some(slot);
-            // The callback holds only a weak slot: it never captures the app, writes a file, runs a
-            // command or wakes the context itself (the slot's live request does that).
-            ctx.send_viewport_cmd_to(shot.viewport, egui::ViewportCommand::Screenshot(callback));
+            // The framework's screenshot slot sends the viewport's screenshot command and asks for a pass
+            // even while the window is hidden. Its callback holds only a weak slot: it never captures the
+            // app, writes a file, runs a command or wakes the context itself (the slot's live request does).
+            shot.slot = Some(craft_ui::runtime::windows::WindowHost::of(ctx).screenshot(shot.viewport, SCREENSHOT_MAX_IMAGE_BYTES));
         }
         if !self.queued_shots.is_empty() || !self.pending_shots.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -205,7 +216,7 @@ impl DesignApp {
                 let shot = self.pending_shots.remove(i);
                 self.queued_shots.retain(|(token, ..)| *token != shot.token);
                 let value = match result {
-                    Ok(image) => crate::control::save_screenshot(self, image.as_ref(), shot.path.as_deref()),
+                    Ok(image) => crate::control::save_screenshot(self, image.as_ref(), shot.path.as_deref(), shot.inline),
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 };
                 let _ = shot.reply.send(value);

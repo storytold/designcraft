@@ -2,7 +2,7 @@
 //! through or up to a delimiter) and GREP styles (every match of a pattern).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use designcraft_doc::{GrepStyle, NestedStyle, NestedUntil};
@@ -47,9 +47,13 @@ fn with_pattern<R>(pattern: &str, f: impl FnOnce(&mut Option<Grep>) -> R) -> R {
     })
 }
 
-fn is_event(u: &NestedUntil, c: char, prev: Option<char>, next: Option<char>) -> bool {
+/// Whether `c` ends one unit of `u`. `delims` is the character set of a [`NestedUntil::Chars`]
+/// delimiter, indexed once per nested style.
+fn is_event(u: &NestedUntil, delims: &HashSet<char>, c: char, prev: Option<char>) -> bool {
     match u {
-        NestedUntil::Sentences => matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace),
+        // The delimiter of a sentence is the space after its end mark, so the mark belongs to the
+        // sentence and "through" takes the space too (measured in InDesign 2026).
+        NestedUntil::Sentences => c.is_whitespace() && prev.is_some_and(|p| matches!(p, '.' | '!' | '?')),
         NestedUntil::Words => c.is_whitespace() && prev.is_some_and(|p| !p.is_whitespace()),
         NestedUntil::Characters => !matches!(c, '\n'),
         NestedUntil::Letters => c.is_alphabetic(),
@@ -60,7 +64,7 @@ fn is_event(u: &NestedUntil, c: char, prev: Option<char>, next: Option<char>) ->
         NestedUntil::EnSpace => c == '\u{2002}',
         // Counted by position, not by character (see `overlays`).
         NestedUntil::Dropcap => false,
-        NestedUntil::Chars(s) => s.contains(c),
+        NestedUntil::Chars(_) => delims.contains(&c),
     }
 }
 
@@ -81,18 +85,23 @@ pub(crate) fn overlays(text: &str, range: Range<usize>, nested: &[NestedStyle], 
             // Through the drop cap runs to its end; up to it (it starts the paragraph) is nothing.
             stop = if ns.through { drop_end.max(pos).min(end) } else { pos };
         } else {
+            // Streamed up to the delimiter: copying the rest of the paragraph for every nested style
+            // multiplied its length by the number of styles.
+            let delims: HashSet<char> = match &ns.until {
+                NestedUntil::Chars(s) => s.chars().collect(),
+                _ => HashSet::new(),
+            };
             let mut count = 0;
-            let chars: Vec<(usize, char)> = text[pos..end].char_indices().map(|(i, c)| (pos + i, c)).collect();
-            for (k, &(i, c)) in chars.iter().enumerate() {
-                let prev = if k > 0 { Some(chars[k - 1].1) } else { None };
-                let next = chars.get(k + 1).map(|x| x.1);
-                if is_event(&ns.until, c, prev, next) {
+            let mut prev = None;
+            for (i, c) in text[pos..end].char_indices().map(|(i, c)| (pos + i, c)) {
+                if is_event(&ns.until, &delims, c, prev) {
                     count += 1;
                     if count >= ns.count.max(1) {
                         stop = if ns.through { i + c.len_utf8() } else { i };
                         break;
                     }
                 }
+                prev = Some(c);
             }
         }
         if stop > pos && !ns.style.is_empty() {
@@ -107,7 +116,10 @@ pub(crate) fn overlays(text: &str, range: Range<usize>, nested: &[NestedStyle], 
         with_pattern(&g.pattern, |slot| {
             let Some(re) = slot else { return };
             match re.find_nonempty(text.get(range.start..end).unwrap_or(""), crate::grep::MAX_MATCHES_PER_PARAGRAPH) {
-                Ok(ms) => {
+                Ok((ms, exhausted)) => {
+                    if exhausted {
+                        log::warn!("GREP style {:?} ran out of search budget in one paragraph; the rest may not be styled", g.pattern);
+                    }
                     if ms.len() == crate::grep::MAX_MATCHES_PER_PARAGRAPH {
                         log::warn!("GREP style {:?} matched more than {} times in one paragraph; the rest are not styled", g.pattern, ms.len());
                     }
@@ -161,6 +173,19 @@ mod tests {
         assert!(has_last, "the most recently used pattern is still cached");
     }
 
+    /// Nested styles that stop where they start (up to a delimiter the paragraph starts with)
+    /// read one character each, not the rest of the paragraph.
+    #[test]
+    fn nested_styles_stopping_at_once_do_not_rescan_the_paragraph() {
+        let text = format!("x{}\n", "y".repeat(200_000));
+        let delim: String = ('a'..='z').chain('A'..='Z').filter(|c| *c != 'y').collect();
+        let rule = NestedStyle { style: "S".into(), through: false, count: 1, until: NestedUntil::Chars(delim) };
+        let nested = vec![rule; 5000];
+        let t = std::time::Instant::now();
+        assert!(overlays(&text, 0..text.len(), &nested, &[], 0).is_empty(), "each style styles nothing");
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    }
+
     #[test]
     fn nested_and_grep_ranges() {
         let text = "Q: what is 42? A drop of 7 words.\n".to_string();
@@ -182,6 +207,29 @@ mod tests {
         assert!(overlays(&text, 0..text.len(), &[d(true)], &[], 0).is_empty());
         // A bad pattern is ignored.
         assert!(overlays(&text, 0..text.len(), &[], &[GrepStyle { style: "X".into(), pattern: "(".into() }], 0).is_empty());
+    }
+
+    /// The delimiter of a sentence is the space after its end mark: "through" a sentence takes the
+    /// space too, "up to" it stops with the mark inside (measured in InDesign 2026 with a 30 pt style
+    /// on a 12 pt paragraph: the word after it moved by the 30 pt space's extra width).
+    #[test]
+    fn a_sentence_ends_at_the_space_after_its_end_mark() {
+        let text = "Alpha beta. Gamma delta! Fine? Last.\n".to_string();
+        let n = |through: bool, count: u32| NestedStyle { style: "S".into(), through, count, until: NestedUntil::Sentences };
+        let styled = |through: bool, count: u32| {
+            let o = overlays(&text, 0..text.len(), &[n(through, count)], &[], 0);
+            text[o[0].0.clone()].to_string()
+        };
+        assert_eq!(styled(true, 1), "Alpha beta. ");
+        assert_eq!(styled(false, 1), "Alpha beta.");
+        assert_eq!(styled(true, 2), "Alpha beta. Gamma delta! ");
+        assert_eq!(styled(false, 3), "Alpha beta. Gamma delta! Fine?");
+        // A sentence with no space after it runs to the paragraph's end.
+        assert_eq!(styled(true, 9), "Alpha beta. Gamma delta! Fine? Last.");
+        // A full stop inside a word ends nothing.
+        let text = "Version 3.5 is out. Next".to_string();
+        let o = overlays(&text, 0..text.len(), &[n(true, 1)], &[], 0);
+        assert_eq!(&text[o[0].0.clone()], "Version 3.5 is out. ");
     }
 
     #[test]

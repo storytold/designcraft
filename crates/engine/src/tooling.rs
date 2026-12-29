@@ -10,7 +10,7 @@ use designcraft_tools::{Action, CanvasLayout, Cursor, Mods, Overlay, PointerEven
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{EngineError, HistoryEntry, Interaction, Result, Session, record_undo};
+use crate::{DocState, EngineError, HistoryEntry, Interaction, Result, Session};
 
 /// Something the UI should do in response to a tool or command.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -53,6 +53,14 @@ impl Default for ViewInfo {
     }
 }
 
+/// A tool-owned interaction that only previews non-undoable selection changes (such as
+/// `TypeTool`'s table-edge drag) and has not mutated the document.
+fn is_selection_interaction(st: &DocState) -> bool {
+    st.interaction.as_ref().is_some_and(|it| {
+        it.tool && Arc::ptr_eq(&it.doc, &st.doc) && it.preview.as_ref().is_some_and(|(cmd, _)| crate::find_command(cmd).is_some_and(|c| !c.undoable))
+    })
+}
+
 impl Session {
     pub fn tool_id(&self) -> &'static str {
         self.tool.id()
@@ -66,18 +74,32 @@ impl Session {
         if let Err(e) = self.end_composition() {
             log::warn!("ending the IME composition: {e}");
         }
+        self.settle_selection_gesture();
         self.tool = designcraft_tools::create(id);
+        self.tool_doc = self.active().map(|d| d.uid);
         self.temp_tool = None;
+        self.refused_gesture = false;
         if matches!(self.tool.id(), "selection" | "directSelection") {
             self.last_selection_tool = self.tool.id();
+        }
+        if id == "freeTransform" {
+            self.free_transform_frame();
         }
         // Any other tool unloads the place cursor.
         if id != "placeGun" {
             self.loaded = None;
+            self.loaded_queue.clear();
         }
-        // Leaving the Type tool keeps the text frame selected.
-        if id != "type"
-            && let Some(st) = self.active_mut()
+        // Leaving a Type tool keeps the text frame selected; the Eyedropper keeps the text
+        // selection so clicking text or an image applies formatting or colour to it.
+        if !matches!(self.tool.id(), "type" | "verticalType" | "eyedropper") {
+            self.text_selection_to_frame();
+        }
+    }
+
+    /// A text selection gives way to its frame.
+    fn text_selection_to_frame(&mut self) {
+        if let Some(st) = self.active_mut()
             && let Some(t) = st.selection.text.take()
             && let Some(f) = t.frame.or_else(|| st.doc.story(t.story).and_then(|s| s.frames.first().copied()))
         {
@@ -86,10 +108,103 @@ impl Session {
         }
     }
 
-    pub fn layout(&self) -> CanvasLayout {
+    /// Notify the active tool when the active document changes so tools implementing
+    /// `Tool::clear_document_gesture` drop stale document-local press/drag state without
+    /// disturbing open document-mutating interactions or IME compositions.
+    pub(crate) fn sync_tool_doc(&mut self) {
+        let uid = self.active().map(|d| d.uid);
+        if self.tool_doc != uid {
+            let prev = self.tool_doc;
+            self.tool_doc = uid;
+            self.text_drag = false;
+            if self.tool.id() == "freeTransform" {
+                self.free_transform_frame();
+            }
+            let mut settle = self.tool.clear_document_gesture();
+            if let Some(t) = self.temp_tool.as_deref_mut() {
+                settle |= t.clear_document_gesture();
+            }
+            if let Some(prev_uid) = prev {
+                let had_sel = self.docs.iter().any(|d| d.uid == prev_uid && is_selection_interaction(d));
+                if settle || had_sel {
+                    self.settle_selection_interaction_of(prev_uid);
+                    self.refused_gesture = false;
+                }
+            } else if settle {
+                self.refused_gesture = false;
+            }
+        }
+    }
+
+    /// Free Transform works on frames (it has no content handles): a selected graphic or a text
+    /// selection gives way to its frame, whose handles then show.
+    pub(crate) fn free_transform_frame(&mut self) {
+        if let Some(st) = self.active_mut() {
+            st.selection.content = false;
+        }
+        self.text_selection_to_frame();
+    }
+
+    fn settle_selection_interaction_of(&mut self, uid: u64) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
+            && is_selection_interaction(st)
+            && let Some(it) = st.interaction.take()
+            && let Some((c, p)) = it.preview
+        {
+            self.journal.push((c, p));
+        }
+    }
+
+    pub(crate) fn has_selection_interaction(&self) -> bool {
+        self.active().is_some_and(is_selection_interaction)
+    }
+
+    /// A tool's gesture is open on the active document (not a dialog's preview).
+    pub(crate) fn has_tool_gesture(&self) -> bool {
+        self.active().is_some_and(|st| st.interaction.as_ref().is_some_and(|it| it.tool))
+    }
+
+    /// End the tool's open gesture on the active document as its release would, as an undo step of
+    /// its own, before an independent command runs. The tool still holds the gesture: what it sends
+    /// before its release or Escape (previews, Commit, Cancel) is dropped like a refused gesture's.
+    pub(crate) fn settle_tool_gesture(&mut self) -> Result<()> {
+        if !self.has_tool_gesture() {
+            return Ok(());
+        }
+        self.commit_interaction()?;
+        self.refused_gesture = true;
+        Ok(())
+    }
+
+    /// Settle an active selection-only tool gesture on the active document before a command mutates
+    /// the document or selection, or before a new press/tool switch starts, clearing tool-local
+    /// gesture state so later Drag/Escape events cannot revert edits or suppress undo.
+    pub(crate) fn settle_selection_gesture(&mut self) {
+        let Some(uid) = self.active().filter(|st| is_selection_interaction(st)).map(|st| st.uid) else {
+            return;
+        };
+        self.tool.clear_document_gesture();
+        if let Some(t) = self.temp_tool.as_deref_mut() {
+            t.clear_document_gesture();
+        }
+        self.settle_selection_interaction_of(uid);
+        self.refused_gesture = false;
+    }
+
+    /// Empty the place cursor (its graphic and the ones queued after it). Holding the place
+    /// cursor's tool, go back to the Selection tool: with nothing loaded, a click would only fail.
+    pub(crate) fn unload_place_cursor(&mut self) {
+        self.loaded = None;
+        self.loaded_queue.clear();
+        if self.tool_id() == "placeGun" {
+            self.set_tool("selection");
+        }
+    }
+
+    pub fn layout(&self) -> Arc<CanvasLayout> {
         match self.active() {
-            Some(st) => CanvasLayout::new(&st.doc, st.editing_parents),
-            None => CanvasLayout::default(),
+            Some(st) => st.canvas_layout(),
+            None => Arc::default(),
         }
     }
 
@@ -98,7 +213,7 @@ impl Session {
         let doc = st.doc.clone();
         let sel = st.selection.clone();
         let layer = st.active_layer;
-        let layout = CanvasLayout::new(&doc, st.editing_parents);
+        let layout = st.canvas_layout();
         let cache = self.cache.clone();
         let cx = ToolContext {
             doc: &doc,
@@ -129,16 +244,19 @@ impl Session {
     /// Hand, Zoom and a loaded place cursor, where Cmd means something else or nothing.
     fn borrowed_selection_tool(&self) -> Option<&'static str> {
         match self.tool.id() {
-            "selection" | "directSelection" | "hand" | "zoom" | "placeGun" => None,
+            "selection" | "directSelection" | "hand" | "zoom" | "freeTransform" | "placeGun" => None,
             _ => Some(self.last_selection_tool),
         }
     }
 
     pub fn pointer(&mut self, ev: &PointerEvent, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
         // A press ends a composition, keeping its marked text as typed (like clicking away from
         // one in a native text view); the UI tells the system IME to drop it.
         if matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick) {
             self.end_composition()?;
+            self.settle_selection_gesture();
+            self.press_selection = self.active().map(|st| (st.uid, st.selection.clone()));
         }
         // Cmd held at a press: the gesture (press, drags, release) goes to the selection tool the
         // chosen tool borrows, which selects, moves or resizes without a tool change (#919).
@@ -152,8 +270,11 @@ impl Session {
         }
         let actions = self.with_ctx(view, |s, cx| s.gesture_tool().pointer(cx, ev)).unwrap_or_default();
         let r = self.run_actions(actions);
-        if ev.kind == PointerKind::Up && self.temp_tool.as_ref().is_some_and(|t| !t.busy()) {
-            self.temp_tool = None;
+        if ev.kind == PointerKind::Up {
+            self.press_selection = None;
+            if self.temp_tool.as_ref().is_some_and(|t| !t.busy()) {
+                self.temp_tool = None;
+            }
         }
         r
     }
@@ -166,6 +287,7 @@ impl Session {
     }
 
     pub fn tool_key(&mut self, key: ToolKey, mods: Mods, view: ViewInfo) -> Result<bool> {
+        self.sync_tool_doc();
         // Keys belong to the IME while it composes: nothing else (Escape's deselect) takes them.
         if self.tool.composing() {
             return Ok(true);
@@ -177,10 +299,12 @@ impl Session {
     }
 
     pub fn overlays(&mut self, view: ViewInfo) -> Vec<Overlay> {
+        self.sync_tool_doc();
         self.with_ctx(view, |s, cx| s.gesture_tool().overlays(cx)).unwrap_or_default()
     }
 
     pub fn cursor(&mut self, p: designcraft_geom::Point, mods: Mods, view: ViewInfo) -> Cursor {
+        self.sync_tool_doc();
         // Cmd held over the canvas shows the selection tool a press would borrow.
         if mods.cmd
             && self.temp_tool.is_none()
@@ -213,6 +337,9 @@ impl Session {
     /// IME marked text at the text caret (see `Tool::ime_preedit`; `active_chars` counts
     /// characters of `text`). It shows in place as a preview: no undo step, nothing journaled.
     pub fn tool_preedit(&mut self, text: &str, active_chars: Option<std::ops::Range<usize>>, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
+        // Marked text is no part of a press: a press whose release was lost must not stand in for it.
+        self.press_selection = None;
         let actions = self.with_ctx(view, |s, cx| s.tool.ime_preedit(cx, text, active_chars)).unwrap_or_default();
         let r = self.run_actions(actions);
         if r.is_err() && self.tool.composing() {
@@ -229,6 +356,7 @@ impl Session {
     /// The IME committed `text`: it replaces the marked text as one `text.insert` (one undo step,
     /// one journaled command).
     pub fn tool_ime_commit(&mut self, text: &str, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
         let actions = self.with_ctx(view, |s, cx| s.tool.ime_commit(cx, text)).unwrap_or_default();
         self.run_actions(actions)
     }
@@ -259,13 +387,32 @@ impl Session {
         self.with_ctx(view, |s, cx| s.tool.ime_caret(cx)).flatten()
     }
 
+    /// The caret line (canvas space) at the moving end of the text selection, whatever the tool: what
+    /// the view keeps in sight as the caret moves. `None` with no text selection or an overset caret.
+    pub fn text_caret(&mut self, view: ViewInfo) -> Option<(designcraft_geom::Point, designcraft_geom::Point)> {
+        self.with_ctx(view, |_, cx| designcraft_tools::text_caret(cx)).flatten()
+    }
+
     pub fn run_actions(&mut self, actions: Vec<Action>) -> Result<()> {
+        // A failed preview stops the batch, except its Commit or Cancel: a release previews again with its own
+        // modifiers before it commits, and the gesture ends whether or not that preview worked.
+        let mut failed = None;
         for a in actions {
+            if failed.is_some() && !matches!(a, Action::Commit | Action::Cancel) {
+                continue;
+            }
             match a {
-                Action::Begin(label) => self.begin_interaction(&label)?,
-                Action::Preview(cmd, p) => self.preview(&cmd, p)?,
+                Action::Begin(label) => self.begin_gesture(&label)?,
+                // A refused gesture leaves the open interaction alone until it ends.
+                Action::Preview(..) if self.refused_gesture => {}
+                Action::Commit | Action::Cancel if self.refused_gesture => self.refused_gesture = false,
+                Action::Preview(cmd, p) => {
+                    if let Err(e) = self.preview(&cmd, p) {
+                        failed = Some(e);
+                    }
+                }
                 Action::Commit => self.commit_interaction()?,
-                Action::Cancel => self.cancel_interaction(),
+                Action::Cancel => self.cancel_gesture(),
                 Action::Exec(cmd, p) => {
                     self.execute(&cmd, &p)?;
                 }
@@ -275,13 +422,65 @@ impl Session {
                 Action::Handled => {}
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
+    /// Open an interaction (a dialog's preview) on the active document. Marked text of an IME
+    /// composition is kept as typed first. Fails while another interaction is open.
     pub fn begin_interaction(&mut self, label: &str) -> Result<()> {
+        self.end_composition()?;
+        self.open_interaction(label, false)
+    }
+
+    /// A tool's Begin. The tool's own gesture on this document that never got its end (a release
+    /// lost to a tool or document switch) is kept as its own undo step first. While another
+    /// interaction is open (a dialog's preview) the gesture is refused, and its previews, commit and
+    /// cancel are dropped.
+    fn begin_gesture(&mut self, label: &str) -> Result<()> {
+        if self.active().is_some_and(|st| st.interaction.as_ref().is_some_and(|it| it.tool)) {
+            self.commit_interaction()?;
+        }
+        let r = self.open_interaction(label, true);
+        self.refused_gesture = r.is_err();
+        if r.is_ok() {
+            self.gesture_doc = self.active().map(|st| st.uid);
+        }
+        r
+    }
+
+    /// A tool's Cancel: it ends the gesture the tool began, in the document that gesture began in
+    /// (the active one, unless a switch since the Begin made another document active), and only
+    /// when that interaction is a tool's: a dialog's open preview is not the tool's to end.
+    fn cancel_gesture(&mut self) {
+        let uid = self.gesture_doc.take().or_else(|| self.active().map(|st| st.uid));
+        if let Some(uid) = uid
+            && self.docs.iter().any(|st| st.uid == uid && st.interaction.as_ref().is_some_and(|it| it.tool))
+        {
+            self.cancel_interaction_of(uid);
+        }
+    }
+
+    fn open_interaction(&mut self, label: &str, tool: bool) -> Result<()> {
+        let press = self.press_selection.clone();
         let st = self.doc_mut()?;
-        st.interaction =
-            Some(Interaction { label: label.into(), doc: st.doc.clone(), selection: st.selection.clone(), preview: None, revision: st.revision });
+        // Replacing an open interaction would leave its preview in the document with no undo step.
+        if let Some(open) = &st.interaction {
+            return Err(EngineError::Other(format!("{} is in progress", open.label)));
+        }
+        // A tool may select what was pressed before its gesture begins: a cancel goes back to the
+        // selection at the press, of this document, not the one the gesture opened on.
+        let cancel_selection = press.filter(|(uid, sel)| tool && *uid == st.uid && *sel != st.selection).map(|(_, sel)| sel);
+        st.interaction = Some(Interaction {
+            label: label.into(),
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            pasteboard_bounds: st.pasteboard_bounds.clone(),
+            preview: None,
+            revision: st.revision,
+            id: crate::next_interaction(),
+            tool,
+            cancel_selection,
+        });
         Ok(())
     }
 
@@ -291,13 +490,29 @@ impl Session {
         let Some(it) = st.interaction.clone() else { return Err(EngineError::Other("no interaction".into())) };
         st.doc = it.doc.clone();
         st.selection = it.selection.clone();
+        // A preview that fails or changes nothing shows the snapshot under the snapshot's
+        // revision, not under the revision of the preview before it.
+        st.revision = it.revision;
         // Not through `execute`: a preview is part of the gesture (an IME composition included),
         // not a command that ends it.
-        let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params));
+        let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params, crate::find_command(cmd)));
         if let Some(st) = self.active_mut()
             && let Some(i) = st.interaction.as_mut()
         {
-            i.preview = Some((cmd.to_string(), params));
+            // A failed preview shows the snapshot, so it leaves nothing for Commit to journal.
+            i.preview = r.is_ok().then(|| (cmd.to_string(), params));
+            // A Free Transform side-handle drag begins as a resize and is a shear while Cmd is
+            // held: the undo step is named for what it commits.
+            match (cmd, i.label.as_str()) {
+                ("transform.shear", "Resize") => i.label = "Shear".into(),
+                ("transform.resize", "Shear") => i.label = "Resize".into(),
+                // An Alt-drag on a table border adds or removes rows or columns while Alt is held.
+                ("table.dragTracks", "Resize Column") => i.label = "Add or Remove Columns".into(),
+                ("table.dragTracks", "Resize Row") => i.label = "Add or Remove Rows".into(),
+                ("table.resizeBorder", "Add or Remove Columns") => i.label = "Resize Column".into(),
+                ("table.resizeBorder", "Add or Remove Rows") => i.label = "Resize Row".into(),
+                _ => {}
+            }
         }
         // Journal only the committed result.
         if r.is_ok() {
@@ -308,15 +523,33 @@ impl Session {
 
     pub fn commit_interaction(&mut self) -> Result<()> {
         let st = self.doc_mut()?;
+        let gesture = st.interaction.as_ref().and_then(|it| crate::cmd::table::gesture_change(&st.doc, it));
         let Some(it) = st.interaction.take() else { return Ok(()) };
         if !Arc::ptr_eq(&it.doc, &st.doc) {
-            record_undo(st, HistoryEntry { label: it.label, doc: it.doc, selection: it.selection });
+            // Previews skip the live caption refresh, so the committed change brings captions up
+            // to date here, in the same undo step, and auto-sizes the caption frames it changed.
+            if crate::cmd::captions::has_live(&st.doc) {
+                let mut d = (*st.doc).clone();
+                if crate::cmd::captions::refresh_live(&mut d) {
+                    let todo = crate::autosize::candidates(&d, Some(&st.doc));
+                    crate::autosize::fit(&mut d, todo);
+                    crate::cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                    st.doc = Arc::new(d);
+                    st.bump_revision();
+                }
+            }
+            let prev_doc = it.doc.clone();
+            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection, pasteboard_bounds: it.pasteboard_bounds };
+            st.remap_pasteboards(&prev_doc);
+            st.shrink_pasteboards();
+            self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {
             self.journal.push((c, p));
         }
         // The interaction's last preview is the transform to repeat; the next one starts afresh.
         self.transforms.2 = false;
+        self.committed_table_gesture = gesture;
         Ok(())
     }
 
@@ -324,14 +557,24 @@ impl Session {
         if let Some(st) = self.active_mut()
             && let Some(it) = st.interaction.take()
         {
+            let uid = st.uid;
             // Nothing changed: the document goes back to the state and revision it began with.
+            st.selection = it.cancel_selection().clone();
+            st.doc.keep_ids_taken();
             st.doc = it.doc;
-            st.selection = it.selection;
             st.revision = it.revision;
-            if self.transforms.2 {
-                self.transforms.0.pop();
-                self.transforms.2 = false;
-            }
+            st.restore_pasteboards(&it.pasteboard_bounds);
+            self.forget_live_transform(uid);
+        }
+    }
+
+    /// Takes the transform a cancelled interaction of the document `uid` previewed out of Transform
+    /// Again. A transform another document's interaction (or a command) recorded since stays.
+    fn forget_live_transform(&mut self, uid: u64) {
+        if self.transforms.2 && self.transforms_doc == Some(uid) {
+            self.transforms.0.pop();
+            self.transforms.2 = false;
+            self.transforms_doc = None;
         }
     }
 
@@ -343,9 +586,12 @@ impl Session {
         } else if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
             && let Some(it) = st.interaction.take()
         {
+            st.selection = it.cancel_selection().clone();
+            st.doc.keep_ids_taken();
             st.doc = it.doc;
-            st.selection = it.selection;
             st.revision = it.revision;
+            st.restore_pasteboards(&it.pasteboard_bounds);
+            self.forget_live_transform(uid);
         }
     }
 }
