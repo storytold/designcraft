@@ -328,11 +328,9 @@ mod tests {
         let mut child = (*d.spreads[1].items[0]).clone();
         let group = child.id;
         child.id = ItemId(d.alloc());
-        d.item_mut(group).map(|it| {
-            it.opacity = 1.0;
-            it.shape = Shape::Group;
-            it.content = designcraft_doc::Content::Group { items: vec![Arc::new(child)] };
-        });
+        let it = d.item_mut(group).unwrap();
+        (it.opacity, it.shape) = (1.0, Shape::Group);
+        it.content = designcraft_doc::Content::Group { items: vec![Arc::new(child)] };
         assert_eq!(transparent(&d, PAIR), [true, false]);
         Arc::make_mut(&mut d.item_mut(group).unwrap().children_mut().unwrap()[0]).hidden = true;
         assert_eq!(transparent(&d, PAIR), [false, false]);
