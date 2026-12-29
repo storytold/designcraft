@@ -262,3 +262,23 @@ fn turned_cell_keeps_its_glyph_and_anchored_overset_warnings_on_the_sheet() {
     assert!(warnings.iter().any(|w| w.contains("11 character(s)") && w.contains("do not fit")), "{warnings:?}");
     assert!(sheet_warnings(&mut s, Some(2)).is_empty());
 }
+
+#[test]
+fn overset_text_on_a_hidden_spread_is_not_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = two_pages();
+    run(&mut s, "frame.create", json!({"spread":1,"rect":[40,40,240,44],"content":"text","text":"This story cannot fit its first line."}));
+    let chapter = dir.path().join("chapter.designcraft");
+    let overset = |r: &Value| r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("do not fit")).count();
+    for (hidden, want) in [(false, 1), (true, 0)] {
+        run(&mut s, "layout.spreadVisibility", json!({"pages":[2],"hidden":hidden}));
+        let export = run(&mut s, "file.exportPdf", json!({}));
+        let print = run(&mut s, "file.print", json!({"dryRun":true}));
+        run(&mut s, "file.saveAs", json!({"path":chapter}));
+        let mut books = Session::new();
+        run(&mut books, "book.new", json!({"path":dir.path().join(format!("{hidden}.dcbook"))}));
+        run(&mut books, "book.add", json!({"path":chapter}));
+        let book = run(&mut books, "book.exportPdf", json!({"path":dir.path().join(format!("{hidden}.pdf"))}));
+        assert_eq!([overset(&export), overset(&print), overset(&book)], [want; 3], "hidden: {hidden}");
+    }
+}

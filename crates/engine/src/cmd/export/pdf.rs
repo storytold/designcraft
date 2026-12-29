@@ -1,5 +1,6 @@
 use super::flatten::{flatten, interactive_effects_kept, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
+use super::hidden::{visible_options, with_skipped};
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
 use designcraft_doc::page_range::{PageNumbering, resolve_page_range};
 use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
@@ -202,7 +203,7 @@ pub(crate) fn content_warnings(
     // A spread export puts the whole spread on the sheet, so choosing page 2 exports page 3 as
     // well and page 3's overset is as absent from the file as page 2's would be. The selection
     // is widened to the spreads it touches before the warnings are collected (noted in review).
-    let opts = options(p, d.page_count())?;
+    let (opts, _) = visible_options(d, p)?;
     let reach = designcraft_pdf::page_reach(d, &opts);
     let warn_pages: Vec<_> = reach.iter().map(|(page, _)| *page).collect();
     Ok(crate::cmd::preflight::content_warnings(d, cache, Some(&warn_pages), reach, widget_frames))
@@ -230,13 +231,15 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p, std::mem::take(&mut r.widget_frames))?);
     r.warnings.extend(crate::cmd::buttons::export_warnings(&s.doc()?.doc, designcraft_doc::ExportTarget::Pdf));
     r.warnings = capped(std::mem::take(&mut r.warnings));
-    match str_param(p, "path") {
+    let (_, skipped) = visible_options(&s.doc()?.doc, p)?;
+    let out = match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
-            Ok(json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}))
+            json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings})
         }
-        None => Ok(json!({"base64": crate::cmd::base64_encode(&r.bytes), "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings})),
-    }
+        None => json!({"base64": crate::cmd::base64_encode(&r.bytes), "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}),
+    };
+    Ok(with_skipped(out, skipped))
 }
 
 /// Transparency Flattener presets (`flatten`): High / Medium / Low Resolution, or a ppi.
@@ -418,7 +421,7 @@ pub(crate) fn print_pdf(
 /// dialog says it before asking where to save.
 pub fn check_export_pdf(s: &Session, p: &Value) -> Result<()> {
     let p = super::settings::effective_params(s, "file.exportPdf", designcraft_doc::OutputKind::PdfExport, p)?;
-    options(&p, s.doc()?.doc.page_count()).map(drop)
+    visible_options(&s.doc()?.doc, &p).map(drop)
 }
 
 /// The PDF that File › Export PDF writes for `p`, with its warnings: the print PDF
@@ -429,7 +432,7 @@ pub(crate) fn pdf_export(s: &Session, p: &Value) -> Result<designcraft_pdf::Expo
 
 /// [`pdf_export`] of `doc`: `file.package` writes its PDF of the packaged copy with it.
 pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<designcraft_pdf::ExportReport> {
-    let opts = options(p, doc.page_count())?;
+    let (opts, _) = visible_options(doc, p)?;
     let ppi = flatten_ppi("file.exportPdf", p)?;
     let (cat, dest) = view_options("file.exportPdf", p)?;
     let mut r = print_pdf(doc, cache, &opts, ppi)?;

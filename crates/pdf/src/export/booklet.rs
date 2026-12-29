@@ -76,6 +76,8 @@ pub struct BookletOptions {
     /// Sheet size (points, orientation applied). `None`: each sheet is the printer spread's size.
     /// A spread larger than the sheet is scaled down to fit; each spread is centred on its sheet.
     pub paper: Option<(f64, f64)>,
+    /// The pages (0-based) in the booklet, in this order. `None`: every page.
+    pub pages: Option<Vec<usize>>,
 }
 
 /// The printer spreads for `n` pages: (left, right) absolute page indices, `None` = blank.
@@ -107,8 +109,11 @@ pub fn export_booklet(doc: &Document, cache: &Cache, opts: &BookletOptions) -> R
 }
 
 fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) -> Result<ExportReport> {
-    let n = doc.page_count();
-    if n == 0 {
+    let pages: Vec<usize> = opts.pages.clone().unwrap_or_else(|| (0..doc.page_count()).collect());
+    if let Some(bad) = pages.iter().find(|p| doc.page_loc(**p).is_none()) {
+        return Err(PdfError::BadPage(bad.saturating_add(1)));
+    }
+    if pages.is_empty() {
         return Err(PdfError::NoPages);
     }
     let pdf_opts = PdfOptions { title: opts.title.clone(), ..PdfOptions::default() };
@@ -170,7 +175,8 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         text_area: None,
         para_tags: HashMap::new(),
     };
-    let pairs = booklet_pairs(n, opts.kind);
+    let page = |i: Option<usize>| i.and_then(|i| pages.get(i).copied());
+    let pairs: Vec<_> = booklet_pairs(pages.len(), opts.kind).into_iter().map(|(l, r)| (page(l), page(r))).collect();
     // Each page is drawn in its own area of its spread.
     let page_area = |si: usize, pi: usize| {
         let p = &doc.spreads[si].pages[pi];
@@ -181,8 +187,8 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
     ex.placed_widths = ex.placed_widths_on(&views);
     // Sheet size from the largest page.
     let (mut pw, mut ph) = (0.0f64, 0.0f64);
-    for i in 0..n {
-        if let Some((si, pi)) = doc.page_loc(i) {
+    for i in &pages {
+        if let Some((si, pi)) = doc.page_loc(*i) {
             let p = &doc.spreads[si].pages[pi];
             pw = pw.max(p.width);
             ph = ph.max(p.height);

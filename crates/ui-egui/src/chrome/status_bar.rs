@@ -26,18 +26,22 @@ pub fn status_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// Preflight menu, and the same refusal to run anything for a click that a longer press turns into something else.
 mod framework {
     use super::{DesignApp, json, panels};
+    use crate::canvas::PageBox;
+    use craft_behavior::{DisplayOrder, ItemSource, Selection};
     use craft_ui_widgets::bars::{Bar, BarKind};
     use craft_ui_widgets::buttons::{Button, IconButton};
-    use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+    use craft_ui_widgets::contract::{
+        Bind, CollectionEvent, Entry, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
+    };
     use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
-    use craft_ui_widgets::list::ThumbAspect;
+    use craft_ui_widgets::list::{List, ListRow, ThumbAspect};
     use craft_ui_widgets::menu::{Menu, MenuItem};
-    use craft_ui_widgets::pickers::Select;
+    use craft_ui_widgets::popover::PopupList;
     use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::runtime::env::UnitKind;
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
-    use craft_ui_widgets::text::{NumberField, NumberPick};
+    use craft_ui_widgets::text::{NumberField, NumberPick, TextField};
 
     /// Zoom percentage bounds, matching `canvas::view`'s `0.05..=40.0` clamp.
     const ZOOM_MIN_PERCENT: f64 = 5.0;
@@ -102,9 +106,118 @@ mod framework {
     /// What a pass of the status bar asks for.
     enum Ask {
         Zoom(f64),
-        Page(usize),
+        /// Runs a page step command.
+        Step(&'static str),
+        /// Goes to what was typed in the page box.
+        GoTo(String),
+        /// Goes to an entry of the page box's list.
         PageBox(usize),
         Preflight,
+    }
+
+    /// The entries of the page box's list, keyed by position.
+    struct PageNames<'a>(&'a [String]);
+
+    impl DisplayOrder<usize> for PageNames<'_> {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+
+        fn index_of(&self, key: &usize) -> Option<usize> {
+            (*key < self.0.len()).then_some(*key)
+        }
+
+        fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+            self.0.get(at).map(|name| std::borrow::Cow::Borrowed(name.as_str()))
+        }
+    }
+
+    impl ItemSource<usize> for PageNames<'_> {}
+
+    /// The page box, as InDesign's: a field with the name of the page in view, or of the parent while one is shown
+    /// ("A-Parent"), that takes the name of another, and a button with the list of the pages, then the parents.
+    fn page_box_shown(ui: &mut egui::Ui, b: &PageBox, view: Option<u64>, (label, list_label): (String, String)) -> Option<Ask> {
+        let mut field =
+            TextField::new(label, Bind::given(b.current_name().to_owned())).id_salt("status_page").select_on_focus().submits().width_chars(8);
+        if let Some(key) = view {
+            field = field.edit_target(key);
+        }
+        let out = field.show(ui);
+        // Only Enter and Tab go: a click elsewhere, such as on the canvas, has a place of its own to act on. The name shown
+        // goes nowhere: another page can have the same.
+        let left = out.submitted || out.left_by_tab.is_some();
+        // The next keys are the document's again.
+        if out.submitted || out.escaped {
+            craft_ui_widgets::runtime::focus::release_keyboard(ui.ctx());
+        }
+        let typed = out.events.committed().filter(|text| left && !text.trim().is_empty() && text.as_str() != b.current_name()).cloned();
+        let button = IconButton::new(IconSpec::svg(crate::icons::id("chevron-down")))
+            .id_salt("status_page_list")
+            .label(list_label.clone())
+            .tooltip(list_label.clone())
+            .popup(PopupKind::Listbox)
+            .show(ui)
+            .response;
+        let list = button.id.with("list");
+        let picked = PopupList::new(list_label.clone(), Bind::kept())
+            .overlay(|overlay| overlay.opened_by(&button, Trigger::Click))
+            .list(list)
+            .show(ui, |ui, _| {
+                // The list opens at the entry in view.
+                let selection = Selection::new(vec![b.current], Some(b.current), Some(b.current));
+                let shown = List::<usize>::options(list_label.clone()).id(list).selection(Bind::given(selection)).show_items(
+                    ui,
+                    &PageNames(&b.names),
+                    &mut |at, _| ListRow::new(b.names.get(*at).cloned().unwrap_or_default()).option().check(*at == b.current),
+                );
+                shown.events.into_iter().find_map(|event| match event {
+                    CollectionEvent::Activate(at) => Some(at),
+                    _ => None,
+                })
+            })
+            .inner
+            .flatten();
+        picked.map(Ask::PageBox).or(typed.map(Ask::GoTo))
+    }
+
+    /// A page step button beside the page box.
+    struct PageButton {
+        glyph: &'static str,
+        label: &'static str,
+        tip: &'static str,
+        command: &'static str,
+        enabled: bool,
+    }
+
+    /// The page step buttons in the order the bar lays them out, two before the page box and two after it. The arrows
+    /// point the way the pages lie: with right-to-left binding the next page is on the left. `mirrored`: the interface
+    /// runs right to left, so the bar's first button is its rightmost.
+    fn page_buttons(app: &DesignApp, mirrored: bool) -> [PageButton; 4] {
+        let ends = crate::canvas::step_ends(app);
+        let (at_first, at_last) = ends.unwrap_or((true, true));
+        let any = ends.is_some();
+        let button = |glyph, label, tip, command, enabled| PageButton { glyph, label, tip, command, enabled };
+        let previous_tip = if at_first { "First page" } else { "Previous Page" };
+        let next_tip = if at_last { "Last page" } else { "Next Page" };
+        let first = |glyph| button(glyph, "First Spread", "First Spread", "view.firstPage", any);
+        let previous = |glyph| button(glyph, "Previous Page", previous_tip, "view.previousPage", !at_first);
+        let next = |glyph| button(glyph, "Next Page", next_tip, "view.nextPage", !at_last);
+        let last = |glyph| button(glyph, "Last Spread", "Last Spread", "view.lastPage", any);
+        let right_to_left = app.session.active().is_some_and(|d| d.doc.settings.right_to_left_binding);
+        // From left to right on the screen.
+        let mut buttons = if right_to_left {
+            [last("first"), next("prev"), previous("next"), first("last")]
+        } else {
+            [first("first"), previous("prev"), next("next"), last("last")]
+        };
+        if mirrored {
+            buttons.reverse();
+        }
+        buttons
     }
 
     pub(super) fn status_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -114,8 +227,7 @@ mod framework {
         let has_doc = app.session.active().is_some();
         let view_key = app.view_key();
         let zoom = app.view().map(|v| v.zoom).unwrap_or(1.0);
-        let pages = app.session.active().map(|d| d.doc.page_count()).unwrap_or(1);
-        let cur = crate::canvas::current_page(app).unwrap_or(0);
+        let buttons = page_buttons(app, ui.ctx().global_style().right_to_left);
         let page_box = crate::canvas::page_box(app);
         let errors = if has_doc { panels::preflight_errors(app, ui.ctx()) } else { None };
         let status =
@@ -164,36 +276,24 @@ mod framework {
                     asks.push(Ask::Zoom((percent / 100.0).clamp(0.05, 40.0)));
                 }
                 Divider::vertical().show(ui);
-                let nav = |ui: &mut egui::Ui, glyph: &'static str, label: &str| {
-                    IconButton::new(IconSpec::svg(crate::icons::id(glyph)))
-                        .id_salt(("status_nav", glyph))
-                        .label(label.to_owned())
-                        .tooltip(label.to_owned())
+                let nav = |ui: &mut egui::Ui, b: &PageButton| {
+                    let clicked = IconButton::new(IconSpec::svg(crate::icons::id(b.glyph)))
+                        .id_salt(("status_nav", b.glyph))
+                        .label(tr(b.label))
+                        .tooltip(tr(b.tip))
+                        .enabled(b.enabled)
                         .show(ui)
-                        .clicked()
+                        .clicked();
+                    clicked.then_some(Ask::Step(b.command))
                 };
-                if nav(ui, "first", &tr("First Spread")) {
-                    asks.push(Ask::Page(0));
-                }
-                if nav(ui, "prev", &tr("Previous Spread")) {
-                    asks.push(Ask::Page(cur.saturating_sub(1)));
-                }
-                // The page box, as InDesign's: the page in view, or the parent while one is shown ("A-Parent"); its list
-                // holds the pages, then the parents. It is a select, so its accessible value is the name shown.
+                let [outer_start, start, end, outer_end] = &buttons;
+                asks.extend(nav(ui, outer_start));
+                asks.extend(nav(ui, start));
                 if let Some(b) = &page_box {
-                    let entries: Vec<Entry<usize>> = b.names.iter().enumerate().map(|(i, nm)| Entry::new(i, nm.clone())).collect();
-                    let picked =
-                        Select::new(tr("Page"), Bind::given(b.current), &entries).id_salt("status_page").show(ui).events.committed().copied();
-                    if let Some(i) = picked {
-                        asks.push(Ask::PageBox(i));
-                    }
+                    asks.extend(page_box_shown(ui, b, view_key, (tr("Page"), tr("Pages and parents"))));
                 }
-                if nav(ui, "next", &tr("Next Spread")) {
-                    asks.push(Ask::Page((cur + 1).min(pages.saturating_sub(1))));
-                }
-                if nav(ui, "last", &tr("Last Spread")) {
-                    asks.push(Ask::Page(pages.saturating_sub(1)));
-                }
+                asks.extend(nav(ui, end));
+                asks.extend(nav(ui, outer_end));
                 Divider::vertical().show(ui);
                 Text::new(tr("[Basic] (working) ▾")).role(TypeRole::Caption).show(ui);
                 // Preflight: overset text is an error.
@@ -223,7 +323,14 @@ mod framework {
                 Ask::Zoom(p) => {
                     let _ = app.run("view.zoom", json!({"zoom": p}));
                 }
-                Ask::Page(i) => crate::canvas::go_to_page(app, i),
+                Ask::Step(command) => {
+                    let _ = app.run(command, json!({}));
+                }
+                Ask::GoTo(text) => {
+                    if let Err(e) = crate::canvas::go_to_destination(app, &text) {
+                        app.status_announced(e);
+                    }
+                }
                 Ask::PageBox(i) => {
                     if let Some(b) = &page_box {
                         crate::canvas::page_box_go(app, b, i);

@@ -87,6 +87,7 @@ impl<'a> Ex<'a> {
         for (key, value) in document_preferences.to_export_attrs() {
             document_preference.set(&key, value);
         }
+        document_preference.set("AllowPageShuffle", s.shuffle_pages);
         root.push(document_preference);
         let page = d.parents.first().and_then(|p| p.pages.first()).or_else(|| d.page(0));
         if let Some(pg) = page {

@@ -328,6 +328,7 @@ fn draw_inverse_highlight(
     let view = xf.affine(ppp as f64, bbox.min);
     let key = egui::Id::unique(("inverse_sel", st.uid, st.revision, st.editing_parents, std::sync::Arc::as_ptr(&st.doc) as usize, story.0))
         .with(&display)
+        .with(layout.slots.iter().map(|s| s.spread).collect::<Vec<_>>())
         .with((runs.iter().map(|r| r.1.len()).sum::<usize>(), w, h, preview))
         .with((at, app.canvas.pixels_generation, xf.zoom.to_bits(), xf.rot, st.selection.text.map(|t| (t.anchor, t.focus))))
         .with(at.is_none().then(|| view.as_coeffs().map(|coefficient| (coefficient + 0.0).to_bits())));

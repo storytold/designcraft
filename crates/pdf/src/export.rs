@@ -46,7 +46,7 @@ pub use grayscale::{GrayPage, gray_pdf};
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
-use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
+use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, icc_for_pdf17, is_grey, is_grey_icc};
 pub(crate) use metadata::civil;
 #[cfg(test)]
 pub(crate) use pipeline::export_pdf_with_cms;
@@ -275,7 +275,7 @@ impl GreyImage {
             alpha.push(p[1]);
         }
         let alpha = alpha.iter().any(|a| *a < 255).then(|| Arc::new(alpha));
-        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(Arc::new);
+        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(|p| icc_for_pdf17(Arc::new(p)));
         Some(Self { grey: Arc::new(grey), alpha, size, icc })
     }
 
