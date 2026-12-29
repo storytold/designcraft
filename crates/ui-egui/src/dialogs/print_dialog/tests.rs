@@ -478,7 +478,7 @@ fn old_gray_opens_and_a_ruled_out_mode_is_refused() {
     assert!(crate::dialogs::confirm(&mut app).is_err());
     let d = app.ui.dialog.as_mut().expect("the dialog stays open");
     assert_eq!(d.s("section"), "output");
-    assert!(d.s("status").contains("PDF/X") && !d.s("status").contains("invalid parameters"), "{}", d.s("status"));
+    assert!(d.s("status").contains("PDF/X"), "{}", d.s("status"));
     d.fields.insert("standard".into(), json!("none"));
     d.fields.insert("save".into(), json!(true));
     crate::dialogs::confirm(&mut app).unwrap();
@@ -1255,6 +1255,8 @@ fn a_sent_job_stores_and_reports_and_a_failed_one_does_neither() {
         assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), why);
         assert!(stored(&mut app).is_null(), "{why}");
     }
+    assert!(finish(&mut app, Err("invalid parameters for `file.print`: the paper is gone".into())).is_err());
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "the paper is gone", "without the command's name");
     finish(&mut app, Ok(sent(&json!({"warnings": ["Text is overset"], "skippedHidden": 2})))).unwrap();
     assert_eq!(stored(&mut app)["copies"], 3);
     let alert = app.ui.dialog.take().expect("the warnings show");
