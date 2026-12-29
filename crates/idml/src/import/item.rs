@@ -238,6 +238,7 @@ impl<'r> Importer<'r> {
             if let Some(v) = it.stroke.gradient_vector {
                 it.stroke.gradient_vector = Some(unslant_gradient_vector(v, back, linear(&it.stroke.swatch)));
             }
+            unslant_gradient_feathers(&mut it, back);
         }
         Some(it)
     }
@@ -768,6 +769,16 @@ fn unslant_gradient_vector([x0, y0, x1, y1]: [f64; 4], back: Affine, linear: boo
         return [a.x, a.y, b.x, b.y];
     }
     [a.x, a.y, a.x + k * ex, a.y + k * ey]
+}
+
+/// Moves the vector of each gradient feather of `it`, the object's and those of its stroke, fill and text, like a
+/// gradient's ([`unslant_gradient_vector`]).
+fn unslant_gradient_feathers(it: &mut Item, back: Affine) {
+    let levels = &mut it.levels;
+    for effects in [&mut it.effects, &mut levels.stroke.effects, &mut levels.fill.effects, &mut levels.text.effects] {
+        let feather = &mut effects.gradient_feather;
+        feather.vector = feather.vector.map(|v| unslant_gradient_vector(v, back, !feather.radial));
+    }
 }
 
 fn path_from_model(geometry: craft_idml::model::PathGeometry) -> PathData {
