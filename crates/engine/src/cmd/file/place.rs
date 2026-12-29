@@ -1002,10 +1002,10 @@ pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let count = images.len().div_ceil(per_page);
     let ids = s.edit(|d, sel| {
         let after = d.page_count().saturating_sub(1);
-        d.insert_pages(Some(after), count, None)?;
+        let new = d.insert_pages(Some(after), count, None)?;
+        let pages = d.page_positions(&new);
         let mut ids = Vec::with_capacity(images.len());
-        for (page_offset, chunk) in images.chunks(per_page).enumerate() {
-            let index = after.saturating_add(1).saturating_add(page_offset);
+        for (chunk, index) in images.chunks(per_page).zip(pages) {
             let (si, pi) = d.page_loc(index).ok_or_else(|| bad(ID, "missing page"))?;
             let b = d.spreads.get(si).and_then(|sp| sp.pages.get(pi)).ok_or_else(|| bad(ID, "missing page"))?.bounds();
             let cells =

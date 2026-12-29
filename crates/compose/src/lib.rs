@@ -7325,29 +7325,45 @@ fn reorder_visual(line: &[Glyph], out: &mut [PlacedGlyph], pens: &[f64], tracks:
     let width = |u: &std::ops::Range<usize>| pens[u.end] - pens[u.start];
     let mut cur = start;
     let mut shifts = vec![0.0; line.len()];
+    // Tracking is space after the character in reading order (#2884): right-to-left, that is at
+    // its left. The space leaves the cluster's advance for the advance of whatever is drawn left
+    // of it (at the start of the line, nothing), so advances stay end to end.
+    let own_track = |k: usize| if levels[k].is_rtl() { units[k].clone().filter_map(|i| tracks.get(i)).sum::<f64>() } else { 0.0 };
+    // A mark in a cluster of its own (a style of its own) is drawn left of its letter: the
+    // letter's tracking goes left of its marks, never between them and the letter.
+    let own_mark = |k: usize| levels[k].is_rtl() && units[k].clone().all(|i| line.get(i).is_some_and(|g| shape::is_mark(g.ch)));
+    let mut lead = vec![0.0; order.len()];
+    let mut n = 0;
+    while n < order.len() {
+        let mut m = n;
+        while m + 1 < order.len() && own_mark(order[m]) {
+            m += 1;
+        }
+        lead[n] = order[n..=m].iter().map(|&k| own_track(k)).sum();
+        n = m + 1;
+    }
     // The glyph whose advance ends at `cur`: the last one of the cluster drawn there.
     let mut left: Option<usize> = None;
-    for &k in &order {
+    for (&k, track) in order.iter().zip(lead) {
         let u = &units[k];
         let rtl = levels[k].is_rtl();
-        // Tracking is space after the character in reading order (#2884): right-to-left, that
-        // is at its left. The space leaves the cluster's advance for the advance of whatever is
-        // drawn left of it (at the start of the line, nothing), so advances stay end to end.
-        let track: f64 = if rtl { u.clone().filter_map(|i| tracks.get(i)).sum() } else { 0.0 };
         if track != 0.0 {
             if let Some(o) = left.and_then(|l| out.get_mut(l)) {
                 o.adv += track;
             }
+            cur += track;
+        }
+        let own = own_track(k);
+        if own != 0.0 {
             for i in u.clone() {
                 out[i].adv -= tracks.get(i).copied().unwrap_or(0.0);
             }
-            cur += track;
         }
         for i in u.clone() {
             shifts[i] = cur - pens[u.start];
             out[i].rtl = rtl;
         }
-        cur += width(u) - track;
+        cur += width(u) - own;
         left = u.end.checked_sub(1);
     }
     for (p, d) in out.iter_mut().zip(shifts) {
@@ -9104,22 +9120,41 @@ fn caret_line(cs: &ComposedStory, pos: usize) -> Option<(usize, &Line)> {
 
 /// The caret's x on line `l` for story byte `pos` (bidi-aware).
 pub fn caret_x(l: &Line, pos: usize) -> f64 {
-    for g in &l.glyphs {
+    for (i, g) in l.glyphs.iter().enumerate() {
         if g.len > 0 && pos >= g.byte && pos < g.byte + g.len {
             // Inside a multi-char cluster (ligature): interpolate.
             let t = (pos - g.byte) as f64 / g.len as f64;
-            return if g.rtl { g.x + g.adv * (1.0 - t) } else { g.x + g.adv * t };
+            return if g.rtl {
+                let (left, right) = cluster_edges(l, i, g);
+                right - (right - left) * t
+            } else {
+                g.x + g.adv * t
+            };
         }
         if g.len > 0 && g.byte >= pos {
-            return if g.rtl { g.x + g.adv } else { g.x };
+            return if g.rtl { cluster_edges(l, i, g).1 } else { g.x };
         }
     }
-    match l.glyphs.iter().rev().find(|g| g.len > 0) {
-        Some(g) if g.rtl => g.x,
+    match l.glyphs.iter().enumerate().rev().find(|(_, g)| g.len > 0) {
+        Some((i, g)) if g.rtl => cluster_edges(l, i, g).0,
         // After the spaces that end the line.
-        Some(g) if !g.visible && g.x >= l.end_x - 1e-9 => g.x + g.adv,
+        Some((_, g)) if !g.visible && g.x >= l.end_x - 1e-9 => g.x + g.adv,
         _ => l.end_x,
     }
+}
+
+/// The left and right edges of the cluster whose bytes `owner` (glyph `i` of line `l`) has: those
+/// of its glyphs with an advance, the owner and the ones after it with no bytes of their own. A
+/// right-to-left cluster starts with its marks, which have none; `owner`'s own edges when no glyph
+/// of the cluster has one.
+fn cluster_edges(l: &Line, i: usize, owner: &PlacedGlyph) -> (f64, f64) {
+    let rest = l.glyphs.iter().skip(i + 1).take_while(|g| g.len == 0 && g.byte == owner.byte);
+    std::iter::once(owner)
+        .chain(rest)
+        .filter(|g| g.adv > 0.0)
+        .map(|g| (g.x, g.x + g.adv))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        .unwrap_or((owner.x, owner.x + owner.adv))
 }
 
 /// Caret positions on a line with their x, for lines with right-to-left text.
@@ -9128,7 +9163,58 @@ fn caret_stops(l: &Line) -> Vec<(usize, f64)> {
     ps.extend([l.range.start, l.range.end]);
     ps.sort_unstable();
     ps.dedup();
-    ps.into_iter().filter(|p| l.range.contains(p) || *p == l.range.end).map(|p| (p, caret_x(l, p))).collect()
+    let marks = OwnMarks::of(l);
+    ps.into_iter().filter(|p| (l.range.contains(p) || *p == l.range.end) && !marks.starts_at(*p)).map(|p| (p, caret_x(l, p))).collect()
+}
+
+/// Whether glyph `i` of line `l` is a combining mark or a joiner (ZWJ, ZWNJ) in a cluster of its
+/// own that does not start the line (a mark in a colour of its own, shaped apart from its
+/// letter): the caret stays with the character before it, as it does
+/// when the mark is in that cluster. What comes before is not checked: a mark after a tab, a space
+/// or an object marker loses its caret stop too. Generated text (a label that starts with a mark)
+/// is not a mark of the source: the caret before its marker stays.
+fn own_mark(l: &Line, i: usize) -> bool {
+    l.glyphs.get(i).is_some_and(|g| g.len > 0 && i > 0 && g.byte > l.range.start && g.generated_text.is_none() && shape::is_mark(g.rendered_char))
+}
+
+/// The marks in clusters of their own ([`own_mark`]) on a line, found in one pass over its glyphs
+/// so that a walk over the line's caret positions does not scan the glyphs for each of them.
+struct OwnMarks {
+    /// Story byte range (start, end) of each such mark, sorted by start; the first glyph in line
+    /// order stands for a byte that several glyphs share.
+    spans: Vec<(usize, usize)>,
+}
+
+impl OwnMarks {
+    fn of(l: &Line) -> Self {
+        let mut spans: Vec<(usize, usize)> =
+            l.glyphs.iter().enumerate().filter(|(i, _)| own_mark(l, *i)).map(|(_, g)| (g.byte, g.byte.saturating_add(g.len))).collect();
+        // Stable, so the first glyph of a byte stays first and survives the dedup.
+        spans.sort_by_key(|s| s.0);
+        spans.dedup_by_key(|s| s.0);
+        Self { spans }
+    }
+
+    /// The end of the mark that starts at story byte `p`, if one does.
+    fn end_of(&self, p: usize) -> Option<usize> {
+        let i = self.spans.binary_search_by_key(&p, |s| s.0).ok()?;
+        self.spans.get(i).map(|s| s.1)
+    }
+
+    /// Whether story byte `p` is where such a mark starts: no caret position.
+    fn starts_at(&self, p: usize) -> bool {
+        self.end_of(p).is_some()
+    }
+
+    /// `p`, or past the marks that start there, looked for on the whole line: a mark shifted
+    /// vertically is on no row with its letter.
+    fn past(&self, mut p: usize) -> usize {
+        // `own_mark` needs a length, so each step moves on.
+        while let Some(end) = self.end_of(p).filter(|end| *end > p) {
+            p = end;
+        }
+        p
+    }
 }
 
 /// Bidi caret movement: the position one step to the left (or right) of `pos` on its line as
@@ -9196,11 +9282,14 @@ pub fn hit(cs: &ComposedStory, fi: usize, p: Point) -> Option<usize> {
     // On a drop cap (it reaches down beside the lines after its own): the nearest caret position in it.
     for l in &ft.lines {
         let Some(dc) = l.drop_cap.filter(|dc| dc.rect.contains(p)) else { continue };
+        let marks = OwnMarks::of(l);
         return l
             .glyphs
             .iter()
             .filter(|g| g.len > 0 && g.byte < dc.end)
             .flat_map(|g| [g.byte, g.byte + g.len])
+            // No caret position between a letter and a mark in a cluster of its own, as on the line.
+            .filter(|&at| !marks.starts_at(at))
             .min_by(|a, b| (caret_x(l, *a) - p.x).abs().total_cmp(&(caret_x(l, *b) - p.x).abs()));
     }
     let l = hit_line(ft, p)?;
@@ -9213,7 +9302,12 @@ pub fn hit(cs: &ComposedStory, fi: usize, p: Point) -> Option<usize> {
     }
     let mut best = l.range.start;
     let mut prev_mid = f64::NEG_INFINITY;
-    for g in l.glyphs.iter().filter(|g| g.len > 0) {
+    for (i, g) in l.glyphs.iter().enumerate().filter(|(_, g)| g.len > 0) {
+        if own_mark(l, i) {
+            // No caret position between a letter and its mark.
+            best = g.byte + g.len;
+            continue;
+        }
         let mid = g.x + g.adv / 2.0;
         if p.x < mid && p.x >= prev_mid {
             return Some(g.byte);
@@ -9248,16 +9342,23 @@ fn glyph_contains(l: &Line, g: &PlacedGlyph, p: Point) -> bool {
 }
 
 /// Midpoint walk over `glyphs` (visual order). Past the last glyph yields the byte after it, or
-/// the line end when that glyph closes the line.
+/// the line end when that glyph closes the line. A mark in a cluster of its own ([`own_mark`])
+/// is no candidate.
 fn hit_sorted(l: &Line, mut glyphs: Vec<&PlacedGlyph>, p_x: f64) -> usize {
     glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
     let last_byte = l.glyphs.iter().rev().find(|g| g.len > 0).map(|g| g.byte);
     let mut best = l.range.start;
     let mut prev_mid = f64::NEG_INFINITY;
     let mut saw_last = false;
+    let marks = OwnMarks::of(l);
     for g in &glyphs {
         if last_byte == Some(g.byte) {
             saw_last = true;
+        }
+        if marks.starts_at(g.byte) {
+            // No caret position between a letter and its mark, as on a line without stacked rows.
+            best = g.byte + g.len;
+            continue;
         }
         let mid = g.x + g.adv / 2.0;
         if p_x < mid && p_x >= prev_mid {
@@ -9271,7 +9372,7 @@ fn hit_sorted(l: &Line, mut glyphs: Vec<&PlacedGlyph>, p_x: f64) -> usize {
     if glyphs.is_empty() {
         return if l.last_in_para { l.range.end } else { l.range.start };
     }
-    if saw_last && l.last_in_para { l.range.end } else { best.min(l.range.end) }
+    if saw_last && l.last_in_para { l.range.end } else { marks.past(best).min(l.range.end) }
 }
 
 fn hit_stacked(l: &Line, p: Point) -> usize {
