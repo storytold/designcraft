@@ -801,6 +801,41 @@ mod tests {
         app
     }
 
+    /// Closed and opened again, Find/Change has the query it had, in every page, and none of the last result.
+    #[test]
+    fn find_change_opens_with_its_last_query() {
+        let mut h = open(app_with_text(), "findChange", json!({}));
+        kit::type_and_commit(&mut h, "Find what:", 0, "WORLD");
+        kit::type_and_commit(&mut h, "Change to:", 0, "there");
+        kit::click(&mut h, CHECK, "Case sensitive", 0);
+        kit::click(&mut h, BUTTON, "Count", 0);
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.extend([
+            (CHANGE_FORMAT.to_owned(), json!({"chars": {"underline": true}})),
+            (super::super::object_format::FIND.to_owned(), json!({"objectStyle": "Box"})),
+            ("objKind".to_owned(), json!("text")),
+            ("objLayer".to_owned(), json!("Layer 1")),
+            ("objLabel".to_owned(), json!("price")),
+            ("scope".to_owned(), json!("selection")),
+        ]);
+        h.run();
+        let closed = kit::draft(&h).fields.clone();
+        assert!(closed["status"].is_string());
+
+        super::super::cancel(h.state_mut());
+        h.state_mut().run("app.findChange", json!({})).unwrap();
+        h.run();
+        let opened = &kit::draft(&h).fields;
+        for key in ["find", "change", "caseSensitive", CHANGE_FORMAT, super::super::object_format::FIND, "objKind", "objLayer", "objLabel"] {
+            assert_eq!(opened.get(key), Some(&closed[key]), "{key}");
+        }
+        assert_eq!((opened["scope"].as_str(), opened.get("status")), (Some("document"), None));
+
+        // OK changes all with it: a second OK must not do that again.
+        super::super::confirm(h.state_mut()).unwrap();
+        h.state_mut().run("app.findChange", json!({})).unwrap();
+        assert_eq!(kit::draft(&h).s("find"), "");
+    }
+
     /// GREP minds case until the box says otherwise; a text search does not.
     #[test]
     fn find_change_grep_is_case_sensitive_by_default() {

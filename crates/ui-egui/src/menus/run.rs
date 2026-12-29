@@ -769,7 +769,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.storyEditorTable" => crate::story_editor::table_command(app, p),
         "app.findChange" => {
             app.session.reset_find_scope();
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", json!({})));
+            app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", Value::Object(app.last_find.clone())));
             Ok(Value::Null)
         }
         "app.loadGlyphInFind" => match load_glyph(app, p) {
@@ -784,7 +784,9 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     }
                     None => {
                         app.session.reset_find_scope();
-                        app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", json!({"mode": "glyph", "glyph": glyph})));
+                        let mut query = app.last_find.clone();
+                        query.extend([("mode".into(), json!("glyph")), ("glyph".into(), glyph)]);
+                        app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", Value::Object(query)));
                     }
                 }
                 Ok(Value::Null)

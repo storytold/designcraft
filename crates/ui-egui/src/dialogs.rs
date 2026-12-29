@@ -4279,7 +4279,8 @@ pub fn delete_pages(app: &mut DesignApp, pages: Vec<usize>) -> Result<Value, Str
 /// dialog puts the document back as it was, and Preferences puts back the interface language it
 /// opened with, since choosing one previews it at once.
 pub fn cancel(app: &mut DesignApp) {
-    if app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
+    if let Some(d) = app.ui.dialog.as_ref().filter(|d| d.id == "findChange") {
+        app.last_find = find_query(d);
         app.session.reset_find_scope();
     }
     let mut d = app.ui.dialog.take();
@@ -4384,6 +4385,29 @@ const CHANGE_FORMAT: &str = "changeFormat";
 /// The fields of Find or Change Format Settings while it is open (`for`: find|change, its
 /// section, `charStyle`, `paraStyle` and `c.<attr>`), until OK makes them the format.
 const FORMAT_EDIT: &str = "formatEdit";
+
+/// Find/Change's fields that its next opening starts with: the query of each page, not where it searched or what it found.
+const FIND_QUERY: [&str; 14] = [
+    "mode",
+    "find",
+    "change",
+    "caseSensitive",
+    "wholeWord",
+    FIND_FORMAT,
+    CHANGE_FORMAT,
+    find_glyph::FIND,
+    find_glyph::CHANGE,
+    object_format::FIND,
+    object_format::CHANGE,
+    "objKind",
+    "objLayer",
+    "objLabel",
+];
+
+/// The query of a Find/Change that closes.
+fn find_query(d: &Dialog) -> Map<String, Value> {
+    FIND_QUERY.iter().filter_map(|key| Some(((*key).to_owned(), d.fields.get(*key)?.clone()))).collect()
+}
 
 /// Whether the dialog has a Find (`FIND_FORMAT`) or Change Format.
 fn format_set(d: &Dialog, key: &str) -> bool {
@@ -5760,6 +5784,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "findChange" => {
+            // It is done with: opened with it again, a second OK would change the result once more.
+            app.last_find = Map::new();
             // OK changes all; Object has no change of its own here, nor Glyph until its Change Glyph is complete.
             let result = match find_mode(&d) {
                 "object" => Ok(Value::Null),

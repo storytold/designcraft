@@ -136,6 +136,7 @@ impl DesignApp {
             links_worker: crate::links_worker::State::default(),
             link_open: Default::default(),
             find_missing: None,
+            last_find: Default::default(),
             preflight: crate::preflight_worker::State::default(),
             canvas_rect: None,
             screen_pick: Default::default(),

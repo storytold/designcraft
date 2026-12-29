@@ -261,6 +261,8 @@ pub struct DesignApp {
     pub(crate) links_worker: links_worker::State,
     pub(crate) link_open: crate::app::link_open::LinkOpen,
     pub(crate) find_missing: Option<Box<dialogs::find_missing::FindMissing>>,
+    /// The query Find/Change last closed with, which it opens with again.
+    pub(crate) last_find: serde_json::Map<String, serde_json::Value>,
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,
