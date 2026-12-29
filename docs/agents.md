@@ -158,6 +158,33 @@ A `node` is `{"element": id}` or `{"item": id}` (a frame, or for a text frame it
 runs that come from the tags in the text), `frame` and `attrs`. `file.exportXml` and tagged PDF
 follow the same order.
 
+### Auto-tagging and XML import
+
+`xml.autoTag {kinds?, overwrite?, useNames?}` tags every untagged text and graphic frame on the document pages: a
+frame whose Layers panel name is a valid XML name no other frame's tag uses yet gets that name (a second frame of
+that name gets a numbered tag), the others `text_1`, `image_1`, … in reading order. Text frames anchored in a
+story's text or table cells count too, right after the frame of their story; `file.exportXml` writes those after
+the elements of the structure, which holds only the objects on the spreads. `file.importXml` then fills them:
+
+```sh
+echo 'xml.autoTag' | designcraft-cli script - --in template.designcraft --save template.designcraft
+```
+
+`file.importXml {path | text, imageDir?}` puts each element's text into the next text frame with its tag. An element
+with an `href` (`file://` URL or path) places that image into the next graphic frame with its tag, filling it
+proportionally; relative paths are read against `imageDir`, else the XML file's folder. Paths follow the rules for
+paths stored in a document: one to another computer or a device is not opened, nor a relative one when the XML comes
+as `text` without `imageDir`. An image that can't be read is listed in `failed` and the rest is still imported; one
+Undo takes back the whole import. Anchored frames, footnotes and other markers in a story are no text: they stay
+where the text around them stays, and follow the new text where it changes.
+
+```xml
+<Root>
+  <headline>Spring Issue</headline>
+  <photo href="img/cover.jpg"/>
+</Root>
+```
+
 ## The running app
 
 ```sh
