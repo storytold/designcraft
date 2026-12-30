@@ -161,11 +161,9 @@ fn answered(app: &mut DesignApp, d: &Dialog, mut held: Dialog) -> Result<Value, 
     link_forms::activate_checked(app, d).inspect_err(|e| app.status(e.clone()))?;
     let book = d.fields.get(BOOK);
     if !d.b(CONTINUE) && d.s("action") != CONTINUE {
-        return match book {
-            // Its rows say what was found. `window.panel` would close it where it is open as a flyout.
-            Some(_) => app.run("window.panel.activate", json!({"panel": "book"})),
-            None => app.run("window.panel", json!({"panel": "preflight"})),
-        };
+        // A book's rows say what was found. `window.panel` would close a panel that is open as a flyout.
+        let panel = if book.is_some() { "book" } else { "preflight" };
+        return app.run("window.panel.activate", json!({"panel": panel}));
     }
     // The links were asked about before the preflight. When the book has changed under the alert, the errors are
     // counted again.

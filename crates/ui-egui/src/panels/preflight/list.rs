@@ -316,7 +316,7 @@ impl PageRange {
 /// File › Preflight…: shows the panel and checks the document now, whether or not it is checked
 /// while it is edited.
 pub(crate) fn check_now(app: &mut DesignApp) -> Result<serde_json::Value, String> {
-    app.run("window.panel", json!({"panel": "preflight"}))?;
+    app.run("window.panel.activate", json!({"panel": "preflight"}))?;
     let doc = doc_key(app).ok_or("no document")?;
     let issues = check_active(&mut app.session).map_err(|e| e.to_string())?;
     let (errors, warnings) = counts(&issues);
