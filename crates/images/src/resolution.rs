@@ -13,18 +13,19 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     if bytes.len() < 8 {
         return None;
     }
-    let dpi = if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        && let Some(dpi) = png_resolution(bytes)
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && let Some((x, y)) = png_resolution(bytes)
     {
-        Some(dpi)
-    } else if bytes.starts_with(b"BM") {
-        bmp_resolution(bytes)
-    } else if crate::is_psd(bytes) {
-        crate::psd::resolution(bytes)
-    } else {
-        craft_image_codecs::resolution_probe::file_resolution(bytes).map(|(x, y)| (f64::from(x), f64::from(y)))
-    }?;
-    Some(if (5..=8).contains(&orientation(bytes)) { (dpi.1, dpi.0) } else { dpi })
+        return Some(if (5..=8).contains(&orientation(bytes)) { (y, x) } else { (x, y) });
+    }
+    if bytes.starts_with(b"BM") {
+        return bmp_resolution(bytes);
+    }
+    if crate::is_psd(bytes) {
+        return crate::psd::resolution(bytes);
+    }
+    // `file_resolution` turns the axes with the image itself.
+    craft_image_codecs::resolution_probe::file_resolution(bytes).map(|(x, y)| (f64::from(x), f64::from(y)))
 }
 
 /// The EXIF/TIFF orientation (1–8) of `bytes`, or 1 when absent or unreadable. Decoding turns

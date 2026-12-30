@@ -498,6 +498,9 @@ impl Exporter<'_> {
                 if let Err(error) = tree.draw(s, size, craft_pdf::write::svg::SvgSettings::default()) {
                     self.warn(format!("{}: the placed SVG could not be drawn: {error}", asset.name));
                 }
+                if tree.omitted_svgs() > 0 {
+                    self.warn(format!("{}: left out SVG images inside the placed SVG that are damaged or too large", asset.name));
+                }
                 s.pop();
             }
             None => self.warn(format!("{}: can't read the placed SVG", asset.name)),
