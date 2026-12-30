@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use designcraft_compose::{Cache, ComposedStory, TableFrag};
-use designcraft_doc::{Document, FOOTNOTE_REF, ItemId, Story, TABLE_ANCHOR, Table};
+use designcraft_doc::{Document, FOOTNOTE_REF, ItemId, Story, StoryId, TABLE_ANCHOR, Table};
 
 use super::hyphenation::StoryText;
+use super::white_overprint;
 
 /// A table whose last rows are not set.
 struct CutTable {
@@ -123,23 +124,61 @@ impl Overset {
     }
 }
 
+/// The stories with a frame on a parent page, and those of the frames anchored in their text. Each
+/// page that shows the parent page composes them anew, with its own number and section marker.
+fn on_parents(d: &Document) -> HashSet<StoryId> {
+    let mut pending = Vec::new();
+    for it in d.parents.iter().flat_map(|sp| &sp.items) {
+        it.walk(&mut |it| pending.extend(it.text_frame().map(|tf| tf.story)));
+    }
+    let mut out = HashSet::new();
+    if pending.is_empty() {
+        return out;
+    }
+    let mut anchored: HashMap<StoryId, Vec<StoryId>> = HashMap::new();
+    for (owner, it) in d.anchored_items() {
+        if let Some(tf) = it.text_frame() {
+            anchored.entry(owner).or_default().push(tf.story);
+        }
+    }
+    while let Some(id) = pending.pop() {
+        if out.insert(id) {
+            pending.extend(anchored.get(&id).into_iter().flatten());
+        }
+    }
+    out
+}
+
+/// The texts of the table cells and footnotes of `story`.
+fn cells_and_notes(story: &Story) -> impl Iterator<Item = &Story> {
+    story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)).chain(story.notes.iter().map(|n| &n.text))
+}
+
 /// The text of a document that its pages show, but for conditions and tracked deletions inside a
 /// story ([`Document::hides_run`]). Overset text, notes whose reference doesn't show, and the
 /// tables of deleted paragraphs are out, with everything in them. A story no frame shows is in: it
-/// is reported as such, and its text is still to be placed.
+/// is reported as such, and its text is still to be placed. A story of a parent page is in whole:
+/// text that one page has no room for can fit on another.
 pub(super) struct Shown {
     /// Where the text that fits ends, for the stories with more.
     ends: HashMap<*const Story, usize>,
+    /// The same for the stories of parent pages, composed for no page.
+    parent_ends: HashMap<*const Story, usize>,
     out: HashSet<*const Story>,
 }
 
 impl Shown {
     pub(super) fn new(d: &Document, cache: &Cache) -> Self {
-        let mut shown = Shown { ends: HashMap::new(), out: HashSet::new() };
+        let mut shown = Shown { ends: HashMap::new(), parent_ends: HashMap::new(), out: HashSet::new() };
+        let on_parents = on_parents(d);
         // The cells of rows left out.
         for story in d.stories.values().map(AsRef::as_ref).filter(|s: &&Story| !s.frames.is_empty()) {
             let cs = cache.get(d, story.id, None);
             let Some(end) = cs.overset_at else { continue };
+            if on_parents.contains(&story.id) {
+                shown.parent_ends.insert(std::ptr::from_ref(story), end);
+                continue;
+            }
             shown.ends.insert(std::ptr::from_ref(story), end);
             for cut in cut_tables(d, story, &cs) {
                 let Some(table) = story.tables.get(&cut.id) else { continue };
@@ -150,8 +189,7 @@ impl Shown {
         // A story is walked before those it holds.
         crate::cmd::fonts::for_each_story(d, &mut |story| {
             if shown.out.contains(&std::ptr::from_ref(story)) {
-                let cells = story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text));
-                shown.out.extend(cells.chain(story.notes.iter().chain(&story.endnotes).map(|n| &n.text)).map(std::ptr::from_ref));
+                shown.out.extend(cells_and_notes(story).chain(story.endnotes.iter().map(|n| &n.text)).map(std::ptr::from_ref));
                 return;
             }
             shown.out.extend(StoryText::new(d, story).unshown_notes().map(std::ptr::from_ref));
@@ -172,5 +210,56 @@ impl Shown {
     pub(super) fn end(&self, story: &Story) -> Option<usize> {
         let at = std::ptr::from_ref(story);
         (!self.out.contains(&at)).then(|| self.ends.get(&at).copied().unwrap_or(story.text.len()))
+    }
+
+    /// The byte ranges the frames of `story` show, for [`white_overprint::frames_showing`]: none for
+    /// a story with no frame of its own. What a parent page's frames have no room for without a page
+    /// counts for the last of them.
+    pub(super) fn frames(&self, d: &Document, cache: &Cache, story: &Story) -> Vec<(ItemId, Range<usize>)> {
+        let mut out = white_overprint::frame_ranges(cache, d, story);
+        if let Some((end, last)) = self.parent_ends.get(&std::ptr::from_ref(story)).zip(story.frames.last()) {
+            out.push((*last, *end..story.text.len()));
+        }
+        out
+    }
+
+    /// The frame that shows each table cell and note, at any depth, of the stories that have frames;
+    /// the first one for a cell shown again (a repeated header row). A text no frame has room for has
+    /// the frame of what it is in, or its story's last.
+    pub(super) fn hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, ItemId> {
+        let mut hosts: HashMap<*const Story, ItemId> = HashMap::new();
+        let endnotes = d.endnote_story.and_then(|id| d.story(id)).and_then(|s| s.frames.first()).copied();
+        for story in d.stories.values() {
+            let story: &Story = story;
+            let Some(last) = story.frames.last() else { continue };
+            if cells_and_notes(story).next().is_none() && story.endnotes.is_empty() {
+                continue;
+            }
+            let cs = cache.get(d, story.id, None);
+            for frame in &cs.frames {
+                let mut pending = vec![(story, frame)];
+                while let Some((story, text)) = pending.pop() {
+                    let mut set = Vec::new();
+                    for placed in &text.tables {
+                        let Some(table) = story.tables.get(&placed.table) else { continue };
+                        let cell = |row: usize, col: usize| table.cells.get(row.saturating_mul(table.ncols()).saturating_add(col));
+                        set.extend(placed.cells.iter().filter_map(|c| Some((&cell(c.row, c.col)?.text, &c.text))));
+                    }
+                    set.extend(text.notes.iter().filter_map(|n| Some((&story.notes.get(n.index)?.text, &n.text))));
+                    for (inner, composed) in set {
+                        hosts.entry(std::ptr::from_ref(inner)).or_insert(frame.frame);
+                        pending.extend(composed.frames.first().map(|text| (inner, text)));
+                    }
+                }
+            }
+            let mut pending = vec![(story, *last)];
+            while let Some((story, within)) = pending.pop() {
+                let endnotes = story.endnotes.iter().map(|n| (&n.text, endnotes.unwrap_or(within)));
+                for (inner, frame) in cells_and_notes(story).map(|inner| (inner, within)).chain(endnotes) {
+                    pending.push((inner, *hosts.entry(std::ptr::from_ref(inner)).or_insert(frame)));
+                }
+            }
+        }
+        hosts
     }
 }

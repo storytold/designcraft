@@ -79,8 +79,8 @@ pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<Item
     (issues, frames)
 }
 
-/// The byte ranges `story`'s frames show, for [`frames_showing`]: none for a story with no frame
-/// of its own.
+/// The byte ranges `story`'s frames show, composed for no page: none for a story with no frame of
+/// its own.
 pub(super) fn frame_ranges(cache: &Cache, d: &Document, story: &Story) -> Vec<(ItemId, Range<usize>)> {
     if story.frames.is_empty() {
         return Vec::new();
@@ -88,7 +88,7 @@ pub(super) fn frame_ranges(cache: &Cache, d: &Document, story: &Story) -> Vec<(I
     cache.get(d, story.id, None).frames.iter().map(|f| (f.frame, f.range.clone())).collect()
 }
 
-/// The frames of `story` that show the bytes `run` (`shown`: [`frame_ranges`]). `None` stands
+/// The frames of `story` that show the bytes `run` (`shown`: `Shown::frames`). `None` stands
 /// for a story with no frame of its own (a note's, a cell's, an unplaced one); text no frame has
 /// room for (overset) is in none.
 pub(super) fn frames_showing(story: &Story, shown: &[(ItemId, Range<usize>)], run: Range<usize>) -> Vec<Option<ItemId>> {

@@ -624,8 +624,17 @@ fn story_text(d: &Document, cache: &Cache, shown: &Shown, profile: &PreflightPro
         let Some(end) = shown.end(story) else { return };
         let ranges = story.para_ranges();
         let deleted = story.deleted_paras(&ranges);
-        let mut walk =
-            StoryWalk { d, cache, profile, story, text: hyphenation::StoryText::new(d, story), runs: story.runs().collect(), end, shown: None };
+        let mut walk = StoryWalk {
+            d,
+            cache,
+            texts: shown,
+            profile,
+            story,
+            text: hyphenation::StoryText::new(d, story),
+            runs: story.runs().collect(),
+            end,
+            shown: None,
+        };
         for (pi, pf) in story.paras.iter().enumerate() {
             let Some(range) = ranges.get(pi) else { continue };
             // Overset from its start on.
@@ -643,11 +652,12 @@ fn story_text(d: &Document, cache: &Cache, shown: &Shown, profile: &PreflightPro
 struct StoryWalk<'a> {
     d: &'a Document,
     cache: &'a Cache,
+    texts: &'a Shown,
     profile: &'a PreflightProfile,
     story: &'a Story,
     text: hyphenation::StoryText<'a>,
     runs: Vec<(Range<usize>, &'a CharFormat)>,
-    /// Where the text that fits ends.
+    /// Where the text that is looked at ends ([`Shown::end`]).
     end: usize,
     /// The byte ranges its frames show, asked for at the first finding that names a frame.
     shown: Option<Vec<(ItemId, Range<usize>)>>,
@@ -690,12 +700,17 @@ impl StoryWalk<'_> {
                 arabic_run_typography(&props, &mut found.unsupported_typography);
             }
             if let Some(p) = &mut hyphenated {
-                let (cache, story, shown) = (self.cache, self.story, &mut self.shown);
-                p.check(&mut found.unhyphenated, &self.text, &props, at.clone(), &mut |at| frames_of(cache, d, story, shown, at));
+                let (cache, texts, story, shown) = (self.cache, self.texts, self.story, &mut self.shown);
+                let mut frames = |at| {
+                    let shown = shown.get_or_insert_with(|| texts.frames(d, cache, story));
+                    white_overprint::frames_showing(story, shown, at)
+                };
+                p.check(&mut found.unhyphenated, &self.text, &props, at.clone(), &mut frames);
             }
             let white = if self.profile.on(Rule::WhiteOverprint) { white_overprint::adornments(d, &props) } else { Vec::new() };
             if !white.is_empty() {
-                for frame in frames_of(self.cache, d, self.story, &mut self.shown, at) {
+                let shown = self.shown.get_or_insert_with(|| self.texts.frames(d, self.cache, self.story));
+                for frame in white_overprint::frames_showing(self.story, shown, at) {
                     let parts = found.white.entry(frame).or_default();
                     let new: Vec<_> = white.iter().filter(|part| !parts.contains(part)).copied().collect();
                     parts.extend(new);
@@ -706,12 +721,6 @@ impl StoryWalk<'_> {
             paragraph_typography(d, &para, rtl, &mut found.unsupported_typography);
         }
     }
-}
-
-/// The frames of `story` that show the bytes `at`; `shown` keeps what its frames show.
-fn frames_of(cache: &Cache, d: &Document, story: &Story, shown: &mut Option<Vec<(ItemId, Range<usize>)>>, at: Range<usize>) -> Vec<Option<ItemId>> {
-    let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
-    white_overprint::frames_showing(story, shown, at)
 }
 
 /// Paragraph settings that are kept but not applied.

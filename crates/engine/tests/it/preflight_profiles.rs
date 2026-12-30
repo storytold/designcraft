@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use designcraft_doc::presets::PresetEntry;
-use designcraft_doc::{AnchorPosition, AnchoredObject, BlendSpace, Document, ItemId, PageId, ParaFormat, SpreadId, StoryId, StrokeAlign, Table};
+use designcraft_doc::{
+    AnchorPosition, AnchoredObject, BlendSpace, CrossRef, Document, ItemId, PageId, ParaFormat, SpreadId, Story, StoryId, StrokeAlign, Table,
+};
 use designcraft_engine::Session;
 use designcraft_engine::cmd::base64_encode;
 use designcraft_geom::Affine;
@@ -308,6 +310,43 @@ fn cross_references_without_a_destination_are_reported() {
     let found = issues(&mut s, json!({"profile": "Rule"}));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!((&found[0]["item"], &found[0]["page"]), (&refers["id"], &json!(0)));
+}
+
+/// One in a table cell or a note goes with the frame that shows it: listed for its page only, and
+/// not at all on a parent page no page uses.
+#[test]
+fn a_cross_reference_in_a_cell_or_a_note_goes_with_its_frame() {
+    fn unresolved(story: &mut Story) {
+        story.insert_xref(0, CrossRef { target: 0, format: String::new(), text: Some("x".into()), page: None });
+    }
+    fn cell(story: &mut Story, inside: fn(&mut Story)) {
+        let mut table = Table::new(1, 2, 2, 0, 0, 200.0);
+        inside(&mut table.cells[3].text);
+        story.insert_table(0, table);
+    }
+    fn note(story: &mut Story, inside: fn(&mut Story)) {
+        story.insert_note(0, "Note", ParaFormat::default());
+        inside(&mut Arc::make_mut(&mut story.notes[0]).text);
+    }
+    let hosts: [(&str, fn(&mut Story)); 3] =
+        [("cell", |s| cell(s, unresolved)), ("note", |s| note(s, unresolved)), ("cell of a note", |s| note(s, |s| cell(s, unresolved)))];
+    for (host, put) in hosts {
+        let mut s = new(json!({"pages": 2, "facingPages": false}));
+        profile(&mut s, "Rule", &json!({"text": {"crossReferences": {"on": true}}}));
+        run(&mut s, "layout.parents.new", json!({}));
+        let mut check = |spread: Value| {
+            let frame = run(&mut s, "frame.create", json!({"spread": spread, "rect": [72, 72, 400, 400], "content": "text", "text": "Body"}));
+            edit(&mut s, |d| put(d.story_mut(StoryId(frame["story"].as_u64().unwrap())).unwrap()));
+            let found = [json!({}), json!({"pages": "1"}), json!({"pages": "2"})].map(|mut params| {
+                params["profile"] = json!("Rule");
+                issues(&mut s, params)
+            });
+            assert!(found[0].iter().all(|i| i["item"] == frame["id"] && i["page"] == 1), "{host}: {found:?}");
+            found.map(|issues| issues.len())
+        };
+        assert_eq!(check(json!({"kind": "parent", "index": 1})), [0, 0, 0], "{host} on an unused parent page");
+        assert_eq!(check(json!(1)), [1, 0, 1], "{host}");
+    }
 }
 
 /// A page is blank when nothing reaches it: not an object that comes over from the facing page,

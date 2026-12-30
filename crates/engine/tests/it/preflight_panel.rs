@@ -104,6 +104,36 @@ fn text_that_does_not_show_is_not_examined() {
     assert_eq!(found(&mut s), [0, 0, 0], "the condition is hidden");
 }
 
+/// A parent page's text is set anew on each page: what has no room beside the stand-ins for the
+/// section markers fits on a page whose markers are empty, so every rule about text looks at it.
+#[test]
+fn text_that_fits_on_the_pages_of_a_parent_page_is_examined() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"pages": 1, "facingPages": false}));
+    let markers = "\u{E001}".repeat(8);
+    let text = format!("{markers} word");
+    let parent = json!({"kind": "parent", "index": 0});
+    let frame = run(&mut s, "frame.create", json!({"spread": parent, "rect": [72, 72, 192, 90], "content": "text", "text": text}));
+    select_text(&mut s, &frame["story"], markers.len() + 1, text.len());
+    let word = json!({"fontFamily": "Not Installed Anywhere", "kenten": true, "kentenFill": "[Paper]", "kentenOverprintFill": "on"});
+    run(&mut s, "type.char", json!({"attrs": word}));
+    let story = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
+    let st = s.doc_mut().unwrap();
+    let gone = designcraft_doc::CrossRef { target: 0, format: String::new(), text: Some("x".into()), page: None };
+    std::sync::Arc::make_mut(&mut st.doc).story_mut(story).unwrap().insert_xref(text.len(), gone);
+    st.bump_revision();
+    let rules = json!({"text": {"crossReferences": {"on": true}}});
+    run(&mut s, "preset.save", json!({"kind": "preflight", "name": "References", "settings": rules}));
+
+    let r = run(&mut s, "preflight.run", json!({"profile": "References"}));
+    assert_eq!(of_kind(&r, "overset").len(), 1, "without a page there is no room: {r}");
+    assert_eq!(of_kind(&r, "missingFont").len(), 1, "{r}");
+    for kind in ["whiteOverprint", "unresolvedCrossRef"] {
+        let found = of_kind(&r, kind);
+        assert!(found.len() == 1 && found[0]["item"] == frame["id"], "{kind}: {r}");
+    }
+}
+
 #[test]
 fn lost_table_rows_are_named_alike_by_preflight_and_the_export() {
     let mut s = Session::new();

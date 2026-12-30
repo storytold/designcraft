@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use designcraft_compose::Cache;
 use designcraft_doc::xref::XREF_MARK;
-use designcraft_doc::{BlendSpace, Document, Item, Page, SpreadRef, Story};
+use designcraft_doc::{BlendSpace, Document, Item, ItemId, Page, SpreadRef};
 use designcraft_geom::{Affine, Rect, Vec2};
 use designcraft_pdf::inks::DuplicateReason;
 
@@ -88,23 +88,27 @@ fn cross_references(d: &Document, cache: &Cache, text: &Shown, out: &mut Vec<Iss
     if !any {
         return;
     }
+    let mut hosts = None;
     crate::cmd::fonts::for_each_story(d, &mut |story| {
         let gone: Vec<usize> =
             story.xrefs.iter().enumerate().filter(|(_, x)| x.target == 0 || !anchors.contains(&x.target)).map(|(k, _)| k).collect();
         let Some(end) = text.end(story).filter(|_| !gone.is_empty()) else { return };
         let visible = d.visible_spans(story);
-        let shown = white_overprint::frame_ranges(cache, d, story);
+        let shown = text.frames(d, cache, story);
         let marks: Vec<usize> = story.text.match_indices(XREF_MARK).map(|(at, _)| at).collect();
         for at in gone.into_iter().filter_map(|k| marks.get(k)).filter(|at| **at < end && visible.iter().any(|r| r.contains(*at))) {
-            out.push(unresolved(d, story, &shown, *at));
+            let item = if story.frames.is_empty() {
+                hosts.get_or_insert_with(|| Shown::hosts(d, cache)).get(&std::ptr::from_ref(story)).copied()
+            } else {
+                white_overprint::frames_showing(story, &shown, *at..*at + XREF_MARK.len_utf8()).into_iter().next().flatten()
+            };
+            out.push(unresolved(d, item));
         }
     });
 }
 
-/// The issue of the cross-reference at byte `at` of `story`.
-fn unresolved(d: &Document, story: &Story, shown: &[(designcraft_doc::ItemId, std::ops::Range<usize>)], at: usize) -> Issue {
-    let frames = white_overprint::frames_showing(story, shown, at..at + XREF_MARK.len_utf8());
-    let item = frames.into_iter().next().flatten();
+/// The issue of a cross-reference that frame `item` shows; `None` in unplaced text.
+fn unresolved(d: &Document, item: Option<ItemId>) -> Issue {
     let page = item.and_then(|id| d.find(id).zip(d.item(id))).and_then(|(loc, it)| super::page_of(d, loc.spread, it, d.parent_xf(&loc)));
     let message = "Unresolved cross-reference: its destination is not in the document".into();
     Issue::new(Rule::CrossReferences, "unresolvedCrossRef", message, item, page)
