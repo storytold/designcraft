@@ -946,7 +946,8 @@ pub(crate) fn rows(app: &mut DesignApp, ui: &mut egui::Ui, block: Rect, i: &SelI
             Text::new(caption).show_at(ui, crate::panels::properties::sub(block, cx, yy, cw, crate::widgets::FIELD_H));
             let value = values.iter().find(|(k, _)| *k == key).map_or(0.0, |(_, v)| *v);
             let at = Rect::from_min_size(block.min + vec2(x, yy), vec2(54.0, crate::widgets::FIELD_H));
-            let label = crate::i18n::tr(&app.ui.language, caption.trim_end_matches(':')).to_owned();
+            // The caption shows untranslated, and the name says what it shows ("H" alone is also a unit in the catalogs).
+            let label = caption.trim_end_matches(':').to_owned();
             let id = ui.scope_id().with(("framework-transform", key));
             let (committed, rect) = length_field_for_target(ui, at, id, &label, Length { value: Some(value), unit, range: None }, !i.locked, target);
             app.framework_fields.push((key.to_string(), rect));
