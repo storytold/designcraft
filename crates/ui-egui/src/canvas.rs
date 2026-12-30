@@ -78,7 +78,7 @@ pub use view::{
     keep_views_in_place, page_box, page_box_go, page_target, set_zoom, show_page, show_parent, show_spread, step_ends, step_page, step_spread,
     view_centre, zoom_at,
 };
-pub(crate) use view::{keep_parent, page_in_view, target_page, targeted_page};
+pub(crate) use view::{go_to, keep_parent, page_in_view, target_page, targeted_page};
 
 pub const RULER: f32 = 15.0;
 /// Width of the view's scrollbars.

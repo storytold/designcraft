@@ -404,6 +404,29 @@ fn page_across(app: &DesignApp, slot: &SpreadSlot) -> Option<usize> {
     Some(app.session.active()?.doc.spread(slot.spread)?.page_at_x(c.x).unwrap_or(0))
 }
 
+/// The page (document or parent) the view shows most of, whichever page is current. Of pages it shows as much of, the
+/// current one, else the one nearest the view centre. `None` while no page is in view or the view was never placed.
+fn page_most_in_view(app: &DesignApp) -> Option<(SpreadRef, usize)> {
+    let (st, rect) = (app.session.active()?, app.canvas_rect?);
+    let view = app.view().filter(|v| **v != View::default())?;
+    let layout = st.canvas_layout();
+    let centre = Xf::new(rect, view).to_canvas(rect.center());
+    let mut shown = Vec::new();
+    for slot in &layout.slots {
+        for (pi, page) in st.doc.spread(slot.spread)?.pages.iter().enumerate() {
+            let bounds = slot.xf.transform_rect_bbox(page.bounds());
+            if let Some(part) = part_in_view(view, rect, bounds) {
+                shown.push(((slot.spread, pi), part.area(), (bounds.center() - centre).hypot()));
+            }
+        }
+    }
+    // Pages of one spread differ by rounding alone when both are wholly in view.
+    let most = shown.iter().map(|(_, area, _)| *area).fold(0.0, f64::max) * 0.99;
+    shown.retain(|(_, area, _)| *area >= most);
+    let current = current_spread_page(app).filter(|current| shown.iter().any(|(page, ..)| page == current));
+    current.or_else(|| shown.iter().min_by(|a, b| a.2.total_cmp(&b.2)).map(|(page, ..)| *page))
+}
+
 /// While parents are edited, the current parent (index in `doc.parents`) and its page: what is shown
 /// as current and what commands act on ([`took_parent`]).
 pub fn current_parent_page(app: &DesignApp) -> Option<(usize, usize)> {
@@ -432,6 +455,39 @@ impl PageBox {
     /// The name of the entry in view ("3", "A-Parent").
     pub fn current_name(&self) -> &str {
         self.names.get(self.current).map_or("", String::as_str)
+    }
+
+    /// The entry the view shows most of: [`Self::current`] can be a page at its edge that was clicked.
+    pub(crate) fn most_in_view(&self, app: &DesignApp) -> usize {
+        match (page_most_in_view(app), app.session.active()) {
+            (Some((SpreadRef::Doc(si), pi)), Some(st)) => st.doc.first_page_of_spread(si) + pi,
+            (Some((SpreadRef::Parent(i), _)), _) => self.pages + i,
+            _ => self.current,
+        }
+    }
+
+    /// What names each entry in Go to Page: its name, or `+n` for a page after another of the same name.
+    pub(crate) fn texts(&self) -> Vec<String> {
+        let mut taken = std::collections::HashSet::new();
+        let text = |(at, name): (usize, &String)| {
+            if taken.insert(name.trim().to_lowercase()) || at >= self.pages { name.clone() } else { format!("+{}", at + 1) }
+        };
+        self.names.iter().enumerate().map(text).collect()
+    }
+
+    /// Where entry `i` leads.
+    pub(crate) fn destination(&self, i: usize) -> Option<designcraft_engine::Destination> {
+        use designcraft_engine::Destination;
+        if i < self.pages { Some(Destination::Page(i)) } else { self.parents.get(i - self.pages).copied().map(Destination::Parent) }
+    }
+
+    /// The entry `text` leads to, as Go to Page reads it.
+    pub(crate) fn entry_of(&self, app: &DesignApp, text: &str) -> Option<usize> {
+        use designcraft_engine::Destination;
+        match app.session.resolve_destination(text)? {
+            Destination::Page(abs) => Some(abs),
+            Destination::Parent(id) => self.parents.iter().position(|parent| *parent == id).map(|at| self.pages + at),
+        }
     }
 }
 
@@ -496,25 +552,30 @@ fn parent_page_and_label(app: &DesignApp, id: designcraft_doc::SpreadId) -> Opti
 /// → {page} (1-based position) or {parent} (id). A page on a hidden spread is refused to automation;
 /// from the window it raises the alert.
 pub fn go_to_destination(app: &mut DesignApp, text: &str) -> Result<Value, String> {
+    if let Some(destination) = app.session.resolve_destination(text) {
+        return go_to(app, destination);
+    }
+    let shown: String = text.chars().take(40).collect();
+    Err(crate::i18n::tr(&app.ui.language, "No page or parent \"{text}\"").replace("{text}", &shown))
+}
+
+/// [`go_to_destination`] for a `destination` already known.
+pub(crate) fn go_to(app: &mut DesignApp, destination: designcraft_engine::Destination) -> Result<Value, String> {
     use designcraft_engine::Destination;
-    match app.session.resolve_destination(text) {
-        Some(Destination::Page(abs)) => {
+    match destination {
+        Destination::Page(abs) => {
             if let Some(e) = hidden::refusal(app, abs) {
                 return Err(e);
             }
             show_page(app, abs);
             Ok(serde_json::json!({"page": abs + 1}))
         }
-        Some(Destination::Parent(id)) => {
+        Destination::Parent(id) => {
             if let Some(label) = show_parent(app, id) {
                 let said = crate::i18n::tr(&app.ui.language, "Editing parent {label}").replace("{label}", &label);
                 app.status_announced(said);
             }
             Ok(serde_json::json!({"parent": id.0}))
-        }
-        None => {
-            let shown: String = text.chars().take(40).collect();
-            Err(crate::i18n::tr(&app.ui.language, "No page or parent \"{text}\"").replace("{text}", &shown))
         }
     }
 }

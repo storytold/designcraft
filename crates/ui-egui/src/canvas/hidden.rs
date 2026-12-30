@@ -802,7 +802,7 @@ pub(crate) fn go_to_page_command(app: &mut DesignApp, p: &Value) -> Result<Value
             _ => (None, Some(s)),
         },
         _ => {
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("goToPage", json!({})));
+            crate::dialogs::open_go_to_page(app);
             return Ok(Value::Null);
         }
     };

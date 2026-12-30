@@ -45,6 +45,9 @@ pub(crate) struct Form {
     /// The dialog keeps its content size in a window of its own: a short message or a yes/no prompt, which has nothing
     /// that more room would show.
     pub(crate) fixed_size: bool,
+    /// The dialog stays in the main window: a list opens inside the window its dialog is in, and a low dialog's own window
+    /// has no room for a long one.
+    pub(crate) in_main_window: bool,
 }
 
 impl Form {
@@ -59,6 +62,7 @@ impl Form {
             actions: &[],
             initial_focus: None,
             fixed_size: false,
+            in_main_window: false,
         }
     }
 
@@ -89,6 +93,11 @@ impl Form {
 
     pub(crate) const fn fixed_size(mut self) -> Self {
         self.fixed_size = true;
+        self
+    }
+
+    pub(crate) const fn in_main_window(mut self) -> Self {
+        self.in_main_window = true;
         self
     }
 }
@@ -375,7 +384,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
         .filter(|least| form.width >= 700.0 || *least != LeastWidth::WideDialog)
         .find(|least| least.points(tokens.tokens()) <= room);
     // The body and the footer content both edit the app and the draft; the dialog runs them one after the other.
-    let own = own_windows(app);
+    let own = own_windows(app) && !form.in_main_window;
     let state = RefCell::new((app, d));
     let cell = &state;
     // The area only gives the dialog a parent: the framework mounts its own modal layer.

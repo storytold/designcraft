@@ -375,6 +375,24 @@ pub(crate) fn open_index_reference(app: &mut DesignApp) {
     app.ui.dialog = Some(d);
 }
 
+/// Go to Page…, at the page the view shows most of, or at the parent while one is shown.
+pub(crate) fn open_go_to_page(app: &mut DesignApp) {
+    let fields = crate::canvas::page_box(app).map_or_else(
+        || json!({}),
+        |b| {
+            let at = b.most_in_view(app);
+            json!({"page": b.texts().get(at), "entry": at})
+        },
+    );
+    app.ui.dialog = Some(Dialog::new("goToPage", fields));
+}
+
+/// The entry of Go to Page's list that was picked, while the field still has its text: another entry can have the same name.
+pub(crate) fn go_to_page_entry(d: &Dialog, texts: &[String]) -> Option<usize> {
+    let at = usize::try_from(d.fields.get("entry")?.as_u64()?).ok()?;
+    texts.get(at).filter(|text| **text == d.s("page")).map(|_| at)
+}
+
 /// Insert Pages…, after page `abs` and with that page's parent, as InDesign's.
 pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     let Some(st) = app.session.active() else { return };
@@ -4574,7 +4592,11 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 Some(v) => v.to_string(),
                 None => "1".into(),
             };
-            let r = crate::canvas::go_to_destination(app, &typed);
+            let picked = crate::canvas::page_box(app).and_then(|b| b.destination(go_to_page_entry(&d, &b.texts())?));
+            let r = match picked {
+                Some(destination) => crate::canvas::go_to(app, destination),
+                None => crate::canvas::go_to_destination(app, &typed),
+            };
             // A name that is neither keeps the dialog open to be corrected.
             if let Err(e) = &r {
                 app.status_announced(e.clone());
