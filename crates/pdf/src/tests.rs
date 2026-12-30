@@ -3431,6 +3431,22 @@ fn a_grey_psd_with_a_profile_keeps_its_values_and_profile() {
     assert_eq!(values, [vec![40, 200]]);
 }
 
+/// An SVG image inside a placed SVG that can't be read is left out of the PDF, and the export says so.
+#[test]
+fn a_placed_svg_that_leaves_out_an_embedded_svg_warns() {
+    let export = |inner: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="5" height="5"/><image width="10" height="10" href="data:image/svg+xml;utf8,{inner}"/></svg>"#
+        );
+        let mut d = doc_with_text("x");
+        place(&mut d, svg.into_bytes(), (10, 10));
+        export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap().warnings
+    };
+    let whole = "%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='4' height='4'/%3E%3C/svg%3E";
+    assert!(!export(whole).iter().any(|w| w.contains("left out")));
+    assert!(export("%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect").iter().any(|w| w.contains("left out")));
+}
+
 /// Placed PDF and SVG content keeps its own colours in a converting export, and says so; the
 /// media placeholder is drawn in the destination's CMYK.
 #[test]

@@ -7,7 +7,7 @@
 //! `good·good_weight − bad·bad_weight ≥ threshold`; selected patterns are applied to every word
 //! before the next length is considered. Used offline by `examples/hyphgen.rs`.
 
-use super::patterns::{Alphabet, FxMap, MAX_PATTERN_LEN, Patterns, apply, pack};
+use super::patterns::{Alphabet, MAX_PATTERN_LEN, PatMap, Patterns, apply, pack};
 
 /// Parameters of one level.
 #[derive(Clone, Copy, Debug)]
@@ -73,14 +73,14 @@ pub fn train(words: &[(Vec<char>, Vec<usize>)], levels: &[Level], log: &mut dyn 
         let vals = vec![0; codes.len() + 1];
         data.push(Word { codes, hyph, vals });
     }
-    let mut pats: FxMap<u64, Box<[u8]>> = FxMap::default();
+    let mut pats: PatMap<u64, Box<[u8]>> = PatMap::default();
     let mut max_len = 0usize;
     for (li, lv) in levels.iter().enumerate() {
         let level = (li + 1) as u8;
         let hyphenating = level % 2 == 1;
         for len in lv.min_len..=lv.max_len.min(MAX_PATTERN_LEN) {
             // (packed letters | dot) → (good, bad)
-            let mut counts: FxMap<u64, (u32, u32)> = FxMap::default();
+            let mut counts: PatMap<u64, (u32, u32)> = PatMap::default();
             for w in &data {
                 let n = w.codes.len();
                 // Positions strictly between the word's letters.
@@ -113,7 +113,7 @@ pub fn train(words: &[(Vec<char>, Vec<usize>)], levels: &[Level], log: &mut dyn 
                 }
             }
             // Select.
-            let mut new: FxMap<u64, Box<[u8]>> = FxMap::default();
+            let mut new: PatMap<u64, Box<[u8]>> = PatMap::default();
             let mut selected = 0usize;
             for (key, (g, b)) in counts {
                 if g > 0 && (g * lv.good_weight) as i64 - (b * lv.bad_weight) as i64 >= lv.threshold as i64 {
