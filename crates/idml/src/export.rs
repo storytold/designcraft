@@ -15,6 +15,7 @@ use crate::xml::{El, Node, document};
 
 mod common;
 mod designmap;
+mod equation;
 mod fonts_prefs;
 mod graphics;
 mod item;
@@ -82,7 +83,10 @@ pub fn export_idml_report(doc: &Document, opts: &ExportOptions) -> (Vec<u8>, Vec
 pub(crate) fn export_with_limit(doc: &Document, opts: &ExportOptions, embed_limit: usize) -> (Vec<u8>, Vec<String>) {
     let mut ex = Ex::new(doc, opts);
     ex.embed_limit = embed_limit;
-    let parts = ex.build();
+    let mut parts = ex.build();
+    if ex.has_equations {
+        equation::raise_version(&mut parts);
+    }
     let lost = crate::unwritten(doc);
     let exceptions = lost.hyphenation_exceptions;
     if exceptions > 0 {
@@ -131,6 +135,8 @@ struct Ex<'a> {
     retyped_page_markers: usize,
     /// Object style name → whether its chain or `[None]` sets corners, found once per style.
     style_corners: HashMap<String, bool>,
+    /// Whether an equation was written with its MathML, which older versions don't read.
+    has_equations: bool,
     /// The TOC styles to write, with the stories generated from each.
     toc_styles: Vec<styles::TocOut>,
 }
@@ -158,6 +164,7 @@ impl<'a> Ex<'a> {
             warnings: Vec::new(),
             retyped_page_markers: 0,
             style_corners: HashMap::new(),
+            has_equations: false,
             toc_styles: styles::toc_styles_out(d),
         };
         ex.assign_swatch_ids();

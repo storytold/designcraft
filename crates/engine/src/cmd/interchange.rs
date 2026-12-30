@@ -274,7 +274,14 @@ pub(crate) fn import_idml_confined_report(
         }
     };
     let glyph = |family: &str, style: &str, gid: u32| glyph_char_in(font_scope, family, style, gid);
-    let imported = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?;
+    let imported = designcraft_idml::import_idml_linked(
+        bytes,
+        &read,
+        &std::collections::HashMap::new(),
+        &glyph,
+        Some(&crate::math::typeset_mathml),
+        &|_, _| {},
+    )?;
     let mut d = imported.document;
     resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
     drop_default_densities(&mut d);
@@ -447,6 +454,7 @@ fn import_within(
         &read,
         previews,
         &|family, style, gid| glyph_char_in(font_scope, family, style, gid),
+        Some(&crate::math::typeset_mathml),
         &link_asset,
     )?;
     #[cfg(not(target_arch = "wasm32"))]

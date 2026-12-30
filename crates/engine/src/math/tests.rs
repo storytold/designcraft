@@ -13,6 +13,7 @@ fn recursive_layout_reference(f: &Fonts, n: &Node, size: f64) -> MBox {
         Node::Big(op) => recursive_big_reference(f, op, size),
         Node::Scripts { base, sup, sub } => recursive_scripts_reference(f, base, sup, sub, size),
         Node::Fenced(open, body, close) => recursive_fenced_reference(f, open, body, close, size),
+        Node::Matrix(rows) => matrix_box(rows.iter().map(|r| r.iter().map(|c| recursive_layout_reference(f, c, size)).collect()).collect(), size),
     }
 }
 
@@ -482,4 +483,38 @@ fn svg_drops_control_characters_forbidden_by_xml() {
     assert!(!svg.chars().any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r')), "control character in SVG: {svg:?}");
     // The dropped characters take no width either.
     assert_eq!(to_svg("a\u{1}b\u{c}", 12.0).1, to_svg("ab", 12.0).1);
+}
+
+/// The x and y of each character an equation draws, in order.
+fn placed(latex: &str) -> Vec<(char, f64, f64)> {
+    let f = Fonts::load();
+    let els = layout(&f, &parse(latex), 10.0).els;
+    els.into_iter().filter_map(|e| if let Elem::Text { x, y, s, .. } = e { Some((s.chars().next()?, x, y)) } else { None }).collect()
+}
+
+#[test]
+fn a_matrix_sets_its_cells_in_rows_and_columns() {
+    let got = placed(r"\begin{matrix} a & b \\ c & \frac{d}{e} \\ \end{matrix} x");
+    assert_eq!(got.iter().map(|g| g.0).collect::<String>(), "abcdex");
+    let at = |c: char| got.iter().find(|g| g.0 == c).map(|g| (g.1, g.2)).unwrap();
+    assert!(at('a').0 < at('b').0 && at('a').1 == at('b').1, "one row, one baseline: {got:?}");
+    assert!(at('c').1 > at('a').1 && at('d').1 > at('b').1, "the second row is below: {got:?}");
+    assert!(at('x').0 > at('b').0 && at('a').1 < at('x').1 && at('x').1 < at('c').1, "centred beside what follows: {got:?}");
+}
+
+/// A cell ends only at its own row's marks, and input that stops early keeps what it has.
+#[test]
+fn matrix_cells_nest_and_unfinished_ones_are_kept() {
+    let cells = |latex: &str| match &parse(latex) {
+        Node::Group(n) => match &n[0] {
+            Node::Matrix(rows) => rows.iter().map(Vec::len).collect::<Vec<_>>(),
+            other => panic!("{latex}: {other:?}"),
+        },
+        other => panic!("{latex}: {other:?}"),
+    };
+    assert_eq!(cells(r"\begin{matrix}\left(\begin{matrix}a&b\\c&d\end{matrix}\right)&\&\\e\end{matrix}"), [2, 1]);
+    assert_eq!(cells(r"\begin{matrix}a&b\\c"), [2, 1]);
+    assert_eq!(cells(r"\begin{matrix}"), [1]);
+    // Deep nesting neither overflows nor hangs.
+    let _ = to_svg(&r"\begin{matrix}".repeat(3000), 12.0);
 }

@@ -26,6 +26,10 @@
 //! feather, gradient feather, directional feather, inner shadow, outer glow, inner glow, bevel and
 //! emboss, satin), images (embedded `Contents` or linked), stories with paragraph/character style ranges and local overrides, special
 //! characters and breaks, text threading, ruler and liquid guides, and stored page liquid rules.
+//! Equations: a `MathObject` shows its own drawing and keeps its MathML
+//! (`Asset::equation`), and is written back as it was read, in a package marked as of DOM version
+//! 20.0; MathML tagged in a story becomes an inline equation when the caller can typeset it
+//! ([`TypesetMath`]), and stays text otherwise.
 //!
 //! ## TODO (ignored on import / not written on export)
 //! - Tables, footnotes, anchored/inline objects, notes, tracked changes, hyperlinks, index and
@@ -65,8 +69,8 @@ pub use craft_idml::is_idml;
 pub use craft_idml::value::{base64_decode, base64_encode};
 pub use export::{ExportOptions, export_idml, export_idml_report, export_idml_with};
 pub use import::{
-    GlyphChar, Imported, import_idml, import_idml_linked, import_idml_report, import_idml_report_with_fonts, import_idml_report_with_previews,
-    import_idml_with,
+    GlyphChar, Imported, TypesetEquation, TypesetMath, import_idml, import_idml_linked, import_idml_report, import_idml_report_with_fonts,
+    import_idml_report_with_previews, import_idml_with,
 };
 
 /// What an IDML package can't keep of a document (see [`unwritten`]): a save that writes IDML

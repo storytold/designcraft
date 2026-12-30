@@ -5,6 +5,7 @@ use super::*;
 mod autosize;
 mod file_guard;
 mod idml;
+mod idml_equations;
 mod ime;
 mod linked_paths;
 mod params;

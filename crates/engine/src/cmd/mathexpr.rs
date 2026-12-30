@@ -43,7 +43,7 @@ fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: des
 
 /// The `size` parameter in points: 12 by default (also for non-finite values), clamped to 2..=400.
 fn size_param(p: &Value) -> f64 {
-    p.get("size").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(12.0).clamp(2.0, 400.0)
+    crate::math::clamp_size(p.get("size").and_then(Value::as_f64))
 }
 
 pub fn specs() -> Vec<CommandSpec> {

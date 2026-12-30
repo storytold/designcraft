@@ -1,6 +1,7 @@
 use designcraft_doc::{Level, Transparency};
 
 use super::common::{affine_s, bool_s, color_percent, p, tint_value, uid, with_props};
+use super::equation::{MathObject, math_object};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
 impl<'a> Ex<'a> {
@@ -21,6 +22,7 @@ impl<'a> Ex<'a> {
             (_, Shape::GraphicLine) => "GraphicLine",
             _ => "Rectangle",
         };
+        let math = math_object(d, it);
         let mut el = El::new(tag).attr("Self", uid(it.id.0));
         if let Some(o) = it.overrides {
             el.set("OverriddenPageItem", uid(o.0));
@@ -49,7 +51,7 @@ impl<'a> Ex<'a> {
                 "ContentType",
                 match it.content {
                     Content::Text(_) => "TextType",
-                    Content::Graphic(_) => "GraphicType",
+                    Content::Graphic(_) if math.is_none() => "GraphicType",
                     _ => "Unassigned",
                 },
             );
@@ -133,31 +135,36 @@ impl<'a> Ex<'a> {
                     el.push(e);
                 }
             }
-            Content::Graphic(g) => {
-                if g.auto_fit != designcraft_doc::Fitting::None || g.fit_align != 4 || g.crop != [0.0; 4] {
-                    el.push(
-                        El::new("FrameFittingOption")
-                            .attr("AutoFit", bool_s(g.auto_fit != designcraft_doc::Fitting::None))
-                            .attr("TopCrop", num(g.crop[0]))
-                            .attr("LeftCrop", num(g.crop[1]))
-                            .attr("BottomCrop", num(g.crop[2]))
-                            .attr("RightCrop", num(g.crop[3]))
-                            .attr("FittingOnEmptyFrame", names::fitting_out(g.auto_fit))
-                            .attr("FittingAlignment", names::anchor_out(g.fit_align)),
-                    );
-                }
-                // InDesign writes a graphic frame's export options after its fitting, before the image.
-                if let Some(x) = export_option {
-                    el.push(x);
-                }
-                if let Some(asset) = d.assets.get(&g.asset) {
-                    let e = self.image_el(asset, g);
-                    el.push(e);
-                }
-            }
+            Content::Graphic(g) => self.graphic_els(&mut el, g, math, export_option),
             _ => {}
         }
         el
+    }
+
+    /// The children of a graphic frame: its fitting, export options, and `math` or else `g`.
+    fn graphic_els(&mut self, el: &mut El, g: &designcraft_doc::Graphic, math: Option<MathObject<'_>>, export_option: Option<El>) {
+        if g.auto_fit != designcraft_doc::Fitting::None || g.fit_align != 4 || g.crop != [0.0; 4] {
+            el.push(
+                El::new("FrameFittingOption")
+                    .attr("AutoFit", bool_s(g.auto_fit != designcraft_doc::Fitting::None))
+                    .attr("TopCrop", num(g.crop[0]))
+                    .attr("LeftCrop", num(g.crop[1]))
+                    .attr("BottomCrop", num(g.crop[2]))
+                    .attr("RightCrop", num(g.crop[3]))
+                    .attr("FittingOnEmptyFrame", names::fitting_out(g.auto_fit))
+                    .attr("FittingAlignment", names::anchor_out(g.fit_align)),
+            );
+        }
+        // InDesign writes a graphic frame's export options after its fitting, before the image.
+        if let Some(x) = export_option {
+            el.push(x);
+        }
+        let d = self.d;
+        if let Some((asset, source)) = math {
+            el.push(self.math_object_el(asset, source));
+        } else if let Some(asset) = d.assets.get(&g.asset) {
+            el.push(self.image_el(asset, g));
+        }
     }
 
     /// Whether object style `name`, a style it is based on, or `[None]` (which an import reads
@@ -418,13 +425,18 @@ impl<'a> Ex<'a> {
             "EPS"
         } else if is_pdf {
             "PDF"
+        } else if asset.equation().is_some() {
+            "SVG"
         } else {
             "Image"
         })
         .attr("Self", self.fresh());
+        if let Some(source) = asset.equation() {
+            self.equation_attrs(&mut el, source);
+        }
         // A PDF is vector: its page size in `pixels` isn't a resolution, and a cropped graphic
         // spans less than the page. An EPS's `pixels` is its preview raster, so it still counts.
-        if let Some((pw, ph)) = asset.pixels.filter(|_| !is_pdf)
+        if let Some((pw, ph)) = asset.pixels.filter(|_| !is_pdf && asset.equation().is_none())
             && g.size.0 > 0.0
             && g.size.1 > 0.0
         {

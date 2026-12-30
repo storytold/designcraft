@@ -140,7 +140,7 @@ impl<'r> Importer<'r> {
 
     // `walk_story_nodes` recurses, and a debug build reserves stack for every arm's locals in a
     // function's frame, so each arm that needs more than a few is a method of its own.
-    fn walk_story_nodes(
+    pub(super) fn walk_story_nodes(
         &mut self,
         nodes: &[craft_idml::model::TextNode],
         b: &mut StoryBuilder,
@@ -250,7 +250,11 @@ impl<'r> Importer<'r> {
             }
             craft_idml::model::ContainerKind::Footnote => self.footnote_node(container, b, cf),
             craft_idml::model::ContainerKind::Change => self.change_node(container, b, pf, pchars, cf, brk),
-            craft_idml::model::ContainerKind::XMLElement => self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk),
+            craft_idml::model::ContainerKind::XMLElement => {
+                if !self.tagged_equation(container, b, pf, pchars, cf, brk) {
+                    self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk);
+                }
+            }
             craft_idml::model::ContainerKind::CrossReferenceSource => self.cross_reference_node(container, b, pchars, cf),
             craft_idml::model::ContainerKind::Note | craft_idml::model::ContainerKind::EndnoteRange => {}
         }
@@ -390,6 +394,7 @@ impl<'r> Importer<'r> {
                     b.push(&designcraft_doc::OBJECT_MARK.to_string(), cf);
                 }
             }
+            super::equation::TAGGED_EQUATION => self.push_equation(&c.text_content(), b, pf, cf),
             "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
             _ => {
                 if let craft_idml::model::TextNode::Other(other) = node {
@@ -581,7 +586,7 @@ fn break_node(b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat, brk: Optio
     b.fresh = true;
 }
 
-struct StoryBuilder {
+pub(super) struct StoryBuilder {
     text: String,
     paras: Vec<ParaFormat>,
     runs: Vec<CharRun>,
@@ -602,7 +607,7 @@ struct StoryBuilder {
     xrefs: Vec<XrefSource>,
     /// `HyperlinkTextSource` Self and the byte range of the text it wrapped (#1446).
     link_srcs: Vec<(String, usize, usize)>,
-    objects: Vec<designcraft_doc::AnchoredObject>,
+    pub(super) objects: Vec<designcraft_doc::AnchoredObject>,
 }
 
 /// A cross-reference source as saved: its id, its format's id, and its text with each page number
@@ -616,7 +621,7 @@ struct XrefSource {
 
 impl StoryBuilder {
     /// [`Self::push`] for text read from the file, which may hold our marker characters literally.
-    fn push_literal(&mut self, s: &str, f: &CharFormat) {
+    pub(super) fn push_literal(&mut self, s: &str, f: &CharFormat) {
         let kept: String = s.chars().filter(|&c| !is_payload_mark(c)).collect();
         self.literal_marks += s.chars().count() - kept.chars().count();
         self.push(&kept, f);
@@ -637,7 +642,7 @@ impl StoryBuilder {
         self.fresh = false;
     }
 
-    fn push(&mut self, s: &str, f: &CharFormat) {
+    pub(super) fn push(&mut self, s: &str, f: &CharFormat) {
         if s.is_empty() {
             return;
         }

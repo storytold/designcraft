@@ -21,6 +21,7 @@ pub mod cjk_settings;
 pub mod datamerge;
 mod edit;
 pub mod endnotes;
+mod equation;
 pub mod file_info;
 pub mod flex;
 pub mod framegrid;
@@ -70,6 +71,7 @@ pub use designcraft_color as color;
 pub use designcraft_geom as geom;
 pub use edit::{Gap, ItemLoc, ItemPath, SpreadRef, hit_descendant, item_hit as edit_hit, item_pick as edit_pick};
 pub use endnotes::{ENDNOTE_REF, EditorialNote, EndnoteOptions, NOTE_MARK};
+pub use equation::EquationSource;
 pub use file_info::FileInfo;
 pub use flex::{FlexAlign, FlexDirection, FlexJustify, FlexLayout, FlexSize};
 pub use framegrid::FrameGrid;
@@ -1110,6 +1112,10 @@ pub struct Asset {
     /// (`designcraft_render::shown_box`); a file that changed since is measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_recorded_box: Option<[f64; 4]>,
+    /// The equation this SVG draws, read from a file that stores equations as MathML. Read it
+    /// through [`Asset::equation`]: it is of the embedded drawing only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equation: Option<Box<EquationSource>>,
 }
 
 /// An asset's bytes for output ([`Asset::output_bytes`]) and what to tell the user about them.
@@ -1146,6 +1152,11 @@ impl Asset {
                 }
             }
         }
+    }
+
+    /// The equation this asset draws. None once the drawing was relinked to a file.
+    pub fn equation(&self) -> Option<&EquationSource> {
+        self.equation.as_deref().filter(|_| self.link.is_none())
     }
 
     /// The part of the page a placed PDF shows, when [`Asset::pdf_box`] holds a usable box.

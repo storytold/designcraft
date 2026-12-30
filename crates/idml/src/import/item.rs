@@ -452,6 +452,7 @@ impl<'r> Importer<'r> {
                 if let Some(graphic) = model_item.graphics().next() {
                     let graphic_xml = crate::xml::from_craft(graphic.to_el());
                     item.content = self.graphic(&graphic_xml, graphic);
+                    self.describe_marked(item, graphic.self_id().unwrap_or("(unnamed)"));
                     let fill = self.image_fill(graphic);
                     if let Content::Graphic(gr) = &mut item.content {
                         gr.fill = fill;
@@ -468,6 +469,8 @@ impl<'r> Importer<'r> {
                             }
                         }
                     }
+                } else if let Some(math) = e.find("MathObject") {
+                    self.math_object(math, item);
                 } else {
                     // Page items pasted into this frame (Paste Into).
                     let outer = self.parent_layer.replace(item.layer);
@@ -656,6 +659,12 @@ impl<'r> Importer<'r> {
             uri.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| "image".into());
         let fresh = AssetId(self.alloc());
         let link_path = uri.filter(|p| p.contains('/') || p.contains('\\'));
+        let mut equation = self.marked_equation(g);
+        if equation.is_some() && link_path.is_some() {
+            // The link's file can change without the MathML, so only an embedded drawing keeps it.
+            self.warn_equation(format!("equation {}: its MathML is not kept, as its drawing is linked", model.self_id().unwrap_or("(unnamed)")));
+            equation = None;
+        }
         let mut asset = Asset {
             page,
             id: fresh,
@@ -667,6 +676,7 @@ impl<'r> Importer<'r> {
             pdf_crop,
             pdf_recorded_box,
             proxy,
+            equation,
             ..Default::default()
         };
         if let Some((link, _, _, _)) = &read_from {

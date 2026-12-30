@@ -1,0 +1,146 @@
+//! Equations from IDML in a session: they draw, open for editing with their LaTeX, and go back out.
+
+use designcraft_doc::{Item, StoryId};
+use designcraft_geom::Rect;
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const RATIO: &str = r#"<math xmlns="http://www.w3.org/1998/Math/MathML" mathsize="18pt"><mfrac><mi>a</mi><mi>b</mi></mfrac></math>"#;
+const BOXED: &str = r#"<math xmlns="http://www.w3.org/1998/Math/MathML"><menclose notation="box"><mi>a</mi></menclose></math>"#;
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+
+/// A 40 × 40 pt frame at `x`, 100 whose drawing is black in its left half: half of it is `ex`
+/// sized as MathJax writes, so only a drawing scaled to the frame fills it.
+fn math_frame(id: &str, x: f64, mathml: &str) -> String {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2ex" height="2ex" viewBox="0 -1000 1000 1000"><defs><path id="g" d="M0 0H500V1000H0Z"/></defs><g fill="currentColor" transform="scale(1,-1)"><use xlink:href="#g"/></g></svg>"##;
+    let drawing = json!({"height": 20.5, "svg_str": svg}).to_string();
+    let points: String = [(0, 0), (0, 40), (40, 40), (40, 0)].iter().map(|(x, y)| format!(r#"<PathPointType Anchor="{x} {y}"/>"#)).collect();
+    format!(
+        r#"<Rectangle Self="{id}" ItemTransform="1 0 0 1 {x} 100"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{points}</PathPointArray></GeometryPathType></PathGeometry></Properties><MathObject Self="{id}m" IsMathMLObject="true" AppliedMathMLFontSize="18" MathMLDescription="{}" MathmlSvgData="{}"/></Rectangle>"#,
+        escape(mathml),
+        escape(&drawing)
+    )
+}
+
+fn open(items: &str, text: &str) -> (Session, Value) {
+    use std::io::Write;
+    let designmap = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="20.2" Self="d">
+<DocumentPreference PageWidth="400" PageHeight="400" FacingPages="false"/>
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange PointSize="20">{text}</CharacterStyleRange></ParagraphStyleRange></Story>
+<Spread Self="sp1" ItemTransform="1 0 0 1 0 0"><Page Self="p1" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>{items}
+<TextFrame Self="t1" ParentStory="s1" PreviousTextFrame="n" NextTextFrame="n" ItemTransform="1 0 0 1 0 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray><PathPointType Anchor="20 200"/><PathPointType Anchor="20 380"/><PathPointType Anchor="380 380"/><PathPointType Anchor="380 200"/></PathPointArray></GeometryPathType></PathGeometry></Properties></TextFrame></Spread>
+</Document>"#
+    );
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    w.start_file("mimetype", stored).unwrap();
+    w.write_all(b"application/vnd.adobe.indesign-idml-package").unwrap();
+    w.start_file("designmap.xml", stored).unwrap();
+    w.write_all(designmap.as_bytes()).unwrap();
+    let bytes = w.finish().unwrap().into_inner();
+    let mut s = Session::new();
+    let result = s.execute("file.openIdml", &json!({"base64": designcraft_idml::base64_encode(&bytes), "name": "eq.idml"})).unwrap();
+    (s, result)
+}
+
+/// The equations on the page, then those in the text.
+fn equations(s: &Session) -> Vec<Item> {
+    let d = &s.doc().unwrap().doc;
+    let on_page = d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|i| i.graphic().is_some()).map(|i| (**i).clone());
+    let in_text = d.stories.values().flat_map(|st| st.objects.iter()).map(|o| o.item.clone());
+    on_page.chain(in_text).collect()
+}
+
+/// Dark pixels in `r` (page points), of all of its pixels.
+fn darkness(s: &Session, r: Rect) -> f64 {
+    let mut renderer = designcraft_render::Renderer::new();
+    renderer.threads = 0;
+    let img = renderer.render_page(&s.doc().unwrap().doc, &s.cache, 0, 2.0, false, &Default::default()).unwrap();
+    let pixels: Vec<bool> = (r.x0 as u32 * 2..r.x1 as u32 * 2)
+        .flat_map(|x| (r.y0 as u32 * 2..r.y1 as u32 * 2).map(move |y| (x, y)))
+        .map(|(x, y)| img.pixel(x, y)[0] < 128)
+        .collect();
+    pixels.iter().filter(|d| **d).count() as f64 / pixels.len() as f64
+}
+
+#[test]
+fn math_objects_draw_over_their_whole_frame_on_the_page_and_in_text() {
+    let (s, _) = open(&math_frame("e1", 100.0, RATIO), &format!("<Content>in </Content>{}", math_frame("e2", 0.0, RATIO)));
+    assert_eq!(equations(&s).len(), 2);
+    assert!(darkness(&s, Rect::new(101.0, 101.0, 119.0, 139.0)) > 0.95, "the left half of the frame");
+    assert!(darkness(&s, Rect::new(121.0, 101.0, 139.0, 139.0)) < 0.05, "the right half");
+    // The inline one sits in the text frame's first line: half of its 40 × 40 pt is black.
+    let black = darkness(&s, Rect::new(20.0, 195.0, 120.0, 260.0)) * 100.0 * 65.0;
+    assert!(black > 780.0 && black < 1000.0, "{black} square points");
+}
+
+#[test]
+fn a_math_object_opens_for_editing_and_keeps_its_mathml_until_then() {
+    let (mut s, _) = open(&math_frame("e1", 100.0, RATIO), "<Content>x</Content>");
+    let id = equations(&s)[0].id;
+    let equation = crate::math::equation(&s.doc().unwrap().doc, id);
+    assert_eq!(equation, Some((r"\frac{a}{b}".to_string(), 18.0)));
+    let export = |s: &mut Session| {
+        let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+        designcraft_idml::import_idml(&designcraft_idml::base64_decode(&b64)).unwrap()
+    };
+    let mathml = |d: &designcraft_doc::Document| d.assets.values().find_map(|a| a.equation().map(|e| e.mathml.clone()));
+    assert_eq!(mathml(&export(&mut s)).as_deref(), Some(RATIO));
+
+    s.execute("math.insert", &json!({"id": id.0, "latex": r"\frac{a}{c}", "size": 18})).unwrap();
+    let edited = &s.doc().unwrap().doc;
+    assert_eq!(crate::math::equation(edited, id), Some((r"\frac{a}{c}".to_string(), 18.0)));
+    assert_eq!(edited.item(id).unwrap().alt_text, r"\frac{a}{c}");
+    assert_eq!(mathml(&export(&mut s)), None, "the old MathML is not the edited equation's");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(mathml(&export(&mut s)).as_deref(), Some(RATIO));
+}
+
+/// The native format keeps the MathML, and a relinked drawing is no equation any more.
+#[test]
+fn the_mathml_is_saved_with_the_document() {
+    let (s, _) = open(&math_frame("e1", 100.0, RATIO), "<Content>x</Content>");
+    let mut asset = (**s.doc().unwrap().doc.assets.values().next().unwrap()).clone();
+    let json = serde_json::to_string(&asset).unwrap();
+    let back: designcraft_doc::Asset = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.equation().map(|e| e.mathml.as_str()), Some(RATIO));
+    asset.set_link(Some("/art/other.svg".into()), None);
+    asset.set_link(None, None);
+    assert_eq!(asset.equation(), None);
+}
+
+#[test]
+fn an_equation_outside_the_subset_draws_but_is_not_offered_for_editing() {
+    let (s, result) = open(&math_frame("e1", 100.0, BOXED), "<Content>x</Content>");
+    let item = &equations(&s)[0];
+    assert_eq!(crate::math::equation(&s.doc().unwrap().doc, item.id), None);
+    assert!(darkness(&s, Rect::new(101.0, 101.0, 119.0, 139.0)) > 0.95);
+    assert!(result["warnings"].to_string().contains("menclose"), "{result}");
+}
+
+/// The example of #1332: MathML tagged in a story.
+#[test]
+fn tagged_mathml_in_a_story_becomes_an_inline_equation() {
+    let tagged = format!(
+        r#"<Content>The ratio </Content><XMLElement Self="x1" MarkupTag="XMLTag/math"><Content>{}</Content></XMLElement><Content> is positive.</Content>"#,
+        escape(r#"<math xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mi>a</mi><mi>b</mi></mfrac></math>"#)
+    );
+    let (s, _) = open("", &tagged);
+    let d = &s.doc().unwrap().doc;
+    let story: &designcraft_doc::Story = d.stories.values().next().unwrap();
+    assert_ne!(story.id, StoryId(0));
+    assert_eq!(story.text, format!("The ratio {} is positive.", designcraft_doc::OBJECT_MARK));
+    // The item `math.insert` makes at the type size of the text.
+    let found = equations(&s);
+    let [item] = found.as_slice() else { panic!("{found:?}") };
+    let (svg, size) = crate::math::to_svg(r"\frac{a}{b}", 20.0);
+    assert_eq!((item.name.as_str(), item.alt_text.as_str()), ("Math", r"\frac{a}{b}"));
+    assert_eq!(item.graphic().unwrap().size, size);
+    assert_eq!(d.assets[&item.graphic().unwrap().asset].data.load().unwrap().as_slice(), svg.as_slice());
+}
