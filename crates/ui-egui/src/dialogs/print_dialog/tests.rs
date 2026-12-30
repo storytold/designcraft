@@ -2269,7 +2269,7 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         (json!({"marksCrop": true, "marksOffset": "far"}), "Offset"),
     ] {
         let mut app = kit::app(3, false);
-        app.ui.dialog = Some(draft(&mut app, fields.clone()));
+        app.ui.dialog = Some(super::draft(&mut app, fields.clone()));
         let mut h = kit::harness(app);
         kit::click(&mut h, BUTTON, "Print", 0);
         kit::steps(&mut h, 3);

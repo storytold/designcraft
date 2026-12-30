@@ -368,7 +368,7 @@ mod tests {
     /// A stamp is turned over with its raster, dark on a positive and white on a negative.
     #[test]
     fn a_stamp_turns_over_with_its_page() {
-        let shape = designcraft_geom::Rect::new(4.0, 2.0, 12.0, 6.0).to_path(0.1);
+        let shape = kurbo::Shape::to_path(&designcraft_geom::Rect::new(4.0, 2.0, 12.0, 6.0), 0.1);
         let mut pdf = RasterPdf::default();
         let mut expected = Vec::new();
         for (horizontal, vertical) in [(false, false), (true, false), (false, true), (true, true)] {

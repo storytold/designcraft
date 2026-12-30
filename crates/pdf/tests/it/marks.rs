@@ -296,7 +296,8 @@ fn every_sheet_holds_its_marks_outside_the_bleed() {
             let bars = &drawn.patches;
             assert!((marks.color_bars && !srgb) || bars.is_empty(), "{} bars in {context}", bars.len());
             assert!(bars.iter().all(|bar| bar.x0 >= trim.x0 && bar.x1 <= trim.x1), "{context}");
-            let (colors, grays): (Vec<_>, Vec<_>) = bars.iter().partition(|bar| bar.x1 <= trim.center().x);
+            let colors: Vec<_> = bars.iter().filter(|bar| bar.x1 <= trim.center().x).collect();
+            let grays: Vec<_> = bars.iter().filter(|bar| bar.x1 > trim.center().x).collect();
             assert!(grays.iter().all(|bar| bar.x0 >= trim.center().x), "a bar on the middle of {context}");
             let whole = colors.len() == 7 && grays.len() == 9;
             assert!(colors.len() <= 7 && grays.len() <= 9, "{} and {} bars in {context}", colors.len(), grays.len());
