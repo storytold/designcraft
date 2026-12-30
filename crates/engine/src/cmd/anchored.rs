@@ -1136,6 +1136,32 @@ mod tests {
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().objects[0].size(), (24.0, 40.0));
     }
 
+    /// An inline object resized in the endnote frame stays resized: the change goes into its endnote, so the frame,
+    /// rebuilt from the endnotes, doesn't put the old size back.
+    #[test]
+    fn an_object_resized_in_the_endnote_frame_stays_resized() {
+        let (mut s, sid) = inline_box();
+        let end = s.doc().unwrap().doc.story(sid).unwrap().len();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": end, "focus": end})).unwrap();
+        let id = s.execute("endnote.insert", &json!({"text": "Box "})).unwrap()["id"].as_u64().unwrap();
+        // The body's box, copied into the endnote.
+        s.edit(|d, _| {
+            let mut o = (*d.story(sid).unwrap().objects[0]).clone();
+            o.item.id = ItemId(d.alloc());
+            d.story_mut(sid).unwrap().endnote_mut(id).unwrap().text.insert_object(4, o);
+            Ok(())
+        })
+        .unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(esid).unwrap().objects.len(), 1, "the frame shows the endnote's box");
+        s.execute("anchored.resize", &json!({"story": esid.0, "index": 0, "from": [0, 0, 24, 40], "to": [0, 0, 24, 60]})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.story(esid).unwrap().objects[0].size(), (24.0, 60.0), "the frame keeps the new size");
+        assert_eq!(d.story(sid).unwrap().endnote(id).unwrap().text.objects[0].size(), (24.0, 60.0), "and so does the endnote");
+        assert_eq!(d.story(sid).unwrap().objects[0].size(), (24.0, 40.0), "the body's box is its own");
+        d.check().unwrap();
+    }
+
     #[test]
     fn a_left_or_top_handle_crops_that_side_of_the_picture() {
         let (mut s, sid) = inline_box();

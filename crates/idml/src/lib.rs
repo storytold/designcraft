@@ -75,8 +75,9 @@ pub use import::{
 pub struct Unwritten {
     /// Editorial notes (Type › Notes): not written at all.
     pub editorial_notes: usize,
-    /// Endnotes: their text stays in the endnote frame as plain text, numbers included, but the
-    /// references and the notes themselves are gone.
+    /// Endnotes of a document without an endnote frame: each reference is written as its number,
+    /// superscript, and the endnote's text isn't written. With an endnote frame they are written as
+    /// IDML endnotes and not counted.
     pub endnotes: usize,
     /// User hyphenation exceptions: not written at all, so the words they cover can break
     /// differently when the package is opened again.
@@ -100,6 +101,10 @@ pub struct Unwritten {
     pub removed_words: usize,
     /// Compose Using is other than both lists: not written, so the package composes with both.
     pub compose_using: bool,
+    /// Hyperlinks on the endnote frame's text with some part outside the endnotes' own text (on the heading, a
+    /// number or separator, between endnotes): the endnote story is written from the endnotes, so that part isn't
+    /// written. A link wholly in one endnote's text is written there and not counted.
+    pub endnote_frame_links: usize,
 }
 
 impl Unwritten {
@@ -109,10 +114,76 @@ impl Unwritten {
     }
 }
 
+/// Whether story `s`'s endnotes go out as IDML endnotes, their text in the endnote story: `s` is a story of the
+/// document (not a table cell's or a footnote's text) other than the endnote story, and the endnote story is there.
+/// Otherwise each reference keeps its number as text and the endnote's text isn't written. The export and
+/// [`unwritten`] both go by this, so what is counted lost is what isn't written.
+pub(crate) fn endnotes_written(d: &designcraft_doc::Document, s: &designcraft_doc::Story) -> bool {
+    let Some(esid) = d.endnote_story else { return false };
+    s.id != esid && d.stories.contains_key(&esid) && d.stories.get(&s.id).is_some_and(|top| std::ptr::eq(top.as_ref(), s))
+}
+
+/// The endnotes in `s`'s footnotes and table cells, and in theirs: never written as IDML endnotes.
+fn nested_endnotes(s: &designcraft_doc::Story) -> usize {
+    let in_notes = s.notes.iter().map(|n| n.text.endnotes.len().saturating_add(nested_endnotes(&n.text)));
+    let in_cells = s.tables.values().flat_map(|t| t.cells.iter()).map(|c| c.text.endnotes.len().saturating_add(nested_endnotes(&c.text)));
+    in_notes.chain(in_cells).fold(0, usize::saturating_add)
+}
+
+/// A hyperlink on the endnote frame's text, mapped onto the endnotes: by endnote (its story and id), the links (index in
+/// `Document::hyperlinks`) with the range of that endnote's text each covers.
+pub(crate) type EndnoteFrameLinks = std::collections::HashMap<(designcraft_doc::StoryId, u64), Vec<(usize, std::ops::Range<usize>)>>;
+
+/// The hyperlinks on the endnote frame's text, as ranges of the endnotes' text they cover (written there, inside each
+/// endnote's range), and how many have a part that isn't written: outside the endnotes' text, in an endnote that
+/// isn't written ([`endnotes_written`]), or on a frame that doesn't show the endnotes as they are.
+pub(crate) fn endnote_frame_links(d: &designcraft_doc::Document) -> (EndnoteFrameLinks, usize) {
+    let mut mapped = EndnoteFrameLinks::new();
+    let Some(esid) = d.endnote_story else { return (mapped, 0) };
+    let Some(frame) = d.stories.get(&esid) else { return (mapped, 0) };
+    let links: Vec<(usize, std::ops::Range<usize>)> = d
+        .hyperlinks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| match &h.source {
+            designcraft_doc::HyperlinkSource::Text { story, start, end } if *story == esid && start < end => Some((i, *start..*end)),
+            _ => None,
+        })
+        .collect();
+    if links.is_empty() {
+        return (mapped, 0);
+    }
+    let (listed, spans) = d.endnote_text_spans(esid);
+    if listed.text != frame.text {
+        return (mapped, links.len());
+    }
+    let written: Vec<_> = spans.iter().filter(|(sid, ..)| d.stories.get(sid).is_some_and(|st| endnotes_written(d, st))).collect();
+    let mut partly = 0usize;
+    for (i, link) in links {
+        let mut covered = 0;
+        for (sid, id, span) in &written {
+            let (a, b) = (link.start.max(span.start), link.end.min(span.end));
+            if a < b {
+                covered += b - a;
+                mapped.entry((*sid, *id)).or_default().push((i, a - span.start..b - span.start));
+            }
+        }
+        if covered < link.len() {
+            partly += 1;
+        }
+    }
+    (mapped, partly)
+}
+
+/// The highest number IDML's `StartEndnoteNumberAt` takes (its lowest is 1).
+pub(crate) const MAX_ENDNOTE_START: u32 = 100_000;
+
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count; the
 /// tables include those nested in cells and footnotes. Hyphenation exceptions, colour profiles,
 /// stored output settings, ink settings, removed words and Compose Using belong to the document.
+/// Endnotes are lost where [`endnotes_written`] says they aren't written, and in footnotes and
+/// table cells.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     let document_default = || {
         d.placed_items()
@@ -130,11 +201,12 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
         ink_settings: unwritten_ink_settings(d),
         removed_words: d.removed_words.len(),
         compose_using: !d.settings.compose_using.is_both(),
+        endnote_frame_links: endnote_frame_links(d).1,
         ..Unwritten::default()
     };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
-        endnotes: u.endnotes.saturating_add(st.endnotes.len()),
+        endnotes: u.endnotes.saturating_add(if endnotes_written(d, st) { 0 } else { st.endnotes.len() }).saturating_add(nested_endnotes(st)),
         broken_cell_links: u.broken_cell_links.saturating_add(broken_cell_links(&d.styles, st)),
         ..u
     })

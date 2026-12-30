@@ -63,6 +63,10 @@ impl<'a> Ex<'a> {
         root.push(crate::xml::from_craft(craft_idml::designmap_include("Styles", "Resources/Styles.xml")));
         root.push(crate::xml::from_craft(craft_idml::model::NumberingListValues::default_list().to_el()));
         root.push(crate::xml::from_craft(craft_idml::designmap_include("Preferences", "Resources/Preferences.xml")));
+        // Endnote Options are in the preferences' group, before the text variables, layers and spreads.
+        if d.endnote_story.is_some() {
+            root.push(self.endnote_option_el());
+        }
         for c in &d.conditions {
             let self_id = Some(condition_self(&c.name));
             root.push(crate::xml::from_craft(
