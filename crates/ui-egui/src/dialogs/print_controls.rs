@@ -686,9 +686,12 @@ mod scheduler_tests {
                     request.extend_from_slice(&part[..read]);
                 }
                 if let Some(status) = status {
+                    let sent = request.windows(4).position(|end| end == b"\r\n\r\n").unwrap() + 4;
                     let mut body = vec![1, 1];
                     body.extend(status.to_be_bytes());
-                    body.extend([0, 0, 0, 1, 1]);
+                    // The number of the request, and the group of the reply's own attributes.
+                    body.extend(&request[sent + 4..sent + 8]);
+                    body.push(1);
                     for (tag, name, value) in [(0x47, "attributes-charset", "utf-8"), (0x48, "attributes-natural-language", "en")] {
                         body.push(tag);
                         for text in [name, value] {
