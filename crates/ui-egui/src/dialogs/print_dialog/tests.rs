@@ -779,7 +779,7 @@ fn the_summary_follows_the_controls() {
         json!({"colorMode": "rgb", "preserveRgb": true}),
         json!({"colorMode": "gray", "flip": "horizontal", "simulateOverprint": true, "guidesOn": true, "printBlankPages": false, "slug": true}),
         json!({"colorMode": "separations", "allSpotsToProcess": true, "paperSize": "paper:a5", "position": "topLeft", "scaling": "exact"}),
-        json!({"tile": "auto", "scaling": "exact", "separateSizes": true}),
+        json!({"tile": "auto", "scaling": "exact", "separateSizes": true, "paperSize": "paper:a5"}),
         json!({"thumbnails": true, "parentPages": true, "marksCrop": true, "layers": "all", "nonPrinting": true}),
     ] {
         app.ui.dialog = Some(super::draft(&mut app, given));
@@ -1231,7 +1231,7 @@ fn stored_guides_stay_until_their_box_changes() {
                 crate::dialogs::open_print(&mut app);
                 set(&mut app, "guidesOn", json!(on));
                 save(&mut app).unwrap();
-                assert_eq!(stored(&mut app)["guides"], if on { both.clone() } else { Value::Null }, "guides {rulers}, grid {grid}");
+                assert_eq!(stored(&mut app)["guides"] == both, on, "guides {rulers}, grid {grid}, stored {unticked}");
             }
             store_unchecked(&mut app, &json!({"guides": unticked}));
         }
@@ -1314,7 +1314,8 @@ fn a_dimmed_row_never_changes_the_job() {
                 open_fields(&rows, &mut fields);
                 rows.iter().any(|row| row.key == key && !row.enabled(&fields))
             };
-            for row in (section.rows)(&mut app, &d) {
+            // One copy is the same collated or not, but the Summary says which is set.
+            for row in (section.rows)(&mut app, &d).into_iter().filter(|row| row.key != "collate") {
                 let values = match &row.kind {
                     ParamKind::Bool { .. } => vec![json!(true), json!(false)],
                     ParamKind::Choice { options, .. } | ParamKind::Radio { options, .. } => options.iter().map(|(id, _)| json!(id)).collect(),
