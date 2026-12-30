@@ -380,12 +380,15 @@ impl craft_behavior::ItemSource<usize> for Rows {
     }
 }
 
+/// The key of the list's row.
+pub(super) const INKS: &str = "inks";
+
 /// The draft field with the selected row of the list.
 const SELECTED: &str = "inkSelected";
 
 fn inks_row(lang: &str, d: &Dialog) -> Param {
     let (lang, list, proof) = (lang.to_owned(), list(d), proof(d));
-    Param::custom("inks", tr(&lang, "Inks").to_owned(), move |ui, fields, context| {
+    Param::custom(INKS, tr(&lang, "Inks").to_owned(), move |ui, fields, context| {
         let mut own = match fields.get("inks") {
             Some(FieldValue::Json(inks)) => entries(Some(inks)),
             _ => Vec::new(),

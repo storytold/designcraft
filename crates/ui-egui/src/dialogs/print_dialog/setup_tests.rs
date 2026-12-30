@@ -80,18 +80,26 @@ fn fit_tiles_and_thumbnails_exclude_each_other() {
     assert_eq!(params(&h)["scaling"], "exact");
 }
 
-/// What turns tiles off and the orientation back in `file.print` does it in the dialog; the two controls that stand for `tile`
-/// can't be set beside it.
+/// False and no text turn tiles off and give the orientation back, also where the job is confirmed before the dialog is shown
+/// again; the two controls that stand for `tile` can't be set beside it.
 #[test]
 fn off_is_off_however_it_is_given() {
     for off in [json!(false), json!("")] {
         let mut h = open(1);
         set(&mut h, "tile", off.clone());
-        set(&mut h, "orientation", off);
+        set(&mut h, "orientation", off.clone());
         let p = params(&h);
         assert!(p["tile"].is_null() && refusal(kit::draft(&h)).is_none(), "{p}");
         assert_eq!((kit::draft(&h).s("tile"), kit::draft(&h).s("orientation")), ("off".to_owned(), "auto".to_owned()));
         assert!(!kit::draft(&h).b("tiled"));
+        // Refused for something else, so that no job goes to a printer.
+        let draft = h.state_mut().ui.dialog.as_mut().unwrap();
+        for (key, value) in [("tile", off.clone()), ("orientation", off.clone()), ("marksCrop", json!(true)), ("marksOffset", json!("far"))] {
+            draft.set_field(key, value);
+        }
+        assert!(crate::dialogs::confirm(h.state_mut()).is_err());
+        let confirmed = params(&h);
+        assert_eq!((&confirmed["tile"], &confirmed["orientation"]), (&p["tile"], &p["orientation"]), "given as {off}");
     }
     assert!(super::field_refusal("print", ["tiled"]).is_some() && super::field_refusal("print", ["tile"]).is_none());
 }

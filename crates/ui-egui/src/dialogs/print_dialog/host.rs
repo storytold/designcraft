@@ -168,8 +168,13 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         host.focus_refused = 0;
     }
     let refused = refused_row(&d, &sections, current.id).filter(|_| !status.is_empty()).map(|key| (key, Label::from(status.clone())));
-    // A check box shows its reason only as a tooltip.
-    let says_why = |key: &str| sections.iter().flat_map(|(_, rows)| rows).any(|row| row.key == key && !matches!(row.kind, ParamKind::Bool { .. }));
+    // A check box shows its reason only as a tooltip, and the ink list, which spans the form, not at all.
+    let says_why = |key: &str| {
+        sections
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .any(|row| row.key == key && key != separations::INKS && !matches!(row.kind, ParamKind::Bool { .. }))
+    };
     let header = header_rows(app, &d, &status, refused.as_ref().is_some_and(|(key, _)| says_why(key)));
     host.preview.update_in(app, ctx, &mut d);
 
@@ -206,9 +211,11 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         )
     });
     let done = shown.inner;
+    // The preview takes the window's height in the next pass.
+    let resized = done.height.is_some_and(|now| height.is_none_or(|was| (now - was).abs() > 0.5));
     host.height = done.height;
     host.focus_refused = if done.focused { 0 } else { host.focus_refused.saturating_sub(1) };
-    if host.focus_refused > 0 {
+    if resized || host.focus_refused > 0 {
         ctx.request_repaint();
     }
     if done.answer == Some(Answer::Cancel) {
@@ -326,10 +333,12 @@ fn shown_error(lang: &str, why: &str) -> String {
     if why.is_empty() { String::new() } else { format!("{} {}", crate::i18n::tr(lang, "Error:"), crate::i18n::tr(lang, why)) }
 }
 
-/// `why` with the name a row has on the screen where the engine names the setting by its key in backquotes.
+/// `why` with the name a row has on the screen where it names the setting by the row's key in backquotes: the first it has in
+/// them, as a value may read like a key.
 fn in_row_names(why: String, sections: &[(String, Vec<Param>)]) -> String {
-    let rows = sections.iter().flat_map(|(_, rows)| rows).filter(|row| !row.label.as_str().is_empty());
-    rows.fold(why, |why, row| why.replace(&format!("`{}`", row.key), row.label.as_str().trim_end_matches(':')))
+    let mut rows = sections.iter().flat_map(|(_, rows)| rows).filter(|row| !row.label.as_str().is_empty());
+    let named = why.split('`').nth(1).and_then(|key| rows.find(|row| row.key == key));
+    named.map(|row| why.replacen(&format!("`{}`", row.key), row.label.as_str().trim_end_matches(':'), 1)).unwrap_or(why)
 }
 
 /// The action of a row that takes Enter for itself: Print, as its button does where it is enabled.

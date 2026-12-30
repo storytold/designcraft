@@ -2274,6 +2274,8 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         (json!({"colorMode": "cmyk", "printerProfile": "No such profile"}), "Printer Profile"),
         (json!({"colorMode": "separations", "thumbnails": true}), "Thumbnails"),
         (json!({"colorMode": "separations", "asBitmap": true}), "Print as Bitmap"),
+        // No control of the ink list takes the keyboard.
+        (json!({"colorMode": "separations", "inks": [{"ink": "Cyan", "print": false}, {"ink": "Cyan", "print": true}]}), "Inks"),
     ] {
         let mut app = kit::app(3, false);
         app.ui.dialog = Some(super::draft(&mut app, fields.clone()));
@@ -2284,11 +2286,11 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         assert!(!why.is_empty(), "{fields}");
         let focused = h.query_all(egui_kittest::kittest::By::new()).find(|node| node.accesskit_node().is_focused());
         let name = focused.map(|node| node.accesskit_node().label().unwrap_or_default());
-        if !name.as_ref().is_some_and(|name| name.contains(label)) {
+        if label != "Inks" && !name.as_ref().is_some_and(|name| name.contains(label)) {
             missed.push(format!("{fields}: {name:?} has the keyboard, not {label}: {why}"));
         }
         // On the screen, not only for a screen reader.
-        let named = ["thumbnails", "asBitmap"].iter().fold(why.clone(), |why, key| why.replace(&format!("`{key}`"), label));
+        let named = ["thumbnails", "asBitmap", "inks"].iter().fold(why.clone(), |why, key| why.replace(&format!("`{key}`"), label));
         let shown = h.query_all_by_label_contains(&named).next().is_some() || h.query_all_by_value(&named).next().is_some();
         assert!(shown, "{fields}: {named}");
     }

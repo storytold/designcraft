@@ -113,7 +113,7 @@ pub(super) fn settle(d: &mut Dialog) {
         d.fields.insert("paperSize".into(), json!(format!("{PRINTERS}{key}")));
     }
     d.fields.remove("media");
-    // In `file.print` these turn the setting off too.
+    // The control channel may give what isn't set as false or as no text.
     for (key, off) in [("tile", "off"), ("orientation", "auto")] {
         if d.fields.get(key).is_some_and(|value| *value == json!(false) || *value == json!("")) {
             d.fields.insert(key.into(), json!(off));

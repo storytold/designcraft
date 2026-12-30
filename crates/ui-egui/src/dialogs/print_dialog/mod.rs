@@ -522,6 +522,7 @@ pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Strin
         return refuse(app, d, None, why);
     }
     // The control channel may have changed the draft since it was last shown.
+    setup::settle(&mut d);
     separations::settle(app, &mut d);
     if let Some((spec, why)) = refusal(&d) {
         return refuse(app, d, Some(spec), why);
