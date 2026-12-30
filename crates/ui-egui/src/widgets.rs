@@ -210,6 +210,7 @@ impl<'a> NumField<'a> {
         let up = Rect::from_min_max(seg.min, pos2(seg.max.x, seg.center().y));
         let down = Rect::from_min_max(pos2(seg.min.x, seg.center().y), seg.max);
         for (r, dir) in [(up, 1.0), (down, -1.0)] {
+            let step_name = crate::framework_host::step_name(ui, dir > 0.0, name);
             let resp = ui.interact(r, key.with(("spin", dir as i32)), if enabled { Sense::click() } else { Sense::hover() });
             if resp.hovered() && enabled {
                 ui.painter().rect_filled(r.shrink(1.0), 0.0, t.hover);
@@ -222,9 +223,7 @@ impl<'a> NumField<'a> {
                 .line_segment([pos2(c.x, c.y + b), pos2(c.x + 4.0, c.y + a * 0.6)], Stroke::new(1.0, if enabled { t.icon } else { t.text_disabled }));
             // The two spinner halves are real inputs: name them for screen readers and strict
             // accessibility checks, which would otherwise see unnamed clickable nodes.
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{} {}", if dir > 0.0 { "Increase" } else { "Decrease" }, name))
-            });
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, step_name.as_str()));
             if resp.clicked() {
                 let mul = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
                 out = Some(clamp(self.value.unwrap_or(0.0) + dir * step * mul));

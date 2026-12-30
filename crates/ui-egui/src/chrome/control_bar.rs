@@ -9,6 +9,7 @@ mod table;
 /// Two-row context-sensitive Control panel.
 pub fn control_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
+    let lang = app.ui.language.clone();
     settle_table_choice(app);
     let mode = control_bar_mode(app);
     let in_table = table_context(app);
@@ -50,18 +51,19 @@ pub fn control_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
             let mut scroll_ui = ui.new_child(egui::UiBuilder::new().id_salt("control_bar_content").max_rect(scroll_rect));
             crate::widgets::overflow_scrolling(&mut scroll_ui);
             egui::ScrollArea::horizontal().id_salt("control_bar_scroll").auto_shrink([false, true]).show(&mut scroll_ui, |ui| {
-                ui.horizontal_top(|ui| match (mode, in_table) {
+                let controls = crate::framework_host::app_env(&lang, |ui| match (mode, in_table) {
                     (ControlBarMode::Page, _) => control_page(app, ui),
                     (ControlBarMode::Table, Some(at)) => control_table(app, ui, at),
                     (ControlBarMode::Text | ControlBarMode::Table, _) => control_text(app, ui, in_table),
                     (ControlBarMode::Object, _) => crate::object_control::show(app, ui),
                 });
+                ui.horizontal_top(controls);
             });
             if std::mem::take(&mut app.ui.control_bar_focus_pending) {
                 focus_first_control(&scroll_ui, scroll_rect, rtl);
             }
             if let Some(menu_rect) = menu_rect {
-                control_bar_menu(app, ui, menu_rect, mode, in_table);
+                crate::framework_host::in_app_env(ui, &lang, |ui| control_bar_menu(app, ui, menu_rect, mode, in_table));
             }
             if changed {
                 return_focus_if_gone(ui, full);

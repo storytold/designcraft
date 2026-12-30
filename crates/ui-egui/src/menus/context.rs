@@ -1,4 +1,4 @@
-use super::bar::{in_app_env, menu_bar_submenu, menu_column, row_label};
+use super::bar::{menu_bar_submenu, menu_column, row_label};
 use super::tree::{parse_entries, shared_menu_tree};
 use super::{DesignApp, Item};
 
@@ -176,7 +176,7 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
     // A text menu on a misspelled word opens with its suggestions (`spelling::context_section`).
     let spelling = if kind == ContextMenu::Text { super::spelling::current(app) } else { None };
     let shown: &DesignApp = app;
-    let picked = in_app_env(ui, &lang, |ui| {
+    let picked = crate::framework_host::in_app_env(ui, &lang, |ui| {
         Menu::new(row_label(label))
             .id(place.id)
             .opened_by(place.opener, Trigger::Manual)

@@ -360,8 +360,8 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         let source = PresetSource::new(rows, PresetFns::new(rows_of).can_rename(|_, key| changeable(key)).can_delete(|_, key| changeable(key)));
         // The area only gives the dialog a parent: the pattern mounts its own modal layer. Its id names the opening,
         // so each opening starts with a fresh list.
-        let area = egui::Area::new(egui::Id::unique("designcraft_presets_host").with(opening)).order(egui::Order::Foreground);
-        area.show(ctx, |ui| {
+        let area = egui::Id::unique("designcraft_presets_host").with(opening);
+        crate::framework_host::dialog_area(ctx, &lang, area, |ui| {
             if !enabled {
                 ui.disable();
             }
@@ -617,7 +617,7 @@ fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String
         [name] => tr("Delete {name}? This can't be undone. Export it first to keep a copy.").replace("{name}", name),
         _ => tr("Delete {n} presets? This can't be undone. Export them first to keep a copy.").replace("{n}", &names.len().to_string()),
     };
-    let shown = egui::Area::new(egui::Id::unique("designcraft_presets_delete").with(opening)).order(egui::Order::Foreground).show(ctx, |ui| {
+    let shown = crate::framework_host::dialog_area(ctx, lang, egui::Id::unique("designcraft_presets_delete").with(opening), |ui| {
         // The question is shown only while it asks: bound open, so a closed earlier question of this opening doesn't
         // keep a later one shut.
         FrameworkDialog::new(tr("Delete Presets"))

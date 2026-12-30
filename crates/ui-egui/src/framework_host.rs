@@ -83,3 +83,38 @@ pub(crate) fn words(lang: &str) -> Arc<Words> {
     cache.push((lang.to_owned(), words.clone()));
     words
 }
+
+/// Runs `body` with the framework's words and layout direction in the interface language `lang`. The dock gives its panels the
+/// same; what draws outside it (the menu bar, Quick Apply, a dialog in an `Area` of its own) starts from the root values, whose
+/// words are English, and has to come through here.
+pub(crate) fn in_app_env<R>(ui: &mut egui::Ui, lang: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    use craft_ui_widgets::runtime::env::{Direction, WordsOverride, with_env};
+    let direction = if crate::i18n::is_rtl(lang) { Direction::Rtl } else { Direction::Ltr };
+    let words = words(lang);
+    with_env(
+        ui,
+        |env| {
+            env.direction = Some(direction);
+            env.words = Some(WordsOverride::Replace(words));
+        },
+        body,
+    )
+}
+
+/// The name of the button that steps the field `label` up or down, in the words `ui` shows.
+pub(crate) fn step_name(ui: &egui::Ui, up: bool, label: &str) -> String {
+    use craft_ui_widgets::runtime::env::{Env, Word};
+    let english = if up { "Increase {field}" } else { "Decrease {field}" };
+    Env::of(ui).words.get(Word::plain(english)).replace("{field}", label)
+}
+
+/// [`in_app_env`] as the body of a panel or an area: `Panel::show(ui, app_env(lang, |ui| …))`.
+pub(crate) fn app_env<R>(lang: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> impl FnOnce(&mut egui::Ui) -> R {
+    move |ui| in_app_env(ui, lang, body)
+}
+
+/// The foreground area of a dialog: it only gives the dialog a parent `Ui`, in the app's words and direction (the dialog mounts
+/// a layer of its own).
+pub(crate) fn dialog_area<R>(ctx: &egui::Context, lang: &str, id: egui::Id, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    egui::Area::new(id).order(egui::Order::Foreground).show(ctx, app_env(lang, body))
+}

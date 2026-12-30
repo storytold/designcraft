@@ -136,7 +136,7 @@ mod framework {
         let tab = app.ui.about_tab;
         let mut next_tab = tab;
         let own = crate::dialogs::framework::own_windows(app);
-        let shown = egui::Area::new(egui::Id::unique("about_framework_host")).order(egui::Order::Foreground).show(ctx, |ui| {
+        let shown = crate::framework_host::dialog_area(ctx, &lang, egui::Id::unique("about_framework_host"), |ui| {
             let dialog = FrameworkDialog::new(tr("About DesignCraft"))
                 .id_salt("about_dialog")
                 .opened(Bind::bound(&mut opened))

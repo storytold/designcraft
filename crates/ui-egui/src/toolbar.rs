@@ -273,7 +273,7 @@ mod framework {
                 // The frame is filled and edged, so its insets come off the room the rail's grid gets: add them back.
                 let frame_room = frame.total_margin().sum().x;
                 let width = grid(cols).width(cols as u16) + separator + frame_room;
-                egui::Panel::left("tools").exact_size(width).resizable(false).frame(frame).show(ui, |ui| {
+                let panel = crate::framework_host::app_env(&lang, |ui| {
                     Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                         let icon = if cols == 1 { "double-chevron-right" } else { "double-chevron-left" };
                         let label = tr("Toggle double column");
@@ -310,6 +310,7 @@ mod framework {
                         }
                     }
                 });
+                egui::Panel::left("tools").exact_size(width).resizable(false).frame(frame).show(ui, panel);
             });
         });
     }

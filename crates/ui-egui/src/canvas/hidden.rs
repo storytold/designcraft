@@ -856,7 +856,8 @@ pub(crate) fn show_alert(app: &mut DesignApp, ctx: &egui::Context) {
     let mut picked: Option<Option<Reveal>> = None;
     let mut focused = alert.focused;
     let area = egui::Id::unique("designcraft_hidden_spread_alert").with(alert.serial);
-    let shown = egui::Area::new(area).order(egui::Order::Foreground).show(ctx, |ui| {
+    let lang = app.ui.language.clone();
+    let shown = crate::framework_host::dialog_area(ctx, &lang, area, |ui| {
         // The buttons stand in the footer's own content, not as its `buttons`: their order is the Tab order asked for on
         // every platform, and Cancel is the default although it is the last.
         Dialog::new(title.clone())

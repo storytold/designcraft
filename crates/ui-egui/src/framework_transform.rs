@@ -387,7 +387,7 @@ fn step_halves(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &str, step: f64
     let mut by = None;
     for (up, half) in [(true, Rect::from_min_max(at.min, egui::pos2(at.max.x, mid))), (false, Rect::from_min_max(egui::pos2(at.min.x, mid), at.max))]
     {
-        let name = format!("{} {label}", if up { "Increase" } else { "Decrease" });
+        let name = crate::framework_host::step_name(ui, up, label);
         let glyph = StepChevron(up);
         let clicked = IconButton::new(IconSpec::glyph(&glyph))
             .id(id.with(("step", up)))
