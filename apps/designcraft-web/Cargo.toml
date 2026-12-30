@@ -16,12 +16,16 @@ path = "src/main.rs"
 
 [dependencies]
 designcraft-engine = { workspace = true }
+designcraft-fonts = { workspace = true }
 designcraft-format = { workspace = true }
 form_urlencoded = "1.2"
 designcraft-ui-egui = { workspace = true }
 egui = { workspace = true }
 log = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+designcraft-fonts = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `wgpu` pulls egui-wgpu's defaults: WebGPU plus the WebGL2 fallback.

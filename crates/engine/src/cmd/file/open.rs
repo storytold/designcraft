@@ -110,6 +110,9 @@ enum ReadContent {
     Native { doc: Box<Document>, warnings: Vec<String>, links: crate::cmd::native_links::Opened },
     /// An IDML or InDesign file's bytes, imported when installed.
     Interchange(Vec<u8>),
+    /// A zipped package's bytes: its document, with the fonts of the Document Fonts folder beside
+    /// it, opened when installed.
+    ZippedPackage(Vec<u8>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -134,6 +137,9 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
     // The content decides first: a file's extension may be missing or wrong. The extension
     // then routes files whose content isn't recognised to the reader that explains why.
     let disk_version = crate::disk_version::DiskVersion::read(path, &bytes)?;
+    if super::package::is_zipped_package(&bytes) {
+        return Ok(ReadDocument { path: path.to_string(), disk_version, content: ReadContent::ZippedPackage(bytes) });
+    }
     let format = craft_file_formats::detect(path, &bytes);
     let native =
         matches!(craft_file_formats::detect("", &bytes), Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::DesignCraftJson));
@@ -170,6 +176,7 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
     let ReadDocument { path, disk_version, content } = read;
     let mut r = match content {
         ReadContent::Interchange(bytes) => crate::cmd::interchange::open_idml_file(s, bytes, &path)?,
+        ReadContent::ZippedPackage(bytes) => super::package::open_zipped_package(s, &bytes)?,
         ReadContent::Native { doc, mut warnings, links } => {
             let mut d = *doc;
             let (fonts, faces, font_warnings) = load_document_fonts(&mut d, &path);

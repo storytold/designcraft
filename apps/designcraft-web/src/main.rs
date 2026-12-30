@@ -31,6 +31,10 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod browser_policy;
 
+// `add_font`, exported to the hosting page.
+#[cfg(any(target_arch = "wasm32", test))]
+mod host;
+
 #[cfg(target_arch = "wasm32")]
 mod web;
 

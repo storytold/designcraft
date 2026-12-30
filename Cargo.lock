@@ -3104,6 +3104,7 @@ version = "0.23.0"
 dependencies = [
  "craft-host",
  "designcraft-engine",
+ "designcraft-fonts",
  "designcraft-format",
  "designcraft-ui-egui",
  "eframe",
