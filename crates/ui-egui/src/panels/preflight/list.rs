@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Selection, SelectionChange};
 use craft_theme::variant::Tone;
@@ -17,6 +17,8 @@ use craft_ui_widgets::primitives::IconSpec;
 use craft_ui_widgets::runtime::env::Message;
 use craft_ui_widgets::style::TypeRole;
 use craft_ui_widgets::text::{SelectableText, TextField};
+use designcraft_compose::Cache;
+use designcraft_doc::Document;
 use designcraft_engine::cmd::preflight::info::{grouped, info_of, label_of};
 use designcraft_engine::cmd::preflight::{Issue, Places, Scope, check_active, counts, in_open_book, pages, resolved};
 use designcraft_engine::preflight_profile::PreflightProfile;
@@ -225,7 +227,9 @@ struct PageRange {
 #[derive(Clone, Debug)]
 struct CheckedNow {
     doc: DocKey,
-    revision: u64,
+    /// The state of the document it saw, with its compositions. A selection makes a new revision of the same state.
+    state: Weak<Document>,
+    cache: Weak<Cache>,
     /// Its place among the checks ([`crate::preflight_worker::next_check`]).
     nth: u64,
     rules: Rules,
@@ -330,8 +334,9 @@ pub(crate) fn check_now(app: &mut DesignApp) -> Result<serde_json::Value, String
     // The clock part of 2026-12-20T14:03:05Z.
     let time = time.as_deref().and_then(|t| t.split_once('T')?.1.get(..5).map(|t| format!("{t} UTC"))).unwrap_or_default();
     let live = crate::preflight_worker::live(app);
-    let revision = app.session.active().map_or(0, |st| st.revision);
-    app.ui.preflight_list.now = Some(CheckedNow { doc, revision, nth, rules: rules(app), live, issues: Arc::new(issues), time });
+    let state = app.session.active().map_or_else(Weak::new, |st| Arc::downgrade(&st.doc));
+    let cache = Arc::downgrade(&app.session.cache);
+    app.ui.preflight_list.now = Some(CheckedNow { doc, state, cache, nth, rules: rules(app), live, issues: Arc::new(issues), time });
     Ok(json!({"errors": errors, "warnings": warnings}))
 }
 
@@ -408,8 +413,9 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
 fn holds(app: &DesignApp, now: &CheckedNow) -> bool {
     let live = crate::preflight_worker::live(app);
     let same = Some(now.doc) == doc_key(app) && now.live == live && now.rules == rules(app);
-    let revision = app.session.active().map(|st| st.revision);
-    same && (!live || (Some(now.revision) == revision && !crate::preflight_worker::found_others_since(app, now.nth, &now.issues)))
+    let seen = now.state.upgrade().zip(app.session.active()).is_some_and(|(seen, st)| Arc::ptr_eq(&seen, &st.doc))
+        && Weak::ptr_eq(&now.cache, &Arc::downgrade(&app.session.cache));
+    same && (!live || (seen && !crate::preflight_worker::found_others_since(app, now.nth, &now.issues)))
 }
 
 /// What File › Preflight… found in the active document, every rule of its profile included, while it stands.

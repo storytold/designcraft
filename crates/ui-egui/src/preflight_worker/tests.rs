@@ -680,7 +680,8 @@ fn an_error_rule_that_is_not_checked_live_is_named_before_output() {
 }
 
 /// What File › Preflight… found stands while the worker finds the same, whose checks leave out the rules that aren't live,
-/// and gives way to what a later check finds, in the panel and before output. A check from before it changes nothing.
+/// and gives way to what a later check finds, in the panel and before output. A check from before it and a selection change
+/// nothing.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_manual_check_gives_way_to_what_a_later_check_finds() {
@@ -692,7 +693,7 @@ fn a_manual_check_gives_way_to_what_a_later_check_finds() {
     let (mut app, _) = overset_app();
     app.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
     let inked = app.run("frame.create", json!({"rect": [72, 300, 172, 400]})).unwrap()["id"].clone();
-    app.run("object.fill", json!({"swatch": "[Registration]", "ids": [inked]})).unwrap();
+    app.run("object.fill", json!({"swatch": "[Registration]", "ids": [inked.clone()]})).unwrap();
     app.run("preset.save", json!({"kind": "preflight", "name": "Ink", "settings": {"color": {"inkLimit": {"on": true}}}})).unwrap();
     app.run("preflight.options", json!({"workingProfile": "Ink", "checkBeforeOutput": true})).unwrap();
     let ctx = crate::test_window::context();
@@ -707,6 +708,10 @@ fn a_manual_check_gives_way_to_what_a_later_check_finds() {
     done.send(super::Found { of: before.of, nth: before.nth, issues: Arc::new(vec![]), took: std::time::Duration::ZERO, asked_at: 0.0 }).unwrap();
     super::issues_at(&mut app, &ctx, 20.0);
     assert_eq!(kinds(&app).as_ref(), Some(&found), "an earlier check");
+    let revision = app.session.active().unwrap().revision;
+    app.run("selection.set", json!({"ids": [inked]})).unwrap();
+    assert_ne!(app.session.active().unwrap().revision, revision);
+    assert_eq!(kinds(&app).as_ref(), Some(&found), "a selection");
     for (now, gone) in [(30.0, false), (40.0, true)] {
         if gone {
             std::fs::remove_file(&image).unwrap();
