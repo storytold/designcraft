@@ -33,6 +33,12 @@ pub struct Scope {
     pub pasteboard: bool,
 }
 
+impl Default for Scope {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 impl Scope {
     /// Every object.
     pub const ALL: Scope = Scope { layers: Layers::All, non_printing: true, pasteboard: true };

@@ -285,7 +285,7 @@ const PAINTS: &[(&str, &str, fn(&mut Paint))] = &[
         story.format_chars(0..1, |run| run.over.fill = Some(swatch.clone()));
     }),
     ("ruby in the colour of text at 0%", "ruby color", |p| {
-        p.chars(|c, s| (c.ruby, c.fill, c.fill_tint, c.ruby_fill_tint) = (Some("ruby".into()), Some(s.into()), Some(0.0), Some(1.0)));
+        p.chars(|c, s| (c.ruby, c.fill, c.fill_tint, c.ruby_fill_tint) = (Some("ruby".into()), Some(s.into()), Some(0.0), Some(Some(1.0))));
     }),
     ("footnote text", "text color", |p| {
         let swatch = p.swatch.clone();

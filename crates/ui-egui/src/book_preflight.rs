@@ -62,7 +62,7 @@ pub(crate) struct State {
 }
 
 /// The open book's file and documents: indices given for it hold while this is the same.
-fn held_book(app: &DesignApp) -> Value {
+pub(crate) fn held_book(app: &DesignApp) -> Value {
     app.session.book.as_ref().map_or(Value::Null, |b| json!({"path": b.path, "documents": b.documents}))
 }
 

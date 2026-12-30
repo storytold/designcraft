@@ -31,8 +31,6 @@ pub(crate) use document::{PAGE_PRESETS, preset_name};
 use document::{document_sections, page_sections};
 pub use flex::flex_panel;
 use flex::flex_properties;
-#[cfg(test)]
-pub(crate) use links::preflight_go_to;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use links::relink_to_folder;
 pub(crate) use links::{edited_linked_stories, run_update_links};
