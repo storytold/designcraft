@@ -386,3 +386,50 @@ fn edited_files_that_changed_together_update_in_one_step() {
     assert_eq!(refresh_edited(&mut app), 2);
     assert_eq!(app.session.doc().unwrap().history.undo.len(), undo + 1, "one undo step");
 }
+
+/// A saved file that can't be read is tried once, not on every look, and doesn't hold back the
+/// others; its next save is tried again.
+#[test]
+fn a_file_that_fails_to_update_waits_for_its_next_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (dir.path().join("first.png"), dir.path().join("second.png"));
+    std::fs::write(&first, png(4)).unwrap();
+    std::fs::write(&second, png(5)).unwrap();
+    let (mut app, _) = app();
+    let a = app.run("file.place", json!({"path": first.to_string_lossy(), "x": 10, "y": 10})).unwrap()["id"].as_u64().unwrap();
+    select(&mut app, &[]);
+    let b = app.run("file.place", json!({"path": second.to_string_lossy(), "x": 200, "y": 10})).unwrap()["id"].as_u64().unwrap();
+    select(&mut app, &[a, b]);
+    app.run(EDIT_ORIGINAL, json!({})).unwrap();
+
+    std::fs::write(&first, b"half-written").unwrap();
+    std::fs::write(&second, png(10)).unwrap();
+    assert_eq!(refresh_edited(&mut app), 1, "the good file updates");
+    let failed = |app: &DesignApp| app.edit_original.edited.iter().filter(|e| e.failed.is_some()).count();
+    assert_eq!(failed(&app), 1);
+    let undo = app.session.doc().unwrap().history.undo.len();
+    assert_eq!(refresh_edited(&mut app), 0, "the bad one is left alone until it changes");
+    assert_eq!(app.session.doc().unwrap().history.undo.len(), undo);
+
+    std::fs::write(&first, png(12)).unwrap();
+    assert_eq!(refresh_edited(&mut app), 1);
+    assert_eq!(failed(&app), 0);
+}
+
+/// Starting an opener returns at once, and one that soon gives up is heard about afterwards.
+#[cfg(unix)]
+#[test]
+fn an_opener_is_waited_for_off_the_calling_thread() {
+    let (tell, told) = std::sync::mpsc::channel();
+    let mut slow = std::process::Command::new("/bin/sh");
+    slow.args(["-c", "read _ < \"$0\"; exit 3"]);
+    // The opener blocks on a pipe until this thread writes to it, so `launch` can't have waited for it.
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success());
+    slow.arg(&gate);
+    launch(slow, move |status| tell.send(status.code()).unwrap()).unwrap();
+    std::fs::write(&gate, b"go\n").unwrap();
+    assert_eq!(told.recv_timeout(std::time::Duration::from_secs(20)).unwrap(), Some(3));
+    assert!(launch(std::process::Command::new("/no/such/opener"), |_| {}).is_err(), "one that can't start is an error");
+}

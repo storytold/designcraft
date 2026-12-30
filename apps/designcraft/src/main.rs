@@ -300,7 +300,17 @@ fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
         })),
         clipboard_objects: Some(Box::new(move |mimes, wait| clip.objects(mimes, wait))),
         // Edit › Edit Original and Edit With.
-        launch: Some(Box::new(designcraft_ui_egui::edit_original::system_launch)),
+        // An opener that gives up after the command returned goes to the status line.
+        launch: Some(Box::new({
+            let (ctx, failures) = (ctx.clone(), failures.clone());
+            move |path: &std::path::Path, app: Option<&std::path::Path>| {
+                let (ctx, failures, file) = (ctx.clone(), failures.clone(), path.display().to_string());
+                designcraft_ui_egui::edit_original::system_launch(path, app, move |detail| {
+                    failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!("couldn't open {file}: {detail}"));
+                    ctx.request_repaint();
+                })
+            }
+        })),
         #[cfg(target_os = "macos")]
         applications: Some(Box::new(open_with::applications)),
         // Links › Reveal in Finder (Explorer, the file manager).

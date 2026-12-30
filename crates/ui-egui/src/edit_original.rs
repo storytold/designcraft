@@ -56,6 +56,8 @@ struct Edited {
     asset: u64,
     path: PathBuf,
     stamp: Option<Stamp>,
+    /// The stamp an update failed at: the file isn't read again until it changes once more.
+    failed: Option<Stamp>,
 }
 
 /// A file's size and modification time.
@@ -288,7 +290,7 @@ fn remember(app: &mut DesignApp, files: &[designcraft_engine::cmd::LinkOriginal]
     let Some(doc) = app.session.active().map(|d| d.uid) else { return };
     for f in files {
         let stamp = stamp(&f.path);
-        let e = Edited { doc, asset: f.asset.0, path: f.path.clone(), stamp };
+        let e = Edited { doc, asset: f.asset.0, path: f.path.clone(), stamp, failed: None };
         match app.edit_original.edited.iter_mut().find(|x| x.doc == doc && x.asset == f.asset.0) {
             Some(x) => *x = e,
             None => app.edit_original.edited.push(e),
@@ -325,7 +327,7 @@ pub(crate) fn refresh_edited(app: &mut DesignApp) -> u64 {
     let mut changed: Vec<(u64, Option<Stamp>)> = Vec::new();
     for e in edited.iter_mut().filter(|e| e.doc == active) {
         let now = stamp(&e.path);
-        if now.is_none() || now == e.stamp {
+        if now.is_none() || now == e.stamp || now == e.failed {
             continue;
         }
         // Relinked since it was opened: the file edited is no longer this graphic's, and
@@ -338,22 +340,34 @@ pub(crate) fn refresh_edited(app: &mut DesignApp) -> u64 {
         changed.push((e.asset, now));
     }
     edited.retain(|e| !e.path.as_os_str().is_empty());
-    // Every file changed since the last look, updated in one undo step.
+    // Every file changed since the last look, updated in one undo step. One that can't be read fails them all, so then
+    // each is updated on its own: the rest still update, and only the bad one waits for its next change.
     let mut updated = 0;
-    if !changed.is_empty() {
-        let assets: Vec<u64> = changed.iter().map(|(asset, _)| *asset).collect();
-        match app.run("links.update", json!({ "assets": assets })) {
-            Ok(r) => {
-                updated = r["updated"].as_u64().unwrap_or(0);
-                // Only an update that went through takes the new stamp: a failed one is tried
-                // again on the next look.
-                for e in edited.iter_mut().filter(|e| e.doc == active) {
-                    if let Some((_, now)) = changed.iter().find(|(asset, _)| *asset == e.asset) {
-                        e.stamp = *now;
-                    }
+    let mut update = |app: &mut DesignApp, files: &[(u64, Option<Stamp>)]| -> Result<(), String> {
+        let assets: Vec<u64> = files.iter().map(|(asset, _)| *asset).collect();
+        let result = app.run("links.update", json!({ "assets": assets }));
+        if let Ok(r) = &result {
+            updated += r["updated"].as_u64().unwrap_or(0);
+        }
+        for e in edited.iter_mut().filter(|e| e.doc == active) {
+            if let Some((_, now)) = files.iter().find(|(asset, _)| *asset == e.asset) {
+                match &result {
+                    Ok(_) => (e.stamp, e.failed) = (*now, None),
+                    Err(_) => e.failed = *now,
                 }
             }
-            Err(err) => app.status(err),
+        }
+        result.map(|_| ())
+    };
+    if !changed.is_empty()
+        && let Err(err) = update(app, &changed)
+    {
+        let mut errors = vec![err];
+        if changed.len() > 1 {
+            errors = changed.iter().filter_map(|file| update(app, std::slice::from_ref(file)).err()).collect();
+        }
+        if let Some(err) = errors.into_iter().next() {
+            app.status(err);
         }
     }
     // Links opened meanwhile (from the update's status, never) come after the ones checked.
@@ -407,17 +421,30 @@ pub fn launch_command(file: &Path, app: Option<&Path>) -> Result<std::process::C
     }
 }
 
-/// How long [`system_launch`] looks for the opener to fail: `open` and `xdg-open` that can't
-/// find an application give up within it. An opener still running after it is left to run.
+/// How long [`system_launch`] takes an opener that fails to mean the file didn't open: `open` and `xdg-open` that can't
+/// find an application give up within it. A failure after it is the editor's own, once it has run.
 #[cfg(not(target_arch = "wasm32"))]
-const OPENER_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
+const OPENER_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Opens `file` in `app`, or in its default application: the desktop host's
-/// [`crate::Services::launch`]. An opener that fails at once (no application takes the file, a
-/// missing application) is reported; one that is still running after [`OPENER_GRACE`] is waited
-/// for off the UI thread. The errors are the detail the caller puts after "couldn't open …".
+/// Opens `file` in `app`, or in its default application: the desktop host's [`crate::Services::launch`]. The opener is
+/// started here, so one that can't start (a missing application) is an error, and waited for on its own thread, so the
+/// frame never waits. When it soon gives up there (no application takes the file), `on_failure` gets the detail
+/// instead. The errors are the detail the caller puts after "couldn't open …".
 #[cfg(not(target_arch = "wasm32"))]
-pub fn system_launch(file: &Path, app: Option<&Path>) -> Result<(), String> {
+pub fn system_launch(file: &Path, app: Option<&Path>, on_failure: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
+    // Explorer's exit status says nothing about success.
+    let judged = !cfg!(target_os = "windows") || app.is_some();
+    launch(launch_command(file, app)?, move |status| {
+        if judged && !status.success() {
+            on_failure(format!("the opener exited with {status}"));
+        }
+    })
+}
+
+/// Starts `command` and waits for it on its own thread; `ended` gets the status of one that ends within
+/// [`OPENER_GRACE`].
+#[cfg(not(target_arch = "wasm32"))]
+fn launch(mut command: std::process::Command, ended: impl FnOnce(std::process::ExitStatus) + Send + 'static) -> Result<(), String> {
     use std::process::Stdio;
     // The thread that reaps the opener starts first, so a thread that can't start is an error
     // before anything has been launched, and no child is left without one to wait for it.
@@ -425,22 +452,16 @@ pub fn system_launch(file: &Path, app: Option<&Path>) -> Result<(), String> {
     std::thread::Builder::new()
         .name("edit-original".into())
         .spawn(move || {
-            if let Ok(mut child) = from_launch.recv() {
-                let _ = child.wait();
+            let Ok(mut child) = from_launch.recv() else { return };
+            let start = std::time::Instant::now();
+            if let Ok(status) = child.wait()
+                && start.elapsed() < OPENER_GRACE
+            {
+                ended(status);
             }
         })
         .map_err(|e| e.to_string())?;
-    let mut child = launch_command(file, app)?.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            // Explorer's exit status says nothing about success.
-            Ok(Some(status)) if status.success() || (cfg!(target_os = "windows") && app.is_none()) => return Ok(()),
-            Ok(Some(status)) => return Err(format!("the opener exited with {status}")),
-            Ok(None) if start.elapsed() < OPENER_GRACE => std::thread::sleep(std::time::Duration::from_millis(10)),
-            _ => break,
-        }
-    }
+    let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let _ = to_reaper.send(child);
     Ok(())
 }
