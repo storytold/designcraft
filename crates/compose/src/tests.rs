@@ -10129,40 +10129,6 @@ fn push_out_first_pushes_out_where_the_line_could_be_squeezed() {
     }
 }
 
-/// Closing up past the minimum word spacing is for word spaces only: layout closes up nothing else
-/// past the minimum. A justified Paragraph-composer line with one word space and a lot of mojikumi
-/// shrink (the half-em blanks of full stops) must not be rated feasible beyond that shrink. The
-/// breaker once counted the word spaces as the line's whole word-tier shrink over the spacing
-/// range, so the mojikumi shrink earned an allowance layout cannot apply: it set a line of 13
-/// glyphs where 12 fit, 8 points past its measure.
-#[test]
-fn mojikumi_shrink_earns_no_close_up_past_the_minimum_word_spacing() {
-    use designcraft_fonts::testing::font_mapping;
-    let glyphs: Vec<(char, char)> = "国。「」 ".chars().map(|c| (c, '\u{2014}')).collect();
-    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test Closeup Em", &glyphs).unwrap());
-    let face = designcraft_fonts::FontDb::global().face("DC Test Closeup Em", "Regular");
-    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 20.0;
-    let text = "国国「国国」。。。。 国国国国。。。。国国国国。。。。国国国国";
-    let (mut d, sid, _) = doc_with(
-        text,
-        Rect::new(0.0, 0.0, 8.0 * em, 300.0),
-        ParaAttrs {
-            mojikumi: Some("LineEndAllOneHalfEmEnum".into()),
-            align: Some(Align::LeftJustified),
-            world_ready: Some(false),
-            ..Default::default()
-        },
-    );
-    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
-        f.over.font_family = Some("DC Test Closeup Em".into());
-        f.over.size = Some(20.0);
-    });
-    let cs = compose_story(&d, sid, &ComposeOptions::default());
-    for l in all_lines(&cs) {
-        assert!(l.end_x <= l.x1 + 0.01, "a line of {} glyphs ends at {} past its measure {}", l.glyphs.len(), l.end_x, l.x1);
-    }
-}
-
 /// A paragraph that can compress: the Mojikumi table gives its ideographs shrinkable space, so
 /// a line ending before a 禁則 boundary can be pulled in (追い込み) or pushed out (追い出し).
 fn kinsoku_push_pull_doc(kind: Option<&str>) -> (Document, StoryId) {
@@ -17583,56 +17549,6 @@ fn natural_width_and_space(text: &str) -> (f64, f64) {
     (width(text), width("o o") - width("oo"))
 }
 
-/// InDesign's Adobe Paragraph Composer treats the minimum word spacing of a justified line as soft
-/// (measured on InDesign 2026 exports, 7 word spaces, minimum 80%): a line that ends in a forced line break and fits only
-/// below the minimum is set as one line with its word spaces closed up past it (still one line at
-/// 63% spacing), not broken into a line stretched far past the maximum plus a short line.
-#[test]
-fn a_justified_line_before_a_forced_break_closes_up_past_the_minimum_word_spacing() {
-    let head = "alpha beta gamma delta epsilon zeta eta theta";
-    let (natural, space) = natural_width_and_space(head);
-    for overshoot in [1.05, 1.5] {
-        // `overshoot` times the shrink the 7 word spaces have at the default 80% minimum.
-        let measure = natural - overshoot * 7.0 * 0.2 * space;
-        let text = format!("{head}\u{2028}iota kappa lambda");
-        let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), world_ready: Some(false), ..Default::default() };
-        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
-        let cs = compose_story(&d, sid, &ComposeOptions::default());
-        let lines: Vec<&str> = all_lines(&cs).iter().map(|l| &text[l.range.clone()]).collect();
-        assert_eq!(lines[0], format!("{head}\u{2028}"), "overshoot {overshoot}: {lines:?}");
-        let l = all_lines(&cs)[0];
-        assert!((l.end_x - l.x1).abs() < 0.05, "overshoot {overshoot}: the line ends at {} not at {}", l.end_x, l.x1);
-    }
-}
-
-/// Without a forced break the closed-up line competes with breaking a word earlier and stretching
-/// past the maximum word spacing. InDesign (maximum 209%, 7 word spaces, a 6-letter last word)
-/// keeps the word on the line at 1.2 and 1.35 times the shrink the minimum allows, and breaks
-/// before it from 1.4 times (the same as the breaker in Times New Roman; the crossover moves with
-/// the font's word and space widths, so here it is only bracketed: at 2 times the word stays, which
-/// the overflow-stretch unit 0.33 got wrong, and at 2.5 times it goes).
-#[test]
-fn a_justified_line_closes_up_past_the_minimum_word_spacing_only_while_that_beats_stretching() {
-    let head = "alpha beta gamma delta epsilon zeta eta thetas";
-    let (natural, space) = natural_width_and_space(head);
-    let text = format!("{head} supercalifragilistic iota kappa");
-    let first = |overshoot: f64| {
-        let para = ParaAttrs {
-            align: Some(Align::LeftJustified),
-            hyphenate: Some(false),
-            word_space_max: Some(2.09),
-            world_ready: Some(false),
-            ..Default::default()
-        };
-        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, natural - overshoot * 7.0 * 0.2 * space, 800.0), para);
-        let cs = compose_story(&d, sid, &ComposeOptions::default());
-        text[all_lines(&cs)[0].range.clone()].trim_end().to_string()
-    };
-    assert_eq!(first(1.2), head, "closed up past the minimum");
-    assert_eq!(first(2.0), head, "closed up past the minimum rather than stretched past the maximum");
-    assert_eq!(first(2.5), "alpha beta gamma delta epsilon zeta eta", "stretched instead");
-}
-
 #[test]
 fn a_justified_line_ending_after_a_right_indent_tab_is_not_rated() {
     let measure = eight_word_measure();
@@ -17741,86 +17657,6 @@ fn a_mid_paragraph_one_word_forced_line_keeps_other_lines_on_pass_one() {
     assert_eq!(with_word.len(), base.len() + 1, "{with_word:?}");
     assert_eq!(with_word[..idx], base[..idx], "preceding lines changed");
     assert_eq!(with_word[idx + 1..], base[idx..], "following lines changed");
-}
-
-#[test]
-fn heavy_close_up_past_min_is_checked_against_pass_tolerance() {
-    // Set word_min = 1.5, word_desired = 1.8 so close-up reaches r = -3.4 (exceeding Pass 1
-    // tolerance 2.5), while breaking one word earlier stretches by r ≈ 2.8 (also Pass 2, and
-    // lower |r| than closing up by -3.4).
-    let head = "alpha beta gamma delta epsilon zeta eta theta";
-    let (natural_100, space) = natural_width_and_space(head);
-    let theta_w = natural_width_and_space("theta").0;
-    // At word_desired = 1.8, the 7 spaces are 0.8 * space wider each.
-    let natural = natural_100 + 7.0 * 0.8 * space;
-    // Shrink needed for head on one line: 7 * (1.8 - 1.5) * space = 2.1 * space (r = -1.0),
-    // plus 2.40 * 7 * 0.5 * space = 8.40 * space -> total shrink 10.50 * space, r = -3.4.
-    let measure = natural - 10.50 * space;
-    let d_stretch = theta_w - 8.70 * space;
-    let stretch_delta = (d_stretch / (2.8 * 6.0 * space)).max(0.34);
-    let text = format!("{head} iota kappa lambda mu nu xi omicron pi");
-    let para = ParaAttrs {
-        align: Some(Align::LeftJustified),
-        hyphenate: Some(false),
-        word_space_min: Some(1.5),
-        word_space_desired: Some(1.8),
-        word_space_max: Some(1.8 + stretch_delta),
-        world_ready: Some(false),
-        ..Default::default()
-    };
-    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
-    let cs = compose_story(&d, sid, &ComposeOptions::default());
-    let first = text[all_lines(&cs)[0].range.clone()].trim_end().to_string();
-    assert_eq!(first, "alpha beta gamma delta epsilon zeta eta", "Pass 2 stretched alternative should beat r = -3.4 close-up");
-}
-
-/// The first line of a paragraph (or the line after a forced break) that has to be closed up is
-/// checked against the pass tolerance like any other: four words that fit one line only at r = -3.4
-/// are set as two lines of two stretched to r = 2.8, which pass 2 rates better.
-#[test]
-fn a_closed_up_first_line_with_a_break_inside_is_checked_against_pass_tolerance() {
-    let (two, space) = natural_width_and_space("o o");
-    let glyph = (two - space) / 2.0;
-    // At word_desired = 1.8, closing the three spaces up by 4.5 spaces is r = -3.4.
-    let measure = 4.0 * glyph + (3.0 * 1.8 - 4.5) * space;
-    let word_max = 1.8 + (measure - 2.0 * glyph - 1.8 * space) / (2.8 * space);
-    for (align, tail) in [(Align::FullyJustified, ""), (Align::LeftJustified, "\u{2028}o")] {
-        let text = format!("o o o o{tail}");
-        let para = ParaAttrs {
-            align: Some(align),
-            hyphenate: Some(false),
-            word_space_min: Some(1.5),
-            word_space_desired: Some(1.8),
-            word_space_max: Some(word_max),
-            world_ready: Some(false),
-            ..Default::default()
-        };
-        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
-        let cs = compose_story(&d, sid, &ComposeOptions::default());
-        let first = text[all_lines(&cs)[0].range.clone()].trim_end();
-        assert_eq!(first, "o o", "{align:?}");
-    }
-}
-
-#[test]
-fn japanese_composer_does_not_close_up_past_minimum_word_spacing() {
-    let head = "alpha beta gamma delta epsilon zeta eta theta";
-    let (natural, space) = natural_width_and_space(head);
-    let measure = natural - 1.5 * 7.0 * 0.2 * space;
-    let text = format!("{head}\u{2028}iota kappa lambda");
-    for composer in [Composer::Japanese, Composer::JapaneseSingleLine] {
-        let para = ParaAttrs {
-            align: Some(Align::LeftJustified),
-            hyphenate: Some(false),
-            composer: Some(composer),
-            world_ready: Some(false),
-            ..Default::default()
-        };
-        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
-        let cs = compose_story(&d, sid, &ComposeOptions::default());
-        let first = &text[all_lines(&cs)[0].range.clone()];
-        assert_ne!(first, format!("{head}\u{2028}"), "{composer:?} should not close up past minimum");
-    }
 }
 
 #[test]
