@@ -29,7 +29,7 @@ impl DesignApp {
             let bytes = self.services.read.as_mut().and_then(|r| r(&path).ok());
             let pages = bytes.as_deref().and_then(designcraft_render::pdf_page_count).unwrap_or(1);
             if pages > 1 {
-                self.pdf_preview = bytes.map(std::sync::Arc::new);
+                self.set_pdf_preview(bytes);
                 self.ui.dialog = Some(self.pdf_import_dialog(json!({"path": path, "page": "1", "pages": pages, "target": target})));
                 return Ok(Value::Null);
             }
@@ -101,6 +101,13 @@ impl DesignApp {
         self.pending_pdf.as_ref().map(|f| f.bytes.as_slice()).or(self.pdf_preview.as_deref().map(Vec::as_slice))
     }
 
+    /// The Place PDF dialog previews `bytes` from now on (none: no preview). Every call starts a
+    /// new generation, so what was rendered of the file before is never shown for this one.
+    pub(crate) fn set_pdf_preview(&mut self, bytes: Option<Vec<u8>>) {
+        self.pdf_preview_generation = self.pdf_preview_generation.wrapping_add(1);
+        self.pdf_preview = bytes.map(std::sync::Arc::new);
+    }
+
     /// Before a Place PDF dialog on a file chosen by path places it: the file as it is now must be
     /// the bytes the dialog previewed, since the pages and crop were chosen on those. When it isn't
     /// (replaced while the dialog was open, or the `path` field was set to another file) the
@@ -122,7 +129,7 @@ impl DesignApp {
         if d.s("page").trim().parse::<u64>().ok().is_none_or(|n| n > pages as u64) {
             d.fields.insert("page".into(), json!("1"));
         }
-        self.pdf_preview = Some(std::sync::Arc::new(now));
+        self.set_pdf_preview(Some(now));
         Err("The file is not the one previewed: check the pages and choices, then confirm again".into())
     }
 
@@ -960,6 +967,41 @@ pub(crate) mod browser_import_tests {
         assert!(dialogs::confirm(&mut app).is_err());
         assert_eq!(app.session.doc().unwrap().doc.assets.len(), 1);
         assert_eq!(app.ui.dialog.as_ref().unwrap().id, "pdfImport");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A replacement with the same page count and the same length (a page drawn in another
+    /// colour) is refused like any other, and what the dialog renders is of the new file: the
+    /// preview's generation moves on, since its length and the dialog's serial did not.
+    #[test]
+    fn native_pdf_dialog_previews_a_same_length_replacement_afresh() {
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("designcraft-preview-same-{}-{}", std::process::id(), app.session.doc().unwrap().uid));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.pdf");
+        std::fs::write(&path, pdf()).unwrap();
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(path.to_string_lossy().to_string())));
+        app.services.read = Some(Box::new(|path| std::fs::read(path).map_err(|e| e.to_string())));
+        app.pick_and_open("place").unwrap();
+        app.settle_dialogs();
+        let (serial, generation) = (app.ui.dialog.as_ref().unwrap().serial, app.pdf_preview_generation);
+        // The first page turns from red to blue: same pages, same length.
+        let red = b"1 0 0 rg";
+        let original = pdf();
+        let at = original.windows(red.len()).position(|w| w == red).unwrap();
+        let mut same = original.clone();
+        same[at..at + red.len()].copy_from_slice(b"0 0 1 rg");
+        assert_eq!((same.len(), designcraft_render::pdf_page_count(&same)), (original.len(), Some(3)));
+        std::fs::write(&path, &same).unwrap();
+        assert!(dialogs::confirm(&mut app).is_err());
+        assert!(app.session.doc().unwrap().doc.assets.is_empty(), "nothing is placed on the old preview");
+        assert_eq!(app.pdf_import_bytes(), Some(same.as_slice()), "the preview is of the file now there");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.serial, serial, "the same dialog comes back");
+        assert_ne!(app.pdf_preview_generation, generation, "so what it rendered of the old file is not shown for this one");
+        // Confirmed on what is shown now, it places.
+        dialogs::confirm(&mut app).unwrap();
+        assert_eq!(app.session.doc().unwrap().doc.assets.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

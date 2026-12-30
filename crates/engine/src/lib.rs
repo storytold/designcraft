@@ -135,8 +135,10 @@ pub struct LoadedGraphic {
     pub inset: [f64; 4],
     /// The document it was loaded in ([`DocState::uid`]): asset ids mean nothing in another.
     pub doc: u64,
-    /// What the asset was when it was loaded: undo can give its id to another.
-    identity: AssetIdentity,
+    /// What the asset was when it was loaded, then each form a deliberate change gave it (update,
+    /// relink, embed): undo and redo move the document between them, while an id that undo gave
+    /// to another asset matches none.
+    identities: Vec<AssetIdentity>,
 }
 
 /// What makes the asset under an id the one a graphic was loaded with: its file (by address), page,
@@ -170,7 +172,7 @@ impl AssetIdentity {
 impl LoadedGraphic {
     /// A graphic loaded from `asset` (in the document `doc`, under [`LoadedGraphic::asset`]).
     pub(crate) fn new(doc: u64, asset: &designcraft_doc::Asset, size: (f64, f64), inset: [f64; 4]) -> Self {
-        LoadedGraphic { asset: asset.id, size, inset, doc, identity: AssetIdentity::of(asset) }
+        LoadedGraphic { asset: asset.id, size, inset, doc, identities: vec![AssetIdentity::of(asset)] }
     }
 }
 
@@ -566,15 +568,18 @@ impl Session {
     }
 
     /// The asset of loaded graphic `g`, in the document it was loaded in, while that document is
-    /// open and still holds the same asset under its id: the same file, page, link, size and crop.
+    /// open and still holds the same asset under its id: the same file, page, link, size and crop,
+    /// as loaded or as a deliberate change ([`Session::refresh_loaded`]) left it, so undoing and
+    /// redoing such a change keeps the graphic loaded.
     pub fn loaded_asset(&self, g: &LoadedGraphic) -> Option<&designcraft_doc::Asset> {
         let a = self.docs.iter().find(|d| d.uid == g.doc)?.doc.assets.get(&g.asset)?;
-        g.identity.matches(a).then_some(a)
+        g.identities.iter().any(|i| i.matches(a)).then_some(a)
     }
 
-    /// The graphics in the place cursor take `assets` of the active document as they now are: a
-    /// deliberate replacement (`links.update`, `links.relink`, `links.relinkFolder`) keeps them
-    /// loaded, where an id that undo gave to another asset does not match.
+    /// The graphics in the place cursor also accept `assets` of the active document as they now
+    /// are: a deliberate change (`links.update`, `links.relink`, `links.relinkFolder`,
+    /// `links.embed`) keeps them loaded. What they were before stays accepted, so undoing the
+    /// change keeps them loaded too, where an id that undo gave to another asset does not match.
     pub(crate) fn refresh_loaded(&mut self, assets: &[designcraft_doc::AssetId]) {
         let Some(st) = self.active.and_then(|i| self.docs.get(i)) else { return };
         let (uid, doc) = (st.uid, st.doc.clone());
@@ -582,8 +587,9 @@ impl Session {
             if g.doc == uid
                 && assets.contains(&g.asset)
                 && let Some(a) = doc.assets.get(&g.asset)
+                && !g.identities.iter().any(|i| i.matches(a))
             {
-                g.identity = AssetIdentity::of(a);
+                g.identities.push(AssetIdentity::of(a));
             }
         }
     }

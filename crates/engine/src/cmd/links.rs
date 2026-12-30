@@ -75,11 +75,16 @@ pub fn specs() -> Vec<CommandSpec> {
                     });
                 }
                 let aid = asset_param(p, "links.embed")?;
-                s.edit(|d, _| {
+                let r = s.edit(|d, _| {
                     let a = d.assets.get_mut(&aid).ok_or_else(|| bad("links.embed", "no such graphic"))?;
                     Arc::make_mut(a).link = None;
                     Ok(Value::Null)
-                })
+                });
+                if r.is_ok() {
+                    // A graphic loaded in the place cursor stays loaded, now embedded.
+                    s.refresh_loaded(&[aid]);
+                }
+                r
             }
         ),
         cmd!(noundo "links.goTo", "Go To Link", ["Window", "Links"], None, "{asset | story} — selects the frames showing the graphic or the linked text", has_doc, |s, p| {

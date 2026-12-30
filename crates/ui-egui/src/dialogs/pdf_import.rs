@@ -115,14 +115,15 @@ type Preview = (egui::TextureHandle, f32, Option<([f64; 4], (f64, f64))>);
 /// The preview of PDF page `page` (1-based) of the file the dialog (number `serial`) places,
 /// cropped to `crop`. Only the last one shown is kept (turning the pages doesn't pile up
 /// textures); finding a Bounding Box crop interprets the page's drawing, so it isn't redone every
-/// frame. The dialog keeps one file for as long as it is open, so its serial, not the buffer's
-/// address (which a later file can take over), says which file a kept preview is of.
+/// frame. A kept preview is of the file the dialog (its serial) previewed in that generation
+/// (`DesignApp::set_pdf_preview`: a replaced file starts a new one), not of the buffer's address,
+/// which a later file can take over, nor of its length, which a replacement can share.
 fn page_preview(app: &DesignApp, ctx: &egui::Context, serial: u64, page: u64, crop: &str) -> Option<Preview> {
     let bytes = app.pdf_import_bytes()?;
     let index = usize::try_from(page.checked_sub(1)?).ok()?;
     let crop = designcraft_doc::PdfCrop::from_name(crop).unwrap_or_default();
     let slot = egui::Id::unique("pdf_import_preview");
-    let key = egui::Id::unique((serial, bytes.len(), index, crop));
+    let key = egui::Id::unique((serial, app.pdf_preview_generation, bytes.len(), index, crop));
     if let Some((shown, found)) = ctx.data(|m| m.get_temp::<(egui::Id, Option<Preview>)>(slot))
         && shown == key
     {

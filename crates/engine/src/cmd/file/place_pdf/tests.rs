@@ -353,6 +353,60 @@ fn pages_loaded_from_a_path_survive_updating_their_link() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Two pages of `three.pdf` in a folder of its own, loaded into the place cursor from its path.
+fn two_pages_loaded_from_a_path(tag: &str) -> (Session, std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("dc-place-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("three.pdf");
+    std::fs::write(&path, crate::cmd::file::base64_decode(&three_pages())).unwrap();
+    let mut s = session(1);
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "pdfPages": "1-2", "loadCursor": true})).unwrap();
+    (s, dir, path)
+}
+
+/// Undoing Update Link puts the old file's pages back: they are the ones loaded, so both stay in
+/// the cursor, and so after Redo.
+#[test]
+fn pages_loaded_from_a_path_survive_undoing_and_redoing_their_update() {
+    let (mut s, dir, path) = two_pages_loaded_from_a_path("update-undo");
+    std::fs::write(&path, crate::cmd::file::base64_decode(&three_pages_of(300))).unwrap();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 2);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.loaded.iter().chain(&s.queued).count(), 2);
+    assert!(s.loaded_asset(s.loaded.as_ref().unwrap()).is_some(), "the old file's page is the loaded one again");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert!(s.loaded_asset(s.loaded.as_ref().unwrap()).is_some(), "so is the updated page after Redo");
+    s.execute("edit.undo", &json!({})).unwrap();
+    for _ in 0..2 {
+        s.execute("place.drop", &json!({"x": 0, "y": 0})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 2, "both pages were placed");
+    assert!(s.loaded.is_none() && s.queued.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Embed Link changes the loaded pages' link only: they stay in the cursor, and undoing it keeps
+/// them there.
+#[test]
+fn pages_loaded_from_a_path_survive_embedding_their_link() {
+    let (mut s, dir, _) = two_pages_loaded_from_a_path("embed");
+    let ids: Vec<_> = s.loaded.iter().chain(&s.queued).map(|g| g.asset).collect();
+    for id in &ids {
+        s.execute("links.embed", &json!({"asset": id.0})).unwrap();
+    }
+    assert_eq!(s.loaded.iter().chain(&s.queued).count(), 2);
+    assert!(s.loaded_asset(s.loaded.as_ref().unwrap()).is_some(), "the embedded page is still loaded");
+    for _ in &ids {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+    assert!(s.loaded.iter().chain(&s.queued).all(|g| s.loaded_asset(g).is_some()), "so are the linked pages after Undo");
+    s.execute("place.drop", &json!({"x": 0, "y": 0})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 1, "the page was placed");
+    assert_eq!(s.loaded.iter().chain(&s.queued).count(), 1, "the other page is waiting");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn pages_undone_out_of_the_document_leave_the_cursor() {
     let pdf = three_pages();
