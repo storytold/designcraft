@@ -1818,8 +1818,6 @@ fn an_empty_window_follows_the_home_screen_preference() {
     app.ui.language = "en".into();
     let mut h = test_window::open(app, vec2(1440.0, 900.0));
     run(&mut h, "file.close", serde_json::json!({}));
-    let home = in_bar(&h, "Home").center();
-    click(&mut h, home);
     assert!(shows_home(&h), "on by default");
 
     run(&mut h, "app.preferences", serde_json::json!({}));
@@ -1829,12 +1827,16 @@ fn an_empty_window_follows_the_home_screen_preference() {
     click(&mut h, ok);
     assert!(!shows_home(&h), "off: the window stays empty");
 
+    let home = in_bar(&h, "Home").center();
     click(&mut h, home);
     assert!(shows_home(&h), "the Home button still opens it");
     run(&mut h, "file.new", serde_json::json!({}));
     assert!(!shows_home(&h));
     run(&mut h, "file.close", serde_json::json!({}));
     assert!(!shows_home(&h), "closing the last document leaves the window empty");
+    click(&mut h, home);
+    run(&mut h, "script.run", serde_json::json!({"text": "file.new {}\nfile.close {}"}));
+    assert!(!shows_home(&h), "also when a script opens and closes one at once");
     run(&mut h, "file.new", serde_json::json!({}));
     click(&mut h, home);
     run(&mut h, "file.close", serde_json::json!({}));
