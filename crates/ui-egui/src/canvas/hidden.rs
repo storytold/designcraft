@@ -568,7 +568,9 @@ fn page_at(doc: &Document, spread: SpreadRef, r: DRect) -> Option<usize> {
 
 /// What the action the alert stopped was going to show.
 pub(super) enum Goal {
-    Page { select: bool },
+    Page {
+        select: bool,
+    },
     /// A rectangle on the page's spread.
     Rect(DRect),
     FitSelection,
