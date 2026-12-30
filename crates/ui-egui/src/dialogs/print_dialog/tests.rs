@@ -2272,11 +2272,17 @@ fn a_draft_confirmed_unshown_is_settled_as_a_shown_one() {
         json!({"scaling": "exact", "tile": "manual"}),
         json!({"range": "layouts"}),
         json!({"spreads": true, "sequence": "odd"}),
+        // After a choice that set the inks' frequencies.
+        json!({"screening": false}),
     ] {
         let confirmed = |shown: bool| {
             let mut app = kit::app(3, true);
             crate::dialogs::open_print(&mut app);
             let mut h = kit::harness(app);
+            if fields.get("screening").is_some() {
+                set(h.state_mut(), "colorMode", json!("separations"));
+                set(h.state_mut(), "screening", json!("60/600"));
+            }
             kit::steps(&mut h, 2);
             for (key, value) in fields.as_object().unwrap() {
                 set(h.state_mut(), key, value.clone());

@@ -56,6 +56,9 @@ impl Runtime {
 /// The passes in which a refused row is looked for: its section shows from the first, and the row is known from the second.
 const FOCUS_PASSES: u8 = 4;
 
+/// The most passes a draft is settled in at once: what one gives a row can change what the next does.
+const SETTLING_PASSES: usize = 4;
+
 /// The draft's field for what the dialog has to say that is no refusal, in the interface language. An edit takes it away.
 pub(super) const NOTICE: &str = "notice";
 
@@ -311,13 +314,18 @@ fn settle_rows(app: &mut DesignApp, d: &mut Dialog) -> Option<Rows> {
     Some(Rows { specs, current, sections, fields })
 }
 
-/// Settles a draft the control channel may have changed since it was last shown, as showing it does.
+/// Settles a draft the control channel may have changed since it was last shown, as showing it does: in passes, until one
+/// changes nothing. A paper the queue doesn't have stays, for the job to be refused for it.
 pub(super) fn settle_unshown(app: &mut DesignApp, d: &mut Dialog) {
-    settle_settings(d);
-    #[cfg(unix)]
-    settle_paper(&app.ui.language, d);
-    separations::settle(app, d);
-    settle_rows(app, d);
+    for _ in 0..SETTLING_PASSES {
+        let before = d.fields.clone();
+        settle_settings(d);
+        separations::settle(app, d);
+        settle_rows(app, d);
+        if d.fields == before {
+            break;
+        }
+    }
 }
 
 /// Settles settings that exclude each other and the forms in which the control channel may give them.
@@ -327,14 +335,6 @@ fn settle_settings(d: &mut Dialog) {
     setup::settle(d);
     if d.b("spreads") && d.s("sequence") != "all" {
         d.fields.insert("sequence".into(), json!("all"));
-    }
-}
-
-/// Takes away a paper the queue is known not to have, and says so.
-#[cfg(unix)]
-fn settle_paper(lang: &str, d: &mut Dialog) {
-    if let Some(paper) = setup::settle_media(d) {
-        say(d, crate::i18n::tr(lang, "The printer doesn't offer the paper {name}, so it uses its default paper").replace("{name}", &paper));
     }
 }
 
@@ -354,7 +354,9 @@ fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
         for failed in d.print_queue.poll(ctx, &printer, spooler) {
             announce(ctx, crate::i18n::tr(lang, failed).to_owned(), Politeness::Polite);
         }
-        settle_paper(lang, d);
+        if let Some(paper) = setup::settle_media(d) {
+            say(d, crate::i18n::tr(lang, "The printer doesn't offer the paper {name}, so it uses its default paper").replace("{name}", &paper));
+        }
         let paper = setup::paper_choice(d);
         d.print_queue.poll_margins(ctx, &paper, spooler);
     }
