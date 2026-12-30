@@ -16,7 +16,7 @@ use designcraft_engine::cmd::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::host::choice;
+use super::host::{PRINT_NOW, choice};
 use super::{print_choice, seed_field};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
@@ -371,8 +371,12 @@ fn inks_row(lang: &str, d: &Dialog) -> Param {
             _ => Vec::new(),
         };
         let before = own.clone();
-        let response = ink_table(&lang, ui, fields, &list, &mut own, proof);
-        context.unparsed(!proof && own.iter().any(|entry| !frequency_fits(&entry.frequency) || !angle_fits(&entry.angle)));
+        let (response, entered) = ink_table(&lang, ui, fields, &list, &mut own, proof);
+        let unparsed = !proof && own.iter().any(|entry| !frequency_fits(&entry.frequency) || !angle_fits(&entry.angle));
+        context.unparsed(unparsed);
+        if entered && !unparsed {
+            context.request_action(PRINT_NOW);
+        }
         if own != before {
             fields.set("inks", FieldValue::Json(to_json(&own)));
         }
@@ -392,12 +396,13 @@ fn angle_fits(typed: &str) -> bool {
 
 /// The ink list: a print toggle, the name, the type, and the screen's frequency and angle, whose fields
 /// show the document's values until something is typed. The table is one Tab stop: Up and Down move
-/// between inks, Space flips the selected one's toggle, and Right moves into its fields.
-fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[Ink], own: &mut Vec<Entry>, proof: bool) -> egui::Response {
+/// between inks, Space flips the selected one's toggle, Right moves into its fields, and Enter on a row, the
+/// second value, means Print as elsewhere in the dialog.
+fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[Ink], own: &mut Vec<Entry>, proof: bool) -> (egui::Response, bool) {
     use columns::{ANGLE, FREQUENCY, NAME, PRINT, TYPE};
     use craft_behavior::{ColumnWidth, Selection, SelectionChange};
     use craft_ui_widgets::contract::{
-        Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, ShowCollection as _, Sizing, ToggleColumn, Validity,
+        Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, ShowCollection as _, Sizing, SpaceAction, ToggleColumn, Validity,
     };
     use craft_ui_widgets::list::{ListRow, ToggleCell, ToggleState};
     use craft_ui_widgets::runtime::env::Message;
@@ -412,7 +417,7 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
     let text = |s: &str| tr(lang, s).to_owned();
     let columns = vec![
         // The toggle cells are no focus stops, so Space on the row is their keyboard path.
-        ColumnSpec::toggle(PRINT, text("Print"), ToggleColumn::sweepable().key(craft_keymap::Chord::plain(craft_keymap::Key::Space))),
+        ColumnSpec::toggle(PRINT, text("Print"), ToggleColumn::sweepable()),
         ColumnSpec::new(NAME, text("Name"), ColumnWidth::fill(1.0)),
         ColumnSpec::new(TYPE, text("Type"), ColumnWidth::Content),
         ColumnSpec::new(FREQUENCY, text("Frequency (lpi)"), ColumnWidth::Content),
@@ -438,6 +443,8 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
     let out = Table::<usize>::new(text("Inks"), columns)
         .id_salt("print_inks")
         .select(SelectMode::Single)
+        // As a key of the Print column, Space would also be taken from the row's fields.
+        .space(SpaceAction::ToggleCell)
         .min_rows(1)
         .max_rows(ROWS_SHOWN)
         .sizing(Sizing::FillWidth)
@@ -479,6 +486,7 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
         let entry = entry_for(own, &list[at], list);
         *(if is_angle { &mut entry.angle } else { &mut entry.frequency }) = text;
     }
+    let mut entered = false;
     for event in out.events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
@@ -494,10 +502,11 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
                     entry_for(own, ink, list).print = (cell.on != ink.print).then_some(cell.on);
                 }
             }
+            CollectionEvent::Activate(_) if out.activation_clicks == 0 => entered = true,
             _ => {}
         }
     }
-    out.response
+    (out.response, entered)
 }
 
 pub(super) fn seed(d: &mut Dialog, p: &Value) {

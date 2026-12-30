@@ -152,7 +152,7 @@ pub(super) fn visible_jobs(d: &Document, cache: &Cache, p: &Value, opts: &PdfOpt
         }
     }
     if out.list.is_empty() && unmatched {
-        return Err(order.no_match());
+        return Err(order.no_match(!out.skipped_blank.is_empty()));
     }
     out.sizes = sizes.len();
     for (_, pages) in &out.list {

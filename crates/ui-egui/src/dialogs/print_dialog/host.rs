@@ -221,7 +221,11 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     if hosted.take_setup() {
         d.print_driver.requested = true;
     }
-    if let Some(id) = hosted.requests_mut().take_action() {
+    let action = hosted.requests_mut().take_action();
+    if action.as_deref() == Some(PRINT_NOW) {
+        // The answer is held for `take_ok`, as the button's is.
+        let _ = hosted.confirm(ctx);
+    } else if let Some(id) = action {
         // Before the action, which may have something of its own to say.
         edited(&mut d);
         (current.action)(app, &mut d, &id);
@@ -295,6 +299,9 @@ fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
 fn shown_error(lang: &str, why: &str) -> String {
     if why.is_empty() { String::new() } else { format!("{} {}", crate::i18n::tr(lang, "Error:"), crate::i18n::tr(lang, why)) }
 }
+
+/// The action of a row that takes Enter for itself: Print, as its button does where it is enabled.
+pub(super) const PRINT_NOW: &str = "printNow";
 
 /// What the dialog says when the printers could not be read, an i18n key.
 const PRINTERS_FAILED: &str = "The printers could not be read. Refresh asks again.";

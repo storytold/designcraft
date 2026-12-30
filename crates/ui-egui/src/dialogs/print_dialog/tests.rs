@@ -569,6 +569,34 @@ fn ink_settings_apply_to_plates_only() {
     assert!(super::refusal(&d).is_none());
 }
 
+/// Tabs until the ink list's first row has the focus.
+fn tab_to_the_inks(h: &mut egui_kittest::Harness<'_, DesignApp>) {
+    for _ in 0..60 {
+        if h.query_by(|node| node.is_focused() && node.label().as_deref() == Some("Cyan")).is_some() {
+            return;
+        }
+        kit::key(h, egui::Key::Tab, egui::Modifiers::NONE);
+        kit::steps(h, 2);
+    }
+    panic!("Tab reaches the list");
+}
+
+/// Enter on a row of the ink list answers the dialog as the Print button does, here with a refusal.
+#[test]
+fn enter_on_an_ink_prints() {
+    let mut app = kit::app(1, false);
+    let mut d = super::draft(&mut app, json!({"colorMode": "separations", "section": "output", "marks": {"crop": true}}));
+    d.fields.insert("marksOffset".into(), json!("abc"));
+    app.ui.dialog = Some(d);
+    let mut h = kit::harness(app);
+    tab_to_the_inks(&mut h);
+    assert_eq!(kit::draft(&h).s("section"), "output");
+    kit::key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+    kit::steps(&mut h, 3);
+    assert_eq!(kit::draft(&h).s("section"), "marksAndBleed");
+    assert!(says(&h, "Enter the mark offset as a measure."));
+}
+
 /// The ink list by keyboard: arrows go through the inks, Space flips one, Right reaches its frequency, Enter keeps the text and
 /// doesn't print, and Tab leaves the list.
 #[test]
@@ -585,13 +613,7 @@ fn the_ink_list_works_by_keyboard() {
         kit::key(h, key, Modifiers::NONE);
         kit::steps(h, 2);
     };
-    for tabs in 0.. {
-        if focused(&h, "Cyan") {
-            break;
-        }
-        assert!(tabs < 60, "Tab reaches the list");
-        press(&mut h, Key::Tab);
-    }
+    tab_to_the_inks(&mut h);
     press(&mut h, Key::ArrowDown);
     assert!(focused(&h, "Magenta"));
     press(&mut h, Key::Space);
@@ -602,6 +624,9 @@ fn the_ink_list_works_by_keyboard() {
     let params = print_params(kit::draft(&h));
     assert_eq!(params["inks"], json!([{"ink": "Magenta", "print": false, "frequency": 80}]));
     assert!(kit::journal(&h, "file.print").is_empty(), "Enter in the field prints nothing");
+    // Space in a field is text, and leaves the ink's plate as it is.
+    press(&mut h, Key::Space);
+    assert_eq!(print_params(kit::draft(&h))["inks"][0]["print"], json!(false));
     press(&mut h, Key::Tab);
     assert!(!["Cyan", "Magenta", "Frequency: Magenta", "Angle: Magenta"].iter().any(|name| focused(&h, name)), "Tab leaves the list");
 }

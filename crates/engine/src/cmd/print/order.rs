@@ -114,12 +114,13 @@ impl PageOrder {
     /// by their own positions. `None` is all of them, unchanged.
     pub(crate) fn apply(&self, base: Option<&[usize]>, count: usize) -> Result<Option<Vec<usize>>> {
         let taken = self.take(base, count, |at| at);
-        if taken.as_ref().is_some_and(Vec::is_empty) { Err(self.no_match()) } else { Ok(taken) }
+        if taken.as_ref().is_some_and(Vec::is_empty) { Err(self.no_match(false)) } else { Ok(taken) }
     }
 
-    /// The refusal when `sequence` takes no page.
-    pub(super) fn no_match(&self) -> crate::EngineError {
-        bad("file.print", format!("no pages match `sequence` \"{}\"", self.sequence.label()))
+    /// The refusal when `sequence` takes no page. `blank` says that blank pages were left out before.
+    pub(super) fn no_match(&self, blank: bool) -> crate::EngineError {
+        let left_out = if blank { "; blank pages are left out" } else { "" };
+        bad("file.print", format!("no pages match {}{left_out}", self.sequence_label()))
     }
 
     /// The pages of `base` that `sequence` takes by `position` (0-based), in print order. `None`
