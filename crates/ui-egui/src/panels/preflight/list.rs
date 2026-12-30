@@ -8,8 +8,8 @@ use std::sync::Arc;
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Selection, SelectionChange};
 use craft_theme::variant::Tone;
 use craft_ui_widgets::contract::{
-    ActivateOn, Bind, CollectionEvent, CollectionResponse, LeadSource, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing, Validity,
-    scroll_step,
+    ActivateOn, Bind, CollectionEvent, CollectionResponse, LeadSource, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing,
+    Validity, announce, scroll_step,
 };
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::list::{List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
@@ -217,6 +217,8 @@ struct PageRange {
     /// The last text that names pages, and those pages (`None`: every page).
     valid: String,
     pages: Option<Vec<usize>>,
+    /// The message under the field when it was last announced.
+    said: Option<String>,
 }
 
 /// A check asked for with File › Preflight….
@@ -663,7 +665,7 @@ fn info(app: &DesignApp, ui: &mut Ui, state: &mut PanelState, doc: DocKey, tree:
     SelectableText::new(label, &text).multiline().sizing(Sizing::FillWidth).id_salt("preflight_info").show(ui);
 }
 
-/// The Pages field and, under it, why its text names no pages.
+/// The Pages field and, under it, why its text names no pages; the message is announced when it comes or changes.
 fn page_field(app: &DesignApp, ui: &mut Ui, range: &mut PageRange, doc: DocKey, error: Option<String>, enabled: bool) {
     use craft_ui::contract::ShowContainer as _;
     let lang = app.ui.language.as_str();
@@ -693,8 +695,10 @@ fn page_field(app: &DesignApp, ui: &mut Ui, range: &mut PageRange, doc: DocKey, 
         let _ = range.set(app, text);
         ui.ctx().request_repaint();
     }
-    if let Some(error) = error {
-        let shown = Text::new(error).role(TypeRole::Caption).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
-        ui.ctx().accesskit_node_builder(shown.id, |b| b.set_live(egui::accesskit::Live::Polite));
+    if range.said != error {
+        if let Some(why) = &error {
+            announce(ui.ctx(), why.clone(), Politeness::Polite);
+        }
+        range.said = error;
     }
 }

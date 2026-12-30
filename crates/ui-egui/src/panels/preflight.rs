@@ -792,9 +792,12 @@ mod ui_preflight_navigation_tests {
         assert_eq!(shown(&h), [true, false, true]);
         for bad in ["abc", "99"] {
             assert!(h.state_mut().run("app.preflightPageRange", json!({"text": bad})).is_err());
-            idle(&mut h, 3);
+            let why = format!("Page range not understood: {bad}");
+            idle(&mut h, 1);
+            assert!(h.query_by_role_and_label(Role::Status, &why).is_some(), "{bad} is announced");
+            idle(&mut h, 2);
             assert_eq!(shown(&h), [true, false, true], "{bad}");
-            assert!(h.query_all_by_label(&format!("Page range not understood: {bad}")).next().is_some());
+            assert_eq!(h.query_all_by_role_and_label(Role::Label, &why).count(), 1, "{bad}");
         }
         h.state_mut().run("app.preflightPageRange", json!({"text": ""})).unwrap();
         idle(&mut h, 3);

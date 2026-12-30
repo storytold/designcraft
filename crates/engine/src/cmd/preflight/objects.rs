@@ -1,7 +1,7 @@
 //! The walk of the rules that look at objects: everything the pages and parent pages hold, the
 //! objects anchored in their text and the graphics of their table cells included.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use designcraft_compose::{Cache, FrameText};
@@ -56,6 +56,8 @@ pub(super) fn walk_objects(d: &Document, cache: &Cache, f: &mut dyn FnMut(&Place
     let mut seen = HashSet::new();
     // By the frame's story too: copies of a story (data merge) keep the ids of its tables.
     let mut cells = HashSet::new();
+    // Asking the cache reads every spread, and a story can run through hundreds of frames.
+    let mut composed = HashMap::new();
     let document = d.spreads.iter().enumerate().map(|(i, sp)| (SpreadRef::Doc(i), sp));
     for (spread, sp) in document.chain(d.parents.iter().enumerate().map(|(i, sp)| (SpreadRef::Parent(i), sp))) {
         let top = |it: &Arc<Item>| Step { node: Node::Item(it.clone()), parent: Affine::IDENTITY, page: None, within: None };
@@ -74,7 +76,7 @@ pub(super) fn walk_objects(d: &Document, cache: &Cache, f: &mut dyn FnMut(&Place
             let inside = |c: &Arc<Item>| Step { node: Node::Item(c.clone()), parent: parent * it.xf, page: in_text, within: Some(it.id) };
             pending.extend(it.children().iter().rev().map(inside));
             let Content::Text(tf) = &it.content else { continue };
-            let cs = cache.get(d, tf.story, None);
+            let cs = composed.entry(tf.story).or_insert_with(|| cache.get(d, tf.story, None));
             let Some(text) = cs.frame(it.id) else { continue };
             let mut held = Vec::new();
             for (story, ft, xf) in texts(cs.story, text, parent * d.text_xf(it)) {
