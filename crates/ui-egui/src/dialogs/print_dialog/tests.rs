@@ -1066,6 +1066,11 @@ fn the_range_takes_every_page_of_one_size() {
     }
     assert!(says(&h, "2 pages") && says(&h, "Section page numbers"));
     assert!(!kit::shows(&h, "Print each page size as its own job"), "the range has one size");
+    set(h.state_mut(), "parentPages", json!(true));
+    kit::steps(&mut h, 2);
+    let button = h.get_by_role_and_label(Role::Button, "Select pages of this size");
+    assert!(button.accesskit_node().is_disabled(), "dimmed with the range, and still there");
+    set(h.state_mut(), "parentPages", json!(false));
     // The job asks for it only while its check box is there.
     let app = h.state_mut();
     for (field, value, asked) in [("range", json!("range"), false), ("range", json!("all"), true), ("parentPages", json!(true), false)] {

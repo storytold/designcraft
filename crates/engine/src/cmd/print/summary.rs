@@ -482,6 +482,7 @@ fn job_warnings(cx: &SummaryCx<'_>) -> Vec<&'static str> {
     let mut out = cx.colors.warnings();
     // Already read without a refusal when the jobs were made.
     out.extend(selection::plate_warnings(cx.params, cx.opts).unwrap_or_default());
+    out.extend(cx.checked.separation.placed_spots_stay(&color::with_all_spots(cx.doc, cx.colors.all_spots(cx.doc))));
     let without = |bleed: &[f64; 4]| bleed.iter().all(|side| *side <= 0.0);
     if cx.opts.marks.any() && without(&cx.doc.settings.bleed) && without(&cx.opts.bleed_amounts(cx.doc)) {
         out.push("Marks are on but the document has no bleed set");

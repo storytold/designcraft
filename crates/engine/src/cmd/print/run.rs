@@ -152,6 +152,7 @@ pub(super) fn print_within(
     let (mut titles, mut warnings) = (Vec::new(), Warnings::default());
     warnings.of_settings(colors.warnings());
     warnings.of_settings(selection::plate_warnings(p, &opts)?);
+    warnings.of_settings(separation.placed_spots_stay(&ink_doc));
     warnings.of_settings(separation::left_out(base.as_ref(), p, &separation));
     warnings.of_settings(jobs.mixed.then(|| sheet_keys.sizes_differ()));
     warnings.of_settings(sheet_keys.warnings());

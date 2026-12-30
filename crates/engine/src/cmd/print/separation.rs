@@ -256,10 +256,11 @@ impl Separation {
         let separates = matches!(self.pages, Pages::Plates | Pages::Proof);
         let placed = if separates { placed::spots(doc) } else { Vec::new() };
         for name in placed {
-            if !out.iter().any(|ink| !matches!(ink.kind, InkKind::Process(_)) && same_ink(&ink.name, &name)) {
-                // All Spots to Process converts a placed graphic's spot inks too.
-                let plate = (!doc.inks.all_to_process).then(|| name.clone());
-                out.push(JobInk::new(doc, name, InkKind::Other, plate));
+            // A placed page goes into the job's PDF as it is: no setting converts or moves its inks, also where the document
+            // has a spot of that name whose own objects print elsewhere.
+            match out.iter_mut().find(|ink| !matches!(ink.kind, InkKind::Process(_)) && same_ink(&ink.name, &name)) {
+                Some(ink) => ink.plate = Some(ink.name.clone()),
+                None => out.push(JobInk::new(doc, name.clone(), InkKind::Other, Some(name))),
             }
         }
         let mut set = vec![false; out.len()];
@@ -291,6 +292,24 @@ impl Separation {
             ink.take(choice);
         }
         ink
+    }
+
+    /// What a job of plates says when the settings of `doc` convert a spot ink, or put it on another ink's plate, that a placed
+    /// PDF paints: that one keeps its own plate.
+    pub(super) fn placed_spots_stay(&self, doc: &Document) -> Option<&'static str> {
+        if !matches!(self.pages, Pages::Plates | Pages::Proof) {
+            return None;
+        }
+        let inks = &doc.inks;
+        let moved = |name: &String| {
+            inks.all_to_process
+                || inks.to_process.iter().any(|converted| same_ink(converted, name))
+                || inks.aliases.iter().any(|(alias, _)| same_ink(alias, name))
+        };
+        placed::spots(doc)
+            .iter()
+            .any(moved)
+            .then_some("Spot inks of placed PDFs aren't converted to process or moved to another ink: they keep their own plates")
     }
 
     /// For each page a job of `pages` pages prints, the page it is made of, when every plate that prints

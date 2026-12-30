@@ -294,7 +294,7 @@ fn page_rows(app: &DesignApp, d: &Dialog) -> Vec<Param> {
     if let Some(note) = shown.then(|| range_note(app, d)).flatten() {
         rows.push(Param::content_line("rangeNote", note));
     }
-    if d.s("range") == "range" && !prints_parents(d) && shown {
+    if d.s("range") == "range" && shown {
         let size = doc.and_then(|doc| same_size(app, d, doc));
         let one_size = doc.is_none_or(|doc| page_sizes(doc, None, d.b("spreads")).len() < 2);
         let note = match &size {
@@ -308,7 +308,7 @@ fn page_rows(app: &DesignApp, d: &Dialog) -> Vec<Param> {
         let mut row = Param::content_line("sameSizeNote", note)
             .action(SAME_SIZE, text("Select pages of this size"))
             .tooltip(text("Fill Range with every page the same size as the first page in Range"));
-        if size.is_none() {
+        if size.is_none() || prints_parents(d) {
             row.enable = Enable::Off;
         }
         rows.push(row);
