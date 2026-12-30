@@ -16,6 +16,7 @@ use crate::preflight_profile::Rule;
 /// "Russian" and "ru" are one language.
 pub(super) type Found = BTreeMap<String, Vec<Unhyphenated>>;
 
+#[derive(Debug)]
 pub(super) struct Unhyphenated {
     /// The frame that shows it. `None`: a note's, a cell's or an unplaced story, which has no frame
     /// of its own.
