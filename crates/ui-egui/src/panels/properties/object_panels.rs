@@ -1594,7 +1594,7 @@ mod attributes_workflow_tests {
     }
 
     #[test]
-    fn installed_attributes_space_toggles_the_focused_box_once_and_enter_changes_nothing() {
+    fn installed_attributes_natural_tab_space_uses_real_focus_once_and_enter_changes_nothing() {
         let (app, ids) = fixture();
         let mut h = harness(app);
         for (index, (key_name, _)) in ROWS.iter().enumerate() {

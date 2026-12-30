@@ -746,10 +746,11 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     }
     let conv = c.to_cmyk.as_deref();
     // Formats the shared codecs read are probed from their header. A PSD, which only
-    // `designcraft_images` reads, is sized and told grey or bitmap from its own header.
+    // `designcraft_images` reads, is sized and told grey or bitmap from its own header. A WebP is
+    // sized as it decodes: the decoder ignores an orientation outside the extended format.
     let info = craft_image_codecs::inspect_raster(data).ok().flatten();
     let is_grey_type = |t: T| matches!(t, T::Gray | T::GrayAlpha | T::Bitmap);
-    let probe = info.as_ref().filter(|_| !designcraft_images::is_psd(data)).map(|info| {
+    let probe = info.as_ref().filter(|_| !designcraft_images::is_psd(data) && fmt != Some(craft_image_codecs::Format::WebP)).map(|info| {
         // The header gives the stored size; decoding turns the pixels upright.
         let px = if (5..=8).contains(&designcraft_images::orientation(data)) { (info.height, info.width) } else { (info.width, info.height) };
         (px, is_grey_type(info.color_type))
@@ -791,8 +792,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         RASTER_DECODES.with(|n| n.set(n.get() + 1));
     }
     // Files the shared codecs decode keep their own samples (their profile goes along), whether
-    // or not their header could be inspected (WebP's can't), and so does a grey PSD with a grey
-    // profile, as `lossless` keeps it; the others, and an image to convert, are decoded to display
+    // or not their header could be inspected, and so does a grey PSD with a grey profile, as `lossless` keeps it; the others, and an image to convert, are decoded to display
     // sRGB (a converted image starts from display sRGB, its own profile applied).
     let display = || designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None));
     let decoded = if converting || cmyk_to_rgb {
@@ -2269,7 +2269,7 @@ mod recompress_tests {
     }
 
     /// A WebP with an RGB profile, recompressed, keeps the profile as other formats the shared
-    /// codecs read do, though its header can't be inspected.
+    /// codecs read do.
     #[test]
     fn a_recompressed_webp_keeps_its_rgb_profile() {
         let rgb: Vec<u8> = (0..64u8).flat_map(|i| [i * 4, 255 - i * 4, 128]).collect();
@@ -2277,7 +2277,6 @@ mod recompress_tests {
             .unwrap()
             .with_icc(Some(SRGB_ICC.to_vec()));
         let webp = craft_image_codecs::encode(&raw, craft_image_codecs::Format::WebP, &Default::default()).unwrap();
-        assert!(craft_image_codecs::inspect_raster(&webp).ok().flatten().is_none(), "the case this covers");
         let color = crate::ImageCompression { compression: crate::ImageCodec::Jpeg, ..Default::default() };
         let settings = crate::CompressionSettings { color, ..Default::default() };
         let mode = RasterMode { interpolate: false, tag_rgb: false };

@@ -922,16 +922,17 @@ mod auto_fit_workflow_tests {
     }
 
     #[test]
-    fn installed_auto_fit_space_submits_once_and_enter_changes_nothing() {
+    fn installed_auto_fit_natural_space_submits_once_and_enter_never() {
         let (app, ids) = fixture();
         let mut h = harness(app);
         for value in [true, false] {
             tab_to_checkbox(&mut h);
             let before = mark(&h);
+            let start = h.state().app.session.journal.len();
             key(&mut h, Key::Enter);
             idle(&mut h, 4);
             unchanged(&h, &before);
-            let start = h.state().app.session.journal.len();
+            assert_eq!(h.state().app.session.journal.len(), start);
             key(&mut h, Key::Space);
             idle(&mut h, 4);
             journal_one(&h, start, value);
