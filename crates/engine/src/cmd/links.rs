@@ -34,7 +34,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), autoEmbedded?: true (a bitmap of at most 48 KiB placed from disk, kept in the document while following its file; storage embedded, status the file's), uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]", has_doc, |s, _| Ok(Value::Array(session_rows(s)?))),
+        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), pdfPage (placed PDFs: the page shown, 1-based), autoEmbedded?: true (a bitmap of at most 48 KiB placed from disk, kept in the document while following its file; storage embedded, status the file's), metadata?: {title?, creator?, description?, headline? (XMP only), copyright?, dateCreated?, keywords?}, uses: [{id, page, pageIndex (0-based, for ordering by page), ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page, pageIndex}]}]", has_doc, |s, _| Ok(Value::Array(session_rows(s)?))),
         cmd!(
             "links.relink",
             "Relink…",
@@ -1347,6 +1347,11 @@ fn list(
             if a.auto_embedded {
                 row["autoEmbedded"] = Value::Bool(true);
             }
+            if let Some(meta) = a.metadata.as_ref().filter(|m| !m.is_empty())
+                && let Ok(val) = serde_json::to_value(meta)
+            {
+                row["metadata"] = val;
+            }
             Some(row)
         })
         .chain(texts)
@@ -1521,6 +1526,7 @@ fn relinked_from(
     a.mime = designcraft_render::image_mime(bytes).to_string();
     a.pixels = Some(px);
     a.page = page;
+    a.metadata = designcraft_images::extract_metadata(bytes);
     // A placed PDF keeps its crop choice. A new version of its file keeps the Bounding Box recorded
     // for it while its drawing still fits there, so the art keeps its scale in the graphic's size
     // (#3737); another file's box is found on it, not taken from the document that placed the old

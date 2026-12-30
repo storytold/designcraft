@@ -337,6 +337,7 @@ fn write_links(
     let mut taken = Taken::default();
     let mut written = Vec::new();
     let mut warnings = Vec::new();
+    let mut metadata_changed = false;
     // Only files something places; the saved document leaves the others out.
     let ids = d.used_assets();
     for id in ids {
@@ -369,6 +370,10 @@ fn write_links(
             full = std::fs::canonicalize(dir).map_err(|e| path_error(dir, e))?.join(&name);
         }
         let mut na = (**a).clone();
+        if modified {
+            na.metadata = designcraft_images::extract_metadata(&bytes);
+            metadata_changed = true;
+        }
         let link = match relative_to {
             Some(folder) => format!("{folder}/{name}"),
             None => full.to_string_lossy().to_string(),
@@ -398,6 +403,12 @@ fn write_links(
         }
         out.assets.insert(id, Arc::new(na));
         written.push(path);
+    }
+    if metadata_changed && super::captions::has_live(&out) && super::captions::refresh_live(&mut out) {
+        let todo = crate::autosize::candidates(&out, Some(d));
+        if !todo.is_empty() {
+            crate::autosize::fit(&mut out, todo);
+        }
     }
     Ok((out, written, warnings))
 }
@@ -535,8 +546,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Fallback fonts: the faces that draw characters the named fonts lack.
     let mut drawn = Vec::new();
-    for sid in d.stories.keys() {
-        drawn_faces(&s.cache.get(&d, *sid, None), 0, &mut drawn);
+    for sid in packed.stories.keys() {
+        drawn_faces(&s.cache.get(&packed, *sid, None), 0, &mut drawn);
     }
     drawn.retain(|f| !named.contains(&f.id()));
     drawn.sort_by(|a, b| (&a.family, &a.style).cmp(&(&b.family, &b.style)));
