@@ -565,7 +565,8 @@ fn the_marks_are_listed_where_they_print() {
     let numbers = |v: &Value| v.as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect::<Vec<_>>();
     let mut widths = Vec::new();
     for percent in [100, 50] {
-        let sheet = shapes(json!({"marks": true, "scale": {"width": percent, "height": percent}}));
+        let every = json!({"crop": true, "bleed": true, "registration": true, "colorBars": true, "pageInfo": true});
+        let sheet = shapes(json!({"marks": every, "scale": {"width": percent, "height": percent}}));
         let marks = &sheet["markShapes"];
         let boxes = marks["bars"].as_array().unwrap().iter().map(|bar| numbers(&bar["rect"])).chain([numbers(&marks["info"])]);
         let circles = marks["circles"].as_array().unwrap().iter().map(numbers).map(|c| vec![c[0] - c[2], c[1] - c[2], c[2] * 2.0, c[2] * 2.0]);

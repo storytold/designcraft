@@ -260,8 +260,10 @@ fn each_plate_names_its_ink() {
     };
     for negative in [false, true] {
         let plates = after("plates", negative);
-        assert_eq!(plates.len(), 2);
-        assert!(plates.iter().all(|plate| plate.contains(&true)) && plates[0] != plates[1], "each has a name of its own");
+        // The page information prints on every plate, so none of the four process inks and the spot ink is blank.
+        assert_eq!(plates.len(), 5);
+        assert!(plates.iter().all(|plate| plate.contains(&true)), "each has a name");
+        assert!((1..5).all(|at| !plates[..at].contains(&plates[at])), "each has a name of its own");
     }
     assert!(after("proof", false).iter().all(|page| !page.contains(&true)));
 }

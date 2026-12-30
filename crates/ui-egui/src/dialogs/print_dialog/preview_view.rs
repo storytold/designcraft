@@ -86,15 +86,16 @@ pub(super) fn show(ui: &mut Ui, lang: &str, model: &PreviewModel, pictures: &[Pa
         let views = View::ALL.map(|(view, _, name)| Entry::new(view, tr(lang, name).to_owned()));
         let picked = Segmented::new(tr(lang, "Preview view").to_owned(), Bind::given(view), &views).id_salt("print_preview_view").show(ui);
         used.view = picked.events.committed().copied().filter(|picked| *picked != view).or(used.view);
+        // Over the lines, so the arrows stay in place while the number of lines changes from sheet to sheet.
+        if model.message.is_none() && model.count > 1 {
+            used.sheet = pager(ui, lang, model.number, model.count);
+        }
         if !model.readout.is_empty() {
             let line = Text::new(model.readout.clone()).role(TypeRole::Caption).sizing(Sizing::FillWidth);
             if matches!(model.fit, Some(Fit::OffPaper | Fit::OffPrintable)) { line.tone(Tone::Bad) } else { line.shade(Shade::Muted) }.show(ui);
         }
         for note in &model.notes {
             Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-        }
-        if model.message.is_none() && model.count > 1 {
-            used.sheet = pager(ui, lang, model.number, model.count);
         }
     });
     used
@@ -134,7 +135,12 @@ fn rows(ui: &mut Ui, lang: &str, model: &PreviewModel, failed: bool) {
 /// keyboard.
 fn picture(ui: &mut Ui, lang: &str, model: &PreviewModel, pictures: &[PagePicture], view: View) -> Used {
     let tokens = Tokens::get(ui.ctx());
-    let (room, response) = ui.allocate_exact_size(vec2(f32::from(WIDTH), HEIGHT), Sense::CLICK);
+    let (_, room) = ui.allocate_space(vec2(f32::from(WIDTH), HEIGHT));
+    // The run that measures the dialog has the picture at another place: only the one that is shown takes the click.
+    if craft_ui::runtime::measure::active(ui.ctx()) {
+        return Used::default();
+    }
+    let response = ui.interact(room, ui.scope_id().with("print_preview_picture"), Sense::CLICK);
     let said = match view {
         View::Paper => paper_in_words(lang, model),
         _ => model.message.clone().unwrap_or_else(|| model.readout.clone()),

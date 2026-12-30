@@ -30,7 +30,8 @@ fn picker_disabled(h: &egui_kittest::Harness<'_, DesignApp>, part: &str) -> bool
 fn says(h: &egui_kittest::Harness<'_, DesignApp>, text: &str) -> bool {
     let has = |node: &egui_kittest::Node<'_>| {
         let node = node.accesskit_node();
-        node.label().is_some_and(|name| name.contains(text)) || node.value().is_some_and(|value| value.contains(text))
+        let said = [node.label(), node.value(), node.description()];
+        said.into_iter().flatten().any(|said| said.contains(text))
     };
     h.query_all(egui_kittest::kittest::By::new()).any(|node| has(&node))
 }
@@ -805,6 +806,7 @@ fn the_summary_follows_the_controls() {
                     "pages" => "range",
                     "paper" | "media" => "paperSize",
                     "guides" => "guidesOn",
+                    "tile" => "tiled",
                     "printerProfile" if d.s("colorMode") == "rgb" => "printerProfileRgb",
                     key => key,
                 };
@@ -2243,6 +2245,7 @@ fn the_window_keeps_its_size_and_opens_on_the_printers() {
     assert_eq!(focused.map(|node| node.accesskit_node().role()), Some(Role::ComboBox));
     let size = |h: &egui_kittest::Harness<'_, DesignApp>| h.get_by_role_and_label(Role::Dialog, "Print").rect();
     let opened = size(&h);
+    assert!(opened.width() > 600.0 && opened.height() > 700.0, "{opened:?}");
     for name in ["Setup", "Marks and Bleed", "Output", "Graphics", "Color Management", "Advanced", "Summary", "General"] {
         go(&mut h, name);
         assert_eq!(size(&h), opened, "{name}");
@@ -2260,6 +2263,7 @@ fn the_window_keeps_its_size_and_opens_on_the_printers() {
 /// takes the reason away.
 #[test]
 fn a_refused_row_says_why_and_takes_the_keyboard() {
+    let mut missed = Vec::new();
     for (fields, label) in [
         (json!({"range": "range", "pages": "9-7x"}), "Pages"),
         (json!({"copies": 0}), "Copies"),
@@ -2267,6 +2271,7 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         (json!({"scaling": "exact", "tile": "auto", "overlap": "much"}), "Overlap"),
         (json!({"scaling": "exact", "scaleWidth": 5000}), "Width"),
         (json!({"marksCrop": true, "marksOffset": "far"}), "Offset"),
+        (json!({"colorMode": "cmyk", "printerProfile": "No such profile"}), "Printer Profile"),
     ] {
         let mut app = kit::app(3, false);
         app.ui.dialog = Some(super::draft(&mut app, fields.clone()));
@@ -2277,7 +2282,10 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         assert!(!why.is_empty(), "{fields}");
         let focused = h.query_all(egui_kittest::kittest::By::new()).find(|node| node.accesskit_node().is_focused());
         let name = focused.map(|node| node.accesskit_node().label().unwrap_or_default());
-        assert!(name.as_ref().is_some_and(|name| name.contains(label)), "{fields}: {name:?} has the keyboard, not {label}: {why}");
+        if !name.as_ref().is_some_and(|name| name.contains(label)) {
+            missed.push(format!("{fields}: {name:?} has the keyboard, not {label}: {why}"));
+        }
         assert!(says(&h, &why), "{fields}: {why}");
     }
+    assert!(missed.is_empty(), "{missed:#?}");
 }

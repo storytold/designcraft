@@ -1,12 +1,15 @@
 //! The Print dialog's window: the printer over a list of sections, each section's rows beside the list and the preview
 //! under it, with Print, Done and Cancel at the foot. Its size doesn't depend on the section shown.
 
+use std::any::TypeId;
+
 use craft_behavior::keyed;
 use craft_ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamRows, SectionList};
 use craft_ui::runtime::env::Label;
 use craft_ui_panels::sections::{DialogRole, FooterButton};
 use craft_ui_widgets::buttons::Button;
-use craft_ui_widgets::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui_widgets::choice::RadioGroup;
+use craft_ui_widgets::contract::{Bind, Component, Entry, Gap, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::list::ListRow;
@@ -18,11 +21,13 @@ use super::host::PRINT_NOW;
 use crate::dialogs::framework::in_own_window;
 use crate::i18n::tr;
 
-/// The size the window opens at: what the widest section takes beside the list, and the list with the preview under it.
-const SIZE: egui::Vec2 = egui::vec2(780.0, 680.0);
+/// The size the window opens at and keeps, whatever it shows: the ink list, the widest rows, fits beside the list, and so do
+/// the rows of Setup, the longest section but for the Summary. A longer section scrolls beside the list.
+const SIZE: egui::Vec2 = egui::vec2(640.0, 740.0);
 
-/// The least size it can be given. Narrower than the list and a section need, a menu takes the list's place.
-const LEAST: egui::Vec2 = egui::vec2(420.0, 360.0);
+/// The least size it can be given: the list with the preview under it. Narrower than the list and a section need, a menu
+/// takes the list's place.
+const LEAST: egui::Vec2 = egui::vec2(420.0, 600.0);
 
 /// What the window shows in this pass.
 pub(super) struct Shown<'a> {
@@ -83,7 +88,10 @@ pub(super) fn show(ui: &mut Ui, shown: &Shown<'_>, fields: &mut DialogFields, mu
         .extra_buttons([FooterButton::new(text("Done"), DialogRole::Alternative).stays_open(true)])
         .initial_focus(Initial::Default)
         .automation_key("print")
-        .shaped(move |dialog| in_own_window(dialog, own, true).overlay(|overlay| overlay.size(SIZE).min_size(LEAST)))
+        // The section scrolls, not the window's whole body, so the list and the preview stay.
+        .collection_body(true)
+        // Without a size and a way to change it, the window would be as large as the section shown.
+        .shaped(move |dialog| in_own_window(dialog, own, true).resizable(true).overlay(|overlay| overlay.size(SIZE).min_size(LEAST)))
         .show(ui, |ui, form, values| {
             // The body also runs to be measured: only the last run counts.
             done = Done::default();
@@ -112,7 +120,7 @@ pub(super) fn show(ui: &mut Ui, shown: &Shown<'_>, fields: &mut DialogFields, mu
                             if shown.focus_refused
                                 && let Some((key, _)) = &shown.refused
                             {
-                                done.focused |= focus_row(ui, rows.response.id, params, key);
+                                done.focused |= focus_row(ui, rows.response.id, params, values, key);
                             }
                         },
                     );
@@ -150,13 +158,48 @@ fn printer_row(ui: &mut Ui, shown: &Shown<'_>, done: &mut Done) {
 
 /// Gives the keyboard focus to the control of the row `key` among `params`, shown under `rows`. False when none is there, or
 /// in a run that only measures.
-fn focus_row(ui: &Ui, rows: egui::Id, params: &[Param], key: &str) -> bool {
+fn focus_row(ui: &Ui, rows: egui::Id, params: &[Param], values: &DialogFields, key: &str) -> bool {
     let ctx = ui.ctx();
-    control_ids(rows, params, key).into_iter().any(|id| ctx.read_response(id).is_some() && focus::request(ctx, FocusTarget::Id(id)))
+    let id = control_ids(rows, params, values, key).into_iter().find(|id| ctx.read_response(*id).is_some());
+    id.is_some_and(|id| focus::request(ctx, FocusTarget::Id(id)))
 }
 
-/// The ids the control of the row `key` can have.
-fn control_ids(rows: egui::Id, _params: &[Param], key: &str) -> Vec<egui::Id> {
-    let row = rows.with(key);
-    vec![row.with("text"), row.with("field"), row]
+/// The ids the control of the row `key` can have. craft-ui doesn't tell the id of a row's control, so this follows how
+/// `ParamRows` nests its parts: a row is in the form, in a section, or under the option a radio row is set to.
+fn control_ids(rows: egui::Id, params: &[Param], values: &DialogFields, key: &str) -> Vec<egui::Id> {
+    let form = body(rows);
+    let sections = params.iter().map(|param| body(named(form, (param.key.as_str(), 0_usize))));
+    let places: Vec<egui::Id> = std::iter::once(form).chain(sections).collect();
+    let options = places.iter().flat_map(|place| {
+        params.iter().filter_map(|param| {
+            let option = values.text(&param.key)?;
+            let radios =
+                body(body(named(body(named(*place, param.key.as_str())), param.key.as_str())).with(first_of::<RadioGroup<'static, String>>()));
+            Some(body(named(body(radios.with(first_of::<Stack>())), ("under", option))))
+        })
+    });
+    let places: Vec<egui::Id> = places.iter().copied().chain(options).collect();
+    let control = |place: &egui::Id| {
+        let row = named(*place, key);
+        let shown = body(row);
+        // A whole number stands in a row with its unit; a menu has no name of its own; a check box is the row.
+        let number = named(named(body(shown.with(first_of::<Row>())), "child"), "field");
+        [named(shown, "text"), named(shown, "field"), number, shown.with(first_of::<Select<'static, String>>()), row]
+    };
+    places.iter().flat_map(control).collect()
+}
+
+/// The scope of what the container `id` shows.
+fn body(id: egui::Id) -> egui::Id {
+    named(craft_ui::runtime::memory::sub(id, "body"), "child")
+}
+
+/// The id of what is named `name` in the scope `id`, as craft-ui and egui make it: a name is hashed before it salts the id.
+fn named(id: egui::Id, name: impl egui::AsIdSalt) -> egui::Id {
+    id.with(egui::IdSalt::new(name))
+}
+
+/// What stands for the id of the first `C` in a scope that names none.
+fn first_of<C: Component>() -> (TypeId, usize) {
+    (TypeId::of::<C::StyleKey>(), 0)
 }

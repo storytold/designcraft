@@ -45,7 +45,8 @@ fn the_model_holds_what_the_layout_lists() {
     let (mut spreads_seen, mut overflowed) = (0, 0);
     for (spreads, bleed, scaling) in [(false, false, "exact"), (true, false, "exact"), (true, true, "shrinkToFit"), (true, true, "exact")] {
         for number in 1..=4 {
-            let params = json!({"spreads": spreads, "bleed": bleed, "scaling": scaling, "marks": bleed, "previewSheet": number});
+            let marks = json!({"crop": bleed, "bleed": bleed, "registration": bleed, "colorBars": bleed, "pageInfo": bleed});
+            let params = json!({"spreads": spreads, "bleed": bleed, "scaling": scaling, "marks": marks, "previewSheet": number});
             let (layout, model) = laid_out(&mut s, params, letter(12.0));
             let listed = &layout["sheets"][0];
             assert_eq!(model.pages.len(), listed["pageBoxes"].as_array().unwrap().len(), "{layout}");

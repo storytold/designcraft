@@ -250,6 +250,7 @@ pub(crate) fn draft(app: &mut DesignApp, given: Value) -> Dialog {
     for (key, value) in options {
         give(&mut d, &key, value);
     }
+    setup::settle(&mut d);
     separations::settle(app, &mut d);
     d
 }
@@ -470,12 +471,14 @@ fn refuse(app: &mut DesignApp, mut d: Dialog, spec: Option<&SectionSpec>, why: S
     Err(why)
 }
 
-/// The row of `spec` that the refusal `why` is about: the one a command names in backquotes, else the first one, those that
-/// are typed in before the others, without whose value the section's own check says something else.
+/// The row of `spec` that the refusal `why` is about: the one whose name or value it has in backquotes, else the first one,
+/// those that are typed in before the others, without whose value the section's own check says something else.
 fn row_at_fault(app: &mut DesignApp, d: &Dialog, spec: &SectionSpec, why: &str) -> Option<String> {
     let rows = (spec.rows)(app, d);
-    let mut named = why.split('`').skip(1).step_by(2);
-    if let Some(row) = named.find_map(|name| rows.iter().find(|row| row.key == name)) {
+    let quoted: Vec<&str> = why.split('`').skip(1).step_by(2).filter(|quoted| !quoted.is_empty()).collect();
+    let named = quoted.iter().find_map(|name| rows.iter().find(|row| row.key == *name));
+    let holding = || quoted.iter().find_map(|value| rows.iter().find(|row| d.fields.get(&row.key).and_then(Value::as_str) == Some(value)));
+    if let Some(row) = named.or_else(holding) {
         return Some(row.key.clone());
     }
     let says = |d: &Dialog| (spec.check)(d).or_else(|| (spec.verify)(app, d)).is_some_and(|said| said == why);

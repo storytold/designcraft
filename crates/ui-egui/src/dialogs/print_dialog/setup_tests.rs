@@ -58,7 +58,7 @@ fn fit_tiles_and_thumbnails_exclude_each_other() {
     let mut h = open(3);
     set(&mut h, "paperSize", json!("paper:a5"));
     assert_eq!((&params(&h)["scaling"], &params(&h)["paper"]), (&json!("shrinkToFit"), &json!({"size": "a5"})));
-    kit::pick_named_like(&mut h, "Tile", 0, "Auto");
+    click_announcements(&mut h, Role::CheckBox, "Tile");
     let p = params(&h);
     assert_eq!((&p["scaling"], &p["tile"]["mode"]), (&json!("exact"), &json!("auto")), "{p}");
     assert!(says(&h, "Page Position doesn't apply"));
@@ -70,6 +70,7 @@ fn fit_tiles_and_thumbnails_exclude_each_other() {
     let p = params(&h);
     assert_eq!((&p["thumbnails"], &p["tile"], &p["scaling"]), (&json!({"perSheet": 4}), &Value::Null, &json!("shrinkToFit")), "{p}");
 
+    click_announcements(&mut h, Role::CheckBox, "Tile");
     kit::pick_named_like(&mut h, "Tile", 0, "Auto Justified");
     let p = params(&h);
     assert_eq!((&p["thumbnails"], &p["tile"]["mode"]), (&Value::Null, &json!("autoJustified")), "{p}");
