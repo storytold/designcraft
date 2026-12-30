@@ -353,7 +353,9 @@ impl SeparationsParams {
         let percent = |key: &str, range: std::ops::RangeInclusive<f64>, refusal: &str| match p.get(key) {
             None => Ok(None),
             Some(Value::Null) => Ok(Some(None)),
-            Some(v) => v.as_f64().filter(|v| range.contains(v)).map(|v| Some(Some(v as f32))).ok_or_else(|| format!("{refusal}, not {v}")),
+            Some(v) => {
+                v.as_f64().filter(|v| range.contains(v)).map(|v| Some(Some((v as f32).min(f32::MAX)))).ok_or_else(|| format!("{refusal}, not {v}"))
+            }
         };
         let ink_limit = percent("inkLimit", 0.0..=f64::MAX, "`inkLimit`: a percentage")?;
         let rich_black = percent("richBlack", RICH_BLACK_START, "`richBlack`: 50-100")?;
@@ -505,7 +507,7 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
     }
     // Turned off, the preview forgets its view: on again it starts with every plate shown.
     app.ui.separations = on.then_some(sep.clone());
-    if !on || ["plate", "hide", "toggle", "process"].iter().any(|key| p.get(key).is_some()) {
+    if !on || ["plate", "toggle", "process"].iter().any(|key| p.get(key).is_some()) {
         // Another pick, or none, in place of a spot plate still waiting for its sheet.
         app.canvas.separations.asked = None;
     }

@@ -887,9 +887,6 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let mut warnings = std::mem::take(&mut trap.warnings);
     if paragraph.is_empty() && character.is_empty() && swatches.is_empty() && trap.is_empty() {
         warnings.push("the style source has nothing of the kinds to synchronize, so no document changed".into());
-        let others = paths.len().saturating_sub(1);
-        let result = json!({"synced": others, "unchanged": others, "categories": categories, "outsideFolder": outside, "warnings": warnings});
-        return Ok(result);
     }
     let (mut synced, mut unchanged) = (0, 0);
     for (i, path) in paths.iter().enumerate() {

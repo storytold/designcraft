@@ -569,7 +569,6 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:view.separationsPlate7",
             "ui:view.separations|Ink Limit 300%|{\"inkLimit\": 300}",
             "ui:view.separations|Rich Black|{\"view\": \"richBlack\"}",
-            "ui:view.separations|Overprint Preview|{\"view\": \"overprint\"}",
             "<",
             "ui:view.flattenerPreview",
             "-",

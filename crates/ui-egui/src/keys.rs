@@ -312,7 +312,7 @@ fn build_catalog() -> (Vec<CommandDef>, HashSet<&'static str>) {
             add(tool(t.id), t.label, t.shortcut.as_slice(), None, kind);
         }
     }
-    out.sort_by_key(|b| b.command.id == "view.separationsAll" || b.command.id.starts_with(crate::separations::PLATE_COMMAND));
+    out.sort_by_key(|b| picks_plates(&b.command));
     for b in &mut out {
         // Shortcut sets file tools under Tools, which is no menu here.
         if matches!(b.kind, CommandKind::Tool { .. }) {
@@ -363,9 +363,20 @@ fn menu_paths() -> HashMap<String, Vec<Vec<String>>> {
     out
 }
 
-/// The binding a command shows: the first in its home scope, else its first.
+/// Whether `cmd` is one of Separations Preview's plate commands, whose default keys give way to a key set for any
+/// other command.
+fn picks_plates(cmd: &CommandRef) -> bool {
+    cmd.id == "view.separationsAll" || cmd.id.starts_with(crate::separations::PLATE_COMMAND)
+}
+
+/// The binding a command shows: the first in its home scope, else its first. A plate command shows only a key that
+/// runs it: the macOS menu bar takes the keys its items show before the keymap sees them.
 fn shown_binding(keymap: &Keymap, cmd: &CommandRef) -> Option<Binding> {
-    let bindings = keymap.bindings(cmd);
+    let mut bindings = keymap.bindings(cmd);
+    if picks_plates(cmd) {
+        let runs = keymap.shown_chord(cmd);
+        bindings.retain(|b| runs.is_some() && b.trigger.chord() == runs);
+    }
     bindings.iter().find(|b| b.scope.is_none()).or_else(|| bindings.first()).cloned()
 }
 
@@ -541,6 +552,8 @@ mod tests {
             let trigger = Binding::parse(chord).unwrap().trigger;
             let first = km.catalog().iter().find(|b| km.bindings(&b.command).iter().any(|held| held.trigger == trigger));
             assert_eq!(first.map(|b| b.command.key()), Some(command.key()));
+            assert_eq!(shortcut(&km, &CommandRef::new("view.separationsPlate1")), None, "the menu bar would take the key for Cyan");
+            assert_eq!(shortcut(&km, &CommandRef::new("view.separationsPlate2")).as_deref(), Some("Cmd+Alt+Shift+2"));
         }
     }
 

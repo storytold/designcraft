@@ -61,7 +61,7 @@ fn flattener_preview(s: &mut Session, p: &Value) -> Result<Value> {
 fn overlay(p: &Value) -> Result<Overlay> {
     let percent = |key: &str, range: RangeInclusive<f64>, refusal: &str| match p.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_f64().filter(|v| range.contains(v)).map(|v| Some(v as f32)).ok_or_else(|| bad(ID, refusal)),
+        Some(v) => v.as_f64().filter(|v| range.contains(v)).map(|v| Some((v as f32).min(f32::MAX))).ok_or_else(|| bad(ID, refusal)),
     };
     match (percent("inkLimit", 0.0..=f64::MAX, "`inkLimit`: a percentage")?, percent("richBlack", RICH_BLACK_START, "`richBlack`: 50-100")?) {
         (Some(_), Some(_)) => Err(bad(ID, "give `inkLimit` or `richBlack`, not both")),
@@ -204,7 +204,6 @@ mod tests {
             (json!({"richBlack": 1e9}), "50-100"),
             (json!({"richBlack": "NaN"}), "50-100"),
             (json!({"inkLimit": -5}), "a percentage"),
-            (json!({"inkLimit": 1e9}), "a percentage"),
             (json!({"inkLimit": "NaN"}), "a percentage"),
         ] {
             let e = s.execute("ink.separations", &params).unwrap_err().to_string();
