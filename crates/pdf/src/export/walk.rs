@@ -4,6 +4,8 @@ use super::pipeline::{drawn_children, item_exported, layer_exported, shown_paren
 use super::*;
 use designcraft_doc::{ItemId, ParaRole, StoryId, StructNode, StructRole, XmlContent, pdf_para_role};
 
+const ITEM_DEPTH_LIMIT: usize = 64;
+
 impl Exporter<'_> {
     /// Story `sid` composed for `page` ([`Cache::get`]), asked of the cache once per export.
     fn composed(&mut self, sid: designcraft_doc::StoryId, page: Option<usize>) -> Arc<designcraft_compose::ComposedStory> {
@@ -349,7 +351,7 @@ impl Exporter<'_> {
     }
 
     fn item(&mut self, s: &mut Surface, it: &Item, parent: Affine, page: Option<usize>) {
-        if self.drawing_items.len() >= 64 || self.drawing_items.contains(&it.id) {
+        if self.drawing_items.len() >= ITEM_DEPTH_LIMIT || self.drawing_items.contains(&it.id) {
             self.warnings.push(format!("Cyclic or excessively nested item {} was not rendered", it.id));
             return;
         }
@@ -431,6 +433,11 @@ impl Exporter<'_> {
         if !reaches(it, parent, self.clip) {
             return;
         }
+        if let Some(rects) = self.embedded_links.get_mut(&it.id)
+            && let Some(bounds) = embedded_link_bounds(it, parent, &self.link_clips, self.drawing_items.len())
+        {
+            rects.push(bounds);
+        }
         let xf = parent * it.xf;
         if it.has_nested_items() {
             self.draw_nested_item(s, it, xf, page);
@@ -464,12 +471,17 @@ impl Exporter<'_> {
         let mut page_bp = bp.clone();
         page_bp.apply_affine(xf);
         let clip = to_path(&page_bp);
+        let outer_clips = self.link_clips.len();
         if let Some(c) = &clip {
+            if !self.embedded_links.is_empty() {
+                self.link_clips.push(page_bp);
+            }
             s.push_clip_path(c, &FillRule::NonZero);
         }
         for child in drawn_children(it) {
             self.item(s, child, xf, page);
         }
+        self.link_clips.truncate(outer_clips);
         if clip.is_some() {
             s.pop();
         }
@@ -697,11 +709,17 @@ impl Exporter<'_> {
             let at = index.and_then(|i| marks.get(i)).map(|&b| (story, b));
             let outer = std::mem::replace(&mut self.tag_anchor, at);
             // The clips of every clipping cell around it, outermost first: together they keep it inside each.
+            // Page annotations do not inherit the surface's clipping paths.
+            let outer_clips = self.link_clips.len();
+            if !self.embedded_links.is_empty() {
+                self.link_clips.extend_from_slice(&clips);
+            }
             let clips: Vec<_> = clips.iter().filter_map(to_path).collect();
             for clip in &clips {
                 s.push_clip_path(clip, &krilla::paint::FillRule::NonZero);
             }
             self.item(s, object, transform, page);
+            self.link_clips.truncate(outer_clips);
             for _ in &clips {
                 s.pop();
             }
@@ -753,7 +771,7 @@ impl Exporter<'_> {
         stack: &mut Vec<ItemId>,
         f: &mut dyn FnMut(&Item, Affine, &[ItemId]),
     ) {
-        if stack.len() >= 64 || stack.contains(&it.id) || !item_exported(it) || !reaches(it, parent, clip) {
+        if stack.len() >= ITEM_DEPTH_LIMIT || stack.contains(&it.id) || !item_exported(it) || !reaches(it, parent, clip) {
             return;
         }
         let xf = parent * it.xf;
@@ -775,6 +793,30 @@ impl Exporter<'_> {
         }
         stack.pop();
     }
+}
+
+/// Clip before taking the annotation rectangle. Two rotated bounding boxes can intersect
+/// even when the containing frame hides the entire object.
+fn embedded_link_bounds(item: &Item, parent: Affine, clips: &[BezPath], depth: usize) -> Option<Rect> {
+    if clips.is_empty() {
+        return item.bounds_under(parent);
+    }
+    // A frame can show just the gap between two members of a group. Clip the children
+    // the exporter draws before combining their bounds, using the same depth limit as item().
+    if item.is_group() {
+        if depth >= ITEM_DEPTH_LIMIT {
+            return None;
+        }
+        let xf = parent * item.xf;
+        return drawn_children(item)
+            .filter(|child| item_exported(child))
+            .filter_map(|child| embedded_link_bounds(child, xf, clips, depth + 1))
+            .reduce(|a, b| a.union(b));
+    }
+    let path = (parent * item.xf) * corners::apply(&item.path, &item.corners);
+    let clips: Vec<_> = clips.iter().map(|clip| (clip, false)).collect();
+    // Omit the annotation if the clipped outline cannot be determined.
+    designcraft_geom::offset::outline(&path, &clips, 0.0)?.into_iter().flatten().map(|p| Rect::from_points(p, p)).reduce(|a, b| a.union(b))
 }
 
 /// Whether the cells that clip an anchored object (`clips`, from [`anchored_objects`]) hide it

@@ -343,6 +343,19 @@ fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions, failed:
     })
 }
 
+fn embedded_links(doc: &Document) -> HashMap<designcraft_doc::ItemId, Vec<Rect>> {
+    let mut links = HashMap::new();
+    // An embedded object has no spread location. Record its placement as it is drawn.
+    for link in &doc.hyperlinks {
+        if let designcraft_doc::HyperlinkSource::Item { id } = link.source
+            && doc.find(id).is_none()
+        {
+            links.entry(id).or_default();
+        }
+    }
+    links
+}
+
 /// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
 /// instead when the fields can't be added (the export is redone once without this). The redo
 /// also writes buttons as links, without push-button fields or show/hide groups.
@@ -418,6 +431,8 @@ fn export_with_form_fields(
 
     let mut ex = Exporter {
         drawing_items: Vec::new(),
+        embedded_links: embedded_links(doc),
+        link_clips: Vec::new(),
         inks: crate::inks::ink_set(doc),
         doc,
         cache,
@@ -509,7 +524,8 @@ fn export_with_form_fields(
         }
         s.pop();
         s.finish();
-        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, interactive);
+        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, interactive, &ex.embedded_links);
+        ex.embedded_links.values_mut().for_each(Vec::clear);
         for a in plain {
             page.add_annotation(a);
         }

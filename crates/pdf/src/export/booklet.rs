@@ -132,6 +132,8 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
     let pdf = writer.document_mut();
     let mut ex = Exporter {
         drawing_items: Vec::new(),
+        embedded_links: Default::default(),
+        link_clips: Vec::new(),
         inks: crate::inks::ink_set(doc),
         doc,
         cache,

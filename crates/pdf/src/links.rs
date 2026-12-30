@@ -244,6 +244,7 @@ pub(crate) fn annotations(
     sheets: &[Sheet],
     idx: usize,
     buttons_as_fields: bool,
+    embedded: &std::collections::HashMap<designcraft_doc::ItemId, Vec<Rect>>,
 ) -> (Vec<Annotation>, Vec<StoryLink>) {
     let sh = &sheets[idx];
     let mut out = Vec::new();
@@ -253,7 +254,11 @@ pub(crate) fn annotations(
             HyperlinkSource::Text { story, start, .. } => doc.story(*story).map(|st| (*story, st.para_at((*start).min(st.len())))),
             HyperlinkSource::Item { .. } => None,
         };
-        for r in source_rects(doc, cache, &h.source, sh.spread) {
+        let rects = match &h.source {
+            HyperlinkSource::Item { id } if embedded.contains_key(id) => embedded[id].clone(),
+            _ => source_rects(doc, cache, &h.source, sh.spread),
+        };
+        for r in rects {
             let r = r.intersect(sh.bleed);
             if r.width() <= 0.0 || r.height() <= 0.0 {
                 continue;

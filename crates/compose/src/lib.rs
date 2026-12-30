@@ -322,6 +322,8 @@ pub enum DecoRole {
 #[derive(Clone, Debug, Default)]
 pub struct FrameText {
     pub frame: ItemId,
+    /// Spread and page within it for a frame placed by its host story, outside the spread item tree.
+    pub embedded_page: Option<(usize, usize)>,
     /// Vertical Type frame (upright glyphs turn back in it).
     pub vertical: bool,
     pub lines: Vec<Line>,
@@ -4396,6 +4398,20 @@ pub(crate) fn compose_traced(
     compose_run(doc, story, frames, opts, db, None, true).unwrap_or_default()
 }
 
+fn record_embedded_pages(doc: &Document, placed: &[(ItemId, Placement)], frames: &[FrameSpec], text: &mut [FrameText]) {
+    // Retain the local page. Reusing a composition after earlier spreads change can shift its absolute page.
+    if !placed.is_empty() {
+        for (ft, spec) in text.iter_mut().zip(frames) {
+            if let Some((_, placement)) = placed.iter().find(|(id, _)| *id == ft.frame)
+                && let designcraft_doc::SpreadRef::Doc(si) = placement.spread
+                && let Some(pi) = spec.page.and_then(|page| page.checked_sub(doc.first_page_of_spread(si)))
+            {
+                ft.embedded_page = Some((si, pi));
+            }
+        }
+    }
+}
+
 /// Compose `story` into `frames`, from its start or from what `before` holds for it; with
 /// `traced`, also give the trace when the composition can leave one. `None` only with `before`:
 /// its trace does not cover the edit, so the story has to be composed from its start.
@@ -4415,6 +4431,7 @@ fn compose_run(
     let plain_english = OnceCell::new();
     let (cols, frame_text) = frame_columns_and_text(frames, story.direction);
     out.frames = frame_text;
+    record_embedded_pages(doc, &opts.placed, frames, &mut out.frames);
     let mut cur = Cursor {
         fi: 0,
         col: 0,
