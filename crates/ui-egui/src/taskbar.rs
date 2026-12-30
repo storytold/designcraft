@@ -327,7 +327,7 @@ mod framework {
             Divider::vertical().show(ui);
         }
         for (k, (cmd, sw)) in [("object.fill", i.fill.clone()), ("object.stroke", i.stroke.clone())].into_iter().enumerate() {
-            let tip = format!("{}: {}", tr(if k == 0 { "Fill" } else { "Stroke" }), tr(&sw));
+            let tip = format!("{}: {sw}", tr(if k == 0 { "Fill" } else { "Stroke" }));
             let name = tr(if k == 0 { "Task Bar fill" } else { "Task Bar stroke" });
             if let Some(p) = swatch_menu(ui, &format!("task_bar_object_{k}"), &name, &tip, &doc, &sw, k == 1) {
                 asks.push(Ask::Run(cmd, json!({"swatch": p})));
