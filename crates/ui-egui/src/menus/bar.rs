@@ -110,26 +110,6 @@ pub(crate) fn row_label(label: &str) -> String {
     label.replace('&', "&&")
 }
 
-/// Runs `body` with the framework's words and layout direction in the interface language `lang`, as the dock gives
-/// its panels: the menus outside the dock (the menu bar, Quick Apply) read the same words.
-pub(super) fn in_app_env<R>(ui: &mut egui::Ui, lang: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    use craft_ui::runtime::env::Direction;
-    let rtl = crate::i18n::is_rtl(lang);
-    #[cfg(not(target_arch = "wasm32"))]
-    let words = crate::framework_host::words(lang);
-    craft_ui::runtime::env::with_env(
-        ui,
-        |env| {
-            env.direction = Some(if rtl { Direction::Rtl } else { Direction::Ltr });
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                env.words = Some(craft_ui::runtime::env::WordsOverride::Replace(words));
-            }
-        },
-        body,
-    )
-}
-
 /// The menu bar (inside the app bar; macOS uses the native menu instead): the framework's `MenuBar`, one title per menu
 /// of [`shared_menu_tree`], in reading order (a right-to-left interface lays them out from the right).
 ///
@@ -153,7 +133,9 @@ pub fn menu_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
                 })
             })
             .collect();
-        let _ = in_app_env(ui, &lang, |ui| MenuBar::new(crate::i18n::tr(&lang, "Menus").to_owned(), titles).keyboard(false).show(ui));
+        let _ = crate::framework_host::in_app_env(ui, &lang, |ui| {
+            MenuBar::new(crate::i18n::tr(&lang, "Menus").to_owned(), titles).keyboard(false).show(ui)
+        });
     }
     if let Some(pick) = picked.into_inner() {
         pick.apply(app);

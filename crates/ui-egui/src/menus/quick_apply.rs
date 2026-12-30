@@ -2,10 +2,10 @@ use craft_keymap::CommandRef;
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft_ui_widgets::primitives::IconSpec;
 
-use super::bar::in_app_env;
 use super::state::shortcut_of;
 use super::ui_commands::{CJK_ONLY, UI_COMMANDS, shown};
 use super::{DesignApp, Value, json};
+use crate::framework_host::in_app_env;
 
 /// Quick Apply (⌘Return): the framework's command palette over the document's styles and every searched command, of the
 /// kinds the user lists (`window.quickApplyTypes`). The palette lists, ranks and picks; the app runs what was picked, as

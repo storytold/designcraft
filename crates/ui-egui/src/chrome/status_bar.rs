@@ -79,7 +79,7 @@ mod framework {
             if let Some(uid) = selected {
                 strip = strip.selected(uid);
             }
-            strip.show(ui).events
+            crate::framework_host::in_app_env(ui, &lang, |ui| strip.show(ui).events)
         });
         let events = band.inner;
         // The rule along the band's bottom edge, in the border colour, as main's strip had it.
@@ -246,8 +246,7 @@ mod framework {
             Some(0) => t.good,
             Some(_) => t.bad,
         };
-        // The bar is as tall as its small controls: a panel given less (the native bar's 17 pt) hides members that don't fit it whole.
-        egui::Panel::bottom("status_bar").frame(egui::Frame::NONE).resizable(false).show(ui, |ui| {
+        let bar = crate::framework_host::app_env(&lang, |ui| {
             Bar::new(tr("Status"), BarKind::Status).show(ui, |ui, _| {
                 if !has_doc {
                     Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
@@ -318,6 +317,8 @@ mod framework {
                 Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
             });
         });
+        // The bar is as tall as its small controls: a panel given less (the native bar's 17 pt) hides members that don't fit it whole.
+        egui::Panel::bottom("status_bar").frame(egui::Frame::NONE).resizable(false).show(ui, bar);
         for ask in asks {
             match ask {
                 Ask::Zoom(p) => {

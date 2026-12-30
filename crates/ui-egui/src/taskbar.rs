@@ -63,7 +63,8 @@ pub fn show(app: &mut DesignApp, ctx: &egui::Context, sel: Rect, canvas: Rect) {
                 ui.set_height(HEIGHT);
                 let text_frame = panels::sel_info(app).is_some_and(|i| i.is_text && i.count == 1);
                 let place = [at.x - canvas.min.x, at.y - canvas.min.y];
-                framework::body(app, ui, (grip_id, at, w, canvas), (has_text, text_frame), place);
+                let lang = app.ui.language.clone();
+                crate::framework_host::in_app_env(ui, &lang, |ui| framework::body(app, ui, (grip_id, at, w, canvas), (has_text, text_frame), place));
             });
     });
 }
@@ -278,7 +279,7 @@ mod framework {
         if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
             let sw = c["fill"].as_str().unwrap_or("[Black]").to_string();
             let tip = format!("{}: {sw}", tr("Fill"));
-            if let Some(p) = swatch_menu(ui, "task_bar_fill", "Task Bar fill", &tip, &doc, &sw, false) {
+            if let Some(p) = swatch_menu(ui, "task_bar_fill", &tr("Task Bar fill"), &tip, &doc, &sw, false) {
                 asks.push(Ask::Run("type.char", json!({"attrs": {"fill": p}})));
             }
         }
@@ -326,8 +327,8 @@ mod framework {
             Divider::vertical().show(ui);
         }
         for (k, (cmd, sw)) in [("object.fill", i.fill.clone()), ("object.stroke", i.stroke.clone())].into_iter().enumerate() {
-            let tip = format!("{}: {sw}", if k == 0 { "Fill" } else { "Stroke" });
-            let name = format!("Task Bar {}", if k == 0 { "fill" } else { "stroke" });
+            let tip = format!("{}: {}", tr(if k == 0 { "Fill" } else { "Stroke" }), tr(&sw));
+            let name = tr(if k == 0 { "Task Bar fill" } else { "Task Bar stroke" });
             if let Some(p) = swatch_menu(ui, &format!("task_bar_object_{k}"), &name, &tip, &doc, &sw, k == 1) {
                 asks.push(Ask::Run(cmd, json!({"swatch": p})));
             }

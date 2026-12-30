@@ -379,7 +379,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     let state = RefCell::new((app, d));
     let cell = &state;
     // The area only gives the dialog a parent: the framework mounts its own modal layer.
-    let shown = egui::Area::new(egui::Id::unique(("framework_dialog_host", dialog_id.as_str()))).order(egui::Order::Foreground).show(ctx, |ui| {
+    let shown = crate::framework_host::dialog_area(ctx, &lang, egui::Id::unique(("framework_dialog_host", dialog_id.as_str())), |ui| {
         let dialog = FrameworkDialog::new(title)
             .id_salt(("framework_dialog", dialog_id.clone(), opening))
             .opened(Bind::bound(&mut opened))
@@ -552,5 +552,18 @@ mod tests {
         CHILDREN.with(|c| c.borrow_mut().0.clear());
         let (own_window, closed) = style_options(true);
         assert!(!own_window && closed, "where viewports are embedded, the dialog is in the main window and Escape there cancels it");
+    }
+
+    /// A dialog's shared components show their own words in the interface language: here the Print form's printer list.
+    #[test]
+    fn a_dialogs_shared_components_show_their_words_in_the_interface_language() {
+        use crate::dialogs::table_layout_kit as kit;
+        let mut app = kit::app(1, false);
+        app.ui.language = "sv".to_owned();
+        let shown = crate::i18n::tr("sv", "Printer").to_owned();
+        assert_ne!(shown, "Printer");
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("print", serde_json::json!({"printer": "Office", "printers": ["Office"]})));
+        let h = kit::harness(app);
+        assert!(kit::shows(&h, &shown) && !kit::shows(&h, "Printer"));
     }
 }

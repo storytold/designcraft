@@ -217,9 +217,9 @@ pub(crate) fn show_framework(app: &mut DesignApp, ctx: &egui::Context) {
     let Some(mut draft) = app.ui.dialog.clone().filter(|d| d.id == "numberingSection") else { return };
     // This empty seed UI only supplies a parent. Dialog mounts its own real modal
     // layer; it is not a second egui modal or a guessed framework popup ID.
-    let shown = egui::Area::new(egui::Id::unique("numbering_section_host"))
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| framework_dialog(app, ui, &mut draft));
+    let lang = app.ui.language.clone();
+    let shown =
+        crate::framework_host::dialog_area(ctx, &lang, egui::Id::unique("numbering_section_host"), |ui| framework_dialog(app, ui, &mut draft));
     settle_framework(app, draft, shown.inner);
 }
 

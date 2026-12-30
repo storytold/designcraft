@@ -158,7 +158,8 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             if rt.managed_window_open {
                 let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_string();
                 let message = tr("Updates are managed by {who}.").replace("{who}", who);
-                rt.managed_window_open = message_dialog(&ctx, own, "updates_managed_dialog", tr("DesignCraft Updates"), message, tr("OK"));
+                rt.managed_window_open =
+                    message_dialog(&ctx, &app.ui.language, own, "updates_managed_dialog", tr("DesignCraft Updates"), message, tr("OK"));
             }
             return;
         }
@@ -175,7 +176,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             ctx.request_repaint();
         }
         sync_result_dialog(&mut rt.dialogs, &ctx, rt.updater.status(), rt.updater.prompt_open());
-        rt.dialogs.run(ui);
+        crate::framework_host::in_app_env(ui, &app.ui.language, |ui| rt.dialogs.run(ui));
         if let Some(answer) = rt.dialogs.take::<UpdateCheckDialog>() {
             match answer.ok() {
                 Some(CheckChoice::CheckNow | CheckChoice::CheckAgain) => rt.check_requested = true,
@@ -192,20 +193,21 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     if app.updates_rt.manual_window_open {
         let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_string();
         let message = tr("Update check is not supported in the web browser.");
-        app.updates_rt.manual_window_open = message_dialog(&ctx, own, "updates_web_dialog", tr("DesignCraft Updates"), message, tr("OK"));
+        app.updates_rt.manual_window_open =
+            message_dialog(&ctx, &app.ui.language, own, "updates_web_dialog", tr("DesignCraft Updates"), message, tr("OK"));
     }
 }
 
 /// A message window of the updater: `title` over `message`, with one OK button, as a framework dialog in its own layer.
 /// Enter, Escape and OK close it. Returns whether it is still open.
-fn message_dialog(ctx: &egui::Context, own: bool, salt: &'static str, title: String, message: String, ok_label: String) -> bool {
+fn message_dialog(ctx: &egui::Context, lang: &str, own: bool, salt: &'static str, title: String, message: String, ok_label: String) -> bool {
     use craft_ui_panels::dialog::Dialog as FrameworkDialog;
     use craft_ui_panels::sections::{DialogRole, FooterButton};
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::display::Text;
     use craft_ui_widgets::runtime::overlay::Backdrop;
     let mut opened = true;
-    let shown = egui::Area::new(egui::Id::unique((salt, "host"))).order(egui::Order::Foreground).show(ctx, |ui| {
+    let shown = crate::framework_host::dialog_area(ctx, lang, egui::Id::unique((salt, "host")), |ui| {
         let dialog = FrameworkDialog::new(title)
             .id_salt(salt)
             .opened(Bind::bound(&mut opened))

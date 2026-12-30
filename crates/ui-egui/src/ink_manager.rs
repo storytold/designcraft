@@ -283,8 +283,8 @@ fn dropped(app: &mut DesignApp, why: String) -> Result<Value, String> {
 pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     let Some(mut draft) = app.ui.dialog.clone().filter(|d| d.id == ID) else { return };
     // The area only gives the dialog a parent: the framework mounts its own modal layer.
-    let shown =
-        egui::Area::new(egui::Id::unique("ink_manager_host")).order(egui::Order::Foreground).show(ctx, |ui| dialog(app, ui, &mut draft, enabled));
+    let lang = app.ui.language.clone();
+    let shown = crate::framework_host::dialog_area(ctx, &lang, egui::Id::unique("ink_manager_host"), |ui| dialog(app, ui, &mut draft, enabled));
     app.ui.dialog = Some(draft);
     let out = shown.inner;
     if !enabled {

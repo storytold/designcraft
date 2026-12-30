@@ -419,7 +419,7 @@ mod framework {
         let asks: RefCell<Vec<Ask>> = RefCell::new(Vec::new());
         let app_ref: &DesignApp = app;
         let mut close = false;
-        let resp = egui::Panel::top("app_bar").frame(egui::Frame::NONE).resizable(false).show(ui, |ui| {
+        let bar = crate::framework_host::app_env(&lang, |ui| {
             let out = TitleBar::new().title_when_native().show_titled(
                 ui,
                 title,
@@ -457,6 +457,7 @@ mod framework {
             );
             close = out.close_requested;
         });
+        let resp = egui::Panel::top("app_bar").frame(egui::Frame::NONE).resizable(false).show(ui, bar);
         let r = resp.response.rect;
         ui.painter().line_segment([egui::pos2(r.min.x, r.max.y), egui::pos2(r.max.x, r.max.y)], egui::Stroke::new(1.0, t.border));
         for ask in asks.into_inner() {

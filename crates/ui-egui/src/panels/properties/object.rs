@@ -933,6 +933,7 @@ pub(super) mod framework {
             (true, false) => "Text fill swatch",
             (true, true) => "Text stroke swatch",
         };
+        let label = crate::i18n::tr(&app.ui.language, label).to_owned();
         let id = control_id(ui, ("swatch", stroke, text));
         let out =
             IconButton::new(IconSpec::glyph(&chip)).id(id).label(label).tooltip(format!("{name}: {swatch}")).popup(PopupKind::Dialog).show_at(ui, at);
