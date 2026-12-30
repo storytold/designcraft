@@ -2259,45 +2259,95 @@ fn the_window_keeps_its_size_and_opens_on_the_printers() {
     }
 }
 
-/// A setting the control channel gives in another form, or leaves out, prints the same whether the dialog was shown between the
-/// change and the confirmation or not.
+/// Confirming settles a draft the way showing it does: whatever form the control channel gives a setting in, or when it takes
+/// it away, the job is the same whether the dialog was shown between the change and the confirmation or not. Every row of
+/// every section, each from the first of `drafts` in which it can be used and from those that set it.
 #[test]
 fn a_draft_confirmed_unshown_is_settled_as_a_shown_one() {
-    for fields in [
-        json!({"tile": false, "orientation": false, "position": false}),
-        json!({"duplex": false, "colorMode": false, "sendData": false, "fonts": false}),
-        json!({"tile": "", "duplex": "", "colorMode": "", "copies": "", "bitmapResolution": ""}),
-        json!({"asBitmap": true, "bitmapResolution": "600", "copies": "2"}),
-        json!({"scaling": "exact", "scaleWidth": "50", "scaleHeight": "50"}),
-        json!({"scaling": "exact", "tile": "manual"}),
-        json!({"range": "layouts"}),
-        json!({"spreads": true, "sequence": "odd"}),
-        // After a choice that set the inks' frequencies.
-        json!({"screening": false}),
-    ] {
-        let confirmed = |shown: bool| {
-            let mut app = kit::app(3, true);
-            crate::dialogs::open_print(&mut app);
-            let mut h = kit::harness(app);
-            if fields.get("screening").is_some() {
-                set(h.state_mut(), "colorMode", json!("separations"));
-                set(h.state_mut(), "screening", json!("60/600"));
-            }
-            kit::steps(&mut h, 2);
-            for (key, value) in fields.as_object().unwrap() {
-                set(h.state_mut(), key, value.clone());
-            }
-            if shown {
-                kit::steps(&mut h, 2);
-            }
-            // Refused for its marks alone, so that no job goes to a printer.
-            set(h.state_mut(), "marksCrop", json!(true));
-            set(h.state_mut(), "marksOffset", json!("far"));
-            let why = crate::dialogs::confirm(h.state_mut()).unwrap_err();
-            (print_params(kit::draft(&h)), why)
-        };
-        assert_eq!(confirmed(false), confirmed(true), "{fields}");
+    let drafts = [
+        json!({}),
+        json!({"range": "range", "pages": "1-2", "paperSize": "custom", "paperWidth": "500", "paperHeight": "700", "scaling": "exact", "tile": "auto", "colorMode": "cmyk", "copies": "3"}),
+        json!({"range": "layouts", "scaling": "exact", "tile": "manual", "asBitmap": true, "colorMode": "rgb", "standard": "x4"}),
+        json!({"spreads": true, "thumbnails": true, "colorMode": "cmyk", "colorHandling": "printer", "bleed": false}),
+        json!({"colorMode": "separations", "screening": "60/600"}),
+        json!({"colorMode": "separations", "separationsOutput": "proof", "marksCrop": true, "scaling": "exact", "paperSize": "custom", "paperWidth": "500", "paperHeight": "700"}),
+    ];
+    let values = [Value::Null, json!(false), json!(true), json!(""), json!(2), json!("no such value")];
+    // Refused for its marks alone, so that no job goes to a printer. A mark of its own counts over `marks`, so the offset alone
+    // refuses that one, and only while it is on.
+    let refusing = |key: &str| if key == "marks" { &["marksOffset"][..] } else { &["marksCrop", "marksOffset"][..] };
+    let refused = |field: &str| if field == "marksCrop" { json!(true) } else { json!("far") };
+    let opened = |given: &Value| {
+        let mut app = kit::app(3, true);
+        crate::dialogs::open_print(&mut app);
+        for (key, value) in given.as_object().unwrap() {
+            set(&mut app, key, value.clone());
+        }
+        let mut h = kit::harness(app);
+        kit::steps(&mut h, 3);
+        h
+    };
+
+    let mut seen = std::collections::BTreeSet::from(["marksCrop".to_owned(), "marksOffset".to_owned()]);
+    let (mut rows, mut all) = (Vec::<(&Value, String)>::new(), std::collections::BTreeSet::new());
+    for given in &drafts {
+        let mut h = opened(given);
+        let start = kit::draft(&h).clone();
+        let (own, fields) = (given.as_object().unwrap(), super::host::fields_of(&start));
+        let mut keys: Vec<String> = vec!["inks".into(), "tile".into(), "marks".into()];
+        keys.extend(own.keys().cloned());
+        for section in super::PRINT_SECTIONS.iter() {
+            let mut shown = (section.rows)(h.state_mut(), &start);
+            shown.retain(|row| !row.key.starts_with("section:") && !row.key.ends_with("Note"));
+            all.extend(shown.iter().map(|row| row.key.clone()));
+            keys.extend(shown.into_iter().filter(|row| row.enabled(&fields) && !own.contains_key(&row.key)).map(|row| row.key.clone()));
+        }
+        // What the draft itself sets is tried again: its value may have set others.
+        keys.retain(|key| super::field_refusal("print", [key]).is_none() && (seen.insert(key.clone()) || own.contains_key(key)));
+        rows.extend(keys.into_iter().map(|key| (given, key)));
     }
+    let untried: Vec<_> = all.iter().filter(|key| super::field_refusal("print", [key]).is_none() && !seen.contains(*key)).collect();
+    assert!(untried.is_empty(), "rows no draft can use: {untried:?}");
+
+    let tried = |given: &Value, keys: &[&str]| {
+        let mut h = opened(given);
+        let start = kit::draft(&h).clone();
+        let mut missed = Vec::new();
+        for key in keys {
+            for value in values.iter().filter(|value| *key != "marks" || **value == true) {
+                let mut confirmed = |shown: bool| {
+                    h.state_mut().ui.dialog = Some(start.clone());
+                    set(h.state_mut(), key, value.clone());
+                    if shown {
+                        kit::steps(&mut h, 2);
+                    }
+                    for field in refusing(key) {
+                        set(h.state_mut(), field, refused(field));
+                    }
+                    let why = crate::dialogs::confirm(h.state_mut()).unwrap_err();
+                    (print_params(kit::draft(&h)), why)
+                };
+                let (at_once, shown) = (confirmed(false), confirmed(true));
+                if at_once != shown {
+                    missed.push(format!("{given}, {key} = {value}: {at_once:?} / {shown:?}"));
+                }
+            }
+        }
+        missed
+    };
+    // The rows a draft shows first, a few to a thread.
+    let mut parts: Vec<(&Value, Vec<&str>)> = Vec::new();
+    for (given, key) in &rows {
+        match parts.last_mut() {
+            Some((of, keys)) if std::ptr::eq(*of, *given) && keys.len() < 12 => keys.push(key),
+            _ => parts.push((given, vec![key])),
+        }
+    }
+    let missed: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = parts.iter().map(|(given, keys)| scope.spawn(|| tried(given, keys))).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    });
+    assert!(missed.is_empty(), "{} of them: {missed:#?}", missed.len());
 }
 
 /// A row whose value Print refuses says why in sight, once, by the name it has there, and has the keyboard, wherever in the section it
