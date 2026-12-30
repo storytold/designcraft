@@ -496,16 +496,14 @@ fn show_plates(app: &mut DesignApp, ui: &mut egui::Ui, si: usize) {
 }
 
 const SINGLE_BLACK: &str = "singlePlatesInBlack";
-const TRAPS: &str = "traps";
 
 /// The panel menu's rows, by label. Each carries parameters, which tells it from Quick Apply's pick of the same
 /// command on the framework's board (`DesignApp::run_fired`).
-fn menu_commands() -> [(&'static str, craft_keymap::CommandRef); 5] {
+fn menu_commands() -> [(&'static str, craft_keymap::CommandRef); 4] {
     use craft_keymap::CommandRef;
     let view = |params: serde_json::Value| CommandRef::with_params("view.separations", params);
     [
         ("Show Single Plates In Black", view(json!({SINGLE_BLACK: "toggle"}))),
-        ("Show Traps", view(json!({TRAPS: "toggle"}))),
         ("Show All Plates", view(json!({"plate": "all"}))),
         ("Hide All Plates", view(json!({"hide": "all"}))),
         ("Ink Manager…", CommandRef::with_params("app.inkManager", json!({"panel": "separations"}))),
@@ -515,28 +513,19 @@ fn menu_commands() -> [(&'static str, craft_keymap::CommandRef); 5] {
 /// The panel menu's rows; Show All Plates shows the key of `view.separationsAll`, which does the same.
 pub fn menu_rows(app: &DesignApp) -> Vec<craft_ui_widgets::menu::PanelRow> {
     use craft_ui_widgets::menu::PanelRow;
-    let [single, traps, all, none, inks] = menu_commands().map(|(_, command)| command);
+    let [single, all, none, inks] = menu_commands().map(|(_, command)| command);
     let all = match crate::menus::shortcut_label(app, "view.separationsAll", &serde_json::Value::Null) {
         Some(keys) => PanelRow::Shortcut(all, keys.into()),
         None => PanelRow::Command(all),
     };
-    vec![
-        PanelRow::Command(single),
-        PanelRow::Command(traps),
-        PanelRow::Separator,
-        all,
-        PanelRow::Command(none),
-        PanelRow::Separator,
-        PanelRow::Command(inks),
-    ]
+    vec![PanelRow::Command(single), PanelRow::Separator, all, PanelRow::Command(none), PanelRow::Separator, PanelRow::Command(inks)]
 }
 
 /// The definitions of the panel menu's commands for the board, labelled in `lang`; the app runs them.
 pub fn menu_defs(lang: &str) -> Vec<craft_keymap::CommandDef> {
     use craft_keymap::{CommandDef, CommandKind, Dispatch, Scope};
     let def = |(label, command): (&str, craft_keymap::CommandRef)| {
-        let kind =
-            if [SINGLE_BLACK, TRAPS].iter().any(|key| command.params.get(*key).is_some()) { CommandKind::Toggle } else { CommandKind::Command };
+        let kind = if command.params.get(SINGLE_BLACK).is_some() { CommandKind::Toggle } else { CommandKind::Command };
         CommandDef::new(command, tr(lang, label), Scope::app()).with_kind(kind).with_dispatch(Dispatch::App)
     };
     menu_commands().map(def).into()
@@ -548,29 +537,18 @@ pub struct MenuState {
     document: bool,
     on: bool,
     single_black: bool,
-    traps: bool,
-    /// Why Show Traps can't be turned on, in the interface language.
-    no_traps: Option<&'static str>,
 }
 
 impl MenuState {
     pub fn of(app: &DesignApp) -> Self {
-        MenuState {
-            document: app.session.active().is_some(),
-            on: app.ui.separations.is_some(),
-            single_black: app.ui.separations_single_black,
-            traps: app.ui.separations.as_ref().is_some_and(|sep| sep.traps),
-            no_traps: (!designcraft_engine::trapping::AVAILABLE).then(|| tr(&app.ui.language, crate::separations::NO_TRAPS)),
-        }
+        MenuState { document: app.session.active().is_some(), on: app.ui.separations.is_some(), single_black: app.ui.separations_single_black }
     }
 
     /// Puts the rows' checks and enabled states on the board: showing and hiding plates needs the preview on.
     pub fn set(self, states: &mut craft_ui_widgets::runtime::commands::CommandStates) {
         use craft_ui_widgets::runtime::commands::CommandState;
-        let [single, traps, all, none, inks] = menu_commands().map(|(_, command)| command);
+        let [single, all, none, inks] = menu_commands().map(|(_, command)| command);
         states.set(single, CommandState::new().enabled(self.document).checked(self.single_black));
-        let show = CommandState::new().enabled(self.document && self.no_traps.is_none()).checked(self.traps);
-        states.set(traps, self.no_traps.into_iter().fold(show, |state, why| state.hint(why)));
         for command in [all, none] {
             states.set(command, CommandState::new().enabled(self.document && self.on));
         }

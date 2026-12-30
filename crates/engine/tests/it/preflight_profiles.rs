@@ -513,6 +513,27 @@ fn undo_and_redo_bring_the_profile_in_use_along() {
     }
 }
 
+/// The document goes on with its own profile when that is renamed or replaced, also while the user has one of its old name.
+#[test]
+fn a_renamed_or_replaced_embedded_profile_goes_before_the_users_of_its_old_name() {
+    for (step, params, after) in [
+        ("preset.rename", json!({"kind": "preflight", "name": "Proof", "newName": "Final", "source": "document"}), "Final"),
+        ("preflight.embed", json!({"name": "Other", "replace": true}), "Other"),
+    ] {
+        let mut s = new(json!({}));
+        for name in ["Proof", "Other"] {
+            profile(&mut s, name, &json!({}));
+        }
+        run(&mut s, "preflight.setProfile", json!({"name": "Proof"}));
+        run(&mut s, "preflight.embed", json!({}));
+        run(&mut s, step, params);
+        let now = run(&mut s, "preflight.profile", json!({}));
+        assert_eq!((&now["name"], &now["source"]), (&json!(after), &json!("document")), "{step}");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(used(&mut s), "Proof", "{step}: undone");
+    }
+}
+
 /// A chosen profile that is deleted leaves its name in the document: the working profile stands in
 /// and the answer says so. A deleted working profile gives way to [Basic].
 #[test]
@@ -659,12 +680,15 @@ fn unknown_preflight_settings_lose_only_themselves() {
     let mut prefs = serde_json::to_value(&s.prefs).unwrap();
     prefs["scaleStrokes"] = json!(!s.prefs.scale_strokes);
     prefs["preflight"]["onOpen"] = json!("askEachTime");
+    prefs["preflight"]["pasteboard"] = json!(!s.prefs.preflight.pasteboard);
     let read: designcraft_engine::Prefs = serde_json::from_value(prefs).unwrap();
     assert_ne!(read.scale_strokes, s.prefs.scale_strokes);
+    assert_ne!(read.preflight.pasteboard, s.prefs.preflight.pasteboard, "the options beside it stay");
     assert!(s.execute("prefs.set", &json!({"preflight": {"onOpen": "askEachTime"}})).is_err());
     let mut doc = serde_json::to_value(&*s.doc().unwrap().doc).unwrap();
-    doc["preflightState"] = json!({"on": "yes"});
-    assert!(serde_json::from_value::<Document>(doc).unwrap().preflight_state.is_empty());
+    doc["preflightState"] = json!({"on": "yes", "profile": "House"});
+    let state = serde_json::from_value::<Document>(doc).unwrap().preflight_state;
+    assert_eq!((state.on, state.profile.as_deref()), (None, Some("House")));
 }
 
 /// A save as IDML would leave the embedded profile out, so it asks first.

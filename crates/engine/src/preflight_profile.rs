@@ -200,12 +200,12 @@ pub static RULES: [RuleDef; 24] = [
         unit: "",
         kind: ParamKind::Choice { options: &[("cmyk", "CMYK"), ("rgb", "RGB")] },
     }]),
-    row(Rule::DuplicateSpots, Category::Color, "duplicateSpots", "Duplicate spot inks", &["duplicateSpot"]),
+    row(Rule::DuplicateSpots, Category::Color, "duplicateSpots", "Duplicate spot inks", &["duplicateSpot"]).off(),
     row(Rule::InkLimit, Category::Color, "inkLimit", "Total ink over a limit", &["inkLimit"])
         .off()
         .explicit()
         .with(&[number("percent", "Limit", "%", 300.0, 0.0, 1000.0)]),
-    row(Rule::Registration, Category::Color, "registration", "[Registration] in use", &["registrationUsed"]).with(&[number(
+    row(Rule::Registration, Category::Color, "registration", "[Registration] in use", &["registrationUsed"]).off().with(&[number(
         "strokeAllowedUpTo",
         "Strokes allowed up to",
         "pt",
@@ -551,7 +551,7 @@ impl PresetKind for PreflightProfile {
         let mut print = Self::default();
         print.set_number(Rule::LowResolution, MIN_PPI, 300.0);
         print.set_number(Rule::HighResolution, MAX_PPI, 2400.0);
-        for rule in [Rule::HighResolution, Rule::Registration, Rule::Bleed, Rule::BlendSpace] {
+        for rule in [Rule::HighResolution, Rule::DuplicateSpots, Rule::Registration, Rule::Bleed, Rule::BlendSpace] {
             print.set_on(rule, true);
         }
         vec![(BASIC.to_owned(), Self::default()), (PRINT_READY.to_owned(), print)]

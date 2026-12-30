@@ -16,15 +16,13 @@ use super::{Issue, drawn, registration};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Layers {
+    #[default]
     All,
     Visible,
-    #[default]
     VisibleAndPrintable,
 }
 
-/// The default is what prints: visible and printable layers, no nonprinting objects, no
-/// pasteboard.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub layers: Layers,
     /// Objects that are nonprinting or hidden, states of a multi-state object that don't show, and

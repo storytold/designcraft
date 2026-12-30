@@ -493,16 +493,16 @@ mod ui_preflight_navigation_tests {
     }
 
     #[test]
-    fn ui_preflight_natural_keys_and_enter_target_actual_error_and_warning() {
+    fn ui_preflight_natural_keys_enter_and_space_target_actual_error_and_warning() {
         let (mut app, items) = fixture();
         let ctx = egui::Context::default();
         let error = issue(&mut app, &ctx, items[1], "overset");
         let warning = issue(&mut app, &ctx, items[2], "emptyText");
         assert_eq!((error.severity, warning.severity), ("error", "warning"));
-        let targets = [(name(&app, &error), items[1], 1), (name(&app, &warning), items[2], 2)];
+        let targets = [(name(&app, &error), items[1], 1, Key::Enter), (name(&app, &warning), items[2], 2, Key::Space)];
         let mut h = harness(app);
         let before = quiet(h.state());
-        for (label, item, page) in targets {
+        for (label, item, page, activate) in targets {
             one_row(&h, &label);
             let journal = h.state().session.journal.clone();
             let selection = h.state().session.active().unwrap().selection.clone();
@@ -512,7 +512,7 @@ mod ui_preflight_navigation_tests {
             let focused = h.get_by_role_and_label(Role::TreeItem, &label).accesskit_node().id();
             let actual_focus: Vec<_> = h.query_all_by(|n| n.is_focused()).map(|n| n.accesskit_node().id()).collect();
             assert_eq!(actual_focus, vec![focused], "one actual AX-focused issue stop before activation");
-            key(&mut h, Key::Enter);
+            key(&mut h, activate);
             assert_navigation(&h, item, page, &before, journal.len());
         }
     }

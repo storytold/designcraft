@@ -699,11 +699,11 @@ pub struct Prefs {
     pub preflight: cmd::preflight::PreflightPrefs,
 }
 
-/// A value as it is, or its default when it can't be read: options a newer version wrote lose only themselves, not
+/// A group of options, each at its default when it can't be read: options a newer version wrote lose only themselves, not
 /// the whole of `prefs.json`. `prefs.set` refuses what this would drop.
 fn readable_or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> std::result::Result<T, D::Error> {
     let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
-    Ok(serde_json::from_value(v).unwrap_or_default())
+    Ok(designcraft_doc::preflight::readable_fields(v))
 }
 
 /// A JSON object as it is, anything else as an empty map: a `documentDefaults` in `prefs.json` that isn't an object

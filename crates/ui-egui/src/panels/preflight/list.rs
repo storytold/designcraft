@@ -532,7 +532,7 @@ pub(super) fn row_name(lang: &str, issue: &Issue, place: Option<&str>) -> String
     name
 }
 
-/// The tree. A click or Enter on an issue selects it and goes to it; the arrow keys only select.
+/// The tree. A click, Enter or Space on an issue selects it and goes to it; the arrow keys only select.
 fn rows(app: &DesignApp, ui: &mut Ui, state: &mut PanelState, doc: DocKey, tree: &Tree) -> Option<Ask> {
     let lang = app.ui.language.as_str();
     let view = state.docs.entry(doc).or_default();
@@ -576,8 +576,17 @@ fn rows(app: &DesignApp, ui: &mut Ui, state: &mut PanelState, doc: DocKey, tree:
     show_more_line(ui, tree, &out);
     let mut ask = None;
     let go = |key: u64| tree.issue(key).filter(|i| target_exists(app, i)).cloned().map(Ask::Go);
+    let moved = out.events.iter().any(|event| matches!(event, CollectionEvent::LeadMoved { .. }));
     for event in out.events {
         match event {
+            // Space on the selected issue; on one that isn't selected yet it selects without moving.
+            CollectionEvent::Picked { key: RowKey::Issue(key), .. } if out.activation_clicks < 2 => ask = go(key),
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Keys, .. } if !moved => {
+                if let Some(RowKey::Issue(key)) = keys.last() {
+                    view.selected = Some(*key);
+                    ask = go(*key);
+                }
+            }
             // The second click of a double click went there already.
             CollectionEvent::Activate(RowKey::Issue(key)) if out.activation_clicks < 2 => {
                 view.selected = Some(key);

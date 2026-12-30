@@ -21,7 +21,23 @@ impl PreflightState {
     }
 }
 
-/// The state as it is, or none when it can't be read: how a document is checked never keeps it from opening.
+/// The state without what can't be read: how a document is checked never keeps it from opening.
 pub(crate) fn readable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PreflightState, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+    Ok(readable_fields(serde_json::Value::deserialize(d)?))
+}
+
+/// `value` as a `T`, each field that can't be read (a newer version wrote it) at its default. `T`
+/// takes missing fields.
+pub fn readable_fields<T: serde::de::DeserializeOwned + Default>(value: serde_json::Value) -> T {
+    if let Ok(read) = serde_json::from_value(value.clone()) {
+        return read;
+    }
+    let mut kept = serde_json::Map::new();
+    for (key, field) in value.as_object().into_iter().flatten() {
+        let alone = serde_json::Map::from_iter([(key.clone(), field.clone())]);
+        if serde_json::from_value::<T>(alone.into()).is_ok() {
+            kept.insert(key.clone(), field.clone());
+        }
+    }
+    serde_json::from_value(kept.into()).unwrap_or_default()
 }

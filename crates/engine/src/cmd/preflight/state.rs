@@ -47,7 +47,7 @@ pub struct PreflightPrefs {
 
 /// The range of [`PreflightPrefs::row_limit`].
 pub const ROW_LIMITS: std::ops::RangeInclusive<u32> = 1..=10_000;
-/// The row limit until one is chosen.
+/// The row limit the dialog offers when it is turned on.
 pub const DEFAULT_ROW_LIMIT: u32 = 25;
 
 impl Default for PreflightPrefs {
@@ -55,11 +55,11 @@ impl Default for PreflightPrefs {
         PreflightPrefs {
             embed_working: false,
             on_open: OnOpen::default(),
-            layers: Layers::default(),
-            non_printing: false,
-            pasteboard: false,
+            layers: Layers::All,
+            non_printing: true,
+            pasteboard: true,
             enable_for_all: true,
-            row_limit: Some(DEFAULT_ROW_LIMIT),
+            row_limit: None,
             check_before_output: false,
         }
     }
@@ -551,13 +551,13 @@ fn unembed(s: &mut Session, _: &Value) -> Result<Value> {
 /// renamed to `to` or, with `None`, removed: the one place that does, whichever command it was.
 ///
 /// The active document's own copy may come back with an undo, so what is used in its place is kept
-/// beside the name, unless another profile has the name. A user profile's new name is final; a
+/// beside the name. A copy that is removed leaves its name to a user profile that has it. A user profile's new name is final; a
 /// document with a copy of its own under the old one keeps to the copy. A user profile that is
 /// deleted leaves its name: the document says that there is none.
 pub(crate) fn moved(s: &mut Session, source: Source, from: &str, to: Option<&str>) {
     match (source, to) {
         (Source::Document, _) => {
-            if !elsewhere(s, from)
+            if (to.is_some() || !elsewhere(s, from))
                 && let Some(st) = s.active_mut()
             {
                 st.preflight.stand_in(from, to);
