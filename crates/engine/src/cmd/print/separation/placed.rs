@@ -1,13 +1,14 @@
 //! The spot inks of placed PDFs: the document has no swatch or setting for them, but each prints a plate.
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::SystemTime;
 
 use designcraft_doc::build::NewDocument;
-use designcraft_doc::{Asset, AssetData, Content, Document, Graphic, GraphicLayerOptions, Item, ItemId, Shape, SourceKey, SpreadRef};
+use designcraft_doc::{Asset, AssetData, Content, Document, Graphic, GraphicLayerOptions, Item, ItemId, Shape, SpreadRef};
 use designcraft_geom::{Affine, Rect, shapes};
 use designcraft_pdf::PdfOptions;
 
-use crate::asset_io::content_hash;
+use crate::asset_io::{candidates, fingerprint_from};
 
 /// The resolution, in dpi, a page is separated at to name its inks: craft-prepress finds inks at no more.
 const DPI: f32 = 7.2;
@@ -24,32 +25,35 @@ struct Layers {
     kept: Option<Box<GraphicLayerOptions>>,
 }
 
-/// Which bytes an export reads for an asset now.
-#[derive(Clone, PartialEq)]
-enum Source {
-    /// The asset's own, embedded or those its link was made with.
-    Own(SourceKey),
-    /// Those of a linked file that has changed since, by their hash.
-    Changed(String),
-}
+/// What tells whether a linked file is still the one that was read: the size and time of each file the link can mean, `None`
+/// where there is none. Empty for an embedded file, which never changes.
+type Stamp = Vec<Option<(u64, Option<SystemTime>)>>;
 
 /// The inks an asset was found to have.
 struct Seen {
     asset: Weak<Asset>,
-    source: Source,
+    stamp: Stamp,
     layers: Layers,
     inks: Vec<String>,
 }
 
-/// What was found for the assets in use, for the bytes each was read with last.
+/// What was found for the assets in use, for the file each had last. The Print dialog asks on every frame, so while a file
+/// stays as it is, it isn't read again.
 static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a file.
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// The spot inks the placed PDFs of `doc` paint with the layers each placement shows, each once, by asset.
 pub(super) fn spots(doc: &Document) -> Vec<String> {
     let mut placed: Vec<(Graphic, Layers)> = Vec::new();
     let mut add = |graphic: Graphic, hidden: Option<&[String]>| {
         let layers = Layers { hidden: hidden.map(<[String]>::to_vec), kept: graphic.layer_options.clone() };
-        if may_be_pdf(doc, &graphic) && !placed.iter().any(|(known, with)| known.asset == graphic.asset && *with == layers) {
+        let known = doc.assets.get(&graphic.asset).is_some_and(|asset| may_be_pdf(asset));
+        if known && !placed.iter().any(|(known, with)| known.asset == graphic.asset && *with == layers) {
             placed.push((graphic, layers));
         }
     };
@@ -73,36 +77,44 @@ pub(super) fn spots(doc: &Document) -> Vec<String> {
     out
 }
 
-/// Whether an export can find a PDF in the asset of `graphic`. It goes by the bytes, which [`of`] reads. A linked file that was
-/// a picture when it was placed is taken as one unless its bytes are in memory: reading every picture would take too long.
-fn may_be_pdf(doc: &Document, graphic: &Graphic) -> bool {
-    let pdf = |asset: &Arc<Asset>| !asset.mime.starts_with("image/") || asset.data.resident().is_some_and(|bytes| is_pdf(&bytes));
-    doc.assets.get(&graphic.asset).is_some_and(pdf)
+/// Whether an export can find a PDF in `asset`. It goes by the bytes, which [`of`] reads. A linked picture whose file is the one
+/// that was placed needs no reading, and a film or sound is drawn as its poster or a placeholder.
+fn may_be_pdf(asset: &Asset) -> bool {
+    if designcraft_doc::media_kind(&asset.mime).is_some() {
+        return false;
+    }
+    let Some(source) = asset.data.linked_source().filter(|_| asset.mime.starts_with("image/")) else { return true };
+    let file = candidates(source).iter().find_map(crate::io::file_metadata);
+    file.is_some_and(|meta| Some(fingerprint_from(&meta)) != source.fingerprint)
 }
 
-fn is_pdf(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"%PDF")
+fn stamp(asset: &Asset) -> Stamp {
+    let files = asset.data.linked_source().map(candidates).unwrap_or_default();
+    files.iter().map(|path| crate::io::file_metadata(path).map(|meta| (meta.len(), meta.modified().ok()))).collect()
 }
 
 /// The spot inks `graphic` paints as an export would draw it now. None while its file is missing: its preview is a picture.
 fn of(doc: &Document, graphic: Graphic, layers: Layers) -> Vec<String> {
     let Some(asset) = doc.assets.get(&graphic.asset) else { return Vec::new() };
-    let Ok((bytes, changed)) = asset.data.load_for_output() else { return Vec::new() };
-    if !is_pdf(&bytes) {
-        return Vec::new();
-    }
-    let source = if changed { Source::Changed(content_hash(&bytes)) } else { Source::Own(asset.data.key()) };
+    // Before the file is read: a change in between shows the next time.
+    let stamp = stamp(asset);
     let of_asset = |seen: &Seen| std::ptr::eq(seen.asset.as_ptr(), Arc::as_ptr(asset));
     {
         let mut all = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|seen| seen.asset.strong_count() > 0 && (!of_asset(seen) || seen.source == source));
+        all.retain(|seen| seen.asset.strong_count() > 0 && (!of_asset(seen) || seen.stamp == stamp));
         if let Some(seen) = all.iter().find(|seen| of_asset(seen) && seen.layers == layers) {
             return seen.inks.clone();
         }
     }
-    let read_now = Asset { data: AssetData::embedded(bytes), ..(**asset).clone() };
-    let inks = read(read_now, graphic, layers.hidden.clone());
-    let seen = Seen { asset: Arc::downgrade(asset), source, layers, inks: inks.clone() };
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
+    let Ok((bytes, _)) = asset.data.load_for_output() else { return Vec::new() };
+    let inks = if bytes.starts_with(b"%PDF") {
+        read(Asset { data: AssetData::embedded(bytes), ..(**asset).clone() }, graphic, layers.hidden.clone())
+    } else {
+        Vec::new()
+    };
+    let seen = Seen { asset: Arc::downgrade(asset), stamp, layers, inks: inks.clone() };
     SEEN.lock().unwrap_or_else(PoisonError::into_inner).push(seen);
     inks
 }

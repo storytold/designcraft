@@ -639,15 +639,18 @@ fn every_layer_choice_lists_the_inks_the_pages_have() {
 fn a_linked_pdfs_inks_are_those_of_the_file_on_disk() {
     use crate::asset_io::{content_hash, fingerprint_from};
     use designcraft_doc::{AssetData, LinkedSource, Storage};
-    // What the file holds: the PDF it was placed with, without the spot ink; one that shows the ink; or no file.
+    // What the file holds: the PDF it was placed with, without the spot ink; one that shows the ink; one of the same size with
+    // the ink Coating instead; or no file.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum File {
         Placed,
         Changed,
+        ChangedAgain,
         Missing,
     }
-    use File::{Changed, Missing, Placed};
+    use File::{Changed, ChangedAgain, Missing, Placed};
     let (placed, changed) = (layered_pdf("", ""), layered_pdf("/BaseState/Unchanged", ""));
+    let again = String::from_utf8(changed.clone()).unwrap().replace("Varnish", "Coating").into_bytes();
     let dir = std::env::temp_dir().join(format!("dc-print-linked-inks-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("layers.pdf");
@@ -655,8 +658,8 @@ fn a_linked_pdfs_inks_are_those_of_the_file_on_disk() {
     for order in
         [vec![Placed, Changed, Placed, Missing, Placed], vec![Missing, Changed, Missing, Placed, Changed], vec![Changed, Missing, Changed, Placed]]
     {
-        // A file of a type that isn't known to be PDF, as an Illustrator file saved again with PDF content.
-        for mime in ["application/pdf", "application/illustrator"] {
+        // The type the file had when it was placed can be another: the export goes by what it holds.
+        for mime in ["application/pdf", "application/illustrator", "image/tiff"] {
             std::fs::write(&file, &placed).unwrap();
             let mut s = Session::new();
             s.execute("file.new", &json!({"width": 100, "height": 100, "pages": 1, "facingPages": false})).unwrap();
@@ -673,15 +676,30 @@ fn a_linked_pdfs_inks_are_those_of_the_file_on_disk() {
                 match holds {
                     Placed => std::fs::write(&file, &placed).unwrap(),
                     Changed => std::fs::write(&file, &changed).unwrap(),
+                    ChangedAgain => std::fs::write(&file, &again).unwrap(),
                     Missing => std::fs::remove_file(&file).unwrap(),
                 }
                 let case = format!("{mime}, step {step} of {order:?}");
-                let listed = s.execute("file.printInks", &json!({})).unwrap()["inks"].to_string().contains("Varnish");
-                assert_eq!(listed, *holds == Changed, "{case}");
+                let ink = match holds {
+                    Changed => Some("Varnish"),
+                    ChangedAgain => Some("Coating"),
+                    Placed | Missing => None,
+                };
+                let mut listed = || {
+                    let inks = s.execute("file.printInks", &json!({})).unwrap()["inks"].as_array().unwrap().clone();
+                    inks.iter().map(|ink| ink["name"].as_str().unwrap().to_owned()).skip(4).collect::<Vec<_>>()
+                };
+                assert_eq!(listed(), Vec::from_iter(ink), "{case}");
+                // The dialog asks on every frame: a file that stays as it is isn't read again.
+                if *holds != Missing {
+                    let reads = super::placed::READS.get();
+                    listed();
+                    assert_eq!(super::placed::READS.get(), reads, "{case}");
+                }
                 let off: Vec<Value> = ["Cyan", "Magenta", "Yellow", "Black"].map(|ink| json!({"ink": ink, "print": false})).into();
                 let job = json!({"colorMode": "separations", "plateResolution": 150, "inks": off});
-                if listed {
-                    assert_eq!(plates(&printed(&mut s, job).1, 0), ["Varnish"], "{case}");
+                if let Some(ink) = ink {
+                    assert_eq!(plates(&printed(&mut s, job).1, 0), [ink], "{case}");
                 } else {
                     assert!(refused_by_all(&mut s, &job).iter().all(|why| why.contains("no page has ink")), "{case}");
                 }
