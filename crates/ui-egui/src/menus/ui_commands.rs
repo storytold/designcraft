@@ -112,7 +112,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "app.exportInteractivePdf",
         "Export PDF (Interactive)…",
         None,
-        "{path?, spreads?, pages?, pageLayout?, view?, fullScreen?, advanceSeconds?} — single pages fitted unless set, bookmarks panel open, buttons, forms, transitions; without a path, Export to Interactive PDF's options (Export As Pages or Spreads) and then the save dialog",
+        "{path?, spreads?, pages?, pageNumbering?, pageLayout?, view?, fullScreen?, advanceSeconds?, bookmarksPanel?, media?} — fitted single pages, bookmarks panel open, buttons, forms and transitions by default. Null view or pageLayout leaves that setting off, and null bookmarksPanel or media disables it. Without a path, choose Export to Interactive PDF options (including Export As Pages or Spreads) before saving.",
     ),
     ("app.exportFixedEpub", "Export EPUB (Fixed Layout)…", None, "{path?} — pre-paginated EPUB 3"),
     ("app.exportHtml", "Export HTML…", None, "{path?} — one self-contained web page"),

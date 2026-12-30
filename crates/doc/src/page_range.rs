@@ -40,17 +40,20 @@ pub enum PageNumbering {
     Section,
 }
 
-/// Why a range names no pages. Each variant holds the whole message.
+/// Why a range names no pages. The error carries the offending input or the length limit.
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum PageRangeError {
     /// A number that is 0 or too large to read, or a part with nothing on either side of its `-`.
-    #[error("{0}")]
+    #[error("bad page range `{0}`")]
     Bad(String),
     /// A reference that names no page or section.
-    #[error("{0}")]
+    #[error("page `{0}` does not exist")]
     NoPage(String),
+    /// An absolute page number outside the document.
+    #[error("page {0} does not exist")]
+    OutOfRange(usize),
     /// A range whose start comes after its end.
-    #[error("{0}")]
+    #[error("range `{0}` runs backwards")]
     Backwards(String),
     /// Text over the length limit for the document, which the variant holds.
     #[error("a page range has at most {0} characters")]
@@ -67,14 +70,14 @@ pub fn resolve_page_range(doc: Option<&Document>, text: &str, count: usize, numb
         return Ok((0..count).collect());
     }
     if count == 0 {
-        return Err(PageRangeError::NoPage(format!("page `{t}` does not exist")));
+        return Err(PageRangeError::NoPage(t.to_owned()));
     }
     // A lone `-` is every page by position, as callers have always read it; a section range
     // names a page on at least one side.
     if numbering == PageNumbering::Section
         && let Some(part) = t.split([',', ';']).map(str::trim).find(|p| *p == "-")
     {
-        return Err(PageRangeError::Bad(format!("bad page range `{part}`")));
+        return Err(PageRangeError::Bad(part.to_owned()));
     }
     match names.resolver(count).select(Some(t), Subset::All, false) {
         // Only empty parts (`,,`): nothing named.
@@ -194,12 +197,12 @@ impl Names {
 /// craft-pages' refusal of range `text` in DesignCraft's words.
 fn error(e: RangeError, text: &str) -> PageRangeError {
     match e {
-        RangeError::NotAPage(t) => PageRangeError::NoPage(format!("page `{t}` does not exist")),
-        RangeError::OutOfRange(n, _) => PageRangeError::NoPage(format!("page {n} does not exist")),
-        RangeError::BadNumber(t) => PageRangeError::Bad(format!("bad page range `{t}`")),
-        RangeError::Backwards(part) => PageRangeError::Backwards(format!("range `{part}` runs backwards")),
-        RangeError::NoPages => PageRangeError::NoPage(format!("page `{text}` does not exist")),
-        _ => PageRangeError::Bad(format!("bad page range `{text}`")),
+        RangeError::NotAPage(t) => PageRangeError::NoPage(t),
+        RangeError::OutOfRange(n, _) => PageRangeError::OutOfRange(n),
+        RangeError::BadNumber(t) => PageRangeError::Bad(t),
+        RangeError::Backwards(part) => PageRangeError::Backwards(part),
+        RangeError::NoPages => PageRangeError::NoPage(text.to_owned()),
+        _ => PageRangeError::Bad(text.to_owned()),
     }
 }
 

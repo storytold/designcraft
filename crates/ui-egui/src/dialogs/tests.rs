@@ -4090,8 +4090,108 @@ fn interactive_pdf_export_options_seed_and_refuse_a_bad_flip_time() {
     cancel(&mut app);
     app.run("app.exportInteractivePdf", json!({"pages": [2, 3], "bookmarksPanel": false})).unwrap();
     let d = app.ui.dialog.as_ref().unwrap();
-    assert_eq!((d.s("pages"), d.b("bookmarksPanel"), d.b("media")), ("2,3".to_string(), false, true));
+    assert_eq!(d.s("pages"), "2,3");
+    assert_eq!(d.fields["base"]["bookmarksPanel"], json!(false));
     cancel(&mut app);
+}
+
+#[test]
+fn interactive_pdf_export_keeps_explicit_nulls_and_hidden_options() {
+    let mut app = test_app();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some("/tmp/interactive-null-options.pdf".into())));
+    let sent = |app: &crate::DesignApp| app.session.journal.iter().rev().find(|c| c.0 == "file.exportPdf").unwrap().1.clone();
+    for given in [
+        json!({"view": null, "pageLayout": null, "bookmarksPanel": null, "media": null}),
+        json!({"view": null, "pageLayout": null, "bookmarksPanel": false, "media": "caller value"}),
+    ] {
+        let mut direct = given.clone();
+        direct["path"] = json!("/tmp/interactive-direct-null-options.pdf");
+        app.run("app.exportInteractivePdf", direct).unwrap();
+        let direct = sent(&app);
+        app.run("app.exportInteractivePdf", given.clone()).unwrap();
+        let draft = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((draft.s("view"), draft.s("pageLayout")), ("default".into(), "default".into()));
+        let exports = app.session.journal.iter().filter(|c| c.0 == "file.exportPdf").count();
+        confirm(&mut app).unwrap();
+        app.settle_dialogs();
+        assert_eq!(app.session.journal.iter().filter(|c| c.0 == "file.exportPdf").count(), exports + 1);
+        let through_dialog = sent(&app);
+        for key in ["view", "pageLayout", "bookmarksPanel", "media"] {
+            assert_eq!(through_dialog.get(key), direct.get(key), "{given}: {key}");
+        }
+        assert!(app.ui.dialog.is_none());
+    }
+}
+
+#[test]
+fn interactive_pdf_export_keeps_seeded_page_positions_distinct_from_range_text() {
+    let mut app = super::table_layout_kit::app(3, false);
+    for bad in [json!(-3), json!([1, -3]), json!(0), json!([0]), json!(1.5), json!([1.5]), json!(["-3"]), json!([null])] {
+        assert!(app.run("app.exportInteractivePdf", json!({"pages": bad})).unwrap_err().contains("bad page"), "{bad}");
+        assert!(app.ui.dialog.is_none(), "{bad}: no export dialog");
+    }
+    app.run("layout.section", json!({"page": 2, "startNumber": 1})).unwrap();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some("/tmp/interactive-page-positions.pdf".into())));
+    for (pages, shown) in [(json!(1), "+1"), (json!([3, 1, 3]), "+3,+1,+3"), (json!("-1"), "-1")] {
+        app.run("app.exportInteractivePdf", json!({"pages": pages, "pageNumbering": "section"})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().unwrap().s("pages"), shown);
+        confirm(&mut app).unwrap();
+        app.settle_dialogs();
+        let sent = &app.session.journal.iter().rev().find(|c| c.0 == "file.exportPdf").unwrap().1;
+        assert_eq!(sent["pages"], pages, "the selection keeps its original type and order");
+    }
+    app.run("app.exportInteractivePdf", json!({"pages": [3]})).unwrap();
+    app.run("layout.pages.delete", json!({"pages": [2]})).unwrap();
+    assert!(confirm(&mut app).unwrap_err().contains("bad page 3"), "OK checks the current page count");
+    ctl(&mut app, "ui.dialog.set", json!({"field": "pages", "value": -1}));
+    assert!(confirm(&mut app).unwrap_err().contains("bad page -1"), "numeric draft values aren't range text either");
+    ctl(&mut app, "ui.dialog.set", json!({"field": "pages", "value": "-1"}));
+    let draft = app.ui.dialog.as_ref().unwrap();
+    assert!(draft.s("status").is_empty(), "control-channel edits also clear a refusal");
+    assert!(!draft.announce_status);
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert!(app.ui.dialog.is_none());
+}
+
+#[test]
+fn interactive_pdf_export_announces_refusals_and_clears_them_on_form_edits() {
+    use super::table_layout_kit as kit;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut app = kit::app(1, false);
+    kit::open(&mut app, "app.exportInteractivePdf");
+    let mut h = kit::harness(app);
+    let disabled = |h: &egui_kittest::Harness<'_, DesignApp>, name| h.get_by_role_and_label(Role::TextInput, name).accesskit_node().is_disabled();
+    let pages = "Range: Page Numbers";
+    assert!(disabled(&h, pages));
+    assert!(disabled(&h, "seconds"));
+    kit::click(&mut h, &[Role::RadioButton], "Range:", 0);
+    assert!(!disabled(&h, pages));
+    let status = confirm(h.state_mut()).unwrap_err();
+    assert!(status.contains("no pages selected"));
+    kit::steps(&mut h, 1);
+    assert_eq!(kit::draft(&h).s("status"), status);
+    assert!(craft_ui::runtime::frame::take_output(&h.ctx).announcements.contains(&status));
+    kit::type_into(&mut h, pages, 0, "1");
+    assert!(kit::draft(&h).s("status").is_empty());
+    kit::type_into(&mut h, pages, 0, "bad");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(kit::draft(&h).s("status").contains("does not exist"));
+    kit::click(&mut h, &[Role::RadioButton], "All", 0);
+    assert!(disabled(&h, pages));
+    assert!(kit::draft(&h).s("status").is_empty());
+    kit::click(&mut h, &[Role::CheckBox], "Flip Pages Every:", 0);
+    assert!(!disabled(&h, "seconds"));
+    kit::type_into(&mut h, "seconds", 0, "0");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(kit::draft(&h).s("status").contains("Flip Pages Every"));
+    kit::click(&mut h, &[Role::CheckBox], "Flip Pages Every:", 0);
+    assert!(disabled(&h, "seconds"));
+    assert!(kit::draft(&h).s("status").is_empty());
 }
 
 /// A page range the export would refuse keeps Export to Interactive PDF open, saying why: a
@@ -4148,9 +4248,16 @@ fn interactive_pdf_export_refuses_an_empty_page_selection() {
 fn interactive_pdf_export_options_are_for_the_document_they_opened_in() {
     let mut app = test_app();
     let first = app.session.active().unwrap().uid;
-    app.run("app.exportInteractivePdf", json!({})).unwrap();
-    app.run("file.new", json!({"title": "second"})).unwrap();
-    assert_ne!(app.session.active().unwrap().uid, first);
+    app.run("app.exportInteractivePdf", json!({"pages": "2", "advanceSeconds": 0})).unwrap();
+    app.run("file.new", json!({"title": "second", "pages": 2})).unwrap();
+    let second = app.session.active().unwrap().uid;
+    assert_ne!(second, first);
+    assert!(confirm(&mut app).unwrap_err().contains("page 2 does not exist"), "the first document supplies the page count");
+    assert_eq!(app.session.active().unwrap().uid, second, "a refused range leaves the active document alone");
+    ctl(&mut app, "ui.dialog.set", json!({"field": "pages", "value": "1"}));
+    assert!(confirm(&mut app).unwrap_err().contains("Flip Pages Every"));
+    assert_eq!(app.session.active().unwrap().uid, second, "a refused flip time also leaves it alone");
+    ctl(&mut app, "ui.dialog.set", json!({"field": "flip", "value": false}));
     confirm(&mut app).unwrap();
     assert_eq!(app.session.active().unwrap().uid, first, "OK exports the document the dialog opened in");
     app.run("app.exportInteractivePdf", json!({})).unwrap();

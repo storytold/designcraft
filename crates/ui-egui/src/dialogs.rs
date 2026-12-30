@@ -2,7 +2,7 @@
 //! (`ui.dialog.set {field, value}`) and confirm them (`ui.dialog.confirm`) like a user would.
 
 use designcraft_doc::SpreadRef;
-use designcraft_doc::page_range::{PageNumbering, format_page_range};
+use designcraft_doc::page_range::{PageNumbering, PageRangeError, format_page_range, resolve_page_range};
 use designcraft_geom::{Unit, format_measure, units::parse_measure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -167,7 +167,7 @@ impl Dialog {
             "documentSetup" => json!({}),
             // As the menu item exported before it had options: single pages, fitted.
             INTERACTIVE_PDF_EXPORT => json!({"range": "all", "pages": "", "spreads": false, "view": "fitPage", "pageLayout": "single",
-                "fullScreen": false, "flip": false, "seconds": "5", "bookmarksPanel": true, "media": true}),
+                "fullScreen": false, "flip": false, "seconds": "5"}),
             "pdfExport" => {
                 json!({
                     "preset": "Desktop Printing",
@@ -274,9 +274,11 @@ impl Dialog {
         if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
             self.forget_printer_driver();
         }
-        if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
-            self.fields.remove("status");
-            self.announce_status = false;
+        if ((self.id == "applyParent" && matches!(key, "parent" | "pages"))
+            || (self.id == INTERACTIVE_PDF_EXPORT && INTERACTIVE_PDF_VALIDATION_FIELDS.contains(&key)))
+            && self.fields.get(key) != Some(&value)
+        {
+            self.clear_status();
         }
         // Cell Options keeps its Diagonal Lines values in `diagonal`: `lines` and `inFront` are only there, and
         // `diagonal.<key>` names its stroke keys, which share names with the Strokes and Fills keys.
@@ -297,6 +299,11 @@ impl Dialog {
         before.is_some_and(|(object, params)| {
             object != (find_mode(self) == "object") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
         })
+    }
+
+    fn clear_status(&mut self) {
+        self.fields.remove("status");
+        self.announce_status = false;
     }
 
     pub(crate) fn s(&self, k: &str) -> String {
@@ -2105,30 +2112,31 @@ pub fn open_epub_export(app: &mut DesignApp) {
 /// the layout and the presentation), seeded from `p`, the command's own `file.exportPdf` options.
 /// OK asks where to save (#2756).
 pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
-    // The command's other export options (`flatten`, `bleed`, `title`, …) are kept for OK, which
-    // overlays only the options the dialog shows.
-    let mut fields = json!({"base": if p.is_object() { p.clone() } else { json!({}) }});
-    // The options are for the document open now: OK exports that one, not whichever document is
-    // active by then.
-    if let Some(st) = app.session.active() {
-        fields["document"] = json!(st.uid);
-    }
-    for key in ["spreads", "view", "pageLayout", "fullScreen", "bookmarksPanel", "media"] {
-        if let Some(v) = p.get(key).filter(|v| !v.is_null()) {
-            fields[key] = v.clone();
+    let lang = &app.ui.language;
+    let uid = app.session.active().ok_or_else(|| crate::i18n::tr(lang, "no document").to_string())?.uid;
+    // Keep the command's other options for OK, including the hidden bookmarks and media flags.
+    let mut fields = json!({"base": if p.is_object() { p.clone() } else { json!({}) }, "document": uid});
+    for key in ["spreads", "view", "pageLayout", "fullScreen"] {
+        if let Some(v) = p.get(key) {
+            fields[key] = if v.is_null() && matches!(key, "view" | "pageLayout") { json!("default") } else { v.clone() };
         }
     }
     if let Some(pages) = p.get("pages").filter(|v| !v.is_null()) {
-        // An empty list selects no page at all: the direct export refuses it (`NoPages`). As the
-        // dialog's empty range it would export every page instead, so it is refused here too.
-        if pages.as_array().is_some_and(Vec::is_empty) {
-            return Err(crate::i18n::tr(&app.ui.language, "nothing to export (no pages selected)").to_string());
-        }
         fields["range"] = json!("range");
         fields["pages"] = json!(match pages {
             Value::String(s) => s.clone(),
-            Value::Array(a) => a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect::<Vec<_>>().join(","),
-            o => o.to_string(),
+            Value::Array(a) if a.is_empty() => {
+                return Err(crate::i18n::tr(lang, "nothing to export (no pages selected)").to_string());
+            }
+            // A blank range seeded as text still gets the same refusal as blank text typed in the field.
+            Value::Array(a) if a.iter().all(|v| v.as_str().is_some_and(|s| s.trim().is_empty())) => {
+                a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")
+            }
+            _ => {
+                let positions = interactive_pdf_positions(pages).ok_or_else(|| interactive_pdf_bad_pages(lang, pages))?;
+                check_interactive_pdf_positions(lang, positions, usize::MAX)?;
+                interactive_pdf_position_text(positions, p.get("pageNumbering").and_then(Value::as_str) == Some("section"))
+            }
         });
     }
     if let Some(secs) = p.get("advanceSeconds").filter(|v| !v.is_null()) {
@@ -2143,69 +2151,133 @@ pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Val
 
 /// The id of the Export to Interactive PDF dialog.
 pub(crate) const INTERACTIVE_PDF_EXPORT: &str = "interactivePdfExport";
+const INTERACTIVE_PDF_VALIDATION_FIELDS: [&str; 4] = ["range", "pages", "flip", "seconds"];
 
-/// Export to Interactive PDF › OK: the `file.exportPdf` options of its fields, then the save
-/// dialog. A page range or flip time the export would refuse keeps the dialog open, saying why.
+fn interactive_pdf_positions(pages: &Value) -> Option<&[Value]> {
+    match pages {
+        Value::Array(pages) => Some(pages),
+        Value::Number(_) => Some(std::slice::from_ref(pages)),
+        _ => None,
+    }
+}
+
+fn check_interactive_pdf_positions(lang: &str, positions: &[Value], count: usize) -> Result<(), String> {
+    if positions.is_empty() {
+        return Err(crate::i18n::tr(lang, "nothing to export (no pages selected)").to_string());
+    }
+    if let Some(bad) = positions.iter().find(|p| p.as_u64().and_then(|n| usize::try_from(n).ok()).is_none_or(|n| !(1..=count).contains(&n))) {
+        return Err(crate::i18n::tr(lang, "bad page {page}").replace("{page}", &bad.to_string()));
+    }
+    Ok(())
+}
+
+/// The editable spelling of absolute positions. With section numbering, `+n` still names position `n`.
+fn interactive_pdf_position_text(positions: &[Value], section: bool) -> String {
+    let prefix = if section { "+" } else { "" };
+    positions.iter().map(|p| format!("{prefix}{p}")).collect::<Vec<_>>().join(",")
+}
+
+fn interactive_pdf_bad_pages(lang: &str, pages: &Value) -> String {
+    crate::i18n::tr(lang, "bad `pages`: {pages}").replace("{pages}", &pages.to_string())
+}
+
+fn interactive_pdf_range_error(lang: &str, error: PageRangeError) -> String {
+    let tr = |s| crate::i18n::tr(lang, s);
+    match error {
+        PageRangeError::Bad(part) => tr("bad page range `{part}`").replace("{part}", &part),
+        PageRangeError::NoPage(page) => tr("page `{page}` does not exist").replace("{page}", &page),
+        PageRangeError::OutOfRange(page) => tr("page {page} does not exist").replace("{page}", &page.to_string()),
+        PageRangeError::Backwards(part) => tr("range `{part}` runs backwards").replace("{part}", &part),
+        PageRangeError::TooLong(limit) => tr("a page range has at most {limit} characters").replace("{limit}", &limit.to_string()),
+    }
+}
+
+/// The page selection to send to `file.exportPdf`. An untouched numeric seed keeps its original
+/// type, order and absolute numbering. Edits use the export's own range reader.
+fn interactive_pdf_selected_pages(
+    lang: &str,
+    d: &Dialog,
+    doc: Option<&designcraft_doc::Document>,
+    numbering: PageNumbering,
+    seed: Option<&Value>,
+) -> Result<Value, String> {
+    let count = doc.map_or(0, designcraft_doc::Document::page_count);
+    let value = d.fields.get("pages").unwrap_or(&Value::Null);
+    let text = match value {
+        Value::Null => "",
+        Value::String(text) => text,
+        _ => {
+            let positions = interactive_pdf_positions(value).ok_or_else(|| interactive_pdf_bad_pages(lang, value))?;
+            check_interactive_pdf_positions(lang, positions, count)?;
+            return Ok(value.clone());
+        }
+    };
+    if let Some(seed) = seed
+        && let Some(positions) = interactive_pdf_positions(seed)
+        && text == interactive_pdf_position_text(positions, numbering == PageNumbering::Section)
+    {
+        check_interactive_pdf_positions(lang, positions, count)?;
+        return Ok(seed.clone());
+    }
+    // Empty text means all pages to the engine. Range selected with a blank field, or with
+    // only separators, needs a refusal before the save step (which runs immediately on the web).
+    if !text.trim().is_empty() {
+        let pages = resolve_page_range(doc, text, count, numbering).map_err(|e| interactive_pdf_range_error(lang, e))?;
+        if !pages.is_empty() {
+            return Ok(value.clone());
+        }
+    }
+    Err(crate::i18n::tr(lang, "nothing to export (no pages selected)").to_string())
+}
+
+/// Export to Interactive PDF › OK: validate against the document the dialog opened for, then
+/// activate it for the save dialog. A refused page range or flip time keeps the options open.
 fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
-    // The options belong to the document the dialog opened in: export that one, as the save
-    // dialog then binds to it, rather than whichever document is active now.
-    if let Some(uid) = d.fields.get("document").and_then(Value::as_u64) {
+    let document = if let Some(uid) = d.fields.get("document").and_then(Value::as_u64) {
         let Some(index) = app.session.documents().iter().position(|st| st.uid == uid) else {
             app.status(crate::i18n::tr(&app.ui.language, "Cancelled: the document the dialog was for has closed"));
             return Ok(Value::Null);
         };
-        if app.session.active().map(|st| st.uid) != Some(uid)
-            && let Err(e) = app.run("file.activate", json!({"index": index}))
-        {
-            app.status(e);
-            return Ok(Value::Null);
-        }
-    }
-    // The command's own options with the dialog's overlaid: an option the dialog does not show
-    // (`flatten`, `bleed`, `tagged`, `title`, …) reaches the export as the caller gave it.
+        Some(index)
+    } else {
+        app.session.active_index()
+    };
+    // Overlay the visible options on the command's parameters. Bookmarks, media and flattening
+    // receive the same defaults as the direct export, with any supplied value taking precedence.
     let mut params = d.fields.get("base").filter(|b| b.is_object()).cloned().unwrap_or_else(|| json!({}));
     if let Some(o) = params.as_object_mut() {
-        for key in ["path", "pages", "view", "pageLayout", "advanceSeconds"] {
-            o.remove(key);
+        o.remove("path");
+        o.remove("advanceSeconds");
+        for key in ["spreads", "fullScreen"] {
+            o.insert(key.into(), d.fields.get(key).cloned().unwrap_or(json!(false)));
         }
-        for key in ["spreads", "fullScreen", "bookmarksPanel", "media"] {
-            o.insert(key.into(), json!(d.b(key)));
+        for (key, default) in [("bookmarksPanel", true), ("media", true), ("flatten", false)] {
+            o.entry(key).or_insert(json!(default));
         }
-        // Interactive PDF keeps transparency live, not the print flattener, unless the caller
-        // asked for flattening, as the command with a path does.
-        o.entry("flatten").or_insert(json!(false));
     }
-    let pages = d.s("pages");
+    let numbering = match params.get("pageNumbering") {
+        None | Some(Value::Null) => PageNumbering::Absolute,
+        Some(v) if v.as_str() == Some("absolute") => PageNumbering::Absolute,
+        Some(v) if v.as_str() == Some("section") => PageNumbering::Section,
+        _ => {
+            let message = crate::i18n::tr(&app.ui.language, "`pageNumbering`: absolute or section").to_string();
+            return refused(app, d, message);
+        }
+    };
     if d.s("range") == "range" {
-        // Range with nothing typed selects no page: without a `pages` option the export would
-        // write every page, so it is refused as a range of no pages is.
-        if pages.trim().is_empty() {
-            return refused(app, d, crate::i18n::tr(&app.ui.language, "nothing to export (no pages selected)").to_string());
+        let doc = document.map(|index| &*app.session.documents()[index].doc);
+        match interactive_pdf_selected_pages(&app.ui.language, &d, doc, numbering, params.get("pages")) {
+            Ok(pages) => params["pages"] = pages,
+            Err(e) => return refused(app, d, e),
         }
-        // The export's own range rules: a browser runs the export before the dialog returns, so a
-        // range it would refuse must show here instead of closing the dialog with nothing written.
-        let doc = app.session.active().map(|st| &*st.doc);
-        let count = doc.map(|doc| doc.page_count()).unwrap_or(0);
-        // The range is read as the export reads it: as the page box names pages only when the
-        // caller's `pageNumbering` is `section`, else as positions.
-        let numbering =
-            if params.get("pageNumbering").and_then(Value::as_str) == Some("section") { PageNumbering::Section } else { PageNumbering::Absolute };
-        // `","` parses to no page at all rather than to an error, and the export then refuses it
-        // (`NoPages`): the dialog must refuse that too, or OK would close it with nothing written.
-        match designcraft_doc::page_range::resolve_page_range(doc, &pages, count, numbering) {
-            Err(e) => return refused(app, d, e.to_string()),
-            Ok(selected) if selected.is_empty() => {
-                return refused(app, d, crate::i18n::tr(&app.ui.language, "nothing to export (no pages selected)").to_string());
-            }
-            Ok(_) => {}
-        }
-        params["pages"] = json!(pages);
+    } else if let Some(o) = params.as_object_mut() {
+        o.remove("pages");
     }
     for key in ["view", "pageLayout"] {
-        let v = d.s(key);
-        if !v.is_empty() && v != "default" {
-            params[key] = json!(v);
-        }
+        params[key] = match d.fields.get(key).and_then(Value::as_str) {
+            Some(v) if !v.is_empty() && v != "default" => json!(v),
+            _ => Value::Null,
+        };
     }
     if d.b("flip") {
         let Some(secs) = d.n("seconds").filter(|s| s.is_finite() && *s > 0.0) else {
@@ -2214,15 +2286,21 @@ fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Valu
         };
         params["advanceSeconds"] = json!(secs);
     }
+    if let Some(index) = document.filter(|&index| Some(index) != app.session.active_index())
+        && let Err(e) = app.run("file.activate", json!({"index": index}))
+    {
+        app.status(e);
+        return Ok(Value::Null);
+    }
     // The interactive export's save step: the name proposed is Export PDF's, `title`, else the
     // name the document's last PDF export saved under (#2712), else the document's.
     crate::menus::export_interactive_pdf(app, &params)
 }
 
-/// Put `d` back with `message` in it, for a field the export would refuse: the dialog stays open
-/// to be corrected, and the message is what the person sees (`show` discards the error).
+/// Keep the options open and show and announce the reason OK was refused.
 fn refused(app: &mut DesignApp, mut d: Dialog, message: String) -> Result<Value, String> {
     d.fields.insert("status".into(), json!(message.clone()));
+    d.announce_status = true;
     app.ui.dialog = Some(d);
     Err(message)
 }

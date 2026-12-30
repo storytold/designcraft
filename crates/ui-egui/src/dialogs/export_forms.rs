@@ -6,8 +6,8 @@ use super::find_forms::picker;
 use super::frame_forms::{captioned, check, field, select, text, text_chars, text_chars_named};
 use super::framework::Form;
 use super::{
-    Bound, Dialog, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, book_export_range, keep_merge_options_off,
-    pdf_images_error, pdf_preset_sets_standard, set_epub_cover,
+    Bound, Dialog, INTERACTIVE_PDF_VALIDATION_FIELDS, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset,
+    book_export_range, keep_merge_options_off, pdf_images_error, pdf_preset_sets_standard, set_epub_cover,
 };
 use crate::DesignApp;
 use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
@@ -359,14 +359,17 @@ fn interactive_pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> O
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let views = captioned(&lang, &INTERACTIVE_PDF_VIEWS);
     let layouts = captioned(&lang, &INTERACTIVE_PDF_LAYOUTS);
+    let range_label = tr("Range:");
+    let page_numbers = format!("{range_label} {}", tr("Page Numbers"));
     Stack::new().id_salt("interactive_pdf").fill_width().show(ui, |ui, _| {
+        let before = d.fields.contains_key("status").then(|| INTERACTIVE_PDF_VALIDATION_FIELDS.map(|key| d.fields.get(key).cloned()));
         let range = if d.s("range") == "range" { "range" } else { "all" };
         Section::fixed(tr("Pages:")).strength(HeaderStrength::Caption).id_salt("interactive_pdf_pages").show(ui, |ui, _| {
             let shown = RadioGroup::new(tr("Pages:"), Bind::given(range.to_owned())).id_salt("interactive_pdf_range").show(ui, |ui, _| {
                 Row::new().id_salt("interactive_pdf_range_row").show(ui, |ui, _| {
                     Radio::new("all".to_owned()).label(tr("All")).id_salt("interactive_pdf_all").show(ui);
-                    Radio::new("range".to_owned()).label(tr("Range:")).id_salt("interactive_pdf_range_radio").show(ui);
-                    text_chars(ui, d, "pages", &tr("Range:"), true, 12);
+                    Radio::new("range".to_owned()).label(range_label.clone()).id_salt("interactive_pdf_range_radio").show(ui);
+                    text_chars_named(ui, d, "pages", &page_numbers, range == "range", 12, true);
                 });
             });
             if let Some(next) = shown.output.events.landed().filter(|next| *next != range).cloned() {
@@ -394,10 +397,16 @@ fn interactive_pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> O
             Row::new().id_salt("interactive_pdf_flip_row").show(ui, |ui, _| {
                 check(ui, d, "flip", &tr("Flip Pages Every:"), true);
                 let flip = d.b("flip");
-                text_chars(ui, d, "seconds", &tr("Flip Pages Every:"), flip, 5);
-                Text::new(tr("seconds")).show(ui);
+                let seconds = tr("seconds");
+                text_chars_named(ui, d, "seconds", &seconds, flip, 5, true);
+                Text::new(seconds).show(ui);
             });
         });
+        if let Some(before) = before
+            && INTERACTIVE_PDF_VALIDATION_FIELDS.into_iter().zip(&before).any(|(key, value)| d.fields.get(key) != value.as_ref())
+        {
+            d.clear_status();
+        }
         let status = d.s("status");
         if !status.is_empty() {
             Text::new(status).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
