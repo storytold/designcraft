@@ -25,3 +25,20 @@ fn flatpak_update_permissions() {
         }
     }
 }
+
+/// Without the cursor-shape protocol winit loads the pointer from an Xcursor theme, and the
+/// runtime has none: the sandbox must search the host's themes or the pointer is invisible.
+#[test]
+fn flatpak_searches_host_cursor_themes() {
+    let manifests = [
+        include_str!("../../../packaging/linux/flatpak/ai.storyteller.designcraft.bundle.yml"),
+        include_str!("../../../packaging/linux/flatpak/ai.storyteller.designcraft.yml"),
+    ];
+    for permissions in manifests.map(finish_args) {
+        let path = permissions.iter().find_map(|arg| arg.strip_prefix("--env=XCURSOR_PATH=")).unwrap_or_default();
+        let dirs: Vec<&str> = path.split(':').collect();
+        for host in ["/run/host/share/icons", "/run/host/user-share/icons"] {
+            assert!(dirs.contains(&host), "XCURSOR_PATH misses the host's themes in {host}");
+        }
+    }
+}

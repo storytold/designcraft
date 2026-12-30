@@ -8,9 +8,11 @@
 //! itself and the clip to its shape stay at full resolution.
 //!
 //! - Drop shadow / outer glow: the object's silhouette (everything it paints: fill, image, text,
-//!   stroke) in a `DropShadowOnly` layer under the object. `size` sets the blur (σ = size / 2),
-//!   `spread`/`choke` (percent of size) grow the silhouette instead of blurring it. The shadow's
-//!   opacity rides on the filter colour's alpha.
+//!   stroke; a group's objects together) in a `DropShadowOnly` layer under the object. `size`
+//!   sets the blur (σ = size / 2), `spread` (percent of size) grows the silhouette instead of
+//!   blurring it: what is painted grows by an exact distance transform of its coverage, so a
+//!   transparent part of an image casts nothing along its frame. The shadow's opacity rides on
+//!   the filter colour's alpha.
 //! - Inner shadow: the inverse of the offset shape, blurred, clipped to the shape, on top.
 //! - Inner glow, bevel and emboss, satin: built like the inner shadow (an offset inverse of the
 //!   shape, blurred and clipped) with screen / multiply blending; satin shows where two offset
@@ -20,16 +22,19 @@
 //!   gradient feathers fade the inner effects with the object.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use designcraft_doc::{Asset, AssetId, DocSettings, Document, InkManager, Item, ItemId, Layer, StrokeStyleDef};
-use designcraft_geom::{Affine, BezPath, Rect, Shape, Vec2};
+use designcraft_doc::{
+    Asset, AssetId, Content, DocSettings, Document, Effects, Fill, InkManager, Item, ItemId, Layer, Level, Levels, Stroke, StrokeStyleDef,
+    Transparency,
+};
+use designcraft_geom::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
 use vello_common::filter_effects::{EdgeMode, Filter, FilterPrimitive};
 use vello_cpu::peniko::{self, BlendMode, Compose, Mix};
 use vello_cpu::{Pixmap, RenderContext, kurbo};
 
 use crate::{Frame, RenderOptions, Renderer, color_of};
-use designcraft_compose::ShownOn;
+use designcraft_compose::{ComposedStory, FrameText, ShownOn};
 
 /// Shadow offset (spread units) for an InDesign angle (degrees, light direction) and distance.
 pub(crate) fn offset(angle: f64, distance: f64) -> Vec2 {
@@ -44,10 +49,21 @@ pub(crate) fn outset(it: &Item) -> f64 {
 }
 
 /// [`outset`] for an item whose transform stretches lengths by up to `scale`: the blur and the
-/// shadow's distance are spread lengths, but the spread's growth is stroked through the item's
-/// transform and grows with it.
+/// shadow's distance are spread lengths, but the spread's growth is a distance on the device grid
+/// (see [`Renderer::draw_below`]) and grows with the item's transform.
 pub(crate) fn outset_scaled(it: &Item, scale: f64) -> f64 {
-    let e = &it.effects;
+    effects_outset(&it.effects, scale) + levels_outset(it, scale)
+}
+
+/// How far the shadows and glows of the fill, stroke, text and graphic levels reach outside the
+/// geometry. The object's own shadow and glow are cast by what the levels paint, so they reach this
+/// much further again.
+fn levels_outset(it: &Item, scale: f64) -> f64 {
+    PART_LEVELS.into_iter().filter_map(|l| level_of(it, l)).map(|t| effects_outset(&t.effects, scale)).fold(0.0, f64::max)
+}
+
+/// [`outset_scaled`] for one set of effects.
+fn effects_outset(e: &Effects, scale: f64) -> f64 {
     let extra = |size: f64, pct: f64| split(size, pct).1 * (scale - 1.0).max(0.0);
     let mut o: f64 = 0.0;
     if e.drop_shadow.on {
@@ -59,6 +75,57 @@ pub(crate) fn outset_scaled(it: &Item, scale: f64) -> f64 {
         o = o.max(bound(g.size).abs() * 1.6 + 1.0 + extra(g.size, g.spread));
     }
     o
+}
+
+/// The levels inside the object level, each drawn as its own layer round its part of the body.
+pub(crate) const PART_LEVELS: [Level; 4] = [Level::Fill, Level::Stroke, Level::Text, Level::Graphic];
+
+/// The transparency of one of `it`'s part levels, or None where `it` has no such level (as
+/// [`Item::transparency`], without copying it). The object level is not a part level.
+pub(crate) fn level_of(it: &Item, level: Level) -> Option<&Transparency> {
+    match level {
+        Level::Fill if !it.is_group() => Some(&it.levels.fill),
+        Level::Stroke if !it.is_group() => Some(&it.levels.stroke),
+        Level::Text if it.is_text_frame() => Some(&it.levels.text),
+        Level::Graphic => it.graphic().map(|g| &*g.transparency),
+        _ => None,
+    }
+}
+
+/// The item a level's effects are drawn on: a clone of `it` with that level's opacity, blend and
+/// effects as its object level, default levels, and only the part the level covers (fill level:
+/// the fill; stroke level: the stroke; text and graphic levels: the content). Form fields belong to
+/// no level. The object level's proxy is `it` itself. None when `it` has no such level. Every
+/// drawing of level effects goes through this one definition, the flattener's images included.
+pub fn level_proxy(it: &Item, level: Level) -> Option<Item> {
+    let t = it.transparency(level)?;
+    let mut p = it.clone();
+    if level == Level::Object {
+        return Some(p);
+    }
+    p.opacity = t.opacity;
+    p.blend = t.blend;
+    p.effects = t.effects;
+    *p.levels = Levels::default();
+    p.form_field = None;
+    match level {
+        Level::Fill => {
+            p.stroke = Stroke::none();
+            p.content = Content::Unassigned;
+        }
+        Level::Stroke => {
+            p.fill = Fill::none();
+            p.content = Content::Unassigned;
+        }
+        Level::Text | Level::Graphic | Level::Object => {
+            p.fill = Fill::none();
+            p.stroke = Stroke::none();
+        }
+    }
+    if let Content::Graphic(g) = &mut p.content {
+        *g.transparency = Transparency::default();
+    }
+    Some(p)
 }
 
 /// The largest factor `m` stretches a length by (its linear part's largest singular value), or
@@ -82,6 +149,80 @@ fn fades(it: &Item) -> bool {
     basic_feather(it) || e.directional_feather.on && e.directional_feather.widths.iter().any(|w| *w > 0.0) || e.gradient_feather.on
 }
 
+/// The box a directional feather is measured from, in the item's inner space: the edges of what
+/// the object paints. A fill or a stroke paints the frame's path, and text its frame; a placed
+/// graphic paints the part of the image the frame shows, so an image smaller than or offset in
+/// its frame fades at its own edge, not in the empty part of the frame (as in InDesign).
+fn painted_bounds(it: &Item) -> Rect {
+    let frame = it.inner_bounds();
+    if !it.fill.is_none() || !it.stroke.is_none() {
+        return frame;
+    }
+    let Some(g) = it.graphic() else { return frame };
+    let Some(shown) = g.shown_bounds(frame) else { return frame };
+    // A clipping path crops the image further.
+    let Some((path, even_odd)) = g.clip_region().filter(|(p, _)| !p.is_empty()) else { return shown };
+    if even_odd {
+        // An inverted clip keeps the graphic's rectangle minus the path, so the box ends where a
+        // rectangular path removes a side of it, not at the combined region's outer edge.
+        let Some(clip) = g.clip.as_ref() else { return shown };
+        let mut excluded = clip.path.to_bezpath();
+        excluded.apply_affine(g.xf);
+        let hole = excluded.bounding_box();
+        // Only a rectangular hole removes whole strips; any other shape leaves pixels inside its box.
+        // It is one rectangle when it is a single subpath of straight lines that run along its
+        // box's sides, from corner to corner, and covers the box once: such a path winds the same
+        // number of times round every point inside the box, so covering it once means once
+        // everywhere (a triangle drawn twice, or a bow tie, has diagonal sides).
+        let corner = |p: Point| (p.x == hole.x0 || p.x == hole.x1) && (p.y == hole.y0 || p.y == hole.y1);
+        let els = excluded.elements();
+        let pts: Vec<Point> = els
+            .iter()
+            .filter_map(|e| match e {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let along_sides = pts.iter().zip(pts.iter().cycle().skip(1)).all(|(a, b)| a.x == b.x || a.y == b.y);
+        let one_rect = els.iter().filter(|e| matches!(e, PathEl::MoveTo(_))).count() == 1
+            && along_sides
+            && els.iter().all(|e| match e {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => corner(*p),
+                PathEl::ClosePath => true,
+                _ => false,
+            });
+        if !one_rect || (excluded.area().abs() - hole.area()).abs() > 1e-6 * hole.area().max(1.0) {
+            return shown;
+        }
+        let kept = bounds_without(shown, hole);
+        return if kept.width() > 0.0 && kept.height() > 0.0 { kept } else { shown };
+    }
+    let clipped = shown.intersect(path.bounding_box());
+    if clipped.width() > 0.0 && clipped.height() > 0.0 { clipped } else { shown }
+}
+
+/// The bounds of `outer` once `hole` is removed: the union of the strips beside it (bounding
+/// boxes), or a degenerate rect when nothing is left.
+fn bounds_without(outer: Rect, hole: Rect) -> Rect {
+    let h = outer.intersect(hole);
+    if h.width() <= 0.0 || h.height() <= 0.0 {
+        return outer;
+    }
+    let strips = [
+        Rect::new(outer.x0, outer.y0, h.x0, outer.y1),
+        Rect::new(h.x1, outer.y0, outer.x1, outer.y1),
+        Rect::new(outer.x0, outer.y0, outer.x1, h.y0),
+        Rect::new(outer.x0, h.y1, outer.x1, outer.y1),
+    ];
+    let mut kept: Option<Rect> = None;
+    for s in strips {
+        if s.width() > 0.0 && s.height() > 0.0 {
+            kept = Some(kept.map_or(s, |k| k.union(s)));
+        }
+    }
+    kept.unwrap_or(Rect::new(h.x0, h.y0, h.x0, h.y0))
+}
+
 /// (blur σ, growth) in points for an effect `size` with `pct` percent hardened.
 fn split(size: f64, pct: f64) -> (f64, f64) {
     let size = bound(size).max(0.0);
@@ -93,6 +234,38 @@ fn split(size: f64, pct: f64) -> (f64, f64) {
 /// page, so a larger one looks the same. Its planner squares the value in f32, so an unbounded
 /// finite size would overflow to infinity there and never finish.
 const MAX_SIGMA: f64 = 1.0e6;
+
+/// How many enclosing frames (with items pasted into them or objects anchored in their text) that
+/// cast a drop shadow or outer glow a frame casts its silhouettes with its pasted-in or anchored
+/// objects' own effects: a frame with fewer than this many such ancestors keeps them, one with
+/// this many or more casts without them (see [`Renderer::draw_silhouette`]). It counts the item's own
+/// ancestors, not the passes drawn so far, so a frame is cast the same in a full render, a cropped
+/// repaint and each ink pass of a CMYK render. A text frame whose object level and Text level both
+/// cast counts for two: the object level's passes enclose the Text level's, so the work multiplies
+/// by both. A Text level with inner effects counts for one more: each of them redraws the frame's
+/// body, anchored objects included, and past the cap those redraws draw the objects without their
+/// effects. A page that is not built to multiply passes nests a few levels at most.
+pub(crate) const MAX_NESTED_SILHOUETTE_DEPTH: u32 = 4;
+
+/// Whether `it` casts a silhouette below it: a drop shadow or outer glow that is on and whose
+/// colour resolves (`draw_below` draws nothing for one that does not).
+pub(crate) fn casts(doc: &Document, it: &Item) -> bool {
+    let e = &it.effects;
+    e.outer_glow.on && doc.resolve_color(&e.outer_glow.color, 1.0).is_some()
+        || e.drop_shadow.on && doc.resolve_color(&e.drop_shadow.color, 1.0).is_some()
+}
+
+/// Whether `it`, a Text level's proxy, draws its body again for an inner effect that follows what it
+/// paints: an inner shadow, inner glow, satin or bevel that is on and whose colour resolves. Each
+/// such effect redraws the body, anchored objects included, outside any silhouette pass.
+pub(crate) fn redraws_body(doc: &Document, it: &Item) -> bool {
+    let e = &it.effects;
+    let resolves = |name: &str| doc.resolve_color(name, 1.0).is_some();
+    e.inner_shadow.on && resolves(&e.inner_shadow.color)
+        || e.inner_glow.on && resolves(&e.inner_glow.color)
+        || e.satin.on && resolves(&e.satin.color)
+        || e.bevel.on && (resolves(&e.bevel.highlight) || resolves(&e.bevel.shadow))
+}
 
 /// Largest effect extent (size, distance, feather width) used for geometry, in points: twice the
 /// largest blur, so a size of any finite value, or infinity, cannot overflow later arithmetic
@@ -135,19 +308,45 @@ pub(crate) fn gradient_feather_mask(ctx: &mut RenderContext, f: &Frame, it: &Ite
     ctx.pop_layer();
 }
 
+/// The spread-space box of what the object paints: its shape and stroke.
+fn painted_reach(it: &Item, bp: &BezPath, xf: Affine) -> Rect {
+    // The stroke is drawn through `xf`, which stretches it.
+    let scale = max_scale(xf).unwrap_or(1.0);
+    let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * scale };
+    // The levels' shadows and glows are painted too.
+    let pad = sw + 1.0 + levels_outset(it, scale);
+    xf.transform_rect_bbox(bp.bounding_box()).inflate(pad, pad)
+}
+
+/// What casts an effect below it: the object, its shape, its transform to the spread and the page
+/// it shows on.
+#[derive(Clone, Copy)]
+pub(crate) struct Caster<'a> {
+    pub(crate) it: &'a Item,
+    pub(crate) bp: &'a BezPath,
+    pub(crate) xf: Affine,
+    pub(crate) page: ShownOn,
+}
+
+/// The margin (spread space) round `r`, the box of a text frame, that its ink may reach beyond (italics,
+/// swashes, big initials, type on a path, anchored objects); 0 for anything else. Culling and the
+/// shadow and glow of text share it.
+pub(crate) fn text_margin(it: &Item, r: Rect) -> f64 {
+    match it.content {
+        designcraft_doc::Content::Text(_) => 36.0 + 0.25 * r.width().max(r.height()),
+        _ => 0.0,
+    }
+}
+
 impl Renderer {
-    /// Draw an item with soft effects: below-effects, the (feathered) body, inner shadow.
-    pub(crate) fn draw_item_fx(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+    /// Drop shadow and outer glow, below the object (or below a group: cast by its objects
+    /// together). `reach` is the spread-space box of what the object paints.
+    pub(crate) fn draw_below(&mut self, ctx: &mut RenderContext, f: &Frame, who: Caster, reach: Rect) {
+        let Caster { it, xf, page, .. } = who;
         let doc = f.doc;
         let e = &it.effects;
-        // The stroke and the effects' growth are drawn through `xf`, which stretches them.
+        // The spread's growth is measured with the largest stretch of `xf`.
         let scale = max_scale(xf).unwrap_or(1.0);
-        let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * scale };
-        // Spread-space reach of what the object paints.
-        let reach = xf.transform_rect_bbox(bp.bounding_box()).inflate(sw + 1.0, sw + 1.0);
-        // The silhouette is the shape when the object paints its area (fill / image); text frames
-        // without a fill cast the shadow of their text only, which can't be grown.
-        let solid = !it.fill.is_none() || matches!(it.content, designcraft_doc::Content::Graphic(_)) || it.has_nested_items();
         let mut below = vec![];
         if e.outer_glow.on {
             let g = &e.outer_glow;
@@ -181,15 +380,15 @@ impl Renderer {
             }
             let look = Look { slot, off, sigma, grow, paint: paint.components };
             self.with_kept_filters(ctx, f, it, xf, page, look, r, |me, c, fr| {
-                let moved = Frame { view: fr.view * Affine::translate(off), ..*fr };
+                let moved = moved_frame(fr, off, grow * scale + sigma.max(0.0) * 3.0);
                 c.set_transform(moved.view);
                 c.push_layer(None, None, None, None, Some(filter));
-                me.draw_body(c, &moved, it, bp, xf, page);
-                if grow > 0.0 && solid {
-                    c.set_transform(moved.view * xf);
-                    c.set_paint(peniko::Color::BLACK);
-                    c.set_stroke(kurbo::Stroke::new(grow * 2.0).with_join(kurbo::Join::Round));
-                    c.stroke_path(bp);
+                if grow > 0.0 {
+                    if let Some((mask, x0, y0, s)) = me.grown_silhouette(c, &moved, who, reach, grow * scale, sigma) {
+                        place(c, x0, y0, s, mask);
+                    }
+                } else {
+                    me.draw_silhouette(c, &moved, who);
                 }
                 c.pop_layer();
             });
@@ -197,9 +396,99 @@ impl Renderer {
                 ctx.pop_layer();
             }
         }
-        // The object, feathered or not, drawn in its own layer and faded there. A basic feather
-        // clips the body to the shape at device resolution; only its blurred mask may be drawn
-        // offscreen at a lower one.
+    }
+
+    /// The body of `it` drawn as the coverage an inner effect follows (see `redraws_body`). Past
+    /// [`MAX_NESTED_SILHOUETTE_DEPTH`] casting frames a text frame's anchored objects are drawn
+    /// without their own effects, as in a silhouette: each inner effect would otherwise redraw them
+    /// with all of theirs, which multiplies with every level of nesting.
+    fn draw_coverage(&mut self, c: &mut RenderContext, fr: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+        let over = self.bare || it.text_frame().is_some() && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
+        #[cfg(test)]
+        if !over && it.text_frame().is_some() {
+            self.coverage_redraws += 1;
+        }
+        let was = std::mem::replace(&mut self.bare, over);
+        self.draw_body(c, fr, it, bp, xf, page);
+        self.bare = was;
+    }
+
+    /// What casts the object's shadow: a group's objects, without their own effects, else the
+    /// object's body.
+    fn draw_silhouette(&mut self, c: &mut RenderContext, fr: &Frame, who: Caster) {
+        let Caster { it, bp, xf, page } = who;
+        if it.is_group() || !it.children().is_empty() && !it.has_nested_items() {
+            // Child effects stay out: each nesting level would otherwise draw its whole subtree's
+            // effects again for every shadow and glow above it.
+            // A knockout group's objects clear those behind them here as they do in the group.
+            let was = std::mem::replace(&mut self.bare, true);
+            self.draw_children(c, fr, it, xf, page);
+            self.bare = was;
+        } else if it.has_nested_items() || it.text_frame().is_some() {
+            // A frame with items pasted into it, or a text frame with objects anchored in it, draws
+            // them, effects and all, in every one of its own effect passes and again in its body,
+            // and each of them does the same for what is pasted or anchored in it: the work
+            // multiplies with every level of nesting. A frame with fewer than
+            // MAX_NESTED_SILHOUETTE_DEPTH casting ancestors keeps those objects' effects; deeper
+            // ones cast the silhouettes without them, which costs a pass what its subtree costs
+            // and not a multiple of it. A text frame that places no object has nothing nested to
+            // redraw: it keeps its own Text level's effects at any depth. Only the frame's place
+            // in the document decides, never what was drawn before it, so every render of a frame
+            // agrees.
+            let nests = it.has_nested_items()
+                || match it.text_frame() {
+                    Some(tf) => self.story(fr, tf.story, page).frame(it.id).is_some_and(places_objects),
+                    None => false,
+                };
+            let over = self.bare || nests && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
+            #[cfg(test)]
+            if !over && nests {
+                self.nested_silhouette_passes += 1;
+            }
+            let was = std::mem::replace(&mut self.bare, over);
+            self.draw_body(c, fr, it, bp, xf, page);
+            self.bare = was;
+        } else {
+            self.draw_body(c, fr, it, bp, xf, page);
+        }
+    }
+
+    /// The silhouette (drawn in `fr`, already moved by the effect's offset) grown by `grow`
+    /// (spread space) around what it paints, as black coverage laid out on `c`'s device pixels,
+    /// at a coarser grid (each mask pixel covering several device pixels) when `grow` is about
+    /// 1022 device pixels or more, or when the area would exceed `MAX_SIDE` a side or
+    /// [`MAX_MASK_PIXELS`] in all. `reach` is the spread-space box of what the object paints, before
+    /// the move. `sigma` is the blur the mask goes through: what lies that far (3σ) outside `c`
+    /// still blurs into it, so it is drawn. Returns the mask and where it goes on `c` (top-left
+    /// corner, device pixels per mask pixel), or `None` when none of it reaches `c`.
+    fn grown_silhouette(
+        &mut self,
+        c: &RenderContext,
+        fr: &Frame,
+        who: Caster,
+        reach: Rect,
+        grow: f64,
+        sigma: f64,
+    ) -> Option<(Arc<Pixmap>, f64, f64, f64)> {
+        let grow_px = grow / fr.px;
+        let blur_px = bound(sigma).max(0.0) * 3.0 / fr.px;
+        // Within the same pixel budget as a coverage mask: the mask and `dilate`'s buffers grow with it.
+        let area = fr.view.transform_rect_bbox(reach).inflate(grow_px + 2.0, grow_px + 2.0);
+        let window = Rect::new(0.0, 0.0, f64::from(c.width()), f64::from(c.height())).inflate(grow_px + blur_px + 2.0, grow_px + blur_px + 2.0);
+        let o = mask_area(area, window, grow_px + 2.0)?;
+        let mut pm = self.draw_offscreen(fr, &o, None, |me, c, fr| me.draw_silhouette(c, fr, who));
+        let coverage: Vec<u8> = pm.data().iter().map(|p| p.a).collect();
+        let grown = dilate(&coverage, usize::from(o.width), usize::from(o.height), grow_px / o.scale);
+        for (p, a) in pm.data_mut().iter_mut().zip(grown) {
+            *p = vello_cpu::color::PremulRgba8 { r: 0, g: 0, b: 0, a };
+        }
+        Some((Arc::new(pm), o.x0, o.y0, o.scale))
+    }
+
+    /// The object's body, faded by its feathers, if it has any. It is drawn in its own layer and
+    /// faded there. A basic feather clips the body to the shape at device resolution; only its
+    /// blurred mask may be drawn offscreen at a lower one.
+    pub(crate) fn draw_faded(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
         let fading = fades(it);
         let basic = basic_feather(it);
         if fading {
@@ -215,18 +504,44 @@ impl Renderer {
             ctx.pop_layer();
         }
         if fading {
-            self.fade(ctx, f, it, bp, xf, reach);
+            self.fade(ctx, f, it, bp, xf, painted_reach(it, bp, xf));
             ctx.pop_layer();
         }
-        if !it.path.is_closed() {
+    }
+
+    /// Whether the item being drawn is a Stroke or Text level's proxy, whose inner effects are
+    /// limited to what it paints (the stroke's band, the glyphs) rather than to its path.
+    fn proxy_paints_coverage(&self) -> bool {
+        matches!(self.proxy, Some(Level::Stroke | Level::Text))
+    }
+
+    /// Draw an item with soft effects: below-effects, the (feathered) body, inner shadow.
+    pub(crate) fn draw_item_fx(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+        let doc = f.doc;
+        let e = &it.effects;
+        let reach = painted_reach(it, bp, xf);
+        // Glyphs overhang their frame (italics, swashes, big initials): the same margin as culling
+        // gives text frames, so the shadow and glow keep that ink.
+        let margin = text_margin(it, reach);
+        self.draw_below(ctx, f, Caster { it, bp, xf, page }, reach.inflate(margin, margin));
+        let fading = fades(it);
+        self.draw_faded(ctx, f, it, bp, xf, page);
+        // The inner effects of an open path's own shape have no inside; a Stroke or Text level's
+        // follow what it paints, which an open path has too.
+        if !it.path.is_closed() && !self.proxy_paints_coverage() {
             return;
         }
         // The feathers fade the inner effects with the object: each one is faded in its own
         // layer before it blends with what is behind.
         let fade = fading.then_some(it);
         // An image's edge is where it is opaque, not the frame: inner shadows, glows and bevels
-        // follow what is painted when the frame holds a graphic.
-        let painted = matches!(it.content, designcraft_doc::Content::Graphic(_)).then_some((it, page));
+        // follow what is painted when the frame holds a graphic. On the Stroke and Text levels'
+        // proxies they follow what that level paints: the band of the stroke, the glyphs. The
+        // Fill level's edge is the path, as the object level's is, so its choke applies.
+        let painted = (self.proxy_paints_coverage() || matches!(it.content, Content::Graphic(_))).then_some((it, page));
+        // What is painted includes the glyphs' overhang past the frame, as for the below-effects.
+        // Effects clipped to the path stay inside the path's box.
+        let reach = if painted.is_some() { reach.inflate(margin, margin) } else { reach };
         // Inner shadow, clipped to the shape.
         if e.inner_shadow.on
             && let Some(c) = doc.resolve_color(&e.inner_shadow.color, 1.0)
@@ -270,7 +585,7 @@ impl Renderer {
                     let Some(o) = mask_offscreen(fr.view.transform_rect_bbox(reach), spread, c.width(), c.height()) else { return };
                     let mut off = RenderContext::new_with(o.width, o.height, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
                     let view = Affine::scale(1.0 / o.scale) * Affine::translate((-o.x0, -o.y0)) * fr.view;
-                    me.draw_body(&mut off, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
+                    me.draw_coverage(&mut off, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
                     off.flush();
                     let mut pm = vello_cpu::Pixmap::new(o.width, o.height);
                     off.render(&mut pm, &mut me.resources);
@@ -296,7 +611,7 @@ impl Renderer {
                     // ... blurred and kept only where the object paints.
                     c.set_transform(Affine::IDENTITY);
                     c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                    me.draw_body(c, fr, it, bp, xf, page);
+                    me.draw_coverage(c, fr, it, bp, xf, page);
                     c.pop_layer();
                     c.pop_layer();
                 });
@@ -344,7 +659,7 @@ impl Renderer {
                     let Some(o) = mask_offscreen(fr.view.transform_rect_bbox(reach), spread, c.width(), c.height()) else { return };
                     let mut off_ctx = RenderContext::new_with(o.width, o.height, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
                     let view = Affine::scale(1.0 / o.scale) * Affine::translate((-o.x0, -o.y0)) * fr.view;
-                    me.draw_body(&mut off_ctx, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
+                    me.draw_coverage(&mut off_ctx, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
                     off_ctx.flush();
                     let mut pm = vello_cpu::Pixmap::new(o.width, o.height);
                     off_ctx.render(&mut pm, &mut me.resources);
@@ -370,7 +685,7 @@ impl Renderer {
                     // ... blurred and kept only where the object paints.
                     c.set_transform(Affine::IDENTITY);
                     c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                    me.draw_body(c, fr, it, bp, xf, page);
+                    me.draw_coverage(c, fr, it, bp, xf, page);
                     c.pop_layer();
                     c.pop_layer();
                 });
@@ -452,13 +767,13 @@ impl Renderer {
                 c.set_transform(Affine::IDENTITY);
                 c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
                 let moved = Frame { view: fr.view * Affine::translate(off), ..*fr };
-                me.draw_body(c, &moved, it, bp, xf, page);
+                me.draw_coverage(c, &moved, it, bp, xf, page);
                 c.pop_layer();
                 c.pop_layer();
                 // ... kept only where the object paints.
                 c.set_transform(Affine::IDENTITY);
                 c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                me.draw_body(c, fr, it, bp, xf, page);
+                me.draw_coverage(c, fr, it, bp, xf, page);
                 c.pop_layer();
                 c.pop_layer();
             });
@@ -507,7 +822,10 @@ impl Renderer {
             ctx.set_transform(Affine::IDENTITY);
             ctx.push_layer(None, Some(BlendMode::new(mix, Compose::SrcOver)), None, None, None);
         }
-        self.with_filters(ctx, f, reach, sigma, Some(clip), draw);
+        // The Stroke and Text levels' proxies keep their inner effects where they paint, which a
+        // stroke or glyphs do past the frame's path too. Every other inner effect draws shapes
+        // that reach outside the path and needs its clip.
+        self.with_filters(ctx, f, reach, sigma, (!self.proxy_paints_coverage()).then_some(clip), draw);
         if let Some(it) = fade {
             self.fade(ctx, f, it, clip.0, clip.1, reach);
         }
@@ -553,7 +871,7 @@ impl Renderer {
         // Directional feather: one fading ramp per side, multiplied in.
         let df = &e.directional_feather;
         if df.on && df.widths.iter().any(|w| *w > 0.0) {
-            let b = it.inner_bounds();
+            let b = painted_bounds(it);
             let area = if xf.determinant().abs() > 1e-12 { xf.inverse().transform_rect_bbox(reach) } else { b };
             let ramps = [
                 (df.widths[0], kurbo::Point::new(b.x0, b.y0), kurbo::Point::new(b.x0, b.y0 + df.widths[0])),
@@ -640,7 +958,9 @@ impl Renderer {
     /// options and the document's colors, styles, layers and images stay the same, a move of the object
     /// or of the view by whole device pixels places the kept image again instead of drawing and
     /// blurring it. Only multithreaded contexts (the canvas) keep images, and only of objects
-    /// without text or nested items.
+    /// without nested items. A text frame's image is kept only with Spread (it costs a silhouette
+    /// and a distance transform), while the composition cache hands out the same composed story,
+    /// and not when that places anchored objects: their own text changes without it.
     #[allow(clippy::too_many_arguments)]
     fn with_kept_filters(
         &mut self,
@@ -653,7 +973,12 @@ impl Renderer {
         reach: Rect,
         draw: impl FnOnce(&mut Self, &mut RenderContext, &Frame),
     ) {
-        let keepable = f.mt && it.text_frame().is_none() && it.children().is_empty() && it.media.is_none();
+        let story = match it.text_frame() {
+            Some(tf) if f.mt && look.grow > 0.0 => Some(self.story(f, tf.story, page)),
+            _ => None,
+        };
+        let text_keepable = it.text_frame().is_none() || story.as_ref().is_some_and(|cs| !cs.frame(it.id).is_some_and(places_objects));
+        let keepable = f.mt && text_keepable && it.children().is_empty() && it.media.is_none();
         if !keepable {
             self.with_filters(ctx, f, reach, look.sigma, None, draw);
             return;
@@ -663,14 +988,22 @@ impl Renderer {
         let (linear, anchor) = ([a, b, c, d, va, vb, vc, vd], Vec2::new(e, g));
         let plate = crate::PLATE.with(std::cell::Cell::get);
         let rich_black = crate::color::RICH_BLACK.with(std::cell::Cell::get);
-        let key = (it.id, page, look.slot, plate);
+        let key = (it.id, self.proxy, page, look.slot, plate);
         let tick = self.kept.tick;
+        // Whether the nesting cap casts this text frame's silhouette bare (see `draw_silhouette`),
+        // which edits to the frames around it can change. Only a frame that places objects is
+        // capped, and none is kept today; matching it keeps an image from outliving the policy
+        // should that change.
+        let capped =
+            story.as_ref().is_some_and(|cs| cs.frame(it.id).is_some_and(places_objects)) && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
         if let Some(k) = self.kept.entries.get_mut(&key)
             && k.look == look
+            && k.capped == capped
             && k.linear == linear
             && k.px == f.px
             && k.rich_black == rich_black
             && k.opts == *f.opts
+            && k.story.as_ref().map(Weak::as_ptr) == story.as_ref().map(Arc::as_ptr)
             && (Item { xf: k.item.xf, ..it.clone() }) == k.item
         {
             let shift = anchor - k.anchor;
@@ -690,7 +1023,9 @@ impl Renderer {
             self.with_filters(ctx, f, reach, look.sigma, None, draw);
             return;
         };
-        let (image, deferred) = crate::images::deferring(|| self.draw_offscreen(f, &o, None, draw));
+        // Text draws only the lines in view: here every line the effect takes in is.
+        let visible = if story.is_some() { f.visible.union(reach) } else { f.visible };
+        let (image, deferred) = crate::images::deferring(|| self.draw_offscreen(&Frame { visible, ..*f }, &o, None, draw));
         let image = Arc::new(image);
         #[cfg(test)]
         {
@@ -703,9 +1038,11 @@ impl Renderer {
         }
         let kept = Kept {
             item: it.clone(),
+            story: story.as_ref().map(Arc::downgrade),
             linear,
             anchor,
             look,
+            capped,
             opts: f.opts.clone(),
             px: f.px,
             rich_black,
@@ -717,6 +1054,13 @@ impl Renderer {
         };
         self.kept.insert(f.doc, key, kept);
     }
+}
+
+/// Whether `ft` places an anchored object: in its lines, its table cells or its footnotes.
+fn places_objects(ft: &FrameText) -> bool {
+    !ft.objects.is_empty()
+        || ft.tables.iter().flat_map(|t| &t.cells).any(|c| c.text.frames.first().is_some_and(places_objects))
+        || ft.notes.iter().any(|n| n.text.frames.first().is_some_and(places_objects))
 }
 
 /// Paint `image` with its top-left corner at device pixel (`x0`, `y0`), each of its pixels
@@ -735,6 +1079,10 @@ const KEEP_MAX_PIXELS: usize = 4 << 20;
 const KEEP_BUDGET: usize = 32 << 20;
 /// Renders an image no render has placed is kept for.
 const KEEP_RENDERS: u64 = 256;
+
+/// What a kept image is of: the object, the level whose proxy cast it (None: the object level),
+/// the page it shows on, the effect and the ink plate.
+type KeptKey = (ItemId, Option<Level>, ShownOn, Slot, Option<u8>);
 
 /// The effect below an object a kept image is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -758,11 +1106,15 @@ struct Look {
 struct Kept {
     /// The object, with the transform it had.
     item: Item,
+    /// A text frame's composed story. A Weak keeps its address from being reused by another.
+    story: Option<Weak<ComposedStory>>,
     /// The linear parts of the object's spread → device transform and of the view (the effect offset turns with the view).
     linear: [f64; 8],
     /// The device position of the object's origin.
     anchor: Vec2,
     look: Look,
+    /// Whether the nesting cap cast it without the objects inside (see [`MAX_NESTED_SILHOUETTE_DEPTH`]).
+    capped: bool,
     opts: RenderOptions,
     px: f64,
     rich_black: bool,
@@ -801,7 +1153,7 @@ impl Deps {
         self.colors == designcraft_color::cms::active_settings()
             && self.swatches == doc.swatches
             && self.settings == doc.settings
-            && self.inks == doc.inks
+            && self.inks.same_output_colors(&doc.inks)
             && self.stroke_styles == doc.stroke_styles
             && self.layers == doc.layers
             && self.assets.len() == doc.assets.len()
@@ -815,7 +1167,7 @@ impl Deps {
 #[derive(Default)]
 pub(crate) struct KeptEffects {
     deps: Option<Deps>,
-    entries: HashMap<(ItemId, ShownOn, Slot, Option<u8>), Kept>,
+    entries: HashMap<KeptKey, Kept>,
     pixels: usize,
     tick: u64,
     /// Effect images drawn for keeping (tests).
@@ -843,7 +1195,7 @@ impl KeptEffects {
         self.pixels = 0;
         self.deps = None;
     }
-    fn insert(&mut self, doc: &Document, key: (ItemId, ShownOn, Slot, Option<u8>), kept: Kept) {
+    fn insert(&mut self, doc: &Document, key: KeptKey, kept: Kept) {
         if self.deps.is_none() {
             self.deps = Some(Deps::of(doc));
         }
@@ -911,6 +1263,171 @@ fn fit(r: Rect, spread: f64) -> Option<Offscreen> {
     (w >= 1.0 && h >= 1.0).then_some(Offscreen { x0, y0, scale, width: w as u16, height: h as u16 })
 }
 
+/// `fr` with its view moved by `off` (spread space), and its visible area widened by `pad` to take
+/// in what grows or blurs into view from outside it.
+fn moved_frame<'a>(fr: &Frame<'a>, off: Vec2, pad: f64) -> Frame<'a> {
+    let pad = bound(pad).max(0.0);
+    Frame { view: fr.view * Affine::translate(off), visible: (fr.visible - off).inflate(pad, pad), ..*fr }
+}
+
+/// Spread-space box of what a group's objects paint (`xf`: the group's spread transform): each
+/// shown object's path through its own transform, widened by its stroke as that transform
+/// stretches it, and by the margin text ink may hang outside its frame. Walks iteratively, as [`Item::feather_bounds`] does.
+pub(crate) fn group_reach(it: &Item, xf: Affine) -> Rect {
+    let mut stack: Vec<_> = it.shown_children().map(|c| (c.as_ref(), xf * c.xf)).collect();
+    let mut bounds: Option<Rect> = None;
+    while let Some((c, cxf)) = stack.pop() {
+        if c.hidden {
+            continue;
+        }
+        if c.is_group() {
+            stack.extend(c.shown_children().map(|g| (g.as_ref(), cxf * g.xf)));
+            continue;
+        }
+        let sw = if c.stroke.is_none() { 0.0 } else { c.stroke.extent() * max_scale(cxf).unwrap_or(1.0) };
+        let b = cxf.transform_rect_bbox(c.inner_bounds()).inflate(sw + 1.0, sw + 1.0);
+        // Text ink may hang outside its frame, as it may in a text frame's own shadow.
+        let margin = text_margin(c, b);
+        let b = b.inflate(margin, margin);
+        bounds = Some(bounds.map_or(b, |have| have.union(b)));
+    }
+    bounds.unwrap_or(Rect::ZERO)
+}
+
+/// `coverage` (`w` × `h` alpha, row-major) grown by `radius` pixels: each pixel covers as much as
+/// its distance to the nearest painted pixel allows (antialiased over one pixel), and never less
+/// than it did. Exact Euclidean distances (Felzenszwalb and Huttenlocher's transform), seeded
+/// with sub-pixel distances from the antialiased edge.
+///
+/// Partial opacity is kept apart from edge coverage: a pixel's level is the most alpha within a
+/// square around it, of half-width one pixel more than the radius (rounded up), its edge coverage is its alpha against that level, and what the
+/// growth adds reaches at most the level of the nearest painted pixel. A uniformly half-transparent
+/// shape grows as a half-transparent shape; an opaque one grows opaque.
+fn dilate(coverage: &[u8], w: usize, h: usize, radius: f64) -> Vec<u8> {
+    const FAR: f64 = 1e20;
+    // The level: the most alpha within the radius (a square around the pixel, one pixel wider).
+    let k = (radius.max(0.0).ceil() as usize + 1).min(w.max(h));
+    let mut level = coverage.to_vec();
+    let mut buf = Vec::with_capacity(w.max(h));
+    for y in 0..h {
+        sliding_max(&mut level[y * w..(y + 1) * w], k, &mut buf);
+    }
+    let mut col = vec![0u8; h];
+    for x in 0..w {
+        for y in 0..h {
+            col[y] = level[y * w + x];
+        }
+        sliding_max(&mut col, k, &mut buf);
+        for y in 0..h {
+            level[y * w + x] = col[y];
+        }
+    }
+    // A pixel's centre lies (0.5 − coverage) outside the edge when less than half covered.
+    let seed = |a: u8, l: u8| {
+        if a == 0 {
+            return FAR;
+        }
+        let c = f64::from(a) / f64::from(l);
+        if c < 0.5 { (0.5 - c).powi(2) } else { 0.0 }
+    };
+    let mut d: Vec<f64> = coverage.iter().zip(&level).map(|(&a, &l)| seed(a, l)).collect();
+    // The level of each pixel's nearest painted pixel, carried along with the distances.
+    let mut near: Vec<u8> = level.clone();
+    let n = w.max(h);
+    let (mut line, mut out) = (vec![0.0; n], vec![0.0; n]);
+    let (mut v, mut z, mut from) = (vec![0usize; n], vec![0.0; n + 1], vec![0usize; n]);
+    let mut lv = vec![0u8; n];
+    for x in 0..w {
+        for y in 0..h {
+            line[y] = d[y * w + x];
+            lv[y] = near[y * w + x];
+        }
+        distance_1d(&line[..h], &mut out[..h], &mut v, &mut z, &mut from[..h]);
+        for y in 0..h {
+            d[y * w + x] = out[y];
+            near[y * w + x] = lv[from[y]];
+        }
+    }
+    for y in 0..h {
+        line[..w].copy_from_slice(&d[y * w..(y + 1) * w]);
+        lv[..w].copy_from_slice(&near[y * w..(y + 1) * w]);
+        distance_1d(&line[..w], &mut out[..w], &mut v, &mut z, &mut from[..w]);
+        d[y * w..(y + 1) * w].copy_from_slice(&out[..w]);
+        for x in 0..w {
+            near[y * w + x] = lv[from[x]];
+        }
+    }
+    coverage
+        .iter()
+        .zip(d)
+        .zip(near)
+        .map(|((&a, d2), l)| {
+            let grown = (radius + 0.5 - d2.sqrt()).clamp(0.0, 1.0);
+            a.max((grown * f64::from(l)).round() as u8)
+        })
+        .collect()
+}
+
+/// Each of `line`'s values replaced by the most within `k` of it on either side (`buf` is scratch).
+fn sliding_max(line: &mut [u8], k: usize, buf: &mut Vec<usize>) {
+    let n = line.len();
+    let src = line.to_vec();
+    // `buf` holds indices of falling values: its front is the window's maximum.
+    buf.clear();
+    let mut head = 0;
+    let mut next = 0;
+    for (i, out) in line.iter_mut().enumerate() {
+        while next < n && next <= i + k {
+            while buf.len() > head && buf.last().is_some_and(|&j| src[j] <= src[next]) {
+                buf.pop();
+            }
+            buf.push(next);
+            next += 1;
+        }
+        while buf[head] + k < i {
+            head += 1;
+        }
+        *out = src[buf[head]];
+    }
+}
+
+/// Squared distance transform of one line (`f`: 0 at sources, huge elsewhere) into `out`, with
+/// the index of each point's nearest source in `from`.
+fn distance_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64], from: &mut [usize]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let sq = |q: usize| (q * q) as f64;
+    let meet = |q: usize, p: usize| ((f[q] + sq(q)) - (f[p] + sq(p))) / (2.0 * (q as f64 - p as f64));
+    let mut k = 0usize;
+    v[0] = 0;
+    z[0] = f64::NEG_INFINITY;
+    z[1] = f64::INFINITY;
+    for q in 1..n {
+        // z[0] is -∞, so this stops at k = 0 at the latest.
+        let mut s = meet(q, v[k]);
+        while k > 0 && s <= z[k] {
+            k -= 1;
+            s = meet(q, v[k]);
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f64::INFINITY;
+    }
+    k = 0;
+    for (q, (o, fr)) in out.iter_mut().zip(from.iter_mut()).enumerate() {
+        while z[k + 1] < q as f64 {
+            k += 1;
+        }
+        let p = v[k];
+        let dq = q as f64 - p as f64;
+        *o = dq * dq + f[p];
+        *fr = p;
+    }
+}
+
 /// The most pixels a coverage mask drawn offscreen ([`mask_offscreen`]) holds: 4096 × 4096.
 const MAX_MASK_PIXELS: f64 = 4096.0 * 4096.0;
 
@@ -920,7 +1437,13 @@ const MAX_MASK_PIXELS: f64 = 4096.0 * 4096.0;
 /// [`MAX_MASK_PIXELS`] in all. `None` when none of it shows.
 fn mask_offscreen(reach: Rect, spread: f64, width: u16, height: u16) -> Option<Offscreen> {
     let screen = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(spread, spread);
-    let r = reach.inflate(spread, spread).intersect(screen);
+    mask_area(reach.inflate(spread, spread), screen, spread)
+}
+
+/// [`mask_offscreen`] for the area `area` (device pixels) within `window`, at a resolution that
+/// keeps the blur's `spread` within [`MAX_BLUR_SPREAD`].
+fn mask_area(area: Rect, window: Rect, spread: f64) -> Option<Offscreen> {
+    let r = area.intersect(window);
     let (x0, y0) = (r.x0.floor(), r.y0.floor());
     let (w, h) = (r.x1.ceil() - x0, r.y1.ceil() - y0);
     if !(w >= 1.0 && h >= 1.0) {
@@ -1045,6 +1568,307 @@ mod tests {
     }
 
     use super::*;
+
+    /// A chain of `levels` frames pasted into each other, each with a drop shadow, all over
+    /// a 40 by 4 rectangle with its top edge at `y`. The innermost one is painted black, so its
+    /// shadow shows in the silhouettes of the frames around it. The outermost `blank` frames have
+    /// a shadow colour that does not resolve: they cast nothing.
+    fn shadowed_chain(doc: &mut Document, levels: usize, blank: usize, y: f64) -> Item {
+        use designcraft_doc::Content;
+        let layer = doc.default_layer();
+        let mut inner: Option<Item> = None;
+        for level in 0..levels {
+            let mut it = Item::new(
+                ItemId(doc.alloc()),
+                layer,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(10.0, y, 50.0, y + 4.0)),
+            );
+            it.effects.drop_shadow.on = true;
+            it.effects.drop_shadow.size = 1.0;
+            it.effects.drop_shadow.distance = 1.0;
+            if level + blank >= levels {
+                it.effects.drop_shadow.color = "No Such Swatch".into();
+            }
+            match inner.take() {
+                Some(child) => it.content = Content::Group { items: vec![Arc::new(child)] },
+                None => it.fill = designcraft_doc::Fill::swatch(designcraft_color::swatch::BLACK),
+            }
+            inner = Some(it);
+        }
+        inner.unwrap()
+    }
+
+    /// Frames pasted into frames, each with a drop shadow: every level's shadow passes redraw the
+    /// levels inside, so the passes multiply with the depth unless the render caps them.
+    #[test]
+    fn nested_frames_with_shadows_cast_a_bounded_number_of_nested_silhouettes() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let top = shadowed_chain(&mut doc, 14, 0, 10.0);
+        doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        // Unbounded, 14 levels of two-sided redraws would be millions of passes; with the cap
+        // only the frames inside the first levels keep their pasted items' effects.
+        let kept = renderer.nested_silhouette_passes;
+        assert!(kept > 0);
+        assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
+    /// Frames whose shadow casts nothing are no casting ancestors: a frame with a real shadow
+    /// inside four of them still casts with the effects of what is pasted into it.
+    #[test]
+    fn frames_that_cast_nothing_do_not_count_as_nested_casters() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        // Six levels: four that cast nothing around a frame with items pasted into it, its shadow
+        // and a painted leaf.
+        let top = shadowed_chain(&mut doc, 6, 4, 10.0);
+        assert!(!casts(&doc, &top));
+        doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        assert_eq!(renderer.nested_silhouette_passes, 1);
+    }
+
+    /// Text frames with a shadow, each with the next anchored in its text: their silhouettes
+    /// redraw the anchored frames, so the passes are capped like those of pasted-in frames.
+    #[test]
+    fn anchored_text_frames_with_shadows_cast_a_bounded_number_of_nested_silhouettes() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{AnchoredObject, ParaFormat, SpreadRef};
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let layer = doc.default_layer();
+        let mut frames = vec![];
+        for i in 0..14 {
+            let rect = if i == 0 { Rect::new(10.0, 10.0, 190.0, 190.0) } else { Rect::new(0.0, 0.0, 60.0, 20.0) };
+            let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), rect, layer, "", ParaFormat::default()).unwrap();
+            let it = doc.item_mut(fid).unwrap();
+            it.effects.drop_shadow.on = true;
+            it.effects.drop_shadow.size = 1.0;
+            it.effects.drop_shadow.distance = 1.0;
+            frames.push((fid, sid));
+        }
+        for pair in frames.windows(2) {
+            let inner = doc.item(pair[1].0).unwrap().clone();
+            doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != pair[1].0);
+            doc.story_mut(pair[0].1).unwrap().insert_object(0, AnchoredObject::new(inner, Default::default()));
+        }
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        let kept = renderer.nested_silhouette_passes;
+        // Each level's frame is drawn once in every pass of the one around it (its shadow and its
+        // body), and keeps its anchored frame's effects while fewer than the cap's casting frames
+        // enclose it: 1 + 2 + 4 + 8 passes.
+        assert!(kept >= 15, "the first levels of anchored frames are cast with their effects: {kept}");
+        assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
+    /// Text frames with inner effects on their Text level, each with the next anchored in its text:
+    /// every inner effect redraws the frame's body, anchored frame and its effects included, so the
+    /// redraws are capped like the silhouette passes.
+    #[test]
+    fn anchored_text_frames_with_text_level_inner_effects_redraw_a_bounded_number_of_times() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{AnchoredObject, ParaFormat, SpreadRef};
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let layer = doc.default_layer();
+        let mut frames = vec![];
+        for i in 0..14 {
+            let rect = if i == 0 { Rect::new(10.0, 10.0, 190.0, 190.0) } else { Rect::new(0.0, 0.0, 60.0, 20.0) };
+            let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), rect, layer, "Hi", ParaFormat::default()).unwrap();
+            let inner = &mut doc.item_mut(fid).unwrap().levels.text.effects.inner_shadow;
+            (inner.on, inner.color, inner.size, inner.distance) = (true, "[Black]".into(), 1.0, 1.0);
+            frames.push((fid, sid));
+        }
+        for pair in frames.windows(2) {
+            let inner = doc.item(pair[1].0).unwrap().clone();
+            doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != pair[1].0);
+            doc.story_mut(pair[0].1).unwrap().insert_object(0, AnchoredObject::new(inner, Default::default()));
+        }
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        // The inner shadow redraws the body twice. The frames inside the cap keep their anchored
+        // frames' effects; unbounded, 14 levels would be millions of redraws.
+        let kept = renderer.coverage_redraws;
+        assert!(kept >= 2, "the first levels redraw with the anchored frames' effects: {kept}");
+        assert!(kept <= 2 * 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
+    /// A text frame that places no object keeps its own Text level's effects in its silhouette
+    /// however many frames around it cast, and its kept shadow image stays what a fresh render
+    /// draws when another frame around it starts to cast.
+    #[test]
+    fn a_kept_text_shadow_follows_the_nesting_cap() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{AnchoredObject, Content, ParaFormat, SpreadRef};
+        let mut doc = Document::new(&NewDocument::default());
+        let lid = doc.default_layer();
+        // The anchored text frame, with a Spread shadow and a Text level shadow.
+        let (tid, tsid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 80.0), lid, "Hi", ParaFormat::default()).unwrap();
+        doc.story_mut(tsid).unwrap().format_chars(0..2, |f| f.over.size = Some(48.0));
+        let text = doc.item_mut(tid).unwrap();
+        let s = &mut text.effects.drop_shadow;
+        (s.on, s.color, s.opacity, s.size, s.spread, s.distance) = (true, "[Black]".into(), 1.0, 2.0, 10.0, 8.0);
+        let s = &mut text.levels.text.effects.drop_shadow;
+        (s.on, s.color, s.opacity, s.size, s.distance) = (true, "[Black]".into(), 1.0, 1.0, 12.0);
+        let text = text.clone();
+        doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != tid);
+        // Its host, which casts nothing itself.
+        let (hid, hsid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 20.0, 230.0, 140.0), lid, "", ParaFormat::default()).unwrap();
+        doc.story_mut(hsid).unwrap().insert_object(0, AnchoredObject::new(text, Default::default()));
+        let mut inner = doc.item(hid).unwrap().clone();
+        doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != hid);
+        // Four frames around the host; the outermost does not cast yet.
+        for level in 0..4 {
+            let mut it = Item::new(
+                ItemId(doc.alloc()),
+                lid,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(5.0, 5.0, 240.0, 150.0)),
+            );
+            it.effects.drop_shadow.on = level < 3;
+            it.effects.drop_shadow.size = 1.0;
+            it.effects.drop_shadow.distance = 1.0;
+            it.content = Content::Group { items: vec![Arc::new(inner)] };
+            inner = it;
+        }
+        let top = inner.id;
+        doc.insert_item(SpreadRef::Doc(0), inner, None).unwrap();
+        let cache = crate::Cache::new();
+        let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let opts = crate::RenderOptions { background: Some([255, 255, 255, 255]), ..Default::default() };
+        let render = |r: &mut Renderer, d: &Document| r.render(d, &cache, &placed, (260, 170), Affine::IDENTITY, &opts);
+        // Another test's system font scan finishing composes the story again. It finishes once, so
+        // start over when it did.
+        let scanned = || designcraft_fonts::FontDb::global().system_fonts_cataloged();
+        let mut kept = loop {
+            let before = scanned();
+            let mut kept = Renderer::new();
+            kept.threads = 2;
+            render(&mut kept, &doc);
+            if before == scanned() {
+                break kept;
+            }
+        };
+        assert!(kept.kept.drawn > 0, "the text frame's shadow is kept");
+        doc.item_mut(top).unwrap().effects.drop_shadow.on = true;
+        let again = render(&mut kept, &doc);
+        // Drawn without keeping anything, every silhouette is cast under the nesting it is in.
+        let mut plain = Renderer::new();
+        plain.threads = 0;
+        let plain = render(&mut plain, &doc);
+        let worst = again.pixels.iter().zip(&plain.pixels).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(worst <= 1, "the kept shadow was cast under another nesting: off by {worst}");
+        // A fourth casting frame that paints nothing changes nothing: no nested object is redrawn.
+        let mut quiet = doc.clone();
+        quiet.item_mut(top).unwrap().effects.drop_shadow.opacity = 0.0;
+        let mut unseen = Renderer::new();
+        unseen.threads = 0;
+        let unseen = render(&mut unseen, &quiet);
+        quiet.item_mut(top).unwrap().effects.drop_shadow.on = false;
+        let mut off = Renderer::new();
+        off.threads = 0;
+        let off = render(&mut off, &quiet);
+        assert!(unseen.pixels == off.pixels, "the text frame lost its Text level's shadow from its own");
+    }
+
+    /// A frame is cast the same wherever it is drawn from: the whole page and a cropped repaint
+    /// showing only the last of many shadowed frames paint the same pixels there, however many
+    /// silhouette passes the page drew before it.
+    #[test]
+    fn a_cropped_repaint_casts_nested_silhouettes_like_the_full_render() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 100.0, height: 1000.0, facing_pages: false, ..Default::default() });
+        for i in 0..150 {
+            let top = shadowed_chain(&mut doc, 2, 0, 6.0 * i as f64);
+            doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        }
+        let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let opts = RenderOptions::default();
+        let cache = designcraft_compose::Cache::new();
+        let mut full = Renderer::new();
+        full.threads = 0;
+        let all = full.render(&doc, &cache, &placed, (100, 1000), Affine::IDENTITY, &opts);
+        let mut crop = Renderer::new();
+        crop.threads = 0;
+        let part = crop.render(&doc, &cache, &placed, (100, 40), Affine::translate((0.0, -870.0)), &opts);
+        let row = 100 * 4;
+        assert_eq!(part.pixels[..], all.pixels[870 * row..910 * row]);
+        // The compared rows hold the painted leaves and their shadows, not just paper.
+        let paper = part.pixels[..4].to_vec();
+        let inked = part.pixels.chunks(4).filter(|p| **p != paper[..]).count();
+        assert!(inked > 100, "{inked}");
+        // Every frame's passes keep their pasted item's effects: 150 frames, one pass each.
+        assert_eq!(full.nested_silhouette_passes, 150);
+    }
+
+    /// Spread grows a half-transparent shape as a half-transparent shape and an opaque one opaque;
+    /// the antialiased edge of an opaque shape still counts as its edge.
+    #[test]
+    fn spread_keeps_partial_opacity_apart_from_edge_coverage() {
+        let (w, h) = (30, 30);
+        let square = |a: u8, edge: u8| -> Vec<u8> {
+            (0..w * h)
+                .map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    if (10..20).contains(&x) && (10..20).contains(&y) {
+                        a
+                    } else if x == 20 && (10..20).contains(&y) {
+                        edge
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        };
+        let half = dilate(&square(128, 0), w, h, 3.0);
+        assert_eq!(half[15 * w + 15], 128, "the inside keeps its opacity");
+        assert_eq!(half[15 * w + 21], 128, "the grown part has the shape's opacity, not full");
+        assert!(half.iter().all(|&a| a <= 128), "nothing turns opaque");
+        assert_eq!(half[15 * w + 25], 0, "and it grows by the radius only");
+        let opaque = dilate(&square(255, 128), w, h, 3.0);
+        assert_eq!(opaque[15 * w + 22], 255, "an opaque shape grows opaque");
+        assert_eq!(opaque[15 * w + 25], 0);
+        // The half-covered column is the opaque shape's edge: growth counts from its middle.
+        assert!((100..160).contains(&opaque[15 * w + 23]), "{}", opaque[15 * w + 23]);
+    }
 
     #[test]
     fn a_wide_blur_is_drawn_offscreen_at_a_lower_resolution() {
@@ -1173,6 +1997,161 @@ mod tests {
         assert!(lum(250) + 60 < lum(204), "glow fades toward the image's own edge: {} vs {}", lum(250), lum(204));
     }
 
+    /// A directional feather is measured from the edges of what the object paints: an image
+    /// smaller than its frame fades at its own right edge, and the empty part of the frame stays
+    /// out of the fade (as in InDesign).
+    #[test]
+    fn directional_feather_follows_an_image_inside_its_frame() {
+        let (d, mut it) = offset_image_frame();
+        let df = &mut it.effects.directional_feather;
+        (df.on, df.widths) = (true, [0.0, 0.0, 0.0, 70.0]);
+        let lum = render_row(d, it);
+        // The image runs to x = 200; the 70 pt fade runs 130..200.
+        assert!(lum(120) < 60, "solid before the fade: {}", lum(120));
+        assert!(lum(150) > lum(120) + 100, "the fade runs inward from the image's edge: {} vs {}", lum(150), lum(120));
+        assert!(lum(195) > 600, "nearly transparent at the image's right edge: {}", lum(195));
+        assert!(lum(250) > 700, "the empty part of the frame: {}", lum(250));
+    }
+
+    /// An image larger than its frame is cropped by it, so what shows ends at the frame's edge and
+    /// the directional feather fades there.
+    #[test]
+    fn directional_feather_fades_at_the_frames_edge_when_the_image_overhangs_it() {
+        let (d, mut it) = image_frame(|_| image::Rgba([0, 0, 0, 255]));
+        if let designcraft_doc::Content::Graphic(g) = &mut it.content {
+            g.size = (400.0, 400.0);
+            g.xf = Affine::translate((-100.0, -100.0));
+        }
+        let df = &mut it.effects.directional_feather;
+        (df.on, df.widths) = (true, [0.0, 0.0, 0.0, 70.0]);
+        let lum = render_row(d, it);
+        // The frame's right edge is at x = 300: the fade runs 230..300.
+        assert!(lum(220) < 60, "solid before the fade: {}", lum(220));
+        assert!(lum(295) > 600, "nearly transparent at the frame's edge: {}", lum(295));
+    }
+
+    /// A fill paints the whole frame, so a frame with a fill fades at its own edge even when its
+    /// image is smaller.
+    #[test]
+    fn directional_feather_follows_a_filled_frames_edge() {
+        let (d, mut it) = offset_image_frame();
+        it.fill = designcraft_doc::Fill::swatch("C=0 M=100 Y=0 K=0");
+        let df = &mut it.effects.directional_feather;
+        (df.on, df.widths) = (true, [0.0, 0.0, 0.0, 70.0]);
+        let lum = render_row(d, it);
+        // The fill reaches the frame's right edge at x = 300: the fade runs 230..300.
+        assert!(lum(220) < 700, "the fill before the fade: {}", lum(220));
+        assert!(lum(295) > 700, "nearly transparent at the frame's edge: {}", lum(295));
+    }
+
+    /// An inverted clipping path shows the graphic outside the path, so what it paints ends where
+    /// the path removes a side of it: the directional feather fades at that retained edge.
+    #[test]
+    fn directional_feather_fades_at_an_inverted_clips_retained_edge() {
+        let (d, mut it) = image_frame(|_| image::Rgba([0, 0, 0, 255]));
+        if let designcraft_doc::Content::Graphic(g) = &mut it.content {
+            // The frame's right half (x = 200 to 300) is outside the path, so it is removed.
+            let hole = designcraft_geom::Shape::to_path(&Rect::new(100.0, 0.0, 200.0, 200.0), 0.1);
+            g.clip = Some(std::sync::Arc::new(designcraft_doc::ClippingPath {
+                invert: true,
+                ..designcraft_doc::ClippingPath::new(designcraft_doc::ClippingKind::PhotoshopPath, designcraft_geom::PathData::from_bezpath(&hole))
+            }));
+        }
+        let df = &mut it.effects.directional_feather;
+        (df.on, df.widths) = (true, [0.0, 0.0, 0.0, 70.0]);
+        let lum = render_row(d, it);
+        // What remains ends at x = 200: the 70 pt fade runs 130..200, not 230..300.
+        assert!(lum(120) < 60, "solid before the fade: {}", lum(120));
+        assert!(lum(195) > 600, "nearly transparent at the retained edge: {}", lum(195));
+        assert!(lum(250) > 700, "the removed part of the frame: {}", lum(250));
+    }
+
+    /// A non-rectangular inverted clip leaves pixels inside its box, so the feather stays at the visible edge.
+    #[test]
+    fn directional_feather_keeps_a_non_rectangular_inverted_clips_pixels() {
+        let (d, mut it) = image_frame(|_| image::Rgba([0, 0, 0, 255]));
+        if let designcraft_doc::Content::Graphic(g) = &mut it.content {
+            // A triangle whose box is the frame's right half; on the sampled row (the middle) it
+            // removes x = 200 to 250 only, so the image still shows up to the frame's edge at 300.
+            let mut hole = BezPath::new();
+            hole.move_to((100.0, 0.0));
+            hole.line_to((200.0, 0.0));
+            hole.line_to((100.0, 200.0));
+            hole.close_path();
+            g.clip = Some(std::sync::Arc::new(designcraft_doc::ClippingPath {
+                invert: true,
+                ..designcraft_doc::ClippingPath::new(designcraft_doc::ClippingKind::PhotoshopPath, designcraft_geom::PathData::from_bezpath(&hole))
+            }));
+        }
+        let df = &mut it.effects.directional_feather;
+        (df.on, df.widths) = (true, [0.0, 0.0, 0.0, 70.0]);
+        let lum = render_row(d, it);
+        // The fade runs 230..300 at the frame's edge, not 130..200 at the triangle's box.
+        assert!(lum(180) < 60, "solid before the fade: {}", lum(180));
+        assert!(lum(225) > 700, "the triangle's part of the row: {}", lum(225));
+        assert!(lum(295) > 600, "nearly transparent at the visible edge: {}", lum(295));
+    }
+
+    /// Two overlapping rectangles cover as much area as their combined box, yet an inverted
+    /// (even-odd) clip shows the image where they overlap, so they are not a rectangular hole.
+    #[test]
+    fn directional_feather_keeps_pixels_where_two_inverted_clip_rectangles_overlap() {
+        let (d, mut it) = image_frame(|_| image::Rgba([0, 0, 0, 255]));
+        if let designcraft_doc::Content::Graphic(g) = &mut it.content {
+            // 150..200 x 0..200 and 100..180 x 0..125 in the frame: 10,000 each, 20,000 together,
+            // the same as their box, the frame's right half. On the sampled row (the middle) they
+            // overlap at 150..180 (250..280 on the page), which shows.
+            let mut hole = BezPath::new();
+            for (x0, y0, x1, y1) in [(150.0, 0.0, 200.0, 200.0), (100.0, 0.0, 180.0, 125.0)] {
+                hole.move_to((x0, y0));
+                hole.line_to((x1, y0));
+                hole.line_to((x1, y1));
+                hole.line_to((x0, y1));
+                hole.close_path();
+            }
+            g.clip = Some(std::sync::Arc::new(designcraft_doc::ClippingPath {
+                invert: true,
+                ..designcraft_doc::ClippingPath::new(designcraft_doc::ClippingKind::PhotoshopPath, designcraft_geom::PathData::from_bezpath(&hole))
+            }));
+        }
+        let df = &mut it.effects.directional_feather;
+        (df.on, df.widths) = (true, [0.0, 0.0, 0.0, 70.0]);
+        let lum = render_row(d, it);
+        // The fade runs 230..300 at the frame's edge, not 130..200 at the left edge of the box.
+        assert!(lum(160) < 60, "solid left of the box: {}", lum(160));
+        assert!(lum(225) > 700, "hidden by one rectangle: {}", lum(225));
+        assert!(lum(255) < 500, "the overlap still shows: {}", lum(255));
+    }
+
+    /// A triangle drawn twice in one subpath touches only its box's corners and covers as much
+    /// area as the box, yet an inverted (even-odd) clip shows the whole image through it.
+    #[test]
+    fn directional_feather_keeps_pixels_under_an_inverted_clip_drawn_twice() {
+        let (d, mut it) = image_frame(|_| image::Rgba([0, 0, 0, 255]));
+        if let designcraft_doc::Content::Graphic(g) = &mut it.content {
+            // The frame's right half's triangle, twice: 2 x 10,000 = the box's 20,000.
+            let mut hole = BezPath::new();
+            hole.move_to((100.0, 0.0));
+            for _ in 0..2 {
+                hole.line_to((200.0, 0.0));
+                hole.line_to((100.0, 200.0));
+                hole.line_to((100.0, 0.0));
+            }
+            hole.close_path();
+            g.clip = Some(std::sync::Arc::new(designcraft_doc::ClippingPath {
+                invert: true,
+                ..designcraft_doc::ClippingPath::new(designcraft_doc::ClippingKind::PhotoshopPath, designcraft_geom::PathData::from_bezpath(&hole))
+            }));
+        }
+        let df = &mut it.effects.directional_feather;
+        (df.on, df.widths) = (true, [0.0, 0.0, 0.0, 70.0]);
+        let lum = render_row(d, it);
+        // Nothing is cut away, so the fade runs 230..300 at the frame's edge, not 130..200.
+        assert!(lum(180) < 60, "solid before the fade: {}", lum(180));
+        assert!(lum(215) < 60, "inside the twice-drawn triangle: {}", lum(215));
+        assert!(lum(295) > 600, "nearly transparent at the frame's edge: {}", lum(295));
+    }
+
     /// Eroding keeps a half-transparent area at half coverage away from its edge and clears the
     /// band along the edge.
     #[test]
@@ -1200,6 +2179,16 @@ mod tests {
         for (x, y) in [(27, 20), (20, 13), (25, 25), (14, 14)] {
             assert_eq!(out.sample(x, y).a, 255, "({x}, {y}) is more than 5 pixels from the hole");
         }
+    }
+
+    /// A 200 pt frame at (100, 100) holding a 100 × 200 black image at its left edge: the right
+    /// half of the frame is empty, in a new document.
+    fn offset_image_frame() -> (designcraft_doc::Document, Item) {
+        let (d, mut it) = image_frame(|_| image::Rgba([0, 0, 0, 255]));
+        if let designcraft_doc::Content::Graphic(g) = &mut it.content {
+            g.size = (100.0, 200.0);
+        }
+        (d, it)
     }
 
     /// A 200 pt frame at (100, 100) holding a 20 × 20 image with a transparent left half and an
@@ -1237,6 +2226,7 @@ mod tests {
             designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0)),
         );
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (200.0, 200.0),
@@ -1247,6 +2237,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         (d, it)
     }
@@ -1289,6 +2280,7 @@ mod tests {
         let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 160.0, 120.0)));
         it.xf = Affine::translate((100.0, 100.0));
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (160.0, 120.0),
@@ -1299,6 +2291,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let s = &mut it.effects.drop_shadow;
         (s.on, s.color, s.opacity, s.size, s.distance) = (true, "[Black]".into(), 0.75, 12.0, 9.0);
@@ -1368,6 +2361,51 @@ mod tests {
         single.threads = 0;
         render(&mut single, &d, (500, 450), view);
         assert_eq!(single.kept.drawn, 0);
+    }
+
+    /// A text frame's Spread shadow is drawn once and placed again, whole even when it was first
+    /// drawn with only part of the frame in view, until its text changes.
+    #[test]
+    fn a_text_frames_spread_shadow_is_kept_until_its_text_changes() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{Document, ParaFormat, SpreadRef};
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight";
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 20.0, 200.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(36.0));
+        let s = &mut d.item_mut(fid).unwrap().effects.drop_shadow;
+        (s.on, s.color, s.opacity, s.size, s.spread, s.distance) = (true, "[Black]".into(), 1.0, 4.0, 50.0, 9.0);
+        let cache = crate::Cache::new();
+        let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let opts = crate::RenderOptions { background: Some([255, 255, 255, 255]), ..Default::default() };
+        let check = |r: &mut Renderer, d: &Document, size: (u32, u32), view: Affine| {
+            let a = r.render(d, &cache, &placed, size, view, &opts);
+            let mut fresh = Renderer::new();
+            fresh.threads = 2;
+            let b = fresh.render(d, &cache, &placed, size, view, &opts);
+            let worst = a.pixels.iter().zip(&b.pixels).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+            assert!(worst <= 1, "{size:?} {view:?}: off by {worst}");
+        };
+        // Another test's system font scan finishing composes the story again. It finishes once, so
+        // start over when it did.
+        let scanned = || designcraft_fonts::FontDb::global().system_fonts_cataloged();
+        let mut kept = loop {
+            let before = scanned();
+            let mut kept = Renderer::new();
+            kept.threads = 2;
+            // Only the first lines in view, then the whole frame.
+            check(&mut kept, &d, (250, 80), Affine::IDENTITY);
+            check(&mut kept, &d, (250, 450), Affine::IDENTITY);
+            check(&mut kept, &d, (250, 200), Affine::translate((0.0, -200.0)));
+            if before == scanned() {
+                break kept;
+            }
+        };
+        assert_eq!(kept.kept.drawn, 1);
+        d.story_mut(sid).unwrap().insert(0, "more ");
+        check(&mut kept, &d, (250, 450), Affine::IDENTITY);
+        assert_eq!(kept.kept.drawn, 2, "new text draws the shadow again");
     }
 
     /// A shadow drawn while its image decodes in the background has the placeholder's shape: it
@@ -1493,6 +2531,7 @@ mod tests {
                     }),
                 );
                 it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: aid,
                     size: (200.0, 200.0),
@@ -1503,6 +2542,7 @@ mod tests {
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
             } else {
                 it.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
@@ -1569,7 +2609,7 @@ mod tests {
         }
     }
 
-    /// A hardened outer glow is stroked through the item's transform, so a scaled item's glow
+    /// A hardened outer glow grows by the item's transform's largest stretch, so a scaled item's glow
     /// grows with it. The multithreaded renderer draws the glow offscreen, cropped to its reach,
     /// and that reach scales too.
     #[test]

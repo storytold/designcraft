@@ -67,6 +67,52 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         ],
     ),
     (
+        "Book Table of Contents refreshed.",
+        [
+            "Buch-Inhaltsverzeichnis aktualisiert.",
+            "Table des matières du livre actualisée.",
+            "Índice del libro actualizado.",
+            "ブックの目次を更新しました。",
+            "书籍目录已刷新。",
+        ],
+    ),
+    (
+        "Refresh Table of Contents",
+        ["Inhaltsverzeichnis aktualisieren", "Actualiser la table des matières", "Actualizar índice", "目次を更新", "刷新目录"],
+    ),
+    (
+        "Book numbering or TOC needs updating: save the TOC, Update Numbering or Refresh Table of Contents.",
+        [
+            "Buchnummerierung oder Inhaltsverzeichnis muss aktualisiert werden: Inhaltsverzeichnis speichern, Nummerierung oder Inhaltsverzeichnis aktualisieren.",
+            "La numérotation du livre ou la table des matières doit être actualisée : enregistrez la table des matières, actualisez la numérotation ou la table des matières.",
+            "La numeración del libro o el índice necesita actualizarse: guarde el índice, actualice la numeración o actualice el índice.",
+            "ブックのページ番号または目次の更新が必要です。目次を保存するか、ページ番号または目次を更新してください。",
+            "书籍编号或目录需要更新：请保存目录、更新编号或刷新目录。",
+        ],
+    ),
+    ("Current Document", ["Aktuelles Dokument", "Document actif", "Documento actual", "現在のドキュメント", "当前文档"]),
+    ("Entire Book", ["Gesamtes Buch", "Livre entier", "Libro completo", "ブック全体", "整本书"]),
+    (
+        "Entire Book updates numbering and TOC layout automatically. Close other Book documents before updating.",
+        [
+            "Das gesamte Buch aktualisiert Nummerierung und Inhaltsverzeichnis automatisch. Schließen Sie vorher die anderen Buchdokumente.",
+            "Le livre entier actualise automatiquement la numérotation et la table des matières. Fermez les autres documents du livre avant l’actualisation.",
+            "El libro completo actualiza automáticamente la numeración y el índice. Cierre los demás documentos del libro antes de actualizar.",
+            "ブック全体のページ番号と目次レイアウトを自動更新します。更新前に他のブックドキュメントを閉じてください。",
+            "整本书会自动更新编号和目录布局。更新前请关闭书籍中的其他文档。",
+        ],
+    ),
+    (
+        "Entire Book preserves Book document order.",
+        [
+            "Das gesamte Buch behält die Dokumentreihenfolge bei.",
+            "Le livre entier conserve l’ordre des documents du livre.",
+            "El libro completo conserva el orden de los documentos.",
+            "ブック全体ではブック内のドキュメント順を保持します。",
+            "整本书保留书内文档的顺序。",
+        ],
+    ),
+    (
         "Character Formatting Controls",
         [
             "Steuerelemente für Zeichenformatierung",
@@ -859,6 +905,46 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Force", ["Erzwingen", "Forcer", "Forzar", "強制", "强制"]),
     ("Bunri-Kinshi", ["Bunri-Kinshi", "Bunri-Kinshi", "Bunri-Kinshi", "分離禁止処理", "分离禁止"]),
     ("Mojikumi Set:", ["Mojikumi-Satz:", "Jeu mojikumi:", "Conjunto mojikumi:", "文字組み:", "标点挤压集："]),
+    (
+        "Half-Width Line-End Punctuation",
+        [
+            "Satzzeichen am Zeilenende halbbreit",
+            "Ponctuation de fin de ligne demi-chasse",
+            "Puntuación de fin de línea de ancho medio",
+            "行末約物半角",
+            "行尾标点半角",
+        ],
+    ),
+    (
+        "Full-Width Line-End Punctuation",
+        [
+            "Satzzeichen am Zeilenende vollbreit",
+            "Ponctuation de fin de ligne pleine chasse",
+            "Puntuación de fin de línea de ancho completo",
+            "行末約物全角",
+            "行尾标点全角",
+        ],
+    ),
+    (
+        "Simplified Chinese Punctuation",
+        [
+            "Interpunktion für vereinfachtes Chinesisch",
+            "Ponctuation du chinois simplifié",
+            "Puntuación del chino simplificado",
+            "簡体字中国語約物",
+            "简体中文标点",
+        ],
+    ),
+    (
+        "Traditional Chinese Punctuation",
+        [
+            "Interpunktion für traditionelles Chinesisch",
+            "Ponctuation du chinois traditionnel",
+            "Puntuación del chino tradicional",
+            "繁体字中国語約物",
+            "繁体中文标点",
+        ],
+    ),
     ("Leading Model:", ["Zeilenabstandsmodell:", "Modèle d'interlignage:", "Modelo de interlineado:", "行送りの基準位置:", "行距基准位置："]),
     (
         "Em Box Top/Right",
@@ -3630,6 +3716,26 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("After First:", ["After First:", "Après les premières :", "After First:", "After First:", "连字符前最少字符数："]),
     ("Before Last:", ["Before Last:", "Avant les dernières :", "Before Last:", "Before Last:", "连字符后最少字符数："]),
     ("Hyphen Limit:", ["Hyphen Limit:", "Limite de césure :", "Hyphen Limit:", "Hyphen Limit:", "连字符限制："]),
+    (
+        "World-Ready Paragraph Composer",
+        [
+            "World-Ready-Absatzsetzer",
+            "Compositeur de paragraphe World-Ready",
+            "Componedor de párrafo World-Ready",
+            "World-Ready 段落単位の組版方式",
+            "全球通用段落排版器",
+        ],
+    ),
+    (
+        "World-Ready Single-line Composer",
+        [
+            "World-Ready-Einzeilensetzer",
+            "Compositeur ligne simple World-Ready",
+            "Componedor de línea única World-Ready",
+            "World-Ready 1行単位の組版方式",
+            "全球通用单行排版器",
+        ],
+    ),
     ("Word Spacing:", ["Word Spacing:", "Espacement des mots :", "Word Spacing:", "Word Spacing:", "单词间距："]),
     ("Letter Spacing:", ["Letter Spacing:", "Espacement des lettres :", "Letter Spacing:", "Letter Spacing:", "字母间距："]),
     ("Glyph Scaling:", ["Glyph Scaling:", "Échelle des glyphes :", "Glyph Scaling:", "Glyph Scaling:", "字形缩放比例："]),

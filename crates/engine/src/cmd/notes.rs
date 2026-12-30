@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+/// The footnote commands: insert, delete, list, options and moving between a note and its reference.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -25,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Document Footnote Options…",
             ["Type"],
             None,
-            "{style?: arabic|upperRoman|lowerRoman|upperLetters|lowerLetters|symbols|kanji, startAt?, restart?: never|page|spread|section, prefix?, suffix?, affixIn?: none|reference|text|both, refPosition?: superscript|subscript|normal|otSuperscript, refCharStyle?, paraStyle?, separator?, spaceBefore?, spaceBetween?, firstBaseline?: ascent|capHeight|leading|xHeight|emboxHeight|fixed, firstBaselineMin?, spanColumns?, rule?: {on, weight, color, tint, width, offset, leftIndent}} → the options (no params: just read them)",
+            "{style?: arabic|upperRoman|lowerRoman|upperLetters|lowerLetters|symbols|kanji, startAt?, restart?: never|page|spread|section, prefix?, suffix?, affixIn?: none|reference|text|both, refPosition?: superscript|subscript|normal|otSuperscript, refCharStyle?, paraStyle?, separator?, spaceBefore?, spaceBetween?, firstBaseline?: ascent|capHeight|leading|xHeight|emboxHeight|fixed, firstBaselineMin?, spanColumns?, rule?: {on, weight, color, tint, width, offset, leftIndent}, customMarks?: {marks: [{text, charStyle?}] (at most 64, each at most 32 characters; the character style goes on top of the reference's), after?: double|repeat|counter|numbers (what follows the last mark)} | null (the marks the user defines, used instead of `style`; null: back to `style`)} → the options (no params: just read them)",
             has_doc,
             options
         ),
@@ -103,6 +104,8 @@ fn merge(base: &mut Value, p: &Value) {
     }
 }
 
+/// `footnote.options`: the document's footnote options, changed by the keys given (custom marks
+/// checked only when they change) in one undo step → the options as they are now.
 fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let cur = s.doc()?.doc.footnote_options.clone();
     if p.as_object().is_none_or(|o| o.is_empty()) {
@@ -111,14 +114,73 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let mut v = serde_json::to_value(&cur).unwrap_or_default();
     merge(&mut v, p);
     let next: FootnoteOptions = serde_json::from_value(v).map_err(|e| bad("footnote.options", e.to_string()))?;
+    // Only marks that change are checked: a mark's character style deleted since doesn't stop
+    // other changes (the mark then takes the reference's style alone).
+    if next.custom_marks != cur.custom_marks
+        && let Some(c) = &next.custom_marks
+    {
+        check_marks(c, &s.doc()?.doc)?;
+    }
+    let new_style = (next.para_style != cur.para_style).then(|| next.para_style.clone());
+    if let Some(name) = &new_style
+        && s.doc()?.doc.styles.para(name).is_none()
+    {
+        return Err(bad("footnote.options", format!("no paragraph style `{name}`")));
+    }
     let out = serde_json::to_value(&next).unwrap_or_default();
     if next != cur {
         s.edit(|d, _| {
+            if let Some(name) = &new_style {
+                restyle_notes(d, name);
+            }
             d.footnote_options = next;
             Ok(Value::Null)
         })?;
     }
     Ok(out)
+}
+
+/// Give every footnote, wherever it is (table cells too), paragraph style `name`. Overrides stay.
+fn restyle_notes(d: &mut Document, name: &str) {
+    // Only stories that can hold a footnote, so the others aren't copied.
+    let ids: Vec<StoryId> = d.stories.iter().filter(|(_, st)| !st.notes.is_empty() || !st.tables.is_empty()).map(|(id, _)| *id).collect();
+    for sid in ids {
+        let Some(story) = d.story_mut(sid) else { continue };
+        story.for_each_text_mut(&mut |st| {
+            let ids: Vec<u64> = st.notes.iter().map(|n| n.id).collect();
+            for id in ids {
+                let Some(note) = st.note_mut(id) else { continue };
+                for p in &mut note.text.paras {
+                    p.style = name.to_string();
+                }
+                note.text.rev = note.text.rev.wrapping_add(1);
+            }
+        });
+    }
+}
+
+/// Custom footnote marks a command may set: within the caps, each with text, and character styles
+/// the document has.
+fn check_marks(c: &designcraft_doc::CustomMarks, d: &designcraft_doc::Document) -> Result<()> {
+    const CMD: &str = "footnote.options";
+    if c.marks.len() > designcraft_doc::MAX_CUSTOM_MARKS {
+        return Err(bad(CMD, format!("at most {} custom marks", designcraft_doc::MAX_CUSTOM_MARKS)));
+    }
+    for m in &c.marks {
+        if m.text.is_empty() {
+            return Err(bad(CMD, "a custom mark needs text"));
+        }
+        if m.text.chars().count() > designcraft_doc::MAX_MARK_CHARS {
+            return Err(bad(CMD, format!("a custom mark has at most {} characters", designcraft_doc::MAX_MARK_CHARS)));
+        }
+        if m.char_style.chars().count() > designcraft_doc::MAX_MARK_STYLE_CHARS {
+            return Err(bad(CMD, format!("a custom mark's character style name has at most {} characters", designcraft_doc::MAX_MARK_STYLE_CHARS)));
+        }
+        if m.char_style != designcraft_doc::NO_CHAR_STYLE && d.styles.char_style(&m.char_style).is_none() {
+            return Err(bad(CMD, format!("no character style `{}`", m.char_style)));
+        }
+    }
+    Ok(())
 }
 
 fn story_id(p: &Value, cmd: &str) -> Result<StoryId> {
@@ -285,6 +347,39 @@ mod tests {
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().notes.len(), 1);
     }
 
+    /// Footnote Options' paragraph style formats every footnote, not only the ones inserted
+    /// after it is chosen; overrides on the footnote text stay.
+    #[test]
+    fn a_new_footnote_paragraph_style_restyles_existing_footnotes() {
+        let (mut s, sid) = session_with_text();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 16, "focus": 16})).unwrap();
+        let id = s.execute("footnote.insert", &json!({"text": "An existing note."})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let note = d.story_mut(sid).and_then(|st| st.note_mut(id)).ok_or(crate::EngineError::NoDocument)?;
+            note.text.format_chars(0..2, |f| f.over.language = Some("German: 2006 Reform".into()));
+            note.text.format_paras(0..1, |f| f.para.left_indent = Some(5.0));
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let height = |s: &mut Session| {
+            let b = s.execute("footnote.list", &json!({})).unwrap()[0]["bounds"].clone();
+            b[3].as_f64().unwrap() - b[1].as_f64().unwrap()
+        };
+        let before = s.doc().unwrap().doc.story(sid).unwrap().notes[0].text.clone();
+        let tall = height(&mut s);
+        s.execute("style.paragraph.create", &json!({"name": "Small", "chars": {"size": 6.0}})).unwrap();
+        s.execute("footnote.options", &json!({"paraStyle": "Small"})).unwrap();
+        let after = s.doc().unwrap().doc.story(sid).unwrap().notes[0].text.clone();
+        assert_eq!(after.paras[0].style, "Small");
+        assert_eq!(after.paras[0].para, before.paras[0].para, "paragraph overrides stay");
+        assert!(after.runs().map(|(r, f)| (r, f.over.clone())).eq(before.runs().map(|(r, f)| (r, f.over.clone()))), "character overrides stay");
+        assert!(height(&mut s) < tall, "the footnote is set in the smaller style");
+        // One undo step, and a style the document doesn't have changes nothing.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().notes[0].text.paras, before.paras);
+        assert!(s.execute("footnote.options", &json!({"paraStyle": "Nope"})).is_err());
+    }
+
     #[test]
     fn footnote_caret_moves_drop_the_pending_typing_format() {
         let (mut s, sid) = session_with_text();
@@ -379,6 +474,79 @@ mod tests {
         s.execute("footnote.insert", &json!({"text": "x"})).unwrap();
         // Caret is now in footnote text: no nested footnotes.
         assert!(s.execute("footnote.insert", &json!({})).is_err());
+    }
+
+    /// Custom marks through the command: set (one undo step), read back, refused past the caps or
+    /// with a missing character style, and cleared with null.
+    #[test]
+    fn custom_marks_are_set_checked_and_cleared() {
+        let (mut s, sid) = session_with_text();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+        s.execute("footnote.insert", &json!({"text": "x"})).unwrap();
+        let set = json!({"customMarks": {"marks": [{"text": "\u{266A}"}, {"text": "[ii]"}], "after": "counter"}});
+        let r = s.execute("footnote.options", &set).unwrap();
+        assert_eq!(r["customMarks"]["marks"][1]["text"], "[ii]");
+        assert_eq!(r["customMarks"]["after"], "counter");
+        let o = s.doc().unwrap().doc.footnote_options.clone();
+        assert_eq!(o.label(1, false), "\u{266A}");
+        assert_eq!(o.label(3, false), "\u{266A}2");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.footnote_options.custom_marks.is_none(), "one undo step");
+        s.execute("edit.redo", &json!({})).unwrap();
+        // Refused, leaving the marks as they were.
+        let too_many: Vec<Value> = (0..65).map(|i| json!({"text": i.to_string()})).collect();
+        for bad in [
+            json!({"customMarks": {"marks": too_many}}),
+            json!({"customMarks": {"marks": [{"text": "x".repeat(33)}]}}),
+            json!({"customMarks": {"marks": [{"text": ""}]}}),
+            json!({"customMarks": {"marks": [{"text": "a", "charStyle": "Nonexistent"}]}}),
+            json!({"customMarks": {"marks": [{"text": "a"}], "after": "sideways"}}),
+        ] {
+            assert!(s.execute("footnote.options", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.doc().unwrap().doc.footnote_options.label(2, false), "[ii]");
+        // An existing character style is accepted.
+        s.execute("style.character.create", &json!({"name": "Music"})).unwrap();
+        s.execute("footnote.options", &json!({"customMarks": {"marks": [{"text": "\u{266B}", "charStyle": "Music"}]}})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.footnote_options.mark_style(1).as_deref(), Some("Music"));
+        // null: back to the numbering style.
+        s.execute("footnote.options", &json!({"customMarks": null})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.footnote_options.label(1, false), "1");
+    }
+
+    /// A mark's character style deleted since doesn't stop other footnote options changing, nor
+    /// the same marks being sent again (as the dialog does); new marks are still checked.
+    #[test]
+    fn a_deleted_mark_style_does_not_stop_other_changes() {
+        let (mut s, _) = session_with_text();
+        s.execute("style.character.create", &json!({"name": "Music"})).unwrap();
+        let marks = json!({"marks": [{"text": "\u{266B}", "charStyle": "Music"}]});
+        s.execute("footnote.options", &json!({"customMarks": marks})).unwrap();
+        // A delete points the marks at the replacement; a file can still name a style it lacks.
+        s.edit(|d, _| {
+            d.styles_mut().character.retain(|c| c.name != "Music");
+            Ok(())
+        })
+        .unwrap();
+        s.execute("footnote.options", &json!({"startAt": 5})).unwrap();
+        s.execute("footnote.options", &json!({"customMarks": marks, "prefix": "("})).unwrap();
+        let o = s.doc().unwrap().doc.footnote_options.clone();
+        assert_eq!((o.start_at, o.prefix.as_str()), (5, "("));
+        let other = json!({"marks": [{"text": "x", "charStyle": "Music"}]});
+        assert!(s.execute("footnote.options", &json!({"customMarks": other})).is_err(), "new marks are checked");
+    }
+
+    #[test]
+    fn a_mark_style_name_past_the_cap_is_refused() {
+        let (mut s, _) = session_with_text();
+        let long = "s".repeat(designcraft_doc::MAX_MARK_STYLE_CHARS + 1);
+        let longest = "s".repeat(designcraft_doc::MAX_MARK_STYLE_CHARS);
+        for name in [&long, &longest] {
+            s.execute("style.character.create", &json!({"name": name})).unwrap();
+        }
+        let marks = |name: &str| json!({"customMarks": {"marks": [{"text": "*", "charStyle": name}]}});
+        assert!(s.execute("footnote.options", &marks(&long)).is_err());
+        s.execute("footnote.options", &marks(&longest)).unwrap();
     }
 
     #[test]

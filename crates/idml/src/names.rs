@@ -137,6 +137,29 @@ pub fn font_family_in(v: &str) -> Option<String> {
 }
 
 /// Built-in style names: (ours, IDML `Name`).
+/// The document label (a designmap `KeyValuePair`) that keeps custom footnote marks, which
+/// InDesign has no setting for: it keeps the label and shows its Symbols style instead. Its value
+/// is the marks' JSON with [`FOOTNOTE_MARKS_STYLE`] added.
+pub const FOOTNOTE_MARKS_LABEL: &str = "designcraft.footnoteMarks";
+/// The field of [`FOOTNOTE_MARKS_LABEL`]'s value that keeps the numbering style under the marks
+/// (the style the footnotes take again when the marks are cleared).
+pub const FOOTNOTE_MARKS_STYLE: &str = "style";
+/// [`FOOTNOTE_MARKS_LABEL`]'s value is read only up to this size, and a larger one isn't parsed
+/// at all. It is the largest label export can write: every mark ([`designcraft_doc::MAX_CUSTOM_MARKS`])
+/// with its text and style name at their longest ([`designcraft_doc::MAX_MARK_CHARS`],
+/// [`designcraft_doc::MAX_MARK_STYLE_CHARS`]), each character at most 6 bytes of JSON (`\u001f`),
+/// with room for the field names and the rest of the value.
+pub const MAX_FOOTNOTE_MARKS_LABEL: usize =
+    1024 + designcraft_doc::MAX_CUSTOM_MARKS * (64 + 6 * (designcraft_doc::MAX_MARK_CHARS + designcraft_doc::MAX_MARK_STYLE_CHARS));
+
+/// The TOC style label (a `KeyValuePair` under the style's `Properties`) that marks a style export
+/// made for one table of contents' own settings rather than from a saved TOC style. Its value is
+/// the saved TOC style that table was made from, or empty.
+pub const GENERATED_TOC_STYLE_LABEL: &str = "designcraft.generatedTocStyle";
+/// The TOC style older exports wrote for the document's one table of contents, unlabelled and
+/// alone in the file: it imports as the default TOC style.
+pub const OLD_GENERATED_TOC_STYLE_ID: &str = "TOCStyle/Table of Contents";
+
 pub const PARA_BUILTINS: &[(&str, &str)] = &[("[No Paragraph Style]", "$ID/[No paragraph style]"), ("[Basic Paragraph]", "$ID/NormalParagraphStyle")];
 pub const CHAR_BUILTINS: &[(&str, &str)] = &[("[None]", "$ID/[No character style]")];
 pub const CELL_BUILTINS: &[(&str, &str)] = &[("[None]", "$ID/[None]")];
@@ -663,6 +686,25 @@ pub fn layer_color_in(s: &str) -> Option<[u8; 3]> {
     designcraft_doc::LAYER_COLORS.iter().find(|(n, _)| n.replace(' ', "") == s).map(|(_, v)| *v)
 }
 
+/// The `PageColor` of a page that shows its parent's label.
+pub const PARENT_PAGE_COLOR: &str = "UseMasterColor";
+
+/// A page's `PageColor`: the label colour's enumeration name, or [`PARENT_PAGE_COLOR`] for a page
+/// without a label of its own. An own "no label" is written the same and so doesn't survive IDML:
+/// no IDML file seen has a value for it.
+pub fn page_label_out(label: Option<&designcraft_doc::PageLabel>) -> String {
+    label.and_then(|l| l.rgb()).and_then(layer_color_out).unwrap_or_else(|| PARENT_PAGE_COLOR.into())
+}
+/// The own label a `PageColor` other than [`PARENT_PAGE_COLOR`] gives; `None` for a colour outside
+/// the label table. `Nothing` is read as "no label" by analogy with the scripting value of that name.
+pub fn page_label_in(s: &str) -> Option<designcraft_doc::PageLabel> {
+    if s == "Nothing" {
+        return Some(designcraft_doc::PageLabel::None);
+    }
+    let (name, _) = designcraft_doc::LAYER_COLORS.iter().find(|(n, _)| n.replace(' ', "") == s)?;
+    designcraft_doc::PageLabel::named(name)
+}
+
 /// Format a number compactly (no trailing zeros, no `-0`).
 pub fn num(v: f64) -> String {
     if !v.is_finite() {
@@ -765,8 +807,8 @@ pub fn nested_until_out(u: &designcraft_doc::NestedUntil) -> (&'static str, Stri
         N::Digits => e("Digits"),
         N::Tab => e("Tabs"),
         N::ForcedLineBreak => e("ForcedLineBreak"),
-        N::EmSpace => e("EmSpaces"),
-        N::EnSpace => e("EnSpaces"),
+        N::EmSpace => e("EmSpace"),
+        N::EnSpace => e("EnSpace"),
         N::Dropcap => e("Dropcap"),
         N::Chars(c) => ("string", c.clone()),
     }
@@ -784,8 +826,9 @@ pub fn nested_until_in(ty: &str, v: &str) -> designcraft_doc::NestedUntil {
         "Digits" => N::Digits,
         "Tabs" => N::Tab,
         "ForcedLineBreak" => N::ForcedLineBreak,
-        "EmSpaces" => N::EmSpace,
-        "EnSpaces" => N::EnSpace,
+        // InDesign writes the singular; the plural is what DesignCraft wrote before.
+        "EmSpace" | "EmSpaces" => N::EmSpace,
+        "EnSpace" | "EnSpaces" => N::EnSpace,
         "Dropcap" => N::Dropcap,
         _ => N::Words,
     }
@@ -793,20 +836,23 @@ pub fn nested_until_in(ty: &str, v: &str) -> designcraft_doc::NestedUntil {
 
 pub fn path_align_out(a: designcraft_doc::PathAlign) -> &'static str {
     match a {
-        designcraft_doc::PathAlign::Baseline => "BaselineAlignment",
-        designcraft_doc::PathAlign::Ascender => "AscenderAlignment",
-        designcraft_doc::PathAlign::Descender => "DescenderAlignment",
-        designcraft_doc::PathAlign::Center => "CenterAlignment",
+        designcraft_doc::PathAlign::Baseline => "BaselineTextAlignment",
+        designcraft_doc::PathAlign::Ascender => "AscenderTextAlignment",
+        designcraft_doc::PathAlign::Descender => "DescenderTextAlignment",
+        designcraft_doc::PathAlign::Center => "CenterTextAlignment",
     }
 }
 
-pub fn path_align_in(v: &str) -> designcraft_doc::PathAlign {
-    match v {
-        "AscenderAlignment" => designcraft_doc::PathAlign::Ascender,
-        "DescenderAlignment" => designcraft_doc::PathAlign::Descender,
-        "CenterAlignment" => designcraft_doc::PathAlign::Center,
-        _ => designcraft_doc::PathAlign::Baseline,
-    }
+pub fn path_align_in(v: &str) -> Option<designcraft_doc::PathAlign> {
+    use designcraft_doc::PathAlign as A;
+    // The shorter names are what DesignCraft wrote before.
+    Some(match v {
+        "BaselineTextAlignment" | "BaselineAlignment" => A::Baseline,
+        "AscenderTextAlignment" | "AscenderAlignment" => A::Ascender,
+        "DescenderTextAlignment" | "DescenderAlignment" => A::Descender,
+        "CenterTextAlignment" | "CenterAlignment" => A::Center,
+        _ => return None,
+    })
 }
 
 pub fn digits_out(d: designcraft_doc::Digits) -> &'static str {

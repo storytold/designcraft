@@ -37,6 +37,11 @@ attr_set! {
         nested_line_styles: Vec<NestedLineStyle> = Vec::new(),
         grid_align: GridAlign = GridAlign::None,
         composer: Composer = Composer::Paragraph,
+        /// World-Ready (InDesign's World-Ready Paragraph and Single-line Composers): lines are
+        /// ordered by direction (bidi) and joining scripts such as Arabic are shaped. Off, as with
+        /// InDesign's Paragraph and Single-line Composers, a line runs left to right in text order
+        /// and Arabic letters stand unjoined (marks still sit on their letters).
+        world_ready: bool = true,
         // Hyphenation
         hyphenate: bool = true,
         hyph_min_word: u32 = 5,
@@ -147,8 +152,8 @@ attr_set! {
         shading_on: bool = false,
         shading_color: String = "[Black]".into(),
         shading_tint: f32 = 0.2,
-        /// Overprint (InDesign's Paragraph Shading › Overprint): stored and kept through IDML;
-        /// PDF export doesn't overprint yet.
+        /// Overprint (InDesign's Paragraph Shading › Overprint): stored and kept through IDML, and
+        /// written by PDF export.
         shading_overprint: bool = false,
         shading_offsets: [f64; 4] = [0.0; 4],
         /// Paragraph border: stroke weights (top, left, bottom, right), colour, and offsets past the
@@ -249,6 +254,13 @@ impl ParaAttrs {
 }
 
 impl ParaProps {
+    /// Whether lines are set World-Ready ([`ParaProps::world_ready`]). The Japanese composers
+    /// always are: InDesign has no Japanese composer that isn't (IDML names one composer for both,
+    /// `HL Composer J`), so `world_ready` off under one is ignored and round-trips as it sets.
+    pub fn is_world_ready(&self) -> bool {
+        self.world_ready || self.composer.japanese()
+    }
+
     /// The label of a numbered paragraph with number `n`.
     pub fn number_label(&self, n: u32) -> String {
         expand_list_text(&self.number_expression, &self.number_style.format(n))

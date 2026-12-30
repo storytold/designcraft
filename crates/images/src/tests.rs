@@ -387,6 +387,33 @@ fn psd_composite_decodes() {
     assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 255]);
 }
 
+/// A CMYK document's inks are read as they are (not through RGB); other modes have none.
+#[test]
+fn cmyk_inks_are_kept() {
+    // 2×1 CMYK, channels stored inverted: 100 % C, then 50 % K.
+    let mut b = Vec::new();
+    b.extend(b"8BPS");
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(4u16.to_be_bytes()); // channels
+    b.extend(1u32.to_be_bytes()); // height
+    b.extend(2u32.to_be_bytes()); // width
+    b.extend(8u16.to_be_bytes()); // depth
+    b.extend(4u16.to_be_bytes()); // CMYK
+    b.extend([0u8; 12]); // colour mode data, image resources, layers
+    b.extend(0u16.to_be_bytes()); // raw
+    b.extend([0, 255, 255, 255, 255, 255, 255, 127]); // C, M, Y, K planes
+    assert!(is_cmyk_psd(&b));
+    let inks = decode_cmyk_psd(&b).unwrap();
+    assert_eq!((inks.width, inks.height, inks.alpha.as_ref()), (2, 1, None));
+    assert_eq!(inks.cmyk, [255, 0, 0, 0, 0, 0, 0, 128]);
+    let rgb = tiny_psd();
+    assert!(!is_cmyk_psd(&rgb) && decode_cmyk_psd(&rgb).is_none() && decode_rgba(&rgb).is_some());
+    let mut cut = b.clone();
+    cut.truncate(30);
+    assert!(decode_cmyk_psd(&cut).is_none());
+}
+
 fn tiff_of<C: tiff::encoder::colortype::ColorType>(w: u32, h: u32, px: &[C::Inner], alpha: bool) -> Vec<u8>
 where
     [C::Inner]: tiff::encoder::TiffValue,
@@ -1858,6 +1885,12 @@ fn png_phys_exif_fallback_orientation_swap_and_shared_chunk_limit() {
     let mut past_limit = vec![text; 4095];
     past_limit.push(phys);
     assert_eq!(raster_resolution(&png_with_chunks(1, 1, &past_limit)), None);
+}
+
+#[test]
+fn a_pdf_compatible_illustrator_file_is_a_pdf_and_a_postscript_one_is_not() {
+    assert_eq!(mime(b"%PDF-1.6\n<< /AIPrivateData1 2 0 R >>\n"), "application/pdf");
+    assert_eq!(mime(b"%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n%%EndComments\n"), "application/postscript");
 }
 
 /// A striped RGBA TIFF carrying Photoshop payloads in the first directory: a 34377 image

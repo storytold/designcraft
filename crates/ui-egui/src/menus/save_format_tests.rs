@@ -1,4 +1,4 @@
-//! Preferences › File Handling › Save documents as.
+//! Preferences › File Handling: Save documents as, and the Links options.
 
 use std::sync::{Arc, Mutex};
 
@@ -52,6 +52,28 @@ fn choosing_idml_makes_save_suggest_and_write_idml() {
     // Started beside the saved file.
     let suggested = suggested.lock().unwrap().clone();
     assert_eq!(std::path::Path::new(&suggested).file_name().unwrap(), "Brochure.designcraft", "{suggested}");
+}
+
+/// OK sends the four Links options with the rest of Preferences, in its one `prefs.set`.
+#[test]
+fn link_options_apply_on_ok() {
+    use designcraft_engine::{FindMissingLinks, RelinkFolder};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("app.preferences", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    for (key, value) in [
+        ("relinkPreservesDimensions", json!(false)),
+        ("relinkFolder", json!("recent")),
+        ("findMissingLinks", json!("ask")),
+        ("checkLinksOnOpen", json!(false)),
+    ] {
+        d.fields.insert(key.into(), value);
+    }
+    crate::dialogs::confirm(&mut app).unwrap();
+    let prefs = &app.session.prefs;
+    assert!(!prefs.relink_preserves_dimensions && !prefs.check_links_on_open);
+    assert_eq!((prefs.relink_folder, prefs.find_missing_links), (RelinkFolder::Recent, FindMissingLinks::Ask));
 }
 
 #[test]
@@ -260,4 +282,17 @@ fn dont_ask_again_holds_for_the_document_in_this_session() {
     app.run("app.saveDialog", json!({"path": dir.path().join("Other.idml").to_string_lossy()})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
     crate::dialogs::cancel(&mut app);
+}
+
+/// Hyphenation exceptions alone are enough for the IDML loss question.
+#[test]
+fn an_idml_save_that_would_lose_hyphenation_exceptions_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"title": "Words"})).unwrap();
+    app.run("hyphenation.addException", json!({"word": "Zu~ckerkuchen"})).unwrap();
+    let path = dir.path().join("Words.idml");
+    app.run("app.saveDialog", json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
+    assert!(!path.exists());
 }

@@ -115,8 +115,9 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         if d.endnote_story.is_none() {
             let last = d.page_count().saturating_sub(1);
             let parent = d.page_loc(last).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
-            d.insert_pages(Some(last), 1, parent)?;
-            let (si, pi) = d.page_loc(last + 1).ok_or_else(|| bad(ID, "page insert failed"))?;
+            let new = d.insert_pages(Some(last), 1, parent)?;
+            let at = d.page_positions(&new).first().and_then(|page| d.page_loc(*page));
+            let (si, pi) = at.ok_or_else(|| bad(ID, "page insert failed"))?;
             let r = d.spreads[si].pages[pi].margin_rect();
             let layer = d.default_layer();
             let (fid, esid) = d.add_text_frame(SpreadRef::Doc(si), r, layer, "", ParaFormat::default())?;
@@ -176,6 +177,70 @@ mod tests {
         assert_eq!(d.stories[&sid].text.matches(designcraft_doc::ENDNOTE_REF).count(), 1);
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.stories[&esid].text, "Notes\ni\tEarlier.\nii\tEdited.");
+    }
+
+    /// Italics and character styles applied to endnote text in the endnote frame stay there
+    /// through later edits (#1398).
+    #[test]
+    fn formatting_applied_in_the_endnote_frame_is_kept() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "See Moby-Dick, passim."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("endnote.insert", &json!({"text": "Earlier."})).unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let text = s.doc().unwrap().doc.stories[&esid].text.clone();
+        let at = |w: &str| text.find(w).unwrap();
+        let (moby, passim) = (at("Moby-Dick"), at("passim"));
+        s.execute("text.select", &json!({"story": esid.0, "anchor": moby, "focus": moby + "Moby-Dick".len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"fontStyle": "Italic"}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Foreign", "chars": {"fontStyle": "Italic"}})).unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": passim, "focus": passim + "passim".len()})).unwrap();
+        s.execute("style.character.apply", &json!({"name": "Foreign"})).unwrap();
+        // Another edit rebuilds the endnote frame.
+        s.execute("endnote.options", &json!({"heading": "Notes"})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        let note = &d.stories[&sid].endnote(r["id"].as_u64().unwrap()).unwrap().text;
+        let style_of = |f: &designcraft_doc::CharFormat| serde_json::to_value(&f.over).unwrap()["fontStyle"].clone();
+        assert_eq!(style_of(note.char_format_of(4)), json!("Italic"), "direct italic kept in the endnote");
+        assert_eq!(style_of(note.char_format_of(0)), serde_json::Value::Null, "the rest stays roman");
+        assert_eq!(note.char_format_of(15).style, "Foreign", "character style kept in the endnote");
+        let shown = &d.stories[&esid];
+        assert_ne!(shown.text, text, "the new heading rebuilt the frame");
+        assert_eq!(style_of(shown.char_format_of(shown.text.find("Moby").unwrap())), json!("Italic"));
+        assert_eq!(shown.char_format_of(shown.text.find("passim").unwrap()).style, "Foreign");
+        assert_eq!(style_of(shown.char_format_of(shown.text.find("Earlier").unwrap())), serde_json::Value::Null);
+        // Undo takes the character style back off.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let note = &d.stories[&sid].endnote(r["id"].as_u64().unwrap()).unwrap().text;
+        assert_ne!(note.char_format_of(15).style, "Foreign");
+    }
+
+    /// A paragraph style applied in the endnote frame does not strip the endnotes' own italics.
+    #[test]
+    fn paragraph_style_applied_in_the_endnote_frame_keeps_the_endnote_formatting() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "See Moby-Dick."})).unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let text = s.doc().unwrap().doc.stories[&esid].text.clone();
+        let moby = text.find("Moby-Dick").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": moby, "focus": moby + "Moby-Dick".len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"fontStyle": "Italic"}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Quote", "chars": {"fontStyle": "Italic"}})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Quote"})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        let note = &d.stories[&sid].endnote(r["id"].as_u64().unwrap()).unwrap().text;
+        let style_of = |f: &designcraft_doc::CharFormat| serde_json::to_value(&f.over).unwrap()["fontStyle"].clone();
+        assert_eq!(style_of(note.char_format_of(4)), json!("Italic"), "the endnote keeps its italic");
     }
 
     #[test]

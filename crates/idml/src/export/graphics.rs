@@ -44,6 +44,13 @@ impl<'a> Ex<'a> {
 
     // ---------- Graphic.xml ----------
 
+    /// An ink's neutral density: the export option's resolved value, else the typed one, else
+    /// `default`.
+    fn ink_density(&self, name: &str, default: f32) -> String {
+        let d = self.opts.ink_densities.get(name).copied().or_else(|| self.d.inks.settings(name).and_then(|s| s.neutral_density)).unwrap_or(default);
+        num((f64::from(d) * 1000.0).round() / 1000.0)
+    }
+
     pub(super) fn graphic_part(&mut self) -> Vec<u8> {
         let d = self.d;
         let mut graphic = GraphicPart::default();
@@ -63,17 +70,21 @@ impl<'a> Ex<'a> {
             "Specialregistration",
             (false, false, true),
         ));
-        for (i, ink) in
-            [("Process Cyan", 75, 0.61), ("Process Magenta", 15, 0.76), ("Process Yellow", 0, 0.16), ("Process Black", 45, 1.7)].iter().enumerate()
-        {
+        for (i, ink) in [("Cyan", 75), ("Magenta", 15), ("Yellow", 0), ("Black", 45)].iter().enumerate() {
+            let process = craft_prepress::Process::ALL[i];
+            let density = self.ink_density(ink.0, process.neutral_density());
+            let self_id = format!("Ink/$ID/Process {}", ink.0);
+            if !d.inks.prints(ink.0) {
+                graphic.non_printing_inks.insert(self_id.clone());
+            }
             graphic.inks.push(InkDefinition {
-                self_id: format!("Ink/$ID/{}", ink.0),
-                name: format!("$ID/{}", ink.0),
+                self_id,
+                name: format!("$ID/Process {}", ink.0),
                 alias: None,
                 angle: ink.1.to_string(),
                 convert_to_process: false,
                 frequency: "70".to_string(),
-                neutral_density: num(ink.2),
+                neutral_density: density,
                 trap_order: i + 1,
                 ink_type: "Normal".to_string(),
             });
@@ -93,14 +104,19 @@ impl<'a> Ex<'a> {
                     if *color_type == ColorType::Spot {
                         let alias = d.inks.aliases.iter().find(|(a, _)| *a == s.name).map(|(_, to)| to.clone());
                         let convert = d.inks.all_to_process || d.inks.to_process.contains(&s.name);
+                        let density = self.ink_density(&s.name, craft_prepress::neutral_density_from_l(color.to_lab().l));
+                        let self_id = format!("Ink/{}", escape_id(&s.name));
+                        if !d.inks.prints(&s.name) {
+                            graphic.non_printing_inks.insert(self_id.clone());
+                        }
                         graphic.inks.push(InkDefinition {
-                            self_id: format!("Ink/{}", escape_id(&s.name)),
+                            self_id,
                             name: s.name.clone(),
                             alias,
                             angle: "45".to_string(),
                             convert_to_process: convert,
                             frequency: "70".to_string(),
-                            neutral_density: "0.5".to_string(),
+                            neutral_density: density,
                             trap_order: graphic.inks.len() + 1,
                             ink_type: "Normal".to_string(),
                         });
@@ -111,6 +127,10 @@ impl<'a> Ex<'a> {
                 }
                 _ => {}
             }
+        }
+        let unwritten = crate::unwritten_ink_settings(d);
+        if unwritten > 0 {
+            self.warnings.push(format!("{unwritten} ink setting(s) for inks without a swatch are not written to IDML"));
         }
         for s in &d.swatches {
             let SwatchValue::Gradient { gradient } = &s.value else { continue };

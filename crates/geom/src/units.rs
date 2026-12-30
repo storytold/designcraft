@@ -115,7 +115,8 @@ impl Unit {
         // the spacing calculation before the view restores a usable zoom.
         let zoom = if zoom.is_finite() && zoom > 0.0 { zoom.clamp(1e-6, 1e6) } else { 1.0 };
         let (base, subs): (f64, &[u32]) = match self {
-            Unit::Inches | Unit::InchesDecimal => (PT_PER_INCH, &[8, 4, 2]),
+            Unit::Inches => (PT_PER_INCH, &[8, 4, 2]),
+            Unit::InchesDecimal => (PT_PER_INCH, &[10, 5, 2]),
             Unit::Picas => (PT_PER_PICA, &[6, 3, 2]),
             Unit::Ciceros => (PT_PER_CICERO, &[6, 3, 2]),
             Unit::Millimeters => (10.0 * PT_PER_MM, &[10, 5, 2]),
@@ -124,7 +125,7 @@ impl Unit {
             Unit::Q | Unit::Ha => (40.0 * PT_PER_Q, &[4, 2]),
             Unit::Points | Unit::Pixels => (72.0, &[8, 4, 2]),
         };
-        // Choose a major spacing (base × 1, 2, 5, 10…) at least ~60 px apart, or base / 2^n when zoomed in.
+        // Choose a major spacing (base × 1, 2, 5, 10…) at least 50 px apart when zoomed out.
         let mut major = base;
         while major * zoom < 50.0 {
             let ratio = major / base;
@@ -132,8 +133,18 @@ impl Unit {
             // 1 -> 2 -> 5 -> 10: double at mantissa 1 or 5, ×2.5 at mantissa 2.
             major *= if (mantissa - 2.0).abs() < 1e-6 { 2.5 } else { 2.0 };
         }
-        while major * zoom > 160.0 && major > base / 64.0 {
-            major /= 2.0;
+        if self == Unit::InchesDecimal {
+            // Keep the 1–2–5 progression below one inch, rather than stepping through eighths.
+            for multiple in [0.5, 0.2, 0.1, 0.05, 0.02, 0.01] {
+                if major * zoom <= 160.0 {
+                    break;
+                }
+                major = base * multiple;
+            }
+        } else {
+            while major * zoom > 160.0 && major > base / 64.0 {
+                major /= 2.0;
+            }
         }
         let px = major * zoom;
         let sub = subs.iter().copied().find(|s| px / *s as f64 >= 6.0).unwrap_or(1);
@@ -494,6 +505,25 @@ mod tests {
                 let (major, subdivisions) = unit.ruler_ticks(extreme);
                 assert!(major.is_finite() && major > 0.0 && subdivisions > 0, "{unit:?}: {extreme}");
             }
+        }
+    }
+
+    #[test]
+    fn decimal_inches_use_tenths_at_actual_size() {
+        let (major, sub) = Unit::InchesDecimal.ruler_ticks(1.0);
+        assert!(close(Unit::InchesDecimal.from_pt(major) / f64::from(sub), 0.1));
+
+        let (major, sub) = Unit::Inches.ruler_ticks(1.0);
+        assert!(close(Unit::Inches.from_pt(major) / f64::from(sub), 0.125));
+    }
+
+    #[test]
+    fn decimal_inch_major_ticks_stay_on_decimal_intervals_when_zoomed_in() {
+        for zoom in [4.0, 8.0, 16.0, 40.0] {
+            let (major, _) = Unit::InchesDecimal.ruler_ticks(zoom);
+            let hundredths = Unit::InchesDecimal.from_pt(major) * 100.0;
+            assert!(close(hundredths, hundredths.round()), "zoom {zoom}: {hundredths} hundredths");
+            assert!((50.0..=160.0).contains(&(major * zoom)), "zoom {zoom}: {major} pt");
         }
     }
 

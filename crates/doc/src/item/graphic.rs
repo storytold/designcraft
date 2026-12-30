@@ -1,7 +1,9 @@
 use super::content::Content;
 use super::paint::Fill;
 use super::text_frame::TextWrap;
+use super::transparency::Transparency;
 use super::{Affine, Arc, AssetId, Deserialize, Item, ItemId, PathData, Rect, Serialize};
+use designcraft_color::cms::Intent;
 
 /// Frame fitting options (Object → Fitting → Frame Fitting Options).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,15 +30,42 @@ pub struct GraphicLayerOptions {
     pub parents: Vec<Option<usize>>,
 }
 
-pub const GRAPHIC_LAYER_RENDERING_WARNING: &str =
-    "Placed graphic layer visibility overrides are preserved but are not applied to rendering or PDF output";
+pub const GRAPHIC_LAYER_RENDERING_WARNING: &str = "Placed graphic layer visibility overrides are preserved but not fully applied: rendering ignores them, and PDF export applies them only to a placed PDF with matching layers (view, export and print states are never applied)";
 
 impl GraphicLayerOptions {
+    /// The layer choice this placement kept from InDesign's Object Layer Options: the layers it
+    /// shows hidden (its current visibility, else the file's), and every layer it names. `None`
+    /// when it changes no layer's visibility, so the file's defaults stay, and when the choice
+    /// can't be told by name (a layer without a name, or two layers of one name that differ in
+    /// visibility), so that it fails closed instead of hiding or showing the wrong layers.
+    pub fn kept_layer_choice(&self) -> Option<(Vec<String>, Vec<String>)> {
+        let changed = self.layers.iter().any(|l| l.get("CurrentVisibility").is_some_and(|v| Some(v) != l.get("OriginalVisibility")));
+        if !changed {
+            return None;
+        }
+        let mut hidden_by_name = std::collections::BTreeMap::new();
+        for layer in &self.layers {
+            let name = layer.get("Name")?;
+            let name = name.strip_prefix("$ID/").unwrap_or(name);
+            let hidden = layer.get("CurrentVisibility").or_else(|| layer.get("OriginalVisibility")).is_some_and(|v| v == "false");
+            if *hidden_by_name.entry(name.to_string()).or_insert(hidden) != hidden {
+                return None;
+            }
+        }
+        let hidden = hidden_by_name.iter().filter(|(_, hidden)| **hidden).map(|(name, _)| name.clone()).collect();
+        Some((hidden, hidden_by_name.into_keys().collect()))
+    }
+
+    /// Whether a layer overrides its view, export or print state, which drawing never applies.
+    pub fn has_state_overrides(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| ["HasViewState", "HasExportState", "HasPrintState"].iter().any(|key| layer.get(*key).is_some_and(|v| v == "true")))
+    }
+
     pub fn has_visibility_overrides(&self) -> bool {
-        self.layers.iter().any(|layer| {
-            layer.get("CurrentVisibility").is_some_and(|v| Some(v) != layer.get("OriginalVisibility"))
-                || ["HasViewState", "HasExportState", "HasPrintState"].iter().any(|key| layer.get(*key).is_some_and(|v| v == "true"))
-        })
+        self.layers.iter().any(|layer| layer.get("CurrentVisibility").is_some_and(|v| Some(v) != layer.get("OriginalVisibility")))
+            || self.has_state_overrides()
     }
 }
 
@@ -45,7 +74,7 @@ impl GraphicLayerOptions {
 #[serde(rename_all = "camelCase")]
 pub struct Graphic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer_options: Option<GraphicLayerOptions>,
+    pub layer_options: Option<Box<GraphicLayerOptions>>,
     pub asset: AssetId,
     /// Natural size of the graphic in points (pixels at its resolution, or PDF page size).
     pub size: (f64, f64),
@@ -69,6 +98,47 @@ pub struct Graphic {
     /// it, colour images ignore it. `None` (the default, like InDesign's Black) leaves it as is.
     #[serde(default, skip_serializing_if = "Fill::is_none")]
     pub fill: Fill,
+    /// The graphic level: the placed graphic's own opacity, blend mode and effects, drawn inside
+    /// its frame's clip. It travels with the graphic when it is copied or pasted into a frame.
+    /// Boxed: its effects would make `Content::Graphic` far larger than the other variants.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub transparency: Box<Transparency>,
+    /// Object › Image Color Settings: the source profile and intent of a placed raster image.
+    /// `None`: the file's embedded profile when it has a usable one, else the document default,
+    /// with the document's image intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ImageColor>,
+}
+
+// A nested IDML import builds items on the stack at each level, so a larger Graphic (the largest
+// Content variant) overflows the importer's hostile-nesting test.
+const _: () = assert!(std::mem::size_of::<Graphic>() <= 344);
+
+/// A placed raster image's own colour settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageColor {
+    pub profile: ImageProfile,
+    /// `None`: the document's image intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Intent>,
+}
+
+/// The source profile a placed raster image is read with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "camelCase")]
+pub enum ImageProfile {
+    /// The document's profile for the image's colour model (grey: the profile-free ramp).
+    #[default]
+    DocumentDefault,
+    /// The profile embedded in the file.
+    Embedded,
+    /// A profile by name (of the image's colour model).
+    Named(String),
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 fn center_ref() -> u8 {
@@ -292,18 +362,6 @@ pub fn media_mime(name: &str) -> Option<&'static str> {
         "aac" => "audio/aac",
         _ => return None,
     })
-}
-
-/// A button's On Release action.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum ButtonAction {
-    GoToPage { page: usize },
-    GoToFirstPage,
-    GoToLastPage,
-    GoToNextPage,
-    GoToPreviousPage,
-    GoToUrl { url: String },
 }
 
 impl Graphic {

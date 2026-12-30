@@ -238,7 +238,7 @@ fn framework_dialog(app: &DesignApp, ui: &mut Ui, draft: &mut Dialog) -> craft_u
     // While Automatic Page Numbering is chosen, the Start Page Numbering at field is not what the user is about to edit,
     // so nothing takes the focus when the window opens; with a number chosen, the first field does.
     let initial = if draft.b("automatic") { Initial::Keep } else { Initial::FirstField };
-    FrameworkDialog::new(title)
+    let dialog = FrameworkDialog::new(title)
         .id_salt("numbering_section")
         .initial_focus(initial)
         .opened(Bind::bound(&mut opened))
@@ -253,7 +253,8 @@ fn framework_dialog(app: &DesignApp, ui: &mut Ui, draft: &mut Dialog) -> craft_u
             // Refusal must not close/reopen the SDK modal and reset focus.
             FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true),
             FooterButton::new(tr("Cancel"), DialogRole::Cancel),
-        ])
+        ]);
+    crate::dialogs::framework::in_own_window(dialog, crate::dialogs::framework::own_windows(app), true)
         .show(ui, |ui, _| framework_form(app, ui, draft))
         .output
 }
@@ -1158,7 +1159,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

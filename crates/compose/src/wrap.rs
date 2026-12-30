@@ -8,9 +8,10 @@
 //!   composition places them ([`neighbours`], [`compose_among`]). That composition doesn't
 //!   include obstacles from further stories, so two stories whose anchored objects wrap each
 //!   other's text don't depend on each other in a cycle.
-//! - **Its own story.** A custom or above-line anchored object wraps the lines of its own story
-//!   that come after the line holding its anchor; that line and the lines before it are never
-//!   wrapped by it (an inline object sits in its line and wraps none of its own story). The story
+//! - **Its own story.** An anchored object wraps the lines of its own story that come after the
+//!   line holding its anchor; that line and the lines before it are never wrapped by it. An inline
+//!   object lowered below its baseline (a negative Y offset) can reach into the lines after it: its
+//!   wrap keeps them clear, as the other positions' wraps do (#3729). The story
 //!   is composed again with the objects where the previous pass placed them until they stop
 //!   moving. An object's wrap can push the anchors of the objects after it, so a chain of n such
 //!   objects needs n + 1 more compositions: the k-th pass places the (k + 1)-th object where the
@@ -18,7 +19,7 @@
 //!   is composed at most that many more times (at least [`MIN_PASSES`]), and never more than
 //!   [`MAX_PASSES`].
 
-use designcraft_doc::{AnchorPosition, AnchoredObject, Document, Item, OBJECT_MARK, PageSide, SpreadRef, Story, StoryId};
+use designcraft_doc::{AnchoredObject, Document, Item, OBJECT_MARK, PageSide, SpreadRef, Story, StoryId};
 use designcraft_geom::Affine;
 
 use crate::reuse::{Reuse, Trace};
@@ -100,7 +101,7 @@ fn story_spreads(doc: &Document, sid: StoryId) -> Vec<SpreadRef> {
 }
 
 /// The wrapping anchored objects `cs` (a composition of `story`) places. `own`: obstacles for the
-/// story itself (inline objects left out, anchors recorded).
+/// story itself (anchors recorded).
 pub(crate) fn obstacles<'a>(doc: &Document, story: &'a Story, cs: &ComposedStory, own: bool) -> Vec<Obstacle<'a>> {
     let mut out = Vec::new();
     if !has_wrapping_objects(story) {
@@ -119,9 +120,6 @@ pub(crate) fn obstacles<'a>(doc: &Document, story: &'a Story, cs: &ComposedStory
         let fxf = doc.parent_xf(&loc) * doc.text_xf(frame);
         for o in &ft.objects {
             let Some(obj) = story.objects.get(o.index).filter(|obj| wraps(obj)) else { continue };
-            if own && matches!(obj.position, AnchorPosition::Inline { .. }) {
-                continue;
-            }
             let xf = fxf * Affine::translate(o.origin.to_vec2());
             if !xf.transform_rect_bbox(obj.item.bounds()).is_finite() {
                 continue;
@@ -233,7 +231,7 @@ pub(crate) fn compose_among_traced(
         return crate::compose_traced(doc, st, &specs, opts, before);
     }
     let mut out = crate::compose(doc, st, &specs, opts);
-    let own = st.objects.iter().filter(|o| wraps(o) && !matches!(o.position, AnchorPosition::Inline { .. })).count();
+    let own = st.objects.iter().filter(|o| wraps(o)).count();
     let mut prev = vec![Vec::new(); specs.len()];
     for _ in 0..(own + 1).clamp(MIN_PASSES, MAX_PASSES) {
         let added = exclusions(doc, &specs, &obstacles(doc, st, &out, true));

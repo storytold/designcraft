@@ -22,10 +22,34 @@ use super::*;
 // `the_corner_shape_list_has_glyph_rows_and_picks_a_shape`, `the_fill_menu_sets_a_tint`,
 // `transform_flips_and_rotates_from_properties`.
 
+/// The composer choices are InDesign's: the Paragraph and Single-line Composers and their
+/// World-Ready forms, each setting both `composer` and `worldReady`. Under a Japanese composer,
+/// which is always World-Ready, there is no choice that turns World-Ready off.
+#[test]
+fn composer_choices_set_the_composer_and_world_ready_together() {
+    use serde_json::json;
+    let entries = composer_entries(&json!("singleLine"), &json!(false));
+    let labels: Vec<_> = entries.iter().map(|e| e.0).collect();
+    assert_eq!(labels, ["Paragraph Composer", "Single-line Composer", "World-Ready Paragraph Composer", "World-Ready Single-line Composer"]);
+    let selected: Vec<_> = entries.iter().filter(|e| e.1).map(|e| e.0).collect();
+    assert_eq!(selected, ["Single-line Composer"]);
+    assert_eq!(entries[2].2, json!({"composer": "paragraph", "worldReady": true}));
+    assert_eq!(entries[1].2, json!({"composer": "singleLine", "worldReady": false}));
+    // Mixed selects none.
+    assert!(composer_entries(&Value::Null, &json!(true)).iter().all(|e| !e.1));
+    assert!(composer_entries(&json!("paragraph"), &Value::Null).iter().all(|e| !e.1));
+    // A Japanese composer: its kind's two, none touching World-Ready.
+    let japanese = composer_entries(&json!("japaneseSingleLine"), &json!(false));
+    assert_eq!(japanese.len(), 2);
+    assert!(japanese.iter().all(|e| e.2.get("worldReady").is_none()));
+    assert!(japanese[1].1 && japanese[1].2 == json!({"composer": "japaneseSingleLine"}));
+}
+
 /// A link to a panel whose flyout is open leaves the flyout open.
 #[test]
 fn a_panel_link_keeps_its_open_flyout() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("window.workspace", serde_json::json!({"name": "Advanced"})).unwrap();
     show_panel(&mut app, "stroke");
     assert_eq!(app.ui.docking_flyout.as_deref(), Some("stroke"));
     show_panel(&mut app, "stroke");
@@ -42,6 +66,15 @@ fn last_line_indent_may_be_negative() {
     for key in ["leftIndent", "rightIndent", "spaceBefore", "spaceAfter"] {
         assert_eq!(super::para_field_min(key), 0.0, "{key}");
     }
+}
+
+/// Lines alone set no drop cap: the drop cap fields bring one character with the lines, and leave
+/// characters already set alone.
+#[test]
+fn drop_cap_lines_bring_a_character_only_when_there_is_none() {
+    assert_eq!(super::drop_cap_attrs("dropCapLines", 3, true)["dropCapChars"], 1);
+    assert!(super::drop_cap_attrs("dropCapLines", 3, false).get("dropCapChars").is_none());
+    assert!(super::drop_cap_attrs("dropCapLines", 0, true).get("dropCapChars").is_none());
 }
 
 /// As InDesign's: Edit Page takes the Page tool to the page in view, and Properties sets that
@@ -208,6 +241,22 @@ fn transform_measures_and_moves_the_selected_points() {
     assert!((corner(&app, right).x - (pr.x + w)).abs() < 1e-9, "spread to twice the width");
 }
 
+/// A dimension edit that moves no point leaves the frame shape unchanged and submits no command.
+#[test]
+fn transform_without_point_movement_keeps_the_frame_shape() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let a = app.run("frame.create", json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+    // The two left corners share an X coordinate, so the selection width is zero.
+    app.run("selection.set", json!({"anchors": [[a, 0, 0], [a, 0, 3]]})).unwrap();
+    app.ui.ref_point = 0;
+    let before = app.session.journal.len();
+    transform_anchors(&mut app, &json!({"width": 120.0})).unwrap();
+    assert_eq!(app.session.journal.len(), before, "no point moves, so no command runs");
+    let frame = app.session.active().unwrap().doc.item(designcraft_doc::ItemId(a)).unwrap();
+    assert_eq!(frame.shape, designcraft_doc::Shape::Rectangle);
+}
+
 /// With the Type tool, the Text Frame section shows the frame Text Frame Options change: the frame
 /// the caret is drawn in, not the caret's stored frame.
 #[test]
@@ -255,10 +304,53 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
         *seen2.borrow_mut() = Some(dialog.kind);
         craft_dialogs::Answer::Paths(vec![dest.clone().into()])
     });
-    super::links::relink_to_folder(&mut app).unwrap();
+    super::links::relink_to_folder(&mut app, None).unwrap();
     app.settle_dialogs();
     assert_eq!(seen.borrow().clone(), Some(craft_dialogs::Kind::Folder), "Relink to Folder opens a folder picker");
     let rows = app.session.execute("links.list", &json!({})).unwrap();
     assert_eq!(rows[0]["status"], "ok", "{rows:?}");
     assert!(app.ui.status.contains("Relinked 1"), "status line says what happened: {:?}", app.ui.status);
+}
+
+/// FND-LINK B9: with Link Options › Search for Missing Links in the Chosen Folder off, Relink…
+/// relinks only the chosen graphic; another graphic missing beside the new file stays missing.
+#[test]
+fn relink_with_the_search_item_off_relinks_only_the_chosen_graphic() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    for (name, shade) in [("a.png", 200), ("b.png", 90)] {
+        let png = designcraft_render::Rendered { width: 10, height: 10, pixels: vec![shade; 400] }.to_png();
+        std::fs::write(from.join(name), crate::tests::past_auto_embed(&png)).unwrap();
+        // Onto the spread: without a placement parameter the second file would replace the first, which is selected.
+        app.run("file.place", json!({"path": from.join(name).to_string_lossy(), "spread": 0})).unwrap();
+        std::fs::rename(from.join(name), to.join(name)).unwrap();
+    }
+    let row = |app: &mut DesignApp, name: &str| {
+        let rows = app.session.execute("links.list", &json!({})).unwrap();
+        rows.as_array().unwrap().iter().find(|r| r["path"].as_str().is_some_and(|p| p.ends_with(name))).cloned().unwrap()
+    };
+    assert_eq!(row(&mut app, "b.png")["status"], "missing");
+    let a = row(&mut app, "a.png")["asset"].as_u64().unwrap();
+    app.ui.relink_search_folder = false;
+    let pick = to.join("a.png").to_string_lossy().to_string();
+    app.answer_dialogs(move |_| craft_dialogs::Answer::Paths(vec![pick.clone().into()]));
+    super::links::relink_link(&mut app, a, false);
+    app.settle_dialogs();
+    assert_eq!(row(&mut app, "a.png")["status"], "ok", "the chosen graphic is relinked");
+    assert_eq!(row(&mut app, "b.png")["status"], "missing", "the other missing graphic is left alone");
+}
+
+#[test]
+fn direction_attrs_mirrors_left_right_and_justified_alignments() {
+    use designcraft_doc::Align;
+    assert_eq!(super::mirrored_align(Align::Left), Align::Right);
+    assert_eq!(super::mirrored_align(Align::Right), Align::Left);
+    assert_eq!(super::mirrored_align(Align::LeftJustified), Align::RightJustified);
+    assert_eq!(super::mirrored_align(Align::RightJustified), Align::LeftJustified);
+    assert_eq!(super::mirrored_align(Align::Center), Align::Center);
+    assert_eq!(super::mirrored_align(Align::FullyJustified), Align::FullyJustified);
 }

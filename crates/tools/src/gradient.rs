@@ -5,7 +5,7 @@ use designcraft_doc::SpreadRef;
 use designcraft_geom::{Point, Vec2};
 use serde_json::json;
 
-use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext};
+use crate::{Action, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, Tool, ToolContext};
 
 #[derive(Default)]
 pub struct GradientTool {
@@ -80,7 +80,7 @@ impl Tool for GradientTool {
 
     fn overlays(&self, _cx: &ToolContext) -> Vec<Overlay> {
         match (&self.drag, self.end) {
-            (Some((a, ..)), Some(b)) => vec![Overlay::Line { a: *a, b, color: [0, 0, 0], dashed: false }],
+            (Some((a, ..)), Some(b)) => vec![Overlay::Line { a: *a, b, role: OverlayRole::GradientAxis, dashed: false }],
             _ => vec![],
         }
     }

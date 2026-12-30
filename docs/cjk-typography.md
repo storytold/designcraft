@@ -1,6 +1,6 @@
 # CJK import and composition
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-22 · **Change:** minor (the JIS X 4051 禁則処理 push-in/push-out priority modes are applied by both composers over CJK text: the empty default and Push In First compose as push-in-first, Push Out First, Push Out Only and adjustment-amount as their names say; Latin paragraphs are not biased; preflight reports only unknown values; Ruby Adjusts Leading row added: the line grows by the room the ruby needs; previously: trivial, status line and revision history added; content unchanged in the 2026-10-10 review) · **Target:** Adobe InDesign 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-29 · **Change:** trivial (Push Out First pushes out in the paragraph composer wherever it can; before that: the JIS X 4051 禁則処理 push-in/push-out priority modes are applied by both composers over CJK text: the empty default and Push In First compose as push-in-first, Push Out First, Push Out Only and adjustment-amount as their names say; Latin paragraphs are not biased; preflight reports only unknown values; Ruby Adjusts Leading row added: the line grows by the room the ruby needs; previously: trivial, status line and revision history added; content unchanged in the 2026-10-10 review) · **Target:** Adobe InDesign 2026
 
 Task: CJK1. This is incremental support, not a claim of InDesign composition parity.
 
@@ -45,8 +45,11 @@ invalidation. Font listing, replacement and preflight resolve component fonts.
   as the single-line composer's early-break rule): push-in-first rates breaks that would have to
   stretch the line worse than ones it can reach by compressing, push-out-first the other way,
   push-out-only leaves no compression at the line end, and adjustment-amount rates every
-  candidate by its adjustment alone. It is a preference within the composer's other costs, not a
-  hard "always 追い込み before 追い出し" rule. Preflight reports only values it does not
+  candidate by its adjustment alone. Push-in-first is a preference within the composer's other
+  costs, not a hard "always 追い込み before 追い出し" rule. Push-out-first is a rule in the total-fit
+  composer too: a line that would have to be closed up is taken only when the paragraph cannot
+  be set without one (InDesign, observed black-box: the line ends before the character, however
+  much of its punctuation could close up). Preflight reports only values it does not
   know: the four JIS X 4051 modes are not reported as unapplied. Boundary prohibition, hanging
   punctuation and the named sets are unchanged.
 - Named kinsoku defaults are clean-room common punctuation rules, not verified
@@ -76,6 +79,7 @@ are not committed as fixtures.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-29 | trivial | Push Out First pushes out in the paragraph composer wherever it can, from InDesign observed black-box (#2104) |
 | 2026-10-22 | minor | 禁則処理 priority modes applied: the empty default and Push In First compose as push-in-first (as InDesign's Japanese default), Push Out First, Push Out Only and adjustment-amount (minimum adjustment) as their names say, for CJK text; Latin paragraphs are not biased; preflight reports only unknown values; breaks, line-end fits and the mode mapping regression-tested |
 | 2026-10-22 | minor | Ruby Adjusts Leading row: the line grows by the room the ruby needs (off by default) |
 | 2026-10-10 | trivial | Reviewed in the full re-measure; status line and this table added; summarized in [typography-parity.md](typography-parity.md) and [localization-parity.md](localization-parity.md) |
