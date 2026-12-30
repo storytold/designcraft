@@ -262,6 +262,21 @@ impl ColorPlan {
         Some((name, same || self.preserve))
     }
 
+    /// Whether the job is Composite CMYK whose pages aren't made from plates: every spot ink prints as process colour.
+    fn composite_cmyk(&self) -> bool {
+        self.mode == ColorMode::Cmyk && !self.from_plates
+    }
+
+    /// The job's own `allSpotsToProcess`, where it decides anything.
+    pub(super) fn own_all_spots(&self) -> Option<bool> {
+        self.all_spots.filter(|_| !self.composite_cmyk())
+    }
+
+    /// Whether [`Self::warnings`] says that the job loses its PDF standard.
+    pub(super) fn standard_lost(&self) -> bool {
+        self.standard_lost
+    }
+
     /// Whether every spot ink of `doc` prints as process colour in this job's plates.
     pub(super) fn all_spots(&self, doc: &Document) -> bool {
         self.all_spots.unwrap_or(doc.inks.all_to_process)

@@ -6,6 +6,7 @@
 
 use std::ops::RangeInclusive;
 
+use designcraft_pdf::Standard;
 use designcraft_pdf::sheets::{CustomPaper, MAX_SHEET_SIDE, Orient, PAPER_SIZES, PaperSize, Position, ScaleMode, SheetSetup, THUMBNAIL_COUNTS, Tile};
 use serde_json::{Map, Value, json};
 
@@ -296,6 +297,11 @@ impl SheetKeys {
             out.push(format!("`position` has no effect with {why}"));
         }
         out
+    }
+
+    /// What a job with `standard` says whose pages go onto sheets the engine makes.
+    pub(super) fn standard_lost(&self, standard: Standard) -> Option<&'static str> {
+        (self.active() && standard != Standard::None).then_some("Paper, scale and tiling: the printed pages don't keep the PDF standard")
     }
 
     /// What to say of a job whose pages have several sizes.

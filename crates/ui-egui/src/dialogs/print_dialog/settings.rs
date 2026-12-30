@@ -301,11 +301,12 @@ fn decided_by(group: &[&'static str]) -> impl Iterator<Item = &'static str> {
     group.iter().copied().chain(group.contains(&"paper").then_some("media"))
 }
 
-/// Keeps the settings of the job `params` of the draft `d` with the document. What is stored for a group
-/// stays, and nothing is added beside it, while the draft gives the group the result it had when the
-/// dialog opened; the other groups are written from `params`. A stored key of no group always stays. The
-/// `command`, [`COMMAND`] or [`KEEP`], gets the draft's settings whole, so whatever the draft can print can be stored.
-pub(super) fn store(app: &mut DesignApp, d: &Dialog, params: &Value, command: &str) -> Result<Value, String> {
+/// Keeps the settings of the draft `d` with the document. What is stored for a group stays, and nothing is
+/// added beside it, while the draft gives the group the result it had when the dialog opened; the other groups
+/// are written from the draft, not from its job, which may leave settings aside (`general::settle_params`). A
+/// stored key of no group always stays. The `command`, [`COMMAND`] or [`KEEP`], gets the draft's settings whole,
+/// so whatever the draft can print can be stored.
+pub(super) fn store(app: &mut DesignApp, d: &Dialog, command: &str) -> Result<Value, String> {
     let stored = stored(app);
     let (now, opened) = (result(d), d.fields.get(OPENED).cloned().unwrap_or_default());
     let stays =
@@ -313,7 +314,7 @@ pub(super) fn store(app: &mut DesignApp, d: &Dialog, params: &Value, command: &s
     let of_groups = GROUPS.iter().copied().filter(|group| stays(group)).flatten().copied();
     let mut keep: Vec<&str> = of_groups.collect();
     keep.extend(stored.keys().map(String::as_str).filter(|key| group(key).is_none()));
-    app.run(command, json!({"kind": OutputKind::Print.id(), "settings": to_store(d, params), "keep": keep}))
+    app.run(command, json!({"kind": OutputKind::Print.id(), "settings": to_store(d, &print_params(d)), "keep": keep}))
 }
 
 /// The settings a document keeps of the draft `d` that prints with `params`: its parameters, and what the job has no use

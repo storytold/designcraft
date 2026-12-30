@@ -492,9 +492,8 @@ pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Strin
     if let Some((spec, why)) = PRINT_SECTIONS.iter().find_map(|spec| (spec.verify)(app, &d).map(|why| (spec, why))) {
         return refuse(app, d, Some(spec), why);
     }
-    let params = job_params(app, &d);
     if save {
-        return match settings::store(app, &d, &params, settings::COMMAND) {
+        return match settings::store(app, &d, settings::COMMAND) {
             Ok(stored) => {
                 app.status(crate::i18n::tr(&app.ui.language, "Print settings saved with the document").to_owned());
                 Ok(stored)
@@ -507,6 +506,7 @@ pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Strin
         Ok(d) => d,
         Err(held) => return held,
     };
+    let params = job_params(app, &d);
     submit(app, d, params)
 }
 
@@ -540,7 +540,7 @@ fn finish(app: &mut DesignApp, d: Dialog, params: &Value, result: Result<Value, 
     let warnings = r["warnings"].as_array().into_iter().flatten().filter(|warning| !of_settings.contains(warning));
     let mut notes: Vec<String> = warnings.filter_map(Value::as_str).map(str::to_owned).collect();
     // The job is on its way: what couldn't be kept is said beside it.
-    notes.extend(settings::store(app, &d, params, settings::KEEP).err().map(|why| plain(&why).to_owned()));
+    notes.extend(settings::store(app, &d, settings::KEEP).err().map(|why| plain(&why).to_owned()));
     let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
     let said = crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
         .replace("{count}", &r["pages"].to_string())

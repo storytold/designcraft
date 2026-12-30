@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::super::color::ColorMode;
 use super::super::grayscale::{luma, page_name};
-use super::{Film, JobInk, PIXELS_PER_CELL, Pages, Separation, same_ink};
+use super::{Film, JobInk, PIXELS_PER_CELL, Pages, SEPARATED_AT, Separation, same_ink};
 use crate::halftone::Screen;
 use crate::separations::{lowered, printing_condition};
 
@@ -208,8 +208,7 @@ impl<'a> PageSink<'a> {
                 let own_page = pages == Pages::Plates;
                 let screen = match ink.frequency.filter(|_| own_page) {
                     Some(lpi) => {
-                        ink.check_screen(f64::from(plates.dpi))
-                            .map_err(|why| format!("{why}. The page is separated at no more: choose a coarser screen"))?;
+                        ink.check_screen(f64::from(plates.dpi)).map_err(|why| format!("{why}. {SEPARATED_AT}"))?;
                         Some(Screen::new(plates.dpi, lpi, ink.angle).map_err(|e| format!("{}: {e}", ink.name))?)
                     }
                     None => None,

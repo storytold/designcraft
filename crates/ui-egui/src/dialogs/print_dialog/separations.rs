@@ -172,6 +172,11 @@ fn takes_overprint(d: &Dialog) -> bool {
     matches!(mode(d).as_str(), "gray" | "rgb" | "cmyk")
 }
 
+/// Whether every spot ink prints as process color whatever the job says: Composite CMYK has no plates of their own.
+fn converts_all(d: &Dialog) -> bool {
+    mode(d) == "cmyk" && !from_plates(d)
+}
+
 fn resolution(d: &Dialog) -> f64 {
     d.n("plateResolution").unwrap_or(DEFAULT_PRINT_PLATE_RESOLUTION)
 }
@@ -288,7 +293,7 @@ pub(super) fn rows(lang: &str, d: &Dialog) -> Vec<Param> {
         rows.push(inks_row(lang, d));
     }
     let all = Param::new("allSpotsToProcess", text("Convert All Spots to Process"), ParamKind::bool(false));
-    rows.push(if plates { all } else { all.disabled() });
+    rows.push(if converts_all(d) { all.disabled() } else { all });
     rows.push(Param::content_line("inkManager", text("The Ink Manager changes the document's inks.")).action(INK_MANAGER, text("Ink Manager…")));
     let film = [
         Param::new("flip", text("Flip:"), choice(lang, &FLIPS, ParamKind::choice)),

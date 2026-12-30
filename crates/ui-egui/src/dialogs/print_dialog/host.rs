@@ -426,7 +426,7 @@ fn notice_row(key: &str, text: String) -> Param {
 }
 
 /// The draft's settings as the rows hold them.
-fn fields_of(d: &Dialog) -> DialogFields {
+pub(super) fn fields_of(d: &Dialog) -> DialogFields {
     let mut fields = DialogFields::default();
     for (key, value) in advanced::chosen(d) {
         fields.set(key, value);

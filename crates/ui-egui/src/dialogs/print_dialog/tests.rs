@@ -487,7 +487,7 @@ fn a_printer_profile_goes_with_its_color_mode() {
 }
 
 /// Separations: the Screening menu and the ink list say the same thing, the job carries only what the user changed, the
-/// list follows Convert All Spots to Process and says so, and Save brings every choice back.
+/// list follows Convert All Spots to Process and says so, and Done brings every choice back.
 #[test]
 fn separations_screen_and_choose_inks_for_the_job() {
     let mut app = kit::app(1, false);
@@ -537,7 +537,7 @@ fn separations_screen_and_choose_inks_for_the_job() {
     kit::click(&mut h, CHECK, "Negative", 0);
     kit::steps(&mut h, 1);
     assert!(says(&h, "Film: wrong reading (mirrored), negative"));
-    kit::click(&mut h, BUTTON, "Save", 0);
+    kit::click(&mut h, BUTTON, "Done", 0);
     crate::dialogs::open_print(h.state_mut());
     let d = h.state().ui.dialog.as_ref().unwrap();
     assert!(d.s("status").is_empty(), "every stored choice is used: {}", d.s("status"));
@@ -603,7 +603,7 @@ fn tab_to_the_inks(h: &mut egui_kittest::Harness<'_, DesignApp>) {
 #[test]
 fn enter_on_an_ink_prints() {
     let mut app = kit::app(1, false);
-    let mut d = super::draft(&mut app, json!({"colorMode": "separations", "section": "output", "marks": {"crop": true}}));
+    let mut d = super::draft(&mut app, json!({"colorMode": "separations", "section": "output", "marksCrop": true}));
     d.fields.insert("marksOffset".into(), json!("abc"));
     app.ui.dialog = Some(d);
     let mut h = kit::harness(app);
@@ -767,6 +767,9 @@ fn collate_is_for_several_copies() {
 #[test]
 fn the_summary_follows_the_controls() {
     let mut app = kit::app(4, false);
+    // A page that isn't blank.
+    app.run("frame.create", json!({"rect": [50, 50, 90, 90]})).unwrap();
+    app.run("object.fill", json!({"swatch": "[Black]"})).unwrap();
     app.run("layout.createAlternate", json!({"name": "Wide", "width": 900, "height": 600})).unwrap();
     let plain = |label: &str| label.trim_end_matches(':').to_owned();
     let mut seen = std::collections::BTreeSet::new();
@@ -775,7 +778,7 @@ fn the_summary_follows_the_controls() {
         json!({"colorMode": "cmyk", "preserveCmyk": true}),
         json!({"colorMode": "rgb", "preserveRgb": true}),
         json!({"colorMode": "gray", "flip": "horizontal", "simulateOverprint": true, "guidesOn": true, "printBlankPages": false, "slug": true}),
-        json!({"colorMode": "separations", "paperSize": "paper:a5", "position": "topLeft", "scaling": "exact"}),
+        json!({"colorMode": "separations", "allSpotsToProcess": true, "paperSize": "paper:a5", "position": "topLeft", "scaling": "exact"}),
         json!({"tile": "auto", "scaling": "exact", "separateSizes": true}),
         json!({"thumbnails": true, "parentPages": true, "marksCrop": true, "layers": "all", "nonPrinting": true}),
     ] {
@@ -851,6 +854,7 @@ fn the_summary_follows_the_controls() {
         "tile",
         "slug",
         "screening",
+        "allSpotsToProcess",
         "flip",
         "negative",
         "simulateOverprint",
@@ -1218,11 +1222,121 @@ fn stored_guides_stay_until_their_box_changes() {
             assert_eq!(stored(&mut app)["guides"], both, "guides {rulers}, grid {grid}, print {print}");
         }
     }
-    for (on, now) in [(false, Value::Null), (true, json!({"rulers": true, "baselineGrid": false}))] {
-        crate::dialogs::open_print(&mut app);
-        set(&mut app, "guidesOn", json!(on));
-        save(&mut app).unwrap();
-        assert_eq!(stored(&mut app)["guides"], now);
+    // The box stands for both kinds: what the canvas shows now is for the job, not for the document.
+    for unticked in [Value::Null, json!({"rulers": false, "baselineGrid": false})] {
+        for (rulers, grid) in [(false, false), (true, false), (true, true)] {
+            app.ui.guides = rulers;
+            app.ui.baseline_grid = grid;
+            for on in [false, true] {
+                crate::dialogs::open_print(&mut app);
+                set(&mut app, "guidesOn", json!(on));
+                save(&mut app).unwrap();
+                assert_eq!(stored(&mut app)["guides"], if on { both.clone() } else { Value::Null }, "guides {rulers}, grid {grid}");
+            }
+            store_unchecked(&mut app, &json!({"guides": unticked}));
+        }
+    }
+}
+
+/// A choice for this job alone leaves the document's settings as they are, also those the job has to set aside for it.
+#[test]
+fn choices_of_one_job_are_not_stored() {
+    let mut app = kit::app(4, false);
+    let settings = json!({"sequence": "odd", "printBlankPages": false, "guides": {"rulers": true, "baselineGrid": false}});
+    app.run("document.outputSettings", json!({"kind": "print", "settings": settings})).unwrap();
+    crate::dialogs::open_print(&mut app);
+    save(&mut app).unwrap();
+    let before = stored(&mut app);
+    assert_eq!(before["sequence"], "odd");
+    for (field, value) in [
+        ("parentPages", json!(true)),
+        ("parentPages", json!(["A-Parent"])),
+        ("range", json!("current")),
+        ("separateSizes", json!(true)),
+        ("printer", json!("Office")),
+        ("media", json!("A4")),
+    ] {
+        for print in [false, true] {
+            crate::dialogs::open_print(&mut app);
+            set(&mut app, field, value.clone());
+            let params = super::job_params(&app, app.ui.dialog.as_ref().unwrap());
+            assert_eq!(params["sequence"], if field == "parentPages" { "all" } else { "odd" }, "parent pages print all of them");
+            if print {
+                finish(&mut app, Ok(sent(&json!({})))).unwrap()
+            } else {
+                save(&mut app).unwrap()
+            };
+            assert_eq!(stored(&mut app), before, "{field} {value}, print {print}");
+        }
+    }
+}
+
+/// Whatever a dimmed row holds, the job is the same: the Summary, which names every setting in effect, and the sheets.
+#[test]
+fn a_dimmed_row_never_changes_the_job() {
+    use craft_ui::patterns::form_dialogs::{ParamKind, open_fields};
+    let mut app = kit::app(2, false);
+    app.run("swatch.create", json!({"name": "Gold", "spot": true, "color": {"c": 0, "m": 20, "y": 80, "k": 10}})).unwrap();
+    app.run("frame.create", json!({"rect": [50, 50, 90, 90]})).unwrap();
+    app.run("object.fill", json!({"swatch": "Gold"})).unwrap();
+    let job = |app: &mut DesignApp, d: &crate::dialogs::Dialog| {
+        let params = super::job_params(app, d);
+        let [summary, mut layout] = ["file.printSummary", "file.printLayout"].map(|id| app.session.execute(id, &params).map_err(|e| e.to_string()));
+        // `position` says there that it has no effect.
+        if let Ok(layout) = &mut layout {
+            layout["warnings"] = Value::Null;
+        }
+        (summary.map(|summary| summary["groups"].clone()), layout)
+    };
+    let mut dimmed = std::collections::BTreeSet::new();
+    for given in [
+        json!({}),
+        json!({"colorMode": "gray"}),
+        json!({"colorMode": "rgb"}),
+        json!({"colorMode": "cmyk"}),
+        json!({"colorMode": "cmyk", "simulateOverprint": true}),
+        json!({"colorMode": "separations"}),
+        json!({"colorMode": "separations", "separationsOutput": "proof"}),
+        json!({"colorHandling": "printer"}),
+        json!({"parentPages": true}),
+        json!({"spreads": true}),
+        json!({"scaling": "exact"}),
+        json!({"tile": "auto", "scaling": "exact", "paperSize": "paper:a5"}),
+        json!({"thumbnails": true}),
+    ] {
+        let d = super::draft(&mut app, given.clone());
+        let before = job(&mut app, &d);
+        assert!(before.0.is_ok() && before.1.is_ok(), "{given}: {before:?}");
+        for section in super::PRINT_SECTIONS {
+            let is_dimmed = |app: &mut DesignApp, d: &crate::dialogs::Dialog, key: &str| {
+                let rows = (section.rows)(app, d);
+                let mut fields = super::host::fields_of(d);
+                open_fields(&rows, &mut fields);
+                rows.iter().any(|row| row.key == key && !row.enabled(&fields))
+            };
+            for row in (section.rows)(&mut app, &d) {
+                let values = match &row.kind {
+                    ParamKind::Bool { .. } => vec![json!(true), json!(false)],
+                    ParamKind::Choice { options, .. } | ParamKind::Radio { options, .. } => options.iter().map(|(id, _)| json!(id)).collect(),
+                    ParamKind::Number { min, max, .. } => vec![json!(min), json!(max)],
+                    ParamKind::Text { .. } => vec![json!("2")],
+                    _ => continue,
+                };
+                for value in values {
+                    let mut other = d.clone();
+                    other.fields.insert(row.key.clone(), value.clone());
+                    if is_dimmed(&mut app, &other, &row.key) {
+                        assert_eq!(job(&mut app, &other), before, "{given}: `{}` is dimmed at {value}", row.key);
+                        dimmed.insert(row.key.clone());
+                    }
+                }
+            }
+        }
+    }
+    for key in
+        ["allSpotsToProcess", "flip", "negative", "plateResolution", "screening", "simulateOverprint", "sequence", "position", "printBlankPages"]
+    {
+        assert!(dimmed.contains(key), "`{key}` was dimmed somewhere: {dimmed:?}");
     }
 }
 
@@ -1419,8 +1533,8 @@ fn a_refused_setting_gives_way_to_every_control_of_its_group() {
         settings[key] = lost.clone();
         store_unchecked(&mut app, &settings);
         crate::dialogs::open_print(&mut app);
-        let status = app.ui.dialog.as_ref().unwrap().s("status");
-        assert!(status.contains(key), "{key} is named: {status}");
+        let said = app.ui.dialog.as_ref().unwrap().s(NOTICE);
+        assert!(said.contains(key), "{key} is named: {said}");
         set(&mut app, "copies", json!(5));
         save(&mut app).unwrap();
         let kept = stored(&mut app);
@@ -1608,10 +1722,9 @@ fn save_writes_the_groups_that_changed_and_no_others() {
                 let app = h.state_mut();
                 store_unchecked(app, &settings);
                 crate::dialogs::open_print(app);
-                // What Save writes: the guides are those the canvas shows.
                 let of_group = |app: &DesignApp| {
                     let d = app.ui.dialog.as_ref().unwrap();
-                    let params = to_store(d, &super::job_params(app, d));
+                    let params = to_store(d, &print_params(d));
                     group
                         .iter()
                         .filter(|key| !params[**key].is_null())

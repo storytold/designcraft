@@ -5,11 +5,11 @@
 
 use std::ops::RangeInclusive;
 
-use craft_prepress::{Process, normalize_name};
+use craft_prepress::{MAX_BANDED_PIXELS, Process, normalize_name};
 use designcraft_color::cms;
 use designcraft_doc::Document;
 use designcraft_pdf::inks::{self, InkKind};
-use designcraft_pdf::{ColorConversion, Standard};
+use designcraft_pdf::{ColorConversion, PageSheet, Standard};
 use serde_json::{Map, Value, json};
 
 use super::bool_opt;
@@ -34,6 +34,12 @@ pub const SCREEN_FREQUENCIES: RangeInclusive<f64> = 10.0..=400.0;
 
 /// The Screening menu's choices besides Default: a frequency for every ink and a `plateResolution`.
 pub const SCREEN_PRESETS: [(f64, f64); 3] = [(60.0, 600.0), (85.0, 1200.0), (150.0, 2400.0)];
+
+/// The most pixels across a page that craft-prepress separates in bands; it has no name for this limit.
+const PLATE_WIDTH: f64 = 8192.0;
+
+/// Said when no page has ink on a plate that prints.
+pub(super) const NO_INK: &str = "no page has ink on a plate that prints";
 
 /// Pixels a halftone cell needs a side for 17 grey levels.
 #[cfg(not(target_arch = "wasm32"))]
@@ -284,6 +290,34 @@ impl Separation {
         Ok(out)
     }
 
+    /// Refuses, as command `id`, a job of plates of `pages` that can't print whatever is on them: none of its `inks` prints, or
+    /// the screen of a process ink is too fine for the resolution a large page is separated at. Every page has the process
+    /// plates; which pages have a spot ink shows only once they are made.
+    pub(super) fn check_pages(&self, id: &str, inks: &[JobInk], pages: &[PageSheet]) -> Result<()> {
+        if !matches!(self.pages, Pages::Plates | Pages::Proof) {
+            return Ok(());
+        }
+        if !inks.iter().any(|ink| ink.print && ink.own_plate()) {
+            return Err(bad(id, NO_INK));
+        }
+        if self.pages == Pages::Proof {
+            return Ok(());
+        }
+        let screened = || inks.iter().filter(|ink| ink.print && ink.own_plate() && matches!(ink.kind, InkKind::Process(_)));
+        for page in pages {
+            let dpi = page_resolution([page.media.width(), page.media.height()], self.dpi);
+            screened().try_for_each(|ink| ink.check_screen(dpi)).map_err(|why| bad(id, format!("page {}: {why}. {SEPARATED_AT}", page.label)))?;
+        }
+        Ok(())
+    }
+
+    /// What a job says that prints several plates of a page on both sides of the paper.
+    pub(super) fn plates_on_both_sides(&self, inks: &[JobInk], two_sided: bool) -> Option<&'static str> {
+        let several = self.pages == Pages::Plates && inks.iter().filter(|ink| ink.print && ink.own_plate()).count() > 1;
+        (two_sided && several)
+            .then_some("Plates are printed on both sides of the paper: turn two-sided printing off to have each on a sheet of its own")
+    }
+
     /// The ink `name` of a page that [`Self::inks`] doesn't list, with what the job sets for it.
     #[cfg(not(target_arch = "wasm32"))]
     fn unlisted(&self, doc: &Document, name: &str) -> JobInk {
@@ -330,6 +364,17 @@ impl Separation {
         let preset = SCREEN_PRESETS.into_iter().find(|&(lpi, dpi)| dpi == self.dpi && every(Some(lpi)));
         preset.map_or_else(|| "Custom".into(), |(lpi, dpi)| format!("{lpi} lpi / {dpi} dpi"))
     }
+}
+
+/// What follows the refusal of a screen that is too fine for a page.
+pub(super) const SEPARATED_AT: &str = "The page is separated at no more: choose a coarser screen";
+
+/// The resolution in dpi that a page of `size` points is separated at when `dpi` is asked for: craft-prepress lowers it for a
+/// large one.
+fn page_resolution([width, height]: [f64; 2], dpi: f64) -> f64 {
+    let (width, height) = (width.max(1.0), height.max(1.0));
+    let by_area = (f64::from(MAX_BANDED_PIXELS) * 0.999 / (width * height)).sqrt();
+    dpi.min(72.0 * by_area.min(PLATE_WIDTH / width))
 }
 
 /// Whether `p` asks for a proof of the plates where it asks for separations.
@@ -498,7 +543,8 @@ pub(super) fn left_out(base: Option<&Map<String, Value>>, params: &Value, settin
 
 /// Makes stored settings `base` ready for the job's own keys `given` to merge over them, where the
 /// job prints in `mode`:
-/// - a stored choice that this mode refuses belongs to the mode it was stored with;
+/// - stored film settings and Simulate Overprint that this mode refuses belong to the mode they were stored with; a stored
+///   `asBitmap` stays for the command to refuse, as with Composite CMYK;
 /// - when the job gives the choice to print from plates, it replaces a stored conversion to RGB or PDF/A,
 ///   which would leave the plates without their inks.
 ///

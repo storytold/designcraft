@@ -3,7 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use designcraft_doc::Document;
 #[cfg(not(target_arch = "wasm32"))]
-use designcraft_pdf::RasterBudget;
+use designcraft_pdf::{PdfOptions, RasterBudget, mark_warnings, page_sheets};
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
@@ -156,6 +156,15 @@ pub(super) fn print_within(
     warnings.of_settings(separation::left_out(base.as_ref(), p, &separation));
     warnings.of_settings(jobs.mixed.then(|| sheet_keys.sizes_differ()));
     warnings.of_settings(sheet_keys.warnings());
+    warnings.of_settings(sheet_keys.standard_lost(opts.standard).filter(|_| !colors.standard_lost()));
+    warnings.of_settings(separation.plates_on_both_sides(&inks, two_sided));
+    let mut pages = Vec::new();
+    for (_, part) in &parts {
+        let of_part = PdfOptions { pages: part.clone(), ..opts.clone() };
+        pages.extend(page_sheets(d, &of_part).map_err(|e| bad("file.print", e.to_string()))?);
+    }
+    separation.check_pages("file.print", &inks, &pages)?;
+    warnings.of_settings(mark_warnings(&opts, &pages));
     // Every job's PDF first, so a failing one sends nothing.
     let mut ready = Vec::new();
     let mut replaced = 0;
@@ -211,7 +220,7 @@ pub(super) fn print_within(
         ready.push((pdf.bytes, job));
     }
     if ready.is_empty() && matches!(separation.pages, Pages::Plates | Pages::Proof) {
-        return Err(bad("file.print", "no page has ink on a plate that prints"));
+        return Err(bad("file.print", separation::NO_INK));
     }
     let mut submissions = Vec::new();
     if !dry {

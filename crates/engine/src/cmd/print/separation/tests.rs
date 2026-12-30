@@ -5,13 +5,14 @@ use craft_prepress::{Alternate, Ink, InkSet, Spot};
 use designcraft_color::swatch::{ColorType, Swatch, SwatchValue};
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::{Document, OutputKind};
+use designcraft_pdf::page_sheets;
 use serde_json::{Value, json};
 
 use super::super::run::{print_with, print_within};
 use super::plates::PagePlates;
-use super::{Film, Separation};
+use super::{Film, Separation, page_resolution};
 use crate::Session;
-use crate::cmd::export::effective_params;
+use crate::cmd::export::{effective_params, options_for};
 
 /// Page size in points.
 const PAGE: (f64, f64) = (180.0, 120.0);
@@ -43,7 +44,12 @@ const PAPER: (f64, f64) = (150.0, 60.0);
 
 /// Cyan, black, Gold and a magenta tint, each on a square of its own around its point; no yellow.
 fn four_inks() -> Session {
-    let mut s = session(1);
+    four_inks_and(0)
+}
+
+/// [`four_inks`] with `more` empty pages after it.
+fn four_inks_and(more: usize) -> Session {
+    let mut s = session(1 + more);
     swatch(&mut s, "C", [100, 0, 0, 0], false);
     swatch(&mut s, "K", [0, 0, 0, 100], false);
     swatch(&mut s, "M40", [0, 40, 0, 0], false);
@@ -299,6 +305,96 @@ fn values_of_inks_without_a_plate_have_no_effect() {
     assert_eq!(lines["screening"], "Default");
     let page = s.execute("file.print", &missing).unwrap()["separations"]["pages"][0].clone();
     assert_eq!((&page["skippedBlank"], &page["blank"]), (&json!(1), &json!(["Yellow"])));
+}
+
+/// The refusals of a job by the commands that lay it out, sum it up and print it.
+fn refused_by_all(s: &mut Session, params: &Value) -> Vec<String> {
+    let mut said: Vec<String> =
+        ["file.printLayout", "file.printSummary"].map(|id| s.execute(id, params).expect_err(id).to_string()).into_iter().collect();
+    said.push(refusal(s, params.clone()));
+    said
+}
+
+/// The Summary says when the job converts all spot inks or keeps them, wherever that changes what prints.
+#[test]
+fn the_summary_names_all_spots_to_process_where_it_counts() {
+    let mut s = four_inks();
+    for (mode, counts) in [
+        (json!({}), true),
+        (json!({"colorMode": "gray"}), true),
+        (json!({"colorMode": "rgb"}), true),
+        (json!({"colorMode": "cmyk"}), false),
+        (json!({"colorMode": "cmyk", "simulateOverprint": true, "plateResolution": 150}), true),
+        (json!({"colorMode": "separations"}), true),
+    ] {
+        assert!(!summary(&mut s, &mode).contains_key("allSpotsToProcess"), "{mode}: the document's setting is its own");
+        for (on, says) in [(true, "On"), (false, "Off")] {
+            let mut job = mode.clone();
+            job["allSpotsToProcess"] = json!(on);
+            assert_eq!(summary(&mut s, &job).get("allSpotsToProcess").map(String::as_str), counts.then_some(says), "{job}");
+        }
+    }
+    let mut size = |on: bool| printed(&mut s, json!({"allSpotsToProcess": on})).0.len();
+    assert_ne!(size(true), size(false), "Leave Unchanged keeps the spot ink or not");
+}
+
+/// A job that can't print whatever is on its pages is refused before they are made, by every command in the same words.
+#[test]
+fn plates_that_cannot_print_are_refused_in_advance() {
+    let mut s = four_inks();
+    let off = |proof: &str| {
+        let inks: Vec<Value> = ["Cyan", "Magenta", "Yellow", "Black", "Gold"].map(|ink| json!({"ink": ink, "print": false})).into();
+        json!({"colorMode": "separations", "separationsOutput": proof, "inks": inks})
+    };
+    for output in ["plates", "proof"] {
+        assert!(refused_by_all(&mut s, &off(output)).iter().all(|why| why.contains("no page has ink on a plate that prints")), "{output}");
+    }
+    // Page 2 is too wide for the resolution asked for.
+    let mut s = four_inks_and(1);
+    s.edit(|d, _| {
+        let page = &mut std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0];
+        (page.width, page.height) = (2200.0, 60.0);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    let screened = |ink: &str| json!({"colorMode": "separations", "inks": [{"ink": ink, "frequency": 200}]});
+    let said = refused_by_all(&mut s, &screened("Black"));
+    assert!(said.iter().all(|why| why.contains("page 2: `inks.frequency` of Black") && why.contains("coarser screen")), "{said:?}");
+    // Gold isn't on that page, so its screen is no reason.
+    let mut job = screened("Gold");
+    job["marks"] = json!({"colorBars": true});
+    let result = printed(&mut s, job.clone()).1;
+    let reached = result["separations"]["pages"][1]["dpi"].as_f64().unwrap();
+    let sheets = page_sheets(&s.doc().unwrap().doc, &options_for("file.print", &job, 2).unwrap()).unwrap();
+    let media = sheets[1].media;
+    let foreseen = page_resolution([media.width(), media.height()], 600.0);
+    assert!(foreseen < 400.0 && (foreseen - reached).abs() < 0.1, "{foreseen} and {reached} dpi: as craft-prepress lowers it");
+}
+
+/// Plates of one page on both sides of a sheet are no film: the job, its layout and its summary say so.
+#[test]
+fn two_sided_plates_are_warned_of() {
+    let mut s = four_inks();
+    let black: Vec<Value> = ["Cyan", "Magenta", "Yellow", "Gold"].map(|ink| json!({"ink": ink, "print": false})).into();
+    for (given, says) in [
+        (json!({"duplex": "longEdge"}), true),
+        (json!({"duplex": "shortEdge", "paper": {"size": "a4"}}), true),
+        (json!({"duplex": "off"}), false),
+        (json!({"duplex": "longEdge", "separationsOutput": "proof"}), false),
+        (json!({"duplex": "longEdge", "inks": black}), false),
+        (json!({"duplex": "longEdge", "colorMode": "rgb"}), false),
+    ] {
+        let mut job = given.clone();
+        if job["colorMode"].is_null() {
+            job["colorMode"] = json!("separations");
+        }
+        job["plateResolution"] = json!(150);
+        let result = printed(&mut s, job.clone()).1;
+        for result in [&s.execute("file.printLayout", &job).unwrap(), &s.execute("file.printSummary", &job).unwrap(), &result] {
+            assert_eq!(mentions(result, "both sides of the paper"), says, "{given}: {result}");
+        }
+        assert_eq!(result["settingWarnings"].to_string().contains("both sides of the paper"), says, "{given}");
+    }
 }
 
 /// With ink on every plate, the Summary's sheets are the ones that print.

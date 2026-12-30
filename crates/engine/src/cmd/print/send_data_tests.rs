@@ -541,6 +541,23 @@ fn warnings_of_the_settings_are_told_from_the_others() {
         assert!(!repeated.is_empty() && found.is_empty(), "{params}: {repeated:?}, {found:?}");
     }
     assert_eq!(warned(&mut s, &json!({})), (Vec::new(), Vec::new()));
+    for (params, text) in [
+        (json!({"standard": "x4", "paper": {"size": "a4"}}), "don't keep the PDF standard"),
+        (json!({"marks": {"colorBars": true, "registration": true}}), "Color bars are shortened"),
+        (
+            json!({"paper": {"size": "custom", "width": 100, "height": 100}, "scaling": "exact", "tile": {"mode": "auto"}, "duplex": "longEdge"}),
+            "both sides of the paper",
+        ),
+    ] {
+        let (repeated, found) = warned(&mut s, &params);
+        let count = |warnings: &[String]| warnings.iter().filter(|w| w.contains(text)).count();
+        assert_eq!((count(&repeated), count(&found)), (1, 0), "{params}: {repeated:?}, {found:?}");
+        let summary = s.execute("file.printSummary", &params).unwrap();
+        assert_eq!(count(&serde_json::from_value::<Vec<String>>(summary["warnings"].clone()).unwrap()), 1, "{params}: {summary}");
+    }
+    // Said once: the pictures of the pages lose it before the paper does.
+    let (repeated, _) = warned(&mut s, &json!({"standard": "x4", "paper": {"size": "a4"}, "asBitmap": true, "bitmapResolution": 72}));
+    assert_eq!(repeated.iter().filter(|w| w.contains("keep the PDF standard")).count(), 1, "{repeated:?}");
 
     let frame = place_red(&mut s, 60);
     s.execute("object.dropShadow", &json!({"ids": [frame], "on": true, "distance": 4, "size": 3})).unwrap();

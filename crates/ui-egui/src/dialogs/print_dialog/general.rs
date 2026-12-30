@@ -84,10 +84,20 @@ fn current_page(d: &Dialog) -> Option<usize> {
     d.fields.get(CURRENT_PAGE).and_then(Value::as_u64).and_then(|page| usize::try_from(page).ok())
 }
 
-/// Settles what the job's `params` can't say from the draft alone. When the box asks for guides, they are the ones the canvas
-/// shows, which the engine doesn't know. A job per page size is asked for only while its check box is there.
+/// Settles what the job's `params` can't say from the draft alone, or what this job does whatever the settings say, which
+/// stay as they are. Parent pages print in their own order. When the box asks for guides, they are the ones the canvas shows,
+/// which the engine doesn't know; plates have none, and every page prints on them. A job per page size is asked for only while
+/// its check box is there.
 pub(super) fn settle_params(app: &DesignApp, d: &Dialog, params: &mut Value) {
-    if d.b("guidesOn") {
+    if prints_parents(d) {
+        params["sequence"] = json!("all");
+    }
+    if separates(d) {
+        if let Some(params) = params.as_object_mut() {
+            params.remove("guides");
+            params.remove("printBlankPages");
+        }
+    } else if d.b("guidesOn") {
         let shown = app.ui.shown_guides();
         params["guides"] = json!({"rulers": shown.rulers, "baselineGrid": shown.baseline_grid});
     }
@@ -429,8 +439,11 @@ fn seed(d: &mut Dialog, p: &Value) {
     if let Some(guides) = p.get("guides").filter(|v| !v.is_null()) {
         let on = |key: &str| guides == &json!(true) || guides.get(key) == Some(&json!(true));
         let kinds = json!({"rulers": on("rulers"), "baselineGrid": on("baselineGrid")});
-        d.fields.insert("guidesOn".into(), json!(on("rulers") || on("baselineGrid")));
-        d.fields.insert(GUIDES.into(), kinds);
+        let any = on("rulers") || on("baselineGrid");
+        d.fields.insert("guidesOn".into(), json!(any));
+        if any {
+            d.fields.insert(GUIDES.into(), kinds);
+        }
     }
     // The command prints one copy for 0, which the field would refuse.
     if p["copies"].as_f64() == Some(0.0) {
@@ -468,7 +481,7 @@ fn params(d: &Dialog, p: &mut Value) {
     if d.b("separateSizes") {
         p["separateSizes"] = json!(true);
     }
-    p["sequence"] = if spreads || prints_parents(d) { json!("all") } else { print_choice(d, "sequence", json!("all")) };
+    p["sequence"] = if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) };
     p["reverseOrder"] = json!(d.b("reverseOrder"));
     p["spreads"] = json!(spreads);
     for (key, default) in [("printBlankPages", json!(true)), ("layers", json!("visiblePrintable")), ("nonPrinting", json!(false))] {
@@ -478,7 +491,7 @@ fn params(d: &Dialog, p: &mut Value) {
         }
     }
     if d.b("guidesOn") {
-        p["guides"] = d.fields.get(GUIDES).cloned().unwrap_or_else(|| json!({"rulers": false, "baselineGrid": false}));
+        p["guides"] = d.fields.get(GUIDES).cloned().unwrap_or_else(|| json!({"rulers": true, "baselineGrid": true}));
     }
 }
 

@@ -219,10 +219,10 @@ impl Sheets<'_> {
         let [width, height] = laid.plan.sheets.first().map(|sheet| sheet.size).unwrap_or_default();
         let bytes = std::mem::take(&mut pdf.bytes);
         pdf.bytes = designcraft_pdf::sheets::export_sheets(bytes, &laid.boxes, &laid.plan, &job.title).map_err(|e| bad(self.id, e.to_string()))?;
-        pdf.warnings.extend(laid.plan.warnings);
-        if opts.standard != designcraft_pdf::Standard::None {
-            pdf.warnings.push("Paper, scale and tiling: the printed pages don't keep the PDF standard".to_owned());
+        if laid.plan.warnings.iter().any(|warning| warning == TILES_ON_BOTH_SIDES) {
+            pdf.of_settings.push(TILES_ON_BOTH_SIDES.to_owned());
         }
+        pdf.warnings.extend(laid.plan.warnings);
         if !stock.told
             && let Some(name) = &stock.name
         {

@@ -30,8 +30,7 @@ impl ColorPlan {
     /// `doc` with the inks this job prints. A composite device has no spot plates: spots print as
     /// process colour in Composite CMYK, except where the pages are made from their plates.
     pub(crate) fn document(&self, doc: &Arc<Document>) -> Arc<Document> {
-        let composite = self.mode == ColorMode::Cmyk && !self.from_plates;
-        with_all_spots(doc, composite || self.all_spots(doc))
+        with_all_spots(doc, self.composite_cmyk() || self.all_spots(doc))
     }
 
     /// The job's PDF of `doc` for params `p` ([`Self::apply`]'s). Guides have no plate to print on.

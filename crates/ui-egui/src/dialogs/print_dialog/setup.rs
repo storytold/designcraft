@@ -250,7 +250,7 @@ fn scale_rows(d: &Dialog, lang: &str) -> Vec<Param> {
         Param::new(key, text(label), kind).unit_label("%").under_option("exact").enabled_when("scaling", "exact")
     };
     vec![
-        Param::new("scaling", text("Scaling:"), ParamKind::radio(scalings, None)).on_change(scaling_changed),
+        Param::new("scaling", text("Scaling:"), ParamKind::radio(scalings, Some("shrinkToFit".to_owned()))).on_change(scaling_changed),
         percent("scaleWidth", "Width:").on_change(width_changed),
         percent("scaleHeight", "Height:").on_change(height_changed),
         Param::new("constrain", text("Constrain Proportions"), ParamKind::bool(true))

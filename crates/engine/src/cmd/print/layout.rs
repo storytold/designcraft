@@ -137,7 +137,13 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
     let jobs = selection::visible_jobs(doc, &s.cache, p, &opts, &order)?;
     // The browser prints nothing, so there `file.print` doesn't come this far.
     #[cfg(not(target_arch = "wasm32"))]
-    separation.inks("file.print", &colors.document(doc))?;
+    let on_both_sides = {
+        let inks = separation.inks("file.print", &colors.document(doc))?;
+        separation.check_pages("file.print", &inks, &job_sheets(doc, &opts, &jobs.list)?)?;
+        separation.plates_on_both_sides(&inks, groups::two_sided(&job))
+    };
+    #[cfg(target_arch = "wasm32")]
+    let on_both_sides = None::<&str>;
     let mut out = match sheets {
         Some(sheets) => {
             let mut laid = Vec::new();
@@ -150,11 +156,12 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
         }
         None => {
             let shrink = matches!(job.scaling, craft_print::Scaling::ShrinkToFit);
-            fitted_by_printer(doc, p, &job_sheets(doc, &opts, jobs.list)?, printers_own.as_ref(), shrink, film)?
+            fitted_by_printer(doc, p, &job_sheets(doc, &opts, &jobs.list)?, printers_own.as_ref(), shrink, film)?
         }
     };
     if let Some(warnings) = out["warnings"].as_array_mut() {
         warnings.extend(keys.warnings().into_iter().map(Value::from));
+        warnings.extend(on_both_sides.map(Value::from));
     }
     out["outputMode"] = json!(output_mode(&colors));
     out["flip"] = json!({"horizontal": film.horizontal, "vertical": film.vertical});
@@ -328,10 +335,10 @@ fn percents(scales: impl Iterator<Item = f64>) -> Value {
 }
 
 /// The sheets of `jobs`, in the order they print.
-fn job_sheets(doc: &Document, opts: &PdfOptions, jobs: JobList) -> Result<Vec<PageSheet>> {
+fn job_sheets(doc: &Document, opts: &PdfOptions, jobs: &JobList) -> Result<Vec<PageSheet>> {
     let mut sheets = Vec::new();
     for (_, pages) in jobs {
-        let opts = PdfOptions { pages, ..opts.clone() };
+        let opts = PdfOptions { pages: pages.clone(), ..opts.clone() };
         sheets.extend(page_sheets(doc, &opts).map_err(|e| bad(ID, e.to_string()))?);
     }
     Ok(sheets)

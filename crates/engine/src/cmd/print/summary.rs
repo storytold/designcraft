@@ -139,6 +139,12 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
     let largest_group = checked.per_job.and_then(|_| parts().map(|(_, pages)| pages.map_or(doc.page_count(), |pages| pages.len())).max());
     let ink_doc = color::with_all_spots(doc, colors.all_spots(doc));
     let inks = &checked.separation.inks("file.print", &ink_doc)?;
+    let mut sheets = Vec::new();
+    for (_, pages) in &jobs.list {
+        let sheet_opts = PdfOptions { pages: pages.clone(), ..opts.clone() };
+        sheets.extend(page_sheets(doc, &sheet_opts).unwrap_or_default());
+    }
+    checked.separation.check_pages("file.print", inks, &sheets)?;
     let mut laid = None;
     if let Some(on_paper) = on_paper {
         let (mut count, mut warnings) = (0, Vec::new());
@@ -146,10 +152,6 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
             let opts = PdfOptions { pages, ..opts.clone() };
             let exported = page_sheets(doc, &opts).map_or(0, |pages| pages.len());
             let printed = checked.separation.most_plates(inks, exported);
-            // No plate prints: no sheet either, as `file.print` finds.
-            if printed.as_ref().is_some_and(Vec::is_empty) {
-                continue;
-            }
             let plan = on_paper.lay_out(doc, &opts, checked.separation.film, printed.as_deref())?.plan;
             count += plan.sheets.len();
             warnings.extend(plan.warnings);
@@ -160,11 +162,6 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
     }
     if let Some((None, warnings)) = &mut laid {
         warnings.push(COUNT_UNKNOWN.to_owned());
-    }
-    let mut sheets = Vec::new();
-    for (_, pages) in &jobs.list {
-        let sheet_opts = PdfOptions { pages: pages.clone(), ..opts.clone() };
-        sheets.extend(page_sheets(doc, &sheet_opts).unwrap_or_default());
     }
     let flatten = flatten.as_ref();
     let cx = SummaryCx {
@@ -380,6 +377,7 @@ fn lines_separation(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
             lines.push(Line::new("screening", "Screening", separation.screening(inks)));
         }
     }
+    lines.extend(cx.colors.own_all_spots().map(|on| Line::on_off("allSpotsToProcess", "Convert All Spots to Process", on)));
     if separation.pages == Pages::Plates || separation.mode == ColorMode::Gray {
         lines.push(Line::new("flip", "Flip", separation.film.flip_label()));
         lines.push(Line::on_off("negative", "Negative", separation.film.negative));
@@ -482,6 +480,8 @@ fn job_warnings(cx: &SummaryCx<'_>) -> Vec<&'static str> {
     // Already read without a refusal when the jobs were made.
     out.extend(selection::plate_warnings(cx.params, cx.opts).unwrap_or_default());
     out.extend(cx.checked.separation.placed_spots_stay(&color::with_all_spots(cx.doc, cx.colors.all_spots(cx.doc))));
+    out.extend(cx.keys.standard_lost(cx.opts.standard).filter(|_| !cx.colors.standard_lost()));
+    out.extend(cx.checked.separation.plates_on_both_sides(cx.inks, groups::two_sided(cx.job)));
     let without = |bleed: &[f64; 4]| bleed.iter().all(|side| *side <= 0.0);
     if cx.opts.marks.any() && without(&cx.doc.settings.bleed) && without(&cx.opts.bleed_amounts(cx.doc)) {
         out.push("Marks are on but the document has no bleed set");
