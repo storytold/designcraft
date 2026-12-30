@@ -487,12 +487,12 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
     for name in toc.entries.iter().flat_map(|e| [e.page_number_style.as_deref(), e.separator_style.as_deref()]).flatten() {
         char_style_exists(d, name, "toc.generate")?;
     }
-    let count = write_table(d, toc, found)?;
+    let mut count = write_table(d, toc, found)?;
     // Numbered lines of the table count in a list shared with the headings, which moves their numbers on.
     let numbers_lines = |d: &Document| d.story(toc.story).is_some_and(|st| st.paras.iter().any(|f| is_numbered(d, f)));
     if !in_book && numbers_lines(d) {
         let renumbered = headings(d);
-        write_table(d, toc, renumbered)?;
+        count = write_table(d, toc, renumbered)?;
     }
     Ok(count)
 }
