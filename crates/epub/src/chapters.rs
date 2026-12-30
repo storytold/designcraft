@@ -117,18 +117,23 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block], chapter_ids: &BTreeSe
         for (pi, r) in ranges.iter().enumerate() {
             let Some(pf) = st.paras.get(pi) else { continue };
             let (tag, _) = export_mapping(&doc.styles, &pf.style, false, &pc);
-            let level = heading_level(tag)
-                .filter(|l| *l <= 3)
-                .or_else(|| (!chapter_ids.is_empty() && chapter_ids.contains(&format!("s{k}-p{pi}"))).then_some(1));
+            let chapter_start = !chapter_ids.is_empty() && chapter_ids.contains(&format!("s{k}-p{pi}"));
+            let level = heading_level(tag).filter(|l| *l <= 3).or(chapter_start.then_some(1));
             let number = labels.next(pi, r, first || level.is_some(), &|| &starts);
             if !first && level.is_none() {
                 continue;
             }
             let text = xrefs.visible_text(&targets, &spans, r.clone(), &|| &starts, &mut left);
-            if label(&text).is_empty() {
+            // A split chapter can have only a generated label (for example, a numbered
+            // paragraph with its entire title hidden by a condition). Keep the heading-only
+            // and first-paragraph fallback rules for other paragraphs.
+            if !chapter_start && label(&text).is_empty() {
                 continue;
             }
             let text = label(&(number.unwrap_or_default() + &text));
+            if chapter_start && text.is_empty() {
+                continue;
+            }
             if first {
                 firsts.push((format!("s{k}"), text.clone(), 1));
                 first = false;

@@ -397,6 +397,59 @@ fn chapter_navigation_follows_the_selected_split_style_without_heading_tags() {
     assert!(!html.contains("id=\"s0-p0\"") && html.contains("Three"));
 }
 
+/// A condition can hide the title of a numbered chapter, leaving only its generated number.
+#[test]
+fn numbered_chapter_start_with_hidden_title_stays_in_navigation() {
+    use designcraft_doc::{Condition, ExportTag, ListType, ParaAttrs, ParagraphStyle};
+    let mut d = Document::new(&NewDocument::default());
+    d.conditions.push(Condition { name: "Secret".into(), color: [0, 0, 0], visible: false });
+    d.styles_mut().paragraph.push(ParagraphStyle {
+        name: "Chapter".into(),
+        based_on: None,
+        next_style: None,
+        para: ParaAttrs { list_type: Some(ListType::Numbers), number_expression: Some("Chapter ^#^t".into()), ..Default::default() },
+        chars: CharAttrs::default(),
+        shortcut: String::new(),
+    });
+    d.styles_mut().export_tags.insert("p:Chapter".into(), ExportTag { tag: "p".into(), ..Default::default() });
+    let lid = d.default_layer();
+    let (_, sid) = d
+        .add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(36.0, 36.0, 300.0, 300.0),
+            lid,
+            "Preface\nHidden title\nBody\nVisible title\nText",
+            ParaFormat::default(),
+        )
+        .unwrap();
+    let st = d.story_mut(sid).unwrap();
+    for i in [1, 3] {
+        st.paras[i].style = "Chapter".into();
+    }
+    let hidden = st.text.find("Hidden title").unwrap();
+    st.format_chars(hidden..hidden + "Hidden title".len(), |f| f.over = CharAttrs { conditions: Some(vec!["Secret".into()]), ..Default::default() });
+    let opts = EpubOptions { split: Some(EpubSplit::Style("Chapter".into())), ..Default::default() };
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(export_epub(&d, &opts).unwrap())).unwrap();
+    let mut read = |path: &str| {
+        let mut s = String::new();
+        z.by_name(path).unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    let nav = read("OEBPS/nav.xhtml");
+    let chapter = read("OEBPS/content2.xhtml");
+    assert!(chapter.contains("id=\"s0-p1\"") && chapter.contains("Chapter 1") && !chapter.contains("Hidden title"), "{chapter}");
+    assert!(nav.contains("<a href=\"content2.xhtml#s0-p1\">Chapter 1</a>"), "{nav}");
+    assert!(nav.contains("<a href=\"content3.xhtml#s0-p3\">Chapter 2 Visible title</a>") && !nav.contains("Hidden title"), "{nav}");
+
+    // Without split targets, retain the usual fallback and heading-only rules.
+    let labels = |d: &Document| {
+        chapters::toc_entries(d, &html::reading_order(d), &Default::default()).into_iter().map(|(_, label, _)| label).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&d), ["Preface"]);
+    d.styles_mut().export_tags.insert("p:Chapter".into(), ExportTag { tag: "h1".into(), ..Default::default() });
+    assert_eq!(labels(&d), ["Chapter 2 Visible title"]);
+}
+
 /// Based on export tags, a style with Split Document on starts each chapter file and an h1
 /// without it doesn't; navigation and endnote links point at the files their targets ended
 /// up in.
