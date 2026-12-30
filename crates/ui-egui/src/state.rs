@@ -503,7 +503,7 @@ pub struct UiState {
     pub hidden_panels: u8,
     /// "Don't show again" in the warning before deleting pages that contain objects.
     pub skip_delete_pages_warning: bool,
-    /// The printer chosen last in the Print dialog; empty for none yet.
+    /// The printer the Print dialog last sent a job to; empty for none yet, or the system's default queue.
     pub print_printer: String,
     /// The section of the Print dialog shown last, by its id; empty for the first.
     pub print_section: String,

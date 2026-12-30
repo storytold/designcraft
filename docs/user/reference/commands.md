@@ -855,7 +855,7 @@ How to read an entry:
 **Keep Print Settings**
 
 ```text
-{kind: print, settings?, keep?, clear?: as document.outputSettings takes them} — stores the print settings with the document as a print does: the document is modified, but there is no undo step, and undo and redo leave the settings as they are → {kind, settings: object|null}
+{kind: print, settings?, keep?, clear?: as document.outputSettings takes them} — stores the print settings with the document as a print does: the document is modified, but there is no undo step, and undo and redo leave the settings as they are, up to an undoable change of them; refused inside script.run → {kind, settings: object|null}
 ```
 
 ### `document.list`

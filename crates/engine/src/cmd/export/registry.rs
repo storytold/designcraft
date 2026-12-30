@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             output_settings
         ),
         cmd!(noundo "document.keepPrintSettings", "Keep Print Settings", [], None,
-        "{kind: print, settings?, keep?, clear?: as document.outputSettings takes them} — stores the print settings with the document as a print does: the document is modified, but there is no undo step, and undo and redo leave the settings as they are → {kind, settings: object|null}",
+        "{kind: print, settings?, keep?, clear?: as document.outputSettings takes them} — stores the print settings with the document as a print does: the document is modified, but there is no undo step, and undo and redo leave the settings as they are, up to an undoable change of them; refused inside script.run → {kind, settings: object|null}",
         has_doc, keep_print_settings),
         cmd!(query "file.pdfPresets", "PDF Presets", [], None,
         "{} → {presets: [{name, settings}]} — the built-in PDF presets in the order Export PDF lists them; file.exportPdf, file.print, book.exportPdf and file.package's pdf take a name as `preset`",
@@ -82,14 +82,22 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// `document.keepPrintSettings`.
 fn keep_print_settings(s: &mut Session, p: &Value) -> Result<Value> {
+    // A script's steps end up as one undo step on the document it started in, so a change with no step of its own has
+    // nowhere to go there.
+    if s.script_depth > 0 {
+        return Err(bad("document.keepPrintSettings", "not in a script: use document.outputSettings"));
+    }
     let OutputSettingsPlan { kind, current, new } = output_settings_plan(s, p)?;
     if kind != OutputKind::Print {
         return Err(bad("document.keepPrintSettings", "`kind`: print"));
     }
     let Some(new) = new.filter(|new| *new != current) else { return Ok(output_settings_result(kind, current)) };
-    s.set_output_settings_outside_history(kind, new.clone());
+    s.set_print_settings_outside_history(new.clone());
     Ok(output_settings_result(kind, new))
 }
+
+#[cfg(test)]
+mod keep_tests;
 
 /// What `document.outputSettings` asks for.
 struct OutputSettingsPlan {
@@ -162,7 +170,10 @@ fn output_settings(s: &mut Session, p: &Value) -> Result<Value> {
         if kind == OutputKind::Print {
             s.step_label = Some("Print Settings");
         }
+        // An undoable change of the print settings: a later print leaves the states before it alone.
+        let change = (kind == OutputKind::Print).then(crate::next_revision);
         s.edit(move |d, _| {
+            d.settings.output.print_change = change.unwrap_or(d.settings.output.print_change);
             d.settings.output.set(kind, stored);
             Ok(Value::Null)
         })?;

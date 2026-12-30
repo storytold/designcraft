@@ -1219,23 +1219,26 @@ impl Session {
         }
     }
 
-    /// Store `new` as the active document's output settings of `kind` without an undo step. Undo and
-    /// redo don't bring the old settings back: every snapshot that holds what the document holds now
-    /// gets `new` too. A snapshot with other settings, from before an undoable change of them, keeps
-    /// them, and so does the saved document, which is what the file has.
-    pub(crate) fn set_output_settings_outside_history(&mut self, kind: OutputKind, new: Option<OutputParams>) {
+    /// Store `new` as the active document's print settings without an undo step. Undo and redo don't
+    /// bring the old ones back: every state that follows the same undoable change of the settings as
+    /// the current one ([`designcraft_doc::DocOutput::print_change`]) gets `new` too. The states on the
+    /// other side of such a change keep theirs, as does the saved document, which is what the file has.
+    pub(crate) fn set_print_settings_outside_history(&mut self, new: Option<OutputParams>) {
+        let Some(uid) = self.active().map(|st| st.uid) else { return };
+        // A panic after this puts the history back.
+        self.guard_save_doc_history(uid);
         let Some(st) = self.active_mut() else { return };
-        let old = st.doc.settings.output.get(kind).cloned();
+        let change = st.doc.settings.output.print_change;
         // Snapshots that are one document stay one.
         let mut replaced: Vec<(Arc<Document>, Arc<Document>)> = Vec::new();
         let mut replace = |held: &mut Arc<Document>| {
-            if held.settings.output.get(kind) != old.as_ref() {
+            if held.settings.output.print_change != change {
                 return false;
             }
             let known = replaced.iter().find(|(was, _)| Arc::ptr_eq(was, held)).map(|(_, now)| now.clone());
             let now = known.unwrap_or_else(|| {
                 let mut doc = (**held).clone();
-                doc.settings.output.set(kind, new.clone());
+                doc.settings.output.set(OutputKind::Print, new.clone());
                 let now = Arc::new(doc);
                 replaced.push((held.clone(), now.clone()));
                 now

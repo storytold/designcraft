@@ -1128,6 +1128,9 @@ fn a_job_adds_no_undo_step_and_its_printer_is_remembered() {
     app.run("layout.pages.insert", json!({})).unwrap();
     app.run("layout.pages.insert", json!({})).unwrap();
     app.run("edit.undo", json!({})).unwrap();
+    // As if saved here, so that only the print can mark the document modified.
+    let st = app.session.active_mut().unwrap();
+    st.saved_doc = st.doc.clone();
     let pages = |app: &DesignApp| app.session.active().unwrap().doc.page_count();
     let before = pages(&app);
     app.ui.dialog = Some(super::draft(&mut app, json!({"printer": "Press", "copies": 3})));
@@ -1141,9 +1144,10 @@ fn a_job_adds_no_undo_step_and_its_printer_is_remembered() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(stored(&mut app), Value::Null, "undoing Done still takes its settings back");
 
-    // Picked and not printed to.
-    app.ui.dialog = Some(super::draft(&mut app, json!({"printer": "Office"})));
-    app.ui.dialog = None;
+    // Done with another printer picked prints nothing, so it isn't remembered.
+    let mut picked = super::draft(&mut app, json!({"printer": "Office"}));
+    picked.fields.insert(super::SAVE.into(), json!(true));
+    super::confirm(&mut app, picked).unwrap();
     let d = super::draft(&mut app, json!({}));
     assert_eq!(d.s("printer"), "Press");
 }
