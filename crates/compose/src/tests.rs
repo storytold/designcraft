@@ -2009,6 +2009,13 @@ fn an_inverted_wrap_needs_an_object_with_an_inside() {
             }
         }
     }
+    // Editing the boundary starts from the line too, not from a box around it.
+    let boundary_to_edit = |invert| {
+        let top = designcraft_doc::VerticalJustification::Top;
+        let (d, _) = doc_around_shape(diagonal.clone(), false, top, |w| (w.mode, w.invert) = (WrapMode::Contour, invert));
+        wrap_edit_path(&d, d.spreads[0].items.last().unwrap(), Affine::IDENTITY, false)
+    };
+    assert_eq!(boundary_to_edit(true), boundary_to_edit(false));
 }
 
 /// #5102: an open line in an inverted compound path, or in a boundary of the object's own, neither

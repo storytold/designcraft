@@ -1162,7 +1162,7 @@ fn graphic_wrap_in_frame(g: &designcraft_doc::Graphic) -> std::borrow::Cow<'_, d
 /// outline. `parent` maps `it`'s parent space to the spread, as for [`wrap_outline`].
 pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) -> Option<designcraft_geom::PathData> {
     use designcraft_geom::{PathData, SubPath};
-    let wrap = it.wrap_of(content);
+    let wrap = if content { std::borrow::Cow::Borrowed(it.wrap_of(true)) } else { own_wrap(it) };
     if wrap.mode == WrapMode::None {
         return None;
     }
@@ -1180,8 +1180,8 @@ pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) 
     } else {
         (it.path.transformed(xf).bounds(), xf.inverse())
     };
-    let outset = if content { 0.0 } else { wrap_stroke_outset(it, &own_wrap(it)) };
-    let rings = wrap_boundary_rings(doc, it, wrap, b, outset, || Some(contour_path(doc, it, wrap)), xf);
+    let outset = if content { 0.0 } else { wrap_stroke_outset(it, &wrap) };
+    let rings = wrap_boundary_rings(doc, it, &wrap, b, outset, || Some(contour_path(doc, it, &wrap)), xf);
     let subpaths: Vec<SubPath> = rings
         .into_iter()
         .filter_map(|r| {
