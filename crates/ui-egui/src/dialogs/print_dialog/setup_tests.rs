@@ -80,6 +80,22 @@ fn fit_tiles_and_thumbnails_exclude_each_other() {
     assert_eq!(params(&h)["scaling"], "exact");
 }
 
+/// What turns tiles off and the orientation back in `file.print` does it in the dialog; the two controls that stand for `tile`
+/// can't be set beside it.
+#[test]
+fn off_is_off_however_it_is_given() {
+    for off in [json!(false), json!("")] {
+        let mut h = open(1);
+        set(&mut h, "tile", off.clone());
+        set(&mut h, "orientation", off);
+        let p = params(&h);
+        assert!(p["tile"].is_null() && refusal(kit::draft(&h)).is_none(), "{p}");
+        assert_eq!((kit::draft(&h).s("tile"), kit::draft(&h).s("orientation")), ("off".to_owned(), "auto".to_owned()));
+        assert!(!kit::draft(&h).b("tiled"));
+    }
+    assert!(super::field_refusal("print", ["tiled"]).is_some() && super::field_refusal("print", ["tile"]).is_none());
+}
+
 /// The fields of a custom paper are always there: a named paper shows its size in them, dimmed, and what was typed for a custom
 /// one is kept meanwhile and not sent.
 #[test]

@@ -2272,6 +2272,8 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         (json!({"scaling": "exact", "scaleWidth": 5000}), "Width"),
         (json!({"marksCrop": true, "marksOffset": "far"}), "Offset"),
         (json!({"colorMode": "cmyk", "printerProfile": "No such profile"}), "Printer Profile"),
+        (json!({"colorMode": "separations", "thumbnails": true}), "Thumbnails"),
+        (json!({"colorMode": "separations", "asBitmap": true}), "Print as Bitmap"),
     ] {
         let mut app = kit::app(3, false);
         app.ui.dialog = Some(super::draft(&mut app, fields.clone()));
@@ -2285,7 +2287,9 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         if !name.as_ref().is_some_and(|name| name.contains(label)) {
             missed.push(format!("{fields}: {name:?} has the keyboard, not {label}: {why}"));
         }
-        assert!(says(&h, &why), "{fields}: {why}");
+        // On the screen, not only for a screen reader.
+        let shown = h.query_all_by_label_contains(&why).next().is_some() || h.query_all_by_value(&why).next().is_some();
+        assert!(shown, "{fields}: {why}");
     }
     assert!(missed.is_empty(), "{missed:#?}");
 }

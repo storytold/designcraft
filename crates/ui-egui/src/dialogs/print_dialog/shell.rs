@@ -23,7 +23,7 @@ use crate::i18n::tr;
 
 /// The size the window opens at and keeps, whatever it shows: the ink list, the widest rows, fits beside the list, and so do
 /// the rows of Setup, the longest section but for the Summary. A longer section scrolls beside the list.
-const SIZE: egui::Vec2 = egui::vec2(640.0, 740.0);
+pub(super) const SIZE: egui::Vec2 = egui::vec2(640.0, 740.0);
 
 /// The least size it can be given: the list with the preview under it. Narrower than the list and a section need, a menu
 /// takes the list's place.
@@ -64,6 +64,8 @@ pub(super) struct Done {
     pub(super) answer: Option<Answer>,
     /// The focus went to the refused row.
     pub(super) focused: bool,
+    /// The height of the window.
+    pub(super) height: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +134,7 @@ pub(super) fn show(ui: &mut Ui, shown: &Shown<'_>, fields: &mut DialogFields, mu
             }
             readable
         });
+    done.height = Some(out.response.rect.height()).filter(|height| *height > 0.0);
     done.answer = match out.picked {
         _ if out.closed.is_some() => Some(Answer::Cancel),
         Some(0) => Some(Answer::Print),
@@ -170,6 +173,12 @@ fn control_ids(rows: egui::Id, params: &[Param], values: &DialogFields, key: &st
     let form = body(rows);
     let sections = params.iter().map(|param| body(named(form, (param.key.as_str(), 0_usize))));
     let places: Vec<egui::Id> = std::iter::once(form).chain(sections).collect();
+    // Rows beside each other stand in a line, which has its place among the rows, each with its place in the line. A line of
+    // check boxes stands in one more part.
+    let lines = places.iter().flat_map(|place| {
+        (0..params.len()).flat_map(move |line| [*place, body(named(*place, ("check line", line)))].map(|place| body(named(place, line))))
+    });
+    let lines: Vec<egui::Id> = lines.flat_map(|line| (0_usize..3).map(move |at| body(named(line, at)))).collect();
     let options = places.iter().flat_map(|place| {
         params.iter().filter_map(|param| {
             let option = values.text(&param.key)?;
@@ -178,7 +187,7 @@ fn control_ids(rows: egui::Id, params: &[Param], values: &DialogFields, key: &st
             Some(body(named(body(radios.with(first_of::<Stack>())), ("under", option))))
         })
     });
-    let places: Vec<egui::Id> = places.iter().copied().chain(options).collect();
+    let places: Vec<egui::Id> = places.iter().copied().chain(options).chain(lines).collect();
     let control = |place: &egui::Id| {
         let row = named(*place, key);
         let shown = body(row);

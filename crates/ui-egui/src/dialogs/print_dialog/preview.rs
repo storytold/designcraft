@@ -131,9 +131,9 @@ impl Preview {
     }
 
     /// Shows it. The run that is seen comes last, after those that only measure.
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, lang: &str) {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, lang: &str, window: Option<f32>) {
         if let Some((_, model)) = &self.shown {
-            self.used = view::show(ui, lang, model, &self.ready, self.view);
+            self.used = view::show(ui, lang, model, &self.ready, self.view, view::height_in(window));
         }
     }
 

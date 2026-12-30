@@ -2,7 +2,7 @@
 //! for, and what Print and Done do.
 //!
 //! The draft is the app's [`Dialog`] with the id [`ID`]: the control channel sets its fields and
-//! confirms it. [`host`] shows it in craft-print's dialog. A section is one [`SectionSpec`] in
+//! confirms it. [`host`] shows it in the window [`shell`] draws. A section is one [`SectionSpec`] in
 //! [`PRINT_SECTIONS`] and one file here; a new one needs both and nothing else.
 
 use craft_ui::patterns::form_dialogs::{Param, ParamKind};
@@ -56,20 +56,22 @@ const PRINTER_CHOSEN: &str = "printerChosen";
 
 /// The draft's own notes. The control channel reads them and is refused when it sets one: see
 /// [`field_refusal`].
-const BOOKKEEPING: [&str; 4] = [DOCUMENT, PRINTER_CHOSEN, CARRIED, settings::OPENED];
+const BOOKKEEPING: [&str; 5] = [DOCUMENT, PRINTER_CHOSEN, CARRIED, REFUSED, settings::OPENED];
 
 /// Whether the draft field `key` is a note of the dialog itself, no setting.
 fn is_note(key: &str) -> bool {
     BOOKKEEPING.contains(&key)
 }
 
-/// Why the control channel can't set `fields` in the dialog `id`: one of them is a note of this dialog, or the row of a
-/// printer option where no printer has any.
+/// Why the control channel can't set `fields` in the dialog `id`: one of them is a note of this dialog, a control
+/// that stands for another field, or the row of a printer option where no printer has any.
 pub(crate) fn field_refusal(id: &str, fields: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
     fields.into_iter().filter(|_| id == ID).find_map(|field| {
         let field = field.as_ref();
         if is_note(field) {
             Some(format!("`{field}` is the dialog's own note and can't be set"))
+        } else if setup::TILE_ROWS.contains(&field) {
+            Some(format!("`{field}` can't be set: it follows `tile`"))
         } else if cfg!(not(unix)) && advanced::keyword_of(field).is_some() {
             Some(format!("`{field}` can't be set: only CUPS printers have options"))
         } else {

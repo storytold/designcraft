@@ -48,6 +48,7 @@ pub(super) const SHEETS: &str = "_sheets";
 /// sets them from it.
 const TILED: &str = "tiled";
 const TILE_MODE: &str = "tileMode";
+pub(super) const TILE_ROWS: [&str; 2] = [TILED, TILE_MODE];
 
 const CUSTOM: &str = "custom";
 /// What stands before the id of a named size, and before a key of the queue's own, in `paperSize`.
@@ -112,6 +113,12 @@ pub(super) fn settle(d: &mut Dialog) {
         d.fields.insert("paperSize".into(), json!(format!("{PRINTERS}{key}")));
     }
     d.fields.remove("media");
+    // In `file.print` these turn the setting off too.
+    for (key, off) in [("tile", "off"), ("orientation", "auto")] {
+        if d.fields.get(key).is_some_and(|value| *value == json!(false) || *value == json!("")) {
+            d.fields.insert(key.into(), json!(off));
+        }
+    }
     if d.b("thumbnails") {
         d.fields.insert("tile".into(), json!("off"));
         d.fields.insert("scaling".into(), json!("shrinkToFit"));

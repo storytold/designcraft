@@ -19,6 +19,16 @@ use crate::theme::Tokens;
 const WIDTH: u16 = 208;
 const HEIGHT: f32 = 208.0;
 
+/// The least height of the picture.
+const LEAST_HEIGHT: f32 = 90.0;
+
+/// The height of the picture in a window `window` high: what a window lower than [`shell::SIZE`](super::shell::SIZE) lacks
+/// comes off it, so the buttons and the lines under it stay in view.
+pub(super) fn height_in(window: Option<f32>) -> f32 {
+    let lacks = window.map_or(0.0, |window| (super::shell::SIZE.y - window).max(0.0));
+    (HEIGHT - lacks).max(LEAST_HEIGHT).round()
+}
+
 /// The room between the picture's frame and what it shows, and what the Paper view's sizes take beside the paper.
 const INSET: f32 = 8.0;
 const SIZES: Vec2 = vec2(46.0, 16.0);
@@ -75,13 +85,13 @@ pub(super) struct Used {
 }
 
 /// Shows `model` as `view`, with a picture for each of its pages.
-pub(super) fn show(ui: &mut Ui, lang: &str, model: &PreviewModel, pictures: &[PagePicture], view: View) -> Used {
+pub(super) fn show(ui: &mut Ui, lang: &str, model: &PreviewModel, pictures: &[PagePicture], view: View, height: f32) -> Used {
     let mut used = Used::default();
     let failed = pictures.contains(&PagePicture::Failed);
     Stack::new().width(LeastWidth::Points(WIDTH)).gap(Gap::Item).show(ui, |ui, _| {
         match view {
-            View::Text if model.message.is_none() => rows(ui, lang, model, failed),
-            _ => used = picture(ui, lang, model, pictures, view),
+            View::Text if model.message.is_none() => rows(ui, lang, model, failed, height),
+            _ => used = picture(ui, lang, model, pictures, view, height),
         }
         let views = View::ALL.map(|(view, _, name)| Entry::new(view, tr(lang, name).to_owned()));
         let picked = Segmented::new(tr(lang, "Preview view").to_owned(), Bind::given(view), &views).id_salt("print_preview_view").show(ui);
@@ -119,8 +129,8 @@ fn pager(ui: &mut Ui, lang: &str, number: usize, count: usize) -> Option<usize> 
 }
 
 /// The Text view: what the job is set to, a line for each.
-fn rows(ui: &mut Ui, lang: &str, model: &PreviewModel, failed: bool) {
-    Stack::new().fill_width().room_height(HEIGHT).show(ui, |ui, _| {
+fn rows(ui: &mut Ui, lang: &str, model: &PreviewModel, failed: bool, height: f32) {
+    Stack::new().fill_width().room_height(height).show(ui, |ui, _| {
         Stack::new().fill().gap(Gap::Item).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let failure = failed.then(|| (tr(lang, "Warning:").to_owned(), tr(lang, "The page preview could not be drawn").to_owned()));
             for (label, value) in model.rows.iter().chain(&failure) {
@@ -133,9 +143,9 @@ fn rows(ui: &mut Ui, lang: &str, model: &PreviewModel, failed: bool) {
 
 /// The picture of the Standard or the Paper view. A click on it shows the next view, as the buttons under it do from the
 /// keyboard.
-fn picture(ui: &mut Ui, lang: &str, model: &PreviewModel, pictures: &[PagePicture], view: View) -> Used {
+fn picture(ui: &mut Ui, lang: &str, model: &PreviewModel, pictures: &[PagePicture], view: View, height: f32) -> Used {
     let tokens = Tokens::get(ui.ctx());
-    let (_, room) = ui.allocate_space(vec2(f32::from(WIDTH), HEIGHT));
+    let (_, room) = ui.allocate_space(vec2(f32::from(WIDTH), height));
     // The run that measures the dialog has the picture at another place: only the one that is shown takes the click.
     if craft_ui::runtime::measure::active(ui.ctx()) {
         return Used::default();

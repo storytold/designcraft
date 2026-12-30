@@ -364,7 +364,6 @@ mod tests {
         }
     }
 
-    /// Rows that don't compress stop at the limit while they arrive; a dropped raster gives its room back, a page keeps it.
     /// A stamp is turned over with its raster, dark on a positive and white on a negative.
     #[test]
     fn a_stamp_turns_over_with_its_page() {
@@ -386,6 +385,7 @@ mod tests {
         }
     }
 
+    /// Rows that don't compress stop at the limit while they arrive; a dropped raster gives its room back, a page keeps it.
     #[test]
     fn a_budget_stops_the_rows_that_would_pass_it() {
         // The high bytes of a linear congruential generator: nothing for the compressor to find.

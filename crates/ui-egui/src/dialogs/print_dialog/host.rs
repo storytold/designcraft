@@ -30,8 +30,10 @@ pub(crate) struct Runtime {
     pub(in crate::dialogs) spooler: Spooler,
     /// The [`NOTICE`] said last.
     noticed: String,
-    /// Print or Done was refused: the row at fault takes the keyboard focus.
-    focus_refused: bool,
+    /// Print or Done was refused: the row at fault takes the keyboard focus, in the first of so many passes that has it.
+    focus_refused: u8,
+    /// The height of the window in the last pass.
+    height: Option<f32>,
 }
 
 impl Runtime {
@@ -46,9 +48,13 @@ impl Runtime {
         }
         self.preview = Preview::default();
         self.noticed.clear();
-        self.focus_refused = false;
+        self.focus_refused = 0;
+        self.height = None;
     }
 }
+
+/// The passes in which a refused row is looked for: its section shows from the first, and the row is known from the second.
+const FOCUS_PASSES: u8 = 4;
 
 /// The draft's field for what the dialog has to say that is no refusal, in the interface language. An edit takes it away.
 pub(super) const NOTICE: &str = "notice";
@@ -159,10 +165,12 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     if host.opening != Some(opening) {
         host.opening = Some(opening);
         host.preview = Preview::default();
-        host.focus_refused = false;
+        host.focus_refused = 0;
     }
     let refused = refused_row(&d, &sections, current.id).filter(|_| !status.is_empty()).map(|key| (key, Label::from(status.clone())));
-    let header = header_rows(app, &d, &status, refused.is_some());
+    // A check box shows its reason only as a tooltip.
+    let says_why = |key: &str| sections.iter().flat_map(|(_, rows)| rows).any(|row| row.key == key && !matches!(row.kind, ParamKind::Bool { .. }));
+    let header = header_rows(app, &d, &status, refused.as_ref().is_some_and(|(key, _)| says_why(key)));
     host.preview.update_in(app, ctx, &mut d);
 
     let words = crate::framework_host::words(&lang);
@@ -176,10 +184,11 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         printers: &printers(&d, &lang),
         printer: d.s("printer"),
         searching: d.print_printers.list.loading(),
-        focus_refused: host.focus_refused && refused.is_some(),
+        focus_refused: host.focus_refused > 0 && refused.is_some(),
         refused,
     };
     let mut now = fields.clone();
+    let height = host.height;
     let preview = &mut host.preview;
     // The area only gives the dialog a parent: it mounts its own modal layer. Its id takes the opening, so each opening starts
     // in the middle of the main window.
@@ -193,12 +202,14 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
                 env.direction = Some(direction);
                 env.words = Some(WordsOverride::Replace(words));
             },
-            |ui| shell::show(ui, &shown, &mut now, |ui| preview.show(ui, &lang)),
+            |ui| shell::show(ui, &shown, &mut now, |ui| preview.show(ui, &lang, height)),
         )
     });
     let done = shown.inner;
-    if done.focused {
-        host.focus_refused = false;
+    host.height = done.height;
+    host.focus_refused = if done.focused { 0 } else { host.focus_refused.saturating_sub(1) };
+    if host.focus_refused > 0 {
+        ctx.request_repaint();
     }
     if done.answer == Some(Answer::Cancel) {
         app.ui.dialog = Some(d);
@@ -260,7 +271,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     if done.answer.is_some() {
         let refused = crate::dialogs::confirm(app).is_err();
         if refused && app.ui.dialog.as_ref().is_some_and(|d| d.id == ID) {
-            host.focus_refused = true;
+            host.focus_refused = FOCUS_PASSES;
         } else {
             // Finished, or another dialog asks something first; the draft it holds opens a new one.
             host.close(ctx);
