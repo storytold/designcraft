@@ -108,8 +108,10 @@ fn every_paste_names_the_shortcuts_it_leaves_behind() {
             .unwrap_or_else(|e| panic!("{way:?}: {e}"));
             assert_eq!(named(&result), if taken { lost } else { &[] }, "{way:?}, taken {taken}: {result}");
             let list = s.execute("style.list", &json!({})).unwrap();
-            let kept = |kind: &str, name: &str| list["shortcuts"][kind].get(name).is_some();
-            assert_eq!(kept("paragraph", "Body") || kept("cell", "Shaded"), !taken, "{way:?}: {list}");
+            for &style in lost {
+                let kind = if style == "Body" { "paragraph" } else { "cell" };
+                assert_eq!(list["shortcuts"][kind].get(style).is_some(), !taken, "{way:?}, {style}: {list}");
+            }
         }
     }
 }
