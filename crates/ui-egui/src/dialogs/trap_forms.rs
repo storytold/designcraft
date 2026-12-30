@@ -101,14 +101,14 @@ pub(crate) fn kept<T: Send + Sync + 'static>(
 }
 
 /// A dialog bound to the active document.
-pub(super) fn bound(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+pub(crate) fn bound(app: &DesignApp, id: &str, fields: Value) -> Dialog {
     let mut d = Dialog::new(id, fields);
     d.document = active_document(app);
     d
 }
 
 /// Why the dialog can't act: another document than the one it opened on is active.
-pub(super) fn elsewhere(app: &DesignApp, d: &Dialog) -> Option<String> {
+pub(crate) fn elsewhere(app: &DesignApp, d: &Dialog) -> Option<String> {
     (active_document(app) != d.document).then(|| tr(&app.ui.language, "The document this dialog opened on is no longer active.").to_owned())
 }
 

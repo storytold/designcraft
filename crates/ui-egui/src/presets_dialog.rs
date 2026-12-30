@@ -494,7 +494,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     {
         d.fields.remove(PENDING_PROFILE);
         if yes {
-            steps.push(Box::new(move |app: &mut DesignApp| run_profile_step(app, &pending)));
+            steps.push(Box::new(move |app: &mut DesignApp| confirmed_profile_step(app, &pending)));
         }
     }
     app.ui.dialog = Some(d);
@@ -717,9 +717,26 @@ fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String
     }
 }
 
-fn ask_profile_step(app: &mut DesignApp, step: Value) {
+fn ask_profile_step(app: &mut DesignApp, mut step: Value) {
+    step[ASKED_OF] = active_document(app);
     if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
         d.fields.insert(PENDING_PROFILE.into(), step);
+    }
+}
+
+/// The document a [`PENDING_PROFILE`] step was asked about.
+const ASKED_OF: &str = "document";
+
+fn active_document(app: &DesignApp) -> Value {
+    json!(app.session.active().map(|st| (st.uid, st.identity_epoch)))
+}
+
+/// Yes in the question about `step`: runs it on the document the question was about, or on none.
+fn confirmed_profile_step(app: &mut DesignApp, step: &Value) {
+    if step[ASKED_OF] == active_document(app) {
+        run_profile_step(app, step);
+    } else {
+        say(app, "The document this question was about is no longer active.");
     }
 }
 

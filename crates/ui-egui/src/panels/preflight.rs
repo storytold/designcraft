@@ -14,6 +14,7 @@ use designcraft_doc::{AnchoredSel, ItemId, SpreadRef};
 use designcraft_engine::cmd::preflight::{Resolved, embedded, holders, readable, resolved, working_name};
 use designcraft_engine::preflight_profile::{PreflightProfile, RULES};
 use designcraft_engine::presets::{self, PresetKind, Source};
+use serde::Deserialize as _;
 use serde_json::json;
 
 use crate::DesignApp;
@@ -61,6 +62,8 @@ pub(crate) fn menu_defs(lang: &str) -> Vec<craft_keymap::CommandDef> {
 /// What the profile menu asks for.
 pub(crate) enum ProfileAsk {
     Choose(String),
+    /// The working profile, by this name. It is the user's; the name alone finds the document's own profile first.
+    Working(String),
     Define,
 }
 
@@ -81,8 +84,11 @@ pub(crate) fn profile_menu(app: &DesignApp, ui: &mut egui::Ui, used: &Resolved, 
         let kept = app.session.active().map(|st| st.doc.presets.get(PreflightProfile::ID)).unwrap_or_default();
         // Whether the document has a profile of that name that can be used.
         let own = |name: &str| kept.iter().find(|e| same_name(&e.name, name)).is_some_and(readable);
-        // The document's copy is the one its name finds, so a user profile of that name has no row.
-        for row in listed.iter().filter(|l| l.source != Source::User || !own(&l.name)) {
+        // The document's copy is the one its name finds, so a user profile of that name can be chosen only as the
+        // working profile.
+        let working = working_name(&app.session);
+        let shadowed = |l: &presets::Listed| l.source == Source::User && own(&l.name);
+        for row in listed.iter().filter(|l| !shadowed(l) || same_name(&l.name, &working)) {
             let usable = row.source != Source::Document || own(&row.name);
             let shown = match row.source {
                 Source::Document if !usable => tr("{name} (embedded, can't be read)").replace("{name}", &row.name),
@@ -92,7 +98,8 @@ pub(crate) fn profile_menu(app: &DesignApp, ui: &mut egui::Ui, used: &Resolved, 
             let checked = row.source == used.source && same_name(&row.name, &used.name);
             let salt = (row.name.as_str(), row.source == Source::Document);
             if MenuItem::new(shown).id_salt(salt).check(checked).enabled(usable).show(ui).ran {
-                ask = Some(ProfileAsk::Choose(row.name.clone()));
+                let ask_for = if shadowed(row) { ProfileAsk::Working } else { ProfileAsk::Choose };
+                ask = Some(ask_for(row.name.clone()));
             }
         }
         Divider::horizontal().show(ui);
@@ -108,6 +115,7 @@ pub(crate) fn run_profile_ask(app: &mut DesignApp, ask: ProfileAsk) {
     let said = match ask {
         ProfileAsk::Define => app.run(PROFILES_COMMAND, json!({})).map(|_| None),
         ProfileAsk::Choose(name) => app.run("preflight.setProfile", json!({"name": name})).map(|_| Some(("Profile set to {name}", name))),
+        ProfileAsk::Working(name) => app.run("preflight.setProfile", json!({"name": null})).map(|_| Some(("Profile set to {name}", name))),
     };
     report(app, said);
 }
@@ -158,10 +166,28 @@ pub(crate) fn unembed_profile(app: &mut DesignApp) -> Result<serde_json::Value, 
     done
 }
 
-/// The Embed button beside the profile menu: pressed while the profile in use is the document's
-/// own, when it removes it. Built-ins are never embedded.
+/// Yes in [`REPLACE_DIALOG`] or [`REMOVE_DIALOG`]: does it to the document the question was about, or to none.
+pub(crate) fn confirm_embedded(app: &mut DesignApp, d: &crate::dialogs::Dialog) -> Result<serde_json::Value, String> {
+    if let Some(why) = crate::dialogs::trap_forms::elsewhere(app, d) {
+        app.status_announced(why.clone());
+        return Err(why);
+    }
+    if d.id == REPLACE_DIALOG { embed_profile(app, &d.s("name")) } else { unembed_profile(app) }
+}
+
+/// Whether the document keeps the profile in use: it is the document's own, or the user's and the same as the copy the
+/// document has.
+fn is_kept(app: &DesignApp, used: &Resolved) -> bool {
+    let same = |held: &designcraft_doc::presets::PresetEntry| {
+        same_name(&held.name, &used.name) && PreflightProfile::deserialize(&held.settings).is_ok_and(|profile| profile == used.profile)
+    };
+    used.source == Source::Document || app.session.active().and_then(|st| embedded(&st.doc)).is_some_and(same)
+}
+
+/// The Embed button beside the profile menu: pressed while the document keeps the profile in use, when it removes it.
+/// Built-ins are never embedded.
 fn embed_button(app: &mut DesignApp, ui: &mut egui::Ui, used: &Resolved) {
-    let own = used.source == Source::Document;
+    let own = is_kept(app, used);
     let label = crate::i18n::tr(&app.ui.language, if own { "Remove embedded profile" } else { "Embed this profile" }).to_owned();
     let tip = if own { label.clone() } else { crate::i18n::tr(&app.ui.language, "Embed this profile in the document").to_owned() };
     let clicked = IconButton::new(IconSpec::svg(crate::icons::id("preset-save")))
@@ -178,9 +204,9 @@ fn embed_button(app: &mut DesignApp, ui: &mut egui::Ui, used: &Resolved) {
     if own {
         // The button removes the embedded profile; an entry an older file carries beside it is not it.
         let held = app.session.active().and_then(|st| embedded(&st.doc)).map(|e| e.name.clone());
-        app.ui.dialog = held.map(|name| crate::dialogs::Dialog::new(REMOVE_DIALOG, json!({"name": name})));
+        app.ui.dialog = held.map(|name| crate::dialogs::trap_forms::bound(app, REMOVE_DIALOG, json!({"name": name})));
     } else if let Some(held) = replaced_by(app, &used.name) {
-        app.ui.dialog = Some(crate::dialogs::Dialog::new(REPLACE_DIALOG, json!({"name": used.name, "held": held})));
+        app.ui.dialog = Some(crate::dialogs::trap_forms::bound(app, REPLACE_DIALOG, json!({"name": used.name, "held": held})));
     } else {
         let _ = embed_profile(app, &used.name);
     }
@@ -552,6 +578,67 @@ mod ui_preflight_navigation_tests {
             let st = app.session.active().unwrap();
             assert!(!st.editing_parents);
             assert_eq!(st.selection.items, [ItemId(items[2])]);
+        }
+    }
+
+    /// Whether each open document keeps a profile.
+    fn keeping(app: &DesignApp) -> Vec<bool> {
+        app.session.documents().iter().map(|st| embedded(&st.doc).is_some()).collect()
+    }
+
+    /// The question about a document's profile is not answered for another document that is active by then.
+    #[test]
+    fn removing_the_embedded_profile_touches_only_the_document_it_was_asked_for() {
+        let (mut app, _) = fixture();
+        app.run("preset.save", json!({"kind": "preflight", "name": "Proof", "settings": {}})).unwrap();
+        app.run("preflight.embed", json!({"name": "Proof"})).unwrap();
+        app.run("preflight.setProfile", json!({"name": "Proof"})).unwrap();
+        let mut h = harness(app);
+        for other in [true, false] {
+            click(&mut h, Role::Button, "Remove embedded profile");
+            assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some(REMOVE_DIALOG));
+            if other {
+                h.state_mut().run("file.new", json!({})).unwrap();
+                h.state_mut().run("preflight.embed", json!({"name": "Proof"})).unwrap();
+            }
+            assert_eq!(crate::dialogs::confirm(h.state_mut()).is_err(), other);
+            assert!(h.state().ui.dialog.is_none());
+            assert_eq!(keeping(h.state()), [other, true]);
+            h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+            idle(&mut h, 3);
+        }
+    }
+
+    /// With the working profile in use and a copy of its name in the document, the menu lists both and marks the one in
+    /// use, and the button beside it says whether that one is what the document keeps.
+    #[test]
+    fn the_profile_menu_tells_the_working_profile_from_the_embedded_copy() {
+        let (mut app, _) = fixture();
+        let proof = |on: bool| json!({"kind": "preflight", "name": "Proof", "settings": {"text": {"overset": {"on": on}}}, "replace": true});
+        app.run("preset.save", proof(false)).unwrap();
+        app.run("preflight.options", json!({"workingProfile": "Proof"})).unwrap();
+        app.run("preflight.embed", json!({"name": "Proof"})).unwrap();
+        let mut h = harness(app);
+        let button = |h: &Harness<'_, DesignApp>, label: &str| h.query_by_role_and_label(Role::Button, label).is_some();
+        assert!(button(&h, "Remove embedded profile"));
+        h.state_mut().run("preset.save", proof(true)).unwrap();
+        idle(&mut h, 3);
+        assert!(button(&h, "Embed this profile"), "the copy has other rules");
+
+        let checked = |h: &Harness<'_, DesignApp>, label: &str| {
+            let row = h.query_all_by(|n| n.label().as_deref() == Some(label)).next().unwrap_or_else(|| panic!("no row {label}"));
+            row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        let (own, embedded_copy) = ("Proof", "Proof (embedded)");
+        for (now, other, source) in [(own, embedded_copy, Source::Document), (embedded_copy, own, Source::User)] {
+            click(&mut h, Role::Button, "Profile: Proof");
+            assert!(checked(&h, now) && !checked(&h, other), "{now} is in use");
+            let row = h.query_all_by(|n| n.label().as_deref() == Some(other)).next().unwrap().rect().center();
+            frame(&mut h, Some(Event::PointerMoved(row)));
+            pointer(&mut h, row, true);
+            pointer(&mut h, row, false);
+            idle(&mut h, 3);
+            assert_eq!(resolved(&h.state().session).source, source);
         }
     }
 

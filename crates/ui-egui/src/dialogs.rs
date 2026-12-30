@@ -5569,8 +5569,7 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             o.resize = PanelResize::from_key(&d.s("resize")).unwrap_or(o.resize);
             Ok(Value::Null)
         }
-        crate::panels::preflight::REPLACE_DIALOG => crate::panels::preflight::embed_profile(app, &d.s("name")),
-        crate::panels::preflight::REMOVE_DIALOG => crate::panels::preflight::unembed_profile(app),
+        crate::panels::preflight::REPLACE_DIALOG | crate::panels::preflight::REMOVE_DIALOG => crate::panels::preflight::confirm_embedded(app, &d),
         "updateLink" => crate::panels::properties::run_update_links(app, d.fields.get("target").cloned().unwrap_or_else(|| json!({}))),
         "idmlLoss" => {
             let answer = if d.b("asDesigncraft") { crate::menus::LossyAnswer::SaveAsDesigncraft } else { crate::menus::LossyAnswer::SaveAnyway };
