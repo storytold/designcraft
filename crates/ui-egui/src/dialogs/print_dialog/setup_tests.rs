@@ -97,7 +97,7 @@ fn a_named_paper_shows_its_size() {
     set(&mut h, "paperSize", json!("paper:a5"));
     let (a5, dimmed) = field(&h, "Width");
     let unit = kit::draft(&h).unit;
-    assert!(dimmed && designcraft_geom::parse_measure(&a5, unit).is_some_and(|width| (width - 419.5).abs() < 1.0), "{a5}");
+    assert!(dimmed && designcraft_geom::parse_measure(&a5, unit).is_ok_and(|width| (width - 419.5).abs() < 1.0), "{a5}");
     assert_eq!(params(&h)["paper"], json!({"size": "a5"}));
     set(&mut h, "paperSize", json!("custom"));
     assert_eq!(params(&h)["paper"], json!({"size": "custom", "width": 700.0}), "what was typed is still there");
