@@ -3,8 +3,25 @@ use std::sync::Arc;
 
 use designcraft_doc::{Document, Guide, Item, ItemId, SpreadRef, Story, StoryId};
 
-use super::registry::layer_ids_param;
 use super::{LAYER_COLORS, Layer, LayerId, Result, Session, Value, bad, json, ok};
+
+/// The layers `layer.delete`, `layer.duplicate` and `layer.move` act on: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
+pub(super) fn layer_ids_param(command: &str, p: &Value) -> Result<Vec<LayerId>> {
+    let give = || bad(command, "give id or ids");
+    let entries: Vec<&Value> = match (p.get("id"), p.get("ids")) {
+        (Some(id), None) => vec![id],
+        (None, Some(ids)) => ids.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?.iter().collect(),
+        _ => return Err(give()),
+    };
+    let mut ids: Vec<LayerId> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad(command, "no such layer"))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
 
 /// Layer Options: every field in one undo step; a bad name or colour changes nothing.
 pub(super) fn set_layer(s: &mut Session, p: &Value) -> Result<Value> {
@@ -188,7 +205,7 @@ fn copy_layers(d: &mut Document, layers: &[LayerId]) -> Result<Vec<LayerId>> {
     // With every copy and copied anchor given its id, copied button actions act on the copies of what they name.
     super::super::object::retarget_buttons_of_copies(d, &src, &ids, &stories, &anchors);
     // The hyperlinks of copied objects and copied text get copies too.
-    super::super::object::copy_hyperlinks(d, &src, &ids, &stories, super::super::object::CopyFrom::SameDocument);
+    super::super::object::copy_hyperlinks(d, &src, &ids, &stories, &anchors, super::super::object::CopyFrom::SameDocument);
     // A page, document or parent, hides a parent item's copy where it hides the parent item, and its ruler guides on
     // a copied layer get copies on its new layer.
     let hidden = |pg: &designcraft_doc::Page| -> Vec<ItemId> { pg.overridden.iter().filter_map(|o| ids.get(o).copied()).collect() };
@@ -882,6 +899,14 @@ mod layer_tests {
                 Ok(a)
             })
             .unwrap();
+        s.edit(|d, _| {
+            let id = d.alloc();
+            let source = designcraft_doc::HyperlinkSource::Item { id: designcraft_doc::ItemId(f) };
+            let dest = designcraft_doc::HyperlinkDest::Anchor(anchor);
+            d.hyperlinks.push(designcraft_doc::Hyperlink { id, name: "Heading".into(), source, dest, visible: true });
+            Ok(json!({}))
+        })
+        .unwrap();
         let copy = s.execute("layer.duplicate", &json!({"id": base})).unwrap()["id"].as_u64().unwrap();
         let d = &s.doc().unwrap().doc;
         let copied = on_layer(d, copy)[0].text_frame().unwrap().story;
@@ -891,6 +916,9 @@ mod layer_tests {
         assert_eq!(st.anchors[0].name, orig.anchors[0].name);
         assert_eq!(st.xrefs[0].target, st.anchors[0].id, "the copied cross-reference points at the copied paragraph");
         assert_eq!(d.find_anchor(st.anchors[0].id).map(|a| a.0), Some(copied));
+        let dests: Vec<_> = d.hyperlinks.iter().map(|h| h.dest.clone()).collect();
+        let expected = [anchor, st.anchors[0].id].map(designcraft_doc::HyperlinkDest::Anchor);
+        assert_eq!(dests, expected, "the copied link points at the copied anchor");
     }
 
     #[test]

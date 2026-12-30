@@ -318,7 +318,8 @@ fn key(app: &DesignApp, si: usize, dpi: f32) -> Option<(Key, Job)> {
     Some((key.clone(), Job { key, doc: st.doc.clone(), cache: app.session.cache.clone() }))
 }
 
-/// The sheet of the spread nearest the view center, separated now if the canvas hasn't yet
+/// The sheet of the current spread (the targeted page's, else the one nearest the view centre),
+/// separated now if the canvas hasn't yet
 /// (for commands and automation, which want an answer).
 pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
     let st = app.session.active().ok_or("no document")?;
@@ -348,7 +349,7 @@ pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
     sheet
 }
 
-/// The sheet of the spread nearest the view center if the active document has one separated
+/// The sheet of the current spread if the active document has one separated
 /// already (possibly of an earlier revision, as the panel shows it), without separating.
 pub fn cached_sheet(app: &DesignApp) -> Option<Arc<Sheet>> {
     let uid = app.session.active()?.uid;
