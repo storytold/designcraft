@@ -1271,6 +1271,10 @@ fn choices_of_one_job_are_not_stored() {
     }
 }
 
+/// Rows whose value the Summary repeats though it has no effect: one copy is the same collated or not, and the look of marks
+/// is nothing without a mark.
+const REPEATED: [&str; 4] = ["collate", "marksType", "marksWeight", "marksOffset"];
+
 /// Whatever a dimmed row holds, the job is the same: the Summary, which names every setting in effect, and the sheets.
 #[test]
 fn a_dimmed_row_never_changes_the_job() {
@@ -1287,6 +1291,12 @@ fn a_dimmed_row_never_changes_the_job() {
             layout["warnings"] = Value::Null;
         }
         (summary.map(|summary| summary["groups"].clone()), layout)
+    };
+    let without = |(mut summary, layout): (Result<Value, String>, Result<Value, String>), key: &str| {
+        for group in summary.iter_mut().filter_map(Value::as_array_mut).flatten().filter(|_| REPEATED.contains(&key)) {
+            group["lines"].as_array_mut().unwrap().retain(|line| line["key"] != key);
+        }
+        (summary, layout)
     };
     let (mut dimmed, mut acts) = (std::collections::BTreeSet::new(), Vec::new());
     for given in [
@@ -1314,8 +1324,8 @@ fn a_dimmed_row_never_changes_the_job() {
                 open_fields(&rows, &mut fields);
                 rows.iter().any(|row| row.key == key && !row.enabled(&fields))
             };
-            // One copy is the same collated or not, but the Summary says which is set.
-            for row in (section.rows)(&mut app, &d).into_iter().filter(|row| row.key != "collate") {
+            for row in (section.rows)(&mut app, &d) {
+                let before = without(before.clone(), &row.key);
                 let values = match &row.kind {
                     ParamKind::Bool { .. } => vec![json!(true), json!(false)],
                     ParamKind::Choice { options, .. } | ParamKind::Radio { options, .. } => options.iter().map(|(id, _)| json!(id)).collect(),
@@ -1327,7 +1337,7 @@ fn a_dimmed_row_never_changes_the_job() {
                     let mut other = d.clone();
                     other.fields.insert(row.key.clone(), value.clone());
                     if is_dimmed(&mut app, &other, &row.key) {
-                        let after = job(&mut app, &other);
+                        let after = without(job(&mut app, &other), &row.key);
                         if after != before {
                             acts.push(format!("{given}: `{}` at {value}\n  {before:?}\n  {after:?}", row.key));
                         }
