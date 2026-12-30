@@ -172,7 +172,7 @@ fn end_on_pages(d: &Document, cache: &Cache, story: &Story, parents: &BTreeSet<(
                 lost.retain(|id, rows| {
                     let Some(cut) = here.get(id) else { return false };
                     *rows = rows.start.max(cut.start)..rows.end.min(cut.end);
-                    !rows.is_empty()
+                    rows.start < rows.end
                 });
                 lost
             }
