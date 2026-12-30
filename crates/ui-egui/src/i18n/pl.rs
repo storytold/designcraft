@@ -1957,6 +1957,12 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("View/Screen Mode", "Widok/Tryb ekranu"),
     ("View/Separations Preview", "Widok/Podgląd separacji"),
     ("View/Structure", "Widok/Struktura"),
+    ("Inset Spacing", "Odstępy wewnętrzne"),
+    ("Cell Insets", "Marginesy wewnętrzne komórki"),
+    ("Keep Lines Together", "Nie rozdzielaj wierszy akapitu"),
+    ("Parent Pages", "Strony wzorcowe"),
+    ("Keep Options", "Opcje podziału"),
+    ("Document Chapter Numbering", "Numerowanie rozdziałów dokumentu"),
 ];
 
 /// Contexts whose Polish noun differs from the shared action/text-layout label.
