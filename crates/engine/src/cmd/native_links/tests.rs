@@ -359,6 +359,22 @@ fn preflight_reads_no_linked_original() {
     assert!(issues.to_string().contains("modifiedLink"), "{issues}");
 }
 
+/// A linked file changed after it was placed is a preflight error, so the error count (the status
+/// bar's) goes up with it.
+#[test]
+fn a_modified_link_counts_as_a_preflight_error() {
+    let dir = Dir::new("preflight-error");
+    let (doc, _) = saved_linked(&dir);
+    let mut s = open(&doc);
+    let before = s.execute("preflight.run", &json!({})).unwrap();
+    flip_a_byte(&dir.0.join("links/art.png"));
+    age(&dir.0.join("links/art.png"), 10);
+    let after = s.execute("preflight.run", &json!({})).unwrap();
+    let modified = after["issues"].as_array().unwrap().iter().find(|i| i["kind"] == "modifiedLink").cloned().unwrap();
+    assert_eq!(modified["severity"], "error", "{modified}");
+    assert!(after["errors"].as_u64() > before["errors"].as_u64(), "{before} → {after}");
+}
+
 #[test]
 fn recovery_keeps_images_not_yet_saved_as_links() {
     let dir = Dir::new("recover-migrated");
