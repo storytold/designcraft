@@ -2011,6 +2011,19 @@ fn an_inverted_wrap_needs_an_object_with_an_inside() {
     }
 }
 
+/// #5102: text goes past the narrow top of an inverted object, however tall, to where it fits.
+#[test]
+fn an_inverted_wrap_is_filled_below_a_tall_part_too_narrow_for_text() {
+    let points = [(50.0, 50.0), (60.0, 50.0), (60.0, 4500.0), (240.0, 4500.0), (240.0, 50.0), (250.0, 50.0), (250.0, 4700.0), (50.0, 4700.0)];
+    let u = designcraft_geom::SubPath::polyline(&points.map(designcraft_geom::Point::from), true);
+    let top = designcraft_doc::VerticalJustification::Top;
+    let (mut d, sid) = doc_around_shape(designcraft_geom::PathData::single(u), false, top, |w| (w.mode, w.invert) = (WrapMode::Contour, true));
+    let frame = d.story(sid).unwrap().frames[0];
+    d.item_mut(frame).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 300.0, 5000.0));
+    let lines = compose_story(&d, sid, &ComposeOptions::default()).frames.remove(0).lines;
+    assert!(lines.first().is_some_and(|line| line.baseline > 4500.0), "{:?}", lines.first().map(|line| line.baseline));
+}
+
 /// #5102: an inverted anchored object keeps another story's text, and the lines after its anchor in
 /// its own story, inside itself.
 #[test]

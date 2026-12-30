@@ -6620,6 +6620,9 @@ struct Jump {
     step: f64,
 }
 
+/// How far down a column [`wrap_slot`] looks 1 pt at a time: the height of the largest page.
+const TALLEST_SEARCH: f64 = 15_552.0;
+
 /// Slack for float error when a line is tested against a Jump Object wrap's edges.
 const JUMP_EPS: f64 = 1e-6;
 
@@ -6650,8 +6653,9 @@ fn wrap_slot(
 ) -> Option<(f64, Vec<(f64, f64)>)> {
     let top = jump.top.max(0.0);
     let mut b = baseline;
-    // Each step passes at least one wrap; the cap bounds hostile geometry.
-    for _ in 0..4000 {
+    // Each step passes at least one wrap or goes down 1 pt; the cap bounds hostile geometry.
+    let below = (col.y1 - baseline).clamp(0.0, TALLEST_SEARCH) as usize;
+    for _ in 0..4000 + below {
         let jumped = f
             .exclusions
             .iter()
