@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-02 · **Change:** minor (Estonian document language and hyphenation; clarified the Japanese unit-name observation and which labels have shipped) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-18 · **Change:** minor (Esperanto hyphenation; Estonian document language and hyphenation; clarified the Japanese unit-name observation and which labels have shipped) · **Target:** Adobe InDesign 2026 (21.6)
 
 Per-language status of the DesignCraft interface and of document typesetting in each script.
 Script-specific typesetting detail: [cjk.md](cjk.md), [cjk-typography.md](cjk-typography.md),
@@ -111,9 +111,10 @@ eight of the twelve (cs, da, el, en_GB, fi, hu, it, nb, nl, pl, ro, ru, sq, sv, 
 ## Document languages
 
 InDesign 2026 hyphenates and spell-checks ~40 languages (Hunspell and Duden dictionaries).
-DesignCraft hyphenates **English, Croatian, Danish, Dutch, Estonian, French, German (2006 reform), Greek, Italian, Norwegian, Portuguese and Spanish**, as well as **Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and Malayalam**, and spell-checks **English**, plus any language with an installed Hunspell dictionary (French and others; [spelling.md](spelling.md)). Text language
+DesignCraft hyphenates **English, Croatian, Danish, Dutch, Estonian, French, German (2006 reform), Greek, Italian, Norwegian, Portuguese, Spanish and Esperanto**, as well as **Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and Malayalam**, and spell-checks **English**, plus any language with an installed Hunspell dictionary (French and others; [spelling.md](spelling.md)). Text language
 can be set per paragraph and character (Properties, Character panel) and drives quotes and
-locale shaping; Esperanto is offered too (not hyphenated yet, #1201). See
+locale shaping. Esperanto (#1201) is hyphenated between morphemes (`mal-san-ul-ejo`), not syllables,
+with a root list from Wiktionary. Words with an apostrophe inside, words it can't split into known roots and affixes, and words over 64 characters stay whole; user-dictionary exceptions override it. See
 [typography-parity.md](typography-parity.md).
 German hyphenation accepts `German: 2006 Reform`, `German: Swiss 2006 Reform` and `de` locale
 codes without a spelling year or with `2006`. Traditional names, `de_DE_1901` and unknown
