@@ -28,7 +28,7 @@ const SEPARATOR: &str = "`pages`: `;` separates impositions and only file.printB
 /// The refusal of a range with nothing in it, such as `,` or an empty list.
 const NO_PAGE: &str = "`pages` names no page";
 /// The refusal of a print whose pages are all on hidden spreads.
-const ALL_HIDDEN: &str = "every page of the range is on a hidden spread";
+const ALL_HIDDEN: &str = export::ONLY_HIDDEN;
 const ALL_BLANK: &str = "no pages to print: every page in the range is blank";
 const ALL_BLANK_OR_HIDDEN: &str = "no pages to print: every page in the range is blank or on a hidden spread";
 /// Said when one job holds pages of several sizes.

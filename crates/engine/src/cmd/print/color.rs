@@ -34,6 +34,9 @@ const GRAY_PAGES: &str = "Composite Gray prints each page as an image, placed gr
 /// The warning for plates of pages that a transparency flattener goes over first.
 const FLATTENED_INKS: &str =
     "The transparency flattener makes pictures of transparent areas: spot inks in them print as process colors, and overprinting there is lost.";
+/// The job warning for a PDF standard on pages that are sent as pictures: the file is made of the pictures, whatever made
+/// them.
+const STANDARD_LOST: &str = "Pages are sent as pictures, which don't keep the PDF standard.";
 
 /// `colorMode`: what the sent pages' colours are written as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,9 +46,9 @@ pub(crate) enum ColorMode {
     Unchanged,
     /// Grey pages.
     Gray,
-    /// Every colour as sRGB.
+    /// Every colour but those in placed PDFs and SVGs as sRGB.
     Rgb,
-    /// Every colour as CMYK in the printer profile.
+    /// Every colour but those in placed PDFs and SVGs as CMYK in the printer profile.
     Cmyk,
     /// A page for each ink's plate, or a proof of the plates.
     Separations,
@@ -128,10 +131,10 @@ pub(crate) struct ColorPlan {
     pub(crate) mode: ColorMode,
     pub(crate) handling: Handling,
     pub(crate) text_as_black: bool,
-    /// The printer profile by name; `None` is Same as Source.
+    /// The printer profile by name; `None` is the document's CMYK, and sRGB for RGB.
     profile: Option<String>,
     /// The mode's own colours keep their numbers.
-    preserve: bool,
+    pub(crate) preserve: bool,
     /// What the file the job sends holds.
     pub(crate) sent: SentColors,
     /// `output` names a destination that nothing converts into.
@@ -142,6 +145,8 @@ pub(crate) struct ColorPlan {
     from_plates: bool,
     /// Transparent areas of those pages become RGB pictures before their plates are made.
     loses_inks: bool,
+    /// The job's PDF standard is not the sent file's.
+    standard_lost: bool,
 }
 
 impl ColorPlan {
@@ -231,6 +236,7 @@ impl ColorPlan {
         // PDF/X-1a is flattened in its inks.
         let flattened = p.get("flatten").is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
         let loses_inks = from_plates && flattened && str_param(p, "standard").and_then(Standard::parse) != Some(Standard::PdfX1a);
+        let standard_lost = standard != Standard::None && sent.pictures.is_some();
         Ok(Self {
             mode,
             handling,
@@ -242,6 +248,7 @@ impl ColorPlan {
             all_spots,
             from_plates,
             loses_inks,
+            standard_lost,
         })
     }
 
@@ -288,6 +295,9 @@ impl ColorPlan {
         }
         if self.loses_inks {
             out.push(FLATTENED_INKS);
+        }
+        if self.standard_lost {
+            out.push(STANDARD_LOST);
         }
         out.extend(self.idle_destination());
         out
@@ -354,9 +364,7 @@ impl Conversion {
 
 /// The refusal of a job that says twice what its colours convert into.
 fn two_conversions(id: &str, mode: ColorMode) -> EngineError {
-    let instead = if id == "file.printBooklet" {
-        "give `output.conversion`, which replaces the stored mode"
-    } else if mode == ColorMode::Cmyk {
+    let instead = if mode == ColorMode::Cmyk {
         "choose the profile with `colorManagement.profile`, or give `output.conversion` without the mode"
     } else {
         "give `output.conversion` without the mode to convert into another profile"
@@ -435,7 +443,7 @@ pub(crate) fn without_blank_destination(given: &Map<String, Value>) -> Map<Strin
 /// - `grayscale: true` replaces the stored mode, `grayscale: false` only takes grey away;
 /// - a given `output.conversion`, without a mode beside it, replaces a stored converting mode. A given
 ///   `output.destination` doesn't choose a conversion: alone over a stored converting mode it is
-///   refused.
+///   refused, but not for a booklet, which leaves that mode out.
 ///
 /// A printer profile belongs to the mode it was stored with, and with `handling: "printer"` given the
 /// stored profile and preserve choices don't apply. Flip, Negative and Simulate Overprint belong to the
@@ -452,7 +460,7 @@ pub(crate) fn settle_stored(id: &str, base: &mut Map<String, Value>, given: &Map
     {
         if output.given {
             base.remove("colorMode");
-        } else if output.destination {
+        } else if output.destination && id != "file.printBooklet" {
             return Err(two_conversions(id, mode));
         }
     }

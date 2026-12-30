@@ -300,7 +300,7 @@ fn jobs_hold_the_pages_a_model_picks() {
             let opts = export::options(&p, d.page_count()).unwrap();
             let order = PageOrder::parse("file.print", &p, spreads).unwrap();
             let got = visible_jobs(d, &s.cache, &p, &opts, &order).ok().map(|made| {
-                let parts = made.list.into_iter().flat_map(|(title, pages)| groups::split(d, title, pages, case.per_job, spreads));
+                let parts = made.list.into_iter().flat_map(|(title, pages)| groups::split(d, title, pages, case.per_job, spreads, false));
                 let jobs = parts
                     .map(|(_, printed)| {
                         let printed: Vec<usize> = match printed {

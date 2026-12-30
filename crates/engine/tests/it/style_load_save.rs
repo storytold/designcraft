@@ -1,10 +1,10 @@
 //! Load Styles for object styles, per-style conflict choices and the comparison of definitions; Save Styles' file
 //! loading back.
 
-use designcraft_color::{Color, Swatch};
+use designcraft_color::{Color, Swatch, SwatchValue};
 use designcraft_doc::{CellStroke, CellStrokeAttrs, ItemId, ParaFormat, Rule, SpreadRef, Stroke, StrokeType, StyleKind, Styles};
 use designcraft_engine::Session;
-use designcraft_engine::cmd::{base64_encode, to_bytes};
+use designcraft_engine::cmd::{base64_decode, base64_encode, to_bytes};
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -154,6 +154,75 @@ fn saved_styles_bring_the_stroke_styles_they_draw_with() {
     }
     assert!(!has("Mine"), "a stroke style no loaded style uses stays out");
     assert_eq!(d.stroke_styles.iter().find(|x| x.name == "Rails"), mine.first(), "the document's own Rails is kept");
+}
+
+/// The file Save Styles writes defines every swatch its styles name, gradient stops, tint bases and [Paper] included,
+/// as the document does, default swatches it edited too. Loading keeps the swatches a document has.
+#[test]
+fn saved_styles_keep_the_documents_own_colours() {
+    const EDITED: &str = "C=0 M=100 Y=0 K=0";
+    const STOP: &str = "C=100 M=0 Y=0 K=0";
+    const BASE: &str = "C=0 M=0 Y=100 K=0";
+    const DELETED: &str = "C=15 M=100 Y=100 K=0";
+    let mut src = new_doc();
+    for (name, color) in [
+        (EDITED, json!({"c": 100, "m": 0, "y": 100, "k": 0})),
+        (STOP, json!({"c": 10, "m": 20, "y": 30, "k": 0})),
+        (BASE, json!({"c": 5, "m": 60, "y": 0, "k": 20})),
+        ("[Paper]", json!("#fff8e0")),
+    ] {
+        let own_name = name != "[Paper]";
+        let mut p = json!({"name": name, "color": color});
+        if own_name {
+            p["nameWithValue"] = json!(false);
+        }
+        src.execute("swatch.options", &p).unwrap();
+        assert!(src.doc().unwrap().doc.swatch(name).is_some(), "{name} keeps its name");
+    }
+    src.execute("swatch.options", &json!({"name": "C=75 M=5 Y=100 K=0", "spot": true, "nameWithValue": false})).unwrap();
+    src.execute(
+        "swatch.create",
+        &json!({"name": "Fade", "gradient": {"stops": [{"location": 0, "swatch": STOP}, {"location": 100, "swatch": "[Paper]"}]}}),
+    )
+    .unwrap();
+    src.execute("swatch.delete", &json!({"name": DELETED})).unwrap();
+    src.execute("style.object.create", &json!({"name": "Card", "fill": "Fade"})).unwrap();
+    for (kind, name) in [("paragraph", "Body"), ("character", "Mark"), ("cell", "Boxed"), ("table", "Framed")] {
+        src.execute(&format!("style.{kind}.create"), &json!({"name": name})).unwrap();
+    }
+    src.edit(|d, _| {
+        d.swatches
+            .push(Swatch { value: SwatchValue::Tint { base: BASE.into(), tint: 0.3 }, ..Swatch::color("Pale", Color::cmyk(0.0, 0.0, 0.0, 0.0)) });
+        let st = d.styles_mut();
+        st.paragraph.iter_mut().find(|p| p.name == "Body").unwrap().chars.fill = Some(EDITED.into());
+        st.character.iter_mut().find(|c| c.name == "Mark").unwrap().chars.fill = Some("Pale".into());
+        let boxed = st.cell.iter_mut().find(|c| c.name == "Boxed").unwrap();
+        boxed.stroke = Some(CellStroke { color: "C=75 M=5 Y=100 K=0".into(), ..CellStroke::default() });
+        let framed = st.table.iter_mut().find(|t| t.name == "Framed").unwrap();
+        framed.border = Some(CellStroke { color: "[Paper]".into(), ..CellStroke::default() });
+        Ok(())
+    })
+    .unwrap();
+    let saved = src.execute("style.save", &json!({})).unwrap();
+    let file = saved["base64"].as_str().unwrap();
+    let written = designcraft_format::load(&base64_decode(file)).unwrap();
+    let own = &src.doc().unwrap().doc;
+    for name in [EDITED, STOP, BASE, "C=75 M=5 Y=100 K=0", "Fade", "Pale", "[Paper]", "[Black]"] {
+        assert_eq!(written.swatch(name), own.swatch(name), "{name} in the file");
+        assert!(written.swatch(name).is_some(), "{name} is in the file");
+    }
+    assert!(written.swatch(DELETED).is_none(), "a swatch the document deleted stays out");
+    written.check().unwrap();
+
+    let mut s = new_doc();
+    let before = s.doc().unwrap().doc.clone();
+    s.execute("swatch.delete", &json!({"name": BASE})).unwrap();
+    s.execute("style.load", &json!({"base64": file})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    for name in [EDITED, STOP, "[Paper]"] {
+        assert_eq!(d.swatch(name), before.swatch(name), "{name} of the loading document is kept");
+    }
+    assert_eq!(d.swatch(BASE), own.swatch(BASE), "a swatch it lacks comes as the file defines it");
 }
 
 /// Load Styles cuts groups nested deeper than 32 levels, but pages moved to another document bring the styles their

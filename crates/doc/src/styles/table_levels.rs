@@ -5,9 +5,12 @@
 //! cell styles of its table style (header/footer rows, then left/right column, then body rows).
 //! A table resolves: its own options (overrides), then its table style.
 
-use super::{BASIC_TABLE, CellAttr, CellStyle, NO_CELL_STYLE, NO_TABLE_STYLE, Styles, TableAttr, TableStyle, resolve_cell_style};
+use std::collections::BTreeMap;
+
+use super::table_attrs::same_stroke;
+use super::{BASIC_TABLE, CellAttr, CellStrokeAttrs, CellStyle, NO_CELL_STYLE, NO_TABLE_STYLE, Styles, TableAttr, TableStyle, resolve_cell_style};
 use crate::CellRange;
-use crate::table::{AltFills, Cell, RowKind, Table, TableOptions};
+use crate::table::{AltFills, Cell, CellStroke, RowKind, Table, TableOptions};
 
 /// The resolved cell styles that format one cell, lowest precedence first: the region styles its
 /// table style gives it, then its direct style.
@@ -89,14 +92,19 @@ fn region_chain(cells: &[CellStyle], names: &[String]) -> Vec<CellStyle> {
     names.iter().filter(|name| cells.iter().any(|s| &s.name == *name)).map(|name| resolve_cell_style(cells, name)).collect()
 }
 
+/// The winning one of the region styles `names` (lowest first): the last that is in the catalog
+/// `cells`, "" when none is.
+pub(super) fn region_style<'a>(cells: &[CellStyle], names: &'a [String]) -> &'a str {
+    names.iter().rev().find(|name| cells.iter().any(|s| &s.name == *name)).map_or("", String::as_str)
+}
+
 /// Whether a cell whose `style` does not say how it got it (a file written before
 /// [`Cell::style_direct`]) holds a direct style under the region styles `names`: `style` is not
 /// empty, not [None] and not the winning region style. A cell carrying the name of a region style
 /// missing from `cells` (a file written before the catalog check) got it from the region too.
 fn inferred_direct(cells: &[CellStyle], names: &[String], style: &str) -> bool {
     let in_catalog = |name: &str| cells.iter().any(|s| s.name == name);
-    let winning = names.iter().rev().find(|n| in_catalog(n));
-    let is_region = winning.is_some_and(|w| w == style) || (!in_catalog(style) && names.iter().any(|n| n == style));
+    let is_region = region_style(cells, names) == style || (!in_catalog(style) && names.iter().any(|n| n == style));
     !style.is_empty() && style != NO_CELL_STYLE && !is_region
 }
 
@@ -206,7 +214,8 @@ pub fn restyle_table(t: &mut Table, old: &TableStyle, new: &TableStyle, keep: bo
 /// chains under (`new_cells`, `new_ts`) with [`restyle_cell`], each cell keeping its direct
 /// style, or dropping it when `clear_cell_styles`. A cell's `style` ends as its direct style,
 /// else the new winning region style ("" when none). `clear_cell_styles` also clears `unlinked`;
-/// otherwise unlinked cells are not touched. Table options are not touched (see
+/// otherwise unlinked cells are not touched, but for the edges [`clear_edge_copies`] settles when
+/// `keep` is false. Table options are not touched (see
 /// [`restyle_table`]). True when a cell changed.
 pub fn restyle_table_cells(
     t: &mut Table,
@@ -217,6 +226,7 @@ pub fn restyle_table_cells(
     keep: bool,
     clear_cell_styles: bool,
 ) -> bool {
+    let before = (!keep).then(|| t.clone());
     let mut changed = false;
     for (r, c) in t.positions() {
         let Some(cell) = t.cell(r, c) else { continue };
@@ -234,7 +244,135 @@ pub fn restyle_table_cells(
             changed = true;
         }
     }
+    if let Some(before) = before.filter(|_| changed) {
+        let positions = t.positions();
+        clear_edge_copies((old_cells, old_ts), (new_cells, new_ts), &before, t, positions);
+    }
     changed
+}
+
+/// What `cell`'s styles give it: a new cell's values with those of its chain at `(r, c)` of `t`,
+/// from the cell style catalog and resolved table style `styles`.
+fn given(styles: (&[CellStyle], &TableStyle), t: &Table, cell: &Cell, (r, c): (usize, usize)) -> Cell {
+    CellChain::build(styles.0, styles.1, t, r, c, cell.direct_style(), cell.unlinked).expected()
+}
+
+/// The attributes at which `stroke` has the value `given` has.
+fn at_given(stroke: &CellStroke, given: &CellStroke) -> CellStrokeAttrs {
+    let all = CellStrokeAttrs::from_stroke(given);
+    all.without(&all.differing_from(stroke))
+}
+
+/// `cell`'s edge `i` becomes that of `from`.
+fn take_edge(cell: &mut Cell, i: usize, from: &Cell) {
+    cell.strokes[i] = from.strokes[i].clone();
+    cell.stroke_defined[i] = from.stroke_defined[i];
+    cell.stroke_priorities[i] = from.stroke_priorities[i];
+    cell.border_overrides[i] = from.border_overrides[i];
+}
+
+/// The end of a clear of overrides or undefined attributes, which made `t` from `before` in the
+/// cells at `cleared`. An edit of an edge between two cells is stored in both, so the clear goes
+/// on in the facing cell: at every attribute where the cleared edge now has what its cell's styles
+/// give, the copy takes what the facing cell's own styles give. The other attributes, which the
+/// clear leaves in place, stay on both. With none of those left the edit is gone, and its priority
+/// with it.
+///
+/// `old` and `new` are the cell style catalog and resolved table style of `before` and `t`.
+pub fn clear_edge_copies(
+    old: (&[CellStyle], &TableStyle),
+    new: (&[CellStyle], &TableStyle),
+    before: &Table,
+    t: &mut Table,
+    cleared: impl IntoIterator<Item = (usize, usize)>,
+) {
+    let owners = before.owners();
+    // Collected first, so the order of the cells doesn't matter: the attributes each edge gives
+    // up, and whether the edit is gone.
+    let mut gives_up: BTreeMap<(usize, usize), [(CellStrokeAttrs, bool); 4]> = BTreeMap::new();
+    for at in cleared {
+        let (Some(was), Some(now)) = (before.cell(at.0, at.1), t.cell(at.0, at.1)) else { continue };
+        let supplied = |cell: &Cell, i: usize| (cell.stroke_priorities[i], cell.stroke_defined[i], cell.border_overrides[i]);
+        let changed = (0..4).filter(|&i| supplied(was, i) != supplied(now, i) || !same_stroke(&was.strokes[i], &now.strokes[i]));
+        let changed: Vec<usize> = changed.collect();
+        if changed.is_empty() {
+            continue;
+        }
+        let (gave, gives) = (given(old, before, was, at), given(new, t, now, at));
+        for i in changed {
+            let cleared = at_given(&now.strokes[i], &gives.strokes[i]);
+            let gone = same_stroke(&now.strokes[i], &gives.strokes[i]);
+            for (at, i) in edge_copies(old, before, &owners, at, i, &gave.strokes[i]).into_iter().chain([(at, i)]) {
+                let edge = &mut gives_up.entry(at).or_default()[i];
+                edge.0.merge(&cleared);
+                edge.1 |= gone;
+            }
+        }
+    }
+    for (at, edges) in gives_up {
+        let Some(gives) = t.cell(at.0, at.1).map(|cell| given(new, t, cell, at)) else { continue };
+        let Some(cell) = t.cell_mut(at.0, at.1) else { continue };
+        for (i, (attrs, gone)) in edges.iter().enumerate() {
+            if *gone {
+                take_edge(cell, i, &gives);
+            } else {
+                attrs.taken_from(&gives.strokes[i]).apply_to(&mut cell.strokes[i]);
+            }
+        }
+    }
+}
+
+/// The copies of an edit of edge `i` (top, left, bottom, right; physical) of the owner cell at
+/// `(r, c)` in the cells facing it, each as its owner cell and edge. A copy has the same priority
+/// and the same stroke, but for attributes at which each of the two cells has what its own styles
+/// (`styles`) give, as an earlier clear leaves them. Without a priority an edge is edited when it
+/// isn't what its styles give (`gave`). An edge that runs on past the cell, along others, is no
+/// copy. `owners` is [`Table::owners`].
+fn edge_copies(
+    styles: (&[CellStyle], &TableStyle),
+    t: &Table,
+    owners: &[(usize, usize)],
+    (r, c): (usize, usize),
+    i: usize,
+    gave: &CellStroke,
+) -> Vec<((usize, usize), usize)> {
+    let nc = t.ncols();
+    let owner = |r: usize, c: usize| owners.get(r * nc + c).copied().filter(|_| c < nc);
+    let Some(cell) = t.cell(r, c).filter(|_| owner(r, c) == Some((r, c))) else { return Vec::new() };
+    let end = |cell: &Cell, r: usize, c: usize| (r + cell.row_span.max(1) as usize, c + cell.col_span.max(1) as usize);
+    let (r1, c1) = end(cell, r, c);
+    // Physical left is the logical end of a right-to-left table.
+    let start = (i == 1) != (t.options.direction == crate::TextDirection::RightToLeft);
+    let facing: Vec<(usize, usize)> = match i {
+        0 => r.checked_sub(1).map(|r| (c..c1).filter_map(|c| owner(r, c)).collect()),
+        2 => Some((c..c1).filter_map(|c| owner(r1, c)).collect()),
+        _ if start => c.checked_sub(1).map(|c| (r..r1).filter_map(|r| owner(r, c)).collect()),
+        _ => Some((r..r1).filter_map(|r| owner(r, c1)).collect()),
+    }
+    .unwrap_or_default();
+    let j = (i + 2) % 4;
+    let (stroke, priority) = (&cell.strokes[i], cell.stroke_priorities[i]);
+    let own = at_given(stroke, gave);
+    if priority == 0 && CellStrokeAttrs::from_stroke(stroke).without(&own).is_empty() {
+        return Vec::new();
+    }
+    let mut copies: Vec<((usize, usize), usize)> = facing
+        .into_iter()
+        .filter(|&(or, oc)| {
+            let Some(other) = t.cell(or, oc) else { return false };
+            let (or1, oc1) = end(other, or, oc);
+            let along = if i.is_multiple_of(2) { oc >= c && oc1 <= c1 } else { or >= r && or1 <= r1 };
+            if !along || priority != other.stroke_priorities[j] {
+                return false;
+            }
+            let differ = CellStrokeAttrs::from_stroke(stroke).differing_from(&other.strokes[j]);
+            let theirs = || at_given(&other.strokes[j], &given(styles, t, other, (or, oc)).strokes[j]);
+            differ.is_empty() || (differ.without(&own).is_empty() && differ.without(&theirs()).is_empty())
+        })
+        .map(|at| (at, j))
+        .collect();
+    copies.dedup();
+    copies
 }
 
 /// Marks a cell's `style` carries while [`Styles::keep_region_styles`] runs an edit: the prefix,
@@ -260,7 +398,14 @@ struct Mark {
 /// The region style names of the cell at `r`, `c` of `t` under `ts`, as an index into `regions`.
 /// They depend only on the row's kind and the column, so each pair is looked up once (`seen`,
 /// three slots per column).
-fn regions_at(seen: &mut [Option<usize>], regions: &mut Vec<Vec<String>>, ts: &TableStyle, t: &Table, r: usize, c: usize) -> Option<usize> {
+pub(super) fn regions_at(
+    seen: &mut [Option<usize>],
+    regions: &mut Vec<Vec<String>>,
+    ts: &TableStyle,
+    t: &Table,
+    r: usize,
+    c: usize,
+) -> Option<usize> {
     let kind = match t.rows.get(r)?.kind {
         RowKind::Header => 0,
         RowKind::Body => 1,
@@ -292,6 +437,11 @@ fn unmark(t: &mut Table, marks: &RegionMarks) {
 }
 
 impl CellChain {
+    /// Whether `cell`'s style is this chain's, as [`Self::set_style_of`] sets it.
+    pub fn is_style_of(&self, cell: &Cell) -> bool {
+        (cell.style.as_str(), cell.style_direct) == (self.direct.as_deref().or(self.region()).unwrap_or_default(), self.direct.is_some())
+    }
+
     /// Sets `cell`'s style to this chain's: its direct style, else its winning region style (""
     /// when none). True when the cell changed.
     pub fn set_style_of(&self, cell: &mut Cell) -> bool {
@@ -423,8 +573,7 @@ impl Styles {
     /// Infers, for each linked cell of `t` whose style does not say how it got it, whether it is
     /// direct: a file written before [`Cell::style_direct`] holds the winning region style's name
     /// (or none) in cells that got their style from a region, and any other name in cells a style
-    /// was applied to. A cell whose flag is set keeps it, so a file that carries flags reads as
-    /// written.
+    /// was applied to. A cell whose flag is set keeps it.
     pub fn infer_direct_styles(&self, t: &mut Table) {
         let ts = self.table_style_of(t);
         for (r, c) in t.positions() {

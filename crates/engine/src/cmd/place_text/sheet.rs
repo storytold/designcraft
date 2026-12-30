@@ -79,20 +79,21 @@ fn unknown_style<'a>(d: &Document, sheet: &'a SheetImport) -> Option<&'a str> {
 }
 
 /// Inside the place or update step: turns the import's colours into swatches and its pictures
-/// into assets, renaming their uses in `imp.story`, and applies the table style ([`quotes`] curls
-/// the quotes). Returns the warnings it adds.
+/// into assets, renaming their uses in `imp.story`, and gives an unformatted table its table
+/// style, [Basic Table] when the options name none ([`quotes`] curls the quotes). Returns the
+/// warnings it adds.
 pub(crate) fn adopt(d: &mut Document, imp: &mut Imported, sheet: &SheetImport, missing: MissingStyle) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
+    let mut style = sheet.table_style.as_deref().unwrap_or(designcraft_doc::BASIC_TABLE);
     if let Some(name) = unknown_style(d, sheet) {
         match missing {
             MissingStyle::Fail => return Err(bad("file.place", format!("no table style \"{name}\""))),
             MissingStyle::Warn => warnings.push(format!("table style \"{name}\" no longer exists")),
         }
-    } else if let Some(name) = sheet.table_style.as_deref().filter(|_| sheet.table == SheetTable::Unformatted) {
-        let style = d.styles.resolve_table_style(name);
-        for table in imp.story.tables.values_mut() {
-            style.apply_to(Arc::make_mut(table), &d.styles.cell);
-        }
+        style = designcraft_doc::BASIC_TABLE;
+    }
+    if sheet.table == SheetTable::Unformatted {
+        super::style_tables(d, &mut imp.story, style);
     }
     if !imp.colors.is_empty() {
         let mut swatches = PasteSwatches::new(d);

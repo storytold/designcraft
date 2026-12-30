@@ -139,3 +139,73 @@ fn cancelling_a_gesture_begun_before_a_data_preview_keeps_the_template_saved() {
     assert_eq!(st.doc.dictionaries.generation, s.user_dictionaries().generation);
     assert!(!st.is_dirty(), "the template the gesture began on is still the saved document");
 }
+
+#[test]
+fn user_dictionaries_set_after_a_gesture_is_cancelled_over_a_data_preview_leave_the_document_saved() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("data.source.select", &json!({"bytes": "TmFtZQpBZGEK", "name": "people.csv"})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.saved_doc = st.doc.clone();
+    s.begin_interaction("Move").unwrap();
+    s.execute("data.preview", &json!({"record": 1})).unwrap();
+    s.cancel_interaction();
+    assert!(!s.active().unwrap().is_dirty(), "the gesture began on the saved document");
+    s.set_user_dictionaries(user_dictionary());
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.dictionaries.generation, s.user_dictionaries().generation);
+    assert!(!st.is_dirty(), "and the document is still the saved one");
+    s.stop_data_preview();
+    assert!(!s.active().unwrap().is_dirty(), "also once the preview has ended");
+}
+
+/// The document, a preview's template, an interaction's snapshot and the saved document, each
+/// being any of up to four documents: which of them are one document stays as it was.
+#[test]
+fn user_dictionaries_keep_which_documents_are_the_same() {
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let choices = [None, Some(0), Some(1), Some(2)];
+    for (stash, snapshot, saved) in choices.iter().flat_map(|a| choices.iter().flat_map(move |b| (0..4).map(move |c| (*a, *b, c)))) {
+        let docs: Vec<_> = (0..4).map(|_| Arc::new((*s.active().unwrap().doc).clone())).collect();
+        let case = format!("template {stash:?}, snapshot {snapshot:?}, saved {saved}");
+        s.cancel_interaction();
+        if snapshot.is_some() {
+            s.begin_interaction("Move").unwrap();
+        }
+        let st = s.active_mut().unwrap();
+        st.bump_revision();
+        st.doc = docs[0].clone();
+        st.preview_stash = stash.map(|i: usize| docs[i].clone());
+        st.saved_doc = docs[saved].clone();
+        let revision = st.revision;
+        if let (Some(it), Some(i)) = (st.interaction.as_mut(), snapshot) {
+            it.doc = docs[i].clone();
+            it.revision = if i == 0 { revision } else { revision - 1 };
+        }
+        let held = |s: &Session| {
+            let st = s.active().unwrap();
+            let held = [Some(&st.doc), st.preview_stash.as_ref(), st.interaction.as_ref().map(|it| &it.doc), Some(&st.saved_doc)];
+            held.map(|d| d.cloned())
+        };
+        let same = |held: &[Option<Arc<designcraft_doc::Document>>; 4]| {
+            let ptr = |d: &Option<Arc<designcraft_doc::Document>>| d.as_ref().map(Arc::as_ptr);
+            held.iter().flat_map(|a| held.iter().map(move |b| ptr(a) == ptr(b))).collect::<Vec<_>>()
+        };
+        let before = held(&s);
+
+        s.set_user_dictionaries(user_dictionary());
+
+        let after = held(&s);
+        assert_eq!(same(&after), same(&before), "{case}");
+        let generation = s.user_dictionaries().generation;
+        assert!(after[..3].iter().flatten().all(|d| d.dictionaries.generation == generation), "{case}: all have them");
+        let st = s.active().unwrap();
+        assert_ne!(st.revision, revision, "{case}: text recomposes");
+        if let Some(it) = &st.interaction {
+            assert_eq!(it.revision == st.revision, Arc::ptr_eq(&it.doc, &st.doc), "{case}: a revision names one document");
+        }
+        assert_eq!(st.saved_revision == st.revision, !st.is_dirty(), "{case}");
+    }
+}

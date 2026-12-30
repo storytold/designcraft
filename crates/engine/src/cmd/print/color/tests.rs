@@ -3,7 +3,7 @@ use designcraft_doc::OutputKind;
 use designcraft_pdf::{ColorConversion, DOCUMENT_CMYK};
 use serde_json::{Value, json};
 
-use super::{ColorPlan, DOUBLE_CONVERSION, IDLE_DESTINATION};
+use super::{ColorPlan, DOUBLE_CONVERSION, IDLE_DESTINATION, STANDARD_LOST};
 use crate::Session;
 use crate::cmd::export::effective_params;
 
@@ -190,8 +190,8 @@ fn rule(stored: &Choice, given: &Choice) -> Option<(String, String, String)> {
 }
 
 /// `colorMode`, `grayscale` and `output`'s conversion are one choice. Every way a job can give it over every way it can be
-/// stored: for printing against [`rule`], for a booklet that refuses what printing refuses, and for Export PDF, which has
-/// no colour mode and keeps its own `output` whatever print keys stand beside it.
+/// stored: for printing against [`rule`], for a booklet, which no stored one stops, and for Export PDF, which has no
+/// colour mode and keeps its own `output` whatever print keys stand beside it.
 #[test]
 fn a_jobs_own_choice_wins_over_the_stored_one() {
     let some = |values: &[Value]| -> Vec<Option<Value>> { std::iter::once(None).chain(values.iter().cloned().map(Some)).collect() };
@@ -226,15 +226,8 @@ fn a_jobs_own_choice_wins_over_the_stored_one() {
             let printed = effective_params(&s, "file.print", OutputKind::Print, &over(given)).ok().and_then(|p| job(&p));
             assert_eq!(printed, expected, "{given:?} over {stored:?}");
             if given.mode.is_none() && given.grayscale.is_none() {
-                match (s.execute("file.bookletPlan", &over(given)), expected) {
-                    (Ok(_), Some(_)) => {}
-                    (Err(e), None) => {
-                        let e = e.to_string();
-                        assert!(e.contains("`output.destination`") && e.contains("`colorMode`"), "both keys are named: {e}");
-                        assert!(!e.contains("colorManagement"), "a booklet takes no printer profile: {e}");
-                    }
-                    (booklet, _) => panic!("a booklet with {given:?} over {stored:?}: {booklet:?}"),
-                }
+                let booklet = s.execute("file.bookletPlan", &over(given));
+                assert!(booklet.is_ok(), "a booklet with {given:?} over {stored:?}: {booklet:?}");
             }
         }
     }
@@ -255,10 +248,42 @@ fn a_jobs_own_choice_wins_over_the_stored_one() {
     assert_eq!(job(&printed), rule(&Choice::default(), &Choice { mode: Some(json!("cmyk")), ..Default::default() }));
 }
 
-/// Whether a summary has `line` in its Color Management group, or the group at all without a line.
-fn color_management(summary: &Value, line: Option<&str>) -> bool {
-    let group = summary["groups"].as_array().unwrap().iter().find(|g| g["id"] == "colorManagement");
-    group.is_some_and(|g| line.is_none_or(|key| g["lines"].as_array().unwrap().iter().any(|l| l["key"] == key)))
+/// The value of the line `key` in a summary's Color Management group.
+fn color_management<'a>(summary: &'a Value, key: &str) -> Option<&'a str> {
+    let group = summary["groups"].as_array().unwrap().iter().find(|g| g["id"] == "colorManagement")?;
+    group["lines"].as_array().unwrap().iter().find(|l| l["key"] == key)?["value"].as_str()
+}
+
+/// Pages sent as pictures lose the PDF standard, whatever makes the pictures. The Summary and the job both say so, exactly
+/// then, and the job counts it among what its settings do.
+#[test]
+fn a_standard_lost_to_pictures_is_said() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 100, "height": 100})).unwrap();
+    let mut lost = Vec::new();
+    for standard in [Value::Null, json!("none"), json!("x1a"), json!("x4"), json!("a2b")] {
+        for mode in ["unchanged", "gray", "rgb", "cmyk"] {
+            for bitmap in [false, true] {
+                let mut p = json!({"standard": standard, "colorMode": mode, "asBitmap": bitmap, "bitmapResolution": 72});
+                let summary = s.execute("file.printSummary", &p);
+                p["dryRun"] = json!(true);
+                let job = s.execute("file.print", &p);
+                let (Ok(summary), Ok(job)) = (&summary, &job) else {
+                    assert!(summary.is_err() && job.is_err(), "{p}: {summary:?}, {job:?}");
+                    continue;
+                };
+                let expected = (mode == "gray" || bitmap) && standard.as_str().is_some_and(|name| name != "none");
+                for warnings in [&summary["warnings"], &job["warnings"], &job["settingWarnings"]] {
+                    let times = warnings.as_array().unwrap().iter().filter(|w| *w == STANDARD_LOST).count();
+                    assert_eq!(times, usize::from(expected), "{p}: {warnings}");
+                }
+                if expected {
+                    lost.push((mode, bitmap));
+                }
+            }
+        }
+    }
+    assert!(lost.contains(&("gray", false)) && lost.contains(&("unchanged", true)), "{lost:?}");
 }
 
 /// Every label, warning and refusal about conversion says what the file holds, whether the mode or `output` converts it:
@@ -302,9 +327,10 @@ fn labels_and_warnings_say_what_the_file_holds() {
                 let warned = |w: &str| summary["warnings"].as_array().unwrap().iter().any(|said| said == w);
                 assert_eq!(warned(DOUBLE_CONVERSION), !by_printer && (converted || mode == "gray"), "{what}: {summary}");
                 assert_eq!(warned(IDLE_DESTINATION), !converted && !destination.is_empty(), "{what}: {summary}");
-                assert_eq!(color_management(&summary, None), by_printer || converted || mode == "gray", "{what}: {summary}");
-                assert_eq!(color_management(&summary, Some("printerProfile")), converted && mode != "gray", "{what}: {summary}");
-                assert_eq!(color_management(&summary, Some("pictures")), mode == "gray", "{what}: {summary}");
+                let handling = if by_printer { "Let Printer Determine Colors" } else { "Let DesignCraft Determine Colors" };
+                assert_eq!(color_management(&summary, "colorHandling"), Some(handling), "{what}: {summary}");
+                assert_eq!(color_management(&summary, "printerProfile").is_some(), converted && mode != "gray", "{what}: {summary}");
+                assert_eq!(color_management(&summary, "pictures").is_some(), mode == "gray", "{what}: {summary}");
                 let output = summary["groups"].as_array().unwrap().iter().find(|g| g["id"] == "output").unwrap();
                 let unchanged = output["lines"][0]["value"] == "Composite Leave Unchanged";
                 assert_eq!(unchanged, mode == "unchanged" && !converted, "{what}: {summary}");
@@ -312,7 +338,8 @@ fn labels_and_warnings_say_what_the_file_holds() {
             // A booklet takes no mode that converts and no handling: it leaves the stored ones out.
             if given.mode.is_none() && given.handling.is_none() {
                 p["print"] = json!(true);
-                let own = |c: &Choice| Choice { handling: None, ..c.clone() };
+                let kept = |mode: &Value| mode != "rgb" && mode != "cmyk";
+                let own = |c: &Choice| Choice { handling: None, mode: c.mode.clone().filter(kept), ..c.clone() };
                 let converts = |mode: &str, conversion: &str| mode == "gray" || (mode == "unchanged" && conversion == "destination");
                 let expected = rule(&own(stored), &own(given)).map(|(mode, conversion, _)| converts(&mode, &conversion));
                 let plan = s.execute("file.bookletPlan", &p).ok();

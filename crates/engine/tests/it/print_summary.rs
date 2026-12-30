@@ -33,7 +33,7 @@ fn the_summary_and_the_dry_run_agree() {
                     let count = value(&summary, "general", "pages");
                     assert_eq!(count.split(' ').next().unwrap(), job["pages"].to_string(), "{p}");
                     assert_eq!(value(&summary, "printer", "printer"), job["printer"].as_str().unwrap());
-                    assert_eq!(value(&summary, "printer", "copies"), job["copies"].to_string());
+                    assert_eq!(value(&summary, "general", "copies"), job["copies"].to_string());
                 }
                 (Err(summary), Err(job)) => {
                     refused += 1;
@@ -90,12 +90,12 @@ fn the_summary_says_which_marks_bleed_and_slug_print() {
     let line = |summary: &Value, key: &str| value(summary, "marksAndBleed", key);
 
     let bare = read(&mut s, json!({"marks": {"crop": true}}));
-    assert_eq!((line(&bare, "marks"), line(&bare, "bleed"), line(&bare, "slug")), ("Crop".into(), "Off".into(), "Not printed".into()));
+    assert_eq!((line(&bare, "marksCrop"), line(&bare, "bleed"), line(&bare, "slug")), ("On".into(), "Off".into(), "Off".into()));
     assert!(no_bleed(&bare));
 
     let own = read(&mut s, json!({"marks": {"crop": true, "registration": true, "offset": 6}, "bleed": [9, 3, 3, 3], "slug": true}));
-    assert_eq!((line(&own, "marks"), line(&own, "bleed")), ("Crop, Registration".into(), "Own: 9 pt 3 pt 3 pt 3 pt".into()));
-    assert!(line(&own, "slug").starts_with("Document:"));
+    assert_eq!((line(&own, "marksRegistration"), line(&own, "ownBleed")), ("On".into(), "Top 9 pt, Bottom 3 pt, Inside 3 pt, Outside 3 pt".into()));
+    assert_ne!(line(&own, "slug"), "Off");
     assert!(line(&own, "marksOffset").contains("raised to 9 pt"), "{}", line(&own, "marksOffset"));
     assert!(!no_bleed(&own));
 
@@ -129,9 +129,60 @@ fn the_summary_checks_what_the_pdf_checks() {
         let summary = s.execute("file.printSummary", &p);
         p["dryRun"] = json!(true);
         match (summary, s.execute("file.print", &p), flattener) {
-            (Ok(summary), Ok(_), Some(name)) => assert_eq!(self::value(&summary, "output", "flatten"), name, "{p}"),
+            (Ok(summary), Ok(_), Some(name)) => assert_eq!(self::value(&summary, "advanced", "flatten"), name, "{p}"),
             (Err(summary), Err(job), None) => assert_eq!(summary.to_string(), job.to_string(), "{p}"),
             (summary, job, _) => panic!("{p}: the summary says {summary:?}, the job {job:?}"),
+        }
+    }
+}
+
+/// Settings the dialog has no control for are named: a stored output resolution also where nothing uses it, and page groups.
+#[test]
+fn settings_without_a_control_are_named() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 8})).unwrap();
+    let settings = json!({"outputResolution": 300, "pagesPerJob": 5});
+    s.execute("document.outputSettings", &json!({"kind": "print", "settings": settings})).unwrap();
+    let summary = s.execute("file.printSummary", &json!({"useDocumentSettings": true})).unwrap();
+    assert_eq!((value(&summary, "graphics", "outputResolution").as_str(), value(&summary, "advanced", "pagesPerJob").as_str()), ("300 dpi", "5"));
+}
+
+/// PDF/X-1a names its CMYK in an ICC v2 profile or by a registered condition. The summary refuses any other CMYK as the job
+/// does, whether it is the document's, the printer profile or the destination of the stored conversion.
+#[test]
+fn the_summary_refuses_the_cmyk_that_pdf_x1a_cannot_name() {
+    use designcraft_color::cms::{COATED_FOGRA39, DocProfile, GENERIC_CMYK};
+    let into = |name: &str| json!({"conversion": "destination", "destination": name});
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 100, "height": 100})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap();
+    for own in [COATED_FOGRA39, GENERIC_CMYK] {
+        s.edit(|d, _| {
+            d.color_profiles.cmyk = Some(DocProfile { name: own.into(), asset: None });
+            Ok(())
+        })
+        .unwrap();
+        for (mut p, cmyk) in [
+            (json!({}), own),
+            (json!({"asBitmap": true, "bitmapResolution": 72}), own),
+            (json!({"colorMode": "gray"}), own),
+            (json!({"colorMode": "cmyk"}), own),
+            (json!({"colorMode": "cmyk", "colorManagement": {"profile": COATED_FOGRA39}}), COATED_FOGRA39),
+            (json!({"colorMode": "cmyk", "colorManagement": {"profile": GENERIC_CMYK}}), GENERIC_CMYK),
+            (json!({"output": into(COATED_FOGRA39)}), COATED_FOGRA39),
+            (json!({"output": into(GENERIC_CMYK)}), GENERIC_CMYK),
+        ] {
+            for standard in ["none", "x4", "x1a"] {
+                p["standard"] = json!(standard);
+                let summary = s.execute("file.printSummary", &p).map(|_| ()).map_err(|e| e.to_string());
+                let mut dry = p.clone();
+                dry["dryRun"] = json!(true);
+                let job = s.execute("file.print", &dry).map(|_| ()).map_err(|e| e.to_string());
+                assert_eq!(summary, job, "{p} in {own}");
+                let refused = standard == "x1a" && cmyk == GENERIC_CMYK;
+                assert_eq!(summary.is_err(), refused, "{p} in {own}: {summary:?}");
+                assert!(summary.err().is_none_or(|why| why.contains(GENERIC_CMYK) && why.contains("ICC v2")), "{p}");
+            }
         }
     }
 }
@@ -187,4 +238,57 @@ fn the_summary_counts_sheets_only_when_it_can() {
         }
     }
     assert_ne!(counts[0], counts[1], "the margins count");
+}
+
+/// The Summary reads the standard as the job does, whatever name it is stored under, and says what PDF/X-1a is flattened
+/// at when no flattener is chosen.
+#[test]
+fn the_summary_names_the_standard_the_file_has() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    for (standard, name, flattener) in [
+        ("PDF/X-4", "PDF/X-4", "None"),
+        ("pdfx4", "PDF/X-4", "None"),
+        ("PDF/A-2b", "PDF/A-2b", "None"),
+        ("PDF/X-1a:2003", "PDF/X-1a:2003", "300 ppi"),
+        ("x1a", "PDF/X-1a:2003", "300 ppi"),
+        ("none", "None", "None"),
+    ] {
+        let summary = s.execute("file.printSummary", &json!({"standard": standard})).unwrap();
+        assert_eq!(
+            (value(&summary, "output", "standard").as_str(), value(&summary, "advanced", "flatten").as_str()),
+            (name, flattener),
+            "{standard}"
+        );
+    }
+    let summary = s.execute("file.printSummary", &json!({"standard": "x1a", "flatten": "low"})).unwrap();
+    assert_eq!(value(&summary, "advanced", "flatten"), "Low Resolution");
+}
+
+/// Flattener settings that don't change the output are said, by the job, the Summary and Export PDF alike.
+#[test]
+fn flattener_settings_without_effect_are_said() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    for (flatten, said) in [
+        (json!({"lineArtPpi": 1200, "gradientPpi": 72}), true),
+        (json!({"lineArtPpi": 1200}), true),
+        (json!({"rasterVectorBalance": 100}), true),
+        (json!({"outlineText": true}), true),
+        (json!({"outlineStrokes": true}), true),
+        (json!({"clipComplexRegions": false}), true),
+        (json!({"gradientPpi": 72}), false),
+        (json!({"gradientPpi": 300, "lineArtPpi": 300, "outlineText": false}), false),
+        (json!("high"), false),
+        (json!(300), false),
+        (json!(null), false),
+    ] {
+        let params = json!({"flatten": flatten});
+        for (command, params) in
+            [("file.print", json!({"flatten": flatten, "dryRun": true})), ("file.printSummary", params.clone()), ("file.exportPdf", params.clone())]
+        {
+            let warnings = s.execute(command, &params).unwrap()["warnings"].to_string();
+            assert_eq!(warnings.contains("`gradientPpi`"), said, "{command} {params}: {warnings}");
+        }
+    }
 }

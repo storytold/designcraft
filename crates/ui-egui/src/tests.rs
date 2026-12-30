@@ -304,6 +304,19 @@ fn pdf_export_names_of_documents_saved_by_download_stay_apart() {
     assert!(last().ends_with("flyer.pdf"), "the second document names its own export, not the first's: {}", last());
 }
 
+/// The status line says what this export left out, not what an earlier one did.
+#[test]
+fn an_export_that_leaves_nothing_out_clears_the_note_about_hidden_pages() {
+    let services = crate::Services { write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))), ..Default::default() };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("layout.spreadVisibility", json!({"pages": [4], "hidden": true})).unwrap();
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/All.pdf"})).unwrap();
+    assert!(app.ui.status.contains("hidden spreads"), "{}", app.ui.status);
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/First.pdf", "pages": "1"})).unwrap();
+    assert!(!app.ui.status.contains("hidden spreads"), "{}", app.ui.status);
+}
+
 /// Proposing an export name never resolves the document's file (#2712): the identity is cached
 /// where the I/O ran, at the save, and the proposal reads it back. The name survives even when the
 /// document's own path spelling stops resolving afterwards — a proposal that resolved the path would

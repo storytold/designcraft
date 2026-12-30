@@ -156,7 +156,7 @@ impl Exporter<'_> {
     pub(crate) fn swatch_color(&self, name: &str, tint: f32) -> Option<krilla::color::Color> {
         use krilla::color::separation::{Color as SepColor, SeparationColorant, SeparationSpace};
         // Text As Black is black in the output's own terms, whatever the Output destination.
-        if name == crate::text_black::SWATCH {
+        if self.opts.text_black_swatch.as_deref() == Some(name) {
             let out = ColorOut { to_cmyk: None, to_srgb: false, ..self.color_out() };
             return self.doc.resolve_color(name, tint).map(|c| device(&c, out));
         }

@@ -203,6 +203,9 @@ fn cropped(clip: &Document) -> Option<Document> {
     let spread = designcraft_doc::Spread { pages: vec![page], items: items.into(), parent: None, hidden: false, ..(**first).clone() };
     let mut d = clip.clone();
     d.spreads = vec![Arc::new(spread)];
+    // A page destination counts pages of the document the copy came from, and the cropped page is the only page here:
+    // the link would go to the cropped page itself. An anchor destination resolves on it, as the anchor's text is on it.
+    d.hyperlinks.retain(|h| !matches!(h.dest, designcraft_doc::HyperlinkDest::Page(_)));
     Some(d)
 }
 
@@ -252,7 +255,7 @@ pub(crate) fn spread_png(doc: &Document, cache: &Cache, bounds: Rect) -> Option<
     let opts = designcraft_render::RenderOptions { printing_only: true, background: None, paper: false, ..Default::default() };
     let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
     let img = designcraft_render::Renderer::new().render(doc, cache, &placed, (w, h), view, &opts);
-    let png = Some(img.to_png()).filter(|png| !png.is_empty())?;
+    let png = img.to_png_as(designcraft_render::ImageColor::Rgb, Some(scale * 72.0)).ok()?;
     Some((png, (w, h), view))
 }
 
@@ -295,6 +298,32 @@ mod tests {
         assert!(content.contains(" re") || content.contains(" l"), "{content}");
         assert!(content.contains('f'), "{content}");
         assert!(!content.contains(" Do"), "no image is drawn: {content}");
+    }
+
+    #[test]
+    fn the_pdf_keeps_web_links_but_not_page_links_of_the_document_the_copy_came_from() {
+        use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ItemId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2})).unwrap();
+        let id = black_square(&mut s, json!([100, 150, 140, 210]));
+        s.execute("hyperlink.create", &json!({"ids": [id], "url": "https://example.com/a"})).unwrap();
+        let item = ItemId(id.as_u64().unwrap());
+        s.edit(|d, _| {
+            let hid = d.alloc();
+            d.hyperlinks.push(Hyperlink {
+                id: hid,
+                name: "page".into(),
+                source: HyperlinkSource::Item { id: item },
+                dest: HyperlinkDest::Page(0),
+                visible: true,
+            });
+            Ok(json!({}))
+        })
+        .unwrap();
+        let snap = copy(&mut s, &id);
+        let clip = cropped(&snap.snapshot().doc).expect("a cropped page");
+        assert_eq!(clip.hyperlinks.len(), 1);
+        assert!(matches!(clip.hyperlinks[0].dest, HyperlinkDest::Url(_)));
     }
 
     #[test]
@@ -341,7 +370,10 @@ mod tests {
             .clone();
         s.execute("selection.set", &json!({"ids": [id, text]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
-        let img = png_pixels(&copied_objects(&s).unwrap().formats(&AtomicBool::default()).png.expect("a PNG"));
+        let png = copied_objects(&s).unwrap().formats(&AtomicBool::default()).png.expect("a PNG");
+        let (dpi_x, dpi_y) = designcraft_images::raster_resolution(&png).expect("the copy carries its print resolution");
+        assert!((dpi_x - 300.0).abs() < 0.05 && (dpi_y - 300.0).abs() < 0.05, "{dpi_x} × {dpi_y}");
+        let img = png_pixels(&png);
         let side = (36.0 * PNG_SCALE).round() as u32;
         assert_eq!((img.width(), img.height()), (side, (100.0 * PNG_SCALE).round() as u32));
         let px = img.get_pixel(side / 2, side / 2);

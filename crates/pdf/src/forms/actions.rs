@@ -82,9 +82,7 @@ pub(crate) fn link_action<'b>(
 ) -> Option<(&'b ButtonAction, Option<usize>)> {
     use ButtonAction as A;
     let total = doc.page_count();
-    // Page steps count from the button's own page; a button on no page (the pasteboard) counts
-    // from the sheet's first page.
-    let here = doc.page_of_item(id).or_else(|| sheets.get(sheet).and_then(|sh| sheet_page(doc, sh)));
+    let here = step_page(doc, sheets, sheet, id);
     let release = exported_actions(id, button, reported).filter(|(e, _)| matches!(e, ButtonEvent::ReleaseOrTap | ButtonEvent::Release));
     release.map(|(_, a)| a).find_map(|a| {
         let page = match a {
@@ -197,7 +195,13 @@ pub(crate) fn never_shown<'d>(doc: &'d Document, sheets: &[Sheet]) -> Vec<&'d It
     hidden
 }
 
-/// The absolute page sheet `sh` starts with (next and previous page are relative to it).
+/// The absolute page that Next and Previous Page count from for item `id` drawn on sheet `sheet`:
+/// the item's own page, as in the preview, or the sheet's first page for an item on no page.
+fn step_page(doc: &Document, sheets: &[Sheet], sheet: usize, id: ItemId) -> Option<usize> {
+    doc.page_of_item(id).or_else(|| sheets.get(sheet).and_then(|sh| sheet_page(doc, sh)))
+}
+
+/// The absolute page sheet `sh` starts with.
 fn sheet_page(doc: &Document, sh: &Sheet) -> Option<usize> {
     let sp = doc.spreads.get(sh.spread)?;
     let first = doc.first_page_of_spread(sh.spread);
@@ -307,7 +311,7 @@ impl Targets<'_> {
     fn actions(&self, a: &ButtonAction, own: ItemId, sheet: usize) -> Vec<Dict> {
         use ButtonAction as A;
         let total = self.doc.page_count();
-        let here = self.sheets.get(sheet).and_then(|sh| sheet_page(self.doc, sh));
+        let here = step_page(self.doc, self.sheets, sheet, own);
         let page = |p: Option<usize>, zoom: &Zoom| p.and_then(|p| self.go_to(p, zoom)).into_iter().collect::<Vec<_>>();
         match a {
             A::GoToPage { page: p, zoom } => page(Some(*p), zoom),
@@ -419,6 +423,10 @@ fn appended(pdf: &cos::Document, d: &Dict, key: &[u8], entries: &[ObjRef]) -> Ve
 /// actions of form fields to their widgets (`fields`: each field's item, sheet index and widget
 /// object number). `None` when the file's structure can't be read.
 pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], fields: &[(ItemId, usize, u32)]) -> Option<Vec<u8>> {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if super::unreadable_tests::failing_buttons() {
+        return None;
+    }
     // Buttons in page order, each with its placements: (sheet, rectangle).
     let mut buttons: Vec<(&Item, Vec<(usize, [f64; 4])>)> = Vec::new();
     let mut items: HashMap<ItemId, &Item> = HashMap::new();

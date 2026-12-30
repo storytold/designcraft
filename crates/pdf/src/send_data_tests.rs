@@ -122,3 +122,105 @@ fn complete_fonts_hold_more_than_the_text_and_restricted_ones_keep_their_subset(
     let used = embedded_glyphs(&kept.bytes);
     assert_eq!((used.len(), used), (1, embedded_glyphs(&export(&d, &PdfOptions::default()).bytes)), "the same subset");
 }
+
+/// A placed file and a picture the export made can hold the same bytes at the same size: each still takes the compression
+/// of its own role, whichever is drawn first.
+#[test]
+fn equal_pictures_of_two_roles_keep_their_compressions() {
+    let mut placed = CompressionSettings::default();
+    for class in [&mut placed.color, &mut placed.gray] {
+        (class.downsample, class.ppi, class.above_ppi) = (Downsample::Average, 72.0, 72.0);
+    }
+    let opts = PdfOptions { placed_compression: Some(placed), ..Default::default() };
+    for rendered_first in [false, true] {
+        let mut d = Document::new(&Default::default());
+        for _ in 0..2 {
+            place(&mut d, png(200), (200, 200));
+        }
+        d.update_items(
+            |it| it.graphic().is_some(),
+            |it| {
+                if let designcraft_doc::Content::Graphic(g) = &mut it.content {
+                    g.xf = designcraft_geom::Affine::translate((72.0, 72.0)) * designcraft_geom::Affine::scale(72.0 / 200.0);
+                }
+            },
+        );
+        let drawn: Vec<_> = d.spreads[0].items.iter().filter_map(|it| Some(it.graphic()?.asset)).collect();
+        let rendered = drawn[usize::from(!rendered_first)];
+        Arc::make_mut(d.assets.get_mut(&rendered).unwrap()).role = AssetRole::Rendered;
+        let mut sizes: Vec<usize> = image_xobjects(&export(&d, &opts).bytes).iter().map(|(_, data)| data.len()).collect();
+        sizes.sort_unstable();
+        assert!(sizes.len() == 2 && sizes[0] < sizes[1], "rendered first {rendered_first}: {sizes:?}");
+    }
+}
+
+/// The widths on the page of the lines the first page strokes.
+fn stroke_widths(bytes: &[u8]) -> Vec<f64> {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    struct Strokes(Vec<f64>);
+    impl Device<'_> for Strokes {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &kurbo::BezPath, xf: kurbo::Affine, _: &Paint<'_>, mode: &PathDrawMode) {
+            if let PathDrawMode::Stroke(props) = mode {
+                self.0.push(f64::from(props.line_width) * xf.determinant().abs().sqrt());
+            }
+        }
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+    }
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut strokes = Strokes(Vec::new());
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut strokes);
+    strokes.0
+}
+
+/// The crossed frame of a graphic in a cell, also of a nested table, has the weight every crossed frame has, however large
+/// the text frame is drawn.
+#[test]
+fn crossed_frames_in_cells_keep_their_weight_in_a_scaled_frame() {
+    for nested in [false, true] {
+        let mut d = Document::new(&Default::default());
+        place(&mut d, png(20), (20, 20));
+        let picture = d.spreads[0].items[0].clone();
+        let graphic = picture.graphic().unwrap().clone();
+        let table = |id: u64, width: f64| {
+            let mut table = designcraft_doc::Table::new(id, 1, 1, 0, 0, width);
+            table.rows[0].height = 30.0;
+            table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+            table
+        };
+        let mut inner = table(1, 60.0);
+        inner.cell_mut(0, 0).unwrap().graphic = Some(graphic);
+        let shown = if nested {
+            let mut outer = table(2, 80.0);
+            outer.rows[0].height = 60.0;
+            outer.cell_mut(0, 0).unwrap().text.insert_table(0, inner);
+            outer
+        } else {
+            inner
+        };
+        Arc::make_mut(&mut d.spreads[0]).items.clear();
+        let area = designcraft_geom::Rect::new(10.0, 10.0, 110.0, 110.0);
+        let layer = d.default_layer();
+        let (frame, story) = d.add_text_frame(designcraft_doc::SpreadRef::Doc(0), area, layer, "", Default::default()).unwrap();
+        d.story_mut(story).unwrap().insert_table(0, shown);
+        let opts = PdfOptions { placeholder_graphics: true, ..Default::default() };
+        let count = |widths: &[f64]| widths.iter().filter(|w| (**w - designcraft_doc::PLACEHOLDER_WEIGHT).abs() < 1e-3).count();
+        let plain = stroke_widths(&export(&d, &opts).bytes);
+        assert!(count(&plain) >= 2, "nested {nested}: the outline and the diagonals: {plain:?}");
+        d.item_mut(frame).unwrap().xf = designcraft_geom::Affine::scale(4.0);
+        let scaled = stroke_widths(&export(&d, &opts).bytes);
+        assert_eq!(count(&scaled), count(&plain), "nested {nested}: {scaled:?}");
+    }
+}

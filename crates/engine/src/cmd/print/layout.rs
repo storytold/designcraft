@@ -141,7 +141,9 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
     let mut out = match sheets {
         Some(sheets) => {
             let mut laid = Vec::new();
-            for (_, pages) in jobs.list.into_iter().flat_map(|(title, pages)| groups::split(doc, title, pages, per_job, opts.spreads)) {
+            for (_, pages) in
+                jobs.list.into_iter().flat_map(|(title, pages)| groups::split(doc, title, pages, per_job, opts.spreads, groups::two_sided(&job)))
+            {
                 laid.push(sheets.lay_out(doc, &PdfOptions { pages, ..opts.clone() }, film, None)?);
             }
             planned(doc, p, &sheets, &laid)?
@@ -157,10 +159,9 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
     out["outputMode"] = json!(output_mode(&colors));
     out["flip"] = json!({"horizontal": film.horizontal, "vertical": film.vertical});
     out["sheets"][0]["position"] = json!(keys.position_id());
-    out["skippedHidden"] = json!(jobs.skipped_hidden);
     out["skippedBlank"] = json!(jobs.skipped_blank.iter().map(|&page| selection::position(doc, page)).collect::<Vec<_>>());
     out["sizes"] = json!(jobs.sizes);
-    Ok(out)
+    Ok(export::with_skipped(out, jobs.skipped_hidden))
 }
 
 /// The layout of a job that goes out as the PDF of its pages, which the printer puts on its paper, `given_paper` when that is

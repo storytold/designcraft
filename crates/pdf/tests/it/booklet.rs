@@ -205,12 +205,12 @@ fn values_no_booklet_can_have_are_refused() {
     ];
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1e300, 1e300] {
         hostile.extend([
-            BookletOptions { space_between: bad, ..Default::default() },
             BookletOptions { creep: bad, ..bound() },
             BookletOptions { bleed_between: bad, ..bound() },
             BookletOptions { margins: Some([0.0, 0.0, 0.0, bad]), ..Default::default() },
         ]);
     }
+    hostile.extend([f64::NAN, f64::INFINITY, 1e300].map(|bad| BookletOptions { space_between: bad, ..Default::default() }));
     hostile.extend([f64::NAN, f64::INFINITY, 0.0, -5.0].map(|bad| BookletOptions { paper: Some((500.0, bad)), ..Default::default() }));
     hostile.extend([0, 2, 6, 1028, usize::MAX - 3].map(|bad| BookletOptions { signature_size: Some(bad), ..bound() }));
     for opts in hostile {

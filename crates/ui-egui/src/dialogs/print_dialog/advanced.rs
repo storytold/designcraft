@@ -1,16 +1,20 @@
-//! Print › Advanced: the options the chosen printer's own driver has, on CUPS, above Print as Bitmap and Split into jobs
-//! ([`parts`]). An option's choice other than the queue's default is kept in the draft's `driverOptions` (keyword to
-//! value) and goes with this job only.
+//! Print › Advanced: Print as Bitmap ([`bitmap`]), the transparency flattener and, on CUPS, the options the chosen
+//! printer's own driver has. An option's choice other than the queue's default is kept in the draft's `driverOptions`
+//! (keyword to value) and goes with this job only.
 
-use craft_ui::patterns::form_dialogs::Param;
-use serde_json::Value;
+use craft_ui::patterns::form_dialogs::{Param, ParamKind};
+use serde_json::{Value, json};
 
-use super::{SectionSpec, parts};
+use super::host::choice;
+use super::{SectionSpec, bitmap, print_choice, seed_field};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 
 const ID: &str = "advanced";
 const FIELD: &str = "driverOptions";
+/// The most pages in each job, which only a document or a script sets, and the check box that keeps it.
+const PER_JOB: &str = "pagesPerJob";
+const SPLIT: &str = "splitJobs";
 
 /// The rows' button actions.
 const RESET: &str = "resetOptions";
@@ -18,12 +22,12 @@ const RESET: &str = "resetOptions";
 const RETRY: &str = "retryOptions";
 
 pub(super) const SECTION: SectionSpec = SectionSpec {
-    keys: &[FIELD, parts::KEYS[0], parts::KEYS[1], parts::KEYS[2]],
-    seed: parts::seed,
+    keys: &[bitmap::KEYS[0], bitmap::KEYS[1], "flatten", PER_JOB, FIELD],
+    seed,
     params,
-    check: parts::check,
+    check: bitmap::check,
     action,
-    announcement: parts::announcement,
+    announcement: bitmap::announcement,
     ..SectionSpec::new(ID, "Advanced", rows)
 };
 
@@ -37,19 +41,52 @@ pub(super) fn keyword_of(key: &str) -> Option<&str> {
     key.strip_prefix(FIELD)?.strip_prefix('.')
 }
 
+fn seed(d: &mut Dialog, p: &Value) {
+    bitmap::seed(d, p);
+    match p.get("flatten") {
+        Some(Value::Bool(false)) => {
+            d.fields.insert("flatten".into(), json!(""));
+        }
+        _ => seed_field(d, p, "flatten"),
+    }
+    seed_field(d, p, PER_JOB);
+}
+
+/// The most pages in each job of the draft, unless its check box is off.
+pub(super) fn pages_per_job(d: &Dialog) -> Option<&Value> {
+    d.fields.get(PER_JOB).filter(|v| !v.is_null() && d.fields.get(SPLIT) != Some(&json!(false)))
+}
+
+/// The check box that takes a stored number of pages in each job away. A draft without one has no such row.
+fn split_rows(lang: &str, d: &Dialog) -> Vec<Param> {
+    let Some(pages) = d.fields.get(PER_JOB).filter(|v| !v.is_null()) else { return Vec::new() };
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    let pages = pages.as_str().map_or_else(|| pages.to_string(), str::to_owned);
+    vec![
+        Param::section(tr("Jobs")),
+        Param::new(SPLIT, tr("Split into jobs of {count} pages").replace("{count}", &pages), ParamKind::bool(true)),
+        Param::content_line("splitJobsNote", tr("Turn this off to send all pages in one job.")),
+    ]
+}
+
 fn params(d: &Dialog, p: &mut Value) {
+    bitmap::params(d, p);
+    p["flatten"] = print_choice(d, "flatten", json!(false));
+    if let Some(pages) = pages_per_job(d) {
+        p[PER_JOB] = pages.clone();
+    }
     if let Some(options) = d.fields.get(FIELD).filter(|v| v.as_object().is_none_or(|options| !options.is_empty())) {
         p[FIELD] = options.clone();
     }
-    parts::params(d, p);
 }
 
-/// Puts the choice `value` of the option `keyword` into the draft; the queue's default takes the option out of the job.
+/// Puts the choice `value` of the option `keyword` into the draft; the queue's default or null takes the option out of
+/// the job.
 #[cfg(unix)]
 pub(super) fn set_option(d: &mut Dialog, keyword: &str, value: &Value) {
     let default = d.print_queue.options().iter().find(|option| option.key == keyword).map(default_choice).unwrap_or_default();
     let mut options = d.fields.get(FIELD).and_then(Value::as_object).cloned().unwrap_or_default();
-    if value.as_str() == Some(default.as_str()) {
+    if value.is_null() || value.as_str() == Some(default.as_str()) {
         options.remove(keyword);
     } else {
         options.insert(keyword.to_owned(), value.clone());
@@ -71,11 +108,9 @@ fn default_choice(option: &craft_print::PrinterOption) -> String {
     if option.choices.iter().any(|(value, _)| *value == option.default) { option.default.clone() } else { String::new() }
 }
 
-/// The menu of one driver option, the queue's default marked. Another section may show it too: the rows share one value.
+/// The menu of one driver option, the queue's default marked.
 #[cfg(unix)]
-pub(super) fn option_row(lang: &str, option: &craft_print::PrinterOption) -> Param {
-    use craft_ui::patterns::form_dialogs::ParamKind;
-
+fn option_row(lang: &str, option: &craft_print::PrinterOption) -> Param {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let default = default_choice(option);
     let mut choices = Vec::with_capacity(option.choices.len() + 1);
@@ -89,10 +124,15 @@ pub(super) fn option_row(lang: &str, option: &craft_print::PrinterOption) -> Par
     Param::new(row_key(&option.key), option.label.clone(), ParamKind::choice(choices, Some(default)))
 }
 
-/// The printer's own options, then the bitmap and page-group rows every printer has.
+/// The rows every printer has, with those of stored page groups, then the printer's own options.
 fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
-    let mut rows = printer_rows(app, d);
-    rows.extend(parts::rows(&app.ui.language, d));
+    let lang = app.ui.language.as_str();
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    let mut rows = bitmap::rows(lang, d);
+    let flatteners = [("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")];
+    rows.extend([Param::section(tr("Transparency Flattener")), Param::new("flatten", tr("Preset:"), choice(lang, &flatteners, ParamKind::choice))]);
+    rows.extend(split_rows(lang, d));
+    rows.extend(printer_rows(app, d));
     rows
 }
 
@@ -160,8 +200,6 @@ pub(super) fn chosen(d: &Dialog) -> Vec<(String, String)> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::dialogs::print_controls::QueueDraft;
 

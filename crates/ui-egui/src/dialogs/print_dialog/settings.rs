@@ -1,6 +1,6 @@
-//! The document's stored print settings: read when the dialog opens, written by Save and by a
-//! successful Print. They go through `document.outputSettings`, which adds one undo step when they
-//! differ from the stored ones and none when they are the same.
+//! The document's stored print settings: read when the dialog opens, written by Done and by a
+//! successful Print. Done saves them with `document.outputSettings`, one undo step when they differ from
+//! the stored ones; Print keeps them with `document.keepPrintSettings`, outside the undo history.
 //!
 //! Settings that decide something together are a group ([`GROUPS`]). A group whose result in the draft
 //! is what it was when the dialog opened keeps what the document stores for it, as it is written there,
@@ -12,11 +12,14 @@ use designcraft_engine::Session;
 use designcraft_engine::cmd::{UnknownOutputSetting, output_settings_from_params, print_stored_keys};
 use serde_json::{Map, Value, json};
 
-use super::{print_params, print_seed};
+use super::{plain, print_params, print_seed};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 
 pub(super) const COMMAND: &str = "document.outputSettings";
+
+/// What a successful Print stores the settings with: no undo step.
+pub(super) const KEEP: &str = "document.keepPrintSettings";
 
 /// The draft field with the parameters the draft stood for when the dialog opened.
 pub(super) const OPENED: &str = "openedSettings";
@@ -157,7 +160,7 @@ fn usable(
             one.insert(key.clone(), value.clone());
             match output_settings_from_params(s, OutputKind::Print, "file.print", &Value::Object(one), UnknownOutputSetting::Refuse) {
                 Ok(valid) => usable.extend(valid.0.into_iter().filter(|(member, _)| member == key)),
-                Err(e) => refused.push((key.clone(), format!("`{key}` ({e})"))),
+                Err(e) => refused.push((key.clone(), format!("`{key}` ({})", plain(&e.to_string())))),
             }
         }
     }
@@ -209,9 +212,9 @@ fn left_out(key: &str) -> Value {
     }
 }
 
-/// `value` of the setting `key` as the dialog writes it: without null members, those the job leaves out at
-/// their defaults, one amount as four, and no conversion or profile named by a word for none. Members this
-/// build doesn't know stay.
+/// `value` of the setting `key` as the dialog writes it: without null members, those the job leaves out at their defaults, one
+/// amount as four, a standard as its row names it, no conversion named by a word for none, and no profile that is the color
+/// mode's default. Members this build doesn't know stay.
 fn in_full(key: &str, value: &Value) -> Value {
     let mut full = match key {
         "marks" => json!({"crop": false, "bleed": false, "registration": false, "colorBars": false, "pageInfo": false, "type": "default",
@@ -233,7 +236,7 @@ fn in_full(key: &str, value: &Value) -> Value {
         }
         "colorManagement" => json!({"handling": "app", "preserveRgb": false, "preserveCmyk": false}),
         "output" => json!({}),
-        "standard" if *value == json!(false) => return json!("none"),
+        "standard" if value.is_string() || *value == json!(false) => return super::output::standard_choice(value),
         // The command prints one copy.
         "copies" if value.as_f64() == Some(0.0) => return json!(1),
         _ => return without_nulls(value),
@@ -252,7 +255,7 @@ fn in_full(key: &str, value: &Value) -> Value {
             // The zero point places a manual tile, and nothing overlaps without tiles.
             let overlaps = matches!(given.get("mode").and_then(Value::as_str), Some("auto" | "autoJustified"));
             let none = |member: &str, v: &Value| match member {
-                "profile" => is_blank(v) || *v == designcraft_engine::cmd::DOCUMENT_CMYK,
+                "profile" => is_blank(v) || *v == designcraft_engine::cmd::DOCUMENT_CMYK || *v == designcraft_color::cms::SRGB,
                 "conversion" => *v == "none",
                 "destination" => is_blank(v),
                 "width" | "height" => *v == "auto",
@@ -301,8 +304,8 @@ fn decided_by(group: &[&'static str]) -> impl Iterator<Item = &'static str> {
 /// Keeps the settings of the job `params` of the draft `d` with the document. What is stored for a group
 /// stays, and nothing is added beside it, while the draft gives the group the result it had when the
 /// dialog opened; the other groups are written from `params`. A stored key of no group always stays. The
-/// command gets the draft's settings whole, so whatever the draft can print can be stored.
-pub(super) fn store(app: &mut DesignApp, d: &Dialog, params: &Value) -> Result<Value, String> {
+/// `command`, [`COMMAND`] or [`KEEP`], gets the draft's settings whole, so whatever the draft can print can be stored.
+pub(super) fn store(app: &mut DesignApp, d: &Dialog, params: &Value, command: &str) -> Result<Value, String> {
     let stored = stored(app);
     let (now, opened) = (result(d), d.fields.get(OPENED).cloned().unwrap_or_default());
     let stays =
@@ -310,7 +313,7 @@ pub(super) fn store(app: &mut DesignApp, d: &Dialog, params: &Value) -> Result<V
     let of_groups = GROUPS.iter().copied().filter(|group| stays(group)).flatten().copied();
     let mut keep: Vec<&str> = of_groups.collect();
     keep.extend(stored.keys().map(String::as_str).filter(|key| group(key).is_none()));
-    app.run(COMMAND, json!({"kind": OutputKind::Print.id(), "settings": to_store(d, params), "keep": keep}))
+    app.run(command, json!({"kind": OutputKind::Print.id(), "settings": to_store(d, params), "keep": keep}))
 }
 
 /// The settings a document keeps of the draft `d` that prints with `params`: its parameters, and what the job has no use

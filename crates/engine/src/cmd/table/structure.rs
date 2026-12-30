@@ -124,7 +124,7 @@ fn frame_inner(s: &Session, story: designcraft_doc::StoryId, frame: u64) -> Opti
     Some((spec.columns().first()?.width(), spec.area.height()))
 }
 
-/// Type on a path sets one line along the path, so a table can't go in its story.
+/// Type on a path sets one line along the path, so a table can't go in a story with no other frame.
 fn refuse_path(s: &Session, t: &TextSel, cmd: &str) -> Result<()> {
     if crate::cmd::edit::story_on_path(&s.doc()?.doc, t.story) {
         return Err(bad(cmd, "a table can't be placed in text on a path"));
@@ -132,11 +132,21 @@ fn refuse_path(s: &Session, t: &TextSel, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// `t` with the frame that takes a table set at it: a caret on a path is moved to the story's next
+/// frame that holds tables, or the last one when none follows, so the table's width fits there.
+fn in_table_frame(s: &Session, t: &TextSel) -> TextSel {
+    let specs = s.active().map(|st| compose::frame_specs(&st.doc, t.story)).unwrap_or_default();
+    let at = t.frame.and_then(|f| specs.iter().position(|x| x.id == f)).unwrap_or(0);
+    let holds = |x: &&compose::FrameSpec| x.opts.holds_tables();
+    let frame = specs.iter().skip(at).find(holds).or_else(|| specs.iter().rfind(holds)).map(|x| x.id);
+    TextSel { frame: frame.or(t.frame), ..*t }
+}
+
 /// The default width of a new table: in a table cell, the cell's content width (the columns it
 /// spans less its left and right insets), at least `cols` minimum tracks wide; elsewhere
 /// [`super::target::insert_width`].
 fn insert_width(s: &Session, t: &TextSel, cols: usize) -> f64 {
-    let Some(c) = t.cell.filter(|c| c.footnote_id().is_none()) else { return super::target::insert_width(s, t, cols) };
+    let Some(c) = t.cell.filter(|c| c.footnote_id().is_none()) else { return super::target::insert_width(s, &in_table_frame(s, t), cols) };
     let cell_width = s.doc().ok().and_then(|d| d.doc.story(t.story)).and_then(|st| st.find_table(c.table)).and_then(|tb| {
         let cell = tb.cell(c.row, c.col)?;
         let span = (cell.col_span.max(1) as usize).min(tb.columns.len().saturating_sub(c.col));
@@ -296,6 +306,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         *sel = Selection::text(TextSel { story: t.story, anchor: 0, focus: 0, frame: t.frame, cell: Some(CellAddr { table: id, row: 0, col: 0 }) });
         let parent = t.cell.map(|c| json!({"table": c.table, "row": c.row, "col": c.col}));
         let mut out = json!({"story": t.story.0, "table": id, "parent": parent});
+        if t.cell.is_none()
+            && let Some(warning) = crate::cmd::edit::tables_past_paths_warning(d, t.story, [id])
+        {
+            out["warnings"] = json!([warning]);
+        }
         if let Some(f) = frame {
             out["frame"] = json!(f);
         }
@@ -339,7 +354,7 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| bad(ID, format!("`columns` must be a whole number from 1 to {MAX_COLUMNS}")))? as usize,
     };
     let style = table_style_param(s, p, ID)?;
-    let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| column_width(s, &t));
+    let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| column_width(s, &in_table_frame(s, &t)));
     s.edit(|d, sel| {
         let id = d.alloc();
         let direction = para_direction(d, t.story, None, t.range().start);
@@ -383,7 +398,11 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
         let ins_len = st.len().saturating_sub(len0.saturating_sub(b - a));
         d.adjust_text_ranges(t.story, a..b, ins_len);
         *sel = Selection::text(TextSel::caret(t.story, anchor));
-        Ok(json!({"table": id, "rows": data.len()}))
+        let mut out = json!({"table": id, "rows": data.len()});
+        if let Some(warning) = crate::cmd::edit::tables_past_paths_warning(d, t.story, [id]) {
+            out["warnings"] = json!([warning]);
+        }
+        Ok(out)
     })
 }
 

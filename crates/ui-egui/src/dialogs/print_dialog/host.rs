@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::preview::{self, Preview};
 use super::{
-    CARRIED, DOCUMENT, ID, PRINT_SECTIONS, PRINTER_CHOSEN, SAVE, SectionSpec, advanced, choose_printer, color, edited, forget_printer, general,
+    CARRIED, DOCUMENT, ID, PRINT_SECTIONS, PRINTER_CHOSEN, SAVE, SectionSpec, advanced, choose_printer, claim, edited, forget_printer, general,
     listed, same_document, say, separations, settings, setup, system_printer,
 };
 use crate::DesignApp;
@@ -28,6 +28,8 @@ pub(crate) struct Runtime {
     dialogs: DialogHost,
     preview: Preview,
     pub(in crate::dialogs) spooler: Spooler,
+    /// The [`NOTICE`] said last.
+    noticed: String,
 }
 
 impl Runtime {
@@ -40,15 +42,17 @@ impl Runtime {
         self.dialogs.cancel::<HostedPrint>(ctx);
         let _ = self.dialogs.take::<HostedPrint>();
         self.preview = Preview::default();
+        self.noticed.clear();
     }
 }
 
-/// Craft words this dialog replaces: its third button keeps the settings with the document.
-const RENAMED: &[(&str, &str)] = &[("printDialog.done", "Save")];
+/// The draft's field for what the dialog has to say that is no refusal, in the interface language. An edit takes it away.
+pub(super) const NOTICE: &str = "notice";
 
 /// Draft fields that no row has under their own name: the hosted dialog gets the others. The printer options' rows have
 /// one key each ([`advanced::row_key`]).
-const OWN_FIELDS: [&str; 13] = [
+const OWN_FIELDS: [&str; 14] = [
+    NOTICE,
     "driverOptions",
     "printers",
     "defaultPrinter",
@@ -84,9 +88,16 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     if let Some(said) = separations::settle(app, &mut d) {
         announce(ctx, said, Politeness::Polite);
     }
-    let status = tr(&d.s("status"));
+    let status = shown_error(&lang, &d.s("status"));
     if std::mem::take(&mut d.announce_status) && !status.is_empty() {
         announce(ctx, status.clone(), Politeness::Polite);
+    }
+    let notice = d.s(NOTICE);
+    if notice != host.noticed {
+        if !notice.is_empty() {
+            announce(ctx, notice.clone(), Politeness::Polite);
+        }
+        host.noticed.clone_from(&notice);
     }
 
     let specs: Vec<&'static SectionSpec> = PRINT_SECTIONS.iter().filter(|spec| (spec.shown)(app, &d)).collect();
@@ -119,7 +130,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         host.preview = Preview::default();
     }
     let Some(hosted) = host.dialogs.get_mut::<HostedPrint>() else { return };
-    // A refusal of Print or Save already stands under the rows.
+    // A refusal of Print or Done already stands under the rows.
     let in_notice = matches!(hosted.held_state(), Some(HeldOk::Refused(reason)) if reason.as_str() == status);
     let mut header = Vec::new();
     if d.print_printers.list.failed() {
@@ -130,12 +141,15 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         header.push(Param::content_line("noPrinters", tr("No printers found. The job goes to the system default queue.")));
     }
     if let Err(why) = same_document(app, &d)
-        && tr(&why) != status
+        && shown_error(&lang, &why) != status
     {
         header.push(notice_row("documentChanged", tr(&why)));
     }
     if !status.is_empty() && !in_notice {
         header.push(notice_row("status", status));
+    }
+    if !notice.is_empty() {
+        header.push(Param::content_line(NOTICE, notice));
     }
     // The header is set only while building, so the dialog is taken out and put back.
     let idle = HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
@@ -150,7 +164,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     let _ = hosted.set_json_field(ctx, "section", json!(tr(current.label)));
     host.preview.show_in(app, ctx, &mut d, hosted);
 
-    let words = crate::framework_host::words_with(&lang, RENAMED);
+    let words = crate::framework_host::words(&lang);
     let direction = if crate::i18n::is_rtl(&lang) { Direction::Rtl } else { Direction::Ltr };
     // The area only gives the dialog a parent: it mounts its own modal layer.
     egui::Area::new(egui::Id::unique("designcraft_print_host")).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -179,7 +193,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         && now.bool("spreads") == Some(true)
         && fields.text("sequence").is_some_and(|s| !s.is_empty() && s != "all")
     {
-        announce(ctx, tr("Sequence reset to All for spreads"), Politeness::Polite);
+        announce(ctx, tr("Sequence reset to All Pages for spreads"), Politeness::Polite);
     }
     let before = d.clone();
     if write_back(&mut d, &fields, &now) {
@@ -195,7 +209,6 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     };
     if let Some(name) = picked {
         choose_printer(&mut d, &name);
-        app.ui.print_printer = name;
     }
     if hosted.take_refresh() {
         edited(&mut d);
@@ -228,6 +241,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         ctx.request_repaint();
     }
     let answer = hosted.take_ok();
+    // Done keeps the settings with the document.
     if answer.as_ref().is_some_and(|answer| answer.finish == PrintFinish::Done) {
         d.fields.insert(SAVE.into(), json!(true));
     }
@@ -235,8 +249,8 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     if answer.is_some() {
         let result = crate::dialogs::confirm(app);
         match (result, app.ui.dialog.as_ref().is_some_and(|d| d.id == ID)) {
-            (Err(why), true) => hosted.answer_ok(Err(tr(&why).into())),
-            // Done, or another dialog asks something first; the draft it holds opens a new one.
+            (Err(why), true) => hosted.answer_ok(Err(shown_error(&lang, &why).into())),
+            // Finished, or another dialog asks something first; the draft it holds opens a new one.
             _ => host.close(ctx),
         }
         ctx.request_repaint();
@@ -248,7 +262,6 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
 fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
     general::settle(d);
     marks_bleed::settle(d);
-    color::adopt_grayscale(d);
     setup::settle(d);
     if d.b("spreads") && d.s("sequence") != "all" {
         d.fields.insert("sequence".into(), json!("all"));
@@ -276,6 +289,11 @@ fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
         let printer = d.s("printer");
         d.print_driver.poll_papers(ctx, &printer, spooler);
     }
+}
+
+/// `why`, a refusal or a failure, as the dialog shows it; empty without one.
+fn shown_error(lang: &str, why: &str) -> String {
+    if why.is_empty() { String::new() } else { format!("{} {}", crate::i18n::tr(lang, "Error:"), crate::i18n::tr(lang, why)) }
 }
 
 /// What the dialog says when the printers could not be read, an i18n key.
@@ -424,6 +442,7 @@ fn write_back(d: &mut Dialog, before: &DialogFields, now: &DialogFields) -> bool
         match advanced::keyword_of(key) {
             Some(keyword) => advanced::set_option(d, keyword, &value),
             None => {
+                claim(d, key);
                 d.fields.insert(key.to_owned(), value);
             }
         }

@@ -4,7 +4,7 @@ use craft_ui::patterns::form_dialogs::Param;
 use serde_json::Value;
 
 use super::setup::{paper_choice, papers};
-use super::{SectionSpec, add_paper, job_params, same_document};
+use super::{SectionSpec, add_paper, job_params, plain, same_document};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 use crate::dialogs::print_controls::paper;
@@ -26,7 +26,7 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     let summary = match app.session.execute("file.printSummary", &params) {
         Ok(summary) => summary,
         // The job would be refused for the same reason.
-        Err(why) => return vec![Param::content_line("summary.error", why.to_string())],
+        Err(why) => return vec![Param::content_line("summary.error", plain(&why.to_string()).to_owned())],
     };
     let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_owned();
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();

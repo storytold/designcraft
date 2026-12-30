@@ -9,6 +9,8 @@ use serde_json::Value;
 use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
+use super::bitmap;
+#[cfg(not(target_arch = "wasm32"))]
 use super::graphics::{Fonts, SendData};
 #[cfg(not(target_arch = "wasm32"))]
 use super::grayscale;
@@ -19,7 +21,7 @@ use super::selection::{self, visible_jobs};
 use super::separation::Separation;
 #[cfg(not(target_arch = "wasm32"))]
 use super::separation::{self, Pages, plates::PlateMaker};
-use super::{PageOrder, bitmap, build_job, color, groups};
+use super::{PageOrder, build_job, color, groups};
 use crate::cmd::{bad, export};
 use crate::{Result, Session};
 
@@ -52,12 +54,7 @@ pub(super) struct Checked {
 
 /// Checks the keys that depend on each other or on the rest of `job`.
 pub(super) fn check(p: &Value, job: &craft_print::Job) -> Result<Checked> {
-    let bitmap = bitmap::resolution("file.print", p)?;
-    if bitmap.is_some() {
-        bitmap::check_mode("file.print", color::ColorMode::resolve("file.print", p)?)?;
-    }
-    let per_job = groups::pages_per_job("file.print", p)?;
-    groups::check_copies("file.print", per_job, job)?;
+    let (bitmap, per_job) = groups::check("file.print", p, job)?;
     Ok(Checked { bitmap, per_job, separation: Separation::parse("file.print", p)? })
 }
 
@@ -137,7 +134,9 @@ pub(super) fn print_within(
     let sheets = Sheets::find("file.print", p, &sheet_keys, Ask::Printer, backend)?;
     // In groups of `pagesPerJob`.
     let jobs = visible_jobs(d, &s.cache, p, &opts, &order)?;
-    let mut parts: Vec<_> = jobs.list.into_iter().flat_map(|(title, pages)| groups::split(d, title, pages, per_job, opts.spreads)).collect();
+    let two_sided = groups::two_sided(&base_job);
+    let mut parts: Vec<_> =
+        jobs.list.into_iter().flat_map(|(title, pages)| groups::split(d, title, pages, per_job, opts.spreads, two_sided)).collect();
     groups::tell_apart(&mut parts);
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let ink_doc = colors.document(d);
@@ -150,13 +149,12 @@ pub(super) fn print_within(
     let mut out = Value::Null;
     let (mut total_pages, mut total_sheets, mut total_bytes) = (0usize, 0usize, 0usize);
     let mut paper = Value::Null;
-    let (mut titles, mut warnings) = (Vec::new(), colors.warnings().into_iter().map(str::to_owned).collect::<Vec<_>>());
-    warnings.extend(selection::plate_warnings(p, &opts)?.into_iter().map(str::to_owned));
-    warnings.extend(separation::left_out(base.as_ref(), p, &separation).map(str::to_owned));
-    if jobs.mixed {
-        warnings.push(sheet_keys.sizes_differ().to_owned());
-    }
-    warnings.extend(sheet_keys.warnings());
+    let (mut titles, mut warnings) = (Vec::new(), Warnings::default());
+    warnings.of_settings(colors.warnings());
+    warnings.of_settings(selection::plate_warnings(p, &opts)?);
+    warnings.of_settings(separation::left_out(base.as_ref(), p, &separation));
+    warnings.of_settings(jobs.mixed.then(|| sheet_keys.sizes_differ()));
+    warnings.of_settings(sheet_keys.warnings());
     // Every job's PDF first, so a failing one sends nothing.
     let mut ready = Vec::new();
     let mut replaced = 0;
@@ -194,8 +192,10 @@ pub(super) fn print_within(
             total_sheets += pdf.pages;
         }
         for w in std::mem::take(&mut pdf.warnings) {
-            if !warnings.contains(&w) {
-                warnings.push(w);
+            if pdf.of_settings.contains(&w) {
+                warnings.of_setting(w);
+            } else {
+                warnings.found(w);
             }
         }
         // None of the job's pages has ink on a plate that prints.
@@ -228,18 +228,22 @@ pub(super) fn print_within(
         }
     }
     if replaced > 0 {
-        warnings.push(format!("Graphics are replaced by frames: {replaced} graphics"));
+        warnings.of_setting(format!("Graphics are replaced by frames: {replaced} graphics"));
     }
     if dry && send != SendData::None {
-        warnings.extend(send.warning().map(str::to_owned));
+        warnings.of_settings(send.warning());
     }
     if bitmap.is_some() {
         let spots = if base_job.grayscale { "grey" } else { "RGB" };
-        warnings.push(format!("Print as Bitmap: pages are printed as pictures; text is not selectable and spot colours are {spots}"));
+        warnings.of_setting(format!("Print as Bitmap: pages are printed as pictures; text is not selectable and spot colours are {spots}"));
     }
     let Pictures { bitmap_pages, plate_pages, .. } = pictures;
-    warnings.extend(picture_warnings(&separation, bitmap.is_some(), opts.standard));
-    warnings.extend(groups::size_warning(ready.iter().map(|(pdf, _)| pdf.len()).max().unwrap_or(0), ready.len()));
+    if separation.pages == Pages::Overprint {
+        warnings.of_setting("Simulate Overprint: pages are printed as pictures");
+    }
+    if let Some(warning) = groups::size_warning(ready.iter().map(|(pdf, _)| pdf.len()).max().unwrap_or(0), ready.len()) {
+        warnings.found(warning);
+    }
     out["graphics"] = json!({"sendData": send.id(), "replaced": replaced});
     out["fonts"] = json!({"mode": fonts.id(), "subsetFallbacks": subset_fallbacks});
     out["proof"] = json!(separation.pages == Pages::Proof);
@@ -257,34 +261,48 @@ pub(super) fn print_within(
     out["pages"] = json!(total_pages);
     out["sheets"] = json!(total_sheets);
     out["paper"] = paper;
-    out["skippedHidden"] = json!(jobs.skipped_hidden);
     out["skippedBlank"] = json!(jobs.skipped_blank.iter().map(|&page| selection::position(d, page)).collect::<Vec<_>>());
     out["sizes"] = json!(jobs.sizes);
     out["bytes"] = json!(total_bytes);
-    out["warnings"] = json!(warnings);
+    out["warnings"] = json!(warnings.all);
+    out["settingWarnings"] = json!(warnings.of_settings);
     out["jobs"] = json!(titles);
     out["submissions"] = json!(submissions);
     out["colour"] = colors.describe(&s.doc()?.doc);
-    Ok(out)
+    Ok(export::with_skipped(out, jobs.skipped_hidden))
 }
 
-/// What a job whose pages are pictures says besides what each page does.
+/// What a print warns of, each text once.
 #[cfg(not(target_arch = "wasm32"))]
-fn picture_warnings(separation: &Separation, bitmap: bool, standard: designcraft_pdf::Standard) -> Vec<String> {
-    let mut out = Vec::new();
-    if separation.pages == Pages::Overprint {
-        out.push("Simulate Overprint: pages are printed as pictures".to_owned());
+#[derive(Default)]
+struct Warnings {
+    all: Vec<String>,
+    /// Those that only say what the job's settings do, or what they ask of the user; the others are about what came of
+    /// the job. The Summary has those it can tell without making the pages: not the objects with soft effects, the
+    /// regions the flattener rasterised and the placed PDFs with hidden layers.
+    of_settings: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Warnings {
+    fn found(&mut self, warning: impl Into<String>) {
+        let warning = warning.into();
+        if !self.all.contains(&warning) {
+            self.all.push(warning);
+        }
     }
-    let what = match separation.pages {
-        Pages::Plates | Pages::Proof => "Separations",
-        Pages::Overprint => "Simulate Overprint",
-        Pages::Composite if bitmap => "Print as Bitmap",
-        Pages::Composite => return out,
-    };
-    if standard != designcraft_pdf::Standard::None {
-        out.push(format!("{what}: the printed pages don't keep the PDF standard"));
+
+    fn of_setting(&mut self, warning: impl Into<String>) {
+        let warning = warning.into();
+        if !self.of_settings.contains(&warning) {
+            self.of_settings.push(warning.clone());
+        }
+        self.found(warning);
     }
-    out
+
+    fn of_settings<W: Into<String>>(&mut self, warnings: impl IntoIterator<Item = W>) {
+        warnings.into_iter().for_each(|warning| self.of_setting(warning));
+    }
 }
 
 /// Makes a job's pages into the pictures it asks for, and notes what it did for each page.

@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The settings one flattening runs with. Presets store them, a spread may carry its own, and
-/// the exporter applies them. Out-of-range values are refused by [`FlattenerSettings::check`],
+/// The settings one flattening is asked for. The exporter applies [`Self::gradient_ppi`] and warns
+/// about the others. Out-of-range values are refused by [`FlattenerSettings::check`],
 /// never clamped, so a typo in a script doesn't change the output unnoticed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

@@ -6,9 +6,9 @@ use designcraft_engine::cmd::print_windows_margins;
 use designcraft_engine::cmd::{PrintPaper, print_paper_size};
 
 use super::Dialog;
-#[cfg(windows)]
-use super::print_dialog::print_params;
 use super::print_dialog::setup::PaperChoice;
+#[cfg(windows)]
+use super::print_dialog::{plain, print_params};
 #[cfg(windows)]
 use crate::DesignApp;
 #[cfg(windows)]
@@ -555,7 +555,7 @@ fn apply_driver_properties(
     dialog: &mut Dialog,
     properties: impl FnOnce(&mut craft_print::Job) -> Result<Option<craft_print::DriverChoices>, craft_print::Error>,
 ) -> Result<(), String> {
-    let mut job = designcraft_engine::cmd::print_job_options(&print_params(dialog)).map_err(|error| error.to_string())?;
+    let mut job = designcraft_engine::cmd::print_job_options(&print_params(dialog)).map_err(|error| plain(&error.to_string()).to_owned())?;
     let Some(printer) = job.printer.as_deref() else { return Ok(()) };
     job.driver_settings = dialog.print_driver.settings.clone().filter(|settings| settings.printer() == printer);
     match properties(&mut job) {

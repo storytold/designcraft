@@ -1,10 +1,11 @@
-//! Print › Output: the colours the pages print in, separations and film, the PDF standard and the flattener.
+//! Print › Output: the colours the pages print in, separations and film, and the PDF standard.
 
 use craft_ui::patterns::form_dialogs::{Param, ParamKind};
+use designcraft_engine::cmd::PdfStandard;
 use serde_json::{Value, json};
 
 use super::host::choice;
-use super::{SectionSpec, color, print_choice, seed_field, separations};
+use super::{SectionSpec, color, print_choice, separations};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 
@@ -14,7 +15,6 @@ pub(super) const SECTION: SectionSpec = SectionSpec {
         "grayscale",
         "textAsBlack",
         "standard",
-        "flatten",
         separations::KEYS[0],
         separations::KEYS[1],
         separations::KEYS[2],
@@ -37,33 +37,27 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     rows.extend(separations::rows(lang, d));
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let standards = [("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4")];
-    let flatteners = [("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")];
-    rows.extend([
-        Param::new("standard", tr("Standard:"), choice(lang, &standards, ParamKind::choice)),
-        Param::new("flatten", tr("Transparency Flattener:"), choice(lang, &flatteners, ParamKind::choice)),
-    ]);
+    rows.push(Param::new("standard", tr("Standard:"), choice(lang, &standards, ParamKind::choice)));
     rows
 }
 
 fn seed(d: &mut Dialog, p: &Value) {
     color::output_seed(d, p);
     separations::seed(d, p);
-    // Every value but a name prints without a standard.
     if let Some(standard) = p.get("standard").filter(|v| !v.is_null()) {
-        let name = standard.as_str().filter(|name| !name.trim().is_empty()).unwrap_or("none");
-        d.fields.insert("standard".into(), json!(name));
+        d.fields.insert("standard".into(), standard_choice(standard));
     }
-    match p.get("flatten") {
-        Some(Value::Bool(false)) => {
-            d.fields.insert("flatten".into(), json!(""));
-        }
-        _ => seed_field(d, p, "flatten"),
-    }
+}
+
+/// The row's choice for the setting `standard`, which can name one in several ways; a name no standard has stays. Every
+/// value but a name prints without a standard.
+pub(super) fn standard_choice(standard: &Value) -> Value {
+    let Some(name) = standard.as_str() else { return json!(PdfStandard::None.id()) };
+    PdfStandard::parse(name).map_or_else(|| standard.clone(), |standard| json!(standard.id()))
 }
 
 fn params(d: &Dialog, p: &mut Value) {
     color::output_params(d, p);
     separations::params(d, p);
     p["standard"] = print_choice(d, "standard", json!("none"));
-    p["flatten"] = print_choice(d, "flatten", json!(false));
 }

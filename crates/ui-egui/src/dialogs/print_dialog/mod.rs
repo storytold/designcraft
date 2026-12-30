@@ -1,12 +1,12 @@
 //! File › Print: the table of the dialog's sections, the `file.print` parameters its draft stands
-//! for, and what Print and Save do.
+//! for, and what Print and Done do.
 //!
 //! The draft is the app's [`Dialog`] with the id [`ID`]: the control channel sets its fields and
 //! confirms it. [`host`] shows it in craft-print's dialog. A section is one [`SectionSpec`] in
 //! [`PRINT_SECTIONS`] and one file here; a new one needs both and nothing else.
 
 use craft_ui::patterns::form_dialogs::Param;
-use designcraft_engine::cmd::{DEFAULT_PRINT_BITMAP_RESOLUTION, DEFAULT_PRINT_OUTPUT_RESOLUTION, DEFAULT_PRINT_PLATE_RESOLUTION};
+use designcraft_engine::cmd::{DEFAULT_PRINT_BITMAP_RESOLUTION, DEFAULT_PRINT_PLATE_RESOLUTION};
 use serde_json::{Map, Value, json};
 
 use super::print_controls::PaperDraft;
@@ -14,13 +14,15 @@ use super::{Dialog, link_forms, page_numbering_param};
 use crate::DesignApp;
 
 mod advanced;
+mod bitmap;
 mod color;
 mod general;
 mod graphics;
 pub(crate) mod host;
 mod marks_bleed;
 mod output;
-mod parts;
+#[cfg(test)]
+mod parameter_tests;
 mod preview;
 mod separations;
 mod settings;
@@ -49,7 +51,7 @@ const DOCUMENT: &str = "doc";
 const PRINTER_CHOSEN: &str = "printerChosen";
 
 /// The draft's own notes. The control channel reads them and is refused when it sets one: see
-/// [`note_refusal`].
+/// [`field_refusal`].
 const BOOKKEEPING: [&str; 4] = [DOCUMENT, PRINTER_CHOSEN, CARRIED, settings::OPENED];
 
 /// Whether the draft field `key` is a note of the dialog itself, no setting.
@@ -57,10 +59,19 @@ fn is_note(key: &str) -> bool {
     BOOKKEEPING.contains(&key)
 }
 
-/// Why the control channel can't set `fields` in the dialog `id`: one of them is a note of this dialog.
-pub(crate) fn note_refusal(id: &str, fields: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
-    let note = fields.into_iter().find(|field| id == ID && is_note(field.as_ref()))?;
-    Some(format!("`{}` is the dialog's own note and can't be set", note.as_ref()))
+/// Why the control channel can't set `fields` in the dialog `id`: one of them is a note of this dialog, or the row of a
+/// printer option where no printer has any.
+pub(crate) fn field_refusal(id: &str, fields: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
+    fields.into_iter().filter(|_| id == ID).find_map(|field| {
+        let field = field.as_ref();
+        if is_note(field) {
+            Some(format!("`{field}` is the dialog's own note and can't be set"))
+        } else if cfg!(not(unix)) && advanced::keyword_of(field).is_some() {
+            Some(format!("`{field}` can't be set: only CUPS printers have options"))
+        } else {
+            None
+        }
+    })
 }
 
 /// One section of the dialog. Its fields in the draft have the names of its rows' keys; no other
@@ -182,7 +193,6 @@ pub(super) fn defaults() -> Value {
         "marksWeight": "0.25 pt",
         "marksOffset": "6 pt",
         "standard": "none",
-        "flatten": "",
         "separationsOutput": "plates",
         "plateResolution": DEFAULT_PRINT_PLATE_RESOLUTION,
         "screening": "default",
@@ -192,12 +202,10 @@ pub(super) fn defaults() -> Value {
         "simulateOverprint": false,
         "compressImages": false,
         "sendData": "all",
-        "outputResolution": DEFAULT_PRINT_OUTPUT_RESOLUTION,
         "fonts": "subset",
         "asBitmap": false,
         "bitmapResolution": DEFAULT_PRINT_BITMAP_RESOLUTION,
-        "splitJobs": false,
-        "pagesPerJob": parts::PAGES,
+        "flatten": "",
     });
     if let (Some(fields), Value::Object(output)) = (fields.as_object_mut(), output) {
         fields.extend(output);
@@ -222,12 +230,58 @@ pub(crate) fn draft(app: &mut DesignApp, given: Value) -> Dialog {
     }
     let Value::Object(mut given) = given else { return d };
     given.retain(|key, value| !value.is_null() && !is_note(key));
+    d.print_given.extend(given.keys().cloned());
     if given.contains_key("printer") {
         d.fields.insert(PRINTER_CHOSEN.into(), json!(true));
     }
+    // What names several settings, or one the draft has under another name, first: the others count over it.
+    for key in ["marks", "grayscale", "sequence"] {
+        if let Some(value) = given.remove(key) {
+            give(&mut d, key, value);
+        }
+    }
+    let (options, given): (Map<String, Value>, Map<String, Value>) = given.into_iter().partition(|(key, _)| advanced::keyword_of(key).is_some());
     d.fields.extend(given);
+    // Over `driverOptions`, which has them all.
+    for (key, value) in options {
+        give(&mut d, &key, value);
+    }
     separations::settle(app, &mut d);
     d
+}
+
+/// Puts the field `key` a client gives into the draft; as in `file.print`, null leaves the setting out. It counts over
+/// what the document stores, also where the stored setting is in other fields: `marks` for the three marks, `grayscale`
+/// for the color mode, and odd or even pages, which stored spreads have none of. `marks` and `sequence` leave a mark or
+/// spreads that were given or edited themselves, also where that is the stored value. A printer option's row key sets
+/// that option.
+pub(super) fn give(d: &mut Dialog, key: &str, value: Value) {
+    if let Some(keyword) = advanced::keyword_of(key) {
+        advanced::set_option(d, keyword, &value);
+        return;
+    }
+    claim(d, key);
+    // The draft has no `grayscale` to take away, only the color mode it stands for.
+    let value = if key == "grayscale" && value.is_null() { json!(false) } else { value };
+    if value.is_null() {
+        d.fields.remove(key);
+        return;
+    }
+    match key {
+        "marks" if value.is_boolean() => marks_bleed::drop_stored(d),
+        "sequence" if value == "odd" || value == "even" => general::drop_stored_spreads(d),
+        _ => {}
+    }
+    d.fields.insert(key.into(), value);
+    if key == "grayscale" {
+        color::adopt_grayscale(d);
+    }
+}
+
+/// Counts the field `key` as given or edited from now on. Returns whether it was neither before: then its value is only
+/// what the document stores, or the default.
+fn claim(d: &mut Dialog, key: &str) -> bool {
+    d.print_given.insert(key.to_owned())
 }
 
 /// File › Print.
@@ -276,14 +330,13 @@ fn same_document(app: &DesignApp, d: &Dialog) -> Result<(), String> {
 pub(super) fn edited(d: &mut Dialog) {
     d.fields.remove("status");
     d.fields.remove("statusSection");
+    d.fields.remove(host::NOTICE);
     d.announce_status = false;
 }
 
-/// Shows `text` above the sections until the next change, and announces it.
+/// Shows `text`, which is no refusal, above the sections until the next change; the window reads it out.
 fn say(d: &mut Dialog, text: String) {
-    d.fields.remove("statusSection");
-    d.fields.insert("status".into(), json!(text));
-    d.announce_status = true;
+    d.fields.insert(host::NOTICE.into(), json!(text));
 }
 
 /// Whether the printer `name` is among the draft's printers.
@@ -402,10 +455,16 @@ fn refuse(app: &mut DesignApp, mut d: Dialog, spec: Option<&SectionSpec>, why: S
             d.fields.remove("statusSection");
         }
     }
+    let why = plain(&why).to_owned();
     d.fields.insert("status".into(), json!(why));
     d.announce_status = true;
     app.ui.dialog = Some(d);
     Err(why)
+}
+
+/// The refusal `why` of a command without the words that name the command.
+pub(super) fn plain(why: &str) -> &str {
+    why.strip_prefix("invalid parameters for `").and_then(|rest| rest.split_once("`: ")).map_or(why, |(_, message)| message)
 }
 
 /// The section whose parameter, or a member of it, the refusal `why` is about: after the command's own
@@ -413,14 +472,14 @@ fn refuse(app: &mut DesignApp, mut d: Dialog, spec: Option<&SectionSpec>, why: S
 /// The checks of the job's PDF name Export PDF as the command. `None` when it names none.
 fn named_section(why: &str) -> Option<&'static SectionSpec> {
     let mut quoted = why.split('`').skip(1).step_by(2);
-    let key = quoted.find(|name| !["file.print", "file.exportPdf", settings::COMMAND].contains(name))?.split('.').next()?;
+    let key = quoted.find(|name| !["file.print", "file.exportPdf", settings::COMMAND, settings::KEEP].contains(name))?.split('.').next()?;
     PRINT_SECTIONS.iter().find(|spec| spec.keys.contains(&key))
 }
 
-/// Print, or Save when the draft has [`SAVE`]: the sections' checks, then the job or the store. A
+/// Print, or Done when the draft has [`SAVE`]: the sections' checks, then the job or the store. A
 /// refusal keeps the dialog open, saying why.
 pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
-    // Taken off the draft, so a refused Save doesn't turn the next Print into one.
+    // Taken off the draft, so a refused Done doesn't turn the next Print into one.
     let save = d.fields.remove(SAVE).is_some_and(|v| v == true);
     if let Err(why) = same_document(app, &d) {
         return refuse(app, d, None, why);
@@ -435,7 +494,7 @@ pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Strin
     }
     let params = job_params(app, &d);
     if save {
-        return match settings::store(app, &d, &params) {
+        return match settings::store(app, &d, &params, settings::COMMAND) {
             Ok(stored) => {
                 app.status(crate::i18n::tr(&app.ui.language, "Print settings saved with the document").to_owned());
                 Ok(stored)
@@ -473,27 +532,26 @@ fn finish(app: &mut DesignApp, d: Dialog, params: &Value, result: Result<Value, 
         Ok(r) => r,
         Err(why) => return refuse(app, d, named_section(&why), why),
     };
-    if let Some(printer) = params["printer"].as_str() {
-        app.ui.print_printer = printer.to_owned();
-    }
-    let mut notes: Vec<String> = r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-    let hidden = r["skippedHidden"].as_u64().unwrap_or(0);
-    if hidden > 0 {
-        let said = crate::i18n::tr(&app.ui.language, "Pages left out because their spread is hidden: {count}");
-        notes.push(said.replace("{count}", &hidden.to_string()));
-    }
+    // The printer of this job is the one Print opens on next; none named is the system's default queue.
+    app.ui.print_printer = params["printer"].as_str().unwrap_or_default().to_owned();
+    // What only follows from the settings is the same at every print: the Summary has what can be told without making the
+    // pages, and the result has all of it.
+    let of_settings = r["settingWarnings"].as_array().map_or(&[][..], Vec::as_slice);
+    let warnings = r["warnings"].as_array().into_iter().flatten().filter(|warning| !of_settings.contains(warning));
+    let mut notes: Vec<String> = warnings.filter_map(Value::as_str).map(str::to_owned).collect();
     // The job is on its way: what couldn't be kept is said beside it.
-    notes.extend(settings::store(app, &d, params).err());
+    notes.extend(settings::store(app, &d, params, settings::KEEP).err().map(|why| plain(&why).to_owned()));
     let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
     let said = crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
         .replace("{count}", &r["pages"].to_string())
         .replace("{printer}", printer);
+    let said = app.with_hidden_note(&said, &r);
     if !notes.is_empty() {
         let title = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
         app.show_warnings("Print Warnings", &title, &json!({"warnings": notes}));
     }
     app.status(said.clone());
-    notes.insert(0, said);
+    notes.insert(0, said.trim_end_matches('.').to_owned());
     app.ui.status_announce = Some(notes.join(". "));
     Ok(r)
 }

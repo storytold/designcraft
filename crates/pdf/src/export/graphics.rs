@@ -160,7 +160,7 @@ impl Exporter<'_> {
             source
         };
         let placed = self.placed_widths.get(&id).copied();
-        let key = (data, placed.map(f64::to_bits), colour.key());
+        let key = (data, placed.map(f64::to_bits), colour.key(), self.opts.compresses_as_placed(asset.role));
         if let Some(converted) = self.images_by_content.get(&key).cloned() {
             for warning in converted.warnings {
                 self.warn(format!("{}: {warning}", asset.name));

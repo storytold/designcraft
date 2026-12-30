@@ -10,9 +10,9 @@ use crate::Result;
 use crate::cmd::bad;
 
 /// `outputResolution`'s range, in dpi.
-pub const OUTPUT_RESOLUTIONS: RangeInclusive<f64> = 72.0..=4800.0;
+const OUTPUT_RESOLUTIONS: RangeInclusive<f64> = 72.0..=4800.0;
 /// `outputResolution` when it isn't given.
-pub const DEFAULT_OUTPUT_RESOLUTION: f64 = 600.0;
+const DEFAULT_OUTPUT_RESOLUTION: f64 = 600.0;
 
 /// `sendData`: how much of the placed graphics goes to the printer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,7 +32,7 @@ impl SendData {
     /// `sendData` and `outputResolution` of command `id`'s parameters. The resolution is checked
     /// also where it has no effect.
     pub(crate) fn parse(id: &str, p: &Value) -> Result<Self> {
-        let resolution = number(id, p, "outputResolution", OUTPUT_RESOLUTIONS)?.unwrap_or(DEFAULT_OUTPUT_RESOLUTION);
+        let resolution = output_resolution(id, p)?.unwrap_or(DEFAULT_OUTPUT_RESOLUTION);
         match p.get("sendData") {
             None | Some(Value::Null) => Ok(Self::All),
             Some(v) => match v.as_str() {
@@ -59,7 +59,7 @@ impl SendData {
         match self {
             Self::All => "All",
             Self::Optimized(_) => "Optimized Subsampling",
-            Self::Proxy => "Proxy (72 ppi)",
+            Self::Proxy => "Proxy",
             Self::None => "None",
         }
     }
@@ -152,6 +152,11 @@ impl Fonts {
             Self::Complete => 0.0,
         }
     }
+}
+
+/// `outputResolution` as given, in dpi.
+pub(super) fn output_resolution(id: &str, p: &Value) -> Result<Option<f64>> {
+    number(id, p, "outputResolution", OUTPUT_RESOLUTIONS)
 }
 
 /// Refuses the graphics and font settings in `p` that `file.print` would refuse, for the Print

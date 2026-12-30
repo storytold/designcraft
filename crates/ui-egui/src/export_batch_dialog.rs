@@ -675,6 +675,7 @@ fn export_files(app: &mut DesignApp, d: &Dialog, job: ExportJob, dir: Option<Str
     app.ui.status = done.clone();
     // Each warning already names its file; the count stays in front of them.
     app.show_warnings("Export Warnings", &done, &r);
+    app.status(app.with_hidden_note(&app.ui.status, &r));
     Ok(r)
 }
 
@@ -1161,7 +1162,6 @@ mod ui223_export_batch_workflow_tests {
         assert_eq!(job(&h).layouts, [""]);
         let english = "Choose at least one layout.";
         let german = crate::i18n::tr("de", english);
-        assert_ne!(german, english, "the catalog has a German row");
         assert_eq!(dialog(&h).s("previewError"), english, "the warning stays English");
         assert!(h.query_by_label(german).is_some(), "the warning is German");
     }

@@ -79,6 +79,12 @@ fn mentions(result: &Value, text: &str) -> bool {
     result["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains(text))
 }
 
+/// The Summary's page count, with the range typed.
+fn printed_pages(summary: &Value) -> Value {
+    let mut lines = summary["groups"].as_array().unwrap().iter().flat_map(|group| group["lines"].as_array().unwrap());
+    lines.find(|line| line["key"] == "pages").unwrap()["value"].clone()
+}
+
 fn widest(s: &mut Session, params: Value) -> u32 {
     *image_widths(&printed(s, params).0[0]).iter().max().expect("a picture")
 }
@@ -266,8 +272,10 @@ fn hidden_spreads_are_left_out_before_odd_pages_are_counted() {
                 let (sent, result) = printed(&mut s, params.clone());
                 let heights: Vec<f64> = designcraft_render::pdf_page_sizes(&sent[0]).unwrap().into_iter().map(|(_, h)| h.round()).collect();
                 assert_eq!(heights, want, "{context}");
-                assert_eq!(result["skippedHidden"], asked.iter().filter(|page| hidden.contains(page)).count(), "{context}");
-                let summary = s.execute("file.printSummary", &params).unwrap()["groups"][1]["lines"][0]["value"].clone();
+                let left_out = asked.iter().filter(|page| hidden.contains(page)).count();
+                assert_eq!(result.get("skippedHidden"), (left_out > 0).then(|| json!(left_out)).as_ref(), "{context}");
+                let summary = s.execute("file.printSummary", &params).unwrap();
+                let summary = printed_pages(&summary);
                 assert_eq!(summary.as_str().unwrap().split(' ').next().unwrap(), want.len().to_string(), "{context}");
             }
         }
@@ -426,7 +434,7 @@ fn bitmap_art_with_a_shadow_goes_out_at_the_output_resolution() {
     assert!(widest(&mut s, json!({"sendData": "optimized", "outputResolution": 300})) >= 300);
 }
 
-/// A layout that Odd Pages leaves nothing of makes no job, and the Summary counts the same pages.
+/// A layout that Odd Pages Only leaves nothing of makes no job, and the Summary counts the same pages.
 #[test]
 fn a_layout_without_a_page_of_the_sequence_is_no_job() {
     let mut s = session(1);
@@ -436,7 +444,8 @@ fn a_layout_without_a_page_of_the_sequence_is_no_job() {
         let (sent, result) = printed(&mut s, params.clone());
         let titles = result["jobs"].as_array().unwrap();
         assert!(sent.len() == 1 && titles.len() == 1 && titles[0].as_str().unwrap().contains(layout), "{result}");
-        let summary = s.execute("file.printSummary", &params).unwrap()["groups"][1]["lines"][0]["value"].clone();
+        let summary = s.execute("file.printSummary", &params).unwrap();
+        let summary = printed_pages(&summary);
         assert_eq!(summary.as_str().unwrap().split(' ').next(), Some("1"), "{summary}");
     }
     let refused = json!({"layouts": ["Wide"], "separateJobs": true, "sequence": "odd"});
@@ -512,6 +521,46 @@ fn page_groups_of_two_sections_have_titles_of_their_own() {
     assert!(titles.len() == 2 && titles[0] != titles[1], "{titles:?}");
 }
 
+/// A warning that only repeats the settings is told from one about what came of the job, such as a page too large for the
+/// resolution. Effects sent as pictures are what every print of the document does.
+#[test]
+fn warnings_of_the_settings_are_told_from_the_others() {
+    let warned = |s: &mut Session, params: &Value| -> (Vec<String>, Vec<String>) {
+        let result = printed(s, params.clone()).1;
+        let texts = |key: &str| -> Vec<String> { serde_json::from_value(result[key].clone()).unwrap() };
+        let of_settings = texts("settingWarnings");
+        let (repeated, found): (Vec<_>, Vec<_>) = texts("warnings").into_iter().partition(|w| of_settings.contains(w));
+        assert_eq!(repeated.len(), of_settings.len(), "each is among the warnings: {result}");
+        (repeated, found)
+    };
+    let mut s = session(1);
+    let bitmap = json!({"asBitmap": true, "bitmapResolution": 300, "standard": "x4"});
+    let settings = [json!({"colorMode": "gray"}), json!({"colorMode": "rgb"}), json!({"colorMode": "cmyk"}), bitmap.clone()];
+    for params in settings.iter().chain([&json!({"sendData": "proxy", "dryRun": true})]) {
+        let (repeated, found) = warned(&mut s, params);
+        assert!(!repeated.is_empty() && found.is_empty(), "{params}: {repeated:?}, {found:?}");
+    }
+    assert_eq!(warned(&mut s, &json!({})), (Vec::new(), Vec::new()));
+
+    let frame = place_red(&mut s, 60);
+    s.execute("object.dropShadow", &json!({"ids": [frame], "on": true, "distance": 4, "size": 3})).unwrap();
+    let has = |warnings: &[String], text: &str| warnings.iter().any(|w| w.contains(text));
+    let (repeated, found) = warned(&mut s, &json!({}));
+    assert!(found.is_empty() && has(&repeated, "soft effects"), "{repeated:?}, {found:?}");
+    let (repeated, _) = warned(&mut s, &json!({"sendData": "none"}));
+    assert!(has(&repeated, "replaced by frames"), "{repeated:?}");
+    let (repeated, found) = warned(&mut s, &json!({"flatten": "medium"}));
+    assert!(found.is_empty() && has(&repeated, "transparency flattened"), "{repeated:?}, {found:?}");
+    s.edit(|d, _| {
+        let page = &mut Arc::make_mut(&mut d.spreads[0]).pages[0];
+        (page.width, page.height) = (5000.0, 100.0);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    let (repeated, found) = warned(&mut s, &bitmap);
+    assert!(has(&repeated, "printed as pictures") && has(&found, "page 1 printed at"), "{repeated:?}, {found:?}");
+}
+
 #[test]
 fn the_summary_says_what_send_data_leaves_out() {
     let mut s = session(1);
@@ -519,4 +568,33 @@ fn the_summary_says_what_send_data_leaves_out() {
         let warnings = s.execute("file.printSummary", &json!({"sendData": send})).unwrap()["warnings"].to_string();
         assert!(says.map_or(warnings == "[]", |says| warnings.contains(says)), "{send}: {warnings}");
     }
+}
+
+/// Two-sided jobs in groups keep both sides of a sheet in one job, and the Summary says how many pages that leaves.
+#[test]
+fn two_sided_page_groups_end_with_a_sheets_back() {
+    let mut s = session(6);
+    let mut jobs = |duplex: &str, limit: u32| {
+        let params = json!({"pagesPerJob": limit, "duplex": duplex});
+        let lengths: Vec<usize> =
+            printed(&mut s, params.clone()).0.iter().map(|pdf| designcraft_render::PrintPages::open(pdf).unwrap().sizes().len()).collect();
+        let summary = s.execute("file.printSummary", &params).unwrap();
+        let mut lines = summary["groups"].as_array().unwrap().iter().flat_map(|group| group["lines"].as_array().unwrap());
+        (lengths, lines.find(|line| line["key"] == "pagesPerJob").unwrap()["value"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(jobs("off", 3), (vec![3, 3], "3".to_owned()));
+    for duplex in ["longEdge", "shortEdge"] {
+        assert_eq!(jobs(duplex, 3), (vec![2, 2, 2], "2".to_owned()), "{duplex}");
+        assert_eq!(jobs(duplex, 1), (vec![2, 2, 2], "2".to_owned()), "{duplex}");
+        assert_eq!(jobs(duplex, 5), (vec![4, 2], "4".to_owned()), "{duplex}");
+    }
+    // The spreads 1, 2-3, 4-5 and 6: two fill the sides of a sheet, over the limit.
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 6, "facingPages": true})).unwrap();
+    let params = json!({"pagesPerJob": 2, "duplex": "longEdge", "spreads": true});
+    let titles = printed(&mut s, params.clone()).1["jobs"].to_string();
+    assert!(titles.contains("(pages 1 to 3)") && titles.contains("(pages 4 to 6)"), "{titles}");
+    let summary = s.execute("file.printSummary", &params).unwrap();
+    let mut lines = summary["groups"].as_array().unwrap().iter().flat_map(|group| group["lines"].as_array().unwrap());
+    assert_eq!(lines.find(|line| line["key"] == "pagesPerJob").unwrap()["value"], "3", "the pages of the largest job");
 }

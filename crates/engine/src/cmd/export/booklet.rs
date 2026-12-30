@@ -8,6 +8,7 @@ use designcraft_pdf::{
     PdfOptions, plan_booklet, write_booklet,
 };
 
+use super::hidden::with_skipped;
 use super::pdf::{options_for, pages_param};
 use super::settings::{PER_JOB_KEYS, effective_params, keys, numbering};
 use super::{EngineError, Result, Session, Value, bad, json, str_param};
@@ -20,13 +21,18 @@ pub(super) const ID: &str = "file.printBooklet";
 const SHEET_KEYS: &[&str] = &["marks", "bleed", "output", "sequence", "reverseOrder", "printBlankPages", "layers", "nonPrinting", "guides"];
 /// The `file.print` keys about the print job that a booklet takes, with `print: true`.
 const JOB_KEYS: &[&str] = &["printer", "copies", "collate", "duplex", "colorMode", "grayscale", "media", "driverOptions", "dryRun"];
+/// The `file.print` keys about the print job that a booklet takes only as its own parameters: a stored one was chosen for
+/// single pages and is left out.
+const GIVEN_JOB_KEYS: &[&str] = &["scaling"];
 /// The other `file.print` keys a booklet takes, printed or not. It reads `paper` and `orientation` its own way, so `file.print`'s
 /// stored ones are left out.
 const OWN_KEYS: &[&str] = &["path", "pages", "pageNumbering", "title", "created", "preset", "useDocumentSettings", "paper", "orientation"];
 
-/// Whether a booklet uses the stored `file.print` setting `key`. The others can't stop it.
-pub(super) fn uses(key: &str, print: bool) -> bool {
-    SHEET_KEYS.contains(&key) || (print && JOB_KEYS.contains(&key))
+/// Whether a booklet uses the stored `file.print` setting `key` with this `value`. The others can't stop it: a colour mode
+/// that converts is one, as a booklet is written without its conversion.
+pub(super) fn uses(key: &str, value: &Value, print: bool) -> bool {
+    let converts = key == "colorMode" && !matches!(value.as_str(), Some("unchanged" | "gray"));
+    !converts && (SHEET_KEYS.contains(&key) || (print && JOB_KEYS.contains(&key)))
 }
 
 /// What the parameters ask for, before the document's pages are planned.
@@ -55,7 +61,7 @@ fn print_requested(p: &Value) -> Result<bool> {
     if print && path {
         return Err(bad(ID, "`path` and `print` can't be combined"));
     }
-    if !print && let Some(k) = JOB_KEYS.iter().find(|k| given(p, k)) {
+    if !print && let Some(k) = JOB_KEYS.iter().chain(GIVEN_JOB_KEYS).find(|k| given(p, k)) {
         return Err(bad(ID, format!("`{k}` is for printing: add `print: true`")));
     }
     Ok(print)
@@ -67,7 +73,7 @@ fn given(p: &Value, key: &str) -> bool {
 }
 
 fn request(s: &Session, p: &Value) -> Result<Request> {
-    let takes = |k: &str| SHEET_KEYS.contains(&k) || JOB_KEYS.contains(&k) || OWN_KEYS.contains(&k);
+    let takes = |k: &str| [SHEET_KEYS, JOB_KEYS, GIVEN_JOB_KEYS, OWN_KEYS].iter().any(|keys| keys.contains(&k));
     let of_print = |k: &str| keys(OutputKind::Print).contains(&k) || PER_JOB_KEYS.contains(&k);
     if let Some(k) = p.as_object().into_iter().flat_map(|m| m.keys()).find(|k| given(p, k) && of_print(k) && !takes(k)) {
         return Err(bad(ID, format!("`{k}` doesn't apply to a booklet")));
@@ -94,8 +100,7 @@ fn request(s: &Session, p: &Value) -> Result<Request> {
         m.extend(own);
         let mut dropped = Vec::new();
         m.retain(|k, v| {
-            let converts = k == "colorMode" && !matches!(v.as_str(), Some("unchanged" | "gray"));
-            let used = given(p, k) || (uses(k, print) && !converts);
+            let used = given(p, k) || uses(k, v, print);
             if !used && !v.is_null() {
                 dropped.push(format!("`{k}`"));
             }
@@ -181,6 +186,8 @@ fn request(s: &Session, p: &Value) -> Result<Request> {
         pdf,
     };
     let order = PageOrder::parse(ID, p, false)?;
+    // Read where the job is sent; checked here for the plan too.
+    bool_opt(ID, p, "dryRun", false)?;
     Ok(Request { opts, order, print, notes, params })
 }
 
@@ -335,7 +342,7 @@ pub(super) fn booklet_plan(s: &mut Session, p: &Value) -> Result<Value> {
                 plan.conflicts.push(BookletConflict::error(ConflictCode::PrintingUnavailable, NO_PRINTING));
             }
         }
-        Ok(plan_json(&plan, rq.opts.kind))
+        Ok(with_skipped(plan_json(&plan, rq.opts.kind), plan.skipped_hidden))
     };
     planned().map_err(|e| match e {
         EngineError::BadParams { cmd, msg } if cmd == ID => bad("file.bookletPlan", msg),
@@ -396,7 +403,7 @@ fn plan_json(plan: &BookletPlan, kind: BookletKind) -> Value {
         })
         .collect();
     let conflicts: Vec<Value> = plan.conflicts.iter().map(|c| json!({"level": c.level.id(), "code": c.code.id(), "message": c.message})).collect();
-    json!({"parts": parts_json(plan, kind), "spreads": spreads, "conflicts": conflicts, "skippedHidden": plan.skipped_hidden})
+    json!({"parts": parts_json(plan, kind), "spreads": spreads, "conflicts": conflicts})
 }
 
 pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
@@ -428,13 +435,13 @@ fn print_booklet_with(
         write_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &rq.opts, &plan).map_err(|e| EngineError::Other(e.to_string()))?;
     let mut warnings = written.warnings;
     warnings.extend(plan.conflicts.iter().filter(|c| c.level != ConflictLevel::Error).map(|c| c.message.clone()));
-    let mut out = json!({
+    let booklet = json!({
         "sheets": written.pages,
         "parts": parts_json(&plan, rq.opts.kind),
         "signatures": plan.parts.iter().map(|part| part.signatures).sum::<usize>(),
-        "skippedHidden": plan.skipped_hidden,
         "warnings": warnings,
     });
+    let mut out = with_skipped(booklet, plan.skipped_hidden);
     let bytes = written.bytes;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(mut job) = job {
@@ -469,10 +476,11 @@ fn print_booklet_with(
 
 /// Whether a printer spread of two of `doc`'s pages with `space_between` (a negative gap is none)
 /// between them is wider than tall: the paper orientation a two-page booklet takes by default. Saddle
-/// stitch has no gap. In a document of several page sizes, the largest width and height count.
+/// stitch has no gap. In a document of several page sizes, the largest width and height count, without
+/// the pages on hidden spreads.
 pub fn booklet_spread_is_landscape(doc: &Document, space_between: f64) -> bool {
     let (mut pw, mut ph) = (0.0f64, 0.0f64);
-    for page in doc.spreads.iter().flat_map(|s| &s.pages) {
+    for page in doc.spreads.iter().filter(|s| !s.hidden).flat_map(|s| &s.pages) {
         pw = pw.max(page.width);
         ph = ph.max(page.height);
     }
@@ -597,6 +605,34 @@ mod tests {
             .unwrap();
             assert!(options.contains(&("media".to_string(), "A4".to_string())), "{options:?}");
         }
+    }
+
+    /// The job has the `scaling` asked for. A stored one was chosen for single pages, so it is left out and named.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_booklets_own_scaling_reaches_the_job() {
+        use craft_print::Scaling::{Exact, ShrinkToFit};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4})).unwrap();
+        s.execute("document.outputSettings", &json!({"kind": "print", "settings": {"scaling": "exact"}})).unwrap();
+        for (params, expected, left_out) in [
+            (json!({}), ShrinkToFit, false),
+            (json!({"scaling": null}), ShrinkToFit, false),
+            (json!({"scaling": "shrinkToFit"}), ShrinkToFit, false),
+            (json!({"scaling": "exact"}), Exact, false),
+            (json!({"useDocumentSettings": true}), ShrinkToFit, true),
+            (json!({"useDocumentSettings": true, "scaling": "exact"}), Exact, false),
+        ] {
+            let mut sent = None;
+            let r = super::print_booklet_with(&mut s, &crate::cmd::with_param(&params, "print", json!(true)), |_, job| {
+                sent = Some(job.scaling);
+                Ok("ok".into())
+            })
+            .unwrap();
+            assert_eq!((sent, r["warnings"].to_string().contains("`scaling`")), (Some(expected), left_out), "{params}: {r}");
+        }
+        let e = s.execute("file.printBooklet", &json!({"print": true, "dryRun": true, "scaling": "stretch"})).unwrap_err().to_string();
+        assert!(e.contains("shrinkToFit, exact"), "{e}");
     }
 
     /// Printing sends the booklet's PDF to one job; Automatic two-sided flips on the short edge of a

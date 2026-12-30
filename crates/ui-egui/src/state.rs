@@ -543,7 +543,7 @@ pub struct UiState {
     pub hidden_panels: u8,
     /// "Don't show again" in the warning before deleting pages that contain objects.
     pub skip_delete_pages_warning: bool,
-    /// The printer chosen last in the Print dialog; empty for none yet.
+    /// The printer the Print dialog last sent a job to; empty for none yet, or the system's default queue.
     pub print_printer: String,
     /// The section of the Print dialog shown last, by its id; empty for the first.
     pub print_section: String,
@@ -555,10 +555,16 @@ pub struct UiState {
     /// document it belongs to (a selection never carries over to another document or session).
     #[serde(skip)]
     pub pages_selected_parent: Option<(u64, designcraft_doc::SpreadId)>,
+    /// The document (its uid) whose parents were being edited when it was last active, to notice that they are left.
+    #[serde(skip)]
+    pub pages_parents_edited: Option<u64>,
     /// Pages selected in the Pages panel for one document (session-only; never carries over to
     /// another document or session).
     #[serde(skip)]
     pub pages_selection: Option<PagesSelection>,
+    /// The part of the Pages panel whose menu's Select by Name was picked, until the panel's next pass arms it.
+    #[serde(skip)]
+    pub(crate) pages_select_by_name: Option<panels::pages::NamedList>,
     /// The rows selected in the list panels (styles, swatches, layers), per document (session-only).
     #[serde(skip)]
     pub lists: crate::list_select::ListSelections,
@@ -892,7 +898,9 @@ impl Default for UiState {
             print_section: String::new(),
             pages_parents_height: None,
             pages_selected_parent: None,
+            pages_parents_edited: None,
             pages_selection: None,
+            pages_select_by_name: None,
             lists: Default::default(),
             style_groups_open: Default::default(),
             style_current_shown: Default::default(),
@@ -1010,7 +1018,8 @@ impl UiState {
         SnapView {
             snap_to_guides: self.snap_to_guides,
             snap_to_document_grid: self.snap_to_document_grid,
-            show_guides: self.guides,
+            // Ruler guides are drawn only in the normal view; the preview modes hide them (#4263).
+            show_guides: self.guides && self.screen_mode == ScreenMode::Normal,
             smart_guides: self.smart_guides,
             align_edges: self.align_edges,
             align_centers: self.align_centers,
@@ -1088,6 +1097,17 @@ impl Default for View {
     }
 }
 
+/// The page a press on the canvas or a jump made the target in one view: the page Add Page, Paste
+/// and the page box refer to, while [`crate::canvas::current_page`] still holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageTarget {
+    pub page: designcraft_doc::PageId,
+    /// The spread that was in the middle of the view when the page was targeted.
+    pub centre: designcraft_doc::SpreadId,
+    /// Picked in the Pages panel and not on the canvas, so scrolling away doesn't give it up.
+    pub kept: bool,
+}
+
 /// What the canvas texture currently shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
@@ -1097,6 +1117,8 @@ pub struct Shown {
     pub editing_parents: bool,
     /// Pasteboard layout revision: changes when a spread's pasteboard enlarges or shrinks.
     pub pasteboard_revision: u64,
+    /// The hidden spreads that have no place on the canvas, as a hash: the others move up.
+    pub left_out: u64,
     /// Canvas point at the texture's top-left, zoom, and texture size in screen points.
     pub origin: Point,
     pub zoom: f64,

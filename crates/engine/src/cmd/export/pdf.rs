@@ -1,5 +1,6 @@
 use super::flatten::{flatten, interactive_effects_kept, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
 use super::formats::write_file;
+use super::hidden::{visible_options, with_skipped};
 use super::marks_bleed::{bleed_param, marks_param, slug_param};
 use super::{EngineError, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
 use crate::cmd::print::graphics::{Fonts, SendData};
@@ -154,7 +155,7 @@ pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfO
     let slug = slug_param(id, p)?;
     let marks = marks_param(id, p)?;
     let standard = match str_param(p, "standard") {
-        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
+        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown `standard` `{s}` (none, x4, x1a, a2b)")))?,
         None => Standard::None,
     };
     let created = match p.get("created") {
@@ -219,7 +220,7 @@ pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraf
 /// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
 /// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
 fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {
-    let opts = options(p, d.page_count())?;
+    let (opts, _) = visible_options(d, p)?;
     Ok(opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() }))
 }
 
@@ -228,13 +229,15 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let mut r = pdf_export(s, p)?;
     r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
     r.warnings.extend(crate::cmd::buttons::export_warnings(&s.doc()?.doc, designcraft_doc::ExportTarget::Pdf));
-    match str_param(p, "path") {
+    let (_, skipped) = visible_options(&s.doc()?.doc, p)?;
+    let out = match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
-            Ok(json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}))
+            json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings})
         }
-        None => Ok(json!({"base64": crate::cmd::base64_encode(&r.bytes), "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings})),
-    }
+        None => json!({"base64": crate::cmd::base64_encode(&r.bytes), "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}),
+    };
+    Ok(with_skipped(out, skipped))
 }
 
 /// The settings the `flatten` parameter of command `id` asks for ([`crate::flattener::resolve`]);
@@ -332,6 +335,9 @@ fn story_overrides(
 
 const MAX_OVERRIDE_DEPTH: usize = 64;
 
+/// The resolution PDF/X-1a is flattened at when `flatten` asks for none.
+pub(crate) const X1A_FLATTEN_PPI: f64 = 300.0;
+
 /// The print PDF of `opts`' pages: the transparency flattener with the settings `flatten_with`
 /// (if any), placed PDFs with hidden layers and soft effects as images, the PDF boxes of placed
 /// graphics, the PDF itself and its transparency blend space. Export PDF and File › Print add
@@ -343,9 +349,8 @@ pub(crate) fn print_pdf(
     flatten_with: Option<&FlattenerSettings>,
 ) -> Result<designcraft_pdf::ExportReport> {
     // Before anything is rendered: text in a flattened region or an effects image is black too.
-    if let Some(black) = opts.text_black {
-        let (doc, cache) = designcraft_pdf::text_as_black(d, cache, black);
-        return print_pdf(&doc, &cache, &PdfOptions { text_black: None, ..opts.clone() }, flatten_with);
+    if let Some((doc, cache, opts)) = designcraft_pdf::text_as_black(d, cache, opts) {
+        return print_pdf(&doc, &cache, &opts, flatten_with);
     }
     // Before anything looks at which objects print.
     if opts.scope != Default::default() {
@@ -360,7 +365,7 @@ pub(crate) fn print_pdf(
     let ppi = flatten_with.map(crate::flattener::renderer_ppi);
     let mut opts = opts.clone();
     if x1a {
-        opts.flatten_dpi = ppi.unwrap_or(300.0) as f32;
+        opts.flatten_dpi = ppi.unwrap_or(X1A_FLATTEN_PPI) as f32;
     }
     let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
     // A spread whose parent items have transparency becomes a picture of each page, which holds nothing beside the page.
@@ -405,9 +410,13 @@ pub(crate) fn print_pdf(
         }
     }
     if fx_count > 0 {
-        r.warnings.push(format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images"));
+        let images = format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images");
+        r.of_settings.push(images.clone());
+        r.warnings.push(images);
         if opts.ink_shadows {
-            r.warnings.push("Spot inks in the images of soft effects print as process colours, and nothing in them overprints".into());
+            let spots = "Spot inks in the images of soft effects print as process colours, and nothing in them overprints";
+            r.of_settings.push(spots.into());
+            r.warnings.push(spots.into());
         }
     }
     if interactive_fx > 0 {
@@ -420,12 +429,16 @@ pub(crate) fn print_pdf(
         }
     }
     if layer_count > 0 {
-        r.warnings.push(format!("{layer_count} placed PDF(s) with hidden layers exported as images"));
+        let images = format!("{layer_count} placed PDF(s) with hidden layers exported as images");
+        r.of_settings.push(images.clone());
+        r.warnings.push(images);
     }
     if let Some((_, n, _)) = &flattened
         && *n > 0
     {
-        r.warnings.push(format!("transparency flattened: {n} region(s) rasterised"));
+        let flattened = format!("transparency flattened: {n} region(s) rasterised");
+        r.of_settings.push(flattened.clone());
+        r.warnings.push(flattened);
     }
     Ok(r)
 }
@@ -435,7 +448,7 @@ pub(crate) fn print_pdf(
 /// dialog says it before asking where to save.
 pub fn check_export_pdf(s: &Session, p: &Value) -> Result<()> {
     let p = super::settings::effective_params(s, "file.exportPdf", designcraft_doc::OutputKind::PdfExport, p)?;
-    options(&p, s.doc()?.doc.page_count()).map(drop)
+    visible_options(&s.doc()?.doc, &p).map(drop)
 }
 
 /// The PDF that File › Export PDF writes for `p`, with its warnings: the print PDF
@@ -464,11 +477,15 @@ pub(crate) fn pdf_report_with(
     p: &Value,
     adjust: impl FnOnce(&mut PdfOptions),
 ) -> Result<designcraft_pdf::ExportReport> {
-    let mut opts = options(p, doc.page_count())?;
+    let (mut opts, _) = visible_options(doc, p)?;
     adjust(&mut opts);
     let flatten_with = flatten_settings(s, "file.exportPdf", p)?;
     let (cat, dest) = view_options("file.exportPdf", p)?;
     let mut r = print_pdf(doc, cache, &opts, flatten_with.as_ref())?;
+    if let Some(unapplied) = crate::flattener::unapplied(p.get("flatten")) {
+        r.of_settings.push(unapplied.into());
+        r.warnings.push(unapplied.into());
+    }
     let spreads = designcraft_pdf::sheet_spreads(doc, &opts);
     let mut cat = cat;
     if let Some(dest) = dest

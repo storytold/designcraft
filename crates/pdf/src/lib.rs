@@ -26,7 +26,8 @@
 //!   resolution (pixel width over the widest placement drawn; bicubic, average or subsample, with
 //!   colour weighted by alpha) and writes opaque colour and grey ones
 //!   as JPEG at the class's quality when its codec is `jpeg` ([`PdfOptions::compress_images`]:
-//!   quality 90 for `auto`); a JPEG is re-encoded only when downsampled or converted (below). CMYK
+//!   quality 90 for `auto`); a JPEG is re-encoded only when downsampled or converted (below), and
+//!   a CMYK JPEG without an APP14 marker is otherwise written losslessly. CMYK
 //!   rasters keep their inks (TIFF, Photoshop, JPEG) and go in as CMYK JPEG when they are opaque
 //!   and the colour class's codec is `jpeg`, or `auto` with a JPEG source, else lossless; PDF/A takes them as RGB. PDF/X-4 and PDF/A images are written without interpolation.
 //!   In PDF/X-4 an RGB image without a PDF 1.6-compatible profile of its own carries sRGB
@@ -75,9 +76,9 @@ mod transitions;
 pub use craft_pages::imposition::Binding;
 pub use export::{
     BlankCheck, BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, Face, GrayPage,
-    GuideLine, MAX_BOOKLET_PARTS, Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Sheet as PageSheet, drawn_children, drawn_graphics,
-    export_booklet, export_pdf, export_pdf_with_report, gray_pdf, is_monochrome, item_exported, layer_exported, merge_pdfs, page_guide_lines,
-    page_sheets, plan_booklet, print_color, sheet_spreads, sheets, shown_parent_items, write_booklet,
+    GuideLine, MAX_BOOKLET_PARTS, Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Sheet as PageSheet, check_colors, drawn_children,
+    drawn_graphics, export_booklet, export_pdf, export_pdf_with_report, gray_pdf, is_monochrome, item_exported, layer_exported, merge_pdfs,
+    page_guide_lines, page_sheets, plan_booklet, print_color, sheet_spreads, sheets, shown_parent_items, write_booklet,
 };
 pub use marks::{mark_warnings, print_margins};
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
@@ -111,6 +112,16 @@ impl Standard {
             "x1a" | "pdfx1a" | "pdfx1a2003" => Some(Self::PdfX1a),
             "a2b" | "pdfa2b" => Some(Self::PdfA2b),
             _ => None,
+        }
+    }
+
+    /// Its name in the export settings, the first that [`Self::parse`] reads.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::PdfX4 => "x4",
+            Self::PdfX1a => "x1a",
+            Self::PdfA2b => "a2b",
         }
     }
 
@@ -324,6 +335,8 @@ pub struct PdfOptions {
     /// Soft drop shadows are drawn in the inks of their own colour, not as RGB images of the objects:
     /// for a PDF that plates are made from. PDF/X-1a always does.
     pub ink_shadows: bool,
+    /// The swatch [`text_as_black`] drew the text of its copy in; no other code sets it.
+    pub text_black_swatch: Option<String>,
     /// Flate-compress content streams.
     pub compress: bool,
     /// Title for the metadata; `None` = the document title.
@@ -351,10 +364,12 @@ pub struct PdfOptions {
 impl PdfOptions {
     /// The compression an image of an asset with `role` takes.
     pub(crate) fn compression_of(&self, role: designcraft_doc::AssetRole) -> &CompressionSettings {
-        match role {
-            designcraft_doc::AssetRole::Rendered => &self.compression,
-            _ => self.placed_compression.as_ref().unwrap_or(&self.compression),
-        }
+        self.placed_compression.as_ref().filter(|_| self.compresses_as_placed(role)).unwrap_or(&self.compression)
+    }
+
+    /// Whether [`Self::placed_compression`] is what an image of an asset with `role` takes.
+    pub(crate) fn compresses_as_placed(&self, role: designcraft_doc::AssetRole) -> bool {
+        self.placed_compression.is_some() && role != designcraft_doc::AssetRole::Rendered
     }
 }
 
@@ -414,6 +429,7 @@ impl Default for PdfOptions {
             guides: PrintedGuides::default(),
             text_black: None,
             ink_shadows: false,
+            text_black_swatch: None,
             compress: true,
             title: None,
             author: None,
@@ -433,12 +449,14 @@ pub struct ExportReport {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub warnings: Vec<String>,
+    /// Those of [`Self::warnings`] that only say what a setting of the export did.
+    pub of_settings: Vec<String>,
     /// The fonts [`PdfOptions::font_subset_percent`] asked to embed whole that kept their subset:
     /// their licence, a collection, a variable font or colour glyphs don't allow it.
     pub subset_fallbacks: Vec<String>,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq)]
 pub enum PdfError {
     #[error("nothing to export (no pages selected)")]
     NoPages,

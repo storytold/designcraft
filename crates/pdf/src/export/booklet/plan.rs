@@ -83,7 +83,7 @@ pub struct BookletOptions {
     pub binding: Option<Binding>,
     /// Pages per signature, for [`BookletKind::PerfectBound`] only. `None`: 16.
     pub signature_size: Option<usize>,
-    /// Gap between the pages of a printer spread; not used in [`BookletKind::SaddleStitch`].
+    /// Gap between the pages of a printer spread, not used in [`BookletKind::SaddleStitch`]; a negative gap is none.
     pub space_between: f64,
     /// How far each page's objects reach past its edge into the gap, for
     /// [`BookletKind::PerfectBound`] only: up to half the gap.
@@ -130,12 +130,17 @@ impl Default for BookletOptions {
 }
 
 impl BookletOptions {
+    /// The gap between the pages as the kind uses it.
+    fn gap(&self) -> f64 {
+        if self.kind == BookletKind::SaddleStitch { 0.0 } else { self.space_between.max(0.0) }
+    }
+
     /// Refuses values out of range and options the kind doesn't take, whatever the document.
     fn check(&self) -> std::result::Result<(), String> {
         let not_for_kind = |key: &str| Err(format!("`{key}` doesn't apply to {}", self.kind.id()));
         let bound = self.kind == BookletKind::PerfectBound;
-        if self.space_between.is_nan() || self.space_between < 0.0 {
-            return Err("`spaceBetween` must be 0 or more".into());
+        if self.space_between.is_nan() {
+            return Err("`spaceBetween` must be a number".into());
         }
         if self.space_between > MAX_SPACE {
             return Err(format!("`spaceBetween` is at most {MAX_SPACE} pt"));
@@ -160,8 +165,8 @@ impl BookletOptions {
         if self.bleed_between.is_nan() || self.bleed_between < 0.0 {
             return Err("`bleedBetween` must be 0 or more".into());
         }
-        if self.bleed_between > self.space_between / 2.0 {
-            return Err(format!("`bleedBetween` is at most half of `spaceBetween` ({} pt)", points(self.space_between / 2.0)));
+        if self.bleed_between > self.gap() / 2.0 {
+            return Err(format!("`bleedBetween` is at most half of `spaceBetween` ({} pt)", points(self.gap() / 2.0)));
         }
         if self.margins.is_some_and(|m| m.iter().any(|v| !(0.0..=MAX_MARGIN).contains(v))) {
             return Err(format!("`margins` are from 0 to {MAX_MARGIN} pt"));
@@ -452,7 +457,7 @@ fn plan_part(
         BookletKind::PerfectBound => (pages.len().div_ceil(signature_size), signature_size / 4),
         _ => (0, 0),
     };
-    let gap = if opts.kind == BookletKind::SaddleStitch { 0.0 } else { opts.space_between };
+    let gap = opts.gap();
     let Some(creep) = creep_of(opts, nested, gap, page_size.0, found) else { return Ok(None) };
     if opts.kind == BookletKind::PerfectBound {
         match signatures * signature_size - pages.len() {

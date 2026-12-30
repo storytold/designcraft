@@ -20,6 +20,11 @@ impl Document {
         (kept, left_out)
     }
 
+    /// The pages on hidden spreads (0-based, by position).
+    pub fn hidden_pages(&self) -> Vec<usize> {
+        self.spreads.iter().flat_map(|sp| sp.pages.iter().map(|_| sp.hidden)).enumerate().filter_map(|(i, hidden)| hidden.then_some(i)).collect()
+    }
+
     /// Show every spread of a document that has only hidden ones (hand-edited, or from another
     /// app): nothing of it could be drawn, printed or exported. Returns the warning to report.
     pub fn show_spreads_if_all_hidden(&mut self) -> Option<String> {

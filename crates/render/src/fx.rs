@@ -235,6 +235,38 @@ fn split(size: f64, pct: f64) -> (f64, f64) {
 /// finite size would overflow to infinity there and never finish.
 const MAX_SIGMA: f64 = 1.0e6;
 
+/// How many enclosing frames (with items pasted into them or objects anchored in their text) that
+/// cast a drop shadow or outer glow a frame casts its silhouettes with its pasted-in or anchored
+/// objects' own effects: a frame with fewer than this many such ancestors keeps them, one with
+/// this many or more casts without them (see [`Renderer::draw_silhouette`]). It counts the item's own
+/// ancestors, not the passes drawn so far, so a frame is cast the same in a full render, a cropped
+/// repaint and each ink pass of a CMYK render. A text frame whose object level and Text level both
+/// cast counts for two: the object level's passes enclose the Text level's, so the work multiplies
+/// by both. A Text level with inner effects counts for one more: each of them redraws the frame's
+/// body, anchored objects included, and past the cap those redraws draw the objects without their
+/// effects. A page that is not built to multiply passes nests a few levels at most.
+pub(crate) const MAX_NESTED_SILHOUETTE_DEPTH: u32 = 4;
+
+/// Whether `it` casts a silhouette below it: a drop shadow or outer glow that is on and whose
+/// colour resolves (`draw_below` draws nothing for one that does not).
+pub(crate) fn casts(doc: &Document, it: &Item) -> bool {
+    let e = &it.effects;
+    e.outer_glow.on && doc.resolve_color(&e.outer_glow.color, 1.0).is_some()
+        || e.drop_shadow.on && doc.resolve_color(&e.drop_shadow.color, 1.0).is_some()
+}
+
+/// Whether `it`, a Text level's proxy, draws its body again for an inner effect that follows what it
+/// paints: an inner shadow, inner glow, satin or bevel that is on and whose colour resolves. Each
+/// such effect redraws the body, anchored objects included, outside any silhouette pass.
+pub(crate) fn redraws_body(doc: &Document, it: &Item) -> bool {
+    let e = &it.effects;
+    let resolves = |name: &str| doc.resolve_color(name, 1.0).is_some();
+    e.inner_shadow.on && resolves(&e.inner_shadow.color)
+        || e.inner_glow.on && resolves(&e.inner_glow.color)
+        || e.satin.on && resolves(&e.satin.color)
+        || e.bevel.on && (resolves(&e.bevel.highlight) || resolves(&e.bevel.shadow))
+}
+
 /// Largest effect extent (size, distance, feather width) used for geometry, in points: twice the
 /// largest blur, so a size of any finite value, or infinity, cannot overflow later arithmetic
 /// (`sigma * 3.0`, padding, reach). NaN is 0.
@@ -366,6 +398,21 @@ impl Renderer {
         }
     }
 
+    /// The body of `it` drawn as the coverage an inner effect follows (see `redraws_body`). Past
+    /// [`MAX_NESTED_SILHOUETTE_DEPTH`] casting frames a text frame's anchored objects are drawn
+    /// without their own effects, as in a silhouette: each inner effect would otherwise redraw them
+    /// with all of theirs, which multiplies with every level of nesting.
+    fn draw_coverage(&mut self, c: &mut RenderContext, fr: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+        let over = self.bare || it.text_frame().is_some() && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
+        #[cfg(test)]
+        if !over && it.text_frame().is_some() {
+            self.coverage_redraws += 1;
+        }
+        let was = std::mem::replace(&mut self.bare, over);
+        self.draw_body(c, fr, it, bp, xf, page);
+        self.bare = was;
+    }
+
     /// What casts the object's shadow: a group's objects, without their own effects, else the
     /// object's body.
     fn draw_silhouette(&mut self, c: &mut RenderContext, fr: &Frame, who: Caster) {
@@ -376,6 +423,30 @@ impl Renderer {
             // A knockout group's objects clear those behind them here as they do in the group.
             let was = std::mem::replace(&mut self.bare, true);
             self.draw_children(c, fr, it, xf, page);
+            self.bare = was;
+        } else if it.has_nested_items() || it.text_frame().is_some() {
+            // A frame with items pasted into it, or a text frame with objects anchored in it, draws
+            // them, effects and all, in every one of its own effect passes and again in its body,
+            // and each of them does the same for what is pasted or anchored in it: the work
+            // multiplies with every level of nesting. A frame with fewer than
+            // MAX_NESTED_SILHOUETTE_DEPTH casting ancestors keeps those objects' effects; deeper
+            // ones cast the silhouettes without them, which costs a pass what its subtree costs
+            // and not a multiple of it. A text frame that places no object has nothing nested to
+            // redraw: it keeps its own Text level's effects at any depth. Only the frame's place
+            // in the document decides, never what was drawn before it, so every render of a frame
+            // agrees.
+            let nests = it.has_nested_items()
+                || match it.text_frame() {
+                    Some(tf) => self.story(fr, tf.story, page).frame(it.id).is_some_and(places_objects),
+                    None => false,
+                };
+            let over = self.bare || nests && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
+            #[cfg(test)]
+            if !over && nests {
+                self.nested_silhouette_passes += 1;
+            }
+            let was = std::mem::replace(&mut self.bare, over);
+            self.draw_body(c, fr, it, bp, xf, page);
             self.bare = was;
         } else {
             self.draw_body(c, fr, it, bp, xf, page);
@@ -514,7 +585,7 @@ impl Renderer {
                     let Some(o) = mask_offscreen(fr.view.transform_rect_bbox(reach), spread, c.width(), c.height()) else { return };
                     let mut off = RenderContext::new_with(o.width, o.height, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
                     let view = Affine::scale(1.0 / o.scale) * Affine::translate((-o.x0, -o.y0)) * fr.view;
-                    me.draw_body(&mut off, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
+                    me.draw_coverage(&mut off, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
                     off.flush();
                     let mut pm = vello_cpu::Pixmap::new(o.width, o.height);
                     off.render(&mut pm, &mut me.resources);
@@ -540,7 +611,7 @@ impl Renderer {
                     // ... blurred and kept only where the object paints.
                     c.set_transform(Affine::IDENTITY);
                     c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                    me.draw_body(c, fr, it, bp, xf, page);
+                    me.draw_coverage(c, fr, it, bp, xf, page);
                     c.pop_layer();
                     c.pop_layer();
                 });
@@ -588,7 +659,7 @@ impl Renderer {
                     let Some(o) = mask_offscreen(fr.view.transform_rect_bbox(reach), spread, c.width(), c.height()) else { return };
                     let mut off_ctx = RenderContext::new_with(o.width, o.height, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
                     let view = Affine::scale(1.0 / o.scale) * Affine::translate((-o.x0, -o.y0)) * fr.view;
-                    me.draw_body(&mut off_ctx, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
+                    me.draw_coverage(&mut off_ctx, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
                     off_ctx.flush();
                     let mut pm = vello_cpu::Pixmap::new(o.width, o.height);
                     off_ctx.render(&mut pm, &mut me.resources);
@@ -614,7 +685,7 @@ impl Renderer {
                     // ... blurred and kept only where the object paints.
                     c.set_transform(Affine::IDENTITY);
                     c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                    me.draw_body(c, fr, it, bp, xf, page);
+                    me.draw_coverage(c, fr, it, bp, xf, page);
                     c.pop_layer();
                     c.pop_layer();
                 });
@@ -696,13 +767,13 @@ impl Renderer {
                 c.set_transform(Affine::IDENTITY);
                 c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
                 let moved = Frame { view: fr.view * Affine::translate(off), ..*fr };
-                me.draw_body(c, &moved, it, bp, xf, page);
+                me.draw_coverage(c, &moved, it, bp, xf, page);
                 c.pop_layer();
                 c.pop_layer();
                 // ... kept only where the object paints.
                 c.set_transform(Affine::IDENTITY);
                 c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                me.draw_body(c, fr, it, bp, xf, page);
+                me.draw_coverage(c, fr, it, bp, xf, page);
                 c.pop_layer();
                 c.pop_layer();
             });
@@ -919,8 +990,15 @@ impl Renderer {
         let rich_black = crate::color::RICH_BLACK.with(std::cell::Cell::get);
         let key = (it.id, self.proxy, page, look.slot, plate);
         let tick = self.kept.tick;
+        // Whether the nesting cap casts this text frame's silhouette bare (see `draw_silhouette`),
+        // which edits to the frames around it can change. Only a frame that places objects is
+        // capped, and none is kept today; matching it keeps an image from outliving the policy
+        // should that change.
+        let capped =
+            story.as_ref().is_some_and(|cs| cs.frame(it.id).is_some_and(places_objects)) && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
         if let Some(k) = self.kept.entries.get_mut(&key)
             && k.look == look
+            && k.capped == capped
             && k.linear == linear
             && k.px == f.px
             && k.rich_black == rich_black
@@ -964,6 +1042,7 @@ impl Renderer {
             linear,
             anchor,
             look,
+            capped,
             opts: f.opts.clone(),
             px: f.px,
             rich_black,
@@ -1034,6 +1113,8 @@ struct Kept {
     /// The device position of the object's origin.
     anchor: Vec2,
     look: Look,
+    /// Whether the nesting cap cast it without the objects inside (see [`MAX_NESTED_SILHOUETTE_DEPTH`]).
+    capped: bool,
     opts: RenderOptions,
     px: f64,
     rich_black: bool,
@@ -1487,6 +1568,276 @@ mod tests {
     }
 
     use super::*;
+
+    /// A chain of `levels` frames pasted into each other, each with a drop shadow, all over
+    /// a 40 by 4 rectangle with its top edge at `y`. The innermost one is painted black, so its
+    /// shadow shows in the silhouettes of the frames around it. The outermost `blank` frames have
+    /// a shadow colour that does not resolve: they cast nothing.
+    fn shadowed_chain(doc: &mut Document, levels: usize, blank: usize, y: f64) -> Item {
+        use designcraft_doc::Content;
+        let layer = doc.default_layer();
+        let mut inner: Option<Item> = None;
+        for level in 0..levels {
+            let mut it = Item::new(
+                ItemId(doc.alloc()),
+                layer,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(10.0, y, 50.0, y + 4.0)),
+            );
+            it.effects.drop_shadow.on = true;
+            it.effects.drop_shadow.size = 1.0;
+            it.effects.drop_shadow.distance = 1.0;
+            if level + blank >= levels {
+                it.effects.drop_shadow.color = "No Such Swatch".into();
+            }
+            match inner.take() {
+                Some(child) => it.content = Content::Group { items: vec![Arc::new(child)] },
+                None => it.fill = designcraft_doc::Fill::swatch(designcraft_color::swatch::BLACK),
+            }
+            inner = Some(it);
+        }
+        inner.unwrap()
+    }
+
+    /// Frames pasted into frames, each with a drop shadow: every level's shadow passes redraw the
+    /// levels inside, so the passes multiply with the depth unless the render caps them.
+    #[test]
+    fn nested_frames_with_shadows_cast_a_bounded_number_of_nested_silhouettes() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let top = shadowed_chain(&mut doc, 14, 0, 10.0);
+        doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        // Unbounded, 14 levels of two-sided redraws would be millions of passes; with the cap
+        // only the frames inside the first levels keep their pasted items' effects.
+        let kept = renderer.nested_silhouette_passes;
+        assert!(kept > 0);
+        assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
+    /// Frames whose shadow casts nothing are no casting ancestors: a frame with a real shadow
+    /// inside four of them still casts with the effects of what is pasted into it.
+    #[test]
+    fn frames_that_cast_nothing_do_not_count_as_nested_casters() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        // Six levels: four that cast nothing around a frame with items pasted into it, its shadow
+        // and a painted leaf.
+        let top = shadowed_chain(&mut doc, 6, 4, 10.0);
+        assert!(!casts(&doc, &top));
+        doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        assert_eq!(renderer.nested_silhouette_passes, 1);
+    }
+
+    /// Text frames with a shadow, each with the next anchored in its text: their silhouettes
+    /// redraw the anchored frames, so the passes are capped like those of pasted-in frames.
+    #[test]
+    fn anchored_text_frames_with_shadows_cast_a_bounded_number_of_nested_silhouettes() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{AnchoredObject, ParaFormat, SpreadRef};
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let layer = doc.default_layer();
+        let mut frames = vec![];
+        for i in 0..14 {
+            let rect = if i == 0 { Rect::new(10.0, 10.0, 190.0, 190.0) } else { Rect::new(0.0, 0.0, 60.0, 20.0) };
+            let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), rect, layer, "", ParaFormat::default()).unwrap();
+            let it = doc.item_mut(fid).unwrap();
+            it.effects.drop_shadow.on = true;
+            it.effects.drop_shadow.size = 1.0;
+            it.effects.drop_shadow.distance = 1.0;
+            frames.push((fid, sid));
+        }
+        for pair in frames.windows(2) {
+            let inner = doc.item(pair[1].0).unwrap().clone();
+            doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != pair[1].0);
+            doc.story_mut(pair[0].1).unwrap().insert_object(0, AnchoredObject::new(inner, Default::default()));
+        }
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        let kept = renderer.nested_silhouette_passes;
+        // Each level's frame is drawn once in every pass of the one around it (its shadow and its
+        // body), and keeps its anchored frame's effects while fewer than the cap's casting frames
+        // enclose it: 1 + 2 + 4 + 8 passes.
+        assert!(kept >= 15, "the first levels of anchored frames are cast with their effects: {kept}");
+        assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
+    /// Text frames with inner effects on their Text level, each with the next anchored in its text:
+    /// every inner effect redraws the frame's body, anchored frame and its effects included, so the
+    /// redraws are capped like the silhouette passes.
+    #[test]
+    fn anchored_text_frames_with_text_level_inner_effects_redraw_a_bounded_number_of_times() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{AnchoredObject, ParaFormat, SpreadRef};
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let layer = doc.default_layer();
+        let mut frames = vec![];
+        for i in 0..14 {
+            let rect = if i == 0 { Rect::new(10.0, 10.0, 190.0, 190.0) } else { Rect::new(0.0, 0.0, 60.0, 20.0) };
+            let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), rect, layer, "Hi", ParaFormat::default()).unwrap();
+            let inner = &mut doc.item_mut(fid).unwrap().levels.text.effects.inner_shadow;
+            (inner.on, inner.color, inner.size, inner.distance) = (true, "[Black]".into(), 1.0, 1.0);
+            frames.push((fid, sid));
+        }
+        for pair in frames.windows(2) {
+            let inner = doc.item(pair[1].0).unwrap().clone();
+            doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != pair[1].0);
+            doc.story_mut(pair[0].1).unwrap().insert_object(0, AnchoredObject::new(inner, Default::default()));
+        }
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        // The inner shadow redraws the body twice. The frames inside the cap keep their anchored
+        // frames' effects; unbounded, 14 levels would be millions of redraws.
+        let kept = renderer.coverage_redraws;
+        assert!(kept >= 2, "the first levels redraw with the anchored frames' effects: {kept}");
+        assert!(kept <= 2 * 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
+    /// A text frame that places no object keeps its own Text level's effects in its silhouette
+    /// however many frames around it cast, and its kept shadow image stays what a fresh render
+    /// draws when another frame around it starts to cast.
+    #[test]
+    fn a_kept_text_shadow_follows_the_nesting_cap() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{AnchoredObject, Content, ParaFormat, SpreadRef};
+        let mut doc = Document::new(&NewDocument::default());
+        let lid = doc.default_layer();
+        // The anchored text frame, with a Spread shadow and a Text level shadow.
+        let (tid, tsid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 80.0), lid, "Hi", ParaFormat::default()).unwrap();
+        doc.story_mut(tsid).unwrap().format_chars(0..2, |f| f.over.size = Some(48.0));
+        let text = doc.item_mut(tid).unwrap();
+        let s = &mut text.effects.drop_shadow;
+        (s.on, s.color, s.opacity, s.size, s.spread, s.distance) = (true, "[Black]".into(), 1.0, 2.0, 10.0, 8.0);
+        let s = &mut text.levels.text.effects.drop_shadow;
+        (s.on, s.color, s.opacity, s.size, s.distance) = (true, "[Black]".into(), 1.0, 1.0, 12.0);
+        let text = text.clone();
+        doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != tid);
+        // Its host, which casts nothing itself.
+        let (hid, hsid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 20.0, 230.0, 140.0), lid, "", ParaFormat::default()).unwrap();
+        doc.story_mut(hsid).unwrap().insert_object(0, AnchoredObject::new(text, Default::default()));
+        let mut inner = doc.item(hid).unwrap().clone();
+        doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != hid);
+        // Four frames around the host; the outermost does not cast yet.
+        for level in 0..4 {
+            let mut it = Item::new(
+                ItemId(doc.alloc()),
+                lid,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(5.0, 5.0, 240.0, 150.0)),
+            );
+            it.effects.drop_shadow.on = level < 3;
+            it.effects.drop_shadow.size = 1.0;
+            it.effects.drop_shadow.distance = 1.0;
+            it.content = Content::Group { items: vec![Arc::new(inner)] };
+            inner = it;
+        }
+        let top = inner.id;
+        doc.insert_item(SpreadRef::Doc(0), inner, None).unwrap();
+        let cache = crate::Cache::new();
+        let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let opts = crate::RenderOptions { background: Some([255, 255, 255, 255]), ..Default::default() };
+        let render = |r: &mut Renderer, d: &Document| r.render(d, &cache, &placed, (260, 170), Affine::IDENTITY, &opts);
+        // Another test's system font scan finishing composes the story again. It finishes once, so
+        // start over when it did.
+        let scanned = || designcraft_fonts::FontDb::global().system_fonts_cataloged();
+        let mut kept = loop {
+            let before = scanned();
+            let mut kept = Renderer::new();
+            kept.threads = 2;
+            render(&mut kept, &doc);
+            if before == scanned() {
+                break kept;
+            }
+        };
+        assert!(kept.kept.drawn > 0, "the text frame's shadow is kept");
+        doc.item_mut(top).unwrap().effects.drop_shadow.on = true;
+        let again = render(&mut kept, &doc);
+        // Drawn without keeping anything, every silhouette is cast under the nesting it is in.
+        let mut plain = Renderer::new();
+        plain.threads = 0;
+        let plain = render(&mut plain, &doc);
+        let worst = again.pixels.iter().zip(&plain.pixels).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(worst <= 1, "the kept shadow was cast under another nesting: off by {worst}");
+        // A fourth casting frame that paints nothing changes nothing: no nested object is redrawn.
+        let mut quiet = doc.clone();
+        quiet.item_mut(top).unwrap().effects.drop_shadow.opacity = 0.0;
+        let mut unseen = Renderer::new();
+        unseen.threads = 0;
+        let unseen = render(&mut unseen, &quiet);
+        quiet.item_mut(top).unwrap().effects.drop_shadow.on = false;
+        let mut off = Renderer::new();
+        off.threads = 0;
+        let off = render(&mut off, &quiet);
+        assert!(unseen.pixels == off.pixels, "the text frame lost its Text level's shadow from its own");
+    }
+
+    /// A frame is cast the same wherever it is drawn from: the whole page and a cropped repaint
+    /// showing only the last of many shadowed frames paint the same pixels there, however many
+    /// silhouette passes the page drew before it.
+    #[test]
+    fn a_cropped_repaint_casts_nested_silhouettes_like_the_full_render() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 100.0, height: 1000.0, facing_pages: false, ..Default::default() });
+        for i in 0..150 {
+            let top = shadowed_chain(&mut doc, 2, 0, 6.0 * i as f64);
+            doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        }
+        let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let opts = RenderOptions::default();
+        let cache = designcraft_compose::Cache::new();
+        let mut full = Renderer::new();
+        full.threads = 0;
+        let all = full.render(&doc, &cache, &placed, (100, 1000), Affine::IDENTITY, &opts);
+        let mut crop = Renderer::new();
+        crop.threads = 0;
+        let part = crop.render(&doc, &cache, &placed, (100, 40), Affine::translate((0.0, -870.0)), &opts);
+        let row = 100 * 4;
+        assert_eq!(part.pixels[..], all.pixels[870 * row..910 * row]);
+        // The compared rows hold the painted leaves and their shadows, not just paper.
+        let paper = part.pixels[..4].to_vec();
+        let inked = part.pixels.chunks(4).filter(|p| **p != paper[..]).count();
+        assert!(inked > 100, "{inked}");
+        // Every frame's passes keep their pasted item's effects: 150 frames, one pass each.
+        assert_eq!(full.nested_silhouette_passes, 150);
+    }
 
     /// Spread grows a half-transparent shape as a half-transparent shape and an opaque one opaque;
     /// the antialiased edge of an opaque shape still counts as its edge.

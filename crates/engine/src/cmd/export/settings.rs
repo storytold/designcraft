@@ -165,11 +165,10 @@ pub fn from_params(s: &Session, kind: OutputKind, id: &str, v: &Value, unknown: 
         let spreads = obj.get("spreads").and_then(Value::as_bool).unwrap_or(false);
         crate::cmd::print::PageOrder::parse(id, &obj, spreads)?;
         crate::cmd::print::bool_opt(id, &obj, "printBlankPages", true)?;
-        crate::cmd::print::bitmap::resolution(id, &obj)?;
-        crate::cmd::print::groups::pages_per_job(id, &obj)?;
         crate::cmd::print::separation::Separation::parse(id, &obj)?;
         crate::cmd::print::paper::SheetKeys::parse(id, &obj)?;
-        crate::cmd::print::build_job(id, &obj, String::new(), None)?;
+        let job = crate::cmd::print::build_job(id, &obj, String::new(), None)?;
+        crate::cmd::print::groups::check(id, &obj, &job)?;
     }
     Ok(OutputParams(m))
 }
@@ -368,7 +367,7 @@ fn stored_base(s: &Session, kind: OutputKind, id: &str, stored: &Map<String, Val
     }
     if id == super::booklet::ID {
         let print = given.get("print") == Some(&Value::Bool(true));
-        trial.retain(|k, _| super::booklet::uses(k, print));
+        trial.retain(|k, v| super::booklet::uses(k, v, print));
     }
     match from_params(s, kind, command, &Value::Object(trial), Unknown::Refuse) {
         Ok(_) => Ok(stored.clone()),

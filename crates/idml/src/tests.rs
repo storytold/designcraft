@@ -9,6 +9,7 @@ use super::*;
 
 mod assets;
 mod clipping;
+mod conditions;
 mod decorations;
 mod facing_ltr;
 mod frame_grid;
@@ -1290,6 +1291,46 @@ fn round_trips_small_document() {
     assert_eq!(oval.fill.swatch, "Brand 30");
     assert!((oval.opacity - 0.5).abs() < 1e-6);
     assert!(back.swatch("Brand 30").is_some());
+}
+
+#[test]
+fn page_colour_labels_round_trip_and_an_own_none_becomes_the_parents() {
+    use designcraft_doc::PageLabel;
+    let mut d = small_doc();
+    std::sync::Arc::make_mut(&mut d.parents[0]).parent.as_mut().unwrap().color_label = PageLabel::named("Dark Green");
+    let labels = [PageLabel::named("Red"), Some(PageLabel::None), None];
+    assert!(d.page_count() >= labels.len());
+    for (abs, l) in labels.iter().enumerate() {
+        let (si, pi) = d.page_loc(abs).unwrap();
+        std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].color_label = l.clone();
+    }
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let own = |abs: usize| back.page(abs).unwrap().color_label.clone();
+    assert_eq!([own(0), own(1), own(2)], [PageLabel::named("Red"), None, None]);
+    assert_eq!(back.parents[0].parent.as_ref().unwrap().color_label, PageLabel::named("Dark Green"));
+}
+
+#[test]
+fn a_page_colour_outside_the_label_table_is_reported_once_and_sets_no_label() {
+    let labelled = |first: &str, second: &str| {
+        let color = |name: &str| format!(r#"<Properties><PageColor type="enumeration">{name}</PageColor></Properties>"#);
+        let spread = SPREAD
+            .replace(r#"ItemTransform="1 0 0 1 -500 -350">"#, &format!(r#"ItemTransform="1 0 0 1 -500 -350">{}"#, color(first)))
+            .replace(r#"ItemTransform="1 0 0 1 0 -350"/>"#, &format!(r#"ItemTransform="1 0 0 1 0 -350">{}</Page>"#, color(second)));
+        let zip = zip_files(&[
+            ("designmap.xml", DESIGNMAP),
+            ("Resources/Graphic.xml", GRAPHIC),
+            ("Resources/Styles.xml", STYLES),
+            ("Resources/Preferences.xml", PREFS),
+            ("Spreads/Spread_sp1.xml", &spread),
+            ("Stories/Story_s1.xml", STORY),
+        ]);
+        let r = import_idml_report(&zip, &|_| None).unwrap();
+        let labels: Vec<_> = r.document.spreads[0].pages.iter().map(|p| p.color_label.clone()).collect();
+        (labels, r.warnings.iter().filter(|w| w.contains("colour label")).count())
+    };
+    assert_eq!(labelled("Pink", "Pink"), (vec![None, None], 1));
+    assert_eq!(labelled("Red", "UseMasterColor"), (vec![designcraft_doc::PageLabel::named("Red"), None], 0));
 }
 
 #[test]
@@ -2636,6 +2677,21 @@ fn cjk_character_attributes_import_from_independent_xml_and_round_trip() {
 }
 
 #[test]
+fn kenten_off_with_a_custom_mark_stays_off_after_a_round_trip() {
+    let story = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="s1">
+      <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]">
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" KentenKind="None" KentenCustomCharacter="★"><Content>甲乙</Content></CharacterStyleRange>
+      </ParagraphStyleRange></Story></idPkg:Story>"#;
+    let doc = import_idml(&fixture_with_story(story)).unwrap();
+    let back = import_idml(&export_idml(&doc)).unwrap();
+    for d in [&doc, &back] {
+        let st = d.stories.values().find(|s| s.text.contains("甲乙")).unwrap();
+        let a = &st.runs().next().unwrap().1.over;
+        assert_eq!((a.kenten, a.kenten_character.as_deref()), (Some(false), Some("★")));
+    }
+}
+
+#[test]
 fn composers_import_by_kind_and_round_trip() {
     use designcraft_doc::Composer as C;
     let para = |composer: &str, text: &str| {
@@ -3719,7 +3775,8 @@ fn assert_cascade_table_options(table: &designcraft_doc::Table) {
 fn assert_cascade_header_cell(table: &designcraft_doc::Table) {
     let header = table.cell(0, 0).unwrap();
     assert_eq!(header.fill, designcraft_color::swatch::PAPER, "header takes precedence over left region");
-    assert!(header.style.is_empty(), "a table region does not become AppliedCellStyle");
+    assert!(header.direct_style().is_none(), "a table region does not become AppliedCellStyle");
+    assert_eq!(header.style, "Header", "the cell has the name of its region's style");
     assert_eq!(header.insets, [2.0, 3.0, 4.0, 5.0]);
     assert_eq!(header.vj, designcraft_doc::VerticalJustification::Center);
     assert_eq!(header.text.paras[0].style, "CellParagraph");
@@ -4564,6 +4621,23 @@ fn ruler_units_in_q_and_ha_round_trip_and_unknown_units_are_reported() {
     let r = import_idml_report(&zip, &|_| None).unwrap();
     assert_eq!((r.document.settings.horizontal_units, r.document.settings.vertical_units), (Unit::Points, Unit::Q));
     assert!(r.warnings.iter().any(|w| w.contains("horizontal ruler units `U`")), "{:?}", r.warnings);
+}
+
+#[test]
+fn round_trips_shuffle_and_hidden_spreads() {
+    use std::sync::Arc;
+
+    let mut d = Document::new(&NewDocument { pages: 5, ..Default::default() });
+    d.settings.shuffle_pages = false;
+    Arc::make_mut(&mut d.spreads[1]).allow_shuffle = false;
+    Arc::make_mut(&mut d.spreads[2]).hidden = true;
+    let flags = |d: &Document| (d.settings.shuffle_pages, d.spreads.iter().map(|sp| (sp.allow_shuffle, sp.hidden)).collect::<Vec<_>>());
+    assert_eq!(flags(&import_idml(&export_idml(&d)).unwrap()), flags(&d));
+    // A file that hides every spread opens with all of them shown, and says so.
+    d.spreads.iter_mut().for_each(|sp| Arc::make_mut(sp).hidden = true);
+    let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
+    assert!(r.document.spreads.iter().all(|sp| !sp.hidden));
+    assert!(r.warnings.iter().any(|w| w.contains("Every spread was hidden")), "{:?}", r.warnings);
 }
 
 #[test]
@@ -5932,6 +6006,56 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     assert!(tf.options.path.is_none(), "path options should not be kept when body text is kept");
     // Warning should be in import report
     assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
+}
+
+#[test]
+fn type_on_a_path_alignment_names() {
+    use designcraft_doc::PathAlign as A;
+    for (align, name) in [
+        (A::Baseline, "BaselineTextAlignment"),
+        (A::Ascender, "AscenderTextAlignment"),
+        (A::Descender, "DescenderTextAlignment"),
+        (A::Center, "CenterTextAlignment"),
+    ] {
+        assert_eq!(crate::names::path_align_out(align), name);
+        assert_eq!(crate::names::path_align_in(name), Some(align));
+        // Older DesignCraft exports.
+        assert_eq!(crate::names::path_align_in(&name.replace("TextAlignment", "Alignment")), Some(align));
+    }
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="f">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" TextAlignment="SomethingElse"/>
+    </Polygon>
+  </Spread>
+</idPkg:Spread>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    for (value, align, warns) in [("AscenderTextAlignment", A::Ascender, false), ("SomethingElse", A::Baseline, true)] {
+        let spread = spread.replace("SomethingElse", value);
+        let imported = import_idml_report(
+            &zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread.as_str()), ("Stories/Story_path.xml", path_text)]),
+            &|_| None,
+        )
+        .unwrap();
+        let tf = imported.document.spreads[0].items[0].text_frame().expect("the path is a text frame");
+        assert_eq!(tf.options.path.as_ref().map(|p| p.align), Some(align));
+        assert_eq!(imported.warnings.iter().any(|w| w.contains("unknown alignment")), warns, "{:?}", imported.warnings);
+    }
 }
 
 /// A TextFrame whose own story holds only a table, with a TextPath child naming another story:
@@ -7745,6 +7869,59 @@ fn a_table_in_a_path_story_imports_as_text() {
     assert!(r.warnings.iter().any(|w| w.contains(name) && w.contains("on a path")), "{:?}", r.warnings);
 }
 
+/// Only a story whose every frame is a path has its tables read as text. A link after the table
+/// covers the same words either way.
+#[test]
+fn a_path_storys_tables_stay_when_another_frame_holds_them() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource};
+    // Each frame of the thread: whether it is a path.
+    for (thread, stays) in
+        [(&[true][..], false), (&[true, true], false), (&[true, false], true), (&[false, true], true), (&[true, false, true], true), (&[false], true)]
+    {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let mut frames = Vec::new();
+        for (i, path) in thread.iter().enumerate() {
+            let y = 40.0 + 200.0 * i as f64;
+            let text = if i == 0 { "Before\nafter" } else { "" };
+            let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, y, 400.0, y + 150.0), lid, text, ParaFormat::default()).unwrap();
+            if *path {
+                let it = d.item_mut(id).unwrap();
+                it.shape = Shape::Path;
+                it.path = shapes::line(designcraft_geom::Point::new(40.0, y), designcraft_geom::Point::new(400.0, y));
+                it.text_frame_mut().unwrap().options.path = Some(designcraft_doc::PathType::default());
+            }
+            if let Some(from) = frames.last() {
+                d.thread(*from, id).unwrap();
+            }
+            frames.push(id);
+        }
+        let sid = d.item(frames[0]).unwrap().text_frame().unwrap().story;
+        let mut inner = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 40.0);
+        inner.cell_mut(0, 0).unwrap().text.insert(0, "Nested");
+        let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 100.0);
+        t.cell_mut(0, 0).unwrap().text.insert(0, "Cell");
+        t.cell_mut(0, 1).unwrap().text.insert_table(0, inner);
+        d.story_mut(sid).unwrap().insert_table("Before\n".len(), t);
+        let start = d.story(sid).unwrap().text.find("after").unwrap();
+        let id = d.alloc();
+        let source = HyperlinkSource::Text { story: sid, start, end: start + "after".len() };
+        d.hyperlinks.push(Hyperlink { id, name: "Link".into(), source, dest: HyperlinkDest::Url("https://example.com/".into()), visible: false });
+        d.check().unwrap();
+
+        let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
+        r.document.check().unwrap();
+        let HyperlinkSource::Text { story, start, end } = r.document.hyperlinks[0].source else { panic!("a text link") };
+        let story = r.document.story(story).unwrap();
+        assert_eq!(&story.text[start..end], "after", "{thread:?}");
+        assert_eq!(story.frames.len(), thread.len(), "{thread:?}");
+        let nested = story.tables.values().next().map(|t| t.cell(0, 1).unwrap().text.tables.len());
+        assert_eq!(nested, stays.then_some(1), "{thread:?}: {:?}", story.text);
+        assert_eq!(r.warnings.iter().any(|w| w.contains("on a path")), !stays, "{thread:?}: {:?}", r.warnings);
+        assert!(stays || story.text.contains("Cell") && story.text.contains("Nested"), "{thread:?}: {:?}", story.text);
+    }
+}
+
 #[test]
 fn table_caption_import_is_bounded_by_the_story_not_the_command_limit() {
     // Editing a caption's text can make it longer than `table.options` makes one.
@@ -7773,4 +7950,18 @@ fn table_caption_import_is_bounded_by_the_story_not_the_command_limit() {
             assert_eq!(caption, (0..anchor).collect::<Vec<_>>(), "a count past the story's edge claims the paragraphs there are");
         }
     }
+}
+
+#[test]
+fn export_warns_about_next_and_previous_page_number_markers() {
+    let export = |text: &str| {
+        let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
+        let lid = d.default_layer();
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 300.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+        export_idml_report(&d, &ExportOptions::default()).1
+    };
+    let warnings = export(&format!("Continued on page {}, from page {}", st::NEXT_PAGE_NUMBER, st::PREV_PAGE_NUMBER));
+    assert!(warnings.iter().any(|w| w.starts_with("2 next or previous page number marker(s)")), "{warnings:?}");
+    let warnings = export(&format!("Page {}", st::PAGE_NUMBER));
+    assert!(!warnings.iter().any(|w| w.contains("page number marker")), "{warnings:?}");
 }

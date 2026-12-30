@@ -345,6 +345,17 @@ fn blank_pages_and_blank_sheets_can_be_left_out() {
 }
 
 #[test]
+fn a_negative_gap_is_none() {
+    let mut s = document(8, json!({}));
+    for kind in ["saddleStitch", "perfectBound", "twoUp", "threeUpConsecutive", "fourUpConsecutive"] {
+        for paper in [json!(null), json!("A4")] {
+            let with = |space: i32| json!({"type": kind, "spaceBetween": space, "paper": paper});
+            assert_eq!(plan(&mut s, with(-12)), plan(&mut s, with(0)), "{kind} on {paper}");
+        }
+    }
+}
+
+#[test]
 fn options_that_dont_apply_are_refused_or_said_to_be_ignored() {
     let mut s = document(16, json!({}));
     for (params, says) in [
@@ -358,9 +369,11 @@ fn options_that_dont_apply_are_refused_or_said_to_be_ignored() {
         (json!({"type": "perfectBound", "spaceBetween": 12, "creep": -24}), "at least 24 pt"),
         (json!({"creep": 2000}), "between -1440 and 1440"),
         (json!({"creep": "5"}), "number of points"),
-        (json!({"spaceBetween": -1}), "0 or more"),
+        (json!({"spaceBetween": "5"}), "number of points"),
+        (json!({"type": "perfectBound", "spaceBetween": -12, "bleedBetween": 2}), "at most half of `spaceBetween` (0 pt)"),
         (json!({"binding": "up"}), "left, right"),
-        (json!({"scaling": "exact"}), "doesn't apply to a booklet"),
+        (json!({"standard": "x4"}), "doesn't apply to a booklet"),
+        (json!({"scaling": "exact"}), "print: true"),
         (json!({"copies": 2}), "print: true"),
         (json!({"margins": {"inside": 3}}), "margins"),
     ] {
@@ -385,6 +398,10 @@ fn options_that_dont_apply_are_refused_or_said_to_be_ignored() {
             let stored = plan(&mut s, json!({"useDocumentSettings": true, "print": print}));
             assert_eq!(codes(&stored), ["optionIgnored"], "{mode} {print}");
             assert!(stored["conflicts"][0]["message"].as_str().unwrap().contains("colorMode"));
+            // The mode the booklet leaves out is no conversion beside a destination of its own.
+            let output = json!({"destination": designcraft_engine::cmd::DOCUMENT_CMYK});
+            let given = plan(&mut s, json!({"useDocumentSettings": true, "print": print, "output": output}));
+            assert_eq!(codes(&given), ["optionIgnored", "optionIgnored"], "{mode} {print}: {given}");
         }
     }
 }
@@ -422,4 +439,42 @@ fn a_booklets_paper_is_not_judged_as_prints() {
     p["paper"] = json!("No such size");
     assert!(refusal(&mut s, p).contains("no paper size `No such size`"));
     assert!(refusal(&mut s, json!({"useDocumentSettings": true, "paper": "A4"})).contains("Not loaded here"));
+}
+
+/// A stored setting that nothing accepts any more, or that only printing single pages refuses, doesn't bring a stored
+/// colour mode back that the booklet leaves out.
+#[test]
+fn an_invalid_stored_setting_doesnt_bring_the_stored_color_mode_back() {
+    let output = json!({"destination": designcraft_engine::cmd::DOCUMENT_CMYK});
+    for (mode, invalid) in [
+        ("cmyk", json!({"asBitmap": true})),
+        ("cmyk", json!({"colorManagement": {"profile": "Not Installed"}})),
+        ("rgb", json!({"colorManagement": {"profile": "Not Installed"}})),
+        ("rgb", json!({"sendData": "later"})),
+    ] {
+        let mut settings = invalid.as_object().unwrap().clone();
+        settings.insert("colorMode".into(), json!(mode));
+        let mut s = document(4, json!({}));
+        // As a file from another version or computer holds them: the command stores no refused settings.
+        s.edit(|d, _| {
+            d.settings.output.set(designcraft_doc::OutputKind::Print, Some(designcraft_doc::OutputParams(settings.clone())));
+            Ok(())
+        })
+        .unwrap();
+        for print in [false, true] {
+            let params = json!({"useDocumentSettings": true, "print": print, "output": output});
+            let planned = s.execute("file.bookletPlan", &params);
+            assert!(planned.is_ok(), "{settings:?} print {print}: {planned:?}");
+        }
+    }
+}
+
+/// The plan refuses what the job would, also a parameter only the job reads.
+#[test]
+fn the_plan_and_the_job_refuse_the_same_dry_run() {
+    let mut s = document(4, json!({}));
+    let params = json!({"print": true, "dryRun": "true"});
+    let planned = s.execute("file.bookletPlan", &params).expect_err("refused").to_string();
+    assert!(planned.contains("dryRun") && refusal(&mut s, params).contains("dryRun"), "{planned}");
+    assert!(codes(&plan(&mut s, json!({"print": true, "dryRun": true}))).iter().all(|code| *code != "noPages"));
 }

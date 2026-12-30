@@ -30,6 +30,7 @@ use crate::{ExportReport, PdfError, PdfOptions, Result, Standard};
 
 mod blank;
 mod booklet;
+mod color_check;
 mod common;
 mod graphics;
 mod grayscale;
@@ -50,6 +51,7 @@ pub use booklet::{
     BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, MAX_BOOKLET_PARTS,
     export_booklet, merge_pdfs, plan_booklet, write_booklet,
 };
+pub use color_check::check_colors;
 use common::TagEntry;
 pub(crate) use common::{norm, q, registration, regular, solid_fill, tf, to_path};
 use graphics::CoverageImage;
@@ -59,7 +61,7 @@ pub use guides::{GuideLine, page_guide_lines};
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
 pub use images::is_monochrome;
-use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
+use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, icc_for_pdf17, is_grey, is_grey_icc};
 pub use impose::Face;
 pub(crate) use metadata::civil;
 #[cfg(test)]
@@ -104,7 +106,8 @@ pub(crate) struct Exporter<'a> {
     outputs: HashMap<AssetId, Option<Output>>,
     /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
     placed_widths: HashMap<AssetId, f64>,
-    // Immutable export options (including rgb_only) make bytes the complete conversion key.
+    // Immutable export options (including rgb_only) leave the bytes, the size, the colour and the choice of compression as
+    // the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
     #[cfg(test)]
@@ -294,7 +297,7 @@ impl GreyImage {
             alpha.push(p[1]);
         }
         let alpha = alpha.iter().any(|a| *a < 255).then(|| Arc::new(alpha));
-        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(Arc::new);
+        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(|p| icc_for_pdf17(Arc::new(p)));
         Some(Self { grey: Arc::new(grey), alpha, size, icc })
     }
 

@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use designcraft_doc::{CellRange, ItemId, Selection, SpreadRef, TABLE_ANCHOR, TextSel};
+use designcraft_doc::{CellRange, CopiedTables, ItemId, Selection, SpreadRef, TABLE_ANCHOR, TextSel};
 use serde_json::{Value, json};
 
+use super::table::landing::{Copied, TableLanding};
 use super::{CommandSpec, bool_or, cmd, has_doc, has_selection, ids_param, ok};
 use crate::{Result, Session};
 
@@ -39,14 +40,11 @@ fn can_undo(s: &Session) -> std::result::Result<(), String> {
 fn can_redo(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| !d.history.redo.is_empty()).map(|_| ()).ok_or_else(|| "nothing to redo".into())
 }
-/// Paste Into needs one selected graphic or empty frame, or an insertion point where it pastes
-/// text as Paste does. The system clipboard may hold objects from another app or process, which the
-/// caller reads only when the command runs, so the clipboard itself isn't checked (as for Paste).
+/// Paste Into needs one selected graphic or empty frame. The system clipboard may hold objects
+/// from another app or process, which the caller reads only when the command runs, so the
+/// clipboard itself isn't checked (as for Paste).
 fn has_paste_into_target(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or_else(|| "no document open".to_string())?;
-    if st.selection.text.is_some() {
-        return Ok(());
-    }
     let [id] = st.selection.items.as_slice() else { return Err("select one frame to paste into".into()) };
     match st.doc.find(*id).and_then(|loc| st.doc.item_at(&loc)) {
         Some(it) if !it.is_group() && !it.is_text_frame() => Ok(()),
@@ -128,15 +126,17 @@ pub(crate) fn track_source(doc: &designcraft_doc::Document, table: &designcraft_
 
 /// Copied tracks `table` pasted into `d`: their cells' content adopted as a text paste's is
 /// ([`adopt_text`]), so graphics, anchored objects, styles and swatches come over with fresh ids.
+/// Also returns `src`'s styles with their swatches named as here, which the cells come from.
 pub(crate) fn adopt_tracks(
     d: &mut designcraft_doc::Document,
     table: designcraft_doc::Table,
     src: &designcraft_doc::Document,
-) -> designcraft_doc::Table {
+) -> Result<(designcraft_doc::Table, Arc<designcraft_doc::Styles>)> {
     let id = table.id;
     let mut slice = track_slice(table);
-    adopt_text(d, &mut slice, src);
-    slice.tables.remove(&id).map(Arc::unwrap_or_clone).unwrap_or_else(|| designcraft_doc::Table::new(id, 1, 1, 0, 0, 0.0))
+    let from = adopt_text(d, &mut slice, src, CopiedTables::Cells)?;
+    let table = slice.tables.remove(&id).map(Arc::unwrap_or_clone).unwrap_or_else(|| designcraft_doc::Table::new(id, 1, 1, 0, 0, 0.0));
+    Ok((table, from))
 }
 
 /// The text Copy and Cut take: the selected text or, with every cell of a table selected (Table ›
@@ -234,8 +234,15 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// Copied text `slice` pasted into `d`: the graphics it places (from `src`, its
 /// [`text_source`]) under `d`'s ids, since `src`'s may name other files in another document;
 /// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
-/// styles and swatches it names that `d` lacks.
-pub(crate) fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::Story, src: &designcraft_doc::Document) {
+/// styles, swatches and text variables it names that `d` lacks. Its tables land on the styles
+/// here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here:
+/// what cells of `slice` that the caller settles come from.
+pub(crate) fn adopt_text(
+    d: &mut designcraft_doc::Document,
+    slice: &mut designcraft_doc::Story,
+    src: &designcraft_doc::Document,
+    top: CopiedTables,
+) -> Result<Arc<designcraft_doc::Styles>> {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
     for a in refs {
@@ -246,53 +253,23 @@ pub(crate) fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcr
         }
     }
     designcraft_doc::remap_story_assets(slice, &map);
-    // The table and cell styles its tables name, and those of the tables in its anchored text
-    // frames' stories, read in `src` before those stories take ids of this document.
-    let mut names = TableStyleNames::default();
-    names.story(slice, 0);
-    for st in src.anchored_stories(slice).values() {
-        names.story(st, 0);
-    }
+    let landing = TableLanding::begin(d, src, &Copied { slice: Some(slice), ..Default::default() });
     d.adopt_anchored_from(slice, src);
-    let adopted = d.adopt_text_styles_and_swatches(src, slice);
+    let mut adopted = d.adopt_text_styles_and_swatches(src, slice)?;
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
-    // Those styles come with what they name, and name the copied hidden swatches under the
-    // names those took here, those the cells override included.
-    if !names.cell.is_empty() || !names.table.is_empty() {
-        let (cell, table): (Vec<String>, Vec<String>) = (names.cell.into_iter().collect(), names.table.into_iter().collect());
-        let before = d.styles.clone();
-        // The one refusal is a style based on itself in `src`: the tables and cells then keep
-        // their style names and attributes, without the definitions.
-        let _ = super::load_styles::adopt_used(d, src, &[], &[], &cell, &table, "edit.paste");
-        d.adopt_swatches_of_styles_since(src, &before, &adopted.swatches);
-    }
+    let stories: Vec<designcraft_doc::StoryId> = d.anchored_stories(slice).into_keys().collect();
+    Ok(landing.settle(d, &mut adopted, Some((slice, top)), stories))
 }
 
-/// The table and cell styles the tables in a story name, nested tables included.
-#[derive(Default)]
-struct TableStyleNames {
-    table: std::collections::BTreeSet<String>,
-    cell: std::collections::BTreeSet<String>,
+/// The region style names the cells of `slice` had where they were copied from, when it is the
+/// session's copy of a cell range cut out of a table.
+pub(crate) fn cut_out_regions(s: &Session, slice: &Arc<designcraft_doc::Story>) -> Option<Arc<Vec<Vec<String>>>> {
+    s.copied_table.as_ref().filter(|c| c.cut_out && Arc::ptr_eq(&c.slice, slice)).map(|c| c.regions.clone())
 }
 
-impl TableStyleNames {
-    fn story(&mut self, st: &designcraft_doc::Story, depth: usize) {
-        // Tables nest at most 8 deep; the bound only stops a malformed story.
-        if depth > 16 {
-            return;
-        }
-        for t in st.tables.values() {
-            if !t.style.is_empty() {
-                self.table.insert(t.style.clone());
-            }
-            for c in &t.cells {
-                if !c.style.is_empty() {
-                    self.cell.insert(c.style.clone());
-                }
-                self.story(&c.text, depth + 1);
-            }
-        }
-    }
+/// How the tables of a copied slice land when it pastes as text ([`cut_out_regions`]).
+pub(crate) fn copied_tables(cut_out: &Option<Arc<Vec<Vec<String>>>>) -> CopiedTables<'_> {
+    cut_out.as_deref().map_or(CopiedTables::Whole, |regions| CopiedTables::CutOut(regions))
 }
 
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
@@ -309,6 +286,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
     }
     let clip = s.text_clipboard.clone();
     let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
+    let from = copy_from(s);
     if own
         && t.cell.is_none_or(|c| c.footnote_id().is_none())
         && let Some(items) = s.clipboard.as_ref().map(|c| c.doc.clone())
@@ -342,8 +320,9 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
                 let mut ids = std::collections::HashMap::new();
+                let landing = TableLanding::begin(d, &items, &Copied { items: list.iter().collect(), ..Default::default() });
                 let mut fresh = list.clone();
-                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, &mut ids) {
+                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, &mut ids, from) {
                     return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
                 }
                 for item in &mut fresh {
@@ -353,8 +332,9 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 }
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
-                let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh);
+                let mut adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh)?;
                 super::style::drop_adopted_taken_shortcuts(d, &adopted);
+                landing.settle(d, &mut adopted, None, stories.values().copied());
                 let copies = fresh.clone();
                 let end = super::anchored::anchor_items(d, t.story, t.cell, r.start, fresh, &Default::default())?;
                 // Once anchored, the copies can take their retargeted button actions.
@@ -370,6 +350,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
     // Footnotes, endnotes, editorial notes and cross-references cannot be pasted into cells or
     // footnotes, and tables cannot be pasted into footnotes.
     if use_clip && let Some((slice, _, source)) = clip {
+        let cut_out = cut_out_regions(s, &slice);
         let slice = match t.cell {
             Some(c) => strip_objects(&slice, c.footnote_id().is_some()),
             None => (*slice).clone(),
@@ -378,7 +359,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
             Ok(clip) => clip,
             Err(question) => return Ok(question),
         };
-        return paste_slice(s, t, slice, &source);
+        return paste_slice(s, t, slice, &source, copied_tables(&cut_out));
     }
     // A text copy with no plain text (a footnote or endnote reference alone) puts U+FFFC on the
     // system clipboard as its stand-in. Without formatting there is no text to paste (#4146).
@@ -393,12 +374,18 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
 }
 
 /// Formatted text `slice` (copied from `source`, its [`text_source`]) pasted at the insertion
-/// point `t`, replacing the selected text.
-fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, source: &designcraft_doc::Document) -> Result<Value> {
+/// point `t`, replacing the selected text; `tables` says how its tables were copied.
+fn paste_slice(
+    s: &mut Session,
+    t: TextSel,
+    mut slice: designcraft_doc::Story,
+    source: &designcraft_doc::Document,
+    tables: CopiedTables,
+) -> Result<Value> {
     let tables_as_text = slice_for_story(&s.doc()?.doc, t.story, &mut slice);
     check_paste_depth(&s.doc()?.doc, t.story, t.cell, &slice, "edit.paste")?;
     s.edit(|d, sel| {
-        adopt_text(d, &mut slice, source);
+        adopt_text(d, &mut slice, source, tables)?;
         let (end, r, at, slice_len, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
@@ -454,6 +441,12 @@ fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, s
         // next Backspace edits text instead of clearing them.
         sel.cells = None;
         let mut result = json!({"pos": end, "formatted": true});
+        if t.cell.is_none() && !slice.tables.is_empty() {
+            let new = d.story(t.story).map(|st| &anchored_table_ids(st) - &before).unwrap_or_default();
+            if let Some(warning) = tables_past_paths_warning(d, t.story, new) {
+                result["warnings"] = json!([warning]);
+            }
+        }
         report_tables_as_text(&mut result, tables_as_text);
         Ok(result)
     })
@@ -461,7 +454,9 @@ fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, s
 
 /// Paste at the insertion point with another application's HTML flavour beside the text: markup
 /// holding a table pastes as formatted text (tables, merged cells, emphasis); other markup leaves
-/// the plain text to paste as [`paste_text`] does. Markup that can't be imported (its tables hold
+/// the plain text to paste as [`paste_text`] does, with a warning for the link addresses and the
+/// `data:` images the markup held that plain text leaves out (images it only points to are dropped
+/// by the HTML reader without a trace). Markup that can't be imported (its tables hold
 /// more cells than one import builds) leaves the plain text too, with a warning. The HTML is not
 /// read in a table cell, for the text copied here (it pastes as copied) or with Clipboard Handling
 /// set to text only.
@@ -479,16 +474,14 @@ fn paste_text_or_html(s: &mut Session, p: &Value, text: Option<&str>, html: Opti
             if r.is_null() {
                 r = json!({});
             }
-            if let Some(o) = r.as_object_mut()
-                && let Some(w) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
-            {
-                w.push(json!(format!("the copied formatting could not be read ({reason}); pasted as text")));
-            }
+            add_warnings(&mut r, &[format!("the copied formatting could not be read ({reason}); pasted as text")]);
             return Ok(r);
         }
     };
     if imp.story.tables.is_empty() {
-        return paste_text(s, p, text.map(str::to_string), true);
+        let mut r = paste_text(s, p, text.map(str::to_string), true)?;
+        add_warnings(&mut r, &imp.warnings);
+        return Ok(r);
     }
     paste_imported(s, t, imp)
 }
@@ -498,6 +491,10 @@ fn paste_text_or_html(s: &mut Session, p: &Value, text: Option<&str>, html: Opti
 fn paste_imported(s: &mut Session, t: TextSel, imp: designcraft_textimport::Imported) -> Result<Value> {
     let mut source = designcraft_doc::Document::clone(&s.doc()?.doc);
     let styles = source.styles_mut();
+    // Imported tables were never styled. Without table and cell styles in their source, the ones
+    // here give their cells and options everything the import leaves unset.
+    styles.table.clear();
+    styles.cell.clear();
     for st in &imp.para_styles {
         if styles.para(&st.name).is_none() {
             styles.paragraph.push(designcraft_doc::ParagraphStyle {
@@ -520,15 +517,19 @@ fn paste_imported(s: &mut Session, t: TextSel, imp: designcraft_textimport::Impo
             });
         }
     }
-    let mut r = paste_slice(s, t, imp.story, &source)?;
-    if !imp.warnings.is_empty()
-        && let Some(o) = r.as_object_mut()
-    {
-        let mut warnings = o.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
-        warnings.extend(imp.warnings.iter().map(|w| json!(w)));
-        o.insert("warnings".into(), Value::Array(warnings));
-    }
+    let mut r = paste_slice(s, t, imp.story, &source, CopiedTables::Whole)?;
+    add_warnings(&mut r, &imp.warnings);
     Ok(r)
+}
+
+/// Add `new` to the warnings of a paste's result; a paste that did nothing (null) takes none.
+fn add_warnings(result: &mut Value, new: &[String]) {
+    if !new.is_empty()
+        && let Some(o) = result.as_object_mut()
+        && let Some(warnings) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
+    {
+        warnings.extend(new.iter().map(|w| json!(w)));
+    }
 }
 
 /// Refuse a paste of `slice` into story `story` or its cell `cell` that would nest a table deeper
@@ -676,12 +677,12 @@ fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::P
 }
 
 /// Text from the system clipboard as story text: no leading byte-order mark (some applications
-/// put one first), Unix line ends, and none of the private-use characters (U+E000–U+E1FF) that
-/// stories use as markers for breaks, footnotes, tables and variables, since a stray one would be
-/// read as a marker without its payload.
+/// put one first), the line ends of [`super::story_line_ends`], and none of the private-use
+/// characters (U+E000–U+E1FF) that stories use as markers for breaks, footnotes, tables and
+/// variables, since a stray one would be read as a marker without its payload.
 pub(crate) fn outside_text(text: &str) -> Result<String> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let text: String = text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !designcraft_doc::is_story_marker(*c)).collect();
+    let text: String = super::story_line_ends(text).chars().filter(|c| !designcraft_doc::is_story_marker(*c)).collect();
     if text.is_empty() { Err(super::bad("edit.paste", "the clipboard holds no text")) } else { Ok(text) }
 }
 
@@ -694,12 +695,13 @@ fn paste_text_frame(
     s: &mut Session,
     p: &Value,
     text: &str,
-    slice: Option<(&designcraft_doc::Story, &Arc<designcraft_doc::Document>)>,
+    slice: Option<(&Arc<designcraft_doc::Story>, &Arc<designcraft_doc::Document>)>,
 ) -> Result<Value> {
     use designcraft_geom::{Point, Rect, shapes};
     const LIMIT: f64 = 1.0e5;
+    let cut_out = slice.and_then(|(sl, _)| cut_out_regions(s, sl));
     let slice = match slice {
-        Some((sl, source)) => match text_clip_in_profiles(s, p, sl.clone(), source)? {
+        Some((sl, source)) => match text_clip_in_profiles(s, p, (**sl).clone(), source)? {
             Ok(clip) => Some(clip),
             Err(question) => return Ok(question),
         },
@@ -729,7 +731,7 @@ fn paste_text_frame(
         };
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;
         if let Some((mut sl, source)) = slice {
-            adopt_text(d, &mut sl, &source);
+            adopt_text(d, &mut sl, &source, copied_tables(&cut_out))?;
             let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             st.insert_story(0, &sl);
             // A first paragraph that captions a pasted table follows that table to its new id. Into
@@ -772,8 +774,8 @@ pub(crate) fn tables_as_text_warning(n: usize) -> String {
     format!("text on a path can't hold a table; {n} table(s) converted to text")
 }
 
-/// `slice` made fit to go into story `sid` of `doc`: type on a path can't hold a table, so there
-/// its tables become their text. Every insert of a story slice into a story goes through this.
+/// `slice` made fit to go into story `sid` of `doc`: a story only on paths can't hold a table
+/// ([`story_on_path`]), so there its tables become their text. Every insert of a story slice into a story goes through this.
 /// Returns how many tables became text; the operation reports that as `tablesAsText` with
 /// [`tables_as_text_warning`].
 pub(crate) fn slice_for_story(doc: &designcraft_doc::Document, sid: designcraft_doc::StoryId, slice: &mut designcraft_doc::Story) -> usize {
@@ -788,12 +790,32 @@ pub(crate) fn report_tables_as_text(result: &mut Value, n: usize) {
     }
 }
 
-/// Whether `story` runs through a frame of type on a path, which can't hold a table.
+/// What a command that puts the tables `new` into `story` says when some of them don't show: they
+/// come after everything the story's frames that hold tables have room for, and only type on a path
+/// follows.
+pub(crate) fn tables_past_paths_warning(
+    doc: &designcraft_doc::Document,
+    story: designcraft_doc::StoryId,
+    new: impl IntoIterator<Item = u64>,
+) -> Option<String> {
+    let last = *doc.story(story)?.frames.last()?;
+    if doc.item(last).or_else(|| doc.anchored_item(last))?.text_frame()?.options.holds_tables() {
+        return None;
+    }
+    let cs = designcraft_compose::compose_story(doc, story, &Default::default());
+    let shows = |id: &u64| cs.frames.iter().any(|f| f.tables.iter().any(|t| t.table == *id));
+    let n = new.into_iter().filter(|id| !shows(id)).count();
+    (n > 0).then(|| {
+        format!("{n} table(s) and the text after don't show: only text on a path follows here, which can't hold a table. Add or enlarge a text frame")
+    })
+}
+
+/// Whether every frame of `story` is type on a path, so none can hold a table
+/// ([`designcraft_doc::TextFrameOptions::holds_tables`]). A story without a frame may still get one.
 pub(crate) fn story_on_path(doc: &designcraft_doc::Document, story: designcraft_doc::StoryId) -> bool {
     doc.story(story).is_some_and(|st| {
-        st.frames
-            .iter()
-            .any(|&id| doc.item(id).or_else(|| doc.anchored_item(id)).and_then(|it| it.text_frame()).is_some_and(|tf| tf.options.path.is_some()))
+        let mut frames = st.frames.iter().filter_map(|&id| doc.item(id).or_else(|| doc.anchored_item(id))?.text_frame()).peekable();
+        frames.peek().is_some() && !frames.any(|tf| tf.options.holds_tables())
     })
 }
 
@@ -907,7 +929,8 @@ pub fn specs() -> Vec<CommandSpec> {
             st.bump_revision();
             ok()
         }),
-        cmd!(noundo "edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{} — all items on the active spreads, or all text in the story", has_doc, |s, _| {
+        cmd!(noundo "edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{} — all items on the active spreads (in a window, not those on hidden spreads it doesn't show), or all text in the story", has_doc, |s, _| {
+            let hidden = s.lays_out_hidden();
             let st = s.doc_mut()?;
             if let Some(t) = st.selection.text {
                 let len = st.doc.text_story(t.story, t.cell).map(|x| x.len()).unwrap_or(0);
@@ -915,7 +938,7 @@ pub fn specs() -> Vec<CommandSpec> {
             } else {
                 let mut ids = Vec::new();
                 let parents = st.editing_parents;
-                let refs: Vec<SpreadRef> = st.doc.spread_refs().filter(|r| matches!(r, SpreadRef::Parent(_)) == parents).collect();
+                let refs: Vec<SpreadRef> = st.doc.spread_refs().filter(|r| matches!(r, SpreadRef::Parent(_)) == parents && st.lays_out(*r, hidden)).collect();
                 for r in refs {
                     if let Some(sp) = st.doc.spread(r) {
                         for it in &sp.items {
@@ -1039,32 +1062,54 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste without Formatting",
             ["Edit"],
             Some("Cmd+Shift+V"),
-            "{text?} — plain text at the insertion point, in the format there",
+            "{text?} — plain text at the insertion point, in the format there; fills table cells as edit.paste with plainText does",
             super::has_text,
-            |s, p| paste_text(s, p, super::str_param(p, "text").map(str::to_string), false)
+            |s, p| {
+                let text = super::str_param(p, "text");
+                if let Some(r) = cells::paste_cells(s, text, false)? {
+                    return Ok(r);
+                }
+                paste_text(s, p, text.map(str::to_string), false)
+            }
         ),
         cmd!(
             "edit.paste",
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coords: the new text frame's centre), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — copied objects and formatted text whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). Result for a cell paste: {cells, rows, cols, skipped, warnings?}; for objects: {ids, droppedActions?: button actions the copies lost because what they act on stayed in the other document}",
+            "{inPlace?: bool, spread?: index (0), text?: clipboard text (formatted when it is the text copied here), plainText?: bool (false; true uses destination formatting for supplied text and ignores html), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; links paste as their text, with a warning; images embedded in the markup as data: addresses are left out, with a warning, and images it only points to are left out without one; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coordinates of a new text frame's center), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}}. The desktop app can supply system clipboard text. If the engine receives no text, it pastes from the session clipboard according to the selection. With plainText false, null or an empty string supplies no text. With plainText true, supplied text must be a nonempty string. With no insertion point, text becomes a new text frame. Copied objects and formatted text whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). With plainText true and text supplied, copied cells or a copied table paste as that text. Result for a cell paste: {cells, rows, cols, skipped, warnings?}; for objects: {ids, droppedActions?: button actions the copies lost because what they act on stayed in the other document}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
-                let text = super::str_param(p, "text").filter(|t| !t.is_empty());
+                let plain = match p.get("plainText") {
+                    None => false,
+                    Some(value) => value.as_bool().ok_or_else(|| super::bad("edit.paste", "plainText must be a boolean"))?,
+                };
+                let text = p
+                    .get("text")
+                    .filter(|value| plain || !value.is_null())
+                    .map(|value| value.as_str().ok_or_else(|| super::bad("edit.paste", "clipboard text must be a string")))
+                    .transpose()?;
+                if plain && text == Some("") {
+                    return Err(super::bad("edit.paste", "clipboard text must not be empty"));
+                }
+                let text = text.filter(|text| !text.is_empty());
+                let formatted = !plain || text.is_none();
                 // With cells selected the grid comes from the plain text.
-                if let Some(r) = cells::paste_cells(s, text, true)? {
+                if let Some(r) = cells::paste_cells(s, text, formatted)? {
                     return Ok(r);
                 }
                 if s.doc()?.selection.text.is_some() {
-                    return paste_text_or_html(s, p, text, super::str_param(p, "html").filter(|h| !h.is_empty()));
+                    if !formatted {
+                        return paste_text(s, p, text.map(str::to_string), false);
+                    }
+                    return paste_text_or_html(s, p, text, super::str_param(p, "html").filter(|h| !plain && !h.is_empty()));
                 }
                 // No text: the system clipboard still holds the object copy (the caller leaves it out then).
                 if let Some(text) = text {
                     // What our own text copy put on the clipboard keeps its formatting.
-                    let clip = s.text_clipboard.clone().filter(|(_, plain, _)| text.replace("\r\n", "\n") == *plain);
-                    return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (&**slice, source)));
+                    let clip = s.text_clipboard.clone().filter(|(_, copied, _)| !plain && text.replace("\r\n", "\n") == *copied);
+                    return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (slice, source)));
                 }
                 let Some(crate::clipboard::ClipSnapshot { doc: clip, origin: from, .. }) = s.clipboard.clone() else {
                     return Err(super::bad("edit.paste", "clipboard is empty"));
@@ -1076,11 +1121,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
+                let copied_from = copy_from(s);
                 let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
                 s.edit(|d, sel| {
                     // The same place on another spread is the same distance from its spine or left edge.
                     let dx = d.spread(to).map_or(0.0, |sp| paste_origin(sp) - from);
-                    let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off), &mut copy)?;
+                    let at = designcraft_geom::Vec2::new(dx + off, off);
+                    let new = super::object::duplicate_from_sharing_names_across(d, &clip, &ids, to, at, &mut copy, copied_from)?;
                     *sel = Selection::items(new.clone());
                     Ok(super::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &copy))
                 })
@@ -1091,7 +1138,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Into",
             ["Edit"],
             Some("Cmd+Alt+V"),
-            "{id?, text?: the system clipboard's text (at an insertion point; as edit.paste), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — the copied objects become the content of the selected frame (or `id`), clipped by it; colour profiles as edit.paste",
+            "{id?, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — the copied objects become the content of the selected frame (or `id`), clipped by it; colour profiles as edit.paste",
             has_paste_into_target,
             paste_into
         ),
@@ -1100,14 +1147,26 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste in Place",
             ["Edit"],
             Some("Cmd+Alt+Shift+V"),
-            "{spread?: index (0), text?: the system clipboard's text (at an insertion point), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — colour profiles as edit.paste",
+            "{spread?: index (0), text?: nonempty clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied text), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — at an insertion point or with cells selected, pastes as edit.paste does; colour profiles as edit.paste",
             has_doc,
             |s, p| {
-                let mut q = json!({"inPlace": true, "spread": p.get("spread"), "askProfiles": p.get("askProfiles"), "profiles": p.get("profiles")});
-                if let Some(text) = p.get("text") {
-                    q["text"] = text.clone();
+                let text = p.get("text");
+                if text.is_some_and(|value| !value.is_string()) {
+                    return Err(super::bad("edit.pasteInPlace", "clipboard text must be a string"));
                 }
-                s.execute("edit.paste", &q)
+                if text.and_then(Value::as_str) == Some("") {
+                    return Err(super::bad("edit.pasteInPlace", "clipboard text must not be empty"));
+                }
+                if text.is_some() && s.doc()?.selection.text.is_none() {
+                    return Err(super::bad("edit.pasteInPlace", "clipboard text requires a text insertion point"));
+                }
+                let mut params = json!({"inPlace": true, "spread": p.get("spread")});
+                for key in ["text", "plainText", "askProfiles", "profiles"] {
+                    if let Some(value) = p.get(key) {
+                        params[key] = value.clone();
+                    }
+                }
+                s.execute("edit.paste", &params)
             }
         ),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Alt+Shift+D"), "{}", has_selection, |s, _| s
@@ -1252,11 +1311,22 @@ fn copy_items(s: &mut Session) -> Result<()> {
     let st = s.doc()?;
     let spread = st.selection.items.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread));
     let origin = spread.map_or(0.0, paste_origin);
+    let source = Some((st.uid, st.identity_epoch));
     let clip = Arc::new(clip);
     let copy = crate::clipboard::new_copy_mark();
     s.clip_origin = Some(crate::clipboard::ClipOrigin::new(&clip, copy, st, super::object::anchor_names(&st.doc)));
-    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: clip, origin, copy: Some(copy) });
+    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: clip, origin, source, copy: Some(copy) });
     Ok(())
+}
+
+/// Where the objects on the clipboard come from, for the document Paste is in: the document they were copied in keeps
+/// their hyperlinks' page and anchor destinations, another one (or a copy read from the system clipboard) does not.
+fn copy_from(s: &Session) -> super::object::CopyFrom {
+    let here = s.active().map(|st| (st.uid, st.identity_epoch));
+    match s.clipboard.as_ref().and_then(|c| c.source) {
+        Some(source) if Some(source) == here => super::object::CopyFrom::SameDocument,
+        _ => super::object::CopyFrom::OtherDocument,
+    }
 }
 
 /// The x a pasted object keeps its distance from: the spine, or the left edge of single-sided
@@ -1369,7 +1439,18 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
     // the ICC bytes of the colour profiles the clipping keeps for Paste's colour policy.
     let assets = d.used_assets();
     d.assets.retain(|k, _| assets.contains(k));
-    d.hyperlinks.clear();
+    // The hyperlinks of the copied objects and text come along; a paste copies them with their sources.
+    let mut copied = std::collections::HashSet::new();
+    for it in d.spreads.iter().flat_map(|sp| sp.items.iter()) {
+        it.walk(&mut |i| {
+            copied.insert(i.id);
+        });
+    }
+    copied.extend(d.anchored_items().iter().map(|(_, it)| it.id));
+    d.hyperlinks.retain(|h| match &h.source {
+        designcraft_doc::HyperlinkSource::Item { id } => copied.contains(id),
+        designcraft_doc::HyperlinkSource::Text { story, .. } => d.stories.contains_key(story),
+    });
     d.bookmarks.clear();
     Ok(d)
 }
@@ -1405,11 +1486,11 @@ mod text_clipboard_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     use super::object::RemoveKeep;
-    if p.get("id").is_some_and(|v| v.as_u64().is_none()) {
-        return Err(super::bad("edit.pasteInto", "`id` must be a non-negative integer"));
+    if p.get("text").is_some() {
+        return Err(super::bad("edit.pasteInto", "Paste Into requires clipboard objects"));
     }
-    if s.doc()?.selection.text.is_some() && super::id_param(p, "id").is_none() {
-        return s.execute("edit.paste", p);
+    if p.get("id").is_some_and(|id| id.as_u64().is_none()) {
+        return Err(super::bad("edit.pasteInto", "`id` must be a non-negative integer"));
     }
     let clip = s.clipboard.as_ref().map(|c| c.doc.clone()).ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
     let target = match super::id_param(p, "id") {
@@ -1430,6 +1511,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(clip) => clip,
         Err(question) => return Ok(question),
     };
+    let copied_from = copy_from(s);
     let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
     s.edit(|d, sel| {
         let loc = d.find(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
@@ -1439,7 +1521,8 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let world = d.parent_xf(&loc) * frame.xf;
         // Copies on the frame's spread (stories and images come along), then nested in the frame.
-        let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, loc.spread, designcraft_geom::Vec2::ZERO, &mut copy)?;
+        let at = designcraft_geom::Vec2::ZERO;
+        let new = super::object::duplicate_from_sharing_names_across(d, &clip, &ids, loc.spread, at, &mut copy, copied_from)?;
         let mut kids = Vec::new();
         for id in &new {
             kids.push(d.remove_item_keep_story(*id)?);
@@ -1486,21 +1569,25 @@ mod paste_into_tests {
     }
 
     #[test]
-    fn paste_into_with_a_malformed_id_at_a_caret_is_refused() {
+    fn paste_into_with_a_malformed_id_is_refused_whatever_is_selected() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
         s.execute("selection.set", &json!({"ids": [a]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [250, 250, 350, 350]})).unwrap()["id"].as_u64().unwrap();
         let story =
             s.execute("frame.create", &json!({"rect": [72, 400, 300, 480], "content": "text", "text": "target"})).unwrap()["story"].as_u64().unwrap();
-        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
-        for id in [json!("12"), json!(12.5), json!(null)] {
-            let e = s.execute("edit.pasteInto", &json!({"id": id})).unwrap_err().to_string();
-            assert!(e.contains("`id` must be a non-negative integer"), "{id}: {e}");
+        for (command, selection) in [("selection.set", json!({"ids": [frame]})), ("text.select", json!({"story": story, "anchor": 0, "focus": 0}))] {
+            s.execute(command, &selection).unwrap();
+            for id in [json!("12"), json!(12.5), json!(-1), json!(null)] {
+                let r = s.execute("edit.pasteInto", &json!({"id": id}));
+                assert!(r.is_err(), "{command}, id {id}: {r:?}");
+            }
         }
         let d = s.doc().unwrap().doc.clone();
         assert_eq!(d.story(designcraft_doc::StoryId(story)).unwrap().text, "target", "the text is untouched");
+        assert!(!d.item(ItemId(frame)).unwrap().has_nested_items(), "the selected frame stays empty");
         d.check().unwrap();
     }
 

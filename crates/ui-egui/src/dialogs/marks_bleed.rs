@@ -22,7 +22,7 @@ use super::Dialog;
 use crate::i18n::tr;
 
 /// The fields of the marks and the member of `marks` each one is.
-const MARKS: [(&str, &str); 5] = [
+pub(super) const MARKS: [(&str, &str); 5] = [
     ("marksCrop", "crop"),
     ("marksBleed", "bleed"),
     ("marksRegistration", "registration"),

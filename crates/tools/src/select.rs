@@ -17,6 +17,10 @@
 //! steps its shape (Shift+Alt: every corner). Escape or clicking empty canvas ends corner editing.
 //! A selected placed graphic shows its own bounding box: its handles resize the graphic (Shift keeps
 //! its proportions, Alt from its centre) and leave the frame as it is.
+//!
+//! Escape during a drag puts back what it moved, resized or turned, and the engine puts the
+//! selection back to what the press had; an anchored resize, which only drags an outline, just
+//! drops the outline.
 
 use designcraft_doc::{Content, Item, ItemId, SpreadRef};
 use designcraft_geom::{Affine, Point, Rect, Vec2};
@@ -2005,9 +2009,20 @@ impl Tool for SelectionTool {
 
     fn key(&mut self, cx: &ToolContext, key: ToolKey, mods: Mods) -> Vec<Action> {
         if key == ToolKey::Escape && self.loaded.take().is_some() {
-            // Unload; the selection stays. Cancel (no interaction runs) marks the key handled.
+            // Unload; the selection stays. No interaction runs, so this is no Cancel: the engine
+            // would end the last drag's interaction, which may be open in another document.
             self.drag = Drag::None;
-            return vec![Action::Cancel];
+            return vec![Action::Handled];
+        }
+        // Escape while dragging an object, a handle or a point puts it back; the release then
+        // commits nothing. Ahead of corner editing, which a corner drag is part of.
+        if key == ToolKey::Escape && !matches!(self.drag, Drag::None | Drag::Pending { .. } | Drag::Marquee { .. } | Drag::Place { .. }) {
+            let outline_only = matches!(self.drag, Drag::AnchoredResize { .. });
+            self.drag = Drag::None;
+            self.guides.clear();
+            // An anchored resize only moves an outline until release: it began no interaction, so
+            // there is nothing to roll back, and a Cancel would end one another caller has open.
+            return vec![if outline_only { Action::Handled } else { Action::Cancel }];
         }
         let inc = cx.doc.settings.keyboard_increment * if mods.shift { 10.0 } else { 1.0 };
         if key == ToolKey::Escape && self.live.take().is_some_and(|id| cx.selection.items == [id]) {
@@ -2035,10 +2050,6 @@ impl Tool for SelectionTool {
         }
         if wrap_points && matches!(key, ToolKey::Delete | ToolKey::Backspace) {
             return vec![Action::Exec("edit.clear".into(), json!({}))];
-        }
-        if key == ToolKey::Escape && matches!(self.drag, Drag::AnchoredContent { .. }) {
-            self.drag = Drag::None;
-            return vec![Action::Cancel];
         }
         // A keyboard alternative to Alt-drag for the native anchored graphic selection.
         if mods.alt
@@ -2490,6 +2501,43 @@ mod anchored_content_tests {
         assert_ne!(tool.cursor(&cx, point, mods), Cursor::Hand);
         let press = PointerEvent::new(PointerKind::Down, point.x, point.y).with_mods(mods);
         assert_eq!(tool.pointer(&cx, &press), vec![anchored_select(&front)]);
+    }
+
+    #[test]
+    fn escape_cancels_a_drag_instead_of_deselecting() {
+        let (d, id, _, _) = anchored_fixture();
+        let selection = Selection { items: vec![id], ..Default::default() };
+        let cache = Cache::new();
+        let layout = CanvasLayout::new(&d, false);
+        let cx = context(&d, &selection, &cache, &layout, 1.0);
+        let start = Point::new(10.0, 10.0);
+        let from = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let spread = SpreadRef::Doc(0);
+        let sel = AnchoredSel { story: d.item(id).unwrap().text_frame().unwrap().story, index: 0, cell: None };
+        let frame = LiveFrame { id, m: Affine::IDENTITY, pts: [start; 4], corners: Default::default() };
+        let drags = [
+            Drag::Move { start, origin_spread: spread, bounds0: Some(from), item_bounds0: vec![], exclude: vec![id], content: false },
+            Drag::Resize { handle: 0, start, from, spread },
+            Drag::ResizeTurned { id, handle: 0, start, from, to_inner: Affine::IDENTITY, spread },
+            Drag::ContentResize { id, handle: 0, from, spread },
+            Drag::Rotate { center: start, start_angle: 0.0, start_rotation: None },
+            Drag::Bracket { id, end: false },
+            Drag::Corner { frame, corner: 0, start },
+            Drag::Anchor { id: id.0, si: 0, ai: 0, handle: None, start, at: None, others: vec![], wrap: false },
+            Drag::AnchoredContent { sel, start, canvas_to_frame: Affine::IDENTITY, scale_frame: None },
+            Drag::AnchoredResize { sel, handle: 0, from, local: from, spread, to: Some((from, start, false)) },
+        ];
+        for drag in drags {
+            let mut tool = SelectionTool::new(false);
+            // Corner editing must not swallow the key while something is being dragged.
+            tool.live = Some(id);
+            tool.drag = drag.clone();
+            // An anchored resize began no interaction: Escape only drops its outline.
+            let expected = if matches!(drag, Drag::AnchoredResize { .. }) { Action::Handled } else { Action::Cancel };
+            assert_eq!(tool.key(&cx, ToolKey::Escape, Mods::default()), vec![expected], "{drag:?}");
+            assert!(!tool.busy(), "{drag:?}");
+            assert_eq!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Up, 30.0, 30.0)), vec![], "{drag:?}");
+        }
     }
 
     #[test]

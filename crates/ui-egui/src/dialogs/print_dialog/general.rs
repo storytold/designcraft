@@ -11,12 +11,12 @@ use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _
 use craft_ui_widgets::layout_components::Row;
 use designcraft_doc::Document;
 use designcraft_doc::page_range::{PageNumbering, format_page_range};
-use designcraft_engine::cmd::{page_sizes, print_range};
+use designcraft_engine::cmd::{check_print_parts, page_sizes, print_range};
 use designcraft_geom::format_measure;
 use serde_json::{Value, json};
 
 use super::host::choice;
-use super::{SectionSpec, print_choice, seed_field};
+use super::{SectionSpec, advanced, claim, print_choice, seed_field};
 use crate::DesignApp;
 use crate::dialogs::{Dialog, typed_page_numbering};
 use crate::i18n::tr;
@@ -35,13 +35,13 @@ pub(super) const SECTION: SectionSpec = SectionSpec {
     keys: &[
         "copies",
         "collate",
+        "reverseOrder",
         "pages",
         "layouts",
         "separateJobs",
         "separateSizes",
         "parentPages",
         "sequence",
-        "reverseOrder",
         "spreads",
         "printBlankPages",
         "layers",
@@ -53,6 +53,7 @@ pub(super) const SECTION: SectionSpec = SectionSpec {
     check,
     verify,
     action,
+    announcement,
     ..SectionSpec::new(ID, "General", rows)
 };
 
@@ -240,7 +241,9 @@ fn action(app: &mut DesignApp, d: &mut Dialog, id: &str) {
 fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     let mut rows = vec![
         Param::new("copies", tr(&app.ui.language, "Copies:").to_owned(), ParamKind::int(Some(1), Some(999), 1)),
-        Param::new("collate", tr(&app.ui.language, "Collate").to_owned(), ParamKind::bool(true)),
+        // One copy has nothing to collate.
+        Param::new("collate", tr(&app.ui.language, "Collate").to_owned(), ParamKind::bool(true)).enabled_above("copies", 1.0),
+        Param::new("reverseOrder", tr(&app.ui.language, "Reverse Order").to_owned(), ParamKind::bool(false)),
     ];
     rows.extend(page_rows(app, d));
     rows.extend(order_rows(&app.ui.language));
@@ -327,13 +330,12 @@ fn page_rows(app: &DesignApp, d: &Dialog) -> Vec<Param> {
     rows
 }
 
-fn order_rows(lang: &str) -> [Param; 4] {
-    let sequences = [("all", "All"), ("odd", "Odd Pages"), ("even", "Even Pages")];
+fn order_rows(lang: &str) -> [Param; 3] {
+    let sequences = [("all", "All Pages"), ("even", "Even Pages Only"), ("odd", "Odd Pages Only")];
     [
         Param::section(tr(lang, "Page Order").to_owned()),
         // Odd and even are positions of single pages, which a job of spreads has none of.
         Param::new("sequence", tr(lang, "Sequence:").to_owned(), choice(lang, &sequences, ParamKind::choice)).enabled_when("spreads", false),
-        Param::new("reverseOrder", tr(lang, "Reverse Order").to_owned(), ParamKind::bool(false)),
         Param::new("spreads", tr(lang, "Spreads").to_owned(), ParamKind::bool(false)).on_change(|fields| {
             if fields.bool("spreads") == Some(true) {
                 fields.set("sequence", "all");
@@ -425,6 +427,13 @@ fn seed(d: &mut Dialog, p: &Value) {
     }
 }
 
+/// Takes away spreads that are on only because the document stores them.
+pub(super) fn drop_stored_spreads(d: &mut Dialog) {
+    if claim(d, "spreads") {
+        d.fields.insert("spreads".into(), json!(false));
+    }
+}
+
 /// Copies and order are always sent; a key of the Options group only when it isn't the default.
 fn params(d: &Dialog, p: &mut Value) {
     let spreads = d.b("spreads");
@@ -463,7 +472,7 @@ fn params(d: &Dialog, p: &mut Value) {
 }
 
 fn check(d: &Dialog) -> Option<String> {
-    copies_error(d).or_else(|| {
+    copies_error(d).or_else(|| groups_error(d)).or_else(|| {
         if prints_parents(d) {
             return None;
         }
@@ -488,4 +497,25 @@ fn copies_error(d: &Dialog) -> Option<String> {
         Some(n) if n.fract() == 0.0 && (1.0..=999.0).contains(&n) => None,
         _ => Some("Copies must be a whole number from 1 to 999.".to_string()),
     }
+}
+
+/// Why several copies can't come out as whole sets: the document's stored settings split the job by pages.
+fn groups_error(d: &Dialog) -> Option<String> {
+    let mut job = json!({"pagesPerJob": advanced::pages_per_job(d)?});
+    params(d, &mut job);
+    let why =
+        "The saved print settings split the job into groups of pages. Turn Collate off, or turn the groups off in Advanced, to print several copies.";
+    check_print_parts(&job).err().map(|_| why.to_owned())
+}
+
+/// What to say through the polite live region when an edit turned `before` into `after`: that Collate, away from the
+/// copies that changed, became available or stopped being so.
+fn announcement(lang: &str, before: &Dialog, after: &Dialog) -> Option<String> {
+    let several = |d: &Dialog| d.n("copies").is_some_and(|n| n > 1.0);
+    let said = match (several(before), several(after)) {
+        (false, true) => "Collate available",
+        (true, false) => "Collate unavailable: there is one copy",
+        _ => return None,
+    };
+    Some(crate::i18n::tr(lang, said).to_owned())
 }

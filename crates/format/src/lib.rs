@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use designcraft_doc::{AssetData, AssetId, Document, LinkedSource, Storage};
+use designcraft_doc::{AssetData, AssetId, Document, LinkedSource, Storage, Story};
 #[cfg(test)]
 use serde_json::Value;
 #[cfg(test)]
@@ -90,6 +90,13 @@ fn required_version(doc: &Document) -> u32 {
 
 /// Read `.designcraft` bytes (ZIP, or legacy single JSON).
 pub fn load(bytes: &[u8]) -> Result<Document, FormatError> {
+    load_with_renamed_cells(bytes).map(|(doc, _)| doc)
+}
+
+/// [`load`], with the stories in which cells took another style name than the file gives them
+/// ([`Document::settle_read_cell_styles`]), as they were in the file: what a fingerprint of the
+/// story kept in the file was taken from.
+pub fn load_with_renamed_cells(bytes: &[u8]) -> Result<(Document, Vec<Arc<Story>>), FormatError> {
     let loaded = craft_designcraft_format::load::<Document>(bytes)?;
     let mut doc = loaded.document;
     let fingerprint = std::collections::hash_map::RandomState::new();
@@ -129,12 +136,12 @@ pub fn load(bytes: &[u8]) -> Result<Document, FormatError> {
     doc.mark_differing_margins_local();
     doc.renumber_duplicate_items();
     doc.repair_table_ids();
-    doc.infer_direct_cell_styles();
+    let renamed = doc.settle_read_cell_styles();
     doc.drop_dangling_story_frames();
     doc.migrate_legacy_buttons();
     doc.check().map_err(|error| FormatError::NotOurs(error.to_string()))?;
     normalize_story_revisions_on_load(&mut doc);
-    Ok(doc)
+    Ok((doc, renamed))
 }
 
 /// Rebase extreme persisted top-level revisions while preserving each link's freshness.

@@ -228,9 +228,8 @@ pub(super) fn destination_warning(warning: Option<String>, to_cmyk: Option<&crat
 /// are written in `doc`'s own colour context (its profiles and intents over the working settings),
 /// whichever document is shown.
 pub fn export_pdf_with_report(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Result<ExportReport> {
-    if let Some(black) = opts.text_black {
-        let (doc, cache) = crate::text_as_black(doc, cache, black);
-        return export_pdf_with_report(&doc, &cache, &PdfOptions { text_black: None, ..opts.clone() });
+    if let Some((doc, cache, opts)) = crate::text_as_black(doc, cache, opts) {
+        return export_pdf_with_report(&doc, &cache, &opts);
     }
     let scoped = opts.scope.document(doc);
     write::guard(|| export_pdf_with_report_inner(&scoped, cache, opts, &designcraft_color::cms::for_document(&doc.color_profiles)))
@@ -259,7 +258,10 @@ pub(crate) fn buttons_interactive(opts: &PdfOptions) -> bool {
 /// or PDF/A: this update comes after krilla's validator ran, and its NeedAppearances fields and
 /// Screen annotations aren't allowed in PDF/A.
 ///
-/// `interactive`: buttons become push-button fields (see [`buttons_interactive`]).
+/// `hide_field_text`: the export left the field frames' text out for their widgets, and wrote
+/// buttons without links where they become push-button fields ([`buttons_interactive`]). On the
+/// second pass it is false: the text is drawn and buttons are links, so no field or button widget is
+/// added, or it would sit over text that can still be extracted (#3659). Media is still added.
 ///
 /// False when fields were left out because the written file's structure couldn't be read, so the
 /// frames whose text stood in for their widgets must be drawn again, and buttons written as links.
@@ -270,10 +272,11 @@ fn add_form_fields(
     cache: &Cache,
     sheets: &[Sheet],
     opts: &PdfOptions,
-    interactive: bool,
+    hide_field_text: bool,
 ) -> bool {
     let fields = if opts.form_fields { crate::forms::collect(doc, sheets) } else { Vec::new() };
     let media = if opts.media { crate::forms::collect_media(doc, sheets) } else { Vec::new() };
+    let interactive = buttons_interactive(opts) && hide_field_text;
     let buttons = interactive && crate::forms::actions::any(doc, sheets);
     // The button pass also hides the widgets of form fields that start hidden.
     let actions = buttons || (interactive && crate::forms::actions::any_hidden_field(doc, sheets));
@@ -282,6 +285,17 @@ fn add_form_fields(
     }
     if !form_fields_exported(opts.standard) {
         warnings.push(format!("{}: form fields and media were left out", opts.standard.label()));
+        return true;
+    }
+    let fields = if hide_field_text {
+        fields
+    } else {
+        if !fields.is_empty() {
+            warnings.push("form fields couldn't be added to this PDF; their frame text is drawn instead".into());
+        }
+        Vec::new()
+    };
+    if fields.is_empty() && media.is_empty() && !buttons {
         return true;
     }
     match crate::forms::add_fields(&*bytes, &fields, &media) {
@@ -404,29 +418,76 @@ fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions, failed:
     })
 }
 
-/// The converter to the Output's CMYK destination, or `None` when the export keeps its colours or
-/// writes RGB (`srgb`: the destination is sRGB). A conversion the standard rules out is left out,
-/// with a warning.
-fn output_converter(
-    opts: &PdfOptions,
-    cms: &designcraft_color::cms::Cms,
-    srgb: bool,
-    warnings: &mut Vec<String>,
-) -> Result<Option<std::sync::Arc<crate::color_out::CmykConverter>>> {
-    match opts.standard {
+/// How an export writes its colours: what [`color_output`] makes of the options before anything is drawn.
+pub(super) struct ColorOutput {
+    /// The Output conversion into a CMYK destination.
+    to_cmyk: Option<std::sync::Arc<crate::color_out::CmykConverter>>,
+    /// The conversion of RGB process colour for PDF/X-1a.
+    x1a_process: Option<crate::pdfx1a::ProcessConversion>,
+    /// The writer's settings for the output's colours.
+    base: krilla::SerializeSettings,
+    /// The CMYK profile the file names, for CMYK print output.
+    cmyk_icc: Option<Vec<u8>>,
+}
+
+/// All that [`color_output`] reads of a document and the export options.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ColorRequest {
+    standard: Standard,
+    output: crate::OutputSettings,
+    /// Whether the export is CMYK print output ([`print_color`]).
+    print: bool,
+}
+
+impl ColorRequest {
+    pub(super) fn of(doc: &Document, opts: &PdfOptions) -> Self {
+        Self { standard: opts.standard, output: opts.output.clone(), print: print_color(doc, opts) }
+    }
+}
+
+/// The colours of an export that asks for `opts`, in the colour settings `cms`. Everything the export refuses about them
+/// it refuses here, so [`super::check_colors`] says the same without exporting.
+pub(super) fn color_output(opts: &ColorRequest, cms: &designcraft_color::cms::Cms, warnings: &mut Vec<String>) -> Result<ColorOutput> {
+    crate::check_output(&opts.output)?;
+    // Output: colour conversion to a CMYK destination; PDF/A stays RGB. Into sRGB the export
+    // writes RGB only (`rgb_only`), which PDF/X can't be.
+    let srgb = crate::srgb_destination(&opts.output);
+    let to_cmyk = match opts.standard {
         Standard::PdfA2b if opts.output.conversion != crate::ColorConversion::None && !srgb => {
             warnings.push("PDF/A: Output colour conversion was left out (PDF/A exports are RGB)".to_string());
-            Ok(None)
+            None
         }
-        Standard::PdfA2b => Ok(None),
+        Standard::PdfA2b => None,
         s if srgb => {
             if s.is_pdfx() {
                 warnings.push(format!("{}: the sRGB destination was left out (PDF/X output is CMYK)", s.label()));
             }
-            Ok(None)
+            None
         }
-        _ => crate::color_out::CmykConverter::with_source(&opts.output, std::sync::Arc::new(cms.clone())),
+        _ => crate::color_out::CmykConverter::with_source(&opts.output, std::sync::Arc::new(cms.clone()))?,
+    };
+    if !opts.print {
+        return Ok(ColorOutput { to_cmyk, x1a_process: None, base: krilla::SerializeSettings::default(), cmyk_icc: None });
     }
+    // An output intent only for PDF/X, as in InDesign; a converting export blends in, and
+    // names as its output intent, the destination.
+    let intent_cms = to_cmyk.as_ref().map_or(cms, |conv| conv.destination());
+    let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(intent_cms, opts.standard.is_pdfx())?;
+    let mut x1a_process = None;
+    if opts.standard == Standard::PdfX1a {
+        crate::pdfx1a::check_intent(intent_cms, warning.is_some())?;
+        // Without an Output conversion only: the converter turns every RGB colour into the
+        // destination's CMYK itself, from the same display RGB, intent and black point compensation.
+        if to_cmyk.is_none() {
+            let profile = crate::pdfx::output_profile(intent_cms, warning.is_some());
+            let colors = intent_cms.settings();
+            x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, colors.intent, colors.bpc);
+        }
+    }
+    // The profile written then no longer names the space the colours were converted for.
+    warnings.extend(destination_warning(warning, to_cmyk.as_deref()));
+    let pdfx_version = (opts.standard == Standard::PdfX4).then(|| "PDF/X-4".to_string());
+    Ok(ColorOutput { to_cmyk, x1a_process, base: krilla::SerializeSettings { pdfx_version, ..settings }, cmyk_icc: Some(icc) })
 }
 
 /// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
@@ -440,7 +501,6 @@ fn export_with_form_fields(
     hide_field_text: bool,
 ) -> Result<ExportReport> {
     crate::check_compression(&opts.compression)?;
-    crate::check_output(&opts.output)?;
     let sheets = page_sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
         Standard::None => (PdfVersion::Pdf17, None),
@@ -450,31 +510,7 @@ fn export_with_form_fields(
     };
     let configuration = write::configuration(version, archival)?;
     let mut warnings = Vec::new();
-    // Output: colour conversion to a CMYK destination; PDF/A stays RGB. Into sRGB the export
-    // writes RGB only (`rgb_only`), which PDF/X can't be.
-    let srgb = crate::srgb_destination(&opts.output);
-    let to_cmyk = output_converter(opts, cms, srgb, &mut warnings)?;
-    let mut x1a_process = None;
-    let (base, cmyk_icc) = if print_color(doc, opts) {
-        // An output intent only for PDF/X, as in InDesign; a converting export blends in, and
-        // names as its output intent, the destination.
-        let intent_cms = to_cmyk.as_ref().map_or(cms, |conv| conv.destination());
-        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(intent_cms, opts.standard.is_pdfx())?;
-        // The profile written then no longer names the space the colours were converted for.
-        let warning = destination_warning(warning, to_cmyk.as_deref());
-        // Without an Output conversion only: the converter turns every RGB colour into the
-        // destination's CMYK itself, from the same display RGB, intent and black point compensation.
-        if opts.standard == Standard::PdfX1a && to_cmyk.is_none() {
-            let profile = crate::pdfx::output_profile(intent_cms, warning.is_some());
-            let colors = intent_cms.settings();
-            x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, colors.intent, colors.bpc);
-        }
-        warnings.extend(warning);
-        let pdfx_version = (opts.standard == Standard::PdfX4).then(|| "PDF/X-4".to_string());
-        (krilla::SerializeSettings { pdfx_version, ..settings }, Some(icc))
-    } else {
-        (krilla::SerializeSettings::default(), None)
-    };
+    let ColorOutput { to_cmyk, x1a_process, base, cmyk_icc } = color_output(&ColorRequest::of(doc, opts), cms, &mut warnings)?;
     let settings = krilla::SerializeSettings { compress_content_streams: opts.compress, configuration, ..base };
     let title = opts.title.clone().unwrap_or_else(|| doc.title.clone());
     let created = opts.created.or_else(export_time);
@@ -518,7 +554,7 @@ fn export_with_form_fields(
         reverse_cmaps: HashMap::new(),
         used_fonts: HashMap::new(),
         rgb_only: crate::rgb_output(opts),
-        srgb: srgb && crate::rgb_output(opts),
+        srgb: crate::srgb_destination(&opts.output) && crate::rgb_output(opts),
         to_cmyk,
         x1a_process,
         cms: std::sync::Arc::new(cms.clone()),
@@ -616,7 +652,7 @@ fn export_with_form_fields(
     if ex.has_optional_content {
         bytes = crate::optional_content::register(&bytes)?;
     }
-    let added = add_form_fields(&mut bytes, &mut warnings, doc, cache, &sheets, opts, interactive);
+    let added = add_form_fields(&mut bytes, &mut warnings, doc, cache, &sheets, opts, hide_field_text);
     warnings.extend(button_warnings);
     if !added && hide_field_text {
         // The field frames' text was left out for widgets that never arrived: export again with it
@@ -647,7 +683,7 @@ fn export_with_form_fields(
         }
     }
     warnings.dedup();
-    Ok(ExportReport { bytes, pages: sheets.len(), warnings, subset_fallbacks })
+    Ok(ExportReport { bytes, pages: sheets.len(), warnings, of_settings: Vec::new(), subset_fallbacks })
 }
 
 /// Each sheet's name and the names of the graphics placed on it, for PDF/X-1a's errors.
@@ -703,4 +739,97 @@ pub(super) fn relabel_catalog_version(mut data: Vec<u8>) -> Vec<u8> {
         from = i;
     }
     data
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod second_pass_tests {
+    use super::*;
+    use designcraft_doc::build::NewDocument;
+    use designcraft_doc::{ParaFormat, SpreadRef};
+
+    /// The redo after a failed field insertion (`hide_field_text == false`) draws the field
+    /// frame's text. If its own `add_form_fields` then succeeds, the widget must not land over
+    /// that text and hide it but leave it extractable again (#3659, follow-up to #2915).
+    #[test]
+    fn the_second_pass_never_puts_a_widget_over_drawn_field_text() {
+        let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+        let lid = d.default_layer();
+        let (id, _) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 100.0, 300.0, 140.0), lid, "my private text", ParaFormat::default()).unwrap();
+        d.item_mut(id).unwrap().form_field = Some(designcraft_doc::FormField {
+            kind: designcraft_doc::FieldKind::TextField,
+            name: "name".into(),
+            value: String::new(),
+            options: Vec::new(),
+            multiline: false,
+            required: false,
+            font_size: 0.0,
+        });
+        let report =
+            write::guard(|| export_with_form_fields(&d, &Cache::new(), &PdfOptions::default(), &designcraft_color::cms::active(), false)).unwrap();
+        let has_widget = String::from_utf8_lossy(&report.bytes).contains("/AcroForm");
+        let text = crate::tests::extract_text(&report.bytes).concat();
+        assert!(!has_widget, "no field widget over drawn frame text");
+        assert!(text.contains("my private text"), "the frame's text is drawn: {text:?}");
+        assert!(report.warnings.iter().any(|w| w.contains("couldn't be added") && w.contains("frame text")), "{:?}", report.warnings);
+    }
+
+    /// Through the public export path: the first form-field insertion fails, so the export runs
+    /// again with the frame text drawn and no widget. The retry still adds the media (#3659).
+    #[test]
+    fn the_second_pass_keeps_the_media_when_the_first_insertion_fails() {
+        use designcraft_doc::{Asset, AssetData, AssetId, Content, Graphic, Item, ItemId, MediaOptions, Shape};
+
+        let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+        let lid = d.default_layer();
+        let (id, _) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 100.0, 300.0, 140.0), lid, "my private text", ParaFormat::default()).unwrap();
+        d.item_mut(id).unwrap().form_field = Some(designcraft_doc::FormField {
+            kind: designcraft_doc::FieldKind::TextField,
+            name: "name".into(),
+            value: String::new(),
+            options: Vec::new(),
+            multiline: false,
+            required: false,
+            font_size: 0.0,
+        });
+        let fresh = AssetId(d.alloc());
+        let aid = d.add_asset(Asset {
+            id: fresh,
+            name: "clip.mp4".into(),
+            mime: "video/mp4".into(),
+            data: AssetData::embedded(vec![7u8; 64]),
+            ..Default::default()
+        });
+        let mid = ItemId(d.alloc());
+        let mut media = Item::new(mid, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(36.0, 300.0, 200.0, 380.0)));
+        media.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
+            layer_options: None,
+            asset: aid,
+            size: (164.0, 80.0),
+            xf: Affine::translate((36.0, 300.0)),
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            color: None,
+        });
+        media.media = Some(MediaOptions::default());
+        d.insert_item(SpreadRef::Doc(0), media, None).unwrap();
+
+        let opts = PdfOptions { media: true, ..Default::default() };
+        let report = {
+            let _fail_once = crate::forms::unreadable_tests::fail_next();
+            export_pdf_with_report(&d, &Cache::new(), &opts).unwrap()
+        };
+        let bytes = String::from_utf8_lossy(&report.bytes);
+        assert!(bytes.contains("/EmbeddedFile"), "the retry adds the media");
+        assert!(!bytes.contains("/AcroForm"), "no widget over the drawn frame text");
+        let text = crate::tests::extract_text(&report.bytes).concat();
+        assert!(text.contains("my private text"), "the frame's text is drawn: {text:?}");
+        assert!(report.warnings.iter().any(|w| w.contains("couldn't be added") && w.contains("frame text")), "{:?}", report.warnings);
+    }
 }

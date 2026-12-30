@@ -811,18 +811,31 @@ fn doc_with_a_text_field() -> Document {
     d
 }
 
+/// Whether the fields themselves can't be added or only the actions of a button beside them, the
+/// export says the fields are missing and draws their text.
 #[test]
 fn a_field_that_cannot_be_added_keeps_its_frame_text() {
-    let d = doc_with_a_text_field();
-    let report = {
-        // As when the written file's structure isn't the kind forms::add_fields reads.
-        let _unreadable = crate::forms::unreadable_tests::unreadable();
-        export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap()
-    };
-    assert!(report.warnings.iter().any(|w| w.contains("couldn't be added")), "{:?}", report.warnings);
-    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
-    let text = extract_text(&report.bytes).concat();
-    assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+    use crate::forms::unreadable_tests::{unreadable, unreadable_for_buttons};
+    use designcraft_doc::{Button, ButtonAction, ButtonEvent, Item, ItemId, Shape};
+    let fields = doc_with_a_text_field();
+    let mut with_button = fields.clone();
+    let rect = designcraft_geom::shapes::rectangle(Rect::new(36.0, 200.0, 136.0, 240.0));
+    let mut button = Item::new(ItemId(with_button.alloc()), with_button.default_layer(), Shape::Rectangle, rect);
+    button.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url: "https://example.com/go".into() }));
+    with_button.insert_item(SpreadRef::Doc(0), button, None).unwrap();
+    // As when the written file's structure isn't the kind each insertion reads.
+    for (d, fault, buttons) in [(&fields, unreadable as fn() -> _, false), (&with_button, unreadable_for_buttons, true)] {
+        let report = {
+            let _fault = fault();
+            export_pdf_with_report(d, &Cache::new(), &PdfOptions { media: buttons, ..PdfOptions::default() }).unwrap()
+        };
+        let warned = |what: &str| report.warnings.iter().any(|w| w.starts_with(what) && w.contains("couldn't be added"));
+        assert!(warned("form fields"), "{:?}", report.warnings);
+        assert_eq!(warned("button actions"), buttons, "{:?}", report.warnings);
+        assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
+        let text = extract_text(&report.bytes).concat();
+        assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+    }
 }
 
 #[test]
@@ -2509,6 +2522,33 @@ fn compression_downsamples_per_class_and_sets_jpeg_quality() {
     assert!(uncompressed(&k, opts).contains("/ColorSpace/DeviceCMYK"));
 }
 
+/// A CMYK JPEG without an APP14 marker stores its inks as they are, so it is not passed through
+/// to be inverted: its samples go in unchanged, with Image Color Settings too (#4990).
+#[test]
+fn an_unmarked_cmyk_jpeg_keeps_its_inks() {
+    let inks = [26, 242, 230, 0];
+    let unmarked = cmyk_jpeg(inks, None);
+    let mut d = doc_with_text("x");
+    place(&mut d, unmarked, (8, 8));
+    let id = d.spreads[0].items.iter().find(|i| i.graphic().is_some()).unwrap().id;
+    for intent in [None, Some(designcraft_color::cms::Intent::Perceptual)] {
+        if let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content {
+            g.color = intent.map(|i| designcraft_doc::ImageColor { intent: Some(i), ..Default::default() });
+        }
+        for standard in [Standard::None, Standard::PdfX4] {
+            let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { standard, ..Default::default() }).unwrap();
+            assert_eq!(image_dicts(&bytes), [(8, 8, "FlateDecode".into())], "{standard:?}, {intent:?}");
+            assert_eq!(image_xobjects(&bytes), [("DeviceCMYK".to_string(), inks.repeat(64))], "{standard:?}, {intent:?}");
+        }
+    }
+    // With the marker, the file's own bytes are still passed through.
+    let marked = cmyk_jpeg(inks, Some(0));
+    let mut d = doc_with_text("x");
+    place(&mut d, marked.clone(), (8, 8));
+    let pdf = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    assert!(pdf.windows(marked.len()).any(|w| w == marked.as_slice()));
+}
+
 /// The grey class governs grey images; monochrome ones take the monochrome class and are never
 /// JPEG.
 #[test]
@@ -3459,6 +3499,25 @@ fn a_fill_level_gets_its_own_group_and_the_stroke_stays_opaque() {
     assert!(ops.iter().any(|(op, a)| op == "fill path" && *a < 0.9), "the fill is drawn through its level's opacity: {ops:?}");
     let strokes: Vec<f32> = ops.iter().filter(|(op, _)| op == "stroke path").map(|(_, a)| *a).collect();
     assert!(!strokes.is_empty() && strokes.iter().all(|a| *a > 0.999), "the stroke stays opaque: {ops:?}");
+}
+
+/// A document's own swatch can have the name Text As Black would give its own: art and text in it print as in a swatch of
+/// any other name.
+#[test]
+fn text_black_spares_a_swatch_of_its_name() {
+    let export = |name: &str, black: bool| {
+        let mut d = doc_with_text("Link");
+        d.swatches.push(Swatch::color(name, Color::rgb(0.1, 0.2, 0.9)));
+        for style in &mut d.styles_mut().paragraph {
+            style.chars.fill = Some(name.into());
+        }
+        add_box(&mut d, Rect::new(36.0, 400.0, 136.0, 500.0), name);
+        let text_black = black.then_some(Color::cmyk(0.0, 0.0, 0.0, 1.0));
+        uncompressed(&d, PdfOptions { text_black, created: Some(0), ..Default::default() })
+    };
+    let own = export("\u{1}Text As Black", true);
+    assert_eq!(own, export("Blue", true));
+    assert_ne!(own, export("Blue", false), "the text turns black");
 }
 
 /// Text As Black draws coloured and gradient text in black, and leaves [Paper] text, white text
