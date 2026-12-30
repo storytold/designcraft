@@ -3140,7 +3140,10 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("/1000 em", "/1000 em"),
     ("Browse… isn't available on this page yet: type the folder's path.", "„არჩევა…“ ამ გვერდზე ჯერ არ მუშაობს: აკრიფეთ საქაღალდის მისამართი."),
     ("Cell Styles", "უჯრის სტილები"),
-    ("InDesign Markup: new documents are saved as .idml, and an opened .idml file is saved back to itself.", "InDesign Markup: ახალი დოკუმენტები .idml ფორმატში ინახება, ხოლო გახსნილი .idml ფაილი იმავე ფაილში შეინახება."),
+    (
+        "InDesign Markup: new documents are saved as .idml, and an opened .idml file is saved back to itself.",
+        "InDesign Markup: ახალი დოკუმენტები .idml ფორმატში ინახება, ხოლო გახსნილი .idml ფაილი იმავე ფაილში შეინახება.",
+    ),
     ("Save documents as:", "დოკუმენტების შენახვის ფორმატი:"),
     ("Saving", "შენახვა"),
     ("Show Right-to-Left Features", "მარჯვნიდან მარცხნივ წერის ფუნქციების ჩვენება"),
