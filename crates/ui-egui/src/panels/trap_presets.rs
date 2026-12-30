@@ -398,7 +398,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
                 let button = craft_ui_widgets::buttons::IconButton::new(craft_ui_widgets::primitives::IconSpec::svg(crate::icons::id("trash")))
                     .id_salt("trap_presets_delete")
                     .label(label.clone())
-                    .tooltip(refusal.map_or(label, &tr))
+                    .tooltip(refusal.map_or(label, tr))
                     .enabled(refusal.is_none());
                 if button.show(ui).clicked() {
                     steps.push(Step::Delete(picked.clone()));
