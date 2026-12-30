@@ -454,12 +454,13 @@ fn a_placed_graphics_spot_ink_is_listed_and_set_like_the_others() {
     assert!(said(&s.execute("file.printSummary", &job).unwrap()));
 }
 
-/// A page of 100 pt with a cyan area on layer Shown and one in the spot ink Varnish on layer Extra, which the file has off.
-fn layered_pdf() -> Vec<u8> {
+/// A page of 100 pt with a cyan area on layer Shown and one in the spot ink Varnish on layer Extra, with `config` as the
+/// file's own state of the layers and `trailer` added to its trailer.
+fn layered_pdf(config: &str, trailer: &str) -> Vec<u8> {
     let content = "/OC /a BDC 1 0 0 0 k 0 0 50 100 re f EMC /OC /b BDC /CS0 cs 1 scn 50 0 50 100 re f EMC";
     let varnish = "[/Separation/Varnish/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]";
     let objects = [
-        "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R]/D<</OFF[6 0 R]>>>>>>".to_owned(),
+        format!("<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R]/D<<{config}/OFF[6 0 R]>>>>>>"),
         "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
         format!(
             "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Properties<</a 5 0 R/b 6 0 R>>/ColorSpace<</CS0{varnish}>>>>/Contents 4 0 R>>"
@@ -474,7 +475,7 @@ fn layered_pdf() -> Vec<u8> {
         out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", at + 1));
     }
     let start = out.len();
-    out.push_str(&format!("xref\n0 {0}\n{table}trailer\n<</Size {0}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1));
+    out.push_str(&format!("xref\n0 {0}\n{table}trailer\n<</Size {0}/Root 1 0 R{trailer}>>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1));
     out.into_bytes()
 }
 
@@ -495,7 +496,7 @@ fn a_placed_pdfs_inks_are_those_of_the_layers_it_shows() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"width": 300, "height": 100, "pages": 1, "facingPages": false})).unwrap();
         for (x, choice) in std::iter::once(first).chain(second.as_ref()).enumerate() {
-            let place = json!({"base64": crate::cmd::base64_encode(&layered_pdf()), "name": "layers.pdf", "x": 100 * x, "y": 0});
+            let place = json!({"base64": crate::cmd::base64_encode(&layered_pdf("", "")), "name": "layers.pdf", "x": 100 * x, "y": 0});
             let id = s.execute("file.place", &place).unwrap()["id"].clone();
             let mut options = choice.clone();
             options["ids"] = json!([id]);
@@ -516,6 +517,113 @@ fn a_placed_pdfs_inks_are_those_of_the_layers_it_shows() {
         }
         let with_cyan = printed(&mut s, job(off(&["Magenta", "Yellow", "Black"]))).1;
         assert_eq!(mentions(&with_cyan, "both sides of the paper"), prints, "{case}: {with_cyan}");
+    }
+}
+
+/// Where a placed graphic can be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Page,
+    Group,
+    Anchored,
+    Parent,
+    Cell,
+}
+
+/// Moves the only object of page 1 to `place`.
+fn put(d: &mut Document, place: Place) {
+    use std::sync::Arc;
+    let item = Arc::make_mut(&mut d.spreads[0]).items.pop().unwrap();
+    let (id, layer) = (designcraft_doc::ItemId(d.alloc()), d.default_layer());
+    let page = designcraft_doc::SpreadRef::Doc(0);
+    match place {
+        Place::Page => Arc::make_mut(&mut d.spreads[0]).items.push(item),
+        Place::Parent => Arc::make_mut(&mut d.parents[0]).items.push(item),
+        Place::Group => {
+            let mut group = designcraft_doc::Item::new(id, layer, designcraft_doc::Shape::Rectangle, item.path.clone());
+            group.content = designcraft_doc::Content::Group { items: vec![item] };
+            Arc::make_mut(&mut d.spreads[0]).items.push(Arc::new(group));
+        }
+        Place::Anchored | Place::Cell => {
+            let area = designcraft_geom::Rect::new(0.0, 0.0, 200.0, 200.0);
+            let (_, story) = d.add_text_frame(page, area, layer, "Body", Default::default()).unwrap();
+            let story = d.story_mut(story).unwrap();
+            if place == Place::Anchored {
+                let item = Arc::unwrap_or_clone(item);
+                story.insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default(), caption_id: None });
+            } else {
+                let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 120.0);
+                table.rows[0].height = 120.0;
+                table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+                table.cell_mut(0, 0).unwrap().graphic = item.graphic().cloned();
+                story.insert_table(0, table);
+            }
+        }
+    }
+}
+
+/// Whichever way a layer choice reaches a placed PDF, and wherever the PDF is, the ink list names the spot ink exactly when
+/// the pages have it, and a job of that ink alone is refused exactly when they don't.
+#[test]
+fn every_layer_choice_lists_the_inks_the_pages_have() {
+    // The layers an InDesign document kept, each with its state in the file and the one chosen.
+    type Kept = &'static [(&'static str, &'static str, &'static str)];
+    const SHOWS: Kept = &[("Shown", "true", "true"), ("Extra", "false", "true")];
+    const HIDES: Kept = &[("Shown", "true", "false"), ("Extra", "false", "false")];
+    const OF_ANOTHER_FILE: Kept = &[("Elsewhere", "false", "true")];
+    let choices: [(Option<&[&str]>, Kept, bool); 8] = [
+        (None, &[], false),
+        (None, SHOWS, true),
+        (None, HIDES, false),
+        (None, OF_ANOTHER_FILE, false),
+        (Some(&[]), &[], true),
+        (Some(&["Extra"]), &[], false),
+        // The placement's own choice counts before the one it kept.
+        (Some(&["Extra"]), SHOWS, false),
+        (Some(&[]), HIDES, true),
+    ];
+    let intact = layered_pdf("", "");
+    // The export can't read the state of the layers and shows them all. It can't set them either: the file can't be added to.
+    let unsettable = layered_pdf("/BaseState/Unchanged", "/XRefStm 0");
+    let mut cases = Vec::new();
+    for place in [Place::Page, Place::Group, Place::Anchored, Place::Parent, Place::Cell] {
+        // A cell's graphic has no choice of its own.
+        let of_place = || choices.iter().filter(move |(own, ..)| own.is_none() || place != Place::Cell);
+        cases.extend(of_place().map(|&(own, kept, prints)| (&intact, place, own, kept, prints)));
+        cases.extend(of_place().filter(|(own, ..)| own.is_none()).map(|&(own, kept, _)| (&unsettable, place, own, kept, true)));
+    }
+    for (pdf, place, own, kept, prints) in cases {
+        let case = format!("{place:?}, own {own:?}, kept {kept:?}, intact {}", *pdf == intact);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 200, "height": 200, "pages": 1, "facingPages": false})).unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(pdf), "name": "layers.pdf", "x": 0, "y": 0})).unwrap();
+        s.edit(|d, _| {
+            let item = std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut d.spreads[0]).items[0]);
+            item.pdf_layer_override = own.is_some();
+            item.pdf_hidden_layers = own.unwrap_or_default().iter().map(|&name| name.to_owned()).collect();
+            let designcraft_doc::Content::Graphic(graphic) = &mut item.content else { panic!("a placed graphic") };
+            let layer = |&(name, original, current): &(&str, &str, &str)| {
+                [("Name", name), ("OriginalVisibility", original), ("CurrentVisibility", current)].map(|(k, v)| (k.to_owned(), v.to_owned())).into()
+            };
+            let options = || designcraft_doc::GraphicLayerOptions { layers: kept.iter().map(layer).collect(), ..Default::default() };
+            graphic.layer_options = (!kept.is_empty()).then(|| Box::new(options()));
+            put(d, place);
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let listed = s.execute("file.printInks", &json!({})).unwrap()["inks"].to_string().contains("Varnish");
+        assert_eq!(listed, prints, "{case}");
+        let off: Vec<Value> = ["Cyan", "Magenta", "Yellow", "Black"].map(|ink| json!({"ink": ink, "print": false})).into();
+        let job = json!({"colorMode": "separations", "plateResolution": 150, "inks": off});
+        if prints {
+            assert_eq!(plates(&printed(&mut s, job).1, 0), ["Varnish"], "{case}");
+        } else {
+            // The pages have none either: with every ink printing, the only plate is cyan's, or there is none.
+            assert!(refused_by_all(&mut s, &job).iter().all(|why| why.contains("no page has ink")), "{case}");
+            let all = print_with(&mut s, &json!({"colorMode": "separations", "plateResolution": 150}), |_, _| Ok(String::new()));
+            let made = all.map_or_else(|_| Vec::new(), |result| plates(&result, 0).into_iter().map(str::to_owned).collect());
+            assert!(!made.contains(&"Varnish".to_owned()), "{case}: {made:?}");
+        }
     }
 }
 

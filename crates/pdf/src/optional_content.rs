@@ -357,15 +357,6 @@ fn layer_warning(fallback: bool, incomplete: bool, renamed: bool) -> Option<Stri
     if warnings.is_empty() { None } else { Some(warnings.join("; ")) }
 }
 
-/// The placed PDF `bytes` as an export shows it with the layer `choice` ([`prepare`]), as a file of its own.
-///
-/// # Errors
-/// The file or the choice is one that fails an export too.
-pub fn placed_pdf_as_exported(bytes: &Arc<Vec<u8>>, choice: Option<&[String]>) -> Result<Arc<Vec<u8>>> {
-    let variant = prepare(bytes, choice)?;
-    if variant.has_optional_content { register(&variant.data).map(Arc::new) } else { Ok(variant.data) }
-}
-
 pub(crate) fn register(bytes: &[u8]) -> Result<Vec<u8>> {
     #[cfg(test)]
     crate::export::registration_tests::REGISTRATIONS.with(|count| count.set(count.get() + 1));
