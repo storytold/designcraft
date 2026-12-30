@@ -7,7 +7,7 @@ use crate::CmykRaster;
 use crate::colour::{DisplayColour, Pixels, to_display_rgba};
 
 /// The largest decoded raster in RGBA bytes.
-const MAX_RGBA_BYTES: u64 = 512 << 20;
+pub(crate) const MAX_RGBA_BYTES: u64 = 512 << 20;
 
 /// The merged composite as straight RGBA8, `None` when the file is damaged or unsupported.
 pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {

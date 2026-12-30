@@ -383,9 +383,12 @@ const MAX_RGBA_BYTES: u64 = 1 << 30;
 
 /// Whether a raster's header gives it more pixels than [`decode_rgba`] decodes.
 pub fn too_large_to_decode(bytes: &[u8]) -> bool {
+    // A PSD is sized from its own header, against its own decoder's smaller limit.
+    if is_psd(bytes) {
+        return pixel_size(bytes).is_some_and(|(w, h)| u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4) > psd::MAX_RGBA_BYTES);
+    }
     // `image` limits only its own output, which can be a quarter of the RGBA copy or less.
-    let dims = if is_psd(bytes) { pixel_size(bytes) } else { craft_image_codecs::probe_allocation_size(bytes).ok().or_else(|| pixel_size(bytes)) };
-    dims.is_some_and(|(w, h)| over_rgba_budget(w, h))
+    craft_image_codecs::probe_allocation_size(bytes).ok().or_else(|| pixel_size(bytes)).is_some_and(|(w, h)| over_rgba_budget(w, h))
 }
 
 /// Whether a `w` × `h` raster takes more than [`MAX_RGBA_BYTES`] as RGBA.

@@ -197,10 +197,17 @@ impl Exporter<'_> {
         };
         // The charge was the header's size, the admission check. The writer keeps what `cmyk_image`
         // left after downsampling, JPEG coding, a conversion or a fallback to RGB or to nothing, so
-        // the difference goes back for later images; an alpha plane the charge left out is taken now.
+        // the difference goes back for later images. What the charge left out (an alpha plane, or
+        // the inks an RGB image converted into the destination) is taken now, and an image it
+        // doesn't fit for is skipped as one refused up front is: the budget bounds what is kept.
         let kept = if img.is_some() { compression.kept_cmyk.get() } else { 0 };
         self.cmyk_decode.give_back(charged.saturating_sub(kept));
-        self.cmyk_decode.take(kept.saturating_sub(charged));
+        if !self.cmyk_decode.take(kept.saturating_sub(charged)) {
+            self.cmyk_decode.give_back(charged);
+            self.warn(format!("image `{}` could not be decoded and was skipped: the export's CMYK image memory budget is used up", asset.name));
+            self.images.insert(id, None);
+            return None;
+        }
         if img.is_some() && compression.unconverted.get() {
             warnings.push(UNCONVERTED_WARNING);
             self.warn(format!("{}: {UNCONVERTED_WARNING}", asset.name));
