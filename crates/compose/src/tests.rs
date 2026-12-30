@@ -2011,6 +2011,31 @@ fn an_inverted_wrap_needs_an_object_with_an_inside() {
     }
 }
 
+/// #5102: an open line in an inverted compound path, or in a boundary of the object's own, neither
+/// cuts the lines inside the closed part nor keeps text out of a frame that part doesn't reach.
+#[test]
+fn an_open_line_beside_the_inside_of_an_inverted_wrap_changes_nothing() {
+    use designcraft_geom::{PathData, Point, SubPath, shapes::rectangle};
+    let line = SubPath::polyline(&[Point::new(50.0, 50.0), Point::new(250.0, 250.0)], false);
+    for (place, closed) in [("over", Rect::new(100.0, 90.0, 200.0, 210.0)), ("beside", Rect::new(400.0, 100.0, 500.0, 200.0))] {
+        let alone = rectangle(closed);
+        let with_line = PathData::new([&alone.subpaths[..], std::slice::from_ref(&line)].concat());
+        for offset in [0.0, 6.0] {
+            for own_boundary in [false, true] {
+                let layout = |outline: &PathData| {
+                    let shape = if own_boundary { &alone } else { outline };
+                    let (d, sid) = doc_around_shape(shape.clone(), false, designcraft_doc::VerticalJustification::Top, |w| {
+                        (w.mode, w.offsets, w.invert) = (WrapMode::Contour, [offset; 4], true);
+                        w.path = own_boundary.then(|| Box::new(outline.clone()));
+                    });
+                    line_layout(&compose_story(&d, sid, &ComposeOptions::default()))
+                };
+                assert_eq!(layout(&with_line), layout(&alone), "{place} the frame, offset {offset}, a boundary of its own: {own_boundary}");
+            }
+        }
+    }
+}
+
 /// #5102: text goes past the narrow top of an inverted object, however tall, to where it fits.
 #[test]
 fn an_inverted_wrap_is_filled_below_a_tall_part_too_narrow_for_text() {

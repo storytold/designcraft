@@ -417,8 +417,8 @@ pub struct Exclusion {
 }
 
 impl Exclusion {
-    /// Turn the wrap inside out: it keeps text inside its outline or box, whatever its side. One
-    /// with nothing inside, such as a line, stays as it is.
+    /// Turn the wrap inside out: it keeps text inside its outline or box, whatever its side. Its
+    /// open lines have no inside and drop out; one with nothing else stays as it is.
     fn inverted(self) -> Exclusion {
         let contour = self.contour.clone().unwrap_or_else(|| {
             let Rect { x0, y0, x1, y1 } = self.rect;
@@ -431,10 +431,11 @@ impl Exclusion {
                 offset: [0.0; 2],
             }
         });
-        if !contour.has_inside() {
+        let rings: Vec<Vec<Point>> = contour.rings.into_iter().filter(|ring| encloses_area(ring)).collect();
+        if rings.is_empty() {
             return self;
         }
-        Exclusion { side: WrapSide::BothSides, contour: Some(Contour { inverted: true, ..contour }), ..self }
+        Exclusion { side: WrapSide::BothSides, contour: Some(Contour { rings, inverted: true, ..contour }), ..self }
     }
 
     /// The outline of an inverted wrap, which keeps text inside it.
@@ -508,6 +509,13 @@ impl Region<'_> {
 /// (an absurd stroke weight), so the wrap goes on without the stroke instead of vanishing.
 fn finite_reach(r: f64) -> f64 {
     if r.is_finite() { r.max(0.0) } else { 0.0 }
+}
+
+/// Whether a ring has an inside; an open line, retraced to its start, has none.
+fn encloses_area(ring: &[Point]) -> bool {
+    let Some(&start) = ring.first() else { return false };
+    let twice: f64 = ring.iter().zip(ring.iter().skip(1)).map(|(a, b)| (*a - start).cross(*b - start)).sum();
+    twice.abs() > 1e-6
 }
 
 /// How far text may be over the outline it is kept inside and still count as touching it (points).
@@ -600,14 +608,6 @@ impl Contour {
             (lo, hi) = (lo.max(a), hi.min(b));
         }
         (lo <= hi).then_some((lo - x_offset, hi + x_offset))
-    }
-
-    /// Whether the outline encloses any area.
-    fn has_inside(&self) -> bool {
-        self.rings.iter().any(|ring| {
-            let next = ring.iter().cycle().skip(1);
-            ring.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f64>().abs() > 1e-6
-        })
     }
 
     /// Whether some of the outline's inside is in `area`.
@@ -1084,9 +1084,13 @@ fn wrap_encloses_something(it: &Item) -> bool {
     if it.wrap.mode != WrapMode::Contour {
         return !on_one_line(&it.path.subpaths);
     }
-    // A fill closes an open path.
-    let outlined = |sub: &&designcraft_geom::SubPath| sub.closed || !it.fill.is_none();
-    it.path.subpaths.iter().filter(outlined).any(|sub| !on_one_line(std::slice::from_ref(sub)))
+    parts_with_inside(it).next().is_some()
+}
+
+/// The parts of the path of `it` that enclose something. A fill closes an open one.
+fn parts_with_inside(it: &Item) -> impl Iterator<Item = &designcraft_geom::SubPath> {
+    let closed = |sub: &&designcraft_geom::SubPath| sub.closed || !it.fill.is_none();
+    it.path.subpaths.iter().filter(closed).filter(|sub| !on_one_line(std::slice::from_ref(sub)))
 }
 
 /// Whether every segment of `subpaths` is on one straight line.
@@ -1123,8 +1127,9 @@ pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>
     let xf = parent * it.xf;
     let group = it.shape == designcraft_doc::Shape::Group;
     let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
-    let outset = wrap_stroke_outset(it, &own_wrap(it));
-    ring_points(wrap_boundary_rings(doc, it, &it.wrap, b, outset, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf))
+    let wrap = own_wrap(it);
+    let outset = wrap_stroke_outset(it, &wrap);
+    ring_points(wrap_boundary_rings(doc, it, &wrap, b, outset, || (!group).then(|| contour_path(doc, it, &wrap)), xf))
 }
 
 /// Visual text-wrap boundary polylines for the graphic placed in `it` in spread space (empty when
@@ -1507,7 +1512,13 @@ fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> 
     {
         return Outline::clipped_by(designcraft_geom::kurbo::Shape::to_path(&r, 0.1), frame);
     }
-    let path = if it.fill.is_none() { frame } else { close_open_subpaths(frame) };
+    let outline = if wrap.keeps_text_inside() && it.graphic().is_none() {
+        let parts = parts_with_inside(it).cloned().collect();
+        designcraft_geom::corners::apply(&designcraft_geom::PathData::new(parts), &it.corners)
+    } else {
+        frame
+    };
+    let path = if it.fill.is_none() { outline } else { close_open_subpaths(outline) };
     Outline { path, frame: None, graphic_clip: None }
 }
 
