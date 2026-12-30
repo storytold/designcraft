@@ -1288,7 +1288,7 @@ fn a_dimmed_row_never_changes_the_job() {
         }
         (summary.map(|summary| summary["groups"].clone()), layout)
     };
-    let mut dimmed = std::collections::BTreeSet::new();
+    let (mut dimmed, mut acts) = (std::collections::BTreeSet::new(), Vec::new());
     for given in [
         json!({}),
         json!({"colorMode": "gray"}),
@@ -1327,13 +1327,17 @@ fn a_dimmed_row_never_changes_the_job() {
                     let mut other = d.clone();
                     other.fields.insert(row.key.clone(), value.clone());
                     if is_dimmed(&mut app, &other, &row.key) {
-                        assert_eq!(job(&mut app, &other), before, "{given}: `{}` is dimmed at {value}", row.key);
+                        let after = job(&mut app, &other);
+                        if after != before {
+                            acts.push(format!("{given}: `{}` at {value}\n  {before:?}\n  {after:?}", row.key));
+                        }
                         dimmed.insert(row.key.clone());
                     }
                 }
             }
         }
     }
+    assert!(acts.is_empty(), "dimmed rows that change the job:\n{}", acts.join("\n"));
     for key in
         ["allSpotsToProcess", "flip", "negative", "plateResolution", "screening", "simulateOverprint", "sequence", "position", "printBlankPages"]
     {
