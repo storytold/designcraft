@@ -550,6 +550,8 @@ fn write_together(d: &mut Document, tables: &[&Toc]) -> Result<Written> {
             break;
         }
     }
+    // The last round may have settled them.
+    settled = settled || tables.iter().zip(&listed).all(|(toc, last)| collect(d, &toc.entries, &skip) == *last);
     Ok(Written { entries: listed.iter().map(Vec::len).collect(), settled })
 }
 
