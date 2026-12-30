@@ -1060,15 +1060,47 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
     };
     // The offsets are measured from the outer edge of the stroke (a group has none of its own). The
     // stroke reaches `outset` in the object's own units and is drawn through `xf`.
-    let outset = wrap_stroke_outset(other);
-    let e = wrap_exclusion(&other.wrap, b, outset, || (!group).then(|| contour_path(doc, other, &other.wrap)), xf, inv, left_page);
-    nothing_visible_wraps_nothing(doc, other, &other.wrap, e)
+    let wrap = own_wrap(other);
+    let outset = wrap_stroke_outset(other, &wrap);
+    let e = wrap_exclusion(&wrap, b, outset, || (!group).then(|| contour_path(doc, other, &wrap)), xf, inv, left_page);
+    nothing_visible_wraps_nothing(doc, other, &wrap, e)
 }
 
-/// How far the stroke of `it` pushes its own wrap out: a group has none, and text kept inside is
+/// The wrap of `it` itself, not inverted when `it` has nothing inside to keep the text in.
+fn own_wrap(it: &Item) -> std::borrow::Cow<'_, designcraft_doc::TextWrap> {
+    let mut wrap = std::borrow::Cow::Borrowed(&it.wrap);
+    if wrap.keeps_text_inside() && wrap.path.is_none() && !wrap_encloses_something(it) {
+        wrap.to_mut().invert = false;
+    }
+    wrap
+}
+
+/// Whether the outline or box that the wrap of `it` follows has an inside: not that of a straight
+/// line, nor the outline of an open path without a fill.
+fn wrap_encloses_something(it: &Item) -> bool {
+    if it.shape == designcraft_doc::Shape::Group || it.graphic().is_some() {
+        return true;
+    }
+    if it.wrap.mode != WrapMode::Contour {
+        return !on_one_line(&it.path.subpaths);
+    }
+    let filled = !it.fill.is_none();
+    let outlined = |sub: &&designcraft_geom::SubPath| sub.closed || (filled && sub.anchors.len() > 2);
+    it.path.subpaths.iter().filter(outlined).any(|sub| !on_one_line(std::slice::from_ref(sub)))
+}
+
+/// Whether every point of `subpaths` is on one straight line.
+fn on_one_line(subpaths: &[designcraft_geom::SubPath]) -> bool {
+    let points = || subpaths.iter().flat_map(|sub| &sub.anchors).flat_map(|a| [a.p, a.h_in, a.h_out]);
+    let Some(start) = points().next() else { return true };
+    let far = points().map(|p| p - start).fold(designcraft_geom::Vec2::ZERO, |far, d| if d.hypot2() > far.hypot2() { d } else { far });
+    points().all(|p| far.cross(p - start).abs() <= 1e-6 * far.hypot().max(1.0))
+}
+
+/// How far the stroke of `it` pushes its own `wrap` out: a group has none, and text kept inside is
 /// measured from the path.
-fn wrap_stroke_outset(it: &Item) -> f64 {
-    if it.shape == designcraft_doc::Shape::Group || it.wrap.keeps_text_inside() { 0.0 } else { it.stroke_outset() }
+fn wrap_stroke_outset(it: &Item, wrap: &designcraft_doc::TextWrap) -> f64 {
+    if it.shape == designcraft_doc::Shape::Group || wrap.keeps_text_inside() { 0.0 } else { it.stroke_outset() }
 }
 
 /// The wrap exclusion of the graphic placed in frame `it` (arguments as for [`exclusion`]): around
@@ -1090,7 +1122,7 @@ pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>
     let xf = parent * it.xf;
     let group = it.shape == designcraft_doc::Shape::Group;
     let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
-    let outset = wrap_stroke_outset(it);
+    let outset = wrap_stroke_outset(it, &own_wrap(it));
     ring_points(wrap_boundary_rings(doc, it, &it.wrap, b, outset, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf))
 }
 
@@ -1142,7 +1174,7 @@ pub fn wrap_edit_path(doc: &Document, it: &Item, parent: Affine, content: bool) 
     } else {
         (it.path.transformed(xf).bounds(), xf.inverse())
     };
-    let outset = if content { 0.0 } else { wrap_stroke_outset(it) };
+    let outset = if content { 0.0 } else { wrap_stroke_outset(it, &own_wrap(it)) };
     let rings = wrap_boundary_rings(doc, it, wrap, b, outset, || Some(contour_path(doc, it, wrap)), xf);
     let subpaths: Vec<SubPath> = rings
         .into_iter()

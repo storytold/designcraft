@@ -1960,6 +1960,45 @@ fn an_inverted_wrap_in_vertical_text_other_modes_and_out_of_reach() {
     }
 }
 
+/// #5102: Invert changes nothing for an object without an inside: the text keeps clear of its
+/// stroke and offsets as before, also when its box has an area. An open path has an inside only
+/// once it is filled, or in its box.
+#[test]
+fn an_inverted_wrap_needs_an_object_with_an_inside() {
+    use designcraft_geom::{PathData, SubPath};
+    let open = |points: &[(f64, f64)]| {
+        let points: Vec<designcraft_geom::Point> = points.iter().copied().map(Into::into).collect();
+        PathData::single(SubPath::polyline(&points, false))
+    };
+    let vertical = open(&[(120.0, 90.0), (120.0, 210.0)]);
+    let diagonal = open(&[(100.0, 90.0), (200.0, 210.0)]);
+    let corner = open(&[(100.0, 90.0), (200.0, 90.0), (200.0, 210.0)]);
+    let inside_of = |shape: &PathData, mode, offset: f64, fill: bool| {
+        let layout = |invert| {
+            let top = designcraft_doc::VerticalJustification::Top;
+            let (mut d, sid) = doc_around_shape(shape.clone(), false, top, |w| {
+                (w.mode, w.side, w.offsets, w.invert) = (mode, WrapSide::RightSide, [offset; 4], invert);
+            });
+            let id = d.spreads[0].items.last().unwrap().id;
+            let it = d.item_mut(id).unwrap();
+            (it.stroke.weight, it.stroke.swatch) = (10.0, designcraft_color::swatch::BLACK.into());
+            it.fill = if fill { designcraft_doc::Fill::swatch(designcraft_color::swatch::BLACK) } else { designcraft_doc::Fill::none() };
+            line_layout(&compose_story(&d, sid, &ComposeOptions::default()))
+        };
+        layout(true) != layout(false)
+    };
+    for mode in [WrapMode::BoundingBox, WrapMode::Contour] {
+        for offset in [0.0, 6.0] {
+            for fill in [false, true] {
+                let case = format!("{mode:?} {offset} filled: {fill}");
+                assert!(!inside_of(&vertical, mode, offset, fill), "vertical line, {case}");
+                assert!(!inside_of(&diagonal, mode, offset, fill), "diagonal line, {case}");
+                assert_eq!(inside_of(&corner, mode, offset, fill), fill || mode == WrapMode::BoundingBox, "corner, {case}");
+            }
+        }
+    }
+}
+
 /// #5102: an inverted anchored object keeps another story's text, and the lines after its anchor in
 /// its own story, inside itself.
 #[test]
