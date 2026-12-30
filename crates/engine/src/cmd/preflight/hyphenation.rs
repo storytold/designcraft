@@ -14,7 +14,7 @@ use super::Issue;
 /// By language without patterns: a word found unhyphenated, the frame that shows it (`None`: a
 /// note's, a cell's or an unplaced story, which has no frame of its own) and the language's name
 /// there. The first word found is kept, except that one with no frame may be replaced by a later
-/// one. Keyed so that "Russian" and "ru" are one language.
+/// one. Keyed so that "Swedish" and "sv" are one language.
 pub(super) type Found = BTreeMap<String, (Option<ItemId>, String, String)>;
 
 /// A story with the byte ranges of it that composition shows (conditional text that is switched
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn one_language_under_two_spellings_is_reported_once() {
-        for pair in [["Russian", "ru"], ["Klingon", "klingon"]] {
+        for pair in [["Swedish", "sv"], ["Klingon", "klingon"]] {
             let found = warnings(&[(pair[0], GERMAN), (pair[1], GERMAN)], true);
             assert_eq!(found.len(), 1, "{pair:?}: {found:?}");
         }
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn text_with_patterns_or_no_language_is_silent() {
-        for language in ["German: 2006 Reform", "English: USA", "$ID/[No Language]"] {
+        for language in ["German: 2006 Reform", "English: USA", "Russian", "ru", "$ID/[No Language]"] {
             assert!(warnings(&[(language, GERMAN)], true).is_empty(), "{language}");
         }
     }
