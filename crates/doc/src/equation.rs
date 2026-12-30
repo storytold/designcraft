@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 /// An equation as InDesign 20 and later store it: MathML, and the settings its Math Expressions
-/// panel keeps. The asset it belongs to holds InDesign's own drawing of it.
+/// panel keeps. The asset it belongs to holds its drawing: InDesign's own, or ours for
+/// MathML tagged in a story.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EquationSource {

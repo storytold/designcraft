@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use craft_xml::El;
 
-use super::{FUNCTIONS, Fonts, command_for};
+use super::{BIG_OPS, FUNCTIONS, Fonts, command_for};
 
 /// Elements inside one another. Each can cost the LaTeX parser a few levels of its own
 /// ([`super::MAX_NESTING`]), which leaves out what is nested deeper.
@@ -59,7 +59,7 @@ impl Converter {
             ("mo", []) => self.operator(&token(e)),
             ("mn", []) => self.number(&token(e)),
             ("mtext", []) => text(e),
-            ("mfrac", [a, b]) if e.attr("linethickness").is_none_or(|t| !t.starts_with('0')) && e.attr("bevelled") != Some("true") => {
+            ("mfrac", [a, b]) if !e.attr("linethickness").is_some_and(is_zero) && e.attr("bevelled") != Some("true") => {
                 Ok(format!("\\frac{}{}", arg(a)?, arg(b)?))
             }
             ("msqrt", _) => Ok(format!("\\sqrt{{{}}}", self.row(&kids, depth)?)),
@@ -71,12 +71,12 @@ impl Converter {
                 }
                 Ok(format!("\\sqrt[{index}]{}", arg(body)?))
             }
-            ("msub", [base, sub]) => Ok(format!("{}_{}", self.base(base, depth)?, arg(sub)?)),
-            ("msup", [base, sup]) => Ok(format!("{}^{}", self.base(base, depth)?, arg(sup)?)),
-            ("msubsup", [base, sub, sup]) => Ok(format!("{}_{}^{}", self.base(base, depth)?, arg(sub)?, arg(sup)?)),
-            ("munder", [base, sub]) if takes_limits(base) => Ok(format!("{}_{}", self.base(base, depth)?, arg(sub)?)),
-            ("mover", [base, sup]) if takes_limits(base) => Ok(format!("{}^{}", self.base(base, depth)?, arg(sup)?)),
-            ("munderover", [base, sub, sup]) if takes_limits(base) => Ok(format!("{}_{}^{}", self.base(base, depth)?, arg(sub)?, arg(sup)?)),
+            ("msub", [base, sub]) => Ok(format!("{}_{}", self.side_base(base, depth)?, arg(sub)?)),
+            ("msup", [base, sup]) => Ok(format!("{}^{}", self.side_base(base, depth)?, arg(sup)?)),
+            ("msubsup", [base, sub, sup]) => Ok(format!("{}_{}^{}", self.side_base(base, depth)?, arg(sub)?, arg(sup)?)),
+            ("munder", [base, sub]) if takes_limits(base) => Ok(format!("{}_{}", self.limits_base(base, depth)?, arg(sub)?)),
+            ("mover", [base, sup]) if takes_limits(base) => Ok(format!("{}^{}", self.limits_base(base, depth)?, arg(sup)?)),
+            ("munderover", [base, sub, sup]) if takes_limits(base) => Ok(format!("{}_{}^{}", self.limits_base(base, depth)?, arg(sub)?, arg(sup)?)),
             ("mfenced", _) => self.fenced(e, &kids, depth),
             ("mtable", _) => self.table(&kids, depth),
             _ => Err(format!("the element {name}")),
@@ -105,6 +105,20 @@ impl Converter {
         let command = s.strip_prefix('\\').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphabetic()));
         let atom = command || s.chars().count() == 1 || (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.'));
         Ok(if atom { s } else { format!("{{{s}}}") })
+    }
+
+    /// [`Self::base`] with its scripts beside it, where the typesetter puts them for anything but a
+    /// big operator.
+    fn side_base(&self, e: &El, depth: usize) -> Latex {
+        let base = self.base(e, depth)?;
+        Ok(if is_big_op(&base) { base + "\\nolimits" } else { base })
+    }
+
+    /// [`Self::base`] with its scripts above and below it, where the typesetter puts them only for
+    /// a big operator.
+    fn limits_base(&self, e: &El, depth: usize) -> Latex {
+        let base = self.base(e, depth)?;
+        Ok(if is_big_op(&base) { base } else { base + "\\limits" })
     }
 
     fn identifier(&self, e: &El) -> Latex {
@@ -230,7 +244,12 @@ impl Converter {
                 if let Some(span) = ["rowspan", "columnspan"].into_iter().find(|a| cell.attr(a).is_some_and(|n| n.trim() != "1")) {
                     return Err(format!("a table cell with {span}"));
                 }
-                cells.push(self.row(&cell.elements().collect::<Vec<_>>(), depth + 1)?);
+                let content = self.row(&cell.elements().collect::<Vec<_>>(), depth + 1)?;
+                // The parser drops a last row with nothing in it, as a `\\` may end the table.
+                cells.push(if content.is_empty() { "{}".into() } else { content });
+            }
+            if cells.is_empty() {
+                cells.push("{}".into());
             }
             lines.push(cells.join("&"));
         }
@@ -252,8 +271,20 @@ fn text(e: &El) -> Latex {
     Ok(if s.is_empty() { s } else { format!("\\text{{{s}}}") })
 }
 
-/// Whether the typesetter puts limits on `e` where MathML has them: a big operator, or a function
-/// name that takes limits.
+/// Whether a length is zero, in any unit.
+fn is_zero(length: &str) -> bool {
+    let length = length.trim();
+    let number = length.find(|c: char| !matches!(c, '0'..='9' | '.' | '+' | '-')).map_or(length, |end| &length[..end]);
+    number.parse::<f64>() == Ok(0.0)
+}
+
+/// Whether `latex` is the command of a big operator.
+fn is_big_op(latex: &str) -> bool {
+    latex.strip_prefix('\\').is_some_and(|name| BIG_OPS.iter().any(|(n, _)| *n == name))
+}
+
+/// Whether `e` is what limits go above and below of: a big operator, or a function name that takes
+/// limits.
 fn takes_limits(e: &El) -> bool {
     let mut e = e;
     // A lone element in rows stands for itself; the depth of `element` bounds what is accepted.

@@ -29,7 +29,15 @@ impl<'r> Importer<'r> {
             objects: Vec::new(),
             literal_marks: 0,
         };
+        // The warnings of a cell's or a footnote's story are the document story's it is in.
+        let outer = (id.0 != 0).then(|| std::mem::take(&mut self.story_equations));
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
+        if let Some(outer) = outer {
+            let equations = std::mem::replace(&mut self.story_equations, outer).into_lines();
+            if !equations.is_empty() {
+                self.story_warnings.entry(id).or_default().extend(equations);
+            }
+        }
         let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, literal_marks, .. } = b;
         if literal_marks > 0 {
             self.warnings.push(format!("{literal_marks} private-use character(s) that DesignCraft uses as text markers were left out of a story"));

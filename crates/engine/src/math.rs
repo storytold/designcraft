@@ -1,6 +1,6 @@
 //! Math expressions: a LaTeX subset typeset into boxes and written as SVG (text in the bundled
 //! serif, rules and radicals as paths). Covers fractions, super/subscripts, square and n-th roots,
-//! big operators with limits, Greek letters, common symbols, `\text{}`, `\mathrm{}`, spacing
+//! big operators with limits (`\limits` and `\nolimits` place them), Greek letters, common symbols, `\text{}`, `\mathrm{}`, spacing
 //! commands, `\left( … \right)` and `\begin{matrix} a & b \\ c & d \end{matrix}`. Equations in MathML
 //! are read through the same subset ([`mathml`]).
 
@@ -73,6 +73,7 @@ enum Node {
         base: Box<Node>,
         sup: Option<Box<Node>>,
         sub: Option<Box<Node>>,
+        place: Placement,
     },
     Text(String),
     Space(f64),
@@ -82,6 +83,17 @@ enum Node {
     Fenced(String, Box<Node>, String),
     /// Rows of cells (`\begin{matrix}`), which may differ in length.
     Matrix(Vec<Vec<Node>>),
+}
+
+/// Where the scripts of a base go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Placement {
+    /// Above and below a big operator, beside anything else.
+    Auto,
+    /// Above and below (`\limits`).
+    Limits,
+    /// Beside (`\nolimits`).
+    Side,
 }
 
 // Empty a node before field drop glue can follow its children recursively. This also covers
@@ -105,7 +117,7 @@ impl Node {
                 }
                 detach(body, pending);
             }
-            Self::Scripts { base, sup, sub } => {
+            Self::Scripts { base, sup, sub, .. } => {
                 detach(base, pending);
                 if let Some(sup) = sup {
                     detach(sup, pending);
@@ -370,9 +382,19 @@ fn attach_script(mut base: Node, argument: Node, up: bool) -> Node {
         *slot = Some(Box::new(argument));
         base
     } else if up {
-        Node::Scripts { base: Box::new(base), sup: Some(Box::new(argument)), sub: None }
+        Node::Scripts { base: Box::new(base), sup: Some(Box::new(argument)), sub: None, place: Placement::Auto }
     } else {
-        Node::Scripts { base: Box::new(base), sup: None, sub: Some(Box::new(argument)) }
+        Node::Scripts { base: Box::new(base), sup: None, sub: Some(Box::new(argument)), place: Placement::Auto }
+    }
+}
+
+/// `\limits` or `\nolimits` after `base`: the scripts it has, or is about to get, go there.
+fn place_scripts(mut base: Node, to: Placement) -> Node {
+    if let Node::Scripts { place, .. } = &mut base {
+        *place = to;
+        base
+    } else {
+        Node::Scripts { base: Box::new(base), sup: None, sub: None, place: to }
     }
 }
 
@@ -412,7 +434,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Consume list/fence terminators, route `^`/`_` to script attachment, append the next atom for list and fence sequences, or finish a `One` sequence after its single atom; fence sequences stop only at a real `\right`.
+    /// Consume list/fence terminators, apply `\limits`/`\nolimits` to the atom before them, route `^`/`_` to script attachment, append the next atom for list and fence sequences, or finish a `One` sequence after its single atom; fence sequences stop only at a real `\right`.
     fn step_sequence(&mut self, work: &mut Vec<ParseWork<'a>>, value: &mut Node, kind: SequenceKind, depth: usize, mut out: Vec<Node>) {
         self.skip_ws();
         let Some(c) = self.peek() else {
@@ -433,6 +455,15 @@ impl<'a> Parser<'a> {
         }
         if matches!(kind, SequenceKind::Cell) && (c == '&' || self.at_row_end() || self.at_command("end")) {
             *value = Node::Group(out);
+            return;
+        }
+        if !matches!(kind, SequenceKind::Fence)
+            && let Some((name, place)) = [("limits", Placement::Limits), ("nolimits", Placement::Side)].into_iter().find(|(n, _)| self.at_command(n))
+            && let Some(base) = out.pop()
+        {
+            self.i += 1 + name.len();
+            out.push(place_scripts(base, place));
+            work.push(ParseWork::Sequence { kind, depth, out });
             return;
         }
         if (c == '^' || c == '_') && !matches!(kind, SequenceKind::Fence) {
@@ -740,28 +771,29 @@ struct ScriptLayout {
     bw: f64,
     basc: f64,
     bdesc: f64,
-    big: bool,
+    /// The scripts go above and below the base, not beside it.
+    limits: bool,
     size: f64,
 }
 
 impl ScriptLayout {
-    /// Seed script layout with the base box width and metrics, the big-operator flag and the size.
-    fn new(base: MBox, big: bool, size: f64) -> Self {
-        Self { bw: base.w, basc: base.asc, bdesc: base.desc, out: base, big, size }
+    /// Seed script layout with the base box width and metrics, whether the scripts are limits and the size.
+    fn new(base: MBox, limits: bool, size: f64) -> Self {
+        Self { bw: base.w, basc: base.asc, bdesc: base.desc, out: base, limits, size }
     }
-    /// Place a superscript, subscript or big-operator limit and expand the aggregate width, ascent and descent.
+    /// Place a superscript, subscript or limit and expand the aggregate width, ascent and descent.
     fn add(&mut self, script: MBox, up: bool) {
-        let Self { out, bw, basc, bdesc, big, size } = self;
-        let y = if *big {
+        let Self { out, bw, basc, bdesc, limits, size } = self;
+        let y = if *limits {
             if up { -*basc - *size * 0.1 - script.desc } else { *bdesc + *size * 0.1 + script.asc }
         } else if up {
             -(*size * 0.42).max(*basc - script.asc * 0.6)
         } else {
             (*size * 0.2).max(*bdesc * 0.8)
         };
-        out.w = out.w.max(if *big { script.w } else { *bw + script.w + *size * 0.05 });
+        out.w = out.w.max(if *limits { script.w } else { *bw + script.w + *size * 0.05 });
         let (sa, sd) = (script.asc, script.desc);
-        let x = if *big { (*bw - script.w) / 2.0 } else { *bw + *size * 0.05 };
+        let x = if *limits { (*bw - script.w) / 2.0 } else { *bw + *size * 0.05 };
         out.els.extend(script.shifted(x, y));
         if up {
             out.asc = out.asc.max(-y + sa);
@@ -769,9 +801,9 @@ impl ScriptLayout {
             out.desc = out.desc.max(y + sd);
         }
     }
-    /// For big operators, recentre the operator over the widest limit.
+    /// Recentre a base with limits over the widest of them.
     fn finish(mut self) -> MBox {
-        if self.big {
+        if self.limits {
             let dx = (self.out.w - self.bw) / 2.0;
             let els = std::mem::take(&mut self.out.els);
             self.out.els = MBox { els, ..Default::default() }.shifted(dx, 0.0);
@@ -788,7 +820,7 @@ enum LayoutWork<'a> {
     FractionDenominator(MBox, f64),
     SqrtBody(Option<&'a Node>, f64),
     SqrtIndex(MBox, f64),
-    ScriptBase { sup: Option<&'a Node>, sub: Option<&'a Node>, big: bool, size: f64 },
+    ScriptBase { sup: Option<&'a Node>, sub: Option<&'a Node>, limits: bool, size: f64 },
     ScriptSup { state: ScriptLayout, sub: Option<&'a Node> },
     ScriptSub(ScriptLayout),
     Fence(&'a str, &'a str, f64),
@@ -861,8 +893,13 @@ fn layout(f: &Fonts, n: &Node, size: f64) -> MBox {
                     work.push(LayoutWork::SqrtBody(index.as_deref(), size));
                     work.push(LayoutWork::Visit(body, size));
                 }
-                Node::Scripts { base, sup, sub } => {
-                    work.push(LayoutWork::ScriptBase { sup: sup.as_deref(), sub: sub.as_deref(), big: matches!(&**base, Node::Big(_)), size });
+                Node::Scripts { base, sup, sub, place } => {
+                    let limits = match place {
+                        Placement::Auto => matches!(&**base, Node::Big(_)),
+                        Placement::Limits => true,
+                        Placement::Side => false,
+                    };
+                    work.push(LayoutWork::ScriptBase { sup: sup.as_deref(), sub: sub.as_deref(), limits, size });
                     work.push(LayoutWork::Visit(base, size));
                 }
                 Node::Big(op) => {
@@ -990,8 +1027,8 @@ fn layout(f: &Fonts, n: &Node, size: f64) -> MBox {
                 out.asc = out.asc.max(axis + size * 0.1 + ia);
                 value = out;
             }
-            LayoutWork::ScriptBase { sup, sub, big, size } => {
-                let state = ScriptLayout::new(std::mem::take(&mut value), big, size);
+            LayoutWork::ScriptBase { sup, sub, limits, size } => {
+                let state = ScriptLayout::new(std::mem::take(&mut value), limits, size);
                 if let Some(sup) = sup {
                     work.push(LayoutWork::ScriptSup { state, sub });
                     work.push(LayoutWork::Visit(sup, size * 0.7));

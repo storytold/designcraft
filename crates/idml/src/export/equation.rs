@@ -54,11 +54,15 @@ impl Ex<'_> {
             }
             None => self.warnings.push(format!("equation {}: its drawing can't be read, so only its MathML is written", asset.name)),
         }
-        let swatch = match source.swatch.as_ref().and_then(|s| self.swatch_ids.get(s)) {
+        with_props(el, vec![self.equation_swatch(source)])
+    }
+
+    /// The property that goes with [`Self::equation_attrs`].
+    pub(super) fn equation_swatch(&self, source: &EquationSource) -> El {
+        match source.swatch.as_ref().and_then(|s| self.swatch_ids.get(s)) {
             Some(id) => p("AppliedMathMLSwatch", "object", id.clone()),
             None => p("AppliedMathMLSwatch", "enumeration", "Nothing"),
-        };
-        with_props(el, vec![swatch])
+        }
     }
 
     /// Marks `el` as drawing the equation of `source`, and the package as of a version that has

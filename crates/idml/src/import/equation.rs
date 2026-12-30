@@ -21,6 +21,27 @@ const MAX_WARNINGS: usize = 20;
 /// this name, so a file has none.
 pub(super) const TAGGED_EQUATION: &str = "#equation";
 
+/// The equations of one story that can't be read as they are.
+#[derive(Default)]
+pub(super) struct EquationWarnings {
+    /// The first [`MAX_WARNINGS`].
+    named: Vec<String>,
+    count: usize,
+}
+
+impl EquationWarnings {
+    pub(super) fn into_lines(self) -> Vec<String> {
+        let more = unnamed(self.count);
+        self.named.into_iter().chain(more).collect()
+    }
+}
+
+/// The line for the equations of `count` that weren't named.
+fn unnamed(count: usize) -> Option<String> {
+    let more = count.saturating_sub(MAX_WARNINGS);
+    (more > 0).then(|| format!("{more} more equation(s) can't be read as they are"))
+}
+
 impl Importer<'_> {
     /// The drawing of `math`, a `MathObject`, spanning the frame `item`.
     // Out of line, as the item reader recurses (see `read_levels`).
@@ -43,7 +64,7 @@ impl Importer<'_> {
             }
         });
         let source = EquationSource { drawing_height: height, ..source };
-        let asset = self.equation_asset("equation.svg", data, Some(source));
+        let asset = self.equation_asset("equation.svg", data, source);
         item.content = Content::Graphic(equation_graphic(asset, size, (frame.x0, frame.y0)));
     }
 
@@ -93,13 +114,13 @@ impl Importer<'_> {
         }
     }
 
-    fn equation_asset(&mut self, name: &str, svg: Vec<u8>, equation: Option<EquationSource>) -> AssetId {
+    fn equation_asset(&mut self, name: &str, svg: Vec<u8>, equation: EquationSource) -> AssetId {
         let asset = Asset {
             id: AssetId(self.alloc()),
             name: name.into(),
             mime: "image/svg+xml".into(),
             data: AssetData::embedded(svg),
-            equation: equation.map(Box::new),
+            equation: Some(Box::new(equation)),
             ..Default::default()
         };
         self.asset_index.insert_asset(&mut self.assets, asset)
@@ -125,14 +146,11 @@ impl Importer<'_> {
             return false;
         }
         // The paragraph and character ranges around the text still set the equation's format, and a
-        // paragraph that ends inside the element still ends.
+        // paragraph that ends inside the element still ends, at the kind of break its own range sets.
         let mut element = craft_xml::El::new(TAGGED_EQUATION);
         element.children.push(craft_xml::Node::Text(mathml));
-        let mut with = vec![TextNode::Other(element)];
-        if ends_paragraph(&container.children) {
-            with.push(TextNode::Break);
-        }
-        let Some(nodes) = in_place_of_text(&container.children, &mut with) else { return false };
+        let Some(mut nodes) = in_place_of_text(&container.children, &mut vec![TextNode::Other(element)]) else { return false };
+        nodes.extend(final_break(&container.children));
         self.walk_story_nodes(&nodes, b, pf, pchars, cf, brk);
         true
     }
@@ -145,7 +163,8 @@ impl Importer<'_> {
         let Some(Ok(t)) = self.typeset_math.map(|typeset| typeset(mathml, size)) else {
             return b.push_literal(mathml, cf);
         };
-        let asset = self.equation_asset("math.svg", t.svg, None);
+        let source = EquationSource { mathml: mathml.to_string(), font_size: Some(size), ..Default::default() };
+        let asset = self.equation_asset("math.svg", t.svg, source);
         let Some(layer) = self.parent_layer.or_else(|| self.layers.first().map(|l| l.id)) else { return };
         let path: PathData = shapes::rectangle(Rect::new(0.0, 0.0, t.size.0, t.size.1));
         let mut item = Item::new(ItemId(self.alloc()), layer, Shape::Rectangle, path);
@@ -158,6 +177,10 @@ impl Importer<'_> {
 
     pub(super) fn warn_equation(&mut self, line: String) {
         self.equation_warnings += 1;
+        self.story_equations.count += 1;
+        if self.story_equations.count <= MAX_WARNINGS {
+            self.story_equations.named.push(line.clone());
+        }
         if self.equation_warnings <= MAX_WARNINGS {
             self.warnings.push(line);
         }
@@ -165,8 +188,7 @@ impl Importer<'_> {
 
     /// The equations [`Self::warn_equation`] did not name.
     pub(super) fn unnamed_equations(&self) -> Option<String> {
-        let more = self.equation_warnings.saturating_sub(MAX_WARNINGS);
-        (more > 0).then(|| format!("{more} more equation(s) can't be read as they are"))
+        unnamed(self.equation_warnings)
     }
 }
 
@@ -240,7 +262,11 @@ fn written_text(nodes: &[TextNode], out: &mut String) -> bool {
         TextNode::Paragraph(r) | TextNode::Character(r) => written_text(&r.children, out),
         TextNode::Container(c) if c.kind() == ContainerKind::XMLElement => written_text(&c.children, out),
         TextNode::Content(parts) => {
-            push_parts(parts, out) && out.len() <= MAX_TAGGED && (out.trim_start().is_empty() || out.trim_start().starts_with('<'))
+            let read = push_parts(parts, out);
+            // White space before the element goes now, so that the next text doesn't search it again.
+            let blank = out.len() - out.trim_start().len();
+            out.drain(..blank);
+            read && out.len() <= MAX_TAGGED && (out.is_empty() || out.starts_with('<'))
         }
         TextNode::Break => {
             out.push('\n');
@@ -299,18 +325,21 @@ fn add_children(nodes: &[TextNode], e: &mut craft_xml::El) -> bool {
     })
 }
 
-/// Whether the last of the text in `nodes` is the end of a paragraph.
-fn ends_paragraph(nodes: &[TextNode]) -> bool {
-    fn last(nodes: &[TextNode]) -> Option<bool> {
+/// The end of a paragraph that is the last of the text in `nodes`, inside the ranges that format it.
+fn final_break(nodes: &[TextNode]) -> Option<TextNode> {
+    /// `Some(None)`: the last of the text is no break.
+    fn last(nodes: &[TextNode]) -> Option<Option<TextNode>> {
+        let within = |r: &TextRange, end: TextNode| TextRange { values: r.values.clone(), children: vec![end] };
         nodes.iter().rev().find_map(|n| match n {
-            TextNode::Break => Some(true),
-            TextNode::Content(_) => Some(false),
-            TextNode::Paragraph(r) | TextNode::Character(r) => last(&r.children),
+            TextNode::Break => Some(Some(TextNode::Break)),
+            TextNode::Content(_) => Some(None),
+            TextNode::Paragraph(r) => last(&r.children).map(|end| end.map(|end| TextNode::Paragraph(within(r, end)))),
+            TextNode::Character(r) => last(&r.children).map(|end| end.map(|end| TextNode::Character(within(r, end)))),
             TextNode::Container(c) => last(&c.children),
             _ => None,
         })
     }
-    last(nodes) == Some(true)
+    last(nodes).flatten()
 }
 
 /// `with` where the first text of `nodes` is, inside the ranges that format that text; the rest of
@@ -327,4 +356,21 @@ fn in_place_of_text(nodes: &[TextNode], with: &mut Vec<TextNode>) -> Option<Vec<
         TextNode::Container(c) => in_place_of_text(&c.children, with),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// White space kept while it is read would be searched again for every fragment after it.
+    #[test]
+    fn white_space_before_the_element_is_not_gathered() {
+        let content = |s: &str| TextNode::Content(vec![ContentPart::Text(s.into())]);
+        let mut out = String::new();
+        assert!(written_text(&[content(" "), content("\t "), content("\n")], &mut out));
+        assert_eq!(out, "");
+        assert!(written_text(&[content(" <math>"), content(" "), content("</math>")], &mut out));
+        assert_eq!(out, "<math> </math>");
+        assert!(!written_text(&[content(" "), content("prose")], &mut String::new()));
+    }
 }

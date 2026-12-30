@@ -169,6 +169,12 @@ fn tagged_mathml_in_the_text_becomes_an_inline_equation() {
         let (item, asset) = &equations(d)[0];
         assert_eq!((item.alt_text.as_str(), item.name.as_str(), asset.name.as_str()), (latex, "Math", "math.svg"));
         assert_eq!(item.bounds().size(), designcraft_geom::Size::new(20.0, 10.0));
+        // Its MathML goes back out and in again.
+        let mathml = latex.strip_suffix(" at 14").unwrap();
+        assert_eq!((source(asset).mathml.as_str(), source(asset).font_size), (mathml, Some(14.0)));
+        let bytes = export_idml(d);
+        assert_eq!(exported(&bytes, "Stories/", "MathObject", "MathMLDescription").as_deref(), Some(mathml));
+        assert_eq!(source(&equations(&import_idml(&bytes).unwrap())[0].1), source(asset));
     }
 }
 
@@ -226,13 +232,14 @@ fn math_objects_round_trip_with_their_mathml_unchanged() {
 #[test]
 fn an_svg_marked_as_an_equation_round_trips() {
     let svg = format!(
-        r#"<SVG Self="sv" IsMathMLObject="true" MathMLDescription="{}" ItemTransform="1 0 0 1 5 -30"><Properties><Contents><![CDATA[{}]]></Contents><GraphicBounds Left="0" Top="0" Right="40" Bottom="30"/></Properties></SVG>"#,
+        r#"<SVG Self="sv" IsMathMLObject="true" MathMLDescription="{}" ItemTransform="1 0 0 1 5 -30"><Properties><AppliedMathMLSwatch type="object">Color/Black</AppliedMathMLSwatch><Contents><![CDATA[{}]]></Contents><GraphicBounds Left="0" Top="0" Right="40" Bottom="30"/></Properties></SVG>"#,
         escape(MATHML),
         base64_encode(DRAWING.as_bytes())
     );
     let d = import_idml(&package(&frame(&svg), "<Content>x</Content>")).unwrap();
     let found = equations(&d);
     assert!(source(&found[0].1).placed_svg);
+    assert_eq!(source(&found[0].1).swatch.as_deref(), Some("[Black]"));
     assert_eq!(source(&found[0].1).mathml, MATHML);
     let bytes = export_idml(&d);
     assert_eq!(exported(&bytes, "Spreads/", "SVG", "IsMathMLObject").as_deref(), Some("true"));
@@ -243,7 +250,8 @@ fn an_svg_marked_as_an_equation_round_trips() {
 /// written as a placed SVG, where it is, with its MathML.
 #[test]
 fn a_drawing_moved_inside_its_frame_is_written_as_an_svg() {
-    let mut d = import_idml(&package(&frame(&math_object(MATHML, &svg_json())), "<Content>x</Content>")).unwrap();
+    let object = math_object(MATHML, &svg_json()).replace(r#"type="enumeration">Nothing"#, r#"type="object">Color/Black"#);
+    let mut d = import_idml(&package(&frame(&object), "<Content>x</Content>")).unwrap();
     let id = equations(&d)[0].0.id;
     let Some(designcraft_doc::Content::Graphic(g)) = d.item_mut(id).map(|i| &mut i.content) else { panic!() };
     g.xf = designcraft_geom::Affine::translate((7.0, 0.0)) * g.xf;
@@ -252,7 +260,7 @@ fn a_drawing_moved_inside_its_frame_is_written_as_an_svg() {
     assert!(!zip_text(&bytes, "Spreads/").contains("MathObject"));
     let back = equations(&import_idml(&bytes).unwrap());
     assert_eq!(back[0].0.graphic().unwrap().xf, xf);
-    assert_eq!(source(&back[0].1).mathml, MATHML);
+    assert_eq!((source(&back[0].1).mathml.as_str(), source(&back[0].1).swatch.as_deref()), (MATHML, Some("[Black]")));
 }
 
 /// Tagged MathML can hold whole paragraphs: the breaks between its lines go, the one that ends
@@ -283,6 +291,40 @@ fn tagged_mathml_over_paragraphs_keeps_the_paragraph_it_ends() {
     assert_eq!(story.objects[0].item.alt_text, "<math>\n<mi>a</mi></math> at 30");
     let align = |i: usize| story.paras[i].para.align;
     assert!(align(0).is_some() && align(0) != align(1), "{:?}", story.paras);
+}
+
+/// The break after the MathML can be in a range of its own that sends what follows to the next frame.
+#[test]
+fn the_break_that_ends_tagged_mathml_keeps_its_kind() {
+    let range = |attrs: &str, inner: &str| format!("<CharacterStyleRange {attrs}>{inner}</CharacterStyleRange>");
+    let mathml = range(r#"PointSize="30""#, "<Content>&lt;math>&lt;/math></Content>");
+    let end = range(r#"ParagraphBreakType="NextFrame""#, "<Br/>");
+    let tagged = format!(r#"<XMLElement Self="x1" MarkupTag="XMLTag/math">{mathml}{end}</XMLElement><Content>after</Content>"#);
+    let text = story_text(&import(&package("", &tagged)).document);
+    let want = format!("{}{}\nafter", designcraft_doc::OBJECT_MARK, designcraft_doc::FRAME_BREAK);
+    assert!(text.contains(&want), "{text:?}");
+}
+
+/// What can't be converted is said about its own story too, also from a table cell, and there it is
+/// named however many equations other stories have.
+#[test]
+fn equation_warnings_belong_to_their_story() {
+    let tagged = r#"<XMLElement Self="x1" MarkupTag="XMLTag/math"><Content>&lt;math>&lt;menclose/>&lt;/math></Content></XMLElement>"#;
+    let cell = format!(
+        r#"<Table Self="tb" HeaderRowCount="0" FooterRowCount="0" BodyRowCount="1" ColumnCount="1"><Row Self="r0" Name="0"/><Column Self="c0" Name="0"/><Cell Self="ce" Name="0:0" RowSpan="1" ColumnSpan="1"><ParagraphStyleRange><CharacterStyleRange>{tagged}</CharacterStyleRange></ParagraphStyleRange></Cell></Table>"#
+    );
+    for story in [tagged, &cell] {
+        let imported = import(&package("", story));
+        let sid = imported.story_ids["s1"];
+        assert!(imported.story_warnings[&sid].iter().any(|w| w.contains("menclose")), "{:?}", imported.story_warnings);
+        assert!(imported.warnings.iter().any(|w| w.contains("menclose")), "{:?}", imported.warnings);
+    }
+    // Those on the page are no story's.
+    let boxed = frame(&math_object("<math><menclose/></math>", &svg_json()));
+    assert!(import(&package(&boxed, "<Content>x</Content>")).story_warnings.is_empty());
+    let imported = import(&package("", &tagged.repeat(200)));
+    let lines = imported.story_warnings[&imported.story_ids["s1"]].len();
+    assert!(lines > 1 && lines < 50, "{lines}");
 }
 
 /// A file full of equations that can't be read gets a few lines about them, not one each.

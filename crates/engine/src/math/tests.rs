@@ -11,7 +11,7 @@ fn recursive_layout_reference(f: &Fonts, n: &Node, size: f64) -> MBox {
         Node::Frac(a, b) => recursive_fraction_reference(f, a, b, size),
         Node::Sqrt(idx, a) => recursive_sqrt_reference(f, idx, a, size),
         Node::Big(op) => recursive_big_reference(f, op, size),
-        Node::Scripts { base, sup, sub } => recursive_scripts_reference(f, base, sup, sub, size),
+        Node::Scripts { base, sup, sub, .. } => recursive_scripts_reference(f, base, sup, sub, size),
         Node::Fenced(open, body, close) => recursive_fenced_reference(f, open, body, close, size),
         Node::Matrix(rows) => matrix_box(rows.iter().map(|r| r.iter().map(|c| recursive_layout_reference(f, c, size)).collect()).collect(), size),
     }
@@ -196,7 +196,7 @@ fn parses_the_common_constructs() {
     assert!(matches!(&v[0], Node::Frac(_, _)));
     let n = parse(r"\sum_{i=1}^{n} i^2 \le \alpha");
     let Node::Group(v) = &n else { panic!() };
-    assert!(matches!(&v[0], Node::Scripts { base, sup: Some(_), sub: Some(_) } if matches!(**base, Node::Big(_))));
+    assert!(matches!(&v[0], Node::Scripts { base, sup: Some(_), sub: Some(_), .. } if matches!(**base, Node::Big(_))));
     assert!(v.iter().any(|x| *x == Node::Sym("≤".into(), Class::Rel)));
     assert!(v.iter().any(|x| *x == Node::Sym("α".into(), Class::Ident)));
     let n = parse(r"\left( \frac{1}{2} \right) + \text{if } x");
@@ -285,7 +285,7 @@ fn shape(root: &Node) -> ([usize; 6], usize) {
                 counts[3] += 1;
                 work.push((body, depth + 1));
             }
-            Node::Scripts { base, sup, sub } => {
+            Node::Scripts { base, sup, sub, .. } => {
                 counts[4] += 1;
                 work.push((base, depth + 1));
                 if let Some(sup) = sup {
@@ -390,6 +390,7 @@ fn heap_continuations_preserve_small_grammar_and_script_precedence() {
             base: Box::new(sym("x")),
             sup: Some(Box::new(Node::Group(vec![sym("c")]))),
             sub: Some(Box::new(Node::Group(vec![sym("d")]))),
+            place: Placement::Auto,
         }])
     );
     assert_eq!(
@@ -442,7 +443,12 @@ fn mixed_chain(depth: usize) -> Node {
             0 => Node::Group(vec![node]),
             1 => Node::Frac(Box::new(node), Box::new(Node::Text("d".into()))),
             2 => Node::Sqrt(Some(Box::new(Node::Text("3".into()))), Box::new(node)),
-            3 => Node::Scripts { base: Box::new(node), sup: Some(Box::new(Node::Text("p".into()))), sub: Some(Box::new(Node::Text("q".into()))) },
+            3 => Node::Scripts {
+                base: Box::new(node),
+                sup: Some(Box::new(Node::Text("p".into()))),
+                sub: Some(Box::new(Node::Text("q".into()))),
+                place: Placement::Auto,
+            },
             _ => Node::Fenced("(".into(), Box::new(node), ")".into()),
         };
     }
@@ -458,8 +464,9 @@ fn deep_nodes_drop_when_replaced_or_owned_by_unwinding_continuations() {
         let old = Box::new(mixed_chain(50_000));
         let other = Box::new(Node::Text("other".into()));
         let (sup, sub) = if up { (Some(old), Some(other)) } else { (Some(other), Some(old)) };
-        let root = attach_script(Node::Scripts { base: Box::new(Node::Big("∑".into())), sup, sub }, Node::Text("new".into()), up);
-        let Node::Scripts { base, sup, sub } = &root else { panic!("script wrapper") };
+        let root =
+            attach_script(Node::Scripts { base: Box::new(Node::Big("∑".into())), sup, sub, place: Placement::Auto }, Node::Text("new".into()), up);
+        let Node::Scripts { base, sup, sub, .. } = &root else { panic!("script wrapper") };
         assert!(matches!(&**base, Node::Big(s) if s == "∑"));
         let (replaced, retained) = if up { (sup, sub) } else { (sub, sup) };
         assert!(matches!(replaced.as_deref(), Some(Node::Text(s)) if s == "new"));

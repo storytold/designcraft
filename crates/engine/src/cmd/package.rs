@@ -348,6 +348,11 @@ fn write_links(
         if a.is_icc_profile() {
             continue;
         }
+        // Only an embedded drawing keeps its equation ([`Asset::set_link`]), so an equation becomes
+        // a link only when it is asked for by name.
+        if a.equation().is_some() && only.is_none() {
+            continue;
+        }
         // A missing link has no bytes: an empty file under its name would read as present, so it
         // keeps its old (missing) path instead.
         // Bytes that can't be had are left like a missing link.

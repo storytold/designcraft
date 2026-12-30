@@ -477,7 +477,7 @@ impl<'a> Ex<'a> {
                 asset.name, self.embedded, self.embed_limit
             ));
         }
-        let mut props = Vec::new();
+        let mut props: Vec<El> = asset.equation().map(|source| self.equation_swatch(source)).into_iter().collect();
         if embed {
             self.embedded = self.embedded.saturating_add(data.len());
             let mut c = El::new("Contents");

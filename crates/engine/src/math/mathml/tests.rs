@@ -17,13 +17,14 @@ fn each_supported_element_maps_to_its_construct() {
         ("<msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup>", "x_{i}^{2}"),
         ("<msup><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mn>2</mn></msup>", "{a+b}^{2}"),
         ("<munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mi>i</mi>", r"\sum_{i=1}^{n}i"),
-        ("<munder><mi>lim</mi><mrow><mi>x</mi><mo>→</mo><mi>∞</mi></mrow></munder>", r"\lim_{x\to\infty}"),
+        ("<munder><mi>lim</mi><mrow><mi>x</mi><mo>→</mo><mi>∞</mi></mrow></munder>", r"\lim\limits_{x\to\infty}"),
         ("<mover><mo>∏</mo><mi>n</mi></mover>", r"\prod^{n}"),
+        ("<msubsup><mo>∫</mo><mn>0</mn><mn>1</mn></msubsup><mi>x</mi>", r"\int\nolimits_{0}^{1}x"),
         ("<mfenced><mi>a</mi><mi>b</mi></mfenced>", r"\left(a,b\right)"),
         ("<mfenced open='[' close='' separators=''><mi>a</mi><mi>b</mi></mfenced>", r"\left[ab\right."),
         (
             "<mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr><mtr><mtd><mn>0</mn></mtd><mtd/></mtr></mtable>",
-            r"\begin{matrix}a&b\\0&\end{matrix}",
+            r"\begin{matrix}a&b\\0&{}\end{matrix}",
         ),
         ("<mi>α</mi><mi>x</mi>", r"\alpha x"),
         ("<mi>sin</mi><mo>\u{2061}</mo><mi>x</mi>", r"\sin x"),
@@ -94,6 +95,48 @@ fn hostile_nesting_is_refused_without_overflowing() {
         (1..200).rev().find_map(|n| latex(&format!("{}<mi>x</mi>{}", "<msqrt><mfenced>".repeat(n), "</mfenced></msqrt>".repeat(n))).ok()).unwrap();
     let (svg, _) = crate::math::to_svg(&deepest, 12.0);
     assert!(String::from_utf8(svg).unwrap().contains(">x</text>"));
+}
+
+/// Zero in any spelling is no bar, which the typesetter can't leave out; a thin bar is still a bar.
+#[test]
+fn only_a_zero_thickness_takes_the_bar_away() {
+    let fraction = |t: &str| latex(&format!("<mfrac linethickness='{t}'><mi>n</mi><mi>k</mi></mfrac>"));
+    for zero in ["0", "0pt", " 0.0em", ".0", "0%"] {
+        assert!(fraction(zero).is_err(), "{zero}");
+    }
+    for bar in ["0.5pt", ".5", "01pt", "1", "thin", "medium"] {
+        assert_eq!(fraction(bar).as_deref(), Ok(r"\frac{n}{k}"), "{bar}");
+    }
+}
+
+/// An empty last row still takes its line.
+#[test]
+fn empty_table_rows_are_kept() {
+    let height = |rows: &str| {
+        let tex = latex(&format!("<mtable><mtr><mtd><mi>a</mi></mtd></mtr>{rows}</mtable>")).unwrap();
+        crate::math::to_svg(&tex, 12.0).1.1
+    };
+    for empty in ["<mtr><mtd/></mtr>", "<mtr/>", "<mtr><mtd><mrow/></mtd></mtr>"] {
+        assert_eq!(height(empty), height("<mtr><mtd><mi>b</mi></mtd></mtr>"), "{empty}");
+    }
+}
+
+/// Scripts (`msubsup`) go beside their base and limits (`munderover`) above and below it, whatever
+/// the base is; limits make it taller and no wider than the widest of them.
+#[test]
+fn scripts_and_limits_go_where_the_element_puts_them() {
+    for base in ["<mo>∫</mo>", "<mo>∑</mo>", "<mi>lim</mi>", "<mrow><mi>max</mi></mrow>"] {
+        let size = |element: &str| {
+            let tex = latex(&format!("<{element}>{base}<mn>0</mn><mn>1</mn></{element}>")).unwrap();
+            // Inside a fence too, whose content the parser reads one atom at a time.
+            let fenced = crate::math::to_svg(&format!(r"\left.{tex}\right."), 12.0).1;
+            let (w, h) = crate::math::to_svg(&tex, 12.0).1;
+            assert!((fenced.1 - h).abs() < 1e-6, "{tex}");
+            (w, h)
+        };
+        let (beside, stacked) = (size("msubsup"), size("munderover"));
+        assert!(beside.0 > stacked.0 && beside.1 < stacked.1, "{base}: {beside:?} {stacked:?}");
+    }
 }
 
 /// Every command the converter can write is one the typesetter knows: an unknown one would be

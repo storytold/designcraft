@@ -96,8 +96,8 @@ pub struct Imported {
     /// Paragraph style name → the lines of `warnings` its own definition gave (its bullet glyph
     /// could not be read), so a caller that takes only some styles reports only theirs.
     pub style_warnings: HashMap<String, Vec<String>>,
-    /// Story → the lines of `warnings` about that story alone (its tables set as text because it
-    /// runs on a path), so a caller that takes only some stories reports only theirs.
+    /// Story → the warnings about that story alone (its tables set as text because it runs on a
+    /// path, its equations that can't be read as they are), so a caller that takes only some stories reports only theirs.
     pub story_warnings: HashMap<StoryId, Vec<String>>,
 }
 
@@ -238,6 +238,8 @@ struct Importer<'r> {
     typeset_math: Option<TypesetMath<'r>>,
     /// Equations that could not be read as they are; the first few are named in `warnings`.
     equation_warnings: usize,
+    /// The same, for the document story being read.
+    story_equations: equation::EquationWarnings,
     /// (family, style, glyph id) → the character `glyph_char` found, or the warning why there is
     /// none, so a font's `cmap` is searched once and not for every paragraph.
     glyph_chars: HashMap<(String, String, u32), std::result::Result<char, String>>,
@@ -432,6 +434,7 @@ impl<'r> Importer<'r> {
             warnings: Vec::new(),
             off_quarter_rotations: 0,
             equation_warnings: 0,
+            story_equations: Default::default(),
             parent_ids: HashMap::new(),
             spreads: Vec::new(),
             page_index: HashMap::new(),

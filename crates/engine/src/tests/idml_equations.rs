@@ -27,6 +27,13 @@ fn math_frame(id: &str, x: f64, mathml: &str) -> String {
 }
 
 fn open(items: &str, text: &str) -> (Session, Value) {
+    let mut s = Session::new();
+    let idml = designcraft_idml::base64_encode(&package(items, text));
+    let result = s.execute("file.openIdml", &json!({"base64": idml, "name": "eq.idml"})).unwrap();
+    (s, result)
+}
+
+fn package(items: &str, text: &str) -> Vec<u8> {
     use std::io::Write;
     let designmap = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -43,10 +50,7 @@ fn open(items: &str, text: &str) -> (Session, Value) {
     w.write_all(b"application/vnd.adobe.indesign-idml-package").unwrap();
     w.start_file("designmap.xml", stored).unwrap();
     w.write_all(designmap.as_bytes()).unwrap();
-    let bytes = w.finish().unwrap().into_inner();
-    let mut s = Session::new();
-    let result = s.execute("file.openIdml", &json!({"base64": designcraft_idml::base64_encode(&bytes), "name": "eq.idml"})).unwrap();
-    (s, result)
+    w.finish().unwrap().into_inner()
 }
 
 /// The equations on the page, then those in the text.
@@ -143,4 +147,48 @@ fn tagged_mathml_in_a_story_becomes_an_inline_equation() {
     assert_eq!((item.name.as_str(), item.alt_text.as_str()), ("Math", r"\frac{a}{b}"));
     assert_eq!(item.graphic().unwrap().size, size);
     assert_eq!(d.assets[&item.graphic().unwrap().asset].data.load().unwrap().as_slice(), svg.as_slice());
+}
+
+fn tagged(mathml: &str) -> String {
+    format!(r#"<XMLElement Self="x1" MarkupTag="XMLTag/math"><Content>{}</Content></XMLElement>"#, escape(mathml))
+}
+
+/// Packaging links the placed files to copies; an equation stays embedded in both documents, as a
+/// link would lose its MathML.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_package_keeps_the_mathml_of_its_equations() {
+    let (mut s, _) = open(&math_frame("e1", 100.0, BOXED), &tagged(RATIO));
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("package");
+    let packed = s.execute("file.package", &json!({"dir": out, "idml": true, "pdf": false})).unwrap();
+    let mathml = |d: &designcraft_doc::Document| {
+        let mut all: Vec<String> = d.assets.values().filter_map(|a| a.equation().map(|e| e.mathml.clone())).collect();
+        all.sort();
+        all
+    };
+    let open_copy = |extension: &str| {
+        let files = packed["files"].as_array().unwrap();
+        let path = files.iter().filter_map(Value::as_str).find(|f| f.ends_with(extension)).unwrap();
+        let mut copy = Session::new();
+        copy.execute("file.open", &json!({"path": path})).unwrap();
+        mathml(&copy.doc().unwrap().doc)
+    };
+    let kept = mathml(&s.doc().unwrap().doc);
+    assert_eq!(kept.len(), 2);
+    assert_eq!(open_copy(".designcraft"), kept);
+    assert_eq!(open_copy(".idml"), kept);
+}
+
+/// Placing a page says which of its equations stayed text, whether the file's links are embedded
+/// or kept.
+#[test]
+fn placing_a_page_reports_the_equations_that_stay_text() {
+    let idml = designcraft_idml::base64_encode(&package("", &tagged(BOXED)));
+    for embed in [true, false] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let placed = s.execute("file.place", &json!({"base64": idml, "name": "eq.idml", "embed": embed})).unwrap();
+        assert!(placed["warnings"].to_string().contains("menclose"), "embed {embed}: {placed}");
+    }
 }
