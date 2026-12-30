@@ -22,7 +22,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table of Contents…",
             ["Layout"],
             None,
-            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents of the same scope made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins; a new Entire Book table with no `rect` takes that page's empty primary text frame instead), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}; an Entire Book table also returns tocs: [{story, entries}], passes, fresh, pendingSave (the TOC document must be saved) and history, and is refused, as book.refreshToc is, when the book file is missing, was changed by another session or can't be compared",
+            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents of the same scope made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins; a new Entire Book table with no `rect` takes that page's empty primary text frame instead), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}; an Entire Book table also returns tocs: [{story, entries}], passes, fresh, pendingSave (the TOC document must be saved) and history, and is refused, as book.refreshToc is, when the book file is missing, was changed by another session or can't be compared; warnings: [text] when headings and numbered table lines keep changing each other's numbers",
             has_doc,
             generate
         ),
@@ -31,7 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Update Table of Contents",
             ["Layout"],
             None,
-            "{allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder)} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization, which also returns passes, fresh, pendingSave and history, and is refused, as book.refreshToc is, when the book file is missing, was changed by another session or can't be compared) → {story, entries (of the first), tocs: [{story, entries}]}",
+            "{allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder)} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization, which also returns passes, fresh, pendingSave and history, and is refused, as book.refreshToc is, when the book file is missing, was changed by another session or can't be compared) → {story, entries (of the first), tocs: [{story, entries}], warnings?: [text], as toc.generate}",
             has_toc,
             update
         ),
@@ -464,11 +464,34 @@ fn ensure_styles(d: &mut Document, levels: u8, width: f64) {
 
 /// Rewrite the TOC story; returns the number of entries. `found` is the Book's headings of an
 /// Entire Book table, in Book order; `None` collects those of `d`.
-pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Option<Vec<Found>>) -> Result<usize> {
+pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Option<Vec<Found>>) -> Result<Written> {
     prepare(d, toc, width)?;
     match found {
-        Some(found) => write_table(d, toc, found),
-        None => Ok(write_together(d, &[toc])?.into_iter().sum()),
+        Some(found) => Ok(Written { entries: vec![write_table(d, toc, found)?], settled: true }),
+        None => write_together(d, &[toc]),
+    }
+}
+
+/// What `write_together` did.
+pub(super) struct Written {
+    /// The number of entries of each table.
+    entries: Vec<usize>,
+    /// Whether the headings stayed as listed after the last write.
+    settled: bool,
+}
+
+impl Written {
+    /// The number of entries of all the tables.
+    pub(super) fn total(&self) -> usize {
+        self.entries.iter().sum()
+    }
+}
+
+/// Say in `result` when the headings didn't stay as listed.
+fn report_unsettled(result: &mut Value, settled: bool) {
+    if !settled {
+        result["warnings"] =
+            json!(["The table of contents may not match its headings: their numbers and its numbered lines keep changing each other"]);
     }
 }
 
@@ -491,10 +514,10 @@ fn prepare(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<()> {
     Ok(())
 }
 
-/// Write `tables` with the headings of `d`; returns their numbers of entries. Numbered lines of a table
-/// count in a list shared with the headings: while one has them, before or after it is written, every
-/// table is written again until the headings stay as listed.
-fn write_together(d: &mut Document, tables: &[&Toc]) -> Result<Vec<usize>> {
+/// Write `tables` with the headings of `d`. Numbered lines of a table count in a list shared with the
+/// headings: while one has them, before or after it is written, every table is written again until the
+/// headings stay as listed.
+fn write_together(d: &mut Document, tables: &[&Toc]) -> Result<Written> {
     // Headings that go in and out of overset text with their numbers would never settle.
     const MAX_ROUNDS: usize = 5;
     // A new table isn't in `tocs` yet, and its own title is no heading.
@@ -506,8 +529,9 @@ fn write_together(d: &mut Document, tables: &[&Toc]) -> Result<Vec<usize>> {
     };
     let mut numbered = numbers_lines(d);
     let mut listed: Vec<Vec<Found>> = Vec::new();
+    let mut settled = false;
     for _ in 0..MAX_ROUNDS {
-        let mut settled = true;
+        settled = true;
         for (i, toc) in tables.iter().enumerate() {
             let found = collect(d, &toc.entries, &skip);
             if listed.get(i) == Some(&found) {
@@ -521,11 +545,12 @@ fn write_together(d: &mut Document, tables: &[&Toc]) -> Result<Vec<usize>> {
             }
         }
         numbered |= numbers_lines(d);
-        if settled || !numbered {
+        settled |= !numbered;
+        if settled {
             break;
         }
     }
-    Ok(listed.iter().map(Vec::len).collect())
+    Ok(Written { entries: listed.iter().map(Vec::len).collect(), settled })
 }
 
 /// Write the title and the entries of `found` into the story of `toc`; returns the number of entries.
@@ -680,14 +705,14 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         let mut local = Vec::new();
         for (toc, found) in tocs.iter().zip(found) {
             if found.is_some() {
-                entries.insert(toc.story, fill(d, toc, None, found)?);
+                entries.insert(toc.story, fill(d, toc, None, found)?.total());
             } else {
                 prepare(d, toc, None)?;
                 local.push(toc);
             }
         }
-        let counts = write_together(d, &local)?;
-        entries.extend(local.iter().map(|t| t.story).zip(counts));
+        let written = write_together(d, &local)?;
+        entries.extend(local.iter().map(|t| t.story).zip(written.entries));
         let done: Vec<_> = tocs.iter().map(|t| json!({"story": t.story.0, "entries": entries.get(&t.story)})).collect();
         let first = done.first().cloned().ok_or_else(|| bad("toc.update", "no table of contents"))?;
         refresh_bookmarks(d);
@@ -695,6 +720,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         if !skipped.is_empty() {
             result["skipped"] = Value::Array(skipped);
         }
+        report_unsettled(&mut result, written.settled);
         Ok(result)
     })
 }
@@ -882,14 +908,16 @@ fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Val
             title_style: settings.title_style.clone(),
             create_bookmarks,
         };
-        let n = if configure_only { 0 } else { fill(d, &toc, width, found)? };
+        let written = if configure_only { Written { entries: vec![0], settled: true } } else { fill(d, &toc, width, found)? };
         match target {
             Some(i) => d.tocs[i] = toc,
             None => d.tocs.push(toc),
         }
         one_book_toc(d, "toc.generate")?;
         refresh_bookmarks(d);
-        Ok(json!({"story": story.0, "entries": n}))
+        let mut result = json!({"story": story.0, "entries": written.total()});
+        report_unsettled(&mut result, written.settled);
+        Ok(result)
     })
 }
 
@@ -1004,6 +1032,10 @@ mod tests {
 
     /// A document whose headings, numbered in one list with the "Chapter" lines of any table, are on its last page.
     fn numbered_headings(headings: &[&str]) -> (Session, Value) {
+        numbered_headings_in([36.0, 36.0, 400.0, 500.0], headings)
+    }
+
+    fn numbered_headings_in(rect: [f64; 4], headings: &[&str]) -> (Session, Value) {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
         s.execute("list.define", &json!({"name": "Headings", "continueAcrossStories": true})).unwrap();
@@ -1011,7 +1043,7 @@ mod tests {
         s.execute("style.paragraph.create", &json!({"name": "Chapter", "para": numbered})).unwrap();
         s.execute("style.paragraph.create", &json!({"name": "Plain"})).unwrap();
         let text = headings.join("\n");
-        let made = s.execute("frame.create", &json!({"spread": 2, "rect": [36, 36, 400, 500], "content": "text", "text": text})).unwrap();
+        let made = s.execute("frame.create", &json!({"spread": 2, "rect": rect, "content": "text", "text": text})).unwrap();
         let story = made["story"].clone();
         s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": text.len()})).unwrap();
         s.execute("style.paragraph.apply", &json!({"name": "Chapter"})).unwrap();
@@ -1055,6 +1087,42 @@ mod tests {
             assert_eq!(lines_of(&s, 0)[1..], numbers, "{title_style}");
             let marks: Vec<_> = s.doc().unwrap().doc.bookmarks.iter().map(|b| b.name.clone()).collect();
             assert_eq!(marks, numbers, "{title_style}: the bookmarks agree with the table");
+        }
+    }
+
+    /// Two headings with Roman numbers in a frame of `width` and two lines: the first takes both of them
+    /// when its number is too wide, which leaves the second overset.
+    fn headings_in_two_lines(width: f64) -> Session {
+        let (mut s, _) = numbered_headings_in([36.0, 36.0, 36.0 + width, 136.0], &["Zebra", "Bee"]);
+        let numbers = json!({"numberExpression": "^#. ", "numberStyle": "upperRoman"});
+        s.execute("style.paragraph.edit", &json!({"name": "Chapter", "chars": {"size": 40}, "para": numbers})).unwrap();
+        s
+    }
+
+    /// The number that a title gives back leaves room for the second heading, which is then listed.
+    #[test]
+    fn a_heading_that_fits_once_the_numbers_settle_is_listed() {
+        let mut s = headings_in_two_lines(144.0);
+        for (title_style, expected) in [("Chapter", vec!["II. Zebra"]), ("Plain", vec!["I. Zebra", "II. Bee"])] {
+            let entries = json!([{"style": "Chapter", "level": 1}]);
+            let r = s.execute("toc.generate", &json!({"entries": entries, "title": "Contents", "titleStyle": title_style, "page": 1})).unwrap();
+            assert_eq!(
+                (lines_of(&s, 0)[1..].to_vec(), r.get("warnings")),
+                (expected.iter().map(ToString::to_string).collect(), None),
+                "{title_style}"
+            );
+        }
+    }
+
+    /// The table's own lines are numbered: with the second heading listed it no longer fits, without it it does.
+    #[test]
+    fn a_table_that_never_settles_says_so() {
+        let mut s = headings_in_two_lines(158.0);
+        let entries = json!([{"style": "Chapter", "level": 1, "entryStyle": "Chapter"}]);
+        let made = s.execute("toc.generate", &json!({"entries": entries, "title": "Contents", "titleStyle": "Plain", "page": 1})).unwrap();
+        let updated = s.execute("toc.update", &json!({})).unwrap();
+        for r in [made, updated] {
+            assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("may not match its headings")), "{r}");
         }
     }
 

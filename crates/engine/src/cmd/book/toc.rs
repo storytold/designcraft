@@ -294,9 +294,9 @@ impl Snapshot {
         let regenerated = worker.edit(|d, _| {
             let mut regenerated = HashMap::new();
             for other in &others {
-                regenerated.insert(other.story.0, super::super::toc::fill(d, other, None, None)?);
+                regenerated.insert(other.story.0, super::super::toc::fill(d, other, None, None)?.total());
             }
-            regenerated.insert(toc.story.0, super::super::toc::fill(d, &toc, None, Some(found))?);
+            regenerated.insert(toc.story.0, super::super::toc::fill(d, &toc, None, Some(found))?.total());
             if bookmarks {
                 super::super::toc::refresh_bookmarks(d);
             }
