@@ -92,6 +92,12 @@ pub fn sheet_spreads(doc: &Document, opts: &PdfOptions) -> Vec<usize> {
     sheets(doc, opts).map(|v| v.iter().map(|s| s.spread).collect()).unwrap_or_default()
 }
 
+/// Each output sheet's spread and actual bleed clip, in spread coordinates, in output order.
+/// Diagnostics use the same selection/spread/bleed planner as the writer.
+pub fn sheet_clips(doc: &Document, opts: &PdfOptions) -> Vec<(usize, Rect)> {
+    sheets(doc, opts).map(|sheets| sheets.into_iter().map(|s| (s.spread, s.bleed)).collect()).unwrap_or_default()
+}
+
 fn sheets(doc: &Document, opts: &PdfOptions) -> Result<Vec<Sheet>> {
     let count = doc.page_count();
     let pages: Vec<usize> = match &opts.pages {

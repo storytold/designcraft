@@ -8,6 +8,7 @@ use super::{CommandSpec, bad, cmd, has_doc, str_param};
 use crate::{EngineError, Result, Session};
 
 mod flatten;
+mod font_warnings;
 mod formats;
 mod hidden;
 pub use hidden::image_page;
@@ -19,6 +20,9 @@ mod pdf;
 mod presets;
 mod registry;
 mod settings;
+
+#[cfg(test)]
+mod font_warning_tests;
 
 #[cfg(test)]
 use flatten::{rasterize_effects, shadow_coverage};
