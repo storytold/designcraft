@@ -454,6 +454,71 @@ fn a_placed_graphics_spot_ink_is_listed_and_set_like_the_others() {
     assert!(said(&s.execute("file.printSummary", &job).unwrap()));
 }
 
+/// A page of 100 pt with a cyan area on layer Shown and one in the spot ink Varnish on layer Extra, which the file has off.
+fn layered_pdf() -> Vec<u8> {
+    let content = "/OC /a BDC 1 0 0 0 k 0 0 50 100 re f EMC /OC /b BDC /CS0 cs 1 scn 50 0 50 100 re f EMC";
+    let varnish = "[/Separation/Varnish/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]";
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R]/D<</OFF[6 0 R]>>>>>>".to_owned(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+        format!(
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Properties<</a 5 0 R/b 6 0 R>>/ColorSpace<</CS0{varnish}>>>>/Contents 4 0 R>>"
+        ),
+        format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
+        "<</Type/OCG/Name(Shown)>>".to_owned(),
+        "<</Type/OCG/Name(Extra)>>".to_owned(),
+    ];
+    let (mut out, mut table) = ("%PDF-1.5\n".to_owned(), "0000000000 65535 f\r\n".to_owned());
+    for (at, object) in objects.iter().enumerate() {
+        table.push_str(&format!("{:010} 00000 n\r\n", out.len()));
+        out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", at + 1));
+    }
+    let start = out.len();
+    out.push_str(&format!("xref\n0 {0}\n{table}trailer\n<</Size {0}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1));
+    out.into_bytes()
+}
+
+/// The ink list, the refusals and the warnings know the inks of the layers each placement shows, as the pages do.
+#[test]
+fn a_placed_pdfs_inks_are_those_of_the_layers_it_shows() {
+    let (file, chosen) = (json!({"useDefaults": true}), |hidden: Value| json!({"useDefaults": false, "hidden": hidden}));
+    for (first, second, prints) in [
+        (&file, None, false),
+        (&chosen(json!([])), None, true),
+        (&chosen(json!(["Extra"])), None, false),
+        (&chosen(json!(["Shown"])), None, true),
+        // The same file twice: one placement that shows the ink is enough.
+        (&file, Some(chosen(json!([]))), true),
+        (&chosen(json!([])), Some(file.clone()), true),
+    ] {
+        let case = format!("{first} {second:?}");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 100, "pages": 1, "facingPages": false})).unwrap();
+        for (x, choice) in std::iter::once(first).chain(second.as_ref()).enumerate() {
+            let place = json!({"base64": crate::cmd::base64_encode(&layered_pdf()), "name": "layers.pdf", "x": 100 * x, "y": 0});
+            let id = s.execute("file.place", &place).unwrap()["id"].clone();
+            let mut options = choice.clone();
+            options["ids"] = json!([id]);
+            s.execute("object.layerOptions", &options).unwrap();
+        }
+        let listed = s.execute("file.printInks", &json!({})).unwrap()["inks"].to_string().contains("Varnish");
+        assert_eq!(listed, prints, "{case}");
+        let off = |inks: &[&str]| -> Value { inks.iter().map(|ink| json!({"ink": ink, "print": false})).collect() };
+        let job = |inks: Value| json!({"colorMode": "separations", "plateResolution": 150, "duplex": "longEdge", "inks": inks});
+        let only_varnish = job(off(&["Cyan", "Magenta", "Yellow", "Black"]));
+        if prints {
+            assert_eq!(plates(&printed(&mut s, only_varnish.clone()).1, 0), ["Varnish"], "{case}");
+            for id in ["file.printLayout", "file.printSummary"] {
+                s.execute(id, &only_varnish).unwrap();
+            }
+        } else {
+            assert!(refused_by_all(&mut s, &only_varnish).iter().all(|why| why.contains("no page has ink")), "{case}");
+        }
+        let with_cyan = printed(&mut s, job(off(&["Magenta", "Yellow", "Black"]))).1;
+        assert_eq!(mentions(&with_cyan, "both sides of the paper"), prints, "{case}: {with_cyan}");
+    }
+}
+
 /// Every kind of picture page counts towards one limit over all jobs. The page that would pass it is named, nothing is
 /// sent, and a dry run stops there too where it makes the pages.
 #[test]

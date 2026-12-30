@@ -81,6 +81,7 @@ pub use export::{
     page_guide_lines, page_sheets, plan_booklet, print_color, sheet_spreads, sheets, shown_parent_items, write_booklet,
 };
 pub use marks::{mark_warnings, print_margins};
+pub use optional_content::placed_pdf_as_exported;
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
 pub use scope::{ExportScope, LayerSet, PrintedGuides};
