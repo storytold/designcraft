@@ -141,6 +141,10 @@ impl Importer<'_> {
         let Some(typeset) = self.typeset_math else { return false };
         let Some(mathml) = tagged_mathml(container) else { return false };
         if let Err(why) = typeset(&mathml, DEFAULT_SIZE) {
+            // An element inside that holds the MathML too is read next, and says so itself.
+            if holds_tagged_mathml(&container.children) {
+                return false;
+            }
             let who = container.self_id().unwrap_or("(unnamed)");
             self.warn_equation(format!("tagged MathML {who} stays text, not an equation: {}", short(&why)));
             return false;
@@ -236,6 +240,15 @@ fn tagged_mathml(container: &Container) -> Option<String> {
     let first = text.strip_prefix('<')?.split(|c: char| c.is_whitespace() || matches!(c, '>' | '/')).next()?;
     let last = text.strip_suffix('>')?.rsplit("</").next()?.trim_end();
     (local(first) == "math" && first == last).then(|| text.to_string())
+}
+
+/// Whether an element tagged inside `nodes` holds a `<math>` element of its own.
+fn holds_tagged_mathml(nodes: &[TextNode]) -> bool {
+    nodes.iter().any(|n| match n {
+        TextNode::Paragraph(r) | TextNode::Character(r) => holds_tagged_mathml(&r.children),
+        TextNode::Container(c) if c.kind() == ContainerKind::XMLElement => tagged_mathml(c).is_some() || holds_tagged_mathml(&c.children),
+        _ => false,
+    })
 }
 
 fn local(name: &str) -> &str {
@@ -343,19 +356,28 @@ fn final_break(nodes: &[TextNode]) -> Option<TextNode> {
 }
 
 /// `with` where the first text of `nodes` is, inside the ranges that format that text; the rest of
-/// `nodes` is left out.
+/// `nodes` is left out. White space before the equation counts only when there is no other text.
 fn in_place_of_text(nodes: &[TextNode], with: &mut Vec<TextNode>) -> Option<Vec<TextNode>> {
-    nodes.iter().find_map(|n| match n {
-        TextNode::Content(_) => Some(std::mem::take(with)),
-        TextNode::Paragraph(r) => {
-            Some(vec![TextNode::Paragraph(TextRange { values: r.values.clone(), children: in_place_of_text(&r.children, with)? })])
-        }
-        TextNode::Character(r) => {
-            Some(vec![TextNode::Character(TextRange { values: r.values.clone(), children: in_place_of_text(&r.children, with)? })])
-        }
-        TextNode::Container(c) => in_place_of_text(&c.children, with),
-        _ => None,
-    })
+    fn place(nodes: &[TextNode], with: &mut Vec<TextNode>, blank: bool) -> Option<Vec<TextNode>> {
+        nodes.iter().find_map(|n| match n {
+            TextNode::Content(parts) => (blank || !is_blank(parts)).then(|| std::mem::take(with)),
+            TextNode::Paragraph(r) => {
+                Some(vec![TextNode::Paragraph(TextRange { values: r.values.clone(), children: place(&r.children, with, blank)? })])
+            }
+            TextNode::Character(r) => {
+                Some(vec![TextNode::Character(TextRange { values: r.values.clone(), children: place(&r.children, with, blank)? })])
+            }
+            TextNode::Container(c) => place(&c.children, with, blank),
+            _ => None,
+        })
+    }
+    place(nodes, with, false).or_else(|| place(nodes, with, true))
+}
+
+/// Whether [`written_text`] reads nothing but white space in `parts`.
+fn is_blank(parts: &[ContentPart]) -> bool {
+    let mut text = String::new();
+    push_parts(parts, &mut text) && text.trim().is_empty()
 }
 
 #[cfg(test)]

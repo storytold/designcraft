@@ -2,7 +2,7 @@
 //! text insertion point (an anchored object) or as a frame. The LaTeX is kept as the object's
 //! alt text, so it can be edited and exports accessibly.
 
-use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape};
+use designcraft_doc::{Asset, AssetId, Content, EquationSource, Graphic, Item, ItemId, Shape};
 use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 
@@ -10,6 +10,18 @@ use super::{CommandSpec, bad, cmd, has_doc, str_param};
 use crate::{Result, Session};
 
 fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: designcraft_doc::LayerId, at: (f64, f64)) -> Item {
+    equation_item(d, latex, None, size, lid, at)
+}
+
+/// The item of an equation, with the MathML it was read from if it was.
+pub(super) fn equation_item(
+    d: &mut designcraft_doc::Document,
+    latex: &str,
+    source: Option<EquationSource>,
+    size: f64,
+    lid: designcraft_doc::LayerId,
+    at: (f64, f64),
+) -> Item {
     let (svg, (w, h)) = crate::math::to_svg(latex, size);
     let fresh = AssetId(d.alloc());
     let aid = d.add_asset(Asset {
@@ -17,6 +29,7 @@ fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: des
         name: "math.svg".into(),
         mime: "image/svg+xml".into(),
         data: designcraft_doc::AssetData::embedded(svg),
+        equation: source.map(Box::new),
         ..Default::default()
     });
     let id = ItemId(d.alloc());
@@ -53,7 +66,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Math Expression…",
             ["Type"],
             None,
-            "{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation",
+            "{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation where it is, on a page or in text, at its own size unless `size` is given",
             has_doc,
             insert
         ),
@@ -71,13 +84,19 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let lid = s.doc()?.active_layer;
     // Edit an existing expression in place.
     if let Some(id) = super::id_param(p, "id") {
+        let own = crate::math::equation(&s.doc()?.doc, id).filter(|_| p.get("size").is_none_or(Value::is_null));
+        let size = own.map_or(size, |(_, size)| size);
         return s.edit(|d, _| {
-            let old = d.item(id).ok_or_else(|| bad("math.insert", "no such object"))?;
+            let old = d.item(id).or_else(|| d.anchored_item(id)).ok_or_else(|| bad("math.insert", "no such object"))?;
             // The path and graphic live in the item's inner space, which `xf` maps to the spread:
             // build the new ones at the old inner corner and keep `xf`.
             let at = old.path.bounds().ok_or_else(|| bad("math.insert", "equation has no geometry"))?;
             let it = math_item(d, &latex, size, lid, (at.x0, at.y0));
-            let target = d.item_mut(id).ok_or_else(|| bad("math.insert", "no such object"))?;
+            let target = match d.find(id) {
+                Some(_) => d.item_mut(id),
+                None => d.anchored_item_mut(id),
+            }
+            .ok_or_else(|| bad("math.insert", "no such object"))?;
             target.path = it.path;
             target.content = it.content;
             target.alt_text = latex.clone();

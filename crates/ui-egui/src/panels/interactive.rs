@@ -970,9 +970,11 @@ mod framework {
 #[track_caller]
 fn ask_then_run(app: &mut DesignApp, purpose: &str, feature: &'static str, command: impl FnOnce(String) -> (&'static str, Value) + 'static) {
     let asked = app.ask_open(purpose, Bound::Document, move |app, path| {
+        let file = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().to_string());
         let (id, params) = command(path);
-        if let Err(e) = app.run(id, params) {
-            app.status_error(feature, e);
+        match app.run(id, params) {
+            Ok(result) => app.show_warnings("Import Warnings", &file, &result),
+            Err(e) => app.status_error(feature, e),
         }
         Ok(Value::Null)
     });

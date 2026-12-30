@@ -239,7 +239,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy Link(s) To…",
             [],
             None,
-            "{dir, assets?: [asset ids] (default: all)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}",
+            "{dir, assets?: [asset ids] (default: all but equations)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}. An equation read from a file loses its MathML when it becomes a link, so it is copied only when `assets` lists its id",
             has_doc,
             copy_links
         ),

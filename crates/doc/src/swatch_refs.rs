@@ -365,7 +365,8 @@ impl Document {
     /// styles, new-object defaults, page items (fills, strokes, gaps, effects on every level, column
     /// rules, the swatch an image is coloured with), text, kenten and ruby colours, rules, shading, borders
     /// and border gaps, tables (with stroke gaps, diagonal lines and cell images), footnotes,
-    /// gradient stops, endnotes and the footnote rule. The swatch itself is renamed by the caller.
+    /// gradient stops, endnotes, the footnote rule and the equations read from a file. The swatch
+    /// itself is renamed by the caller.
     pub fn rename_swatch_refs(&mut self, from: &str, to: &str) {
         if from == to {
             return;
@@ -428,6 +429,13 @@ impl Document {
                 for e in &mut story.endnotes {
                     Arc::make_mut(e).text.for_each_text_mut(&mut |st| n.story(st));
                 }
+            }
+        }
+        for asset in self.assets.values_mut() {
+            if asset.equation.as_ref().is_some_and(|e| e.swatch.as_deref() == Some(from))
+                && let Some(equation) = &mut Arc::make_mut(asset).equation
+            {
+                n.o(&mut equation.swatch);
             }
         }
     }

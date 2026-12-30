@@ -1149,9 +1149,9 @@ pub(crate) fn typeset_mathml(mathml: &str, size: f64) -> Result<designcraft_idml
 
 /// The LaTeX and point size of an equation, so it can be edited: one placed by `math.insert` (an
 /// SVG graphic named `math.svg` whose alt text is the LaTeX), or one read from a file as MathML
-/// inside the subset [`mathml`] converts. `None` for any other item.
+/// inside the subset [`mathml`] converts. It may be anchored in text. `None` for any other item.
 pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) -> Option<(String, f64)> {
-    let it = doc.item(id)?;
+    let it = doc.item(id).or_else(|| doc.anchored_item(id))?;
     let g = it.graphic()?;
     let asset = doc.assets.get(&g.asset)?;
     if let Some(source) = asset.equation() {

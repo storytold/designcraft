@@ -1261,7 +1261,7 @@ How to read an entry:
 **Import XML…** · menu: File
 
 ```text
-{path | text} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style) → {placed, unmatched}
+{path | text} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style; a MathML `<math>` element becomes an inline equation, or its text when it can't be converted) → {placed, unmatched, warnings: [the equations that stay text]}
 ```
 
 ### `file.info`
@@ -2431,7 +2431,7 @@ How to read an entry:
 **Copy Link(s) To…**
 
 ```text
-{dir, assets?: [asset ids] (default: all)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}
+{dir, assets?: [asset ids] (default: all but equations)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}. An equation read from a file loses its MathML when it becomes a link, so it is copied only when `assets` lists its id
 ```
 
 ### `links.embed`
@@ -2589,7 +2589,7 @@ How to read an entry:
 **Insert Math Expression…** · menu: Type
 
 ```text
-{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation
+{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation where it is, on a page or in text, at its own size unless `size` is given
 ```
 
 ### `math.svg`

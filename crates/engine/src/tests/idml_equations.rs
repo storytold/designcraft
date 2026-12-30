@@ -192,3 +192,101 @@ fn placing_a_page_reports_the_equations_that_stay_text() {
         assert!(placed["warnings"].to_string().contains("menclose"), "embed {embed}: {placed}");
     }
 }
+
+/// An equation in text is edited where it is, at its own size, and the old MathML goes.
+#[test]
+fn an_inline_equation_is_edited_in_place() {
+    // In the text itself, and inside a group anchored in it.
+    let grouped = format!(r#"<Group Self="g1" ItemTransform="1 0 0 1 0 0">{}</Group>"#, math_frame("e1", 0.0, RATIO));
+    for (inline, size) in [(tagged(RATIO), 20.0), (grouped, 18.0)] {
+        let (mut s, _) = open("", &format!("<Content>in </Content>{inline}<Content> text</Content>"));
+        let inline = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            d.anchored_items().into_iter().find(|(_, i)| i.graphic().is_some()).map(|(_, i)| i.clone()).unwrap()
+        };
+        let text = |s: &Session| s.doc().unwrap().doc.stories.values().map(|st| st.text.clone()).collect::<String>();
+        let (before, words) = (inline(&s), text(&s));
+        assert_eq!(crate::math::equation(&s.doc().unwrap().doc, before.id), Some((r"\frac{a}{b}".to_string(), size)));
+
+        let latex = r"\frac{a}{b+c}";
+        s.execute("math.insert", &json!({"id": before.id.0, "latex": latex})).unwrap();
+        let after = inline(&s);
+        assert_eq!((after.id, after.alt_text.as_str(), text(&s)), (before.id, latex, words));
+        let d = &s.doc().unwrap().doc;
+        let asset = &d.assets[&after.graphic().unwrap().asset];
+        assert_eq!(asset.data.load().unwrap().as_slice(), crate::math::to_svg(latex, size).0.as_slice());
+        assert_eq!(asset.equation(), None);
+        assert_eq!(after.graphic().unwrap().size, after.path.bounds().map(|b| (b.width(), b.height())).unwrap());
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(inline(&s), before);
+    }
+}
+
+/// A document whose story tagged `story` holds what `xml` has for it.
+fn import_xml(story: &str) -> (Session, Value) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Old", "caret": false})).unwrap();
+    s.execute("xml.tag", &json!({"tag": "story", "ids": [f["id"]]})).unwrap();
+    s.execute("text.select", &json!({"story": f["story"], "anchor": 0, "focus": 3})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Large", "chars": {"size": 30}})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Large"})).unwrap();
+    let xml = format!(r#"<Root xmlns:m="http://www.w3.org/1998/Math/MathML"><story>{story}</story></Root>"#);
+    let result = s.execute("file.importXml", &json!({"text": xml})).unwrap();
+    assert_eq!(result["placed"], 1);
+    (s, result)
+}
+
+fn story_of(s: &Session) -> designcraft_doc::Story {
+    s.doc().unwrap().doc.stories.values().find(|st| !st.is_empty()).map(|st| (**st).clone()).unwrap()
+}
+
+#[test]
+fn xml_import_reads_math_elements_as_inline_equations() {
+    let mark = designcraft_doc::OBJECT_MARK;
+    let other = r#"<math xmlns="http://www.w3.org/1998/Math/MathML"><msqrt><mi>x</mi></msqrt></math>"#;
+    let prefixed = "<m:math><m:msqrt><m:mi>x</m:mi></m:msqrt></m:math>";
+    for (xml, text, latex) in [
+        (format!("The ratio {RATIO} is positive, {other}."), format!("The ratio {mark} is positive, {mark}."), &[r"\frac{a}{b}", r"\sqrt{x}"][..]),
+        (format!("<p>Root {prefixed}</p>{RATIO}<p>end</p>"), format!("Root {mark}\n{mark}\nend"), &[r"\sqrt{x}", r"\frac{a}{b}"][..]),
+    ] {
+        let (mut s, result) = import_xml(&xml);
+        assert_eq!(result["warnings"], json!([]));
+        let story = story_of(&s);
+        assert_eq!(story.text, text);
+        let d = &s.doc().unwrap().doc;
+        let found: Vec<(String, f64)> = story.objects.iter().map(|o| crate::math::equation(d, o.item.id).unwrap()).collect();
+        let want: Vec<(String, f64)> = latex.iter().map(|l| ((*l).to_string(), 30.0)).collect();
+        assert_eq!(found, want, "each in its place, at the size of the text");
+        assert!(story.objects.iter().all(|o| o.item.name == "Math" && latex.contains(&o.item.alt_text.as_str())));
+        // Its MathML goes out with an IDML copy, and it opens for editing.
+        let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+        let back = designcraft_idml::import_idml(&designcraft_idml::base64_decode(&b64)).unwrap();
+        let mathml: Vec<&str> = back.assets.values().filter_map(|a| a.equation()).map(|e| e.mathml.as_str()).collect();
+        assert!(mathml.len() == 2 && mathml.iter().all(|m| crate::math::mathml::to_latex(m).is_ok()), "{mathml:?}");
+        let id = story.objects[0].item.id;
+        s.execute("math.insert", &json!({"id": id.0, "latex": "y"})).unwrap();
+        assert_eq!(story_of(&s).objects[0].item.alt_text, "y");
+    }
+}
+
+/// What can't be converted keeps its text, and the result says so, in a few lines however many.
+#[test]
+fn xml_import_keeps_the_text_of_math_it_cannot_convert() {
+    let (s, result) = import_xml(&format!("in {BOXED} text"));
+    assert_eq!(story_of(&s).text, "in a text");
+    assert!(result["warnings"].to_string().contains("menclose"), "{result}");
+
+    // An entity only a DTD defines would be missing from the equation.
+    let (s, result) = import_xml("<m:math><m:mo>&sum;</m:mo><m:mi>n</m:mi></m:math>");
+    assert!(story_of(&s).objects.is_empty());
+    assert!(result["warnings"].to_string().contains("sum"), "{result}");
+
+    // An element of that name in no namespace is the user's own tag.
+    let (s, result) = import_xml("<math>x + y</math>");
+    assert_eq!((story_of(&s).text.as_str(), &result["warnings"]), ("x + y", &json!([])));
+
+    let (_, result) = import_xml(&BOXED.repeat(200));
+    let lines = result["warnings"].as_array().unwrap().len();
+    assert!(lines > 1 && lines < 50, "{lines}");
+}

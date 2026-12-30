@@ -400,6 +400,25 @@ impl Document {
         anchored_scope_mut(self.story_mut(owner)?, id, 0)
     }
 
+    /// The item `id` anchored in text, or inside a group anchored there. The stories around it
+    /// count as changed.
+    pub fn anchored_item_mut(&mut self, id: ItemId) -> Option<&mut Item> {
+        fn within(it: &mut Item, id: ItemId) -> Option<&mut Item> {
+            if it.id == id {
+                return Some(it);
+            }
+            it.children_mut()?.iter_mut().find_map(|c| within(Arc::make_mut(c), id))
+        }
+        let holds = |it: &Item| {
+            let mut found = false;
+            it.walk(&mut |i| found |= i.id == id);
+            found
+        };
+        let top = self.anchored_items().into_iter().find_map(|(_, it)| holds(it).then_some(it.id))?;
+        let object = self.anchored_scope_mut(top)?.objects.iter_mut().find(|o| o.item.id == top)?;
+        within(&mut Arc::make_mut(object).item, id)
+    }
+
     /// The stories the anchored text frames in `st` show, and the stories shown by the frames
     /// anchored in those: what copied text takes along.
     pub fn anchored_stories(&self, st: &Story) -> BTreeMap<StoryId, Arc<Story>> {

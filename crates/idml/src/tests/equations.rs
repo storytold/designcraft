@@ -337,3 +337,39 @@ fn unreadable_equations_do_not_flood_the_warnings() {
     assert!(lines > 1 && lines < 50, "{lines}");
     assert!(imported.warnings.iter().any(|w| w.contains("more equation")));
 }
+
+/// White space the MathML doesn't start with says nothing of its size, wherever it stands.
+#[test]
+fn an_equation_takes_the_size_of_its_own_text() {
+    let range = |size: u32, text: &str| format!(r#"<CharacterStyleRange PointSize="{size}"><Content>{text}</Content></CharacterStyleRange>"#);
+    let mathml = "&lt;math>&lt;/math>";
+    for (before, after) in [(" \t", ""), ("\u{FEFF}", ""), ("", " ")] {
+        let ranges = format!("{}{}{}", range(8, before), range(30, mathml), range(8, after));
+        let d = import(&package("", &format!(r#"<XMLElement Self="x1" MarkupTag="XMLTag/math">{ranges}</XMLElement>"#))).document;
+        assert_eq!(source(&equations(&d)[0].1).font_size, Some(30.0), "{before:?} {after:?}");
+    }
+}
+
+/// An equation inside several tagged elements is refused once, and one beside another is no
+/// reason to refuse the element around both.
+#[test]
+fn a_wrapped_equation_is_refused_once() {
+    let tag = |id: &str, inner: &str| format!(r#"<XMLElement Self="{id}" MarkupTag="XMLTag/wrap">{inner}</XMLElement>"#);
+    let boxed = tag("x1", "<Content>&lt;math>&lt;menclose/>&lt;/math></Content>");
+    let imported = import(&package("", &tag("x3", &tag("x2", &boxed))));
+    let lines: Vec<&String> = imported.warnings.iter().filter(|w| w.contains("MathML")).collect();
+    assert!(matches!(lines.as_slice(), [line] if line.contains("x1")), "{lines:?}");
+    assert_eq!(story_text(&imported.document).matches("<math><menclose/></math>").count(), 1);
+}
+
+/// Renaming the swatch that colours an equation renames it in the file too.
+#[test]
+fn a_renamed_swatch_stays_the_equations() {
+    let object = math_object(MATHML, &svg_json()).replace(r#"type="enumeration">Nothing"#, r#"type="object">Color/Brand"#);
+    let mut d = import_idml(&package(&frame(&object), "<Content>x</Content>")).unwrap();
+    assert_eq!(source(&equations(&d)[0].1).swatch.as_deref(), Some("Brand"));
+    d.swatches.iter_mut().find(|w| w.name == "Brand").unwrap().name = "Sea".into();
+    d.rename_swatch_refs("Brand", "Sea");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(source(&equations(&back)[0].1).swatch.as_deref(), Some("Sea"));
+}
