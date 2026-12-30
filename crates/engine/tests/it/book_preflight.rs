@@ -149,6 +149,12 @@ fn a_document_is_checked_with_the_profile_asked_for_or_its_own() {
     assert_eq!([&plain["errors"], &kept["errors"]], [0, 0], "{r}");
     assert_eq!([&plain["profileDiffers"], &kept["profileDiffers"]], [false, true], "{r}");
     assert_eq!(kept["opensWith"]["name"], "Strict", "{r}");
+
+    // The working profile is the user's, not the copy of its name.
+    run(&mut s, "preflight.options", json!({"workingProfile": "Strict", "onOpen": "useWorking"}));
+    let r = run(&mut s, "book.preflight", json!({"documents": documents, "useEmbedded": true}));
+    let kept = &r["members"][1];
+    assert_eq!([&kept["profile"]["source"], &kept["errors"], &kept["profileDiffers"]], [&json!("user"), &json!(0), &json!(false)], "{r}");
 }
 
 #[test]

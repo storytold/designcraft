@@ -426,6 +426,23 @@ fn opening_a_document_does_not_change_what_it_keeps() {
     }
 }
 
+/// The working profile is the user's, whatever the document keeps under its name; a profile chosen
+/// for the document is the document's own first.
+#[test]
+fn the_working_profile_is_not_the_documents_copy() {
+    let mut s = new(json!({}));
+    profile(&mut s, "House", &json!({}));
+    run(&mut s, "preflight.options", json!({"workingProfile": "House", "onOpen": "useWorking"}));
+    run(&mut s, "preflight.embed", json!({"name": "House"}));
+    let source = |s: &mut Session| run(s, "preflight.profile", json!({}))["source"].clone();
+    reopen(&mut s);
+    assert_eq!(source(&mut s), "user");
+    run(&mut s, "preflight.setProfile", json!({"name": "House"}));
+    assert_eq!(source(&mut s), "document");
+    run(&mut s, "preflight.setProfile", json!({"name": null}));
+    assert_eq!(source(&mut s), "user");
+}
+
 /// Choosing a profile is no undo step and no unsaved change; a document that never had a choice
 /// made writes nothing about it.
 #[test]

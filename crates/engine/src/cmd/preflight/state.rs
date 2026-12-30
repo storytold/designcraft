@@ -239,18 +239,19 @@ fn locate(s: &Session, name: &str) -> Option<Resolved> {
 }
 
 /// The profile to check a document with: the one `chosen` for it, else the working profile.
-/// `own` are the profiles the document keeps, and `locate` finds a profile by name for it: its own
-/// copy, the user's, the built-in.
-fn choose(chosen: Option<String>, working: &str, own: &[PresetEntry], locate: impl Fn(&str) -> Option<Resolved>) -> Resolved {
+/// `own` are the profiles the document keeps, and `locate` finds a profile by name: among those it
+/// is given, the user's, the built-ins. The working profile is the user's or a built-in, whatever
+/// the document keeps under its name.
+fn choose(chosen: Option<String>, working: &str, own: &[PresetEntry], locate: impl Fn(&[PresetEntry], &str) -> Option<Resolved>) -> Resolved {
     let working = |missing| {
         let basic = || found((BASIC.to_owned(), Source::BuiltIn, PreflightProfile::default()));
-        Resolved { missing, ..locate(working).unwrap_or_else(basic) }
+        Resolved { missing, ..locate(&[], working).unwrap_or_else(basic) }
     };
     match chosen {
         None => working(None),
         Some(name) => match unreadable(own, &name) {
-            Some(e) => Resolved { unreadable: Some(e.name.clone()), ..locate(&name).unwrap_or_else(|| working(None)) },
-            None => locate(&name).unwrap_or_else(|| working(Some(name))),
+            Some(e) => Resolved { unreadable: Some(e.name.clone()), ..locate(own, &name).unwrap_or_else(|| working(None)) },
+            None => locate(own, &name).unwrap_or_else(|| working(Some(name))),
         },
     }
 }
@@ -260,14 +261,14 @@ fn choose(chosen: Option<String>, working: &str, own: &[PresetEntry], locate: im
 pub fn resolved(s: &Session) -> Resolved {
     match s.active() {
         Some(st) => in_window(s, st),
-        None => choose(None, &working_name(s), &[], |name| locate(s, name)),
+        None => choose(None, &working_name(s), &[], |own, name| presets::locate_for(s, own, name).map(found)),
     }
 }
 
 /// [`resolved`] for the open document `st`, active or not.
 pub(crate) fn in_window(s: &Session, st: &DocState) -> Resolved {
     let own = st.doc.presets.get(PreflightProfile::ID);
-    choose(st.preflight.chosen(&st.doc), &working_name(s), own, |name| presets::locate_for(s, own, name).map(found))
+    choose(st.preflight.chosen(&st.doc), &working_name(s), own, |own, name| presets::locate_for(s, own, name).map(found))
 }
 
 /// What a document keeps that decides which profile it opens with.
@@ -287,7 +288,7 @@ impl Kept {
     /// The profile the document would be checked with if it were opened now.
     pub(crate) fn resolved(&self, s: &Session) -> Resolved {
         let chosen = opening(&self.own, &self.stored, s.prefs.preflight.on_open);
-        choose(chosen, &working_name(s), &self.own, |name| presets::locate_for(s, &self.own, name).map(found))
+        choose(chosen, &working_name(s), &self.own, |own, name| presets::locate_for(s, own, name).map(found))
     }
 }
 
@@ -315,13 +316,13 @@ impl Profiles {
 
     /// The working profile, whatever a document keeps under its name.
     pub(crate) fn working(&self) -> Resolved {
-        choose(None, &self.working, &[], |name| presets::locate_among(&self.saved, &[], name).map(found))
+        choose(None, &self.working, &[], |own, name| presets::locate_among(&self.saved, own, name).map(found))
     }
 
     /// The profile a document that keeps `kept` opens with.
     pub(crate) fn opening(&self, kept: &Kept) -> Resolved {
         let chosen = opening(&kept.own, &kept.stored, self.on_open);
-        choose(chosen, &self.working, &kept.own, |name| presets::locate_among(&self.saved, &kept.own, name).map(found))
+        choose(chosen, &self.working, &kept.own, |own, name| presets::locate_among(&self.saved, own, name).map(found))
     }
 }
 
