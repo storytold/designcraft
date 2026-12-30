@@ -16,6 +16,7 @@ pub(super) fn draw_text_selection(
 ) {
     let cs = app.session.cache.get(doc, ts.story, None);
     let range = ts.range();
+    let side = app.session.active().and_then(|st| st.selection.text_variable_side());
     let tint = super::marks::TEXT_SELECTION;
     // Selected table cells: tint every selected cell.
     if let Some(sel) = cells.filter(|c| c.story == ts.story) {
@@ -36,7 +37,7 @@ pub(super) fn draw_text_selection(
         return;
     }
     if let Some(cell) = ts.cell {
-        draw_cell_selection(app, painter, xf, doc, layout, &cs, ts, cell);
+        draw_cell_selection(app, painter, xf, doc, layout, &cs, ts, cell, side);
         return;
     }
     forget_hidden_cell(painter.ctx());
@@ -98,7 +99,7 @@ pub(super) fn draw_text_selection(
         draw_inverse_highlight(app, painter, xf, doc, layout, ts.story, &runs);
     }
     if ts.is_caret()
-        && let Some((fi, x, bl, asc, desc)) = compose::caret_held(&cs, ts.focus, app.session.line_end_held(ts))
+        && let Some((fi, x, bl, asc, desc)) = compose::caret_with_affinity(&cs, ts.focus, side, app.session.line_end_held(ts))
         && let Some(ft) = cs.frames.get(fi)
         && let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame))
     {
@@ -107,7 +108,7 @@ pub(super) fn draw_text_selection(
         let on = |p: Point| compose::PathTextMap::new(it, ft).map_or(p, |map| map.to_path(p));
         let p0 = xf.to_screen(m * on(Point::new(x, bl - asc)));
         let p1 = xf.to_screen(m * on(Point::new(x, bl + desc)));
-        if caret::visible(painter.ctx(), ts) {
+        if caret::visible(painter.ctx(), ts, side) {
             painter.line_segment([p0, p1], Stroke::new(1.0, Color32::BLACK));
         }
     }
@@ -177,6 +178,7 @@ fn draw_cell_selection(
     cs: &compose::ComposedStory,
     ts: designcraft_doc::TextSel,
     cell: designcraft_doc::CellAddr,
+    side: Option<designcraft_doc::TextVariableSide>,
 ) {
     // Footnote text or a cell: its composed story, where it sits in the frame, and where its table sits in the frame
     // (a nested table's container cells place it; footnote carets come in frame space).
@@ -209,13 +211,14 @@ fn draw_cell_selection(
     // A cell's caret runs across its line, which turned text turns with it.
     if ts.is_caret()
         && let Some((top, bottom)) = match cell.footnote_id() {
-            Some(id) => compose::note_caret(cs, id, ts.focus).map(|(_, x, bl, asc, desc)| (Point::new(x, bl - asc), Point::new(x, bl + desc))),
-            None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(_, _, pc)| pc.caret_line(ts.focus)),
+            Some(id) => compose::note_caret_with_variable_side(cs, id, ts.focus, side)
+                .map(|(_, x, bl, asc, desc)| (Point::new(x, bl - asc), Point::new(x, bl + desc))),
+            None => compose::find_cell(cs, cell.table, cell.row, cell.col).map(|(_, _, pc)| pc.caret_line_with_variable_side(ts.focus, side)),
         }
     {
         let m = a * doc.text_xf(it) * container;
         let (p0, p1) = (xf.to_screen(m * top), xf.to_screen(m * bottom));
-        if caret::visible(painter.ctx(), ts) {
+        if caret::visible(painter.ctx(), ts, side) {
             painter.line_segment([p0, p1], Stroke::new(1.0, Color32::BLACK));
         }
     }

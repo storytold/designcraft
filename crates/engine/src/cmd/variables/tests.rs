@@ -118,6 +118,126 @@ fn running_heads() -> (Session, designcraft_doc::StoryId, designcraft_doc::Story
     (s, p1, p3)
 }
 
+#[test]
+fn deleting_a_variable_with_forward_delete_clears_its_visual_caret_side() {
+    use designcraft_doc::TextVariableSide;
+
+    let (mut s, p1, _) = running_heads();
+    s.execute("text.select", &json!({"story": p1.0, "anchor": 0, "focus": 0})).unwrap();
+    let selection = &mut s.doc_mut().unwrap().selection;
+    let caret = selection.text.unwrap();
+    selection.text_variable_caret = Some((caret, TextVariableSide::Before));
+    assert_eq!(selection.text_variable_side(), Some(TextVariableSide::Before));
+
+    s.execute("text.delete", &json!({"forward": true})).unwrap();
+
+    let state = s.doc().unwrap();
+    assert_eq!(state.selection.text, Some(caret));
+    assert_eq!(state.selection.text_variable_caret, None);
+    assert!(state.doc.story(p1).unwrap().text.starts_with('|'));
+}
+
+fn adjacent_variables() -> (Session, String) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    // Each value starts left-to-right and ends right-to-left, so the shared byte has two visual stops.
+    s.execute("variables.define", &json!({"name": "Tag", "type": "custom", "text": "xאב"})).unwrap();
+    let marker = var_char(s.doc().unwrap().doc.variable("Tag").unwrap()).unwrap();
+    (s, format!("{marker}{marker}"))
+}
+
+fn click_before_variables(s: &mut Session, frame: &Value) -> designcraft_doc::TextSel {
+    let d = &s.doc().unwrap().doc;
+    let item = d.item(designcraft_doc::ItemId(frame.as_u64().unwrap())).unwrap();
+    let cs = s.cache.get(d, item.text_frame().unwrap().story, None);
+    let line = &cs.frames[0].lines[0];
+    let glyph = line.glyphs.iter().find(|g| g.text_variable).unwrap();
+    let p = d.text_xf(item) * designcraft_geom::Point::new(glyph.x + glyph.adv * 0.1, line.baseline);
+    s.execute("text.placeCaret", &json!({"frame": frame, "point": [p.x, p.y]})).unwrap();
+    let sel = &s.doc().unwrap().selection;
+    assert_eq!(sel.text_variable_side(), Some(designcraft_doc::TextVariableSide::Before));
+    sel.text.unwrap()
+}
+
+// Shortening the prefix by one marker puts the original caret between the two variables.
+// Reusing the side picked before the first one would snap it to the start of the second.
+fn check_caret_between_variables(s: &Session, caret: designcraft_doc::TextSel, expected: &str) {
+    let st = s.doc().unwrap();
+    assert_eq!(st.doc.story(caret.story).unwrap().text, expected);
+    assert_eq!(st.selection.text, Some(caret));
+    let cs = s.cache.get(&st.doc, caret.story, None);
+    let x = |side| crate::compose::caret_with_variable_side(&cs, caret.focus, side).unwrap().1;
+    assert!((x(None) - x(Some(designcraft_doc::TextVariableSide::Before))).abs() > 0.01);
+    assert_eq!(x(st.selection.text_variable_side()), x(None));
+    assert_eq!(st.selection.text_variable_caret, None);
+}
+
+#[test]
+fn a_record_preview_clears_the_variable_side_when_the_marker_moves() {
+    let (mut s, markers) = adjacent_variables();
+    let text = format!("<<Name>>{markers}");
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 400, 140], "content": "text", "text": text})).unwrap();
+    let bytes = crate::cmd::base64_encode(b"Name\nAlice\n");
+    s.execute("data.source.select", &json!({"name": "people.csv", "bytes": bytes})).unwrap();
+    let caret = click_before_variables(&mut s, &f["id"]);
+
+    s.execute("data.preview", &json!({"record": 1})).unwrap();
+
+    check_caret_between_variables(&s, caret, &format!("Alice{markers}"));
+    s.execute("data.preview.stop", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.doc.story(caret.story).unwrap().text, text);
+    assert_eq!(st.selection.text, Some(caret));
+    assert_eq!(st.selection.text_variable_caret, None);
+}
+
+fn change_caption_source(gesture: bool) {
+    let (mut s, markers) = adjacent_variables();
+    let source = s.execute("frame.create", &json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].clone();
+    s.execute("object.altText", &json!({"ids": [source], "text": "Alice"})).unwrap();
+    let template = format!("{{altText}}{markers}");
+    let caption = s.execute("object.caption", &json!({"ids": [source], "text": template, "live": true})).unwrap();
+    let caret = click_before_variables(&mut s, &caption["ids"][0]);
+    let original = s.doc().unwrap().selection.clone();
+
+    let params = json!({"ids": [source], "text": "Al"});
+    if gesture {
+        // Cancelling an edit that removed the first marker restores its side too.
+        s.begin_interaction("Typing").unwrap();
+        s.preview("text.delete", json!({"forward": true})).unwrap();
+        assert_eq!(s.doc().unwrap().selection.text_variable_caret, None);
+        s.cancel_interaction();
+        assert_eq!(s.doc().unwrap().selection, original);
+
+        s.begin_interaction("Alt Text").unwrap();
+        s.preview("object.altText", params).unwrap();
+        // The caption text stays put until commit.
+        assert_eq!(s.doc().unwrap().selection.text_variable_side(), Some(designcraft_doc::TextVariableSide::Before));
+        s.commit_interaction().unwrap();
+    } else {
+        s.execute("object.altText", &params).unwrap();
+    }
+
+    let updated = format!("Al{markers}");
+    check_caret_between_variables(&s, caret, &updated);
+    s.execute("edit.undo", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.doc.story(caret.story).unwrap().text, format!("Alice{markers}"));
+    assert_eq!(st.selection, original);
+    s.execute("edit.redo", &json!({})).unwrap();
+    check_caret_between_variables(&s, caret, &updated);
+}
+
+#[test]
+fn a_live_caption_clears_the_variable_side_when_the_marker_moves() {
+    change_caption_source(false);
+}
+
+#[test]
+fn committing_a_caption_change_clears_the_variable_side_when_the_marker_moves() {
+    change_caption_source(true);
+}
+
 /// Convert Variable to Text turns the selected instance into the value it shows on its own
 /// page (Epsilon on page 3, not page 1's Alpha); the other instance and the variable stay.
 #[test]

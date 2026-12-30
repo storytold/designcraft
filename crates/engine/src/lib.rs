@@ -561,6 +561,23 @@ impl DocState {
         }
     }
 
+    /// After an edit, a record preview or a live caption refresh, the same byte offset
+    /// can sit beside a different variable. Keep the visual side only while it still applies.
+    fn replace_edited_document(&mut self, doc: Document) {
+        let sel = &mut self.selection;
+        // A variable may read text or formatting from a story other than the caret's.
+        if let Some((caret, _)) = sel.text_variable_caret
+            && (sel.text != Some(caret)
+                || doc.stories != self.doc.stories
+                || doc.text_variables != self.doc.text_variables
+                || self.doc.text_story(caret.story, caret.cell).map(|story| &story.text)
+                    != doc.text_story(caret.story, caret.cell).map(|story| &story.text))
+        {
+            sel.text_variable_caret = None;
+        }
+        self.doc = Arc::new(doc);
+    }
+
     /// The document changed: it gets a revision no document state had before. A cancelled
     /// gesture puts back the revision it began at, so the numbers its previews used are never
     /// handed out again (a cache entry for one would show the cancelled preview).
@@ -1693,7 +1710,7 @@ impl Session {
             let mut d = (*st.doc).clone();
             if cmd::captions::refresh_live(&mut d) {
                 cmd::captions::clamp_text_selection(&d, &mut st.selection);
-                st.doc = Arc::new(d);
+                st.replace_edited_document(d);
                 // A new document state: a recovery checkpoint of the old caption is out of date.
                 st.bump_revision();
             }
@@ -1998,8 +2015,8 @@ impl Session {
             doc.sync_endnote_story();
         }
         let prev_doc = st.doc.clone();
-        st.doc = Arc::new(doc);
         st.selection = sel;
+        st.replace_edited_document(doc);
         if st.interaction.is_none() {
             st.remap_pasteboards(&prev_doc);
             if !defer_shrink {

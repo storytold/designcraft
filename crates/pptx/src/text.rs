@@ -266,6 +266,12 @@ pub(crate) fn segments(ex: &mut Exporter, cs: &ComposedStory, ft: &FrameText, st
 /// The text for glyph `g`: the story's characters, or what the glyph shows when the composer
 /// inserted or changed it (page numbers, list labels, hyphens, case changes).
 fn glyph_text(ex: &mut Exporter, g: &PlacedGlyph, story: &str, prev_src: &mut Option<usize>) -> Option<String> {
+    if g.text_variable {
+        // A variable shares one source offset across clusters. Only the first glyph of each
+        // cluster carries its logical text, even when the drawn bracket is mirrored.
+        *prev_src = None;
+        return g.generated_text.as_deref().filter(|t| !t.is_empty()).map(str::to_owned);
+    }
     let src = story.get(g.byte..g.byte.saturating_add(g.len)).filter(|t| !t.is_empty() && !t.chars().any(is_marker));
     let face = g.face.get();
     if let Some(t) = src {

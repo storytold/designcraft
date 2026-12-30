@@ -73,6 +73,26 @@ fn key_of(styles: &[RunStyle], g: &PlacedGlyph) -> Option<Key> {
     is_warichu(styles, g).then(|| key(styles, g)).flatten()
 }
 
+/// The placed note under x, if it includes a variable. As in placement, zero-length
+/// continuations do not start a row or extend its width.
+pub(super) fn variable_note_at<'a>(styles: &[RunStyle], glyphs: &'a [&'a PlacedGlyph], x: f64, include_end: bool) -> Option<&'a [&'a PlacedGlyph]> {
+    let same_note = |a: &&PlacedGlyph, b: &&PlacedGlyph| key_of(styles, a).is_some_and(|key| key_of(styles, b) == Some(key));
+    glyphs.chunk_by(same_note).rfind(|note| {
+        if note.len() < 2 || !note.iter().any(|g| g.text_variable) || note.iter().any(|g| g.rtl || g.tcy.is_some()) {
+            return false;
+        }
+        // A raised mark can have its own baseline even when the break minimums keep a single row.
+        let Some(s) = style(styles, note[0]) else { return false };
+        if line_count(note.len(), s.warichu_lines as usize, s.warichu_chars_before as usize, s.warichu_chars_after as usize) <= 1 {
+            return false;
+        }
+        // Include justified gaps. Only a vertical move can project a variable's trailing
+        // caret back onto the right edge. A click there belongs to the following letter.
+        let (x0, x1) = note.iter().map(|g| crate::x_span(g)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (u, v)| (a.min(u), b.max(v)));
+        x >= x0 - 0.01 && (x < x1 - 0.01 || include_end && x <= x1 + 0.01)
+    })
+}
+
 /// How many small lines `len` glyphs can fill. The first line keeps at least `before` glyphs and
 /// the last at least `after`; every other line keeps one. Fewer lines than `want` when the run is
 /// too short for that break.

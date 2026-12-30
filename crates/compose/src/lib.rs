@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex};
 
 use designcraft_doc::{
     Align, Content, Document, FirstBaseline, GridAlign, Item, ItemId, ListAlign, ListCounter, ParaProps, SpanColumns, StartParagraph, Story, StoryId,
-    TabAlign, TextFrameOptions, VerticalJustification, WrapMode, WrapSide, story,
+    TabAlign, TextFrameOptions, TextVariableSide, VerticalJustification, WrapMode, WrapSide, story,
 };
 use designcraft_fonts::{FontDb, ScopedFonts, joins_next, joins_prev};
 use designcraft_geom::{Affine, Point, Rect};
@@ -52,7 +52,7 @@ use unicode_script::UnicodeScript;
 use crate::breaker::{Break, Spacing};
 pub use crate::cache::{Cache, ShownOn};
 use crate::notes::{NoteColumn, Notes};
-pub use crate::notes::{find_note, hit_note, hit_note_with, note_caret};
+pub use crate::notes::{find_note, hit_note, hit_note_with, note_caret, note_caret_with_variable_side};
 pub use crate::outline::FrameOutline;
 use crate::parabox::ParaBox;
 pub use crate::placed::Placement;
@@ -162,6 +162,8 @@ pub struct PlacedGlyph {
     pub len: usize,
     /// Text of a generated glyph (see [`shape::Glyph::generated_text`]).
     pub generated_text: Option<Box<str>>,
+    /// Part of a text variable's value. All its glyphs share one editable source marker.
+    pub text_variable: bool,
     /// Control characters (tabs, breaks, markers' carriers) are not drawn.
     pub visible: bool,
     /// Stays upright in vertical frames (CJK ideographs, kana, hangul, full-width forms).
@@ -183,6 +185,10 @@ pub struct PlacedGlyph {
 }
 
 impl PlacedGlyph {
+    fn represents_source_text(&self) -> bool {
+        self.len > 0 || self.text_variable
+    }
+
     /// Whether an underline or a strikethrough runs across this glyph.
     ///
     /// A tab is not drawn, but it is a character with an advance, and the rule runs across its
@@ -7423,6 +7429,7 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
                 byte: tab.byte,
                 len: 0,
                 generated_text: None,
+                text_variable: false,
                 visible: true,
                 upright: false,
                 tcy: None,
@@ -7585,6 +7592,7 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         byte: g.byte,
         len: g.len,
         generated_text: g.generated_text.clone(),
+        text_variable: designcraft_doc::vars::var_index(g.ch).is_some() && !g.list_label,
         visible,
         list_label: g.list_label,
         hidden_text: g.hidden_text,
@@ -8938,6 +8946,44 @@ fn x_span(g: &PlacedGlyph) -> (f64, f64) {
     (g.x.min(g.x + g.adv), g.x.max(g.x + g.adv))
 }
 
+fn variable_glyphs(l: &Line, byte: usize) -> impl Iterator<Item = &PlacedGlyph> {
+    l.glyphs.iter().filter(move |g| g.text_variable && g.byte == byte)
+}
+
+/// The editable span of a glyph, or of the whole value if the glyph is in a text variable.
+fn editable_span(l: &Line, g: &PlacedGlyph) -> (f64, f64) {
+    let span = x_span(g);
+    if !g.text_variable {
+        return span;
+    }
+    variable_glyphs(l, g.byte).map(x_span).fold(span, |(left, right), (a, b)| (left.min(a), right.max(b)))
+}
+
+/// A variable's source marker has one boundary on each end of its logical text.
+/// On a mixed-direction value those can lie on different bidi runs.
+/// The line stores glyphs in logical order even when their x coordinates run in another order.
+fn variable_caret_x(l: &Line, first: &PlacedGlyph, after: bool) -> f64 {
+    let mut boundary = first;
+    let mut advance = first.adv;
+    for g in variable_glyphs(l, first.byte).skip(1) {
+        if g.generated_text.as_deref().is_some_and(|text| !text.is_empty()) {
+            if !after {
+                break;
+            }
+            boundary = g;
+            advance = g.adv;
+        } else {
+            // A mark can carry the cluster text before its base. At either end of the
+            // variable, anchor the caret to the base so it ignores the mark's offset.
+            if boundary.face.glyph_is_mark(boundary.gid) && !g.face.glyph_is_mark(g.gid) {
+                boundary = g;
+            }
+            advance += g.adv;
+        }
+    }
+    if boundary.rtl != after { boundary.x + advance } else { boundary.x }
+}
+
 fn x_ranges_overlap(a: &PlacedGlyph, b: &PlacedGlyph) -> bool {
     let (a0, a1) = x_span(a);
     let (b0, b1) = x_span(b);
@@ -8996,8 +9042,9 @@ fn selected_cluster_glyphs(l: &Line, s: usize, e: usize) -> impl Iterator<Item =
 /// Highlight rectangles for bytes `s..e` on `l`. `past_end` extends the line-end caret when the
 /// selection continues onto the next line. Stacked rows (warichu) each get their own band.
 pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Point; 4]> {
-    let selected: Vec<&PlacedGlyph> = l.glyphs.iter().filter(|g| g.len > 0 && g.byte >= s && g.byte < e).collect();
-    let stacked = selected.iter().any(|g| on_stacked_row(&selected, g));
+    let selected: Vec<&PlacedGlyph> = l.glyphs.iter().filter(|g| g.represents_source_text() && g.byte >= s && g.byte < e).collect();
+    let rows: Vec<_> = selected.iter().copied().filter(|g| g.len > 0).collect();
+    let stacked = rows.iter().any(|g| on_stacked_row(&rows, g));
     if stacked {
         let mut items: Vec<(f64, f64, f64, f64, f64)> = selected
             .iter()
@@ -9045,7 +9092,8 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
             .filter(|(i, g)| !chosen.contains(i) && g.visible && g.adv > 0.0 && g.byte < l.range.end)
             .map(|(_, g)| g.x + g.adv / 2.0)
             .collect();
-        let mut spans: Vec<(f64, f64)> = chosen.iter().filter_map(|i| l.glyphs.get(*i)).map(|g| (g.x, g.x + g.adv)).collect();
+        let mut spans: Vec<(f64, f64)> =
+            chosen.iter().filter_map(|i| l.glyphs.get(*i)).map(|g| if g.text_variable { x_span(g) } else { (g.x, g.x + g.adv) }).collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut merged: Vec<(f64, f64)> = Vec::new();
         for (a, b) in spans {
@@ -9064,35 +9112,76 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
 /// Caret geometry for story byte `pos`: (frame index, x, baseline, ascent, descent).
 /// A stacked warichu row reports that row's baseline and em, not the parent line's.
 pub fn caret(cs: &ComposedStory, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
-    caret_held(cs, pos, false)
+    caret_with_affinity(cs, pos, None, false)
 }
 
-/// [`caret`], except that with `held` a caret at a soft line break stays on the line that ends
-/// there instead of moving to the start of the next one (End put it there).
+/// Caret geometry when End has left the caret on the line ending at a soft wrap.
 pub fn caret_held(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, f64, f64, f64, f64)> {
-    let held_line = held
-        .then(|| {
-            cs.frames
-                .iter()
-                .enumerate()
-                .find_map(|(fi, ft)| ft.lines.iter().find(|l| l.range.end == pos && l.range.start < pos && !l.last_in_para).map(|l| (fi, l)))
-        })
-        .flatten();
-    let (fi, l) = held_line.or_else(|| caret_line(cs, pos))?;
+    caret_with_affinity(cs, pos, None, held)
+}
+
+/// Caret geometry with the visual side selected at a text-variable boundary.
+pub fn caret_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>) -> Option<(usize, f64, f64, f64, f64)> {
+    caret_with_affinity(cs, pos, side, false)
+}
+
+/// Caret geometry honoring both affinities. A current End action takes precedence over an old
+/// text-variable side only when it actually selects a line ending at this soft wrap.
+pub fn caret_with_affinity(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>, held: bool) -> Option<(usize, f64, f64, f64, f64)> {
+    let held_line = soft_wrap_held_line(cs, pos, held);
+    let variable = side.filter(|_| held_line.is_none()).and_then(|side| variable_caret_anchor(cs, pos, side));
+    let (fi, l) = held_line.or_else(|| variable.map(|(fi, l, _)| (fi, l))).or_else(|| caret_line(cs, pos))?;
+    let x = variable.map_or_else(|| caret_x(l, pos), |(_, _, g)| variable_caret_x(l, g, side == Some(TextVariableSide::After)));
     // In the drop cap the caret is as tall as it.
     if let Some(dc) = l.drop_cap
-        && pos < dc.end
+        && variable.map_or(pos, |(_, _, g)| g.byte) < dc.end
     {
-        return Some((fi, caret_x(l, pos), dc.baseline, dc.baseline - dc.rect.y0, l.descent));
+        return Some((fi, x, dc.baseline, dc.baseline - dc.rect.y0, l.descent));
     }
-    let x = caret_x(l, pos);
     let glyphs = line_glyphs(l);
-    let metrics = caret_anchor(l, pos).filter(|g| on_stacked_row(&glyphs, g)).map(|g| {
+    let anchor = variable.map(|(_, _, g)| g).or_else(|| caret_anchor(l, pos));
+    let metrics = anchor.filter(|g| on_stacked_row(&glyphs, g)).map(|g| {
         let (asc, desc) = glyph_extents(g);
         (l.baseline + g.y, asc, desc)
     });
     let (bl, asc, desc) = metrics.unwrap_or((l.baseline, l.ascent, l.descent));
     Some((fi, x, bl, asc, desc))
+}
+
+fn soft_wrap_held_line(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, &Line)> {
+    held.then(|| {
+        cs.frames
+            .iter()
+            .enumerate()
+            .find_map(|(fi, ft)| ft.lines.iter().find(|l| l.range.end == pos && l.range.start < pos && !l.last_in_para).map(|l| (fi, l)))
+    })
+    .flatten()
+}
+
+/// The frame and line of a caret, honoring a held soft wrap or a text-variable side.
+pub fn caret_line_with_affinity(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>, held: bool) -> Option<(usize, &Line)> {
+    soft_wrap_held_line(cs, pos, held).or_else(|| caret_line_with_variable_side(cs, pos, side))
+}
+
+fn variable_caret_anchor(cs: &ComposedStory, pos: usize, side: TextVariableSide) -> Option<(usize, &Line, &PlacedGlyph)> {
+    cs.frames.iter().enumerate().find_map(|(fi, frame)| {
+        frame.lines.iter().filter(|l| (l.range.start..=l.range.end).contains(&pos)).find_map(|l| {
+            let g = l.glyphs.iter().find(|g| {
+                g.text_variable
+                    && g.len > 0
+                    && match side {
+                        TextVariableSide::Before => g.byte == pos,
+                        TextVariableSide::After => g.byte + g.len == pos,
+                    }
+            })?;
+            Some((fi, l, g))
+        })
+    })
+}
+
+/// The frame and line of a caret, accounting for the side picked at a text-variable boundary.
+pub fn caret_line_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>) -> Option<(usize, &Line)> {
+    side.and_then(|side| variable_caret_anchor(cs, pos, side)).map(|(fi, l, _)| (fi, l)).or_else(|| caret_line(cs, pos))
 }
 
 /// The line the caret at `pos` is drawn on (and its frame index).
@@ -9120,8 +9209,12 @@ fn caret_line(cs: &ComposedStory, pos: usize) -> Option<(usize, &Line)> {
 
 /// The caret's x on line `l` for story byte `pos` (bidi-aware).
 pub fn caret_x(l: &Line, pos: usize) -> f64 {
-    for (i, g) in l.glyphs.iter().enumerate() {
-        if g.len > 0 && pos >= g.byte && pos < g.byte + g.len {
+    for (i, g) in l.glyphs.iter().enumerate().filter(|(_, g)| g.len > 0) {
+        let end = g.byte + g.len;
+        if g.text_variable && (g.byte..=end).contains(&pos) {
+            return variable_caret_x(l, g, pos == end);
+        }
+        if pos >= g.byte && pos < end {
             // Inside a multi-char cluster (ligature): interpolate.
             let t = (pos - g.byte) as f64 / g.len as f64;
             return if g.rtl {
@@ -9131,7 +9224,7 @@ pub fn caret_x(l: &Line, pos: usize) -> f64 {
                 g.x + g.adv * t
             };
         }
-        if g.len > 0 && g.byte >= pos {
+        if g.byte >= pos {
             return if g.rtl { cluster_edges(l, i, g).1 } else { g.x };
         }
     }
@@ -9221,20 +9314,46 @@ impl OwnMarks {
 /// drawn. `None` when the line has no right-to-left text or `pos` is at that side's edge of the
 /// line: then move in text order ([`line_rtl`] says which way that runs).
 pub fn visual_step(cs: &ComposedStory, pos: usize, left: bool) -> Option<usize> {
-    let (_, l) = caret_line(cs, pos)?;
+    visual_step_with_variable_side(cs, pos, None, left).map(|hit| hit.byte)
+}
+
+/// As with [`visual_step`], keeping the visual sides of adjacent variable markers distinct.
+pub fn visual_step_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>, left: bool) -> Option<CaretHit> {
+    let variable = side.and_then(|side| variable_caret_anchor(cs, pos, side));
+    let (_, l) = variable.map(|(fi, l, _)| (fi, l)).or_else(|| caret_line(cs, pos))?;
     if !l.glyphs.iter().any(|g| g.rtl) {
         return None;
     }
-    let x = caret_x(l, pos);
-    let stops = caret_stops(l);
-    let side = |s: &&(usize, f64)| if left { s.1 < x - 0.01 } else { s.1 > x + 0.01 };
-    let pick = stops.iter().filter(side);
-    if left { pick.max_by(|a, b| a.1.total_cmp(&b.1)) } else { pick.min_by(|a, b| a.1.total_cmp(&b.1)) }.map(|s| s.0)
+    let x = variable.map_or_else(|| caret_x(l, pos), |(_, _, g)| variable_caret_x(l, g, side == Some(TextVariableSide::After)));
+    let bytes = caret_stops(l).into_iter().map(|(byte, x)| (CaretHit::from(byte), x));
+    let variables = l.glyphs.iter().filter(|g| g.text_variable && g.len > 0).flat_map(|g| {
+        [
+            (CaretHit { byte: g.byte, variable_side: Some(TextVariableSide::Before) }, variable_caret_x(l, g, false)),
+            (CaretHit { byte: g.byte + g.len, variable_side: Some(TextVariableSide::After) }, variable_caret_x(l, g, true)),
+        ]
+    });
+    bytes
+        .chain(variables)
+        .filter_map(|(hit, at)| {
+            let distance = if left { x - at } else { at - x };
+            (distance > 0.01).then_some((hit, distance))
+        })
+        .min_by(|(a, dx), (b, dy)| {
+            dx.total_cmp(dy)
+                .then(a.variable_side.is_none().cmp(&b.variable_side.is_none()))
+                .then_with(|| if left { b.byte.cmp(&a.byte) } else { a.byte.cmp(&b.byte) })
+        })
+        .map(|(hit, _)| hit)
 }
 
 /// Does the line at `pos` start (in text order) with right-to-left text?
 pub fn line_rtl(cs: &ComposedStory, pos: usize) -> bool {
-    caret_line(cs, pos).and_then(|(_, l)| l.glyphs.iter().find(|g| g.len > 0)).is_some_and(|g| g.rtl)
+    line_rtl_with_variable_side(cs, pos, None)
+}
+
+/// The direction of the caret's line when a marker boundary also touches another line.
+pub fn line_rtl_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>) -> bool {
+    caret_line_with_variable_side(cs, pos, side).and_then(|(_, l)| l.glyphs.iter().find(|g| g.len > 0)).is_some_and(|g| g.rtl)
 }
 
 /// The line of frame `ft` closest to point `p` vertically (within its column), then horizontally
@@ -9267,21 +9386,94 @@ pub fn hit_char(cs: &ComposedStory, fi: usize, p: Point) -> Option<usize> {
     // On a drop cap (it reaches down beside the lines after its own): its character under `p`.
     for dl in &ft.lines {
         let Some(dc) = dl.drop_cap.filter(|dc| dc.rect.contains(p)) else { continue };
-        return dl.glyphs.iter().filter(|g| g.len > 0 && g.byte < dc.end).min_by(|a, b| dist(a).total_cmp(&dist(b))).map(|g| g.byte);
+        return dl.glyphs.iter().filter(|g| g.represents_source_text() && g.byte < dc.end).min_by(|a, b| dist(a).total_cmp(&dist(b))).map(|g| g.byte);
     }
-    let under = l.glyphs.iter().filter(|g| g.len > 0).min_by(|a, b| dist(a).total_cmp(&dist(b)));
+    let under = l.glyphs.iter().filter(|g| g.represents_source_text()).min_by(|a, b| dist(a).total_cmp(&dist(b)));
     Some(under.map_or(l.range.start, |g| g.byte))
+}
+
+/// A hit on one of the variable's visible glyphs can only put the caret at its source
+/// marker's two ends, even when both are on the same side of the hit.
+fn hit_variable(styles: &[RunStyle], l: &Line, p: Point) -> Option<CaretHit> {
+    let g = l.glyphs.iter().find(|g| {
+        let (left, right) = x_span(g);
+        if !g.text_variable || !g.visible || !(left..right).contains(&p.x) {
+            return false;
+        }
+        let (asc, desc) = glyph_extents(g);
+        let y = l.baseline + g.y;
+        (y - asc..=y + desc).contains(&p.y)
+    })?;
+    let first = variable_glyphs(l, g.byte).find(|g| g.len > 0)?;
+    // A continuation may overhang the end of a note and cover the following text.
+    if g.len == 0 && styles.get(first.style as usize).is_some_and(|s| s.warichu) {
+        let glyphs = line_glyphs(l);
+        let others = glyphs.iter().copied().filter(|o| o.visible && !o.text_variable && !o.rtl && glyph_contains(l, o, p));
+        let distance = |o: &PlacedGlyph| (l.baseline + o.y - p.y).abs();
+        if on_stacked_row(&glyphs, first)
+            && let Some(other) = others.min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        {
+            return Some(hit_sorted(l, vec![other], p.x).into());
+        }
+    }
+    Some(nearest_variable_side(l, first, p.x))
+}
+
+fn nearest_variable_side(l: &Line, first: &PlacedGlyph, x: f64) -> CaretHit {
+    let before = (x - variable_caret_x(l, first, false)).abs();
+    let after = (x - variable_caret_x(l, first, true)).abs();
+    if before <= after {
+        CaretHit { byte: first.byte, variable_side: Some(TextVariableSide::Before) }
+    } else {
+        CaretHit { byte: first.byte + first.len, variable_side: Some(TextVariableSide::After) }
+    }
+}
+
+/// A story byte and, after hitting a text variable, the visual side of its marker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaretHit {
+    pub byte: usize,
+    pub variable_side: Option<TextVariableSide>,
+}
+
+impl From<usize> for CaretHit {
+    fn from(byte: usize) -> Self {
+        Self { byte, variable_side: None }
+    }
 }
 
 /// Story byte nearest to point `p` (frame inner space) in frame `fi`.
 pub fn hit(cs: &ComposedStory, fi: usize, p: Point) -> Option<usize> {
+    hit_with_variable_side(cs, fi, p).map(|hit| hit.byte)
+}
+
+/// As with [`hit`], also returning the side of a text variable under the pointer.
+pub fn hit_with_variable_side(cs: &ComposedStory, fi: usize, p: Point) -> Option<CaretHit> {
+    hit_caret(cs, fi, p, HitMode::Pointer)
+}
+
+/// Project a caret column onto the baseline returned by [`adjacent_row`].
+/// Unlike a click past a row's last midpoint, Up or Down must stay on that row.
+pub fn hit_adjacent_row(cs: &ComposedStory, fi: usize, p: Point) -> Option<CaretHit> {
+    hit_caret(cs, fi, p, HitMode::AdjacentRow)
+}
+
+enum HitMode {
+    Pointer,
+    AdjacentRow,
+}
+
+fn hit_caret(cs: &ComposedStory, fi: usize, p: Point, mode: HitMode) -> Option<CaretHit> {
     let ft = cs.frames.get(fi)?;
     if ft.lines.is_empty() {
-        return Some(ft.range.start);
+        return Some(ft.range.start.into());
     }
     // On a drop cap (it reaches down beside the lines after its own): the nearest caret position in it.
     for l in &ft.lines {
         let Some(dc) = l.drop_cap.filter(|dc| dc.rect.contains(p)) else { continue };
+        if let Some(at) = hit_variable(&cs.styles, l, p).filter(|at| at.byte <= dc.end) {
+            return Some(at);
+        }
         let marks = OwnMarks::of(l);
         return l
             .glyphs
@@ -9290,15 +9482,22 @@ pub fn hit(cs: &ComposedStory, fi: usize, p: Point) -> Option<usize> {
             .flat_map(|g| [g.byte, g.byte + g.len])
             // No caret position between a letter and a mark in a cluster of its own, as on the line.
             .filter(|&at| !marks.starts_at(at))
-            .min_by(|a, b| (caret_x(l, *a) - p.x).abs().total_cmp(&(caret_x(l, *b) - p.x).abs()));
+            .min_by(|a, b| (caret_x(l, *a) - p.x).abs().total_cmp(&(caret_x(l, *b) - p.x).abs()))
+            .map(CaretHit::from);
     }
     let l = hit_line(ft, p)?;
+    if let Some(at) = hit_warichu_with_variable(cs, l, p, mode) {
+        return Some(at);
+    }
+    if let Some(at) = hit_variable(&cs.styles, l, p) {
+        return Some(at);
+    }
     if l.glyphs.iter().any(|g| g.rtl) {
         // Bidi: the caret position drawn nearest the point.
-        return caret_stops(l).into_iter().min_by(|a, b| (a.1 - p.x).abs().total_cmp(&(b.1 - p.x).abs())).map(|s| s.0);
+        return caret_stops(l).into_iter().min_by(|a, b| (a.1 - p.x).abs().total_cmp(&(b.1 - p.x).abs())).map(|s| s.0.into());
     }
     if line_has_stacked_rows(l) {
-        return Some(hit_stacked(l, p));
+        return Some(hit_stacked(l, p).into());
     }
     let mut best = l.range.start;
     let mut prev_mid = f64::NEG_INFINITY;
@@ -9308,15 +9507,16 @@ pub fn hit(cs: &ComposedStory, fi: usize, p: Point) -> Option<usize> {
             best = g.byte + g.len;
             continue;
         }
-        let mid = g.x + g.adv / 2.0;
+        let (left, right) = editable_span(l, g);
+        let mid = left + (right - left) / 2.0;
         if p.x < mid && p.x >= prev_mid {
-            return Some(g.byte);
+            return Some(g.byte.into());
         }
         prev_mid = mid;
         best = g.byte + g.len;
     }
     // After the last glyph: line end (before the paragraph separator / break).
-    Some(if l.last_in_para { l.range.end } else { best.min(l.range.end) })
+    Some(if l.last_in_para { l.range.end } else { best.min(l.range.end) }.into())
 }
 
 fn line_dist(l: &Line, y: f64) -> f64 {
@@ -9332,7 +9532,7 @@ fn line_dist(l: &Line, y: f64) -> f64 {
 }
 
 fn glyph_contains(l: &Line, g: &PlacedGlyph, p: Point) -> bool {
-    let (x0, x1) = x_span(g);
+    let (x0, x1) = editable_span(l, g);
     if p.x < x0 - 0.01 || p.x > x1 + 0.01 {
         return false;
     }
@@ -9360,7 +9560,8 @@ fn hit_sorted(l: &Line, mut glyphs: Vec<&PlacedGlyph>, p_x: f64) -> usize {
             best = g.byte + g.len;
             continue;
         }
-        let mid = g.x + g.adv / 2.0;
+        let (left, right) = editable_span(l, g);
+        let mid = left + (right - left) / 2.0;
         if p_x < mid && p_x >= prev_mid {
             return g.byte;
         }
@@ -9373,6 +9574,45 @@ fn hit_sorted(l: &Line, mut glyphs: Vec<&PlacedGlyph>, p_x: f64) -> usize {
         return if l.last_in_para { l.range.end } else { l.range.start };
     }
     if saw_last && l.last_in_para { l.range.end } else { marks.past(best).min(l.range.end) }
+}
+
+/// A variable's continuation glyphs can reach across an inline note. Choose the row
+/// from its source glyphs before looking at the variable or the parent line's bidi stops.
+fn hit_warichu_with_variable(cs: &ComposedStory, l: &Line, p: Point, mode: HitMode) -> Option<CaretHit> {
+    if !l.glyphs.iter().any(|g| g.text_variable && cs.styles.get(g.style as usize).is_some_and(|s| s.warichu)) {
+        return None;
+    }
+    let glyphs = line_glyphs(l);
+    let note = warichu::variable_note_at(&cs.styles, &glyphs, p.x, matches!(mode, HitMode::AdjacentRow))?;
+    let dist = |g: &PlacedGlyph| (l.baseline + g.y - p.y).abs();
+    let y = note.iter().min_by(|a, b| dist(a).total_cmp(&dist(b)))?.y;
+    if !note.iter().any(|g| (g.y - y).abs() > ROW_Y) {
+        return None;
+    }
+    let marks = OwnMarks::of(l);
+    let row = note.iter().copied().filter(|g| (g.y - y).abs() <= ROW_Y && !marks.starts_at(g.byte));
+    let under = row.clone().find(|g| {
+        let (left, right) = x_span(g);
+        (left..right).contains(&p.x)
+    });
+    // A pointer can go past the last letter. A vertical move must stay on this row.
+    if let Some(g) = under
+        && matches!(mode, HitMode::Pointer)
+    {
+        return Some(if g.text_variable { nearest_variable_side(l, g, p.x) } else { hit_sorted(l, vec![g], p.x).into() });
+    }
+    let nearest = |a: &&PlacedGlyph, b: &&PlacedGlyph| (a.x - p.x).abs().total_cmp(&(b.x - p.x).abs());
+    let mut target = under.filter(|g| g.text_variable).or_else(|| row.clone().min_by(nearest))?;
+    // A glyph beyond the other rows' edges has a parent-line caret. Use a stop
+    // shared with another row, as caret_with_affinity does.
+    if y.abs() > ROW_Y && !on_stacked_row(note, target) {
+        let across = note.iter().copied().filter(|g| (g.y - y).abs() > ROW_Y).min_by(nearest)?;
+        target = row.filter(|g| x_ranges_overlap(g, across)).min_by(nearest)?;
+    }
+    if target.text_variable {
+        return Some(nearest_variable_side(l, target, p.x));
+    }
+    Some(target.byte.into())
 }
 
 fn hit_stacked(l: &Line, p: Point) -> usize {
