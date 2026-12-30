@@ -53,6 +53,7 @@ impl DesignApp {
             Ok(RawDisplayHandle::Wayland(_)) => Backend::Wayland,
             _ => Backend::X11,
         };
+        crate::cursors::set_native_backend(backend);
         self.install_framework_with_backend(ctx, backend);
     }
 
