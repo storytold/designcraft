@@ -5,7 +5,7 @@ use std::sync::Arc;
 use designcraft_doc::{Item, Story};
 
 use super::super::layers::{duplicate_layer, layer_ids_param, set_layer};
-use super::super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Result, Value, bad, cmd, has_doc, json, ok, str_param};
+use super::super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Value, bad, cmd, has_doc, json, ok, str_param};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
