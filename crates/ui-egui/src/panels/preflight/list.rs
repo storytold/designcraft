@@ -695,10 +695,13 @@ fn page_field(app: &DesignApp, ui: &mut Ui, range: &mut PageRange, doc: DocKey, 
         let _ = range.set(app, text);
         ui.ctx().request_repaint();
     }
-    if range.said != error {
+    // A measuring run announces nothing.
+    if range.said != error && !super::super::separations::measuring(ui) {
         if let Some(why) = &error {
             announce(ui.ctx(), why.clone(), Politeness::Polite);
         }
         range.said = error;
+        // The field shows and drops its message a frame later.
+        ui.ctx().request_repaint();
     }
 }

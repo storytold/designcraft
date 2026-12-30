@@ -1493,7 +1493,7 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     conflicts.push(key);
                 }
             }
-            Ok(json!({"shortcut": crate::keys::shortcut(&app.keymap, &cmd), "conflicts": conflicts}))
+            Ok(json!({"shortcut": crate::keys::assigned(&app.keymap, &cmd), "conflicts": conflicts}))
         }
         "window.resetShortcuts" => {
             app.keymap.reset_all();

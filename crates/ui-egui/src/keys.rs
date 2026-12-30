@@ -369,27 +369,40 @@ fn picks_plates(cmd: &CommandRef) -> bool {
     cmd.id == "view.separationsAll" || cmd.id.starts_with(crate::separations::PLATE_COMMAND)
 }
 
-/// The binding a command shows: the first in its home scope, else its first. A plate command shows only a key that
-/// runs it: the macOS menu bar takes the keys its items show before the keymap sees them.
-fn shown_binding(keymap: &Keymap, cmd: &CommandRef) -> Option<Binding> {
+/// The bindings of a command that menus and lists may show. A plate command shows no key that another command holds in
+/// any scope: the macOS menu bar takes the keys its items show before the keymap sees them.
+pub(crate) fn shown_bindings(keymap: &Keymap, cmd: &CommandRef) -> Vec<Binding> {
     let mut bindings = keymap.bindings(cmd);
     if picks_plates(cmd) {
-        let runs = keymap.shown_chord(cmd);
-        bindings.retain(|b| runs.is_some() && b.trigger.chord() == runs);
+        // The plate commands are the last of the catalog, so any other holder comes first.
+        bindings.retain(|b| b.trigger.chord().is_some_and(|chord| keymap.holders(&chord).first() == Some(cmd)));
     }
-    bindings.iter().find(|b| b.scope.is_none()).or_else(|| bindings.first()).cloned()
+    bindings
+}
+
+/// The binding of `bindings` to name: the first in the command's home scope, else the first.
+fn named(bindings: &[Binding]) -> Option<&Binding> {
+    bindings.iter().find(|b| b.scope.is_none()).or_else(|| bindings.first())
+}
+
+/// The shortcut set for a command, also where another command holds the key and runs instead.
+pub(crate) fn assigned(keymap: &Keymap, cmd: &CommandRef) -> Option<String> {
+    named(&keymap.bindings(cmd)).map(|b| text_of(keymap, cmd, b))
+}
+
+fn text_of(keymap: &Keymap, cmd: &CommandRef, b: &Binding) -> String {
+    let home = keymap.bindable(cmd).map_or_else(Scope::app, |c| c.scope.clone());
+    b.text(&home)
 }
 
 /// The shortcut in effect for a command, as stored and sent ("Cmd+Alt+K", "Text: F7").
 pub fn shortcut(keymap: &Keymap, cmd: &CommandRef) -> Option<String> {
-    let b = shown_binding(keymap, cmd)?;
-    let home = keymap.bindable(cmd).map_or_else(Scope::app, |c| c.scope.clone());
-    Some(b.text(&home))
+    named(&shown_bindings(keymap, cmd)).map(|b| text_of(keymap, cmd, b))
 }
 
 /// The shortcut in effect for a command, for menus and lists (⌥⌘K on macOS, Ctrl+Alt+K elsewhere).
 pub fn shortcut_display(keymap: &Keymap, cmd: &CommandRef) -> Option<String> {
-    shown_binding(keymap, cmd).map(|b| b.trigger.display(keymap.platform()))
+    named(&shown_bindings(keymap, cmd)).map(|b| b.trigger.display(keymap.platform()))
 }
 
 /// A key press as shortcut text ("Cmd+Shift+K"); `None` for a key the keymap has no name for.
@@ -544,10 +557,11 @@ mod tests {
         let chord = "Cmd+Alt+Shift+1";
         let engine = CommandRef::new("object.group");
         assert!(catalog().iter().any(|b| b.command == engine));
-        for command in [engine, panel("stroke"), tool("pen")] {
+        let anywhere = [engine.clone(), panel("stroke"), tool("pen")].map(|command| (command, chord.to_string()));
+        for (command, binding) in anywhere.into_iter().chain([(engine, format!("Text: {chord}"))]) {
             assert!(catalog().iter().any(|b| b.command == command), "{} is bindable", command.key());
             let mut saved = Overrides::new();
-            saved.insert(command.key(), vec![chord.to_string()]);
+            saved.insert(command.key(), vec![binding]);
             let km = keymap_for(Platform::Mac, saved);
             let trigger = Binding::parse(chord).unwrap().trigger;
             let first = km.catalog().iter().find(|b| km.bindings(&b.command).iter().any(|held| held.trigger == trigger));

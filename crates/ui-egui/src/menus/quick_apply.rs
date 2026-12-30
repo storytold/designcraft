@@ -379,7 +379,7 @@ fn board_defs(lang: &str, styles: Option<&[(QuickType, Vec<String>); 5]>, keymap
         // Every keymap command on the board keeps the chords the app's keymap binds it to and says the app runs them:
         // the rail's tools and the palette's rows show them, and the app's keymap dispatches them.
         let mut def = def.clone();
-        def.defaults = keymap.bindings(&def.command);
+        def.defaults = crate::keys::shown_bindings(keymap, &def.command);
         def.label = crate::i18n::tr(lang, &def.label).to_owned();
         if let Some(icon) =
             designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| Some(t.id) == tool).and_then(|t| crate::icons::registered(t.icon))

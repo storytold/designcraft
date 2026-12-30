@@ -252,7 +252,7 @@ fn areas_text(lang: &str, overlay: Overlay, count: usize) -> String {
 
 /// Whether this run only finds the panel's size: the dock runs the body more than once a frame. Such a run has no pressed
 /// eye and other places for the rows, so what outlasts the frame belongs to the run that is drawn.
-fn measuring(ui: &egui::Ui) -> bool {
+pub(super) fn measuring(ui: &egui::Ui) -> bool {
     ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx())
 }
 
