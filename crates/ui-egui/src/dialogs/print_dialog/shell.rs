@@ -176,7 +176,7 @@ fn control_ids(rows: egui::Id, params: &[Param], values: &DialogFields, key: &st
     // Rows beside each other stand in a line, which has its place among the rows, each with its place in the line. A line of
     // check boxes stands in one more part.
     let lines = places.iter().flat_map(|place| {
-        (0..params.len()).flat_map(move |line| [*place, body(named(*place, ("check line", line)))].map(|place| body(named(place, line))))
+        (0..params.len()).flat_map(move |line| [*place, body(named(*place, ("check line", line)))].map(|place| row_body(named(place, line))))
     });
     let lines: Vec<egui::Id> = lines.flat_map(|line| (0_usize..3).map(move |at| body(named(line, at)))).collect();
     let options = places.iter().flat_map(|place| {
@@ -192,7 +192,7 @@ fn control_ids(rows: egui::Id, params: &[Param], values: &DialogFields, key: &st
         let row = named(*place, key);
         let shown = body(row);
         // A whole number stands in a row with its unit; a menu has no name of its own; a check box is the row.
-        let number = named(named(body(shown.with(first_of::<Row>())), "child"), "field");
+        let number = named(row_body(shown.with(first_of::<Row>())), "field");
         [named(shown, "text"), named(shown, "field"), number, shown.with(first_of::<Select<'static, String>>()), row]
     };
     places.iter().flat_map(control).collect()
@@ -201,6 +201,11 @@ fn control_ids(rows: egui::Id, params: &[Param], values: &DialogFields, key: &st
 /// The scope of what the container `id` shows.
 fn body(id: egui::Id) -> egui::Id {
     named(craft_ui::runtime::memory::sub(id, "body"), "child")
+}
+
+/// The scope of what the row `id` shows side by side, one deeper than in a stack.
+fn row_body(id: egui::Id) -> egui::Id {
+    named(body(id), "child")
 }
 
 /// The id of what is named `name` in the scope `id`, as craft-ui and egui make it: a name is hashed before it salts the id.

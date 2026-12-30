@@ -127,10 +127,6 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     if let Some(said) = separations::settle(app, &mut d) {
         announce(ctx, said, Politeness::Polite);
     }
-    let status = shown_error(&lang, &d.s("status"));
-    if std::mem::take(&mut d.announce_status) && !status.is_empty() {
-        announce(ctx, status.clone(), Politeness::Polite);
-    }
     let notice = d.s(NOTICE);
     if notice != host.noticed {
         if !notice.is_empty() {
@@ -152,6 +148,10 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         // A field the draft lacks reads as its row's default before the pass, so the default is no edit.
         open_fields(&rows, &mut fields);
         sections.push((tr(spec.label), rows));
+    }
+    let status = in_row_names(shown_error(&lang, &d.s("status")), &sections);
+    if std::mem::take(&mut d.announce_status) && !status.is_empty() {
+        announce(ctx, status.clone(), Politeness::Polite);
     }
     // What a row shows is what prints: a default the draft lacks goes into it. A printer option's stays the queue's.
     for (key, value) in fields.iter().filter(|(key, _)| advanced::keyword_of(key).is_none()) {
@@ -324,6 +324,12 @@ fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
 /// `why`, a refusal or a failure, as the dialog shows it; empty without one.
 fn shown_error(lang: &str, why: &str) -> String {
     if why.is_empty() { String::new() } else { format!("{} {}", crate::i18n::tr(lang, "Error:"), crate::i18n::tr(lang, why)) }
+}
+
+/// `why` with the name a row has on the screen where the engine names the setting by its key in backquotes.
+fn in_row_names(why: String, sections: &[(String, Vec<Param>)]) -> String {
+    let rows = sections.iter().flat_map(|(_, rows)| rows).filter(|row| !row.label.as_str().is_empty());
+    rows.fold(why, |why, row| why.replace(&format!("`{}`", row.key), row.label.as_str().trim_end_matches(':')))
 }
 
 /// The action of a row that takes Enter for itself: Print, as its button does where it is enabled.

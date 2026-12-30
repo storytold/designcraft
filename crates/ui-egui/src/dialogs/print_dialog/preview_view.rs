@@ -22,10 +22,10 @@ const HEIGHT: f32 = 208.0;
 /// The least height of the picture.
 const LEAST_HEIGHT: f32 = 90.0;
 
-/// The height of the picture in a window `window` high: what a window lower than [`shell::SIZE`](super::shell::SIZE) lacks
+/// The height of the picture in a window `window` high: what a window lower than [`shell::SIZE`](super::super::shell::SIZE) lacks
 /// comes off it, so the buttons and the lines under it stay in view.
 pub(super) fn height_in(window: Option<f32>) -> f32 {
-    let lacks = window.map_or(0.0, |window| (super::shell::SIZE.y - window).max(0.0));
+    let lacks = window.map_or(0.0, |window| (super::super::shell::SIZE.y - window).max(0.0));
     (HEIGHT - lacks).max(LEAST_HEIGHT).round()
 }
 

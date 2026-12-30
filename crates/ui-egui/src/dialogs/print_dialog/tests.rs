@@ -2259,8 +2259,8 @@ fn the_window_keeps_its_size_and_opens_on_the_printers() {
     }
 }
 
-/// A row whose value Print refuses says why, in its own help, and has the keyboard, wherever in the section it stands; an edit
-/// takes the reason away.
+/// A row whose value Print refuses says why in sight, by the name it has there, and has the keyboard, wherever in the section it
+/// stands.
 #[test]
 fn a_refused_row_says_why_and_takes_the_keyboard() {
     let mut missed = Vec::new();
@@ -2288,8 +2288,9 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
             missed.push(format!("{fields}: {name:?} has the keyboard, not {label}: {why}"));
         }
         // On the screen, not only for a screen reader.
-        let shown = h.query_all_by_label_contains(&why).next().is_some() || h.query_all_by_value(&why).next().is_some();
-        assert!(shown, "{fields}: {why}");
+        let named = ["thumbnails", "asBitmap"].iter().fold(why.clone(), |why, key| why.replace(&format!("`{key}`"), label));
+        let shown = h.query_all_by_label_contains(&named).next().is_some() || h.query_all_by_value(&named).next().is_some();
+        assert!(shown, "{fields}: {named}");
     }
     assert!(missed.is_empty(), "{missed:#?}");
 }
