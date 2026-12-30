@@ -1013,20 +1013,43 @@ mod framework_path {
     }
 
     /// #4937: the number of a page that stands alone is centred under the page, and stays in the panel when the page
-    /// is too wide for that.
+    /// is too wide for that. A label too wide for the panel is cut short.
     #[test]
     fn a_lone_page_has_its_number_under_it_and_in_the_panel() {
-        const PANEL_W: f32 = 240.0;
-        for (width, size, fits) in [(612, IconSize::Medium, true), (612, IconSize::Jumbo, true), (1920, IconSize::Jumbo, false)] {
+        // The painted label: the accessibility rectangle ends at the panel's edge even when the text goes on.
+        fn painted(h: &Installed, label: egui::Rect) -> egui::Rect {
+            fn walk(shape: &egui::Shape, label: egui::Rect, out: &mut Vec<egui::Rect>) {
+                match shape {
+                    egui::Shape::Text(t) if label.contains(t.visual_bounding_rect().center()) => out.push(t.visual_bounding_rect()),
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, label, out)),
+                    _ => {}
+                }
+            }
+            let mut out = vec![];
+            h.output().shapes.iter().for_each(|s| walk(&s.shape, label, &mut out));
+            assert_eq!(out.len(), 1, "one text in {label:?}");
+            out[0]
+        }
+        let cases = [
+            (612, IconSize::Medium, 240.0, true, "", true),
+            (612, IconSize::Jumbo, 240.0, true, "", true),
+            (1920, IconSize::Jumbo, 240.0, true, "", false),
+            (1920, IconSize::Jumbo, 60.0, false, "WWWWWWWW", true),
+        ];
+        for (width, size, panel_w, vertical, prefix, centred) in cases {
             let mut app = app_with(5, true);
             app.run("layout.documentSetup", json!({"width": width, "height": 1080})).unwrap();
+            app.run("layout.section", json!({"page": 1, "prefix": prefix, "includePrefix": true})).unwrap();
             app.ui.pages_panel.page_size = size;
-            let h = open(app, vec2(PANEL_W, 1400.0));
-            let number = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("1")).rect();
-            let page = h.get_by_label("Page 1").rect();
-            let case = format!("{width} wide, {size:?}: number {number:?}, page {page:?}");
-            assert!(number.min.x >= 0.0 && number.max.x <= PANEL_W, "{case}");
-            assert_eq!((number.center().x - page.center().x).abs() < 1.0, fits, "{case}");
+            app.ui.pages_panel.pages_vertical = vertical;
+            let h = open(app, vec2(panel_w, 1400.0));
+            let name = format!("{prefix}1");
+            let button = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(&*name)).rect();
+            let number = painted(&h, button);
+            let page = h.get_by_label(&format!("Page {name}")).rect();
+            let case = format!("{width} wide, {size:?}, {panel_w} panel: number {number:?}, page {page:?}");
+            assert!(number.min.x >= 0.0 && number.max.x <= panel_w, "{case}");
+            assert_eq!((number.center().x - page.center().x).abs() < 1.0, centred, "{case}");
         }
     }
 

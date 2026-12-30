@@ -1243,7 +1243,7 @@ fn section_marker(app: &mut DesignApp, ui: &mut Ui, p: &Plan, abs: usize, center
 
 /// A spread's label under its thumbnails, with the badge on the spread of the targeted page; a click selects its pages
 /// and goes to the spread (Shift/Cmd adjusts selection without navigating), and a drag carries all of them. A label
-/// wider than `room` is cut short and shown whole in its tooltip.
+/// wider than `room` or the panel is cut short and shown whole in its tooltip.
 fn spread_badge(
     app: &mut DesignApp,
     ui: &mut Ui,
@@ -1258,7 +1258,7 @@ fn spread_badge(
     let badge = p.cur_spread == Some(si) && !p.editing_parents;
     let ink = if badge { Color32::WHITE } else { Tokens::get(ui.ctx()).text_strong };
     let mut job = LayoutJob::simple_singleline(label.clone(), crate::theme::semibold(11.0), ink);
-    job.wrap = TextWrapping::truncate_at_width(room - 7.0);
+    job.wrap = TextWrapping::truncate_at_width(room.min(area.span()) - 7.0);
     let galley = ui.painter().layout_job(job);
     let half = galley.size().x / 2.0 + 3.5;
     // A label wider than its page moves over to stay in the panel.
