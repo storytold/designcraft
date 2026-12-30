@@ -200,6 +200,7 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
             .thumbnail_size(ThumbSize::None)
             .tree_leaves(TreeLeaves::Aligned)
             .lock_column(true)
+            .hidden_eye_box(false)
             .cell_menu(CellMenu::Row)
             .eye_alt(EyeAlt::Host)
             .rename_on(RenameOn::SlowClick)
@@ -222,7 +223,7 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
                 let eye_tip = if at.info.visible { &hide } else { &show };
                 let lock_tip = if at.info.locks.all { &unlock } else { &lock };
                 let row = row
-                    .change_toggle(LayerColumn::Visibility.key(), |cell| cell.empty_off().tooltip(eye_tip.clone()))
+                    .change_toggle(LayerColumn::Visibility.key(), |cell| cell.tooltip(eye_tip.clone()))
                     .change_toggle(LayerColumn::Lock.key(), |cell| cell.empty_off().tooltip(lock_tip.clone()));
                 let row = if layer {
                     row.strong(true).lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| color_chip(cx, slot, color))
@@ -321,8 +322,11 @@ fn apply(
             Vec::new()
         }
         LayersEvent::Rename { row, text, .. } => {
-            let renamed = row.layer().object().filter(|id| model.doc.item(*id).is_some_and(|item| item.name != text));
-            renamed.map(|id| ("object.rename", json!({"id": id.0, "name": text}))).into_iter().collect()
+            // The panel gives the name as typed. An unnamed object whose label comes back unchanged stays unnamed.
+            let name = text.trim();
+            let unedited = model.info(row.layer()).rename_draft.is_some_and(|draft| draft.trim() == name);
+            let renamed = row.layer().object().filter(|id| !unedited && model.doc.item(*id).is_some_and(|item| item.name != name));
+            renamed.map(|id| ("object.rename", json!({"id": id.0, "name": name}))).into_iter().collect()
         }
         // Enter or a double click; Shift or Cmd only select, and Enter on several rows has no one layer to open.
         LayersEvent::Activate { row, .. } if row.layer().is_layer() && list_select::applies(ctx) => {
@@ -657,11 +661,15 @@ mod framework_tests {
     }
 
     /// The panel alone on a context that has the framework's runtime, as the desktop shell runs it.
-    fn open(mut app: DesignApp) -> Window {
+    fn open(app: DesignApp) -> Window {
+        open_with(app, 600.0, show)
+    }
+
+    fn open_with(mut app: DesignApp, height: f32, contents: impl Fn(&mut DesignApp, &mut Ui) + 'static) -> Window {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 600.0)).with_step_dt(0.05).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, height)).with_step_dt(0.05).build_ui_state(
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
@@ -669,7 +677,7 @@ mod framework_tests {
                     ready = true;
                     return;
                 }
-                show(app, ui);
+                contents(app, ui);
             },
             app,
         );
@@ -1539,6 +1547,26 @@ mod framework_tests {
     }
 
     #[test]
+    fn a_typed_name_loses_its_outer_spaces_and_one_that_then_changes_nothing_adds_no_undo_step() {
+        let (mut h, id) = rename_target();
+        for (typed, name, steps_added) in
+            [("   ", "", 0), (" rectangle ", "", 0), ("  Hero  bottle ", "Hero  bottle", 1), ("Hero  bottle  ", "Hero  bottle", 0), ("   ", "", 1)]
+        {
+            let before = journal(&h, "object.rename");
+            let old = doc(&h).item(id).unwrap().name.clone();
+            let row = center(&h, if old.is_empty() { "<rectangle>" } else { &old });
+            start_rename(&mut h, row);
+            // The field opens with its text selected, so typing replaces it.
+            editor_field(&h).expect("the name field is open").type_text(typed);
+            steps(&mut h, 2);
+            press_key(&mut h, Key::Enter);
+            assert!(!renaming(&h), "{typed:?}");
+            assert_eq!(doc(&h).item(id).unwrap().name, name, "{typed:?} over {old:?}");
+            assert_eq!(journal(&h, "object.rename") - before, steps_added, "{typed:?} over {old:?}");
+        }
+    }
+
+    #[test]
     fn double_clicking_a_layer_opens_its_options() {
         let (app, _, _) = two_layers();
         let mut h = open(app);
@@ -1631,6 +1659,25 @@ mod framework_tests {
         let at = center(&h, "A");
         click_with(&mut h, at, PointerButton::Secondary);
         assert_eq!(menu_labels(&h), [list_select::SELECT_BY_NAME], "an object row");
+    }
+
+    #[test]
+    fn a_right_click_opens_no_menu_of_the_pages_panel_docked_above() {
+        let (app, _, _) = two_layers();
+        let pages = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0));
+        let mut h = open_with(app, 800.0, move |app, ui| {
+            for (rect, layers) in [(pages, false), (pages.translate(egui::vec2(0.0, 400.0)), true)] {
+                ui.scope_builder(egui::UiBuilder::new().id_salt(layers).max_rect(rect), |ui| {
+                    ui.set_clip_rect(rect);
+                    if layers { show(app, ui) } else { crate::panels::pages::show(app, ui) }
+                });
+            }
+        });
+        let at = center(&h, "Art");
+        assert!(at.y > pages.max.y, "the layer's row lies under the Pages panel");
+        click_with(&mut h, at, PointerButton::Secondary);
+        assert!(shows(&h, "Delete Unused Layers"), "the layer's menu opens");
+        assert!(!shows(&h, "Insert Pages…"), "the Pages menu stays closed");
     }
 
     #[test]
