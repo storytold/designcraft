@@ -41,21 +41,73 @@ const ON_LINE: f64 = 0.75;
 /// One orientation's segments, by the line they lie on and the interval they cover.
 #[derive(Default)]
 struct Lines {
-    /// Per line bucket (`floor(line / ON_LINE)`): (interval start, the largest interval end up to
-    /// and including this entry, segment index), sorted by start.
-    buckets: std::collections::HashMap<i64, Vec<(f64, f64, usize)>>,
+    /// Per line bucket (`floor(line / ON_LINE)`): the segments on it.
+    buckets: std::collections::HashMap<i64, Bucket>,
+}
+
+/// The segments of one line bucket as an implicit interval tree: the entries sorted by interval
+/// start, the node of a range its middle entry, so a lookup skips every subtree whose intervals
+/// all end before the side starts (`reach`) or all start after it ends (the sort order). A long
+/// segment beside many short ones then costs the sides it doesn't touch nothing.
+struct Bucket {
+    /// (interval start, interval end, segment index), sorted by start.
+    entries: Vec<(f64, f64, usize)>,
+    /// The largest interval end in the subtree whose node is the entry at the same index.
+    reach: Vec<f64>,
+}
+
+impl Bucket {
+    fn build(entries: Vec<(f64, f64, usize)>) -> Self {
+        // The largest end in `lo..hi`, written into `reach` at the range's node.
+        fn fill(entries: &[(f64, f64, usize)], reach: &mut [f64], lo: usize, hi: usize) -> f64 {
+            if lo >= hi {
+                return f64::NEG_INFINITY;
+            }
+            let mid = lo + (hi - lo) / 2;
+            let most = entries.get(mid).map_or(f64::NEG_INFINITY, |e| e.1).max(fill(entries, reach, lo, mid)).max(fill(entries, reach, mid + 1, hi));
+            if let Some(slot) = reach.get_mut(mid) {
+                *slot = most;
+            }
+            most
+        }
+        let mut reach = vec![f64::NEG_INFINITY; entries.len()];
+        fill(&entries, &mut reach, 0, entries.len());
+        Bucket { entries, reach }
+    }
+
+    /// Pushes onto `out` the segment indices of the entries that start before `hi` and end after `lo`.
+    fn near(&self, lo: f64, hi: f64, out: &mut Vec<usize>) {
+        let mut ranges = vec![(0, self.entries.len())];
+        while let Some((l, h)) = ranges.pop() {
+            if l >= h {
+                continue;
+            }
+            let mid = l + (h - l) / 2;
+            let (Some(&(start, end, i)), Some(&reach)) = (self.entries.get(mid), self.reach.get(mid)) else { continue };
+            // Every interval of this subtree is over before `lo`.
+            if reach <= lo {
+                continue;
+            }
+            ranges.push((l, mid));
+            // The entries from the node on start at or after it: none of them overlaps once it starts past `hi`.
+            if start < hi {
+                if end > lo {
+                    out.push(i);
+                }
+                ranges.push((mid + 1, h));
+            }
+        }
+    }
 }
 
 impl Lines {
     fn build(mut entries: Vec<(i64, f64, f64, usize)>) -> Self {
         entries.sort_by(|p, q| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)));
-        let mut buckets: std::collections::HashMap<i64, Vec<(f64, f64, usize)>> = std::collections::HashMap::new();
+        let mut lists: std::collections::HashMap<i64, Vec<(f64, f64, usize)>> = std::collections::HashMap::new();
         for (bucket, lo, hi, i) in entries {
-            let list = buckets.entry(bucket).or_default();
-            let reach = list.last().map_or(hi, |l| l.1.max(hi));
-            list.push((lo, reach, i));
+            lists.entry(bucket).or_default().push((lo, hi, i));
         }
-        Lines { buckets }
+        Lines { buckets: lists.into_iter().map(|(bucket, list)| (bucket, Bucket::build(list))).collect() }
     }
 
     /// The segments that can lie on `line` and overlap `lo..hi`, in no particular order.
@@ -63,11 +115,9 @@ impl Lines {
         let bucket = (line / ON_LINE).floor() as i64;
         let mut out = Vec::new();
         for b in bucket.saturating_sub(1)..=bucket.saturating_add(1) {
-            let Some(list) = self.buckets.get(&b) else { continue };
-            // Entries that start before `hi` and are not all over before `lo`.
-            let from = list.partition_point(|e| e.1 <= lo);
-            let to = list.partition_point(|e| e.0 < hi);
-            out.extend(list.get(from..to).unwrap_or_default().iter().map(|e| e.2));
+            if let Some(list) = self.buckets.get(&b) {
+                list.near(lo, hi, &mut out);
+            }
         }
         out
     }
@@ -351,6 +401,13 @@ mod tests {
                 }
             }
         }
+        // Sides a little off their stroke's line, so the stroke is in the bucket before or after theirs.
+        for d in [-0.7, -0.3, 0.3, 0.5] {
+            let (a, b) = ((80.0 + d, 20.0), (80.0 + d, 40.0));
+            let want = scan(&strokes, a, b).map(|i| &strokes[i] as *const StrokeSeg);
+            assert!(want.is_some(), "no stroke within the tolerance at {d}");
+            assert_eq!(index.stroke(a, b).map(|s| s as *const StrokeSeg), want, "side {a:?}-{b:?}");
+        }
         // A side spanning several cells, and one with nothing on it.
         let wide = ((0.0, 0.0), (80.0, 0.0));
         assert_eq!(
@@ -367,5 +424,19 @@ mod tests {
         let index = EdgeIndex::new(&strokes);
         let near = index.vertical.near(0.0, 19_900.0, 20_000.0);
         assert!(near.len() <= 12, "{} of 2000", near.len());
+    }
+
+    #[test]
+    fn a_long_stroke_on_a_line_does_not_make_every_side_there_look_at_every_piece() {
+        // One stroke along the whole line (a row pattern's) beside 2000 pieces of another boundary at
+        // the same y: a side near the end gets the long stroke and the pieces under it, not the rest.
+        let mut strokes = vec![seg((0.0, 0.0), (20_000.0, 0.0), 1.0)];
+        strokes.extend((0..2000).map(|c| seg((c as f64 * 10.0, 0.0), ((c + 1) as f64 * 10.0, 0.0), 1.0)));
+        let index = EdgeIndex::new(&strokes);
+        let near = index.horizontal.near(0.0, 19_900.0, 20_000.0);
+        assert!(near.contains(&0), "the long stroke overlaps the side");
+        assert!(near.len() <= 13, "{} of 2001", near.len());
+        let got = index.stroke((19_900.0, 0.0), (20_000.0, 0.0)).map(|s| s as *const StrokeSeg);
+        assert_eq!(got, scan(&strokes, (19_900.0, 0.0), (20_000.0, 0.0)).map(|i| &strokes[i] as *const StrokeSeg));
     }
 }
