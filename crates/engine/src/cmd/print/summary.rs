@@ -236,6 +236,8 @@ fn lines_general(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
     if bool_opt("file.print", p, "separateSizes", false)? {
         lines.push(Line::on_off("separateSizes", "Print each page size as its own job", true));
     }
+    lines.push(Line::new("sequence", "Sequence", cx.order.sequence_label()));
+    lines.push(Line::on_off("spreads", "Spreads", cx.opts.spreads));
     match p.get("parentPages") {
         Some(Value::Bool(true)) => lines.push(Line::new("parentPages", "Print Parent Pages", "All")),
         Some(Value::Array(names)) => {
@@ -250,11 +252,9 @@ fn lines_general(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
         (true, true) => "Guides and baseline grid",
     };
     lines.extend([
-        Line::new("sequence", "Sequence", cx.order.sequence_label()),
-        Line::on_off("spreads", "Spreads", cx.opts.spreads),
-        Line::on_off("printBlankPages", "Print Blank Pages", bool_opt("file.print", p, "printBlankPages", true)?),
         Line::new("layers", "Print Layers", scope::layers_label(cx.opts.scope.layers)),
         Line::on_off("nonPrinting", "Print Non-printing Objects", cx.opts.scope.non_printing),
+        Line::on_off("printBlankPages", "Print Blank Pages", bool_opt("file.print", p, "printBlankPages", true)?),
         Line::new("guides", "Print Visible Guides and Baseline Grids", guides),
     ]);
     Ok(lines)
@@ -269,10 +269,10 @@ fn lines_setup(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
         },
         Line::new("orientation", "Orientation", keys.orientation_label()),
     ];
-    lines.extend(keys.position_label().map(|position| Line::new("position", "Page Position", position)));
     lines.push(Line::new("scaling", "Scaling", keys.scale_label()));
-    lines.extend(keys.tile_label(measure).map(|tile| Line::new("tile", "Tile", tile)));
+    lines.extend(keys.position_label().map(|position| Line::new("position", "Page Position", position)));
     lines.extend(keys.thumbnails_label().map(|thumbnails| Line::new("thumbnails", "Thumbnails", thumbnails)));
+    lines.extend(keys.tile_label(measure).map(|tile| Line::new("tile", "Tile", tile)));
     if let Some((Some(count), _)) = &cx.laid {
         // A plate without ink on a page doesn't print, which only making it shows.
         let label = if cx.checked.separation.pages == Pages::Plates { "Sheets of paper, at most" } else { "Sheets of paper" };
@@ -365,29 +365,28 @@ fn lines_output(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
     Ok(lines)
 }
 
-/// Separations, Simulate Overprint, and Flip and Negative, where the job uses them.
+/// Separations, Flip and Negative, and Simulate Overprint, where the job uses them.
 fn lines_separation(cx: &SummaryCx<'_>) -> Result<Vec<Line>> {
     let separation = &cx.checked.separation;
     let inks = cx.inks;
     let mut lines = Vec::new();
     let dpi = separation.dpi;
-    match separation.pages {
-        Pages::Composite => {}
-        Pages::Overprint => lines.push(Line::new("simulateOverprint", "Simulate Overprint", format!("{dpi} dpi"))),
-        Pages::Plates | Pages::Proof => {
-            let plates = inks.iter().filter(|ink| ink.print && ink.own_plate()).count();
-            let plates = if plates == 1 { "1 plate".to_owned() } else { format!("{plates} plates") };
-            let proof = if separation.pages == Pages::Proof { ", proof" } else { "" };
-            lines.push(Line::new("separations", "Separations", format!("{plates}, {dpi} dpi{proof}")));
-            if separation.pages == Pages::Plates {
-                lines.push(Line::new("screening", "Screening", separation.screening(inks)));
-            }
+    if matches!(separation.pages, Pages::Plates | Pages::Proof) {
+        let plates = inks.iter().filter(|ink| ink.print && ink.own_plate()).count();
+        let plates = if plates == 1 { "1 plate".to_owned() } else { format!("{plates} plates") };
+        let proof = if separation.pages == Pages::Proof { ", proof" } else { "" };
+        lines.push(Line::new("separations", "Separations", format!("{plates}, {dpi} dpi{proof}")));
+        if separation.pages == Pages::Plates {
+            lines.push(Line::new("screening", "Screening", separation.screening(inks)));
         }
     }
     if separation.pages == Pages::Plates || separation.mode == ColorMode::Gray {
         lines.push(Line::new("flip", "Flip", separation.film.flip_label()));
         lines.push(Line::on_off("negative", "Negative", separation.film.negative));
         lines.push(Line::new("film", "Film", separation.film.reading()));
+    }
+    if separation.pages == Pages::Overprint {
+        lines.push(Line::new("simulateOverprint", "Simulate Overprint", format!("{dpi} dpi")));
     }
     Ok(lines)
 }

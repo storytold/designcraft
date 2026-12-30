@@ -79,18 +79,43 @@ fn fit_tiles_and_thumbnails_exclude_each_other() {
     assert_eq!(params(&h)["scaling"], "exact");
 }
 
+/// The fields of a custom paper are always there: a named paper shows its size in them, dimmed, and what was typed for a custom
+/// one is kept meanwhile and not sent.
+#[test]
+fn a_named_paper_shows_its_size() {
+    let mut h = open(1);
+    let field = |h: &Harness, name: &str| {
+        let field = h.query_all_by_label_contains(name).find(|node| kit::FIELD.contains(&node.accesskit_node().role()));
+        let field = field.unwrap_or_else(|| panic!("no field {name}"));
+        (field.accesskit_node().value().unwrap_or_default(), field.accesskit_node().is_disabled())
+    };
+    assert!(field(&h, "Width").1 && field(&h, "Offset").1, "the printer's own paper has no size to type");
+    set(&mut h, "paperSize", json!("custom"));
+    assert!(!field(&h, "Width").1 && !field(&h, "Offset").1);
+    kit::type_and_commit_named_like(&mut h, "Width", 0, "700 pt");
+    assert_eq!(params(&h)["paper"], json!({"size": "custom", "width": 700.0}));
+    set(&mut h, "paperSize", json!("paper:a5"));
+    let (a5, dimmed) = field(&h, "Width");
+    let unit = kit::draft(&h).unit;
+    assert!(dimmed && designcraft_geom::parse_measure(&a5, unit).is_some_and(|width| (width - 419.5).abs() < 1.0), "{a5}");
+    assert_eq!(params(&h)["paper"], json!({"size": "a5"}));
+    set(&mut h, "paperSize", json!("custom"));
+    assert_eq!(params(&h)["paper"], json!({"size": "custom", "width": 700.0}), "what was typed is still there");
+}
+
 /// With Constrain Proportions one percentage follows the other; full size in both directions is sent as Actual Size was.
 #[test]
 fn one_percentage_follows_the_other() {
     let mut h = open(1);
     kit::click(&mut h, &[Role::RadioButton], "Scale:", 0);
+    // The first Width and Height are the paper's.
     assert_eq!((&params(&h)["scaling"], &params(&h)["scale"]), (&json!("exact"), &Value::Null));
-    kit::type_and_commit_named_like(&mut h, "Width", 0, "80");
+    kit::type_and_commit_named_like(&mut h, "Width", 1, "80");
     let sides = |h: &Harness| ["width", "height"].map(|side| params(h)["scale"][side].as_f64().unwrap());
     assert_eq!(sides(&h), [80.0, 80.0]);
     assert!(params(&h).get("scaling").is_none(), "one key names the scale");
     kit::click(&mut h, CHECK, "Constrain Proportions", 0);
-    kit::type_and_commit_named_like(&mut h, "Height", 0, "50");
+    kit::type_and_commit_named_like(&mut h, "Height", 1, "50");
     assert_eq!(sides(&h), [80.0, 50.0]);
 }
 

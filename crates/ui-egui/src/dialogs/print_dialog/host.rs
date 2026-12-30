@@ -80,6 +80,34 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     app.print_dialog = host;
 }
 
+/// The rows above the sections: the search for printers, a changed document, why the job is refused (`status`, unless the
+/// dialog's own notice says it) and what else is to be known.
+fn header_rows(app: &DesignApp, d: &crate::dialogs::Dialog, status: &str, in_notice: bool) -> Vec<Param> {
+    let lang = app.ui.language.as_str();
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    let mut header = Vec::new();
+    if d.print_printers.list.failed() {
+        header.push(notice_row("printersFailed", tr(PRINTERS_FAILED)));
+    } else if d.print_printers.list.loading() {
+        header.push(Param::content_line("printersLoading", tr("Finding printers…")));
+    } else if no_printers(d) {
+        header.push(Param::content_line("noPrinters", tr("No printers found. The job goes to the system default queue.")));
+    }
+    if let Err(why) = same_document(app, d)
+        && shown_error(lang, &why) != status
+    {
+        header.push(notice_row("documentChanged", tr(&why)));
+    }
+    if !status.is_empty() && !in_notice {
+        header.push(notice_row("status", status.to_owned()));
+    }
+    let notice = d.s(NOTICE);
+    if !notice.is_empty() {
+        header.push(Param::content_line(NOTICE, notice));
+    }
+    header
+}
+
 fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runtime) {
     let Some(mut d) = app.ui.dialog.clone().filter(|d| d.id == ID) else { return host.close(ctx) };
     let lang = app.ui.language.clone();
@@ -132,25 +160,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
     let Some(hosted) = host.dialogs.get_mut::<HostedPrint>() else { return };
     // A refusal of Print or Done already stands under the rows.
     let in_notice = matches!(hosted.held_state(), Some(HeldOk::Refused(reason)) if reason.as_str() == status);
-    let mut header = Vec::new();
-    if d.print_printers.list.failed() {
-        header.push(notice_row("printersFailed", tr(PRINTERS_FAILED)));
-    } else if d.print_printers.list.loading() {
-        header.push(Param::content_line("printersLoading", tr("Finding printers…")));
-    } else if no_printers(&d) {
-        header.push(Param::content_line("noPrinters", tr("No printers found. The job goes to the system default queue.")));
-    }
-    if let Err(why) = same_document(app, &d)
-        && shown_error(&lang, &why) != status
-    {
-        header.push(notice_row("documentChanged", tr(&why)));
-    }
-    if !status.is_empty() && !in_notice {
-        header.push(notice_row("status", status));
-    }
-    if !notice.is_empty() {
-        header.push(Param::content_line(NOTICE, notice));
-    }
+    let header = header_rows(app, &d, &status, in_notice);
     // The header is set only while building, so the dialog is taken out and put back.
     let idle = HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
     *hosted = std::mem::replace(hosted, idle).header(header);

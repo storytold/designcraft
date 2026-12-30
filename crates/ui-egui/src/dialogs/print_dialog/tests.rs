@@ -497,8 +497,11 @@ fn separations_screen_and_choose_inks_for_the_job() {
     crate::dialogs::open_print(&mut app);
     let mut h = kit::harness(app);
     go(&mut h, "Output");
+    assert!(picker_disabled(&h, "Screening") && picker_disabled(&h, "Flip"), "dimmed for composite pages, not gone");
     kit::pick_named_like(&mut h, "Color", 0, "Separations");
     kit::steps(&mut h, 2);
+    assert!(!picker_disabled(&h, "Screening") && !picker_disabled(&h, "Flip"));
+    assert!(!kit::shows(&h, "Proof of the plates"), "only a script or stored settings ask for one");
     assert!(says(&h, "Film: right reading with the emulsion facing you, positive"));
     assert!(print_params(kit::draft(&h)).get("inks").is_none(), "nothing is set for the job yet");
 
@@ -540,6 +543,21 @@ fn separations_screen_and_choose_inks_for_the_job() {
     assert!(d.s("status").is_empty(), "every stored choice is used: {}", d.s("status"));
     assert_eq!((d.s("colorMode"), d.s("flip"), d.b("negative")), ("separations".to_owned(), "horizontal".to_owned(), true));
     assert!(d.b("allSpotsToProcess"));
+}
+
+/// A proof of the plates that a script or the document asks for can be turned back into plates, and into a proof again.
+#[test]
+fn a_proof_that_was_asked_for_can_be_ended() {
+    let mut app = kit::app(1, false);
+    let draft = super::draft(&mut app, json!({"colorMode": "separations", "separationsOutput": "proof", "section": "output"}));
+    app.ui.dialog = Some(draft);
+    let mut h = kit::harness(app);
+    kit::steps(&mut h, 2);
+    assert!(picker_disabled(&h, "Screening"));
+    for (choice, sent) in [("Plates", "plates"), ("Proof of the plates", "proof")] {
+        kit::click(&mut h, RADIO, choice, 0);
+        assert_eq!(print_params(kit::draft(&h))["separationsOutput"], sent);
+    }
 }
 
 /// What is set for an ink counts only while the job makes plates, and never blocks it where no field shows it.
@@ -756,6 +774,10 @@ fn the_summary_follows_the_controls() {
         json!({"copies": 2, "textAsBlack": true, "asBitmap": true, "media": "A4", "printer": "Office", "range": "layouts", "layouts": ["Wide"], "separateJobs": true}),
         json!({"colorMode": "cmyk", "preserveCmyk": true}),
         json!({"colorMode": "rgb", "preserveRgb": true}),
+        json!({"colorMode": "gray", "flip": "horizontal", "simulateOverprint": true, "guidesOn": true, "printBlankPages": false, "slug": true}),
+        json!({"colorMode": "separations", "paperSize": "paper:a5", "position": "topLeft", "scaling": "exact"}),
+        json!({"tile": "auto", "scaling": "exact", "separateSizes": true}),
+        json!({"thumbnails": true, "parentPages": true, "marksCrop": true, "layers": "all", "nonPrinting": true}),
     ] {
         app.ui.dialog = Some(super::draft(&mut app, given));
         let d = app.ui.dialog.clone().unwrap();
@@ -775,7 +797,11 @@ fn the_summary_follows_the_controls() {
                 let row = match key {
                     // The row is the field of a group with the setting's name.
                     "flatten" => continue,
+                    // A sentence of the dialog, not a control.
+                    "film" => continue,
                     "pages" => "range",
+                    "paper" | "media" => "paperSize",
+                    "guides" => "guidesOn",
                     "printerProfile" if d.s("colorMode") == "rgb" => "printerProfileRgb",
                     key => key,
                 };
@@ -810,6 +836,24 @@ fn the_summary_follows_the_controls() {
         "printerProfile",
         "asBitmap",
         "preserveRgb",
+        "pages",
+        "layouts",
+        "sequence",
+        "spreads",
+        "parentPages",
+        "layers",
+        "printBlankPages",
+        "guides",
+        "media",
+        "paper",
+        "position",
+        "thumbnails",
+        "tile",
+        "slug",
+        "screening",
+        "flip",
+        "negative",
+        "simulateOverprint",
     ] {
         assert!(seen.contains(key), "`{key}` was compared: {seen:?}");
     }
@@ -881,7 +925,7 @@ fn all_printers_marks_follows_and_sets_the_marks() {
 }
 
 /// The job's own bleed starts at nothing, not at the document's, which it leaves alone; linked sides change together; the
-/// document's slug is `true` until a side is changed.
+/// document's slug is `true`, and has no fields until a script gives the job a side of its own.
 #[test]
 fn a_job_has_a_bleed_and_slug_of_its_own() {
     let mut h = marks_section(true);
@@ -903,7 +947,13 @@ fn a_job_has_a_bleed_and_slug_of_its_own() {
 
     kit::click(&mut h, CHECK, "Include Slug Area", 0);
     assert_eq!(edges(&h, "slug"), true);
+    let tops = |h: &egui_kittest::Harness<'_, DesignApp>| {
+        h.query_all_by_label_contains("Top").filter(|node| kit::FIELD.contains(&node.accesskit_node().role())).count()
+    };
+    assert_eq!(tops(&h), 1, "the bleed's");
     h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("slugBottom".into(), json!("20 mm"));
+    kit::steps(&mut h, 2);
+    assert_eq!(tops(&h), 2, "a slug of the job's own can be changed");
     assert_eq!(points(&edges(&h, "slug")), [28.0, 56.69, 28.0, 28.0]);
     let settings = &h.state().session.active().unwrap().doc.settings;
     assert_eq!((settings.bleed, settings.slug), ([9.0, 9.0, 12.0, 5.0], [28.0; 4]));
@@ -942,6 +992,8 @@ fn linked_sides_stay_together_while_typing() {
         let d = h.state_mut().ui.dialog.as_mut().unwrap();
         d.fields.insert("bleed".into(), json!(false));
         d.fields.insert("slug".into(), json!(true));
+        // The slug has fields once the job has a side of its own.
+        d.fields.insert("slugTop".into(), json!("28 pt"));
         kit::steps(&mut h, 3);
         for (nth, group) in [(0, "bleed"), (1, "slug")] {
             type_by_key(&mut h, "Top", nth, "5 mm");
@@ -1051,13 +1103,19 @@ fn sizes_app() -> DesignApp {
 }
 
 /// Select pages of this size turns the first page of the range into every page of its size, again after another page is
-/// typed; pages of several sizes can go out as a job each.
+/// typed; pages of several sizes go out as a job each where a script or stored settings ask for it, and then have a box to end it.
 #[test]
 fn the_range_takes_every_page_of_one_size() {
     let mut app = sizes_app();
     crate::dialogs::open_print(&mut app);
     let mut h = kit::harness(app);
-    kit::click(&mut h, CHECK, "Print each page size as its own job", 0);
+    assert!(!kit::shows(&h, "Print each page size as its own job"), "nothing asked for it");
+    set(h.state_mut(), "separateSizes", json!(true));
+    kit::steps(&mut h, 2);
+    for on in [false, true] {
+        kit::click(&mut h, CHECK, "Print each page size as its own job", 0);
+        assert_eq!(kit::draft(&h).b("separateSizes"), on, "the box stays once it is off");
+    }
     kit::click(&mut h, RADIO, "Range:", 0);
     for (typed, selected) in [("1", "1-2, 5"), ("3", "3-4")] {
         kit::type_and_commit_named_like(&mut h, "Pages", 0, typed);

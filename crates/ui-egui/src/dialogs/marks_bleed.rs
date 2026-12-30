@@ -4,7 +4,7 @@
 //! (`default` or `japanese`), `marksWeight`, `marksOffset`; `bleed` (Use Document Bleed Settings) and the job's own
 //! `bleedTop`, `bleedBottom`, `bleedInside`, `bleedOutside`; `slug` (Include Slug Area) and `slugTop` and so on;
 //! `bleedLinked` and `slugLinked`, on when the draft lacks them. A side the draft lacks is 0 for the bleed and the document's for
-//! the slug.
+//! the slug. The slug's sides have fields only while the draft has one of them, which a script or stored settings give.
 //!
 //! A dialog calls [`open`] once the draft is made, shows [`rows`] over [`shown`] (or calls [`show`], which does both), and
 //! takes [`params`], [`check`] and [`seed`].
@@ -113,6 +113,11 @@ fn own_side(d: &Dialog, group: &str, side: usize) -> Option<f64> {
             Some(documents.filter(|of| format_measure(*of, d.unit) == format_measure(points, d.unit)).unwrap_or(points))
         }
     }
+}
+
+/// Whether the draft has sides of a slug of its own, which then have fields.
+fn has_slug_sides(d: &Dialog) -> bool {
+    SIDES.iter().any(|side| d.fields.get(&format!("slug{side}")).is_some_and(|v| !v.is_null()))
 }
 
 /// The four sides of the job's own bleed or slug, when each is a measure.
@@ -429,7 +434,7 @@ pub(super) fn rows(lang: &str, d: &Dialog) -> Vec<Param> {
     rows.extend(side_rows(lang, d, doc.as_ref(), "bleed", !d.b("bleed"), zero, FOLLOW_BLEED));
     rows.push(Param::new("slug", text("Include Slug Area"), ParamKind::bool(false)));
     // The slug is the document's. Sides of the job's own, which only a script or stored settings give, show so they can be changed.
-    if SIDES.iter().any(|side| d.fields.get(&format!("slug{side}")).is_some_and(|v| !v.is_null())) {
+    if has_slug_sides(d) {
         let slug = doc.as_ref().map_or_else(Default::default, |doc| doc.slug.map(|side| format_measure(side, d.unit)));
         rows.extend(side_rows(lang, d, doc.as_ref(), "slug", d.b("slug"), slug, FOLLOW_SLUG));
     }
@@ -531,8 +536,8 @@ pub(super) fn announcement(lang: &str, before: &Dialog, after: &Dialog) -> Optio
     match (changed("bleed"), changed("slug")) {
         (Some(true), _) => return text("Bleed fields show the document values"),
         (Some(false), _) => return text("Bleed fields are editable"),
-        (_, Some(true)) => return text("Slug fields are editable"),
-        (_, Some(false)) => return text("Slug fields show the document values"),
+        (_, Some(true)) if has_slug_sides(after) => return text("Slug fields are editable"),
+        (_, Some(false)) if has_slug_sides(after) => return text("Slug fields show the document values"),
         _ => {}
     }
     let flipped = MARKS.iter().filter(|(field, _)| changed(field).is_some()).count();
