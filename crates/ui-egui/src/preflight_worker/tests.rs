@@ -551,9 +551,10 @@ fn preflight_toggle_updates_panel_and_status_bar_and_skips_edits() {
     assert!(!h.get_by_role_and_label(Role::CheckBox, "On").is_focused());
 }
 
-/// Has Export PDF write into a folder of its own, and gives that folder and the file.
+/// Has Export PDF ask about preflight errors and write into a folder of its own, and gives that folder and the file.
 #[cfg(not(target_arch = "wasm32"))]
 fn exports_to_a_folder(app: &mut crate::DesignApp) -> (tempfile::TempDir, std::path::PathBuf) {
+    app.run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let pdf = dir.path().join("out.pdf");
     let answer = pdf.clone();
@@ -655,6 +656,7 @@ fn escape_goes_before_the_output_that_starts_by_itself() {
 #[test]
 fn an_error_rule_that_is_not_checked_live_is_named_before_output() {
     let (mut app, id) = overset_app();
+    app.run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     app.run("edit.clear", json!({})).unwrap();
     for (severity, asks) in [("warning", false), ("error", true)] {

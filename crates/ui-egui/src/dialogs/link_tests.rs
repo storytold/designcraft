@@ -128,8 +128,8 @@ fn pdf_export_asks_about_a_link_changed_after_its_row_was_shown() {
     assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(link_forms::OUTPUT), "asked before the file");
 }
 
-/// Preflight errors are asked about before the file: Show Preflight, the default, writes nothing, and Continue goes
-/// on. With the preference off nothing is asked.
+/// Check Before Export, Print And Package, once turned on, asks about preflight errors before the file: Show Preflight,
+/// the default button, writes nothing, and Continue goes on.
 #[test]
 fn pdf_export_asks_about_preflight_errors_before_the_file() {
     use crate::preflight_output::ALERT;
@@ -149,6 +149,13 @@ fn pdf_export_asks_about_preflight_errors_before_the_file() {
 
     open_pdf_export(&mut app);
     confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert!(!asked(&app) && pdf.exists(), "not turned on: {:?}", app.ui.status);
+    std::fs::remove_file(&pdf).unwrap();
+
+    app.run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
+    open_pdf_export(&mut app);
+    confirm(&mut app).unwrap();
     assert!(asked(&app));
     confirm(&mut app).unwrap();
     app.settle_dialogs();
@@ -160,9 +167,4 @@ fn pdf_export_asks_about_preflight_errors_before_the_file() {
     confirm(&mut app).unwrap();
     app.settle_dialogs();
     assert!(!asked(&app) && pdf.exists(), "Continue exports: {:?}", app.ui.status);
-
-    app.run("preflight.options", json!({"checkBeforeOutput": false})).unwrap();
-    open_pdf_export(&mut app);
-    confirm(&mut app).unwrap();
-    assert!(!asked(&app), "the preference is off");
 }

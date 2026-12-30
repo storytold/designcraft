@@ -477,6 +477,8 @@ fn book_export_asks_about_the_errors_found_in_what_it_exports() {
     assert_eq!(export(&mut h, "all", "never checked.pdf"), None);
 
     h.state_mut().run("book.preflight", json!({})).unwrap();
+    assert_eq!(export(&mut h, "all", "not asked for.pdf"), None, "it asks only when turned on");
+    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
     assert_eq!(export(&mut h, "1", "clean page.pdf"), None);
     let _ = h.state_mut().run("window.panel.close", json!({"panel": "book"}));
     assert_eq!(export(&mut h, "all", "held.pdf"), Some(1));
@@ -484,10 +486,6 @@ fn book_export_asks_about_the_errors_found_in_what_it_exports() {
     h.state_mut().settle_dialogs();
     assert!(h.state().ui.dialog.is_none() && !dir.path().join("held.pdf").exists());
     assert!(h.state().ui.docking.as_ref().is_some_and(|l| l.contains(&"book".into())));
-
-    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": false})).unwrap();
-    assert_eq!(export(&mut h, "all", "preference off.pdf"), None);
-    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
 
     // An edit that isn't saved is not in the file the export reads; a saved one is.
     h.state_mut().run("book.openDocument", json!({"index": 1})).unwrap();
@@ -504,6 +502,7 @@ fn book_export_asks_about_the_errors_found_in_what_it_exports() {
 fn continue_exports_a_book_with_errors() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(book_with_an_error(dir.path()), panel);
+    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
     h.state_mut().run("book.preflight", json!({})).unwrap();
     let pdf = dir.path().join("book.pdf");
     let path = pdf.to_string_lossy().into_owned();
