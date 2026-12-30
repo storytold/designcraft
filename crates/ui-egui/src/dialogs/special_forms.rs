@@ -7,7 +7,6 @@ use super::frame_forms::{check, field, message, resolved, text};
 use super::framework::Form;
 use super::text_forms::{heading, pick, pick_list, push};
 use crate::DesignApp;
-use crate::panels::tabs::TabGlyph;
 use crate::theme::Tokens;
 use craft_ui_widgets::buttons::IconButton;
 use craft_ui_widgets::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -133,9 +132,12 @@ fn corner_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             });
             let linked = d.b("link");
             let tip = tr("Make all settings the same");
-            let face = TabGlyph(if linked { "link" } else { "link-broken" });
-            let link =
-                IconButton::new(IconSpec::glyph(&face)).id_salt("corner_options_link").label(tip.clone()).tooltip(tip).selected(linked).show(ui);
+            let link = IconButton::new(IconSpec::svg(crate::icons::id(if linked { "link" } else { "link-broken" })))
+                .id_salt("corner_options_link")
+                .label(tip.clone())
+                .tooltip(tip)
+                .selected(linked)
+                .show(ui);
             if link.clicked() {
                 d.fields.insert("link".into(), json!(!linked));
             }
@@ -288,9 +290,8 @@ fn toc(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                             .id_salt("toc_separator_text")
                             .limit(None)
                             .show(ui);
-                        let face = TabGlyph("chevron-right");
                         let label = tr("Insert Special Character");
-                        let opener = IconButton::new(IconSpec::glyph(&face))
+                        let opener = IconButton::new(IconSpec::svg(crate::icons::id("chevron-right")))
                             .id_salt("toc_special")
                             .label(label.clone())
                             .tooltip(label.clone())

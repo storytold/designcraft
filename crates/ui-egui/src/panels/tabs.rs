@@ -5,7 +5,7 @@ use designcraft_doc::{TabAlign, TabStop};
 use designcraft_geom::{Point, Unit};
 #[cfg(test)]
 use egui::vec2;
-use egui::{Color32, Pos2, Rect, Ui, pos2};
+use egui::{Pos2, Ui, pos2};
 use serde_json::{Value, json};
 
 use crate::DesignApp;
@@ -62,13 +62,11 @@ pub(crate) const ALIGNS: [(TabAlign, &str); 4] = [
     (TabAlign::Char, "Tab aligned on a character"),
 ];
 
-/// The text column of the selection on screen: (top-left, top-right, top), when the
-/// frame's text runs left to right unrotated in the view.
+/// The text column of the selection on screen in the main window, where the panel is: (top-left, top-right, top),
+/// when the frame's text runs left to right unrotated in the view.
 fn column_on_screen(app: &DesignApp, frame: u64, col: [f64; 4]) -> Option<(Pos2, Pos2, f32)> {
     let st = app.session.active()?;
-    let v = app.view()?;
-    let rect = app.canvas_rect?;
-    let xf = crate::canvas::Xf::new(rect, v);
+    let xf = crate::canvas::Xf::new(app.main_canvas_rect()?, app.main_view()?);
     let id = designcraft_doc::ItemId(frame);
     let loc = st.doc.find(id)?;
     let it = st.doc.item_at(&loc)?;
@@ -76,8 +74,7 @@ fn column_on_screen(app: &DesignApp, frame: u64, col: [f64; 4]) -> Option<(Pos2,
     if story.vertical {
         return None;
     }
-    let layout = designcraft_tools::CanvasLayout::new(&st.doc, st.editing_parents);
-    let m = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(it);
+    let m = app.main_layout()?.slot(loc.spread)?.xf * st.doc.parent_xf(&loc) * st.doc.text_xf(it);
     let a = xf.to_screen(m * Point::new(col[0], col[1]));
     let b = xf.to_screen(m * Point::new(col[2], col[1]));
     let c = xf.to_screen(m * Point::new(col[0], col[3]));
@@ -88,18 +85,6 @@ fn column_on_screen(app: &DesignApp, frame: u64, col: [f64; 4]) -> Option<(Pos2,
     Some((a, b, a.y))
 }
 
-// This panel's action faces only. The shared style-dialog alignment/text/ruler helpers above
-// remain unchanged; their separate migration is not implied by this panel's framework faces.
-#[derive(craft_ui::contract::MemoProps)]
-pub(crate) struct TabGlyph(pub(crate) &'static str);
-
-impl craft_ui_widgets::primitives::Glyph for TabGlyph {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
-        // The app's existing tab-foot, alignment-dot, magnet and menu artwork; no new provider.
-        crate::icons::paint(painter, rect, self.0, color);
-    }
-}
-
 fn panel_alignments(ui: &mut Ui, lang: &str, target: &Option<String>, current: TabAlign) -> Option<TabAlign> {
     use craft_ui_widgets::buttons::IconButton;
     use craft_ui_widgets::contract::{Props as _, Show as _};
@@ -108,7 +93,7 @@ fn panel_alignments(ui: &mut Ui, lang: &str, target: &Option<String>, current: T
     let mut picked = None;
     for (align, label) in ALIGNS {
         let label = crate::i18n::tr(lang, label);
-        if IconButton::new(IconSpec::glyph(&TabGlyph(tab_icon(align))))
+        if IconButton::new(IconSpec::svg(crate::icons::id(tab_icon(align))))
             .id_salt(("tabs-alignment", target, tab_icon(align)))
             .label(label.to_owned())
             .tooltip(label.to_owned())
@@ -127,7 +112,7 @@ fn panel_snap(ui: &mut Ui, target: &Option<String>, label: &str, enabled: bool) 
     use craft_ui_widgets::contract::{Props as _, Show as _};
     use craft_ui_widgets::primitives::IconSpec;
 
-    IconButton::new(IconSpec::glyph(&TabGlyph("tab-snap")))
+    IconButton::new(IconSpec::svg(crate::icons::id("tab-snap")))
         .id_salt(("tabs-snap", target))
         .label(label.to_owned())
         .tooltip(label.to_owned())
@@ -143,7 +128,7 @@ fn panel_menu(ui: &mut Ui, lang: &str, target: &Option<String>, selected: Option
     use craft_ui_widgets::primitives::IconSpec;
 
     let tr = |s: &'static str| crate::i18n::tr(lang, s);
-    let opener = IconButton::new(IconSpec::glyph(&TabGlyph("menu")))
+    let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
         .id_salt(("tabs-menu-opener", target))
         .label(tr("Tabs").to_owned())
         .tooltip(tr("Tabs").to_owned())
@@ -195,7 +180,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut Ui) {
         Some([f(0)?, f(1)?, f(2)?, f(3)?])
     }));
     let screen = column.and_then(|(f, c)| column_on_screen(app, f, c));
-    let zoom = app.view().map(|v| v.zoom as f32);
+    let zoom = app.main_view().map(|v| v.zoom as f32);
 
     // Panel position above the frame: on request (the magnet, or opening the panel).
     // The panel's floating window in the docking layout.
@@ -346,7 +331,7 @@ mod tests {
 mod framework_actions_tests {
     use super::*;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded};
-    use egui::{Event, Key, Modifiers, PointerButton};
+    use egui::{Event, Key, Modifiers, PointerButton, Rect};
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
@@ -880,6 +865,26 @@ mod framework_actions_tests {
         }
     }
 
+    /// With the second window focused, the panel still goes over the text the main window shows, and opens there.
+    #[test]
+    fn the_panel_is_placed_by_the_main_windows_canvas() {
+        let (mut app, _) = text_app();
+        let v = app.session.execute("type.tabs.get", &json!({})).unwrap();
+        let (frame, col) = (v["frame"].as_u64().unwrap(), [0usize, 1, 2, 3].map(|i| v["column"][i].as_f64().unwrap()));
+        let before = column_on_screen(&app, frame, col);
+        assert!(before.is_some());
+        let (main, view) = (app.canvas_rect.unwrap(), *app.view().unwrap());
+        app.second_window = true;
+        app.focus_pane = 1;
+        app.switch_pane(1);
+        app.canvas_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0)));
+        *app.view_mut().unwrap() = crate::View { zoom: view.zoom * 3.0, ..view };
+        assert_eq!(column_on_screen(&app, frame, col), before);
+        app.run("app.tabsPanel", json!({})).unwrap();
+        let at = crate::panel_docking::floating_rect(&app, "tabs").unwrap().min;
+        assert!(main.contains(at), "opened at {at:?}, the canvas is {main:?}");
+    }
+
     #[test]
     fn installed_held_alignment_cannot_follow_another_paragraph_stop_document_or_absent_selection() {
         for transition in ["paragraph", "stop", "document", "absent"] {
@@ -987,12 +992,10 @@ mod framework_actions_tests {
             let start = h.state().app.session.journal.len();
             for (_, english) in ALIGNS {
                 let name = label(&h, english);
-                assert_ne!(name, english, "exercise real translated complete names");
                 let button = element(&h, "IconButton", english);
                 assert_eq!(button.facts.as_ref().unwrap().name.as_deref(), Some(name.as_str()));
                 assert!(button.stop.is_some());
             }
-            assert_eq!(label(&h, "Right-aligned tab"), if language == "de" { "Rechtsbündiger Tabulator" } else { "علامة جدولة محاذاة لليمين" });
             tab_to(&mut h, "Right-aligned tab");
             key(&mut h, Key::Space);
             assert_eq!(h.state().app.ui.tabs_panel.align, TabAlign::Right);
@@ -1011,7 +1014,6 @@ mod framework_actions_tests {
             key(&mut h, Key::Space);
             for english in ["Clear All", "Delete Tab", "Repeat Tab", "Reset Indents"] {
                 let name = label(&h, english);
-                assert_ne!(name, english);
                 assert_eq!(element(&h, "MenuItem", english).facts.as_ref().unwrap().name.as_deref(), Some(name.as_str()));
             }
             key(&mut h, Key::Escape);

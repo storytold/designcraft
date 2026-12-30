@@ -287,3 +287,31 @@ fn text_under_a_hidden_condition_stays_hidden_after_the_move() {
     let d = &s.documents()[1].doc;
     assert!(d.conditions_hide(&["Answers".to_string()]), "the condition came along, hidden");
 }
+
+/// A table style that comes with the pages keeps its shortcut only where no style there holds the
+/// chord, and the result says which shortcut was not kept.
+#[test]
+fn a_shortcut_an_incoming_table_style_loses_is_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let (_, story) = s
+        .edit(|d, _| {
+            let layer = d.default_layer();
+            Ok(d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 72.0, 400.0, 300.0), layer, "", ParaFormat::default())?)
+        })
+        .unwrap();
+    s.execute("text.select", &json!({"story": story.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Grid", "shortcut": "Ctrl+Alt+1"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Grid"})).unwrap();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Holder", "shortcut": "Ctrl+Alt+1"})).unwrap();
+    s.set_active(0);
+
+    let r = s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1, "deleteAfterMoving": false})).unwrap();
+    let warnings = r["warnings"].as_array().map(|w| w.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(warnings.iter().any(|w| w.contains("Grid")), "the lost shortcut is reported: {r}");
+    let styles = &s.documents()[1].doc.styles;
+    assert!(styles.table.iter().any(|t| t.name == "Grid" && t.shortcut.is_empty()), "the table style came without its shortcut");
+    assert!(styles.cell.iter().any(|c| c.name == "Holder" && !c.shortcut.is_empty()), "the style there keeps it");
+}

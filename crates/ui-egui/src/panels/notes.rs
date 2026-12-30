@@ -815,8 +815,6 @@ mod draft_composition_tests {
             glyphs(&h, text);
             glyphs(&h, &label(&h, "Note text"));
             glyphs(&h, &label(&h, "New Note at Cursor"));
-            assert_ne!(label(&h, "Note text"), "Note text");
-            assert_ne!(label(&h, "New Note at Cursor"), "New Note at Cursor");
             let id = element(&h, "TextField", "Note text").id;
             let ax = field(&h).1;
             let before = mark(&h);

@@ -5,6 +5,13 @@ pub fn effect_outset(it: &Item) -> f64 {
     fx::outset(it)
 }
 
+/// [`effect_outset`] for an object drawn through `xf` (its own transform included), in the space
+/// `xf` maps to, as the renderer draws it: the shadow's distance and the blur stay lengths there,
+/// and the spread grows with the largest stretch of `xf`.
+pub fn effect_outset_through(it: &Item, xf: Affine) -> f64 {
+    fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0))
+}
+
 /// Largest side of a raster the renderer draws. vello_cpu keeps sizes in `u16` and rounds them
 /// up to its tiles (4 px) and depth buckets (128 px), so a side near `u16::MAX` overflows inside
 /// it: stay a few buckets below.
@@ -69,6 +76,10 @@ pub struct RenderOptions {
     /// document grid covers, drawn behind or in front of the page items as the grid settings say
     /// (screen view). Empty draws no grid.
     pub document_grid: Vec<(SpreadRef, Rect)>,
+    /// Per-spread pasteboard clip rectangles in canvas coordinates. When present for a spread,
+    /// its drawing is clipped to that rectangle (and culled against it instead of a fixed margin);
+    /// otherwise stacked spreads fall back to the midpoint band between neighbours.
+    pub spread_clips: Vec<(SpreadRef, Rect)>,
     /// Don't wait for images that aren't decoded at the size drawn: show a coarser cached level,
     /// or a grey box, and decode them in the background ([`crate::images::mip_now`]); render
     /// again when [`crate::images::generation`] advances (canvas).
@@ -77,6 +88,9 @@ pub struct RenderOptions {
     /// embedded, when the proxy has the pixels the size drawn needs, without decoding the
     /// original (the Pages panel's thumbnails).
     pub proxies: bool,
+    /// View › Proof Colors: the finished image through this proof setup, on the renderer's
+    /// threads (screen view).
+    pub proof: Option<designcraft_color::cms::ProofSetup>,
 }
 
 /// View › Display Performance: how placed graphics and effects are drawn on screen.

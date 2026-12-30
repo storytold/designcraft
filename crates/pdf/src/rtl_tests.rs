@@ -90,7 +90,7 @@ fn hebrew_words_in_left_to_right_lines_extract_in_reading_order() {
 }
 
 /// Device origin of every glyph drawn on the first page.
-fn glyph_origins(bytes: &[u8]) -> Vec<kurbo::Point> {
+pub(crate) fn glyph_origins(bytes: &[u8]) -> Vec<kurbo::Point> {
     use hayro_interpret::font::Glyph;
     use hayro_interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,

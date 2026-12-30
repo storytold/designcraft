@@ -1,4 +1,5 @@
 use super::guides::MovingGuides;
+use super::marks::FLATTENER_HIGHLIGHT;
 use super::render::c32;
 use super::rulers::hair;
 use super::{
@@ -7,12 +8,47 @@ use super::{
 };
 
 pub(super) fn dashed(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
-    painter.extend(egui::Shape::dashed_line(&[a, b], stroke, dash, gap));
+    if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
+        return;
+    }
+    let delta = b - a;
+    let len = delta.length();
+    if !(len.is_finite() && len > 0.0) {
+        return;
+    }
+    let clip = painter.clip_rect().expand(stroke.width.max(1.0));
+    if !clip.is_positive() {
+        return;
+    }
+    // Slab-clip parametric t in [0, 1] against `clip` so huge pasteboards at high zoom only build
+    // dashes in view, then snap the start down to a whole dash+gap period to preserve phase.
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (o, d, lo, hi) in [(a.x, delta.x, clip.min.x, clip.max.x), (a.y, delta.y, clip.min.y, clip.max.y)] {
+        if d.abs() < 1e-6 {
+            if o < lo || o > hi {
+                return;
+            }
+        } else {
+            let (mut s0, mut s1) = ((lo - o) / d, (hi - o) / d);
+            if s0 > s1 {
+                std::mem::swap(&mut s0, &mut s1);
+            }
+            t0 = t0.max(s0);
+            t1 = t1.min(s1);
+            if t0 > t1 {
+                return;
+            }
+        }
+    }
+    let period = dash + gap;
+    let start_dist = if period.is_finite() && period > 0.0 { ((t0 * len) / period).floor().max(0.0) * period } else { t0 * len };
+    let end_dist = (t1 * len).min(len);
+    if end_dist <= start_dist {
+        return;
+    }
+    let dir = delta / len;
+    painter.extend(egui::Shape::dashed_line(&[a + dir * start_dist, a + dir * end_dist], stroke, dash, gap));
 }
-
-/// The hairline around each spread and at its spine, where its pages meet: one dark grey on any
-/// paper colour and in either theme, so the binding edge reads like the spread's own edge.
-pub(super) const PAGE_EDGE: Color32 = Color32::from_rgb(0x4a, 0x4a, 0x4a);
 
 /// The most baseline grid lines drawn on a page: one per point of the tallest page (216 in).
 pub(super) const MAX_BASELINES: usize = 216 * 72;
@@ -56,21 +92,26 @@ pub(super) fn draw_guides(
     let clip = painter.clip_rect();
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
-        let shows = |r: DRect| in_view(xf, clip, slot.xf.transform_rect_bbox(r), GUIDE_MARGIN);
-        if app.ui.guides {
-            draw_bleed_and_slug(painter, xf, doc, slot, sp, clip);
+        let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+        if !slot_clip.is_positive() {
+            continue;
         }
-        let pasteboard = slot.xf.inverse().transform_rect_bbox(layout.pasteboard);
+        let painter = painter.with_clip_rect(slot_clip);
+        let shows = |r: DRect| in_view(xf, slot_clip, slot.xf.transform_rect_bbox(r), GUIDE_MARGIN);
+        if app.ui.guides {
+            draw_bleed_and_slug(&painter, xf, doc, slot, sp, slot_clip);
+        }
+        let pasteboard = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
         for (pi, p) in sp.pages.iter().enumerate() {
             let pr = p.bounds();
-            draw_parent_overlay(painter, xf, doc, slot, pi, p, pr);
+            draw_parent_overlay(&painter, xf, doc, slot, pi, p, pr);
             if !app.ui.guides {
                 continue;
             }
             if shows(pr.union(p.margin_rect())) {
-                draw_page_grids(painter, xf, doc, slot, p, pr, app.ui.baseline_grid);
+                draw_page_grids(&painter, xf, doc, slot, p, pr, app.ui.baseline_grid);
             }
-            let cx = GuideCtx { painter, xf, doc, slot, sp, pasteboard, clip };
+            let cx = GuideCtx { painter: &painter, xf, doc, slot, pasteboard, clip: slot_clip };
             draw_page_guides(&cx, (pi, p, pr), moving, &selection);
         }
     }
@@ -95,12 +136,12 @@ fn draw_bleed_and_slug(painter: &egui::Painter, xf: &Xf, doc: &Document, slot: &
 }
 
 /// The spine: a hairline at each edge where two pages of a spread meet
-/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour ([`PAGE_EDGE`]). Screen
+/// ([`designcraft_doc::Spread::page_seams`]), in the spread edge's colour ([`super::marks::PAGE_EDGE`]). Screen
 /// only; the paper is one rectangle and exports never show a seam.
 pub(super) fn draw_spine(painter: &egui::Painter, xf: &Xf, slot: &SpreadSlot, sp: &designcraft_doc::Spread) {
     let pt = |p: Point| xf.to_screen(slot.xf * p);
     for (x, y0, y1) in sp.page_seams() {
-        painter.line_segment([pt(Point::new(x, y0)), pt(Point::new(x, y1))], Stroke::new(hair(painter), PAGE_EDGE));
+        painter.line_segment([pt(Point::new(x, y0)), pt(Point::new(x, y1))], Stroke::new(hair(painter), super::marks::PAGE_EDGE));
     }
 }
 
@@ -159,7 +200,6 @@ struct GuideCtx<'a> {
     xf: &'a Xf,
     doc: &'a Document,
     slot: &'a SpreadSlot,
-    sp: &'a designcraft_doc::Spread,
     pasteboard: DRect,
     /// The painter's clip rectangle: a guide outside it is not painted.
     clip: Rect,
@@ -193,34 +233,28 @@ fn draw_page_guides(
     }
 }
 
-/// How far a vertical spread guide reaches above and below its spread, in points.
-pub(super) const SPREAD_GUIDE_OVERHANG: f64 = 36.0;
-
-/// One guide as a line: across the pasteboard for a spread guide, across its page otherwise.
+/// One guide as a line: across its spread's pasteboard for a spread guide, across its page otherwise.
 fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bool) {
-    let GuideCtx { painter, xf, doc, slot, sp, pasteboard, clip } = *cx;
+    let GuideCtx { painter, xf, doc, slot, pasteboard, clip } = *cx;
     let pt = |q: Point| xf.to_screen(slot.xf * q);
-    // Spread guides cross the pasteboard; page guides their page.
+    // Spread guides cross their spread's pasteboard; page guides their page.
     let span = if g.spread { pasteboard } else { pr };
     let (a, bb) = match g.orientation {
         designcraft_doc::Orientation::Horizontal => (Point::new(span.x0, g.position), Point::new(span.x1, g.position)),
-        designcraft_doc::Orientation::Vertical => {
-            let span = if g.spread { sp.bounds().inflate(0.0, SPREAD_GUIDE_OVERHANG) } else { pr };
-            (Point::new(g.position, span.y0), Point::new(g.position, span.y1))
-        }
+        designcraft_doc::Orientation::Vertical => (Point::new(g.position, span.y0), Point::new(g.position, span.y1)),
     };
     if !in_view(xf, clip, slot.xf.transform_rect_bbox(DRect::from_points(a, bb)), GUIDE_MARGIN) {
         return;
     }
     let stroke = if selected {
-        let color = g.layer.and_then(|l| doc.layer(l)).map_or(Color32::from_rgb(79, 153, 255), |l| c32(l.color));
+        let color = g.layer.and_then(|l| doc.layer(l)).map_or(super::marks::SELECTION, |l| c32(l.color));
         Stroke::new(2.0, color)
     } else {
         Stroke::new(hair(painter), Color32::from_rgb(74, 227, 255))
     };
     if g.liquid {
-        // Liquid guides are dashed.
-        painter.extend(egui::Shape::dashed_line(&[pt(a), pt(bb)], stroke, 6.0, 3.0));
+        // Liquid guides are dashed (clipped to the visible rect inside `dashed`).
+        dashed(painter, pt(a), pt(bb), stroke, 6.0, 3.0);
     } else {
         painter.line_segment([pt(a), pt(bb)], stroke);
     }
@@ -229,25 +263,23 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
 /// Flattener Preview (View menu and Window › Output): the highlight the panel picks over each
 /// spread in view: objects that involve transparency, the objects export draws into the
 /// flattener's images, or the areas it rasterises, at the panel's preset.
-pub(super) fn draw_flattener_preview(
-    app: &DesignApp,
-    painter: &egui::Painter,
-    xf: &Xf,
-    doc: &std::sync::Arc<Document>,
-    layout: &CanvasLayout,
-    t: &Tokens,
-) {
+pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &std::sync::Arc<Document>, layout: &CanvasLayout) {
     use crate::state::FlattenerHighlight as H;
     let mode = app.ui.flattener_highlight;
     let ppi = crate::panels::flattener::ppi(app);
     let clip = painter.clip_rect();
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
+        let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+        if !slot_clip.is_positive() {
+            continue;
+        }
+        let painter = painter.with_clip_rect(slot_clip);
         let reach = sp.items.iter().fold(sp.bounds(), |r, it| {
             let out = designcraft_render::effect_outset(it) + it.stroke.extent();
             r.union(it.bounds().inflate(out, out))
         });
-        if !in_view(xf, clip, slot.xf.transform_rect_bbox(reach), 0.0) {
+        if !in_view(xf, slot_clip, slot.xf.transform_rect_bbox(reach), 0.0) {
             continue;
         }
         let rects: Vec<DRect> = match (mode, slot.spread) {
@@ -274,8 +306,8 @@ pub(super) fn draw_flattener_preview(
         };
         for r in rects {
             let r = slot.xf.transform_rect_bbox(r);
-            if in_view(xf, clip, r, 0.0) {
-                painter.rect_filled(xf.rect(r), 0.0, t.flattener_highlight);
+            if in_view(xf, slot_clip, r, 0.0) {
+                painter.rect_filled(xf.rect(r), 0.0, FLATTENER_HIGHLIGHT);
             }
         }
     }

@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", pageNumbering?: absolute|section (as file.exportPdf; the Print dialog sends section unless absolute page numbers are on), layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), preset?: name (a built-in PDF preset, as file.exportPdf), useDocumentSettings?: bool (the print settings stored with the document, see document.outputSettings, under the keys given here; not with preset), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}; skippedHidden: how many pages on hidden spreads were left out, when there are any",
             has_doc,
             print
         ),
@@ -94,7 +94,7 @@ impl PageSequence {
     }
 }
 
-struct PageOrder {
+pub(crate) struct PageOrder {
     sequence: PageSequence,
     reverse_order: bool,
 }
@@ -118,21 +118,21 @@ fn craft_print_accepts_driver_option(base_args: &[String], key: &str, value: &st
 }
 
 impl PageOrder {
-    fn parse(p: &Value, spreads: bool) -> Result<Self> {
+    pub(crate) fn parse(id: &str, p: &Value, spreads: bool) -> Result<Self> {
         let sequence = match p.get("sequence") {
             None | Some(Value::Null) => PageSequence::All,
             Some(Value::String(s)) => match s.as_str() {
                 "all" => PageSequence::All,
                 "odd" => PageSequence::Odd,
                 "even" => PageSequence::Even,
-                _ => return Err(bad("file.print", format!("unknown `sequence` `{s}` (all, odd, even)"))),
+                _ => return Err(bad(id, format!("unknown `sequence` `{s}` (all, odd, even)"))),
             },
-            Some(_) => return Err(bad("file.print", "`sequence` must be a string (all, odd, even)")),
+            Some(_) => return Err(bad(id, "`sequence` must be a string (all, odd, even)")),
         };
         if spreads && sequence != PageSequence::All {
-            return Err(bad("file.print", format!("`sequence` \"{}\" cannot be combined with `spreads`", sequence.label())));
+            return Err(bad(id, format!("`sequence` \"{}\" cannot be combined with `spreads`", sequence.label())));
         }
-        let reverse_order = bool_opt("file.print", p, "reverseOrder", false)?;
+        let reverse_order = bool_opt(id, p, "reverseOrder", false)?;
         Ok(Self { sequence, reverse_order })
     }
 
@@ -155,8 +155,15 @@ impl PageOrder {
 }
 
 /// The job `p` asks for, as `id` (`file.print` or `file.printBooklet`) was asked.
-pub(super) fn build_job(id: &str, p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
-    let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32;
+pub(crate) fn build_job(id: &str, p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
+    let copies = match p.get("copies") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v
+            .as_u64()
+            .or_else(|| v.as_f64().filter(|n| n.fract() == 0.0 && *n >= 0.0).map(|n| n as u64))
+            .ok_or_else(|| bad(id, format!("`copies` must be a whole number, not {v}")))?
+            .clamp(1, 999) as u32,
+    };
     let collate = bool_opt(id, p, "collate", true)?;
     // The booklet's `duplex` takes `auto` too; it has been made a concrete value by now, so only the list says so.
     let duplex_values = if id == "file.printBooklet" { "default, auto, off, longEdge, shortEdge" } else { "default, off, longEdge, shortEdge" };
@@ -237,9 +244,10 @@ pub fn job_options(p: &Value) -> Result<craft_print::Job> {
 fn print(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(target_arch = "wasm32")]
     {
+        let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
         let page_count = s.doc()?.doc.page_count();
         let opts = super::export::options(p, page_count)?;
-        let order = PageOrder::parse(p, opts.spreads)?;
+        let order = PageOrder::parse("file.print", p, opts.spreads)?;
         order.apply(opts.pages.as_deref(), page_count)?;
         let _ = build_job("file.print", p, String::new(), craft_print::backend())?;
         Err(bad("file.print", "printing isn't available on the web: export a PDF and print it"))
@@ -278,10 +286,12 @@ fn print_with_backend(
 ) -> Result<Value> {
     #[cfg(windows)]
     let driver_settings = s.active_mut().and_then(|active| active.staged_print_driver_settings.0.take());
+    // After the staged settings are taken, so a refused `preset` consumes them too.
+    let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
     let d = &s.doc()?.doc;
     let page_count = d.page_count();
     let opts = super::export::options(p, page_count)?;
-    let order = PageOrder::parse(p, opts.spreads)?;
+    let order = PageOrder::parse("file.print", p, opts.spreads)?;
     let base_job = build_job("file.print", p, d.title.clone(), backend)?;
     #[cfg(unix)]
     if let Some((_, requested)) = base_job.options.iter().find(|(key, _)| key == "media")
@@ -295,12 +305,18 @@ fn print_with_backend(
         let driver_settings = driver_settings.filter(|settings| base_job.printer.as_deref() == Some(settings.printer()));
         craft_print::Job { driver_settings, ..base_job }
     };
-    // Layouts: their pages, in one job or a job each (`None`: the pages `p` names).
+    // Layouts: their pages, in one job or a job each (`None`: every page). Pages on hidden spreads stay out.
+    let skipped;
     let jobs: Vec<(String, Option<Vec<usize>>)> = match p.get("layouts") {
-        None | Some(Value::Null) => vec![(d.title.clone(), None)],
+        None | Some(Value::Null) => {
+            let (pages, hidden) = super::export::without_hidden("file.print", d, opts.pages)?;
+            skipped = hidden;
+            vec![(d.title.clone(), pages)]
+        }
         Some(v) => {
             let names: Vec<String> = serde_json::from_value(v.clone()).map_err(|_| bad("file.print", "`layouts` is a list of layout names"))?;
-            let groups = super::export_batch::layout_pages("file.print", d, &names)?;
+            let groups;
+            (groups, skipped) = super::export_batch::shown_layouts("file.print", d, super::export_batch::layout_pages("file.print", d, &names)?)?;
             if p.get("separateJobs").and_then(Value::as_bool).unwrap_or(false) {
                 groups.into_iter().map(|(name, pages)| (format!("{} - {name}", d.title), Some(pages))).collect()
             } else {
@@ -315,8 +331,7 @@ fn print_with_backend(
     // Every job's PDF first, so a failing one sends nothing.
     let mut ready = Vec::new();
     for (title, pages) in jobs {
-        let base_pages = pages.as_deref().or(opts.pages.as_deref());
-        let resolved_pages = order.apply(base_pages, page_count)?;
+        let resolved_pages = order.apply(pages.as_deref(), page_count)?;
         let mut job = craft_print::Job { title: title.clone(), ..base_job.clone() };
         // The PDF that Export PDF writes with these settings, on the job's pages.
         let mut params = p.clone();
@@ -361,7 +376,7 @@ fn print_with_backend(
     out["warnings"] = json!(warnings);
     out["jobs"] = json!(titles);
     out["submissions"] = json!(submissions);
-    Ok(out)
+    Ok(super::export::with_skipped(out, skipped))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -613,25 +628,19 @@ mod tests {
         let id = s.execute("frame.create", &json!({"rect": [72, 72, 200, 200]})).unwrap()["id"].clone();
         s.execute("object.fill", &json!({"ids": [id], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
         s.execute("object.dropShadow", &json!({"ids": [id], "on": true, "distance": 8, "size": 6})).unwrap();
-        let params = json!({"standard": "x4"});
-        // The creation date is in whole seconds: an attempt can straddle a second boundary.
-        let mut matched = false;
-        for _ in 0..3 {
-            let exported = s.execute("file.exportPdf", &params).unwrap();
-            let mut printed = Vec::new();
-            let r = print_with(&mut s, &params, |pdf, _| {
-                printed = pdf.to_vec();
-                Ok("request id is Office-1".into())
-            })
-            .unwrap();
-            assert_eq!(r["warnings"], exported["warnings"]);
-            assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("soft effects")), "{r}");
-            if printed == super::super::file::base64_decode(exported["base64"].as_str().unwrap()) {
-                matched = true;
-                break;
-            }
-        }
-        assert!(matched, "File › Print spools Export PDF's bytes");
+        // A fixed creation date: each export would otherwise take the clock's second.
+        let params = json!({"standard": "x4", "created": 0});
+        let exported = s.execute("file.exportPdf", &params).unwrap();
+        let mut printed = Vec::new();
+        let r = print_with(&mut s, &params, |pdf, _| {
+            printed = pdf.to_vec();
+            Ok("request id is Office-1".into())
+        })
+        .unwrap();
+        assert_eq!(r["warnings"], exported["warnings"]);
+        assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("soft effects")), "{r}");
+        let exported = super::super::file::base64_decode(exported["base64"].as_str().unwrap());
+        assert!(printed == exported, "File › Print spools Export PDF's bytes");
     }
 
     #[cfg(windows)]
@@ -734,6 +743,43 @@ mod tests {
         assert!(partial.to_string().contains("driver disconnected"));
         assert!(print_with(&mut s, &json!({"layouts": ["Nope"]}), |_, _| panic!("unknown layouts must not spool")).is_err());
         assert!(print_with(&mut s, &json!({"layouts": "Wide"}), |_, _| panic!("bad layouts must not spool")).is_err());
+    }
+
+    /// Pages on hidden spreads aren't printed, a layout of nothing else sends no job, and a print of nothing else is refused.
+    #[test]
+    fn pages_on_hidden_spreads_are_not_printed() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": false, "title": "Mag"})).unwrap();
+        let hide = |s: &mut Session, pages: &[usize]| s.execute("layout.spreadVisibility", &json!({"pages": pages, "hidden": true})).unwrap();
+        hide(&mut s, &[2]);
+        let print = |s: &mut Session, p: Value| {
+            let mut sent = Vec::new();
+            let r = print_with(s, &p, |pdf, job| {
+                sent.push((designcraft_render::pdf_page_count(pdf), job.title.clone()));
+                Ok(String::new())
+            });
+            (r, sent)
+        };
+        for (p, pages, skipped) in [
+            (json!({}), 2, json!(1)),
+            (json!({"pages": "2-3"}), 1, json!(1)),
+            (json!({"pages": "1"}), 1, Value::Null),
+            (json!({"reverseOrder": true}), 2, json!(1)),
+        ] {
+            let (r, sent) = print(&mut s, p.clone());
+            let r = r.unwrap();
+            assert_eq!((&r["pages"], &r["skippedHidden"]), (&json!(pages), &skipped), "{p}");
+            assert_eq!(sent, [(Some(pages), "Mag".to_string())], "{p}");
+        }
+        let (r, sent) = print(&mut s, json!({"pages": "2"}));
+        assert!(r.unwrap_err().to_string().contains("hidden spread") && sent.is_empty());
+
+        s.execute("layout.createAlternate", &json!({"name": "Wide", "width": 900, "height": 600})).unwrap();
+        s.execute("layout.spreadVisibility", &json!({"pages": [2, 5], "hidden": false})).unwrap();
+        hide(&mut s, &[4, 5, 6]);
+        let (r, sent) = print(&mut s, json!({"layouts": [], "separateJobs": true}));
+        assert_eq!(r.unwrap()["skippedHidden"], 3);
+        assert_eq!(sent, [(Some(3), "Mag - Layout 1".to_string())]);
     }
 
     #[test]

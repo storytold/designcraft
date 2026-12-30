@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Document;
 use crate::ids::StoryId;
+use crate::marks::{AnchorKind, XrefKind};
 use crate::story::Story;
 
 /// A text anchor (destination of cross-references and hyperlinks).
@@ -180,177 +181,62 @@ fn attr(tag: &str, key: &str) -> Option<String> {
 }
 
 impl Story {
-    fn marks_before(&self, mark: char, pos: usize) -> usize {
-        let pos = crate::story::floor_char_boundary(&self.text, pos);
-        self.text[..pos].matches(mark).count()
-    }
-
     /// Byte offset of an anchor's mark.
     pub fn anchor_pos(&self, id: u64) -> Option<usize> {
         let k = self.anchors.iter().position(|a| a.id == id)?;
-        self.text.match_indices(ANCHOR_MARK).nth(k).map(|(i, _)| i)
+        self.point_pos::<AnchorKind>(k)
     }
 
     /// The cross-reference whose mark is at byte `pos`.
     pub fn xref_at(&self, pos: usize) -> Option<&CrossRef> {
-        if !self.text[pos.min(self.text.len())..].starts_with(XREF_MARK) {
-            return None;
-        }
-        self.xrefs.get(self.marks_before(XREF_MARK, pos)).map(|x| &**x)
+        self.point_at::<XrefKind>(pos)
     }
 
-    fn next_anchor_id(&self) -> u64 {
+    pub(crate) fn next_anchor_id(&self) -> u64 {
         let base = self.id.0 << 24;
         self.anchors.iter().filter(|a| a.id >> 24 == self.id.0).map(|a| a.id + 1).max().unwrap_or(base + 1).max(base + 1)
     }
 
+    /// Give the anchors just inserted at `pos` from `src` ids above every id in `src` where one
+    /// took an id `src` holds. After a cut the copied anchors are gone, so the ids made for the new
+    /// markers can be theirs again, and a reference to a cut anchor would find the paste.
+    pub(crate) fn renumber_pasted_anchors(&mut self, pos: usize, src: &Story) {
+        let m = src.text.matches(ANCHOR_MARK).count();
+        if m == 0 {
+            return;
+        }
+        let copied: std::collections::HashSet<u64> = src.anchors.iter().map(|a| a.id).collect();
+        let first = self.point_index_before::<AnchorKind>(pos).min(self.anchors.len());
+        let end = (first + m).min(self.anchors.len());
+        if !self.anchors[first..end].iter().any(|a| copied.contains(&a.id)) {
+            return;
+        }
+        let above = copied.iter().filter(|id| *id >> 24 == self.id.0).map(|id| id + 1).max().unwrap_or(0);
+        let mut next = self.next_anchor_id().max(above);
+        for a in &mut self.anchors[first..end] {
+            if copied.contains(&a.id) {
+                Arc::make_mut(a).id = next;
+                next += 1;
+            }
+        }
+    }
+
     /// Insert a text anchor at `pos`. Returns its id.
     pub fn insert_anchor(&mut self, pos: usize, name: &str) -> u64 {
-        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
-        self.insert(pos, &ANCHOR_MARK.to_string());
-        let k = self.marks_before(ANCHOR_MARK, pos);
-        let a = Arc::make_mut(&mut self.anchors[k]);
-        a.name = name.to_string();
-        a.id
+        let pos = crate::story::floor_char_boundary(&self.text, pos);
+        let fmt = self.insert_format_at(pos).clone();
+        let k = self.insert_point_with::<AnchorKind>(pos, fmt, |blank| TextAnchor { name: name.to_string(), ..blank });
+        self.anchors.get(k).map_or(0, |a| a.id)
     }
 
     /// Insert a cross-reference at `pos` (replacing nothing).
     pub fn insert_xref(&mut self, pos: usize, xref: CrossRef) {
-        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
-        self.insert(pos, &XREF_MARK.to_string());
-        let k = self.marks_before(XREF_MARK, pos);
-        self.xrefs[k] = Arc::new(xref);
-    }
-
-    /// Keep anchor/xref lists in step with an insertion of `text` at `pos` (before it happens).
-    pub(crate) fn marks_inserted(&mut self, pos: usize, text: &str) {
-        let n = text.matches(ANCHOR_MARK).count();
-        if n > 0 {
-            let k = self.marks_before(ANCHOR_MARK, pos);
-            for i in 0..n {
-                let id = self.next_anchor_id();
-                self.anchors.insert(k + i, Arc::new(TextAnchor { id, name: format!("Anchor {}", id & 0xFF_FFFF) }));
-            }
-        }
-        let n = text.matches(XREF_MARK).count();
-        if n > 0 {
-            let k = self.marks_before(XREF_MARK, pos);
-            for i in 0..n {
-                self.xrefs.insert(k + i, Arc::new(CrossRef::default()));
-            }
-        }
-        let n = text.matches(crate::index::INDEX_MARK).count();
-        if n > 0 {
-            let k = self.marks_before(crate::index::INDEX_MARK, pos);
-            for i in 0..n {
-                self.index_refs.insert(k + i, Arc::new(crate::index::IndexRef::default()));
-            }
-        }
-        let n = text.matches(crate::endnotes::NOTE_MARK).count();
-        if n > 0 {
-            let k = self.marks_before(crate::endnotes::NOTE_MARK, pos);
-            for i in 0..n {
-                let id = self.editorial.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                self.editorial.insert((k + i).min(self.editorial.len()), Arc::new(crate::endnotes::EditorialNote { id, ..Default::default() }));
-            }
-        }
-        let n = text.matches(crate::anchored::OBJECT_MARK).count();
-        if n > 0 {
-            let k = self.marks_before(crate::anchored::OBJECT_MARK, pos);
-            for i in 0..n {
-                self.objects.insert(k + i, Arc::new(crate::anchored::AnchoredObject::default()));
-            }
-        }
+        self.insert_point::<XrefKind>(pos, xref);
     }
 
     /// Insert an index page reference at `pos`.
     pub fn insert_index_ref(&mut self, pos: usize, r: crate::index::IndexRef) {
-        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
-        self.insert(pos, &crate::index::INDEX_MARK.to_string());
-        let k = self.marks_before(crate::index::INDEX_MARK, pos);
-        self.index_refs[k] = Arc::new(r);
-    }
-
-    /// Keep anchor/xref lists in step with a deletion of `a..b` (before it happens).
-    pub(crate) fn marks_deleted(&mut self, a: usize, b: usize) {
-        for mark in [ANCHOR_MARK, XREF_MARK, crate::index::INDEX_MARK, crate::anchored::OBJECT_MARK, crate::endnotes::NOTE_MARK] {
-            let n = self.text[a..b].matches(mark).count();
-            if n == 0 {
-                continue;
-            }
-            let k = self.marks_before(mark, a);
-            if mark == ANCHOR_MARK {
-                self.anchors.drain(k..(k + n).min(self.anchors.len()));
-            } else if mark == XREF_MARK {
-                self.xrefs.drain(k..(k + n).min(self.xrefs.len()));
-            } else if mark == crate::index::INDEX_MARK {
-                self.index_refs.drain(k..(k + n).min(self.index_refs.len()));
-            } else if mark == crate::endnotes::NOTE_MARK {
-                self.editorial.drain(k..(k + n).min(self.editorial.len()));
-            } else {
-                let removed: std::collections::HashSet<_> = self.objects[k..(k + n).min(self.objects.len())].iter().map(|o| o.item.id).collect();
-                self.objects.drain(k..(k + n).min(self.objects.len()));
-                // A deleted caption cannot remain referenced by an image in this story.
-                for obj in &mut self.objects {
-                    if obj.caption_id.is_some_and(|id| removed.contains(&id)) {
-                        std::sync::Arc::make_mut(obj).caption_id = None;
-                    }
-                }
-            }
-        }
-    }
-
-    /// Make the lists match the marks after wholesale text changes.
-    pub fn fix_marks(&mut self) {
-        let n = self.text.matches(ANCHOR_MARK).count();
-        while self.anchors.len() > n {
-            self.anchors.pop();
-        }
-        while self.anchors.len() < n {
-            let id = self.next_anchor_id();
-            self.anchors.push(Arc::new(TextAnchor { id, name: format!("Anchor {}", id & 0xFF_FFFF) }));
-        }
-        let n = self.text.matches(XREF_MARK).count();
-        self.xrefs.truncate(n);
-        while self.xrefs.len() < n {
-            self.xrefs.push(Arc::new(CrossRef::default()));
-        }
-        let n = self.text.matches(crate::index::INDEX_MARK).count();
-        self.index_refs.truncate(n);
-        while self.index_refs.len() < n {
-            self.index_refs.push(Arc::new(crate::index::IndexRef::default()));
-        }
-        let n = self.text.matches(crate::endnotes::NOTE_MARK).count();
-        self.editorial.truncate(n);
-        while self.editorial.len() < n {
-            let id = self.editorial.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-            self.editorial.push(Arc::new(crate::endnotes::EditorialNote { id, ..Default::default() }));
-        }
-        let n = self.text.matches(crate::anchored::OBJECT_MARK).count();
-        self.objects.truncate(n);
-        while self.objects.len() < n {
-            self.objects.push(Arc::new(crate::anchored::AnchoredObject::default()));
-        }
-    }
-
-    pub(crate) fn check_marks(&self) -> Result<(), String> {
-        let (a, x) = (self.text.matches(ANCHOR_MARK).count(), self.text.matches(XREF_MARK).count());
-        if a != self.anchors.len() || x != self.xrefs.len() {
-            return Err(format!("story {}: {a} anchor / {x} xref marks for {} anchors / {} xrefs", self.id.0, self.anchors.len(), self.xrefs.len()));
-        }
-        let o = self.text.matches(crate::anchored::OBJECT_MARK).count();
-        if o != self.objects.len() {
-            return Err(format!("story {}: {o} object marks for {} anchored objects", self.id.0, self.objects.len()));
-        }
-        let e = self.text.matches(crate::endnotes::NOTE_MARK).count();
-        if e != self.editorial.len() {
-            return Err(format!("story {}: {e} note marks for {} notes", self.id.0, self.editorial.len()));
-        }
-        let i = self.text.matches(crate::index::INDEX_MARK).count();
-        if i != self.index_refs.len() {
-            return Err(format!("story {}: {i} index marks for {} references", self.id.0, self.index_refs.len()));
-        }
-        Ok(())
+        self.insert_point::<crate::marks::IndexKind>(pos, r);
     }
 }
 
@@ -408,7 +294,7 @@ impl Document {
         let pi = st.para_at(pos);
         let r = st.para_ranges()[pi].clone();
         if st.text[r.clone()].starts_with(ANCHOR_MARK) {
-            let k = st.marks_before(ANCHOR_MARK, r.start);
+            let k = st.point_index_before::<AnchorKind>(r.start);
             return st.anchors.get(k).map(|a| a.id);
         }
         let name: String = clean(&st.text[r.clone()]).chars().take(40).collect();
@@ -436,8 +322,7 @@ impl Document {
 
 /// Paragraph text without markers, tabs and breaks.
 pub fn clean(s: &str) -> String {
-    let t: String =
-        s.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
+    let t: String = crate::marks::without_markers(s).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
     t.trim().to_string()
 }
 

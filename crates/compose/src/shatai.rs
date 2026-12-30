@@ -105,6 +105,8 @@ pub(crate) fn fit_advances(run: &mut [crate::shape::Glyph], p: &CharProps) {
         if delta.is_finite() {
             g.adv = (g.adv + delta).max(0.0);
             g.dx += delta / 2.0;
+            // A narrower advance takes the room from the end of the glyph first, tracking included.
+            g.track_hang = (g.track_hang + delta.min(0.0)).max(0.0).min(g.adv);
         }
     }
 }
