@@ -81,6 +81,8 @@ pub fn page_of(doc: &Document, cs: &ComposedStory, pos: usize) -> Option<usize> 
 #[derive(Debug, Default)]
 pub struct RunningIndex {
     map: HashMap<(String, bool), BTreeMap<usize, (String, String)>>,
+    /// A hash of everything in `map`: two indexes that show the same on every page have the same.
+    fingerprint: u64,
 }
 
 fn clean(s: &str) -> String {
@@ -191,7 +193,27 @@ impl RunningIndex {
             }
             map.insert(key, pages);
         }
-        RunningIndex { map }
+        RunningIndex::of(map)
+    }
+
+    /// The index of `map`, with its fingerprint.
+    fn of(map: HashMap<(String, bool), BTreeMap<usize, (String, String)>>) -> RunningIndex {
+        let fingerprint = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort();
+            for k in keys {
+                (k, &map[k]).hash(&mut h);
+            }
+            h.finish()
+        };
+        RunningIndex { map, fingerprint }
+    }
+
+    /// Equal for two indexes that show the same running headers on every page.
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
     }
 
     /// The running header for `page`: the first/last on the page, else the same (first/last) of
@@ -246,7 +268,7 @@ mod tests {
         let mut pages = BTreeMap::new();
         pages.insert(1, ("Alpha".to_string(), "Gamma".to_string()));
         pages.insert(4, ("Delta".to_string(), "Zeta".to_string()));
-        let index = RunningIndex { map: HashMap::from([(("H".to_string(), false), pages)]) };
+        let index = RunningIndex::of(HashMap::from([(("H".to_string(), false), pages)]));
         let at = |use_, page| index.value("H", false, use_, page);
         assert_eq!((at(Use::FirstOnPage, 1), at(Use::LastOnPage, 1)), ("Alpha".into(), "Gamma".into()));
         for page in [2, 3] {
@@ -269,7 +291,7 @@ mod tests {
         d.text_variables = vec![v];
         let mut pages = BTreeMap::new();
         pages.insert(1, ("Alpha".to_string(), "Alpha".to_string()));
-        let index = RunningIndex { map: HashMap::from([(("H".to_string(), false), pages)]) };
+        let index = RunningIndex::of(HashMap::from([(("H".to_string(), false), pages)]));
         let shown = |page| values_shown(&d, Some(page), false, Some(&index));
         assert_eq!(shown(0), [String::new()], "before the first heading");
         assert_eq!(shown(1), ["<Alpha>".to_string()]);

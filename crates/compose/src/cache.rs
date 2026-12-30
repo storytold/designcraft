@@ -54,9 +54,12 @@ type Key = (StoryId, ShownOn, bool);
 /// it.
 type Resolved = HashMap<(StoryId, bool, usize), Arc<ComposedStory>>;
 
+/// The allocations a signature names, held so their addresses can't be reused while it is kept.
+type Keep = (Arc<Story>, Arc<Styles>, Vec<Arc<Item>>, Vec<Arc<Story>>);
+
 struct Entry {
     sig: Vec<usize>,
-    _keep: (Arc<Story>, Arc<Styles>, Vec<Arc<Item>>, Vec<Arc<Story>>),
+    _keep: Keep,
     out: Arc<ComposedStory>,
     stamp: u64,
     /// For composing the story again after an edit ([`crate::reuse`]).
@@ -130,6 +133,12 @@ pub struct Cache {
     /// The composition each story (page-independent key) had before its latest recomposition,
     /// with the story revision it was composed from (repaint only the frames an edit changed).
     previous: Mutex<HashMap<StoryId, (Vec<usize>, Arc<ComposedStory>)>>,
+    /// Stories with cross-references composed without an index, as the cross-reference index is
+    /// built from them, with the signature and inputs they were composed from.
+    plain: Mutex<HashMap<StoryId, (Vec<usize>, Keep, Arc<ComposedStory>)>>,
+    /// What each story's cross-references show (see [`Cache::xref_part`]), for the document
+    /// signature and chapter label it was worked out for.
+    xref_parts: Mutex<(u64, String, HashMap<StoryId, usize>)>,
     /// A cache this one reads without writing to: a composition or index found there for the same
     /// inputs is used, and anything composed is kept here only.
     base: Option<Arc<Cache>>,
@@ -388,8 +397,19 @@ impl Cache {
     fn get_with(&self, doc: &Document, sid: StoryId, on: ShownOn, cross: bool, depth: usize, resolved: &mut Resolved) -> Arc<ComposedStory> {
         let Some(story) = doc.stories.get(&sid) else { return Arc::new(ComposedStory { story: sid, ..Default::default() }) };
         let neighbours = if cross { crate::wrap::neighbours(doc, sid) } else { Vec::new() };
-        let Signature { mut sig, keep_items, keep_stories, starts } =
-            composition_signature(doc, sid, story, on, &neighbours, &|sid, st| self.var_uses(sid, st), || self.number_starts(doc));
+        let Signature { mut sig, keep_items, keep_stories, starts } = composition_signature(
+            doc,
+            sid,
+            story,
+            on,
+            &neighbours,
+            &Sources {
+                var_uses: &|sid, st| self.var_uses(sid, st),
+                number_starts: &|| self.number_starts(doc),
+                xref_part: &|| self.xref_part(doc, sid, story),
+                running_part: &|| self.running_index(doc).fingerprint() as usize,
+            },
+        );
         // Anchored frames compose where their host story places them, so the host is composed
         // first and the placements are part of the signature.
         let placed = if depth < crate::placed::MAX_DEPTH {
@@ -485,17 +505,23 @@ impl Cache {
         out
     }
 
-    /// What a story's composition is made from under the composition cache's conservative
-    /// invalidation policy: two documents give equal values exactly when the cache would treat
-    /// the story's inputs as the same. This neither composes nor changes cache state; a document
-    /// retains the allocations whose identities appear in the value, so keep it only along with
-    /// the document.
+    /// What a story's composition is made from, at least as strict as the composition cache's
+    /// key: where two documents give equal values the cache would treat the story's inputs as
+    /// the same. Not the other way round for a story with cross-references or running headers:
+    /// the cache keys those by what they show, which takes the indexes, and this by the whole
+    /// document. This neither composes nor changes cache state; a document retains the
+    /// allocations whose identities appear in the value, so keep it only along with the document.
     pub fn inputs_of(doc: &Document, sid: StoryId) -> Option<Vec<usize>> {
         let story = doc.stories.get(&sid)?;
         let neighbours = crate::wrap::neighbours(doc, sid);
         let numbering = Cache::new();
-        let uses = |_: StoryId, st: &Arc<Story>| -> Arc<[usize]> { crate::vars::var_uses(st).into() };
-        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, &uses, || numbering.number_starts(doc)).sig)
+        let sources = Sources {
+            var_uses: &|_, st| crate::vars::var_uses(st).into(),
+            number_starts: &|| numbering.number_starts(doc),
+            xref_part: &|| doc_signature(doc) as usize,
+            running_part: &|| doc_signature(doc) as usize,
+        };
+        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, &sources).sig)
     }
 
     /// The cached composition of `sid` made from exactly this version of `doc` (the current
@@ -594,6 +620,87 @@ impl Cache {
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.xrefs.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.starts.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.plain.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        *self.xref_parts.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
+    }
+
+    /// What the cross-references in `story` show: their destinations' values and pages. A story
+    /// whose cross-references show the same as before composes the same, so an edit elsewhere
+    /// that moves none of its destinations leaves its composition in the cache.
+    fn xref_part(&self, doc: &Document, sid: StoryId, story: &Story) -> usize {
+        let dsig = doc_signature(doc);
+        let chapter = doc.chapter_label();
+        // While the index is being built a composition gets an empty one: not kept.
+        let building = Building::any(self);
+        if !building {
+            let g = self.xref_parts.lock().unwrap_or_else(PoisonError::into_inner);
+            if g.0 == dsig
+                && g.1 == chapter
+                && let Some(v) = g.2.get(&sid)
+            {
+                return *v;
+            }
+        }
+        let index = self.xref_index(doc);
+        let v = self.xref_values_part(doc, story, Some(&index));
+        if !building {
+            let mut g = self.xref_parts.lock().unwrap_or_else(PoisonError::into_inner);
+            if g.0 != dsig || g.1 != chapter {
+                *g = (dsig, chapter, HashMap::new());
+            }
+            g.2.insert(sid, v);
+        }
+        v
+    }
+
+    /// The values of the destinations of every cross-reference in `story`, hashed; with `index`
+    /// their pages too. Without one it covers what a composition without an index shows of them.
+    fn xref_values_part(&self, doc: &Document, story: &Story, index: Option<&crate::xref::XrefIndex>) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut targets = Vec::new();
+        crate::xref::targets(story, &mut targets);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        // The destinations' stories and the numbering that continues across stories, once for all.
+        let found = designcraft_doc::generated::XrefTargets::new(doc);
+        let starts = std::cell::OnceCell::new();
+        for t in targets {
+            let values = found.values(t, &|| &**starts.get_or_init(|| self.number_starts(doc)));
+            (t, format!("{values:?}"), index.and_then(|i| i.page(t))).hash(&mut h);
+        }
+        h.finish() as usize
+    }
+
+    /// A story with cross-references composed without an index, as [`crate::xref::XrefIndex`]
+    /// builds from it. The key holds its destinations' values, which that composition shows (only
+    /// their pages need the index). `None` where the composition takes in other stories' layout
+    /// (a wrap neighbour, a host that places one of its frames, running headers), which the key
+    /// doesn't cover.
+    fn plain(&self, doc: &Document, sid: StoryId) -> Option<Arc<ComposedStory>> {
+        let story = doc.stories.get(&sid)?;
+        if crate::vars::has_running(doc, story)
+            || story.frames.iter().any(|f| doc.find(*f).is_none())
+            || !crate::wrap::neighbours(doc, sid).is_empty()
+        {
+            return None;
+        }
+        let sources = Sources {
+            var_uses: &|sid, st| self.var_uses(sid, st),
+            number_starts: &|| self.number_starts(doc),
+            xref_part: &|| self.xref_values_part(doc, story, None),
+            running_part: &|| usize::MAX - 8,
+        };
+        let Signature { sig, keep_items, keep_stories, .. } = composition_signature(doc, sid, story, ShownOn::Own, &[], &sources);
+        if let Some((s, _, out)) = self.plain.lock().unwrap_or_else(PoisonError::into_inner).get(&sid)
+            && *s == sig
+        {
+            return Some(out.clone());
+        }
+        let out = Arc::new(crate::compose_story(doc, sid, &Default::default()));
+        self.plain
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(sid, (sig, (story.clone(), doc.styles.clone(), keep_items, keep_stories), out.clone()));
+        Some(out)
     }
 
     /// Anchor pages for cross-references (rebuilt when the document changes). An empty index while
@@ -612,7 +719,18 @@ impl Cache {
             return r.clone();
         }
         let Some(_building) = Building::start(self, true) else { return Arc::new(crate::xref::XrefIndex::default()) };
-        let r = Arc::new(crate::xref::XrefIndex::build(doc, &|sid| self.get(doc, sid, None)));
+        // The stories this build took an index-free composition for: the others' go, so a story
+        // that was deleted, or lost its cross-references or anchors, is not held from here on.
+        let used = std::cell::RefCell::new(HashSet::new());
+        let plain = |sid| {
+            let cs = self.plain(doc, sid);
+            if cs.is_some() {
+                used.borrow_mut().insert(sid);
+            }
+            cs
+        };
+        let r = Arc::new(crate::xref::XrefIndex::build_with(doc, &|sid| self.get(doc, sid, None), &plain));
+        self.plain.lock().unwrap_or_else(PoisonError::into_inner).retain(|sid, _| used.borrow().contains(sid));
         *self.xrefs.lock().unwrap_or_else(PoisonError::into_inner) = Some((sig, r.clone()));
         r
     }
@@ -746,6 +864,18 @@ struct Signature {
     starts: Option<Arc<NumberStarts>>,
 }
 
+/// What [`composition_signature`] asks its caller for, each only when the story needs it.
+struct Sources<'a> {
+    /// The text variables a story shows ([`crate::vars::var_uses`]).
+    var_uses: &'a dyn Fn(StoryId, &Arc<Story>) -> Arc<[usize]>,
+    /// The document's numbering, when the story or a neighbour continues it.
+    number_starts: &'a dyn Fn() -> Arc<NumberStarts>,
+    /// What the story's cross-references show, as one value.
+    xref_part: &'a dyn Fn() -> usize,
+    /// What the story's running headers show, as one value.
+    running_part: &'a dyn Fn() -> usize,
+}
+
 /// The page-number name a story shown `on` a page reads, and the absolute page for its variables.
 fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
     match on {
@@ -755,19 +885,12 @@ fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
     }
 }
 
-/// Every input of a story's composition that does not depend on other compositions: the cache's key
-/// and the engine's comparison ([`Cache::inputs_of`]) share it, so neither needs a composition.
-/// `var_uses` gives the text variables a story shows ([`crate::vars::var_uses`]), and
-/// `number_starts` the document's numbering when the story or a neighbour continues it.
-fn composition_signature(
-    doc: &Document,
-    sid: StoryId,
-    story: &Arc<Story>,
-    on: ShownOn,
-    neighbours: &[StoryId],
-    var_uses: &dyn Fn(StoryId, &Arc<Story>) -> Arc<[usize]>,
-    number_starts: impl FnOnce() -> Arc<NumberStarts>,
-) -> Signature {
+/// Every input of a story's composition but where its anchored frames are placed: the cache's key
+/// and the engine's comparison ([`Cache::inputs_of`]) share it. Nothing here composes; the cache's
+/// own `sources` do, for what a story's cross-references and running headers show (the indexes).
+/// `sources` gives what the story takes from the rest of the document.
+fn composition_signature(doc: &Document, sid: StoryId, story: &Arc<Story>, on: ShownOn, neighbours: &[StoryId], sources: &Sources) -> Signature {
+    let Sources { var_uses, number_starts, xref_part, running_part } = *sources;
     let (mut sig, mut keep_items) = signature(doc, story);
     // Numbering that continues from stories on earlier pages: this story's, and its
     // neighbours' (their numbers move their text, and with it the objects that wrap this one).
@@ -821,17 +944,18 @@ fn composition_signature(
         // headers on the whole document).
         sig.extend([doc.page_count(), vars_signature(doc)]);
         if running {
-            sig.push(doc_signature(doc) as usize);
+            sig.push(running_part());
         }
     }
     let with_xrefs = crate::xref::has_xrefs(story);
     if with_xrefs {
-        // Cross-references show other stories' text and pages (`doc_signature` follows the
-        // lists' settings, which their paragraph numbers depend on).
+        // Cross-references show other stories' text and pages: what they show (their
+        // destinations' values, paragraph numbers included, and pages), or the whole document
+        // where that would need a composition.
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", doc.xref_formats).hash(&mut h);
-        sig.extend([doc_signature(doc) as usize, h.finish() as usize]);
+        sig.extend([xref_part(), h.finish() as usize]);
     }
     if !story.notes.is_empty() {
         // Footnote numbers continue from earlier stories; layout follows the options.
