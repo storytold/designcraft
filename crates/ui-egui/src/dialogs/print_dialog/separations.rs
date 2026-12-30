@@ -422,7 +422,7 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
     use columns::{ANGLE, FREQUENCY, NAME, PRINT};
     use craft_behavior::{ColumnWidth, Selection, SelectionChange};
     use craft_ui_widgets::contract::{
-        Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, ShowCollection as _, Sizing, SpaceAction, ToggleColumn, Validity,
+        Bind, CollectionEvent, ColumnKind, ColumnSpec, Props as _, SelectMode, ShowCollection as _, Sizing, SpaceAction, ToggleColumn, Validity,
     };
     use craft_ui_widgets::list::{ListRow, ToggleCell, ToggleState};
     use craft_ui_widgets::runtime::env::Message;
@@ -437,7 +437,7 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
     let text = |s: &str| tr(lang, s).to_owned();
     let columns = vec![
         // The toggle cells are no focus stops, so Space on the row is their keyboard path.
-        ColumnSpec::toggle(PRINT, text("Print"), ToggleColumn::sweepable()),
+        ColumnSpec::new(PRINT, text("Print"), ColumnWidth::Content).kind(ColumnKind::Toggle(ToggleColumn::sweepable())),
         ColumnSpec::new(NAME, text("Name"), ColumnWidth::fill(1.0)),
         ColumnSpec::new(FREQUENCY, text("Frequency (lpi)"), ColumnWidth::Content),
         ColumnSpec::new(ANGLE, text("Angle (°)"), ColumnWidth::Content),

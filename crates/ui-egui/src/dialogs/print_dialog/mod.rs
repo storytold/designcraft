@@ -5,7 +5,7 @@
 //! confirms it. [`host`] shows it in craft-print's dialog. A section is one [`SectionSpec`] in
 //! [`PRINT_SECTIONS`] and one file here; a new one needs both and nothing else.
 
-use craft_ui::patterns::form_dialogs::Param;
+use craft_ui::patterns::form_dialogs::{Param, ParamKind};
 use designcraft_engine::cmd::{DEFAULT_PRINT_BITMAP_RESOLUTION, DEFAULT_PRINT_PLATE_RESOLUTION};
 use serde_json::{Map, Value, json};
 
@@ -29,6 +29,7 @@ mod settings;
 pub(super) mod setup;
 #[cfg(test)]
 mod setup_tests;
+mod shell;
 mod summary;
 #[cfg(test)]
 mod tests;
@@ -45,6 +46,9 @@ const CARRIED: &str = "carriedSettings";
 
 /// The document the draft belongs to: see [`document`].
 const DOCUMENT: &str = "doc";
+
+/// The key of the row in the section `statusSection` whose value `status` refuses, where one is at fault alone.
+const REFUSED: &str = "_refused";
 
 /// Whether the printer was picked for this job; otherwise it is the one used last, or none yet, and gives way to the
 /// system's default when the spooler doesn't list it.
@@ -455,11 +459,39 @@ fn refuse(app: &mut DesignApp, mut d: Dialog, spec: Option<&SectionSpec>, why: S
             d.fields.remove("statusSection");
         }
     }
+    match spec.and_then(|spec| row_at_fault(app, &d, spec, &why)) {
+        Some(key) => d.fields.insert(REFUSED.into(), json!(key)),
+        None => d.fields.remove(REFUSED),
+    };
     let why = plain(&why).to_owned();
     d.fields.insert("status".into(), json!(why));
     d.announce_status = true;
     app.ui.dialog = Some(d);
     Err(why)
+}
+
+/// The row of `spec` that the refusal `why` is about: the one a command names in backquotes, else the first one, those that
+/// are typed in before the others, without whose value the section's own check says something else.
+fn row_at_fault(app: &mut DesignApp, d: &Dialog, spec: &SectionSpec, why: &str) -> Option<String> {
+    let rows = (spec.rows)(app, d);
+    let mut named = why.split('`').skip(1).step_by(2);
+    if let Some(row) = named.find_map(|name| rows.iter().find(|row| row.key == name)) {
+        return Some(row.key.clone());
+    }
+    let says = |d: &Dialog| (spec.check)(d).or_else(|| (spec.verify)(app, d)).is_some_and(|said| said == why);
+    if !says(d) {
+        return None;
+    }
+    let typed = |row: &&Param| matches!(row.kind, ParamKind::Text { .. } | ParamKind::Int { .. } | ParamKind::Number { .. });
+    let (first, last): (Vec<&Param>, Vec<&Param>) = rows.iter().filter(|row| d.fields.contains_key(&row.key)).partition(typed);
+    let at_fault = |row: &&&Param| {
+        [Value::Null, json!("1")].into_iter().any(|value| {
+            let mut other = d.clone();
+            other.fields.insert(row.key.clone(), value);
+            !says(&other)
+        })
+    };
+    first.iter().chain(&last).find(at_fault).map(|row| row.key.clone())
 }
 
 /// The refusal `why` of a command without the words that name the command.

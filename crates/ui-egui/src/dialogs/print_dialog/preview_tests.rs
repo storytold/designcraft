@@ -2,7 +2,6 @@
 
 use super::super::super::table_layout_kit as kit;
 use super::*;
-use craft_print::ui::SheetContent;
 use designcraft_engine::Session;
 use designcraft_engine::cmd::PrintPaper;
 use egui::accesskit::Role;
@@ -38,33 +37,34 @@ fn letter(margin: f64) -> Option<PrintPaper> {
     Some(PrintPaper { width: 612.0, height: 792.0, label: Some("Letter".into()), margins: Some([margin; 4]) })
 }
 
-/// The sheet craft-print gets holds what the layout lists: each page of a spread in its box, the count, the outlines of the
-/// sheet's own marks and bleed, and an overflow exactly when the layout has one.
+/// The model holds what the layout lists: each page of a spread in its box, the count, the bleed, every mark, and an overflow
+/// exactly when the layout has one.
 #[test]
-fn the_sheet_shows_what_the_layout_lists() {
+fn the_model_holds_what_the_layout_lists() {
     let mut s = session(400.0);
     let (mut spreads_seen, mut overflowed) = (0, 0);
     for (spreads, bleed, scaling) in [(false, false, "exact"), (true, false, "exact"), (true, true, "shrinkToFit"), (true, true, "exact")] {
         for number in 1..=4 {
-            let marks = json!({"crop": bleed});
-            let params = json!({"spreads": spreads, "bleed": bleed, "scaling": scaling, "marks": marks, "previewSheet": number});
+            let params = json!({"spreads": spreads, "bleed": bleed, "scaling": scaling, "marks": bleed, "previewSheet": number});
             let (layout, model) = laid_out(&mut s, params, letter(12.0));
             let listed = &layout["sheets"][0];
-            let pictures = vec![PagePicture::Drawing; model.pages.len()];
-            let sheet = model.sheet("en", &pictures);
-            let SheetContent::Pages(pages) = &sheet.content else { panic!("{:?}", sheet.content) };
-            assert_eq!(pages.len(), listed["pageBoxes"].as_array().unwrap().len(), "{layout}");
+            assert_eq!(model.pages.len(), listed["pageBoxes"].as_array().unwrap().len(), "{layout}");
             let printed = rect(&listed["trim"]).unwrap().expand(0.01);
-            assert!(pages.iter().all(|page| page.corners.iter().all(|corner| printed.contains(*corner))), "{layout}");
-            assert_eq!(sheet.count, layout["sheetCount"], "{layout}");
-            assert_eq!((sheet.borders.len(), sheet.marks.corner_crop), (usize::from(bleed), bleed), "{layout}");
+            assert!(model.pages.iter().all(|page| printed.contains_rect(page.at)), "{layout}");
+            assert_eq!(model.count, layout["sheetCount"], "{layout}");
+            assert_eq!(model.bleed.is_some(), bleed, "{layout}");
+            let shapes = &listed["markShapes"];
+            let lists = |key: &str| shapes[key].as_array().map_or(0, Vec::len);
+            let marks = &model.marks;
+            assert_eq!([marks.lines.len(), marks.circles.len(), marks.bars.len()], ["lines", "circles", "bars"].map(lists), "{layout}");
+            assert_eq!((marks.bars.is_empty(), marks.info.is_none()), (!bleed, !bleed), "{layout}");
             // A spread is wider than tall, so it lies across the paper.
-            let corner = if pages.len() == 2 { pos2(780.0, 600.0) } else { pos2(600.0, 780.0) };
-            assert_eq!(sheet.printable.unwrap(), Rect::from_min_max(pos2(12.0, 12.0), corner));
+            let corner = if model.pages.len() == 2 { pos2(780.0, 600.0) } else { pos2(600.0, 780.0) };
+            assert_eq!(model.printable.unwrap(), Rect::from_min_max(pos2(12.0, 12.0), corner));
             let warned = layout["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|text| PRINT_OVERFLOW_WARNINGS.contains(text));
             assert_eq!(model.fit.unwrap().news(), warned.unwrap_or("The page fits"), "{layout}");
             assert_eq!(model.overflow.is_empty(), warned.is_none(), "{layout}");
-            spreads_seen += usize::from(pages.len() == 2);
+            spreads_seen += usize::from(model.pages.len() == 2);
             overflowed += usize::from(warned.is_some());
         }
     }
@@ -335,4 +335,29 @@ fn a_sheet_that_does_not_fit_is_announced() {
     let queue = crate::dialogs::print_controls::QueueDraft::answered("Office", Vec::new()).offering("Own", size, [0.0; 4]);
     h.state_mut().ui.dialog.as_mut().unwrap().print_queue = queue;
     assert_eq!(heard(&mut h, false), ["The page fits"]);
+}
+
+/// A click on the picture shows the next view, the buttons under it any of them, and a screen reader hears what each says.
+#[test]
+fn the_views_are_reached_by_click_and_by_name() {
+    let mut app = kit::app(2, false);
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    set(&mut h, "paperSize", json!("paper:a4"));
+    let picture = |h: &Harness| {
+        h.query_all_by_label_contains("Preview:").next().map(|node| (node.rect().center(), node.accesskit_node().label().unwrap_or_default()))
+    };
+    let view = |h: &Harness| View::named(&kit::draft(h).s(VIEW));
+    let (at, said) = picture(&h).unwrap();
+    assert!(said.contains("sheet 1 of 2"), "{said}");
+    kit::click_at(&mut h, at);
+    assert_eq!(view(&h), View::Text);
+    assert!(picture(&h).is_none() && says(&h, "Output mode: "));
+    kit::click(&mut h, &[Role::RadioButton], "Paper", 0);
+    assert_eq!(view(&h), View::Paper);
+    let (at, said) = picture(&h).unwrap();
+    assert!(said.contains(&format_measure(841.89, kit::draft(&h).unit)), "{said}");
+    kit::click_at(&mut h, at);
+    assert_eq!(view(&h), View::Standard);
+    assert!(picture(&h).unwrap().1.contains("sheet 1 of 2"));
 }

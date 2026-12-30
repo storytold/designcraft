@@ -228,6 +228,44 @@ fn inked(pdf: &[u8], page: usize, (x, y): (f64, f64)) -> (f64, Vec<u8>) {
     (cut.iter().map(|v| 1.0 - f64::from(*v) / 255.0).sum::<f64>() / cut.len() as f64, cut)
 }
 
+/// Each plate says after the page information which ink it is, a negative one too; a proof, which has every ink, doesn't.
+#[test]
+fn each_plate_names_its_ink() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 400, "height": 200, "pages": 1, "facingPages": false})).unwrap();
+    for (at, (name, ink, spot)) in [("K", [0, 0, 0, 100], false), ("Gold", [0, 20, 60, 20], true)].into_iter().enumerate() {
+        swatch(&mut s, name, ink, spot);
+        fill(&mut s, [at as f64 * 100.0, 10.0, at as f64 * 100.0 + 50.0, 50.0], name);
+    }
+    let mut after = |output: &str, negative: bool| {
+        let job = json!({
+            "colorMode": "separations", "separationsOutput": output, "negative": negative, "plateResolution": 300, "marks": {"pageInfo": true},
+        });
+        let layout = s.execute("file.printLayout", &job).unwrap();
+        let info: Vec<f64> = layout["sheets"][0]["markShapes"]["info"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let [width, height] = ["width", "height"].map(|side| layout["paper"][side].as_f64().unwrap());
+        let (pdf, result) = printed(&mut s, job);
+        let pages = designcraft_render::PrintPages::open(&pdf).unwrap();
+        let (columns, rows) = ((width * 4.0) as u32, (height * 4.0) as u32);
+        let of_page = |page: u64| {
+            let pixels = pages.render_rgb(page as usize, (columns, rows)).unwrap();
+            let paper = if negative { 0 } else { 255_u8 };
+            let line = (info[1] * 4.0) as usize..((info[1] + info[3]) * 4.0) as usize;
+            let end = ((info[0] + info[2] + 1.0) * 4.0) as usize..columns as usize;
+            line.flat_map(|y| end.clone().map(move |x| (x, y)))
+                .map(|(x, y)| pixels[(y * columns as usize + x) * 3].abs_diff(paper) > 60)
+                .collect::<Vec<bool>>()
+        };
+        (0..result["pages"].as_u64().unwrap()).map(of_page).collect::<Vec<_>>()
+    };
+    for negative in [false, true] {
+        let plates = after("plates", negative);
+        assert_eq!(plates.len(), 2);
+        assert!(plates.iter().all(|plate| plate.contains(&true)) && plates[0] != plates[1], "each has a name of its own");
+    }
+    assert!(after("proof", false).iter().all(|page| !page.contains(&true)));
+}
+
 /// Every page whose sides are whole pixels gets them all, so that its rows aren't stretched: the picture of a page
 /// is as large as the page at the resolution of its plates.
 #[test]

@@ -365,6 +365,27 @@ mod tests {
     }
 
     /// Rows that don't compress stop at the limit while they arrive; a dropped raster gives its room back, a page keeps it.
+    /// A stamp is turned over with its raster, dark on a positive and white on a negative.
+    #[test]
+    fn a_stamp_turns_over_with_its_page() {
+        let shape = designcraft_geom::Rect::new(4.0, 2.0, 12.0, 6.0).to_path(0.1);
+        let mut pdf = RasterPdf::default();
+        let mut expected = Vec::new();
+        for (horizontal, vertical) in [(false, false), (true, false), (false, true), (true, true)] {
+            for negative in [false, true] {
+                let mut raster = RasterRows::new(1, RasterSpace::Gray, &plenty()).unwrap();
+                raster.push(&[if negative { 0 } else { 255 }]).unwrap();
+                pdf.page((40.0, 20.0), raster, Mirror { horizontal, vertical }, Some(Stamp { path: &shape, negative })).unwrap();
+                expected.push(((if horizontal { 32.0 } else { 8.0 }, if vertical { 16.0 } else { 4.0 }), negative));
+            }
+        }
+        let bytes = pdf.finish("Stamped").unwrap();
+        for (index, ((x, y), negative)) in expected.into_iter().enumerate() {
+            let at = drawn(&bytes, index);
+            assert_eq!((at(x, y) > 128, at(40.0 - x, y) > 128, at(x, 20.0 - y) > 128), (negative, !negative, !negative), "page {index}");
+        }
+    }
+
     #[test]
     fn a_budget_stops_the_rows_that_would_pass_it() {
         // The high bytes of a linear congruential generator: nothing for the compressor to find.

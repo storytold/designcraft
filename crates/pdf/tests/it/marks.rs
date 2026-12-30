@@ -292,16 +292,20 @@ fn every_sheet_holds_its_marks_outside_the_bleed() {
             assert!(near(media, slug_box.union(band)), "media {media:?} around {trim:?} of {context}");
             assert!(near(media, grown(trim, print_margins(&marks, sides, slug_sides))), "margins of {context}");
             check_strokes(&drawn, &marks, trim, bleed, gap, &context);
-            // The bars: square, side by side, short of the middle.
+            // The bars: square, the colors short of the middle and the grays past it.
             let bars = &drawn.patches;
-            assert!(bars.len() <= 10 && ((marks.color_bars && !srgb) || bars.is_empty()), "{} bars in {context}", bars.len());
-            assert!(bars.iter().all(|bar| bar.x0 >= trim.x0 && bar.x1 <= trim.center().x), "{context}");
+            assert!((marks.color_bars && !srgb) || bars.is_empty(), "{} bars in {context}", bars.len());
+            assert!(bars.iter().all(|bar| bar.x0 >= trim.x0 && bar.x1 <= trim.x1), "{context}");
+            let (colors, grays): (Vec<_>, Vec<_>) = bars.iter().partition(|bar| bar.x1 <= trim.center().x);
+            assert!(grays.iter().all(|bar| bar.x0 >= trim.center().x), "a bar on the middle of {context}");
+            let whole = colors.len() == 7 && grays.len() == 9;
+            assert!(colors.len() <= 7 && grays.len() <= 9, "{} and {} bars in {context}", colors.len(), grays.len());
             assert!(bars.iter().all(|bar| (bar.width() - bar.height()).abs() < 0.01), "{context}");
-            shortened |= bars.len() < 10;
+            shortened |= !whole;
             too_short |= long_enough(&marks, trim).contains(&false);
             if marks.color_bars && !srgb {
-                assert_eq!(bars.len() == 10, trim.width() > 299.0, "{} bars in {context}", bars.len());
-                patches_seen[usize::from(bars.len() == 10)] = true;
+                assert!(whole || trim.width() < 299.0, "{} bars in {context}", bars.len());
+                patches_seen[usize::from(whole)] = true;
             }
             check_room(&drawn, &marks, [media, bleed, trim], &context);
         }
@@ -350,7 +354,7 @@ fn color_bars_are_allowed_in_pdfx() {
         let found = if standard == Standard::PdfX4 { check_pdfx4(&marked.bytes) } else { check_pdfx1a(&marked.bytes) };
         assert!(found.is_empty(), "{standard:?}: {found:?}");
         let page = drawn(&Pdf::new(marked.bytes).unwrap()).remove(0).0;
-        assert!(page.patches.len() >= 10, "{standard:?}: {} bars", page.patches.len());
+        assert!(page.patches.len() >= 16, "{standard:?}: {} bars", page.patches.len());
     }
 }
 

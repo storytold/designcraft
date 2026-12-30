@@ -550,3 +550,41 @@ fn the_layout_is_the_sheets_the_job_sends() {
     }
     assert!(tiles > 50 && thumbnails > 10, "{tiles} {thumbnails}");
 }
+
+/// The marks a layout lists stand around the page inside the room it gives them, at the scale the page prints at; a sheet
+/// without marks and thumbnails list none.
+#[test]
+fn the_marks_are_listed_where_they_print() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 400, "height": 300, "pages": 2, "facingPages": false})).unwrap();
+    let mut shapes = |more: Value| {
+        let mut p = json!({"paperSize": [900, 900], "scaling": "exact"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        s.execute("file.printLayout", &p).unwrap()["sheets"][0].clone()
+    };
+    let numbers = |v: &Value| v.as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect::<Vec<_>>();
+    let mut widths = Vec::new();
+    for percent in [100, 50] {
+        let sheet = shapes(json!({"marks": true, "scale": {"width": percent, "height": percent}}));
+        let marks = &sheet["markShapes"];
+        let boxes = marks["bars"].as_array().unwrap().iter().map(|bar| numbers(&bar["rect"])).chain([numbers(&marks["info"])]);
+        let circles = marks["circles"].as_array().unwrap().iter().map(numbers).map(|c| vec![c[0] - c[2], c[1] - c[2], c[2] * 2.0, c[2] * 2.0]);
+        let lines = marks["lines"].as_array().unwrap().iter().map(numbers);
+        let lines = lines.map(|l| vec![l[0].min(l[2]), l[1].min(l[3]), (l[0] - l[2]).abs(), (l[1] - l[3]).abs()]);
+        let all: Vec<Vec<f64>> = boxes.chain(circles).chain(lines).collect();
+        assert!(all.len() > 30, "{marks}");
+        let (room, trim) = (numbers(&sheet["marks"]), numbers(&sheet["trim"]));
+        let inside =
+            |b: &[f64], r: &[f64]| b[0] > r[0] - 0.5 && b[1] > r[1] - 0.5 && b[0] + b[2] < r[0] + r[2] + 0.5 && b[1] + b[3] < r[1] + r[3] + 0.5;
+        let apart = |b: &[f64], r: &[f64]| {
+            b[0] + b[2] <= r[0] + 0.01 || b[0] >= r[0] + r[2] - 0.01 || b[1] + b[3] <= r[1] + 0.01 || b[1] >= r[1] + r[3] - 0.01
+        };
+        for shape in &all {
+            assert!(inside(shape, &room) && apart(shape, &trim), "{shape:?} in {room:?} around {trim:?}");
+        }
+        widths.push((marks["weight"].as_f64().unwrap(), marks["bars"][0]["rect"][2].as_f64().unwrap()));
+    }
+    assert!((widths[0].0 - widths[1].0 * 2.0).abs() < 0.001 && (widths[0].1 - widths[1].1 * 2.0).abs() < 0.001, "{widths:?}");
+    assert!(shapes(json!({}))["markShapes"].is_null());
+    assert!(shapes(json!({"marks": true, "scaling": null, "thumbnails": {"perSheet": 2}}))["markShapes"].is_null());
+}

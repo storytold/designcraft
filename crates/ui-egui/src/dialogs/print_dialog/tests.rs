@@ -2231,3 +2231,53 @@ fn the_notes_say_what_the_file_holds() {
     go(&mut h, "Color Management");
     assert!(says(&h, "gray pictures"));
 }
+
+/// Every section is shown in a window of one size, also when the section's own rows change, and Print opens on the list of
+/// printers.
+#[test]
+fn the_window_keeps_its_size_and_opens_on_the_printers() {
+    let mut app = kit::app(3, true);
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    let focused = h.query_all_by_label_contains("Printer").find(|node| node.accesskit_node().is_focused());
+    assert_eq!(focused.map(|node| node.accesskit_node().role()), Some(Role::ComboBox));
+    let size = |h: &egui_kittest::Harness<'_, DesignApp>| h.get_by_role_and_label(Role::Dialog, "Print").rect();
+    let opened = size(&h);
+    for name in ["Setup", "Marks and Bleed", "Output", "Graphics", "Color Management", "Advanced", "Summary", "General"] {
+        go(&mut h, name);
+        assert_eq!(size(&h), opened, "{name}");
+        let foot = h.get_by_role_and_label(Role::Button, "Done").rect();
+        assert!(opened.contains_rect(foot), "{name}: {foot:?} in {opened:?}");
+    }
+    for (key, value) in [("section", json!("output")), ("colorMode", json!("separations")), ("section", json!("setup")), ("tile", json!("manual"))] {
+        h.state_mut().ui.dialog.as_mut().unwrap().set_field(key, value);
+        kit::steps(&mut h, 3);
+        assert_eq!(size(&h), opened, "{key}");
+    }
+}
+
+/// A row whose value Print refuses says why, in its own help, and has the keyboard, wherever in the section it stands; an edit
+/// takes the reason away.
+#[test]
+fn a_refused_row_says_why_and_takes_the_keyboard() {
+    for (fields, label) in [
+        (json!({"range": "range", "pages": "9-7x"}), "Pages"),
+        (json!({"copies": 0}), "Copies"),
+        (json!({"paperSize": "custom", "paperWidth": "wide"}), "Width"),
+        (json!({"scaling": "exact", "tile": "auto", "overlap": "much"}), "Overlap"),
+        (json!({"scaling": "exact", "scaleWidth": 5000}), "Width"),
+        (json!({"marksCrop": true, "marksOffset": "far"}), "Offset"),
+    ] {
+        let mut app = kit::app(3, false);
+        app.ui.dialog = Some(draft(&mut app, fields.clone()));
+        let mut h = kit::harness(app);
+        kit::click(&mut h, BUTTON, "Print", 0);
+        kit::steps(&mut h, 3);
+        let why = kit::draft(&h).s("status");
+        assert!(!why.is_empty(), "{fields}");
+        let focused = h.query_all(egui_kittest::kittest::By::new()).find(|node| node.accesskit_node().is_focused());
+        let name = focused.map(|node| node.accesskit_node().label().unwrap_or_default());
+        assert!(name.as_ref().is_some_and(|name| name.contains(label)), "{fields}: {name:?} has the keyboard, not {label}: {why}");
+        assert!(says(&h, &why), "{fields}: {why}");
+    }
+}

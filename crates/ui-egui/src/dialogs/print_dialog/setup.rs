@@ -8,6 +8,9 @@
 
 use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::Label;
+use craft_ui_widgets::choice::Segmented;
+use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
+use craft_ui_widgets::primitives::IconSpec;
 use designcraft_doc::SpreadRef;
 use designcraft_engine::cmd::{
     PRINT_SCALE_PERCENT, PRINT_THUMBNAILS_PER_SHEET, check_print_paper, print_paper_size, print_paper_sizes, print_tile_zero_point,
@@ -41,21 +44,27 @@ pub(super) const ID: &str = "setup";
 pub(super) const FIT: &str = "_fitPercent";
 pub(super) const SHEETS: &str = "_sheets";
 
+/// The check box and the menu that stand for the draft's `tile`: whether pages are tiled, and how once they are. [`settle`]
+/// sets them from it.
+const TILED: &str = "tiled";
+const TILE_MODE: &str = "tileMode";
+
 const CUSTOM: &str = "custom";
 /// What stands before the id of a named size, and before a key of the queue's own, in `paperSize`.
 const NAMED: &str = "paper:";
 const PRINTERS: &str = "printer:";
 
-const ORIENTATIONS: [(&str, &str); 5] = [
-    ("auto", "Auto"),
-    ("portrait", "Portrait"),
-    ("landscape", "Landscape"),
-    ("reversePortrait", "Reverse Portrait"),
-    ("reverseLandscape", "Reverse Landscape"),
+/// The orientations with the icons of their buttons; Auto, which turns the paper to the page, has its name instead.
+const ORIENTATIONS: [(&str, &str, Option<&str>); 5] = [
+    ("auto", "Auto", None),
+    ("portrait", "Portrait", Some("orient-portrait")),
+    ("landscape", "Landscape", Some("orient-landscape")),
+    ("reversePortrait", "Reverse Portrait", Some("orient-portrait-reverse")),
+    ("reverseLandscape", "Reverse Landscape", Some("orient-landscape-reverse")),
 ];
 const POSITIONS: [(&str, &str); 4] =
     [("center", "Centered"), ("topLeft", "Upper Left"), ("centerHorizontally", "Centered Horizontally"), ("centerVertically", "Centered Vertically")];
-const TILES: [(&str, &str); 4] = [("off", "Off"), ("auto", "Auto"), ("autoJustified", "Auto Justified"), ("manual", "Manual")];
+const TILES: [(&str, &str); 3] = [("auto", "Auto"), ("autoJustified", "Auto Justified"), ("manual", "Manual")];
 const SIDES: [(&str, &str); 4] = [("default", "Printer default"), ("off", "One-sided"), ("longEdge", "Long edge"), ("shortEdge", "Short edge")];
 
 /// How many characters wide a measure asks to be.
@@ -109,6 +118,14 @@ pub(super) fn settle(d: &mut Dialog) {
     } else if tiled(d) && d.s("scaling") == "shrinkToFit" {
         d.fields.insert("scaling".into(), json!("exact"));
     }
+    let tile = d.s("tile");
+    let on = !matches!(tile.as_str(), "" | "off");
+    d.fields.insert(TILED.into(), json!(on));
+    if on {
+        d.fields.insert(TILE_MODE.into(), json!(tile));
+    } else if d.s(TILE_MODE).is_empty() {
+        d.fields.insert(TILE_MODE.into(), json!("auto"));
+    }
 }
 
 /// Drops a paper of the queue's own once the queue has answered that it doesn't have it, and returns it.
@@ -143,6 +160,8 @@ fn on(fields: &DialogFields, key: &str) -> bool {
 
 /// Tiles need a scale and leave no room for thumbnails.
 fn tile_changed(fields: &mut DialogFields) {
+    let mode = fields.text(TILE_MODE).unwrap_or("auto").to_owned();
+    fields.set("tile", if on(fields, TILED) { mode } else { "off".to_owned() });
     if fields.text("tile").is_some_and(|mode| mode != "off") {
         fields.set("scaling", "exact");
         fields.set("thumbnails", false);
@@ -220,12 +239,32 @@ fn paper_rows(d: &Dialog, lang: &str) -> Vec<Param> {
     if custom {
         rows.push(Param::content_line("paperNote", text("Larger than the page, bleed, slug and marks")));
     }
-    rows.push(Param::new("orientation", text("Orientation:"), choice(lang, &ORIENTATIONS, ParamKind::choice)));
+    rows.push(orientation_row(lang));
     let measure = |key: &str, label: &str| Param::new(key, text(label), ParamKind::text("0 pt")).field_chars(MEASURE_CHARS);
     let feed =
         [measure("paperOffset", "Offset:"), measure("paperGap", "Gap:"), Param::new("paperTransverse", text("Transverse"), ParamKind::bool(false))];
     rows.extend(feed.map(|row| if custom { row } else { row.disabled() }));
     rows
+}
+
+/// The orientation as buttons, one of them picked.
+fn orientation_row(lang: &str) -> Param {
+    let label = tr(lang, "Orientation:").to_owned();
+    let name = label.trim_end_matches(':').to_owned();
+    let names = ORIENTATIONS.map(|(id, name, icon)| (id, tr(lang, name).to_owned(), icon));
+    Param::custom("orientation", label, move |ui, fields, _| {
+        let entries = names.clone().map(|(id, name, icon)| {
+            let entry = Entry::new(id.to_owned(), name);
+            if let Some(icon) = icon { entry.icon(IconSpec::svg(crate::icons::id(icon))) } else { entry }
+        });
+        let shown = fields.text("orientation").unwrap_or("auto").to_owned();
+        let picked = Segmented::new(name.clone(), Bind::given(shown), &entries).id_salt("print_orientation").show(ui);
+        if let Some(picked) = picked.events.committed() {
+            fields.set("orientation", picked.clone());
+        }
+        picked.response
+    })
+    .opens_with("auto")
 }
 
 /// "Scale To Fit", with the percentage the pages come out at once it is known.
@@ -273,7 +312,14 @@ fn position_note(d: &Dialog) -> Option<&'static str> {
 
 fn tile_rows(app: &DesignApp, d: &Dialog, lang: &str) -> Vec<Param> {
     let text = |s: &str| tr(lang, s).to_owned();
-    let mut rows = vec![Param::new("tile", text("Tile:"), choice(lang, &TILES, ParamKind::choice)).on_change(tile_changed)];
+    let mut rows = vec![
+        Param::new(TILED, text("Tile"), ParamKind::bool(false)).on_change(tile_changed),
+        Param::new(TILE_MODE, text("Tile:"), choice(lang, &TILES, ParamKind::choice))
+            .hide_caption()
+            .beside_previous()
+            .enabled_when(TILED, true)
+            .on_change(tile_changed),
+    ];
     if d.s("tile") == "manual" {
         let zero = zero_point(app, d).map(|points| format_measure(points, d.unit));
         let [x, y] = zero.map(ParamKind::text);
@@ -284,7 +330,7 @@ fn tile_rows(app: &DesignApp, d: &Dialog, lang: &str) -> Vec<Param> {
         ]);
     } else {
         let overlap = Param::new("overlap", text("Overlap:"), ParamKind::text("0 pt")).field_chars(MEASURE_CHARS);
-        rows.push(overlap.enabled_when_in("tile", ["auto", "autoJustified"]));
+        rows.push(overlap.enabled_when(TILED, true));
     }
     rows
 }
@@ -324,7 +370,9 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     } else {
         rows.push(thumbnails);
     }
-    rows.extend([Param::new("perSheet", text("Per Page:"), ParamKind::choice(counts.into(), Some("4".to_owned()))).enabled_when("thumbnails", true)]);
+    rows.extend([Param::new("perSheet", text("Per Page:"), ParamKind::choice(counts.into(), Some("4".to_owned())))
+        .beside_previous()
+        .enabled_when("thumbnails", true)]);
     rows.extend(tile_rows(app, d, lang));
     if let Some(count) = d.fields.get(SHEETS).and_then(Value::as_u64) {
         rows.push(Param::content_line("sheetCount", sheet_count(lang, count)));
