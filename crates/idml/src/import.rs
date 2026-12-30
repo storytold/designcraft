@@ -375,6 +375,8 @@ impl<'r> Importer<'r> {
             table_cells: 0,
             table_warnings: 0,
             table_budget_spent: false,
+            // Strict word spacing, as for a new document: flexible spacing is the user's choice
+            // (Preferences › Composition), not yet made for them on import.
             settings: DocSettings::default(),
             default_margins: None,
             swatches: specials,
