@@ -16,9 +16,7 @@ use designcraft_doc::presets::same_name;
 use designcraft_doc::{Document, UserDictionaries};
 use serde_json::{Value, json};
 
-use super::{
-    Book, MAX_BATCH_CHAPTERS, MemberStatus, chapter, identity, load_in, member_name, member_status, no_book, real_location, regular_file, targets,
-};
+use super::{Book, MAX_BATCH_CHAPTERS, MemberStatus, chapter, load_in, member_name, member_status, no_book, real_location, regular_file, targets};
 use crate::cmd::preflight::report::{Format, Found, Part, Report, profile_fact, scope_facts, utc};
 use crate::cmd::preflight::{
     DocPreflight, Gate, Issue, Kept, PreflightPrefs, Profiles, Resolved, Scope, counts, full_check_with, in_window, profile_json, scope_params,
@@ -424,9 +422,17 @@ fn read_member(path: &str, dictionaries: &Arc<UserDictionaries>) -> std::result:
     Ok((d, fonts))
 }
 
-/// The session's open documents by the file each one is; the first one for a file open twice.
+/// Where the file at `path` is, or was when it is gone, with links resolved. `None` when this session
+/// may not look at it.
+pub(super) fn location(path: &str) -> Option<PathBuf> {
+    crate::file_access::check_read(path).ok()?;
+    Some(real_location(Path::new(path)))
+}
+
+/// The session's open documents by the [`location`] of their files; the first one for a file open
+/// twice.
 pub(super) fn open_documents(s: &Session) -> HashMap<PathBuf, &DocState> {
-    s.documents().iter().rev().filter_map(|st| Some((identity(st.path.as_deref()?).ok()?, st))).collect()
+    s.documents().iter().rev().filter_map(|st| Some((location(st.path.as_deref()?)?, st))).collect()
 }
 
 /// Starts `book.preflight` with parameters `p`: refuses what can't run, then makes it the book's
@@ -503,7 +509,7 @@ fn start(s: &Session, cmd: &str, documents: &[usize], profile: Option<Resolved>,
             Err(why) => (stored.clone(), Some(why.to_string())),
         };
         // A refused path is not looked up.
-        let id = if refused.is_none() { identity(&file).ok() } else { None };
+        let id = if refused.is_none() { location(&file) } else { None };
         let window = id.as_ref().and_then(|id| open.get(id));
         let open = window.map(|st| OpenMember {
             doc: Arc::clone(&st.doc),
@@ -736,7 +742,7 @@ pub(super) fn result(s: &Session) -> Result<Value> {
             Err(why) => (stored.clone(), OnDisk::Refused(why.to_string())),
         };
         let Some(checked) = record.of(&file) else { continue };
-        let id = if open.is_empty() || matches!(disk, OnDisk::Refused(_)) { None } else { identity(&file).ok() };
+        let id = if open.is_empty() || matches!(disk, OnDisk::Refused(_)) { None } else { location(&file) };
         let window = id.and_then(|id| open.get(&id)).copied();
         let now = window.map_or_else(|| Content::closed(disk), Content::open);
         let standing = Standing::new(s, checked, &now, window);

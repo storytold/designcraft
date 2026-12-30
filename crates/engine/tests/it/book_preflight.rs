@@ -390,6 +390,19 @@ fn a_run_with_a_report_is_not_replaced() {
     run(&mut s, "book.preflight", json!({}));
 }
 
+/// An open document whose file is deleted is still checked as it is open, and its result shown.
+#[test]
+fn an_open_document_is_found_when_its_file_is_gone() {
+    let (_dir, mut s, paths) = clean_open();
+    overset(&mut s);
+    std::fs::remove_file(&paths[0]).unwrap();
+    let r = run(&mut s, "book.preflight", json!({"documents": [0]}));
+    assert_eq!([&r["members"][0]["usedOpenDocument"], &r["members"][0]["errors"]], [&json!(true), &json!(1)], "{r}");
+    assert_eq!(status(&mut s, "clean"), "errors");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(status(&mut s, "clean"), "unknown", "it changed in its window");
+}
+
 /// One file under two names in the book is one document for its errors, and is found open under either.
 #[cfg(unix)]
 #[test]

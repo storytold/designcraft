@@ -1597,16 +1597,21 @@ fn list(s: &mut Session) -> Result<Value> {
             Err(e) => (stored.clone(), Probed { status: MemberStatus::Refused(e.to_string()), key: None, stamp: None }),
         });
     }
-    // Open documents are looked up only when a member has a file to compare, so a book of unresolvable paths
+    // A member whose file is gone can still be open. A refused path is not looked at: a book of nothing else
     // touches no file.
-    let open = if probed.iter().any(|(_, found)| found.key.is_some()) { preflight::open_documents(s) } else { HashMap::new() };
+    let place = |(file, found): &(String, Probed)| match found.status {
+        MemberStatus::Refused(_) => None,
+        _ => found.key.clone().or_else(|| preflight::location(file)),
+    };
+    let places: Vec<_> = probed.iter().map(place).collect();
+    let open = if places.iter().any(Option::is_some) { preflight::open_documents(s) } else { HashMap::new() };
     let (mut first, mut expected, mut blocked) = (1usize, Some(1usize), None);
     // The chapter number of the document before, as Update Numbering would give it.
     let mut chapter = Some(0u32);
     let mut docs = Vec::with_capacity(probed.len());
     let mut preflight = preflight::Standings::new(s, rows);
-    for (i, (stored, (file, Probed { status, key, stamp }))) in b.documents.iter().zip(&probed).enumerate() {
-        let window = key.as_ref().and_then(|key| open.get(key)).copied();
+    for (i, ((stored, (file, Probed { status, stamp, .. })), place)) in b.documents.iter().zip(&probed).zip(&places).enumerate() {
+        let window = place.as_ref().and_then(|place| open.get(place)).copied();
         let (is_open, modified) = (window.is_some(), window.is_some_and(crate::DocState::is_dirty));
         let mut row = match status.info() {
             Some(m) => {
