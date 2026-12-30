@@ -50,7 +50,7 @@ pub(super) const CONTEXT_OBJECT: &[&str] = &[
 /// Added once to the object menu when a graphic or text frame is selected.
 pub(super) const CONTEXT_FITTING: &[&str] = &["menu:Object/Fitting"];
 
-pub(super) const CONTEXT_OBJECT_TAIL: &[&str] = &["menu:Object/Content", "menu:Object/Effects"];
+pub(super) const CONTEXT_OBJECT_TAIL: &[&str] = &["menu:Object/Content", "menu:Object/Effects", "menu:Object/Anchored Object"];
 
 /// Added to the object menu when a graphic is selected (the command is enabled for placed raster images).
 pub(super) const CONTEXT_GRAPHIC: &[&str] = &["-", "ui:app.imageColorSettings"];

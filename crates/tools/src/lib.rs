@@ -474,6 +474,10 @@ pub enum Overlay {
     ContentGhost(ItemId),
     /// The live-corner widget (yellow square): clicking it starts corner editing.
     LiveCornerWidget(Point),
+    /// The blue anchor-point square on the frame edge of a selected unanchored object.
+    AnchoredBadge(Point),
+    /// The blue anchor-point square with an anchor symbol on a selected anchored object.
+    AnchoredSymbol(Point),
     /// A live-corner diamond: dragging it sets the corner size.
     LiveCornerDiamond(Point),
     /// A page selected with the Page tool (canvas rect): its outline and eight handles.

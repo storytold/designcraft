@@ -42,6 +42,15 @@ pub fn specs() -> Vec<CommandSpec> {
             insert
         ),
         cmd!(
+            "anchored.moveBy",
+            "Move Anchored Object",
+            [],
+            None,
+            "{story?, index? (default: the selected anchored object), table?, row?, col? (the cell holding it, all three or none), dx, dy} — move a custom-positioned anchored object by (dx, dy): its X and Y offsets change and the text flows around its new place",
+            has_doc,
+            move_by
+        ),
+        cmd!(
             "anchored.options",
             "Anchored Object Options…",
             ["Object", "Anchored Object"],
@@ -54,10 +63,19 @@ pub fn specs() -> Vec<CommandSpec> {
             "anchored.release",
             "Release",
             ["Object", "Anchored Object"],
-            None,
+            Some("Cmd+Alt+R"),
             "{story?, index? (default: the selected anchored object, else the one at the insertion point), table?, row?, col? (the cell holding it, all three or none)} — puts the object back on the page where it is now and removes it from the text",
             has_doc,
             release
+        ),
+        cmd!(
+            "anchored.reanchor",
+            "Re-anchor Object",
+            [],
+            None,
+            "{story?, index?, targetStory, pos, ...} — atomically moves an anchored object to a new anchor position",
+            has_doc,
+            reanchor
         ),
         cmd!(
             noundo "anchored.select",
@@ -386,6 +404,9 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         item.walk(&mut |i| found |= i.text_frame().is_some());
         found
     });
+    let preserve = p.get("preservePosition").and_then(Value::as_bool).unwrap_or(false);
+    let orig_bounds = items.first().map(|it| it.bounds());
+    let target_id = items.first().map(|it| it.id);
     s.edit(|d, sel| {
         for id in &ids {
             d.take_item(*id)?;
@@ -393,6 +414,39 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let end = anchor_items(d, sid, cell, pos, items.clone(), &position)?;
         if has_text {
             check_anchored(d, "anchored.insert")?;
+        }
+        if preserve
+            && items.len() == 1
+            && cell.is_none()
+            && matches!(position, AnchorPosition::Custom { .. })
+            && let (Some(orig), Some(tid)) = (orig_bounds, target_id)
+        {
+            for _ in 0..5 {
+                let cs = designcraft_compose::compose_story(d, sid, &Default::default());
+                let placed = cs.frames.iter().find_map(|ft| {
+                    let host = d.item(ft.frame)?;
+                    let obj = ft.objects.iter().find(|o| {
+                        d.story(sid).and_then(|s| s.objects.get(o.index)).is_some_and(|ao| ao.item.id == tid)
+                    })?;
+                    let r = designcraft_geom::Rect::new(obj.origin.x, obj.origin.y, obj.origin.x + obj.size.0, obj.origin.y + obj.size.1);
+                    Some(host.xf.transform_rect_bbox(r))
+                });
+                let Some(placed) = placed else {
+                    return Err(bad("anchored.insert", "anchored object is overset"));
+                };
+                let dx = orig.x0 - placed.x0;
+                let dy = orig.y0 - placed.y0;
+                if dx.hypot(dy) < 0.01 {
+                    break;
+                }
+                if let Some(st) = d.story_mut(sid)
+                    && let Some(ao) = st.objects.iter_mut().find(|o| o.item.id == tid)
+                    && let AnchorPosition::Custom { x_offset, y_offset, .. } = &mut std::sync::Arc::make_mut(ao).position
+                {
+                    *x_offset += dx;
+                    *y_offset += dy;
+                }
+            }
         }
         *sel = designcraft_doc::Selection::text(TextSel { story: sid, anchor: end, focus: end, frame: None, cell });
         let mut r = json!({"story": sid.0, "pos": end});
@@ -642,6 +696,33 @@ pub(crate) fn delete(s: &mut Session, a: AnchoredSel) -> Result<Value> {
         st.delete(pos..pos + OBJECT_MARK.len_utf8());
         *sel = designcraft_doc::Selection::default();
         Ok(json!({"deleted": 1}))
+    })
+}
+
+fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
+    let a = object_ref(s, p, "anchored.moveBy")?;
+    check_unlocked(s, a, "anchored.moveBy")?;
+    let dx = p.get("dx").and_then(Value::as_f64).ok_or_else(|| bad("anchored.moveBy", "missing dx"))?;
+    let dy = p.get("dy").and_then(Value::as_f64).ok_or_else(|| bad("anchored.moveBy", "missing dy"))?;
+    if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1_000_000.0 || dy.abs() > 1_000_000.0 {
+        return Err(bad("anchored.moveBy", "dx and dy must be finite numbers within 1000000 points"));
+    }
+    let cur = a.object(&s.doc()?.doc).cloned().ok_or_else(|| bad("anchored.moveBy", "no such anchored object"))?;
+    if !matches!(cur.position, AnchorPosition::Custom { .. }) {
+        return Err(bad("anchored.moveBy", "only a custom-positioned anchored object can be moved; set its anchored object options to Custom first"));
+    }
+    s.edit(|d, _| {
+        let st = text_scope_mut(d, a.story, a.cell)?;
+        let o = st.objects.get_mut(a.index).ok_or_else(|| bad("anchored.moveBy", "no such anchored object"))?;
+        let o = Arc::make_mut(o);
+        let AnchorPosition::Custom { x_offset, y_offset, .. } = &mut o.position else {
+            return Err(bad("anchored.moveBy", "only a custom-positioned anchored object can be moved"));
+        };
+        *x_offset += dx;
+        *y_offset += dy;
+        let (x, y) = (*x_offset, *y_offset);
+        st.rev = st.rev.wrapping_add(1);
+        Ok(json!({"xOffset": x, "yOffset": y}))
     })
 }
 
@@ -1205,6 +1286,28 @@ mod tests {
         s.execute("anchored.release", &json!({})).unwrap();
         assert!(s.doc().unwrap().doc.story(sid).unwrap().objects.is_empty());
         assert_eq!(s.doc().unwrap().selection.items.len(), 1, "the released item is selected");
+    }
+
+    /// Moving a custom-positioned anchored object adds to its X and Y offsets; an inline or
+    /// above-line one flows with the text and refuses the move.
+    #[test]
+    fn move_by_shifts_a_custom_anchored_objects_offsets() {
+        let (mut s, sid) = inline_box();
+        let target = json!({"story": sid.0, "index": 0});
+        assert!(s.execute("anchored.moveBy", &json!({"story": sid.0, "index": 0, "dx": 5.0, "dy": 0.0})).is_err(), "inline cannot move");
+        s.execute(
+            "anchored.options",
+            &json!({"story": sid.0, "index": 0, "position": "custom", "xRelative": "textFrame", "yRelative": "anchor", "xOffset": 10.0, "yOffset": 20.0}),
+        )
+        .unwrap();
+        let r = s.execute("anchored.moveBy", &json!({"story": sid.0, "index": 0, "dx": 7.5, "dy": -12.0})).unwrap();
+        assert_eq!(r, json!({"xOffset": 17.5, "yOffset": 8.0}));
+        let AnchorPosition::Custom { x_offset, y_offset, .. } = s.doc().unwrap().doc.story(sid).unwrap().objects[0].position else { panic!("still custom") };
+        assert!((x_offset - 17.5).abs() < 1e-9 && (y_offset - 8.0).abs() < 1e-9);
+        // Selected, it moves without naming it again.
+        s.execute("anchored.select", &target).unwrap();
+        let r = s.execute("anchored.moveBy", &json!({"dx": -2.5, "dy": 2.0})).unwrap();
+        assert_eq!(r, json!({"xOffset": 15.0, "yOffset": 10.0}));
     }
 
     /// An object in a cell whose text is turned is released where it is drawn, turned with the
@@ -2221,4 +2324,69 @@ mod anchored_text_frame_tests {
         assert!(raw.contains("https://example.com/anchored"), "the hyperlink target is written");
         assert_eq!(designcraft_pdf::check_pdfx4(&bytes), Vec::<String>::new());
     }
+}
+
+fn reanchor(s: &mut Session, p: &Value) -> Result<Value> {
+    let a = object_ref(s, p, "anchored.reanchor")?;
+    check_unlocked(s, a, "anchored.reanchor")?;
+    let target_sid = StoryId(p.get("targetStory").and_then(Value::as_u64).ok_or_else(|| bad("anchored.reanchor", "missing targetStory"))?);
+    let mut pos = p.get("pos").and_then(Value::as_u64).map_or(usize::MAX, |v| usize::try_from(v).unwrap_or(usize::MAX));
+    let position = position_param(p, &AnchorPosition::default())?;
+    let preserve = p.get("preservePosition").and_then(Value::as_bool).unwrap_or(false);
+
+    let st = s.doc()?;
+    let old_pos = st.doc.story(a.story).and_then(|st| {
+        st.text.char_indices().filter(|(_, c)| *c == designcraft_doc::OBJECT_MARK).nth(a.index).map(|(i, _)| i)
+    });
+    if a.cell.is_none() && a.story == target_sid && old_pos.is_some_and(|op| pos > op) {
+        pos = pos.saturating_sub(designcraft_doc::OBJECT_MARK.len_utf8());
+    }
+
+    s.edit(|d, sel| {
+        let ao = a.object(d).ok_or_else(|| bad("anchored.reanchor", "no such anchored object"))?;
+        let orig_item = ao.item.clone();
+        let tid = orig_item.id;
+        // Remove old marker & object from source story
+        if let Some(src) = d.story_mut(a.story)
+            && a.index < src.objects.len()
+        {
+            src.objects.remove(a.index);
+            if let Some(old_p) = src.text.char_indices().filter(|(_, c)| *c == designcraft_doc::OBJECT_MARK).nth(a.index).map(|(i, _)| i) {
+                let mark_len = designcraft_doc::OBJECT_MARK.len_utf8();
+                src.text.replace_range(old_p..old_p + mark_len, "");
+            }
+        }
+        let end = anchor_items(d, target_sid, None, pos, vec![orig_item.clone()], &position)?;
+        if preserve && matches!(position, AnchorPosition::Custom { .. }) {
+            let orig = orig_item.bounds();
+            for _ in 0..5 {
+                let cs = designcraft_compose::compose_story(d, target_sid, &Default::default());
+                let placed = cs.frames.iter().find_map(|ft| {
+                    let host = d.item(ft.frame)?;
+                    let obj = ft.objects.iter().find(|o| {
+                        d.story(target_sid).and_then(|s| s.objects.get(o.index)).is_some_and(|ao| ao.item.id == tid)
+                    })?;
+                    let r = designcraft_geom::Rect::new(obj.origin.x, obj.origin.y, obj.origin.x + obj.size.0, obj.origin.y + obj.size.1);
+                    Some(host.xf.transform_rect_bbox(r))
+                });
+                let Some(placed) = placed else {
+                    return Err(bad("anchored.reanchor", "anchored object is overset"));
+                };
+                let dx = orig.x0 - placed.x0;
+                let dy = orig.y0 - placed.y0;
+                if dx.hypot(dy) < 0.01 {
+                    break;
+                }
+                if let Some(st) = d.story_mut(target_sid)
+                    && let Some(ao) = st.objects.iter_mut().find(|o| o.item.id == tid)
+                    && let AnchorPosition::Custom { x_offset, y_offset, .. } = &mut std::sync::Arc::make_mut(ao).position
+                {
+                    *x_offset += dx;
+                    *y_offset += dy;
+                }
+            }
+        }
+        *sel = designcraft_doc::Selection::text(TextSel { story: target_sid, anchor: end, focus: end, frame: None, cell: None });
+        Ok(json!({"story": target_sid.0, "pos": end}))
+    })
 }

@@ -50,6 +50,16 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         close_document(app, None);
         return;
     }
+    if params.is_null() && id == "anchored.options" {
+        crate::dialogs::open_anchored_options(app);
+        return;
+    }
+    if params.is_null() && id == "anchored.release" {
+        if let Err(e) = app.run("anchored.release", json!({})) {
+            app.status(e);
+        }
+        return;
+    }
     if params.is_null() && id == "layout.documentSetup" {
         crate::dialogs::open_document_setup(app);
         return;
