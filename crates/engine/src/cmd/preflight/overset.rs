@@ -202,7 +202,7 @@ pub(super) struct Shown {
     out: HashSet<*const Story>,
     parents: HashMap<StoryId, BTreeSet<(usize, usize)>>,
     /// The frames of cells and notes, taken when a finding first asks for one.
-    hosts: OnceCell<HashMap<*const Story, ItemId>>,
+    hosts: OnceCell<HashMap<*const Story, Vec<ItemId>>>,
 }
 
 impl Shown {
@@ -279,48 +279,54 @@ impl Shown {
         self.parents.contains_key(&story.id)
     }
 
-    /// The frame that shows `story`, the text of a table cell or note; `None` for an unplaced story.
-    pub(super) fn host(&self, d: &Document, cache: &Cache, story: &Story) -> Option<ItemId> {
-        self.hosts.get_or_init(|| Self::hosts(d, cache)).get(&std::ptr::from_ref(story)).copied()
+    /// The frames that show `story`, the text of a table cell or note; `None` stands for an unplaced
+    /// story.
+    pub(super) fn hosts(&self, d: &Document, cache: &Cache, story: &Story) -> Vec<Option<ItemId>> {
+        let hosts = self.hosts.get_or_init(|| all_hosts(d, cache)).get(&std::ptr::from_ref(story));
+        hosts.map_or_else(|| vec![None], |frames| frames.iter().copied().map(Some).collect())
     }
+}
 
-    /// The frame that shows each table cell and note, at any depth, of the stories that have frames;
-    /// the first one for a cell shown again (a repeated header row). A text no frame has room for has
-    /// the frame of what it is in, or its story's last.
-    fn hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, ItemId> {
-        let mut hosts: HashMap<*const Story, ItemId> = HashMap::new();
-        let endnotes = d.endnote_story.and_then(|id| d.story(id)).and_then(|s| s.frames.first()).copied();
-        for story in d.stories.values() {
-            let story: &Story = story;
-            let Some(last) = story.frames.last() else { continue };
-            if cells_and_notes(story).next().is_none() && story.endnotes.is_empty() {
-                continue;
-            }
-            let cs = cache.get(d, story.id, None);
-            for frame in &cs.frames {
-                let mut pending = vec![(story, frame)];
-                while let Some((story, text)) = pending.pop() {
-                    let mut set = Vec::new();
-                    for placed in &text.tables {
-                        let Some(table) = story.tables.get(&placed.table) else { continue };
-                        let cell = |row: usize, col: usize| table.cells.get(row.saturating_mul(table.ncols()).saturating_add(col));
-                        set.extend(placed.cells.iter().filter_map(|c| Some((&cell(c.row, c.col)?.text, &c.text))));
-                    }
-                    set.extend(text.notes.iter().filter_map(|n| Some((&story.notes.get(n.index)?.text, &n.text))));
-                    for (inner, composed) in set {
-                        hosts.entry(std::ptr::from_ref(inner)).or_insert(frame.frame);
-                        pending.extend(composed.frames.first().map(|text| (inner, text)));
-                    }
+/// The frames that show each table cell and note, at any depth, of the stories that have frames:
+/// several for a repeated header or footer row. A text no frame has room for has the frame of what
+/// it is in, or its story's last.
+fn all_hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, Vec<ItemId>> {
+    let mut hosts: HashMap<*const Story, Vec<ItemId>> = HashMap::new();
+    let endnotes = d.endnote_story.and_then(|id| d.story(id)).and_then(|s| s.frames.first()).copied();
+    for story in d.stories.values() {
+        let story: &Story = story;
+        let Some(last) = story.frames.last() else { continue };
+        if cells_and_notes(story).next().is_none() && story.endnotes.is_empty() {
+            continue;
+        }
+        let cs = cache.get(d, story.id, None);
+        for frame in &cs.frames {
+            let mut pending = vec![(story, frame)];
+            while let Some((story, text)) = pending.pop() {
+                let mut set = Vec::new();
+                for placed in &text.tables {
+                    let Some(table) = story.tables.get(&placed.table) else { continue };
+                    let cell = |row: usize, col: usize| table.cells.get(row.saturating_mul(table.ncols()).saturating_add(col));
+                    set.extend(placed.cells.iter().filter_map(|c| Some((&cell(c.row, c.col)?.text, &c.text))));
                 }
-            }
-            let mut pending = vec![(story, *last)];
-            while let Some((story, within)) = pending.pop() {
-                let endnotes = story.endnotes.iter().map(|n| (&n.text, endnotes.unwrap_or(within)));
-                for (inner, frame) in cells_and_notes(story).map(|inner| (inner, within)).chain(endnotes) {
-                    pending.push((inner, *hosts.entry(std::ptr::from_ref(inner)).or_insert(frame)));
+                set.extend(text.notes.iter().filter_map(|n| Some((&story.notes.get(n.index)?.text, &n.text))));
+                for (inner, composed) in set {
+                    let frames = hosts.entry(std::ptr::from_ref(inner)).or_default();
+                    if !frames.contains(&frame.frame) {
+                        frames.push(frame.frame);
+                    }
+                    pending.extend(composed.frames.first().map(|text| (inner, text)));
                 }
             }
         }
-        hosts
+        let mut pending = vec![(story, *last)];
+        while let Some((story, within)) = pending.pop() {
+            let endnotes = story.endnotes.iter().map(|n| (&n.text, endnotes.unwrap_or(within)));
+            for (inner, frame) in cells_and_notes(story).map(|inner| (inner, within)).chain(endnotes) {
+                let frames = hosts.entry(std::ptr::from_ref(inner)).or_insert_with(|| vec![frame]);
+                pending.push((inner, frames.first().copied().unwrap_or(frame)));
+            }
+        }
     }
+    hosts
 }

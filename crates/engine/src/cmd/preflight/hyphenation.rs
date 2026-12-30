@@ -106,8 +106,7 @@ impl<'a> Paragraph<'a> {
             return;
         }
         // The last word that starts in the run may end after it. Overset text is in no frame.
-        let rest = text.story.text.get(run.end..self.range.end).unwrap_or_default();
-        let mut open = frames(run.start..run.end.saturating_add(rest.find(char::is_whitespace).unwrap_or(rest.len())));
+        let mut open = frames(run.start..self.range.end.max(run.end));
         open.retain(|frame| !known.iter().any(|w| w.frame == *frame));
         if open.is_empty() {
             return;

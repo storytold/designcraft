@@ -567,7 +567,7 @@ pub fn check_document_with(
     if profile.on(Rule::LayerOverrides) && d.cell_graphics().into_iter().any(has_layer_changes) {
         out.push(Issue::new(Rule::LayerOverrides, "unsupportedGraphicLayers", designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into(), None, None));
     }
-    rules::check(d, cache, &shown, profile, &mut out);
+    rules::check(d, cache, &shown, profile, &stays, &mut out);
     if profile.on(Rule::Registration) {
         registration::check(d, cache, profile, &mut out);
     }
@@ -715,7 +715,7 @@ impl StoryWalk<'_> {
                 let (cache, texts, story, shown) = (self.cache, self.texts, self.story, &mut self.shown);
                 let mut frames = |at| {
                     if story.frames.is_empty() {
-                        return vec![texts.host(d, cache, story)];
+                        return texts.hosts(d, cache, story);
                     }
                     let shown = shown.get_or_insert_with(|| texts.frames(d, cache, story));
                     white_overprint::frames_showing(story, shown, at)

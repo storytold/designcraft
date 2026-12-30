@@ -850,7 +850,7 @@ fn a_grouped_object_whose_stroke_reaches_the_page_is_in_scope() {
 }
 
 /// One warning per language, on a frame the check looks at if one shows the language, whatever else has text in it and in
-/// whichever order it was made.
+/// whichever order it was made. Each cross-reference without a destination is reported on such a frame too.
 #[test]
 fn a_hyphenation_warning_is_of_text_the_check_looks_at() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -861,6 +861,14 @@ fn a_hyphenation_warning_is_of_text_the_check_looks_at() {
         Long,
         /// A word too wide for its frame, broken into a second one, with a format change before the break.
         BrokenWord,
+        /// A table over two frames, with text in its repeated header row only.
+        Header,
+    }
+    impl Text {
+        /// Whether it starts with a cross-reference; in the others that would be in the first frame only.
+        fn has_reference(self) -> bool {
+            matches!(self, Text::Frame | Text::Cell | Text::Header)
+        }
     }
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Place {
@@ -888,11 +896,21 @@ fn a_hyphenation_warning_is_of_text_the_check_looks_at() {
             Place::UnusedParent => (parent(1), 50),
             Place::IntoShownParent => (parent(0), 50),
         };
-        let rect = if text == Text::BrokenWord { json!([x, 50, x + 60, 66]) } else { json!([x, 50, x + 300, 80]) };
-        let typed = if text == Text::Cell { "" } else { &long };
+        // The table's header and one of its two body rows fit.
+        let rect = if text == Text::Header {
+            json!([x, 50, x + 300, 102])
+        } else if text == Text::BrokenWord {
+            json!([x, 50, x + 60, 66])
+        } else {
+            json!([x, 50, x + 300, 80])
+        };
+        let typed = if matches!(text, Text::Cell | Text::Header) { "" } else { &long };
         let first = run(s, "frame.create", json!({"spread": spread, "rect": rect, "content": "text", "text": typed}));
         let story = StoryId(first["story"].as_u64().unwrap());
         let german = |story: &mut Story| {
+            if text.has_reference() {
+                story.insert_xref(0, CrossRef { target: 0, format: String::new(), text: Some("x".into()), page: None });
+            }
             story.format_chars(0..story.len(), |f| f.over.language = Some("German".into()));
             story.paras[0].para.hyphenate = Some(true);
         };
@@ -902,7 +920,15 @@ fn a_hyphenation_warning_is_of_text_the_check_looks_at() {
         }
         edit(s, |d| {
             let story = d.story_mut(story).unwrap();
-            if text == Text::Cell {
+            if text == Text::Header {
+                let mut table = Table::new(1, 2, 1, 1, 0, 200.0);
+                for row in &mut table.rows {
+                    (row.height, row.mode) = (20.0, designcraft_doc::RowHeightMode::Exactly);
+                }
+                table.cells[0].text.insert(0, &long);
+                german(&mut table.cells[0].text);
+                story.insert_table(0, table);
+            } else if text == Text::Cell {
                 let cell = &mut Arc::make_mut(story.tables.values_mut().next().unwrap()).cells[0].text;
                 cell.insert(0, &long);
                 german(cell);
@@ -939,27 +965,28 @@ fn a_hyphenation_warning_is_of_text_the_check_looks_at() {
         (Text::Long, Place::IntoShownParent),
         (Text::BrokenWord, Place::IntoPage),
         (Text::BrokenWord, Place::IntoShownParent),
+        (Text::Header, Place::IntoPage),
+        (Text::Header, Place::IntoShownParent),
     ];
     let alone = kinds.iter().map(|k| vec![*k]);
     let pairs = kinds.iter().flat_map(|a| kinds.iter().filter(move |b| *b != a).map(move |b| vec![*a, *b]));
     for made in alone.chain(pairs) {
         let mut s = new(json!({"pages": 1, "facingPages": true, "width": 400, "height": 500}));
         run(&mut s, "layout.parents.new", json!({}));
-        let (mut inside, mut all) = (vec![], vec![]);
-        for (text, place) in &made {
-            let (on_page, anywhere) = german(&mut s, *text, *place);
-            inside.extend(on_page);
-            all.extend(anywhere);
-        }
-        for (pasteboard, frames) in [(false, &inside), (true, &all)] {
-            let mut found = issues(&mut s, json!({"pasteboard": pasteboard}));
-            found.retain(|i| i["kind"] == "hyphenationUnavailable");
-            let right = match found.as_slice() {
-                [] => frames.is_empty(),
-                [one] => frames.contains(&one["item"]),
-                _ => false,
-            };
-            assert!(right, "{made:?}, pasteboard {pasteboard}, one of {frames:?}: {found:?}");
+        profile(&mut s, "Rule", &json!({"text": {"crossReferences": {"on": true}, "hyphenation": {"on": true}}}));
+        let looked_at: Vec<_> = made.iter().map(|(text, place)| (*text, german(&mut s, *text, *place))).collect();
+        for pasteboard in [false, true] {
+            let texts: Vec<_> = looked_at.iter().map(|(text, (inside, all))| (*text, if pasteboard { all } else { inside })).collect();
+            let found = issues(&mut s, json!({"profile": "Rule", "pasteboard": pasteboard}));
+            let on = |kind: &str| -> Vec<&Value> { found.iter().filter(|i| i["kind"] == kind).map(|i| &i["item"]).collect() };
+            let frames: Vec<&Value> = texts.iter().flat_map(|(_, frames)| frames.iter()).collect();
+            let context = format!("{made:?}, pasteboard {pasteboard}, one of {frames:?}: {found:?}");
+            let languages = on("hyphenationUnavailable");
+            assert!(languages.len() == usize::from(!frames.is_empty()) && languages.iter().all(|i| frames.contains(i)), "{context}");
+            let references = on("unresolvedCrossRef");
+            let expected: Vec<_> = texts.iter().filter(|(text, frames)| text.has_reference() && !frames.is_empty()).collect();
+            assert_eq!(references.len(), expected.len(), "{context}");
+            assert!(expected.iter().all(|(_, frames)| references.iter().any(|i| frames.contains(i))), "{context}");
         }
     }
 }

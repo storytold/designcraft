@@ -17,7 +17,7 @@ use crate::preflight_profile::{PreflightProfile, Rule, Size};
 const SAME: f64 = 1e-6;
 
 /// The issues of these rules that are on in `profile`, thin strokes aside ([`thin_stroke`]).
-pub(super) fn check(d: &Document, cache: &Cache, shown: &Shown, profile: &PreflightProfile, out: &mut Vec<Issue>) {
+pub(super) fn check(d: &Document, cache: &Cache, shown: &Shown, profile: &PreflightProfile, stays: &dyn Fn(&mut Vec<Issue>), out: &mut Vec<Issue>) {
     if profile.on(Rule::BlendSpace) {
         out.extend(blend_space(d, profile));
     }
@@ -25,7 +25,7 @@ pub(super) fn check(d: &Document, cache: &Cache, shown: &Shown, profile: &Prefli
         duplicate_spots(d, out);
     }
     if profile.on(Rule::CrossReferences) {
-        cross_references(d, cache, shown, out);
+        cross_references(d, cache, shown, stays, out);
     }
     if profile.on(Rule::PageSize) {
         out.extend(d.pages().filter_map(|(at, _, page)| page_size(page, at, profile)));
@@ -78,7 +78,7 @@ fn duplicate_spots(d: &Document, out: &mut Vec<Issue>) {
 }
 
 /// Cross-references without a destination, in any text that shows (footnotes and cells included).
-fn cross_references(d: &Document, cache: &Cache, text: &Shown, out: &mut Vec<Issue>) {
+fn cross_references(d: &Document, cache: &Cache, text: &Shown, stays: &dyn Fn(&mut Vec<Issue>), out: &mut Vec<Issue>) {
     let mut anchors = HashSet::new();
     let mut any = false;
     crate::cmd::fonts::for_each_story(d, &mut |story| {
@@ -96,12 +96,17 @@ fn cross_references(d: &Document, cache: &Cache, text: &Shown, out: &mut Vec<Iss
         let shown = text.frames(d, cache, story);
         let marks: Vec<usize> = story.text.match_indices(XREF_MARK).map(|(at, _)| at).collect();
         for at in gone.into_iter().filter_map(|k| marks.get(k)).filter(|at| **at < end && visible.iter().any(|r| r.contains(*at))) {
-            let item = if story.frames.is_empty() {
-                text.host(d, cache, story)
+            let frames = if story.frames.is_empty() {
+                text.hosts(d, cache, story)
             } else {
-                white_overprint::frames_showing(story, &shown, *at..*at + XREF_MARK.len_utf8()).into_iter().next().flatten()
+                white_overprint::frames_showing(story, &shown, *at..*at + XREF_MARK.len_utf8())
             };
-            out.push(unresolved(d, cache, item));
+            // One issue, of a frame whose issue stays.
+            let mut issues: Vec<Issue> = frames.into_iter().map(|item| unresolved(d, cache, item)).collect();
+            if issues.len() > 1 {
+                stays(&mut issues);
+            }
+            out.extend(issues.into_iter().next());
         }
     });
 }
