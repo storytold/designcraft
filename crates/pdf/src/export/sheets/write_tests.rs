@@ -24,7 +24,7 @@ fn plate() -> Vec<u8> {
     let mut rows = RasterRows::new(2, RasterSpace::Gray, &RasterBudget::new(1 << 20)).unwrap();
     rows.push(&QUARTERS).unwrap();
     let mut pdf = RasterPdf::default();
-    pdf.page((SIZE[0], SIZE[1]), rows, Mirror::default()).unwrap();
+    pdf.page((SIZE[0], SIZE[1]), rows, Mirror::default(), None).unwrap();
     pdf.finish("Plate").unwrap()
 }
 

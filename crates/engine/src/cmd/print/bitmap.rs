@@ -78,7 +78,7 @@ pub(super) fn convert(
         } else {
             RasterRows::new(grid.width, RasterSpace::Rgb, budget).and_then(|mut rows| {
                 rows.push(&pixels)?;
-                out.page((w, h), rows, Mirror::default())
+                out.page((w, h), rows, Mirror::default(), None)
             })
         };
         added.map_err(|e| format!("page {name}: {e}"))?;

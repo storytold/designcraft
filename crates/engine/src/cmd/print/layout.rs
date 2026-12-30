@@ -5,9 +5,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use designcraft_doc::Document;
-use designcraft_geom::{Affine, Rect};
+use designcraft_geom::{Affine, Point, Rect};
 use designcraft_pdf::sheets::{PaperSheet, TOLERANCE, cut, place_on_paper, turned_margins};
-use designcraft_pdf::{PageSheet, PdfOptions, page_sheets};
+use designcraft_pdf::{MarkShapes, PageSheet, PdfOptions, mark_shapes, page_sheets};
 use serde_json::{Value, json};
 
 use super::color::{ColorMode, ColorPlan};
@@ -122,7 +122,7 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
     let keys = SheetKeys::parse("file.print", p)?;
     let p = &keys.page_params(p);
     let doc = &selection::printed_document(&s.doc()?.doc, p)?;
-    let opts = export::options_for("file.print", p, doc.page_count())?;
+    let mut opts = export::options_for("file.print", p, doc.page_count())?;
     let order = PageOrder::parse("file.print", p, opts.spreads)?;
     let job = build_job("file.print", p, String::new(), craft_print::backend())?;
     SendData::parse("file.print", p)?;
@@ -139,6 +139,7 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     let on_both_sides = {
         let inks = separation.inks("file.print", &colors.document(doc))?;
+        opts.ink_name_room = separation.ink_name_room(&inks);
         separation.check_pages("file.print", &inks, &job_sheets(doc, &opts, &jobs.list)?)?;
         separation.plates_on_both_sides(&inks, groups::two_sided(&job))
     };
@@ -152,11 +153,11 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
             {
                 laid.push(sheets.lay_out(doc, &PdfOptions { pages, ..opts.clone() }, film, None)?);
             }
-            planned(doc, p, &sheets, &laid)?
+            planned(doc, p, &opts, &sheets, &laid)?
         }
         None => {
             let shrink = matches!(job.scaling, craft_print::Scaling::ShrinkToFit);
-            fitted_by_printer(doc, p, &job_sheets(doc, &opts, &jobs.list)?, printers_own.as_ref(), shrink, film)?
+            fitted_by_printer((doc, &opts), p, &job_sheets(doc, &opts, &jobs.list)?, printers_own.as_ref(), shrink, film)?
         }
     };
     if let Some(warnings) = out["warnings"].as_array_mut() {
@@ -173,7 +174,14 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
 
 /// The layout of a job that goes out as the PDF of its pages, which the printer puts on its paper, `given_paper` when that is
 /// known.
-fn fitted_by_printer(doc: &Document, p: &Value, sheets: &[PageSheet], given_paper: Option<&PrintPaper>, shrink: bool, film: Film) -> Result<Value> {
+fn fitted_by_printer(
+    of: (&Document, &PdfOptions),
+    p: &Value,
+    sheets: &[PageSheet],
+    given_paper: Option<&PrintPaper>,
+    shrink: bool,
+    film: Film,
+) -> Result<Value> {
     let shown = shown_sheet(p, sheets.len())?;
     let sheet = sheets.get(shown).ok_or_else(|| bad(ID, "nothing to print"))?;
     let mut warnings = Vec::new();
@@ -183,7 +191,7 @@ fn fitted_by_printer(doc: &Document, p: &Value, sheets: &[PageSheet], given_pape
     let on_paper = given_paper.map(|paper| paper.turned_for(sheet.media));
     let (to_paper, scale) = place(sheet.media, on_paper.as_ref(), shrink);
     let areas = on_paper.as_ref().map(|paper| (paper.area(), paper.printable().unwrap_or(paper.area())));
-    let (mut entry, warning) = sheet_entry(doc, sheet, to_paper * mirror(sheet.media, film), areas);
+    let (mut entry, warning) = sheet_entry(of, sheet, to_paper * mirror(sheet.media, film), areas);
     warnings.extend(warning);
     let paper = match &on_paper {
         Some(paper) => json!({"width": paper.width, "height": paper.height, "source": "printer", "label": paper.label}),
@@ -209,7 +217,7 @@ fn fitted_by_printer(doc: &Document, p: &Value, sheets: &[PageSheet], given_pape
 }
 
 /// The layout of the jobs `laid`, whose pages the engine puts on `sheets`.
-fn planned(doc: &Document, p: &Value, sheets: &Sheets<'_>, laid: &[Laid]) -> Result<Value> {
+fn planned(doc: &Document, p: &Value, opts: &PdfOptions, sheets: &Sheets<'_>, laid: &[Laid]) -> Result<Value> {
     let count = laid.iter().map(|job| job.plan.sheets.len()).sum();
     let shown = shown_sheet(p, count)?;
     // The job of the sheet shown, and the sheet's place in it.
@@ -223,7 +231,7 @@ fn planned(doc: &Document, p: &Value, sheets: &Sheets<'_>, laid: &[Laid]) -> Res
     });
     let (job, sheet) = found.ok_or_else(|| bad(ID, "nothing to print"))?;
     let thumbnails = sheet.cells.iter().any(|cell| cell.outline.is_some());
-    let mut entry = if thumbnails { thumbnails_entry(doc, job, sheet) } else { planned_entry(doc, job, at, sheet)? };
+    let mut entry = if thumbnails { thumbnails_entry(doc, job, sheet) } else { planned_entry((doc, opts), job, at, sheet)? };
     let [width, height] = sheet.size;
     let mut warnings: Vec<String> = Vec::new();
     if sheets.source() == "document" {
@@ -253,14 +261,14 @@ fn planned(doc: &Document, p: &Value, sheets: &Sheets<'_>, laid: &[Laid]) -> Res
 
 /// The entry of `sheet`, the `at`th of `job`, with one page or a tile of it. The tiles of the page are listed where they lie
 /// around this one. The plan's own warnings say what is cut off.
-fn planned_entry(doc: &Document, job: &Laid, at: usize, sheet: &PaperSheet) -> Result<Value> {
+fn planned_entry(of: (&Document, &PdfOptions), job: &Laid, at: usize, sheet: &PaperSheet) -> Result<Value> {
     let missing = || bad(ID, "nothing to print");
     let cell = sheet.cells.first().ok_or_else(missing)?;
     let (page, page_box) = job.pages.get(cell.page).zip(job.boxes.get(cell.page)).ok_or_else(missing)?;
     let to_sheet = cell.matrix * page_box.turned_over() * Affine::translate(-page.media.origin().to_vec2());
     // A tile is meant to show a part of the page.
     let whole = Rect::new(0.0, 0.0, sheet.size[0], sheet.size[1]);
-    let (mut entry, _) = sheet_entry(doc, page, to_sheet, sheet.grid.is_none().then_some((whole, sheet.area)));
+    let (mut entry, _) = sheet_entry(of, page, to_sheet, sheet.grid.is_none().then_some((whole, sheet.area)));
     let [a, b, c, d, ..] = cell.matrix.as_coeffs();
     entry["scale"] = json!(a.hypot(b));
     entry["scaleHeight"] = json!(c.hypot(d));
@@ -300,7 +308,7 @@ fn thumbnails_entry(doc: &Document, job: &Laid, sheet: &PaperSheet) -> Value {
     }
     let all = all.map(xywh);
     json!({
-        "pages": names, "positions": positions, "pageBoxes": boxes, "trim": all, "bleed": all, "marks": null, "slug": null, "content": all,
+        "pages": names, "positions": positions, "pageBoxes": boxes, "trim": all, "bleed": all, "marks": null, "markShapes": null, "slug": null, "content": all,
         "scale": scale, "scaleHeight": scale, "turned": turn, "tiles": null, "tile": null, "thumbnails": cells, "overflow": [],
     })
 }
@@ -359,7 +367,12 @@ pub(super) fn extent(sheet: &PageSheet) -> Rect {
 
 /// The page or spread `sheet` where `to_paper` puts it, in points from the paper's top left corner. `areas` are the paper and
 /// the part of it that prints: what of the sheet misses them is its overflow, with the warning for it.
-fn sheet_entry(doc: &Document, sheet: &PageSheet, to_paper: Affine, areas: Option<(Rect, Rect)>) -> (Value, Option<&'static str>) {
+fn sheet_entry(
+    (doc, opts): (&Document, &PdfOptions),
+    sheet: &PageSheet,
+    to_paper: Affine,
+    areas: Option<(Rect, Rect)>,
+) -> (Value, Option<&'static str>) {
     let on_paper = |r: Rect| to_paper.transform_rect_bbox(r);
     let printed = on_paper(extent(sheet));
     let (overflow, warning) = match areas {
@@ -378,6 +391,7 @@ fn sheet_entry(doc: &Document, sheet: &PageSheet, to_paper: Affine, areas: Optio
         "trim": xywh(on_paper(sheet.trim)),
         "bleed": xywh(on_paper(sheet.bleed)),
         "marks": sheet.marks.map(|marks| xywh(on_paper(marks))),
+        "markShapes": sheet.marks.map(|_| shapes(&mark_shapes(opts, sheet, &doc.title), to_paper)),
         "slug": sheet.slug.map(|slug| xywh(on_paper(slug))),
         "content": xywh(on_paper(sheet.media)),
         "tiles": null,
@@ -386,6 +400,28 @@ fn sheet_entry(doc: &Document, sheet: &PageSheet, to_paper: Affine, areas: Optio
         "overflow": overflow.into_iter().map(xywh).collect::<Vec<_>>(),
     });
     (entry, warning)
+}
+
+/// The marks where `to_paper` puts them.
+fn shapes(marks: &MarkShapes, to_paper: Affine) -> Value {
+    let [across, down, ..] = to_paper.as_coeffs();
+    let scale = across.hypot(down);
+    let line = |[a, b]: [Point; 2]| {
+        let (a, b) = (to_paper * a, to_paper * b);
+        [a.x, a.y, b.x, b.y]
+    };
+    let circle = |(center, radius): (Point, f64)| {
+        let center = to_paper * center;
+        [center.x, center.y, radius * scale]
+    };
+    let box_of = |r: Rect| xywh(to_paper.transform_rect_bbox(r));
+    json!({
+        "lines": marks.lines.iter().copied().map(line).collect::<Vec<_>>(),
+        "circles": marks.circles.iter().copied().map(circle).collect::<Vec<_>>(),
+        "bars": marks.bars.iter().map(|(bar, cmyk)| json!({"rect": box_of(*bar), "cmyk": cmyk})).collect::<Vec<_>>(),
+        "info": marks.info.map(box_of),
+        "weight": marks.weight * scale,
+    })
 }
 
 /// Takes `content` to its place on the paper, and by which factor it scales it: shrunk to fit and centred on the printable

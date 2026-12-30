@@ -114,7 +114,7 @@ pub(super) fn print_within(
     let p = &sheet_keys.page_params(p);
     let d = &selection::printed_document(&s.doc()?.doc, p)?;
     let page_count = d.page_count();
-    let opts = export::options_for("file.print", p, page_count)?;
+    let mut opts = export::options_for("file.print", p, page_count)?;
     let order = PageOrder::parse("file.print", p, opts.spreads)?;
     let base_job = build_job("file.print", p, d.title.clone(), backend)?;
     let (send, fonts) = (SendData::parse("file.print", p)?, Fonts::parse("file.print", p)?);
@@ -141,9 +141,10 @@ pub(super) fn print_within(
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let ink_doc = colors.document(d);
     let inks = separation.inks("file.print", &ink_doc)?;
+    opts.ink_name_room = separation.ink_name_room(&inks);
     let destination = colors.plates_into(d);
     let budget = &RasterBudget::new(limit);
-    let maker = PlateMaker { doc: &ink_doc, settings: &separation, inks: &inks, destination, budget };
+    let maker = PlateMaker { doc: &ink_doc, settings: &separation, inks: &inks, destination, opts: &opts, budget };
     let mut pictures =
         Pictures { doc: d, maker, bitmap, spreads: opts.spreads, dry, sources: None, bitmap_pages: Vec::new(), plate_pages: Vec::new() };
     let mut out = Value::Null;
@@ -176,7 +177,7 @@ pub(super) fn print_within(
         if let (Some(pages), Some(o)) = (&resolved_pages, params.as_object_mut()) {
             o.insert("pages".into(), json!(pages.iter().map(|p| p.saturating_add(1)).collect::<Vec<_>>()));
         }
-        let mut pdf = colors.export(s, d, &params)?;
+        let mut pdf = colors.export(s, d, &params, opts.ink_name_room)?;
         if send == SendData::None {
             let opts = export::options_for("file.print", &params, page_count)?;
             replaced += designcraft_pdf::drawn_graphics(d, &s.cache, &opts).map_err(|e| bad("file.print", e.to_string()))?;
@@ -351,13 +352,15 @@ impl Pictures<'_> {
         printed: Option<Vec<usize>>,
     ) -> std::result::Result<(), String> {
         let film = self.maker.settings.film;
+        let printed = printed.unwrap_or_else(|| (0..self.doc.page_count()).collect());
         let names = || -> Vec<String> {
-            let printed = printed.unwrap_or_else(|| (0..self.doc.page_count()).collect());
             let name = |sheet: &Vec<usize>| sheet.iter().map(|&page| self.doc.page_name(page)).collect::<Vec<_>>().join("–");
             groups::sheets(self.doc, &printed, self.spreads).iter().map(name).collect()
         };
         if self.maker.settings.pages != Pages::Composite {
-            let made = self.maker.make(&pdf.bytes, &job.title, &names())?;
+            let opts = PdfOptions { pages: Some(printed.clone()), ..self.maker.opts.clone() };
+            let sheets = page_sheets(self.doc, &opts).map_err(|e| e.to_string())?;
+            let made = self.maker.make(&pdf.bytes, &job.title, &names(), &sheets)?;
             pdf.bytes = made.pdf.unwrap_or_default();
             pdf.pages = made.pages;
             self.sources = Some(made.sources);

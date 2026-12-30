@@ -5,7 +5,7 @@
 use craft_pdf::write::backend as krilla;
 use craft_prepress::marks::{InfoLine, MarkOptions, Patch, Rect as PlainRect};
 use designcraft_fonts::FontDb;
-use designcraft_geom::{BezPath, Point, Rect, Shape, kurbo::Circle};
+use designcraft_geom::{Affine, BezPath, Point, Rect, Shape, kurbo::Circle};
 use krilla::num::NormalizedF32;
 use krilla::paint::{LineCap, LineJoin, Stroke};
 use krilla::surface::Surface;
@@ -21,8 +21,17 @@ const TARGET_ARM: f64 = MARK_LEN / 3.0 * 1.4;
 
 /// The size of the page information where the line has no room at craft-prepress's.
 const SMALL_INFO: f64 = 6.0;
+/// The size of an ink's name on its plate: the page information's.
+const INK_NAME_SIZE: f64 = 7.0;
 /// Between the parts of the page information.
 const INFO_GAP: &str = "    ";
+/// The most of the page information's line that the name of a plate's ink takes.
+const INK_NAME_SHARE: f64 = 0.4;
+
+/// The gray tints of the color bars: 10 % to 90 % black.
+const GRAY_STEPS: usize = 9;
+/// The color bars: the process inks, their overprints and the gray tints.
+const BARS: usize = 7 + GRAY_STEPS;
 
 const CENTRES_LEFT_OUT: &str = "Registration and center marks are left out on page sides too short for them.";
 /// The job's warnings about color bars.
@@ -53,6 +62,72 @@ pub fn mark_warnings(opts: &PdfOptions, sheets: &[Sheet]) -> Vec<&'static str> {
         out.push(BARS_SHORTENED);
     }
     out
+}
+
+/// Where the marks of a sheet are, for a picture of them. Everything is in the sheet's own coordinates.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkShapes {
+    /// The strokes of crop, bleed, center and registration marks.
+    pub lines: Vec<[Point; 2]>,
+    /// The circles of registration marks: center and radius.
+    pub circles: Vec<(Point, f64)>,
+    /// The color bars with their ink: cyan, magenta, yellow, black.
+    pub bars: Vec<(Rect, [f32; 4])>,
+    /// The box around the page information.
+    pub info: Option<Rect>,
+    /// How wide the strokes are.
+    pub weight: f64,
+}
+
+/// The marks an export with `opts` of a document titled `title` draws around `sheet`; none where it leaves them out.
+pub fn mark_shapes(opts: &PdfOptions, sheet: &Sheet, title: &str) -> MarkShapes {
+    let m = &opts.marks;
+    let layout = if m.any() { lay_out(m, sheet.trim, sheet.bleed, sheet.mark_start(m)).ok() } else { None };
+    let Some(layout) = layout else { return MarkShapes::default() };
+    let info = m.page_info.then(|| {
+        let InfoLine { origin: (x, y), size, max_width } = layout.info;
+        // Every date is as wide as any other, but for a hair.
+        let (text, size) = info_text(title, &page_part(sheet), Some(&date_part(0)), size, max_width - ink_name_width(opts, max_width));
+        Rect::new(x, y - size * 0.75, x + text_width(&text, size), y + size * 0.25)
+    });
+    let bars = if crate::rgb_output(opts) { &[][..] } else { &layout.patches };
+    MarkShapes {
+        bars: bars.iter().map(|patch| (rect(patch.rect), patch.cmyk)).collect(),
+        circles: layout.circles.iter().map(|circle| (circle.center, circle.radius)).collect(),
+        lines: layout.lines,
+        info: info.filter(|info| info.width() > 0.0),
+        weight: weight(m),
+    }
+}
+
+/// The room at the end of the page information's line for the longest of the ink names `names`: a job of plates sets
+/// it as [`PdfOptions::ink_name_room`] and prints each plate's own name there.
+pub fn ink_name_room<'a>(names: impl IntoIterator<Item = &'a str>) -> f64 {
+    let widest = names.into_iter().map(|name| text_width(name, INK_NAME_SIZE)).fold(0.0, f64::max);
+    if widest > 0.0 { widest + text_width(INFO_GAP, INK_NAME_SIZE) } else { 0.0 }
+}
+
+/// The outlines of the ink name `name` in the room that `opts` keep for it on `sheet`, from the top left corner of its
+/// media box; none without page information or room.
+pub fn ink_name(opts: &PdfOptions, sheet: &Sheet, name: &str) -> Option<BezPath> {
+    let m = &opts.marks;
+    if !m.page_info {
+        return None;
+    }
+    let InfoLine { origin, max_width, .. } = lay_out(m, sheet.trim, sheet.bleed, sheet.mark_start(m)).ok()?.info;
+    let width = ink_name_width(opts, max_width);
+    let gap = text_width(INFO_GAP, INK_NAME_SIZE);
+    let room = width - gap;
+    let size = [INK_NAME_SIZE, SMALL_INFO].into_iter().find(|size| text_width(name, *size) <= room).unwrap_or(SMALL_INFO);
+    let text = fitted(name, size, room);
+    let at = Point::new(origin.0 + max_width - room - sheet.media.x0, origin.1 - sheet.media.y0);
+    let path = outlines(&text, size, at);
+    (!path.elements().is_empty()).then_some(path)
+}
+
+/// How much of the page information's line, `line` wide, the name of a plate's ink takes.
+fn ink_name_width(opts: &PdfOptions, line: f64) -> f64 {
+    opts.ink_name_room.clamp(0.0, line * INK_NAME_SHARE)
 }
 
 /// The marks of one sheet, in the coordinates of its trim.
@@ -106,7 +181,7 @@ fn lay_out(marks: &Marks, trim: Rect, bleed: Rect, gap: f64) -> Result<Layout, c
     if marks.bleed && bleed != trim {
         lines.extend(corner_strokes(trim, bleed, gap, MARK_LEN / 2.0));
     }
-    let (mut patches, mut info) = (shared.patches, shared.info);
+    let mut info = shared.info;
     let double = marks.crop && marks.style == MarkStyle::Japanese;
     if double {
         lines.extend(corner_strokes(trim, trim.inflate(DOUBLE_CROP_SHIFT, DOUBLE_CROP_SHIFT), gap, MARK_LEN));
@@ -117,13 +192,19 @@ fn lay_out(marks: &Marks, trim: Rect, bleed: Rect, gap: f64) -> Result<Layout, c
         // Nothing stands in the middle: the line runs to as far from the right crop mark as it starts from the left one.
         info.max_width = (w - 2.0 * MARK_LEN).max(0.0);
     } else if !marks.registration {
-        // The bars and the line stop short of the centre strokes, as they do of the registration marks.
-        let half = weight(marks) / 2.0;
-        patches.retain(|patch| patch.rect.x1 <= w / 2.0 - half);
-        info.max_width = (info.max_width - half).max(0.0);
+        // The line stops short of the centre stroke, as it does of the registration mark.
+        info.max_width = (info.max_width - weight(marks) / 2.0).max(0.0);
     }
     let centres_left_out = centred && fits.contains(&false);
-    let shortened = marks.color_bars && patches.len() < craft_prepress::marks::BAR_PATCHES.len();
+    let clear = if marks.registration {
+        TARGET_ARM
+    } else if double {
+        weight(marks) / 2.0
+    } else {
+        0.0
+    };
+    let mut patches = if marks.color_bars { bars(shared.patches, w, clear) } else { Vec::new() };
+    let shortened = marks.color_bars && patches.len() < BARS;
     for patch in &mut patches {
         let r = &mut patch.rect;
         *r = PlainRect::new(r.x0 + trim.x0, r.y0 + trim.y0, r.x1 + trim.x0, r.y1 + trim.y0);
@@ -132,6 +213,26 @@ fn lay_out(marks: &Marks, trim: Rect, bleed: Rect, gap: f64) -> Result<Layout, c
     let circles = shared.circles.iter().filter(|(centre, _)| kept(Point::from(*centre)));
     let circles = circles.map(|&(centre, radius)| Circle::new(at(centre), radius)).collect();
     Ok(Layout { lines, circles, patches, shortened, centres_left_out, info })
+}
+
+/// The color bars of a page `width` wide: the colors of `shared` left of the middle, from its place for them, and the gray
+/// tints right of it, up to as far from the corner marks. Both keep `clear` of the middle and end where the room does.
+fn bars(shared: Vec<Patch>, width: f64, clear: f64) -> Vec<Patch> {
+    let Some(first) = shared.first().map(|patch| patch.rect) else { return Vec::new() };
+    let is_tint = |[c, m, y, k]: [f32; 4]| c + m + y == 0.0 && k < 1.0;
+    let mut out: Vec<Patch> = shared.into_iter().filter(|patch| !is_tint(patch.cmyk) && patch.rect.x1 <= width / 2.0 - clear).collect();
+    let (size, end) = (first.width(), width - first.x0);
+    let steps = (((end - width / 2.0 - clear) / size).floor().max(0.0) as usize).min(GRAY_STEPS);
+    let start = end - size * steps as f64;
+    out.extend((0..steps).map(|step| {
+        let x = start + size * step as f64;
+        Patch { rect: PlainRect::new(x, first.y0, x + size, first.y1), cmyk: [0.0, 0.0, 0.0, (step + 1) as f32 / 10.0] }
+    }));
+    out
+}
+
+fn rect(r: PlainRect) -> Rect {
+    Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
 /// The width the marks' lines are drawn at.
@@ -180,6 +281,20 @@ fn text_width(text: &str, size: f64) -> f64 {
     advances(text, size).iter().map(|(_, advance)| advance).sum()
 }
 
+/// The outlines of `text` at `size` in the marks' font, its baseline starting at `at`; y runs down.
+fn outlines(text: &str, size: f64, at: Point) -> BezPath {
+    let fonts = FontDb::global();
+    let face = fonts.face(designcraft_fonts::FALLBACK_FAMILY, "Regular");
+    let em = size / face.upem;
+    let (mut path, mut x) = (BezPath::new(), 0.0);
+    for glyph in designcraft_fonts::shape(&face, text, &[], |c| c) {
+        let place = Affine::translate((at.x + (x + f64::from(glyph.x_offset)) * em, at.y - f64::from(glyph.y_offset) * em));
+        path.extend((place * Affine::scale_non_uniform(em, -em) * &*fonts.outline(&face, glyph.gid)).iter());
+        x += f64::from(glyph.x_advance);
+    }
+    path
+}
+
 /// As much of `text` as is at most `max` wide at `size`, with an ellipsis when some is left out. Empty when not even a
 /// letter and the ellipsis fit.
 fn fitted(text: &str, size: f64, max: f64) -> String {
@@ -210,6 +325,17 @@ fn info_text(title: &str, page: &str, date: Option<&str>, size: f64, max: f64) -
     (fitted(&join(&[&title, &end]), SMALL_INFO, max), SMALL_INFO)
 }
 
+/// The page information's name for `sheet`'s page or pages.
+fn page_part(sheet: &Sheet) -> String {
+    format!("Page {}", sheet.label)
+}
+
+/// The page information's date for `created`, in Unix seconds.
+fn date_part(created: i64) -> String {
+    let (year, month, day, hour, minute, _) = civil(created);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
 impl Exporter<'_> {
     /// The marks around `sh`, starting outside its bleed.
     pub(crate) fn marks(&mut self, s: &mut Surface, sh: &Sheet, title: &str, created: Option<i64>) {
@@ -227,9 +353,9 @@ impl Exporter<'_> {
         self.mark_lines(s, &layout, weight(&m));
         self.color_bars(s, &layout);
         if m.page_info {
-            let date = created.map(civil).map(|c| format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", c.0, c.1, c.2, c.3, c.4));
             let InfoLine { origin, size, max_width } = layout.info;
-            let (text, size) = info_text(title, &format!("Page {}", sh.label), date.as_deref(), size, max_width);
+            let room = max_width - ink_name_width(self.opts, max_width);
+            let (text, size) = info_text(title, &page_part(sh), created.map(date_part).as_deref(), size, room);
             if !text.is_empty() {
                 self.plain_text(s, &text, origin, size, registration(1.0, self.color_out()));
             }
@@ -272,9 +398,9 @@ impl Exporter<'_> {
         if layout.shortened {
             self.warn(BARS_SHORTENED);
         }
-        for Patch { rect, cmyk: [c, m, y, k] } in &layout.patches {
-            let Some(path) = to_path(&Rect::new(rect.x0, rect.y0, rect.x1, rect.y1).to_path(0.1)) else { continue };
-            let ink = krilla::color::cmyk::Color::new_f32(*c, *m, *y, *k);
+        for &Patch { rect: patch, cmyk: [c, m, y, k] } in &layout.patches {
+            let Some(path) = to_path(&rect(patch).to_path(0.1)) else { continue };
+            let ink = krilla::color::cmyk::Color::new_f32(c, m, y, k);
             s.set_fill(Some(solid_fill(ink.into(), 1.0)));
             s.draw_path(&path);
         }

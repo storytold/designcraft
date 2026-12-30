@@ -14,7 +14,7 @@ pub(super) fn add_page(out: &mut RasterPdf, points: (f64, f64), width: u32, pixe
     for part in pixels.chunks((width as usize).saturating_mul(256).max(1)) {
         rows.push(&part.iter().flat_map(|&v| [v; 3]).collect::<Vec<u8>>())?;
     }
-    out.page(points, rows, Mirror::default())
+    out.page(points, rows, Mirror::default(), None)
 }
 
 /// Render and paint the selected print pages like the network path in #1097, independently of

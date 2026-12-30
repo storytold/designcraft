@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::io::{self, Write};
 use std::rc::Rc;
 
+use designcraft_geom::{BezPath, PathEl};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
@@ -169,6 +170,45 @@ pub struct Mirror {
     pub vertical: bool,
 }
 
+/// A shape in solid ink over a page's raster, such as the outlines of a plate's name.
+#[derive(Clone, Copy, Debug)]
+pub struct Stamp<'a> {
+    /// In points from the page's top left corner, before the page is turned over.
+    pub path: &'a BezPath,
+    /// Whether the page is a negative, where ink is what stays white.
+    pub negative: bool,
+}
+
+impl Stamp<'_> {
+    /// Fills the shape on a page of `width` by `height`, turned over as `mirror` turns the raster.
+    fn content(&self, (width, height): (f64, f64), mirror: Mirror) -> String {
+        let (a, e) = if mirror.horizontal { (-1, number(width)) } else { (1, number(0.0)) };
+        let (d, f) = if mirror.vertical { (1, number(0.0)) } else { (-1, number(height)) };
+        let mut out = format!(" q {a} 0 0 {d} {e} {f} cm {} g", u8::from(self.negative));
+        let mut last = designcraft_geom::Point::ZERO;
+        let mut op = |points: &[designcraft_geom::Point], name: &str| {
+            for point in points {
+                out.push_str(&format!(" {} {}", number(point.x), number(point.y)));
+            }
+            out.push(' ');
+            out.push_str(name);
+        };
+        for el in self.path.elements() {
+            match *el {
+                PathEl::MoveTo(p) => op(&[p], "m"),
+                PathEl::LineTo(p) => op(&[p], "l"),
+                // PDF has cubic curves only.
+                PathEl::QuadTo(c, p) => op(&[last.lerp(c, 2.0 / 3.0), p.lerp(c, 2.0 / 3.0), p], "c"),
+                PathEl::CurveTo(c1, c2, p) => op(&[c1, c2, p], "c"),
+                PathEl::ClosePath => op(&[], "h"),
+            }
+            last = el.end_point().unwrap_or(last);
+        }
+        out.push_str(" f Q");
+        out
+    }
+}
+
 /// The objects before the pages' own: the catalog, the page tree and the document information.
 const FIXED_OBJECTS: usize = 3;
 /// Each page's objects: the page, its content and its image.
@@ -195,8 +235,8 @@ impl RasterPdf {
         self.pages
     }
 
-    /// Adds a page of `points` filled by `raster`.
-    pub fn page(&mut self, (width, height): (f64, f64), raster: RasterRows, mirror: Mirror) -> Result<()> {
+    /// Adds a page of `points` filled by `raster`, with `stamp` over it.
+    pub fn page(&mut self, (width, height): (f64, f64), raster: RasterRows, mirror: Mirror, stamp: Option<Stamp<'_>>) -> Result<()> {
         let RasterRows { width: columns, rows, space, data, budget, .. } = raster;
         if rows == 0 {
             return Err(PdfError::Write("a page raster has no rows".into()));
@@ -219,7 +259,8 @@ impl RasterPdf {
         // An image fills the unit square; a negative side turns it over in place.
         let side = |length: f64, over: bool| if over { (number(-length), number(length)) } else { (number(length), number(0.0)) };
         let ((a, e), (d, f)) = (side(width, mirror.horizontal), side(height, mirror.vertical));
-        self.stream(page + 1, "", format!("q {a} 0 0 {d} {e} {f} cm /I Do Q").as_bytes());
+        let stamp = stamp.map(|stamp| stamp.content((width, height), mirror)).unwrap_or_default();
+        self.stream(page + 1, "", format!("q {a} 0 0 {d} {e} {f} cm /I Do Q{stamp}").as_bytes());
         let (color, bits) = space.pdf();
         let image =
             format!("/Type/XObject/Subtype/Image/Width {columns}/Height {rows}/ColorSpace/{color}/BitsPerComponent {bits}/Filter/FlateDecode");
@@ -309,7 +350,7 @@ mod tests {
             bits.push(&[0x0F, 0x0F, 0xFF]).unwrap();
             bits.push(&[0xFF]).unwrap();
             for raster in [gray, bits] {
-                pdf.page((40.0, 20.0), raster, Mirror { horizontal, vertical }).unwrap();
+                pdf.page((40.0, 20.0), raster, Mirror { horizontal, vertical }, None).unwrap();
                 expected.push((if horizontal { 30.0 } else { 10.0 }, if vertical { 15.0 } else { 5.0 }));
             }
         }
@@ -341,7 +382,7 @@ mod tests {
         };
         drop(raster().unwrap());
         let mut pdf = RasterPdf::default();
-        pdf.page((10.0, 10.0), raster().unwrap(), Mirror::default()).unwrap();
+        pdf.page((10.0, 10.0), raster().unwrap(), Mirror::default(), None).unwrap();
         assert!(!budget.passed());
         let refused = raster().err().unwrap().to_string();
         assert!(budget.passed() && refused.contains("100 KiB"), "{refused}");
@@ -353,7 +394,7 @@ mod tests {
         assert!(RasterRows::new(0, RasterSpace::Gray, &plenty()).is_err());
         assert!(RasterRows::new(4, RasterSpace::Cmyk, &plenty()).unwrap().push(&[0; 15]).is_err());
         let mut pdf = RasterPdf::default();
-        assert!(pdf.page((10.0, 10.0), RasterRows::new(4, RasterSpace::Rgb, &plenty()).unwrap(), Mirror::default()).is_err());
+        assert!(pdf.page((10.0, 10.0), RasterRows::new(4, RasterSpace::Rgb, &plenty()).unwrap(), Mirror::default(), None).is_err());
         assert_eq!(pdf.finish("Empty"), Err(PdfError::NoPages));
     }
 }

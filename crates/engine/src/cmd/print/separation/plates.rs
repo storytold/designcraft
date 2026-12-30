@@ -11,8 +11,9 @@ use craft_cms::Intent;
 use craft_prepress::{Band, CmsConversion, Ink, InkId, InkSet, MAX_BANDED_PIXELS, Options, Output, Plates, Spot};
 use designcraft_color::cms;
 use designcraft_doc::Document;
+use designcraft_geom::BezPath;
 use designcraft_pdf::inks::InkKind;
-use designcraft_pdf::{DOCUMENT_CMYK, Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace};
+use designcraft_pdf::{DOCUMENT_CMYK, Mirror, PageSheet, PdfOptions, RasterBudget, RasterPdf, RasterRows, RasterSpace, Stamp};
 use serde_json::{Value, json};
 
 use super::super::color::ColorMode;
@@ -80,13 +81,15 @@ pub(crate) struct PlateMaker<'a> {
     pub(crate) inks: &'a [JobInk],
     /// The CMYK destination of Composite CMYK, and whether the press's numbers stay as they are.
     pub(crate) destination: Option<(&'a str, bool)>,
+    /// How the PDF of the job is exported, but for its pages: where the names of its inks go.
+    pub(crate) opts: &'a PdfOptions,
     /// What the pages' compressed data counts towards.
     pub(crate) budget: &'a RasterBudget,
 }
 
 impl PlateMaker<'_> {
-    /// The pages for those of `pdf`, which `names` names, in a PDF titled `title`.
-    pub(crate) fn make(&self, pdf: &[u8], title: &str, names: &[String]) -> Result<Made> {
+    /// The pages for those of `pdf`, which are `sheets` and which `names` names, in a PDF titled `title`.
+    pub(crate) fn make(&self, pdf: &[u8], title: &str, names: &[String], sheets: &[PageSheet]) -> Result<Made> {
         let sizes = designcraft_render::PrintPages::open(pdf).map_err(|e| format!("cannot read print pages: {e}"))?.sizes();
         let (fallback, _) = printing_condition(&cms::for_document(&self.doc.color_profiles));
         let options = Options { overprint: true, fallback };
@@ -105,7 +108,7 @@ impl PlateMaker<'_> {
             })
             .map_err(|e| format!("page {name} can't be separated: {e}"))?;
             sunk.map_err(|e| format!("page {name}: {e}"))?;
-            let done = sink.finish(&mut out, points).map_err(|e| format!("page {name}: {e}"))?;
+            let done = sink.finish(&mut out, points, sheets.get(index)).map_err(|e| format!("page {name}: {e}"))?;
             sources.resize(out.pages(), index);
             for warning in done.warnings {
                 let warning = format!("page {name} {warning}");
@@ -259,8 +262,9 @@ impl<'a> PageSink<'a> {
     }
 
     /// Adds the page's pages of `points` to `out`: nothing where no printing plate has ink. A
-    /// picture with every ink is added also when it is blank.
-    pub(super) fn finish(self, out: &mut RasterPdf, points: (f64, f64)) -> Result<Finished> {
+    /// picture with every ink is added also when it is blank. The page information of `sheet`, the page, names each
+    /// plate's ink.
+    pub(super) fn finish(self, out: &mut RasterPdf, points: (f64, f64), sheet: Option<&PageSheet>) -> Result<Finished> {
         let Some(page) = self.page.filter(|page| page.height == self.next) else {
             return Err("some of the page's rows were not separated".into());
         };
@@ -274,10 +278,13 @@ impl<'a> PageSink<'a> {
             warnings.push(format!("has {count} {inks} past the {}-ink limit, which {were} not separated: {names}", craft_prepress::MAX_SPOT_INKS));
         }
         let mirror = Mirror { horizontal: film.horizontal, vertical: film.vertical };
-        let mut add = |rows| out.page(points, rows, mirror).map_err(|e| e.to_string());
+        let mut add = |rows, name: Option<&BezPath>| {
+            let stamp = name.map(|path| Stamp { path, negative: film.negative });
+            out.page(points, rows, mirror, stamp).map_err(|e| e.to_string())
+        };
         if pages == Pages::Overprint {
             if let Some((rows, ..)) = page.picture {
-                add(rows)?;
+                add(rows, None)?;
             }
             return Ok(Finished { report: None, warnings });
         }
@@ -298,13 +305,14 @@ impl<'a> PageSink<'a> {
             }
             plates.push(report);
             if let Some(rows) = plate.rows {
-                add(rows)?;
+                let name = sheet.and_then(|sheet| designcraft_pdf::ink_name(self.maker.opts, sheet, &plate.ink.name));
+                add(rows, name.as_ref())?;
             }
         }
         if plates.is_empty() {
             warnings.push("has no ink on any printing plate".into());
         } else if let Some((rows, ..)) = page.picture {
-            add(rows)?;
+            add(rows, None)?;
         }
         let dpi = (page.dpi * 10.0).round() / 10.0;
         Ok(Finished { report: Some(json!({"dpi": dpi, "plates": plates, "skippedBlank": blank.len(), "blank": blank})), warnings })

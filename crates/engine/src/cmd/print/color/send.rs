@@ -33,8 +33,9 @@ impl ColorPlan {
         with_all_spots(doc, self.composite_cmyk() || self.all_spots(doc))
     }
 
-    /// The job's PDF of `doc` for params `p` ([`Self::apply`]'s). Guides have no plate to print on.
-    pub(crate) fn export(&self, s: &Session, doc: &Arc<Document>, p: &Value) -> Result<designcraft_pdf::ExportReport> {
+    /// The job's PDF of `doc` for params `p` ([`Self::apply`]'s), with `ink_name_room` for the names of its plates' inks
+    /// ([`PdfOptions::ink_name_room`](designcraft_pdf::PdfOptions)). Guides have no plate to print on.
+    pub(crate) fn export(&self, s: &Session, doc: &Arc<Document>, p: &Value, ink_name_room: f64) -> Result<designcraft_pdf::ExportReport> {
         let doc = self.document(doc);
         // Pages drawn onto sheets leave their form fields behind, so the frames show their text themselves.
         let on_sheets = SheetKeys::parse("file.print", p)?.active();
@@ -42,6 +43,7 @@ impl ColorPlan {
             opts.text_black = self.text_black(opts);
             opts.form_fields = !on_sheets;
             opts.ink_shadows = self.from_plates;
+            opts.ink_name_room = ink_name_room;
             if self.mode == ColorMode::Separations {
                 opts.guides = Default::default();
             }

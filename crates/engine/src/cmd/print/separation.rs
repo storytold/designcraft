@@ -290,6 +290,12 @@ impl Separation {
         Ok(out)
     }
 
+    /// The room beside the page information for the names of the plates' inks; 0 for pages that aren't plates.
+    pub(super) fn ink_name_room(&self, inks: &[JobInk]) -> f64 {
+        let printed = inks.iter().filter(|ink| self.pages == Pages::Plates && ink.print && ink.own_plate());
+        designcraft_pdf::ink_name_room(printed.map(|ink| ink.name.as_str()))
+    }
+
     /// Refuses, as command `id`, a job of plates of `pages` that can't print whatever is on them: none of its `inks` prints, or
     /// the screen of a process ink is too fine for the resolution a large page is separated at. Every page has the process
     /// plates; which pages have a spot ink shows only once they are made.
