@@ -499,7 +499,7 @@ impl Exporter<'_> {
                     self.warn(format!("{}: the placed SVG could not be drawn: {error}", asset.name));
                 }
                 if tree.omitted_svgs() > 0 {
-                    self.warn(format!("{}: left out SVG images inside the placed SVG that are damaged or too large", asset.name));
+                    self.warn(format!("{}: left out SVG images inside the placed SVG that are damaged or, together, too large", asset.name));
                 }
                 s.pop();
             }

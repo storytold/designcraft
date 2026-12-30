@@ -746,10 +746,11 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     }
     let conv = c.to_cmyk.as_deref();
     // Formats the shared codecs read are probed from their header. A PSD, which only
-    // `designcraft_images` reads, is sized and told grey or bitmap from its own header.
+    // `designcraft_images` reads, is sized and told grey or bitmap from its own header. A WebP is
+    // sized as it decodes: the decoder ignores an orientation outside the extended format.
     let info = craft_image_codecs::inspect_raster(data).ok().flatten();
     let is_grey_type = |t: T| matches!(t, T::Gray | T::GrayAlpha | T::Bitmap);
-    let probe = info.as_ref().filter(|_| !designcraft_images::is_psd(data)).map(|info| {
+    let probe = info.as_ref().filter(|_| !designcraft_images::is_psd(data) && fmt != Some(craft_image_codecs::Format::WebP)).map(|info| {
         // The header gives the stored size; decoding turns the pixels upright.
         let px = if (5..=8).contains(&designcraft_images::orientation(data)) { (info.height, info.width) } else { (info.width, info.height) };
         (px, is_grey_type(info.color_type))
