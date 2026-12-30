@@ -103,9 +103,8 @@ pub(crate) fn rename_style_of(doc: &mut Document, kind: StyleKind, from: &str, t
     }
     super::refs::one_entry_each(doc, kind, &std::iter::once((from, to)).collect(), false);
     let mut linked: Vec<Arc<Story>> = doc.stories.values().filter(|st| st.file_link.is_some()).cloned().collect();
-    let used = if linked.is_empty() { Default::default() } else { super::refs::stories_using(doc, kind, from) };
     super::refs::walk(doc, kind, from, &mut |_, r| *r = Some(to.to_string()));
-    super::refs::map_linked_files(doc, kind, &used, from, to);
+    super::refs::map_linked_files(doc, kind, from, to);
     linked.retain(|old| doc.stories.get(&old.id).is_some_and(|now| !Arc::ptr_eq(now, old)));
     crate::cmd::links::keep_unedited(doc, &linked);
     Ok(())

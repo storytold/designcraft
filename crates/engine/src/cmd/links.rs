@@ -2756,13 +2756,18 @@ mod text_link_tests {
 
     /// A small Word file: a Title paragraph, then Body paragraphs (`body` is WordprocessingML).
     fn docx(body: &str) -> Vec<u8> {
+        docx_titled("Title", body)
+    }
+
+    /// [`docx`] with its first paragraph in the style `title`.
+    fn docx_titled(title: &str, body: &str) -> Vec<u8> {
         const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
         let styles = format!(
-            r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:rPr><w:sz w:val="56"/></w:rPr></w:style>
+            r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="{title}"><w:name w:val="{title}"/><w:rPr><w:sz w:val="56"/></w:rPr></w:style>
             <w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/><w:rPr><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
         );
         let doc = format!(
-            r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Head</w:t></w:r></w:p>
+            r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="{title}"/></w:pPr><w:r><w:t>Head</w:t></w:r></w:p>
             <w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr>{body}</w:p></w:body></w:document>"#
         );
         crate::cmd::place_text::word_package(&doc, &styles)
@@ -2889,21 +2894,59 @@ mod text_link_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("chapter.docx");
+        // `older`: a link from before the names of the file's styles were kept.
+        for older in [false, true] {
+            std::fs::write(&path, docx("<w:r><w:t>First draft.</w:t></w:r>")).unwrap();
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "rect": [72, 72, 300, 200], "link": true})).unwrap();
+            let sid = StoryId(r["story"].as_u64().unwrap());
+            if older {
+                s.edit(|d, _| {
+                    d.story_mut(sid).unwrap().file_link.as_mut().unwrap().own_styles = None;
+                    Ok(json!({}))
+                })
+                .unwrap();
+            }
+            for (from, to) in [("Body", "Text"), ("Text", "Running Text"), ("Title", "Heads/Title")] {
+                s.execute("style.paragraph.edit", &json!({"name": from, "rename": to})).unwrap();
+            }
+            std::fs::write(&path, docx("<w:r><w:t>Second draft.</w:t></w:r>")).unwrap();
+            let r = s.execute("links.update", &json!({})).unwrap();
+            assert_eq!(r["warnings"], json!([]), "nobody edited the text");
+            let updated = story(&s, sid);
+            assert_eq!(updated.text, "Head\nSecond draft.");
+            assert_eq!(styles(&updated), ["Heads/Title", "Running Text"], "older: {older}");
+            let old = ["Body", "Text", "Title"];
+            assert!(old.iter().all(|name| s.doc().unwrap().doc.styles.para(name).is_none()), "no old name is back");
+
+            // A style the file gets later is its own, also under a name the renamed style had for a while.
+            std::fs::write(&path, docx_titled("Text", "<w:r><w:t>Third draft.</w:t></w:r>")).unwrap();
+            s.execute("links.update", &json!({})).unwrap();
+            assert_eq!(styles(&story(&s, sid)), ["Text", "Running Text"], "older: {older}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two styles of the file in one style of the document both follow when that is renamed.
+    #[test]
+    fn an_update_keeps_a_renamed_style_that_two_styles_of_the_file_share() {
+        let dir = std::env::temp_dir().join(format!("dc-text-link-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chapter.docx");
         std::fs::write(&path, docx("<w:r><w:t>First draft.</w:t></w:r>")).unwrap();
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
-        let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "rect": [72, 72, 300, 200], "link": true})).unwrap();
-        let sid = StoryId(r["story"].as_u64().unwrap());
-        for (from, to) in [("Body", "Text"), ("Text", "Running Text"), ("Title", "Heads/Title")] {
-            s.execute("style.paragraph.edit", &json!({"name": from, "rename": to})).unwrap();
-        }
+        s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+        let place = json!({"path": path.to_string_lossy(), "rect": [72, 72, 300, 200], "link": true, "styleMap": {"Title": "Body"}});
+        let sid = StoryId(s.execute("file.place", &place).unwrap()["story"].as_u64().unwrap());
+        assert_eq!(styles(&story(&s, sid)), ["Body", "Body"]);
+        s.execute("style.paragraph.edit", &json!({"name": "Body", "rename": "Text"})).unwrap();
         std::fs::write(&path, docx("<w:r><w:t>Second draft.</w:t></w:r>")).unwrap();
-        let r = s.execute("links.update", &json!({})).unwrap();
-        assert_eq!(r["warnings"], json!([]), "nobody edited the text");
-        let updated = story(&s, sid);
-        assert_eq!((updated.text.as_str(), styles(&updated)), ("Head\nSecond draft.", vec!["Heads/Title".into(), "Running Text".into()]));
-        let styles = &s.doc().unwrap().doc.styles;
-        assert!(["Body", "Text", "Title"].iter().all(|name| styles.para(name).is_none()), "no old name is back");
+        s.execute("links.update", &json!({})).unwrap();
+        assert_eq!(styles(&story(&s, sid)), ["Text", "Text"]);
+        assert!(s.doc().unwrap().doc.styles.para("Body").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

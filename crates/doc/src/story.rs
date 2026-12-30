@@ -15,7 +15,7 @@
 //! [`TABLE_ANCHOR`] (a table, see [`crate::table`]), [`crate::notes::FOOTNOTE_REF`] (a footnote),
 //! [`crate::xref::ANCHOR_MARK`] / [`crate::xref::XREF_MARK`] (text anchor / cross-reference).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -259,6 +259,10 @@ pub struct TextFileLink {
     /// The same for character styles, when it differs from the paragraph styles' map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub char_style_map: Option<BTreeMap<String, String>>,
+    /// The file's styles that came in under their own name, until a rename here maps them. Absent for links made
+    /// before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_styles: Option<Box<OwnStyles>>,
     /// `styleConflicts`: useExisting, redefine or autoRename.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style_conflicts: String,
@@ -278,6 +282,27 @@ pub struct TextFileLink {
     /// it was kept, which refresh the story's first table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<u64>,
+}
+
+/// Names of a linked file's styles, by kind.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OwnStyles {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub paragraph: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub character: BTreeSet<String>,
+}
+
+impl OwnStyles {
+    /// The paragraph (or `character`) styles' names.
+    pub fn names(&self, character: bool) -> &BTreeSet<String> {
+        if character { &self.character } else { &self.paragraph }
+    }
+
+    /// [`Self::names`], to change.
+    pub fn names_mut(&mut self, character: bool) -> &mut BTreeSet<String> {
+        if character { &mut self.character } else { &mut self.paragraph }
+    }
 }
 
 impl TextFileLink {

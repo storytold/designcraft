@@ -376,22 +376,32 @@ fn link_maps(d: &mut Document, chars: bool, v: &mut Visit) {
     );
 }
 
-/// The linked files of the stories in `used` bring their style `from` in as `to`, which it was renamed to: under its own
-/// name, Update Link would add it to the document again.
-pub(crate) fn map_linked_files(d: &mut Document, kind: StyleKind, used: &HashSet<StoryId>, from: &str, to: &str) {
-    if !matches!(kind, StyleKind::Paragraph | StyleKind::Character) {
-        return;
-    }
+/// Linked files that have a style `from` of their own bring it in as `to`, which it was just renamed to: under its
+/// own name, Update Link would add it to the document again.
+pub(crate) fn map_linked_files(d: &mut Document, kind: StyleKind, from: &str, to: &str) {
+    let chars = match kind {
+        StyleKind::Paragraph => false,
+        StyleKind::Character => true,
+        _ => return,
+    };
+    let has_it = |st: &Story| {
+        st.file_link.as_ref().is_some_and(|link| match &link.own_styles {
+            Some(own) => own.names(chars).contains(from),
+            // An older link: the style is the file's if its text has it and no other style of the file is mapped to it.
+            None => uses(st, kind, to) && !link.mapped(chars).values().any(|n| n == to),
+        })
+    };
+    let picked: Vec<StoryId> = d.stories.iter().filter(|(_, st)| has_it(st)).map(|(sid, _)| *sid).collect();
     let styles = Arc::clone(&d.styles);
-    for sid in used {
-        if d.story(*sid).is_none_or(|st| st.file_link.is_none()) {
-            continue;
+    for sid in picked {
+        let Some(link) = d.story_mut(sid).and_then(|st| st.file_link.as_mut()) else { continue };
+        if let Some(own) = &mut link.own_styles {
+            own.names_mut(chars).remove(from);
         }
-        let Some(link) = d.story_mut(*sid).and_then(|st| st.file_link.as_mut()) else { continue };
         let mut para = live_map(&styles, StyleKind::Paragraph, link.mapped(false));
         let mut character = live_map(&styles, StyleKind::Character, link.mapped(true));
-        let own = if kind == StyleKind::Paragraph { &mut para } else { &mut character };
-        own.entry(from.to_string()).or_insert_with(|| to.to_string());
+        let map = if chars { &mut character } else { &mut para };
+        map.insert(from.to_string(), to.to_string());
         link.set_mapped(para, character);
     }
 }
@@ -422,24 +432,23 @@ pub(crate) fn text_uses(st: &Story, para: bool, name: &str) -> bool {
     if para { st.paras.iter().any(|f| f.style == name) } else { st.chars.iter().any(|r| r.format.style == name) }
 }
 
-/// The stories with text or tables in style `name` of `kind`.
-pub(crate) fn stories_using(d: &Document, kind: StyleKind, name: &str) -> HashSet<StoryId> {
-    let uses = |st: &Story| match kind {
+/// Whether `story` or a text inside it has text or tables in style `name` of `kind`.
+fn uses(story: &Story, kind: StyleKind, name: &str) -> bool {
+    let here = |st: &Story| match kind {
         StyleKind::Paragraph => text_uses(st, true, name),
         StyleKind::Character => text_uses(st, false, name),
         StyleKind::Table => st.tables.values().any(|t| t.style == name),
         StyleKind::Cell => st.tables.values().any(|t| t.cells.iter().any(|c| c.style == name)),
         StyleKind::Object => false,
     };
-    let mut out = HashSet::new();
-    for (sid, st) in &d.stories {
-        let mut any = false;
-        st.for_each_text(&mut |t| any = any || uses(t));
-        if any {
-            out.insert(*sid);
-        }
-    }
-    out
+    let mut any = false;
+    story.for_each_text(&mut |t| any = any || here(t));
+    any
+}
+
+/// The stories with text or tables in style `name` of `kind`.
+pub(crate) fn stories_using(d: &Document, kind: StyleKind, name: &str) -> HashSet<StoryId> {
+    d.stories.iter().filter(|(_, st)| uses(st, kind, name)).map(|(sid, _)| *sid).collect()
 }
 
 /// The references in text: every story, its table cells, footnotes and endnotes. A story is copied out of the undo
