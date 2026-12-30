@@ -145,8 +145,11 @@ impl Exporter<'_> {
         }
         // Many small files that decode to large CMYK rasters: charge the decoded size first.
         // A TIFF the CMYK decoder rejects (other inks, past its size limit) takes the RGB fallback,
-        // which keeps no CMYK samples unless it converts into an Output destination.
+        // which keeps no CMYK samples unless it converts into an Output destination. An image past
+        // the per-image decode limit keeps nothing on any path, so it costs nothing and gets the
+        // "could not be decoded" warning.
         let cmyk_source = !self.rgb_only
+            && !designcraft_images::too_large_to_decode(data)
             && (designcraft_images::is_cmyk_psd(data)
                 || (matches!(fmt, Some(craft_image_codecs::Format::Tiff))
                     && designcraft_images::is_cmyk_tiff(data)
@@ -157,8 +160,6 @@ impl Exporter<'_> {
             self.images.insert(id, None);
             return None;
         };
-        // Whether the converted image keeps the decoded CMYK samples the charge was for.
-        let mut kept_cmyk = false;
         let mut warnings = Vec::new();
         let mode = RasterMode::for_standard(self.opts.standard);
         let compression = Compression {
@@ -169,50 +170,37 @@ impl Exporter<'_> {
             rgb_only: self.rgb_only,
             unconverted: Default::default(),
             downsample_skipped: Default::default(),
+            kept_cmyk: Default::default(),
         };
         let img = match fmt {
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
             // as four-colour black). PDF/A exports are RGB only.
             Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(data) => {
-                match cmyk_tiff(data, mode, &compression) {
-                    Some(img) => {
-                        kept_cmyk = true;
-                        Some(img)
-                    }
-                    None => {
-                        // Output conversion takes the RGB on to the destination.
-                        let (w, img) = if compression.to_cmyk.is_some() {
-                            let img = raster(data, fmt, mode, &compression);
-                            // The RGB went into the destination CMYK: those samples are kept.
-                            kept_cmyk = img.is_some();
-                            (CMYK_FALLBACK_CONVERTED_WARNING, img)
-                        } else {
-                            (CMYK_FALLBACK_WARNING, lossless(data, fmt, mode))
-                        };
-                        warnings.push(w);
-                        self.warn(format!("{}: {w}", asset.name));
-                        img
-                    }
-                }
-            }
-            // A CMYK Photoshop file keeps its inks as a CMYK TIFF does.
-            _ if !self.rgb_only && designcraft_images::is_cmyk_psd(data) => {
-                let cmyk = cmyk_psd(data, mode, &compression);
-                kept_cmyk = cmyk.is_some();
-                cmyk.or_else(|| {
-                    // Converted into an Output destination, the fallback keeps CMYK samples too.
-                    let img = raster(data, fmt, mode, &compression);
-                    kept_cmyk = compression.to_cmyk.is_some() && img.is_some();
+                cmyk_tiff(data, mode, &compression).or_else(|| {
+                    // Output conversion takes the RGB on to the destination.
+                    let (w, img) = if compression.to_cmyk.is_some() {
+                        (CMYK_FALLBACK_CONVERTED_WARNING, raster(data, fmt, mode, &compression))
+                    } else {
+                        (CMYK_FALLBACK_WARNING, lossless(data, fmt, mode))
+                    };
+                    warnings.push(w);
+                    self.warn(format!("{}: {w}", asset.name));
                     img
                 })
             }
+            // A CMYK Photoshop file keeps its inks as a CMYK TIFF does; converted into an Output
+            // destination, the fallback keeps CMYK samples too.
+            _ if !self.rgb_only && designcraft_images::is_cmyk_psd(data) => {
+                cmyk_psd(data, mode, &compression).or_else(|| raster(data, fmt, mode, &compression))
+            }
             _ => raster(data, fmt, mode, &compression),
         };
-        // A rejected or failed CMYK decode (other inks, past the decode limits) that falls back to
-        // RGB, or to nothing, keeps no samples: it must not use up the allowance later images need.
-        if !kept_cmyk {
-            self.cmyk_decode.give_back(charged);
-        }
+        // The charge was the header's size, the admission check. The writer keeps what `cmyk_image`
+        // left after downsampling, JPEG coding, a conversion or a fallback to RGB or to nothing, so
+        // the difference goes back for later images; an alpha plane the charge left out is taken now.
+        let kept = if img.is_some() { compression.kept_cmyk.get() } else { 0 };
+        self.cmyk_decode.give_back(charged.saturating_sub(kept));
+        self.cmyk_decode.take(kept.saturating_sub(charged));
         if img.is_some() && compression.unconverted.get() {
             warnings.push(UNCONVERTED_WARNING);
             self.warn(format!("{}: {UNCONVERTED_WARNING}", asset.name));
@@ -530,6 +518,7 @@ impl Exporter<'_> {
             rgb_only: false,
             unconverted: Default::default(),
             downsample_skipped: Default::default(),
+            kept_cmyk: Default::default(),
         };
         let class = if tone == designcraft_images::Tone::Bitmap { Class::Mono } else { Class::Gray };
         let plan = compression.plan(class, rgba.dimensions(), false);
