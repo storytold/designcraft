@@ -516,6 +516,24 @@ fn continue_exports_a_book_with_errors() {
     assert_eq!(asked_about(&h), Some(1));
 }
 
+/// Continue exports nothing when another book is open by then: the alert was not about it.
+#[test]
+fn continue_does_not_export_another_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(book_with_an_error(dir.path()), panel);
+    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
+    h.state_mut().run("book.preflight", json!({})).unwrap();
+    let pdf = dir.path().join("book.pdf");
+    click_book_export(&mut h, Some(pdf.to_string_lossy().into_owned()));
+    assert_eq!(asked_about(&h), Some(1));
+    h.state_mut().run("book.new", json!({"path": dir.path().join("other.dcbook"), "discard": true})).unwrap();
+    h.state_mut().run("book.add", json!({"path": dir.path().join("clean.designcraft")})).unwrap();
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("action".into(), json!("continue"));
+    assert!(crate::dialogs::confirm(h.state_mut()).is_err());
+    h.state_mut().settle_dialogs();
+    assert!(h.state().ui.dialog.is_none() && !pdf.exists());
+}
+
 /// Preflight Book… checks the documents and the rows say what was found, to a screen reader too. Opening a document with
 /// errors shows the Preflight panel; opening one without doesn't.
 #[test]

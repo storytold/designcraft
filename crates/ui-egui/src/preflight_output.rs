@@ -149,7 +149,8 @@ fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
 /// The alert's answer: Continue confirms the held output dialog again, past this check; Show
 /// Preflight, the default button, shows the Preflight panel, or the Book panel for a book, instead of
 /// the output. Cancel and Escape show the output dialog again (`DesignApp::poll_link_open`). The
-/// output runs inside the same automation roots as one held for its links ([`link_forms::confirm_output`]).
+/// output is of the document or the book the alert was about, or there is none. It runs inside the same automation roots
+/// as one held for its links ([`link_forms::confirm_output`]).
 pub(crate) fn confirm_alert(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     let Some(HeldOutput { dialog: held, asker }) = app.link_open.held_output.take() else { return Ok(Value::Null) };
     let roots = designcraft_engine::file_access::current().or(asker);
@@ -164,6 +165,11 @@ fn answered(app: &mut DesignApp, d: &Dialog, mut held: Dialog) -> Result<Value, 
         // A book's rows say what was found. `window.panel` would close a panel that is open as a flyout.
         let panel = if book.is_some() { "book" } else { "preflight" };
         return app.run("window.panel.activate", json!({"panel": panel}));
+    }
+    if book.is_some_and(|book| book["path"] != held_book(app)["path"]) {
+        let why = crate::i18n::tr(&app.ui.language, "Another book is open now. Choose Export PDF… again.").to_owned();
+        app.status_error("Book", &why);
+        return Err(why);
     }
     // The links were asked about before the preflight. When the book has changed under the alert, the errors are
     // counted again.

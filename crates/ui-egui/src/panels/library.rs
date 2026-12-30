@@ -632,7 +632,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             }
             // One button, so the focus stays on it when the check starts and ends.
             let label = tr(if preflight.running { "Cancel Preflight" } else { "Preflight Book…" });
-            if book_action(app_ref, ui, "book_preflight", &label, !documents.is_empty() && !preflight.stopping) {
+            if book_action(app_ref, ui, "book_preflight", &label, !preflight.stopping && (preflight.running || !documents.is_empty())) {
                 acts.push(if preflight.running { BookAction::CancelPreflight } else { BookAction::Preflight });
             }
             if book_button(app_ref, ui, "book_export", &tr("Export PDF…")) {
