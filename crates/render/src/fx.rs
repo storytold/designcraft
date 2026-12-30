@@ -2227,6 +2227,7 @@ mod tests {
         );
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size: (200.0, 200.0),
@@ -2281,6 +2282,7 @@ mod tests {
         it.xf = Affine::translate((100.0, 100.0));
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size: (160.0, 120.0),
@@ -2532,6 +2534,7 @@ mod tests {
                 );
                 it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
                     transparency: Default::default(),
+                    source_asset: None,
                     layer_options: None,
                     asset: aid,
                     size: (200.0, 200.0),

@@ -292,6 +292,7 @@ fn pictures_are_cropped_to_their_frames() {
         // 200 × 100 image at 1:1, its left quarter cut off by the frame.
         it.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset,
             size: (200.0, 100.0),

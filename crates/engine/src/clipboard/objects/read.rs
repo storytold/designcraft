@@ -493,6 +493,7 @@ impl<'a> Reader<'a> {
         let mut frame = self.new_item(Shape::Rectangle, outline);
         frame.content = Content::Graphic(designcraft_doc::Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset,
             size: natural,

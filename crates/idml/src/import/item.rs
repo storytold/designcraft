@@ -578,6 +578,7 @@ impl<'r> Importer<'r> {
         let graphic = |asset, size| {
             Content::Graphic(designcraft_doc::Graphic {
                 transparency: Box::new(transparency.clone()),
+                source_asset: None,
                 layer_options: layer_options.clone(),
                 asset,
                 size,

@@ -453,6 +453,7 @@ fn an_anchored_placement_keeps_its_layer_choice_in_saves_and_exports() {
     item.pdf_layer_override = true;
     item.content = Content::Graphic(Graphic {
         transparency: Default::default(),
+        source_asset: None,
         asset,
         size: (100.0, 100.0),
         xf: Affine::IDENTITY,
@@ -514,6 +515,7 @@ fn an_anchored_placement_in_a_rasterised_frame_still_warns_of_its_layer_choice()
             .collect();
         item.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             asset,
             size: (40.0, 40.0),
             xf: Affine::IDENTITY,
@@ -582,6 +584,7 @@ fn a_placement_under_a_flattened_region_still_warns_of_its_layer_choice() {
             .collect();
         placed.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             asset,
             size: (40.0, 40.0),
             xf: Affine::IDENTITY,

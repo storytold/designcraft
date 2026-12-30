@@ -22,6 +22,7 @@ pub(super) fn place(d: &mut Document, name: &str, data: Vec<u8>, size: (f64, f64
     let mut it = Item::new(id, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
     it.content = Content::Graphic(Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset,
         size,

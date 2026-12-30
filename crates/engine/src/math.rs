@@ -146,10 +146,12 @@ fn symbol(name: &str) -> Option<(&'static str, Class)> {
         "beta" => ("β", Ident),
         "gamma" => ("γ", Ident),
         "delta" => ("δ", Ident),
-        "epsilon" | "varepsilon" => ("ε", Ident),
+        "epsilon" => ("ε", Ident),
+        "varepsilon" => ("ϵ", Ident),
         "zeta" => ("ζ", Ident),
         "eta" => ("η", Ident),
         "theta" => ("θ", Ident),
+        "vartheta" => ("ϑ", Ident),
         "iota" => ("ι", Ident),
         "kappa" => ("κ", Ident),
         "lambda" => ("λ", Ident),
@@ -157,10 +159,14 @@ fn symbol(name: &str) -> Option<(&'static str, Class)> {
         "nu" => ("ν", Ident),
         "xi" => ("ξ", Ident),
         "pi" => ("π", Ident),
+        "varpi" => ("ϖ", Ident),
         "rho" => ("ρ", Ident),
+        "varrho" => ("ϱ", Ident),
         "sigma" => ("σ", Ident),
+        "varsigma" => ("ς", Ident),
         "tau" => ("τ", Ident),
-        "phi" | "varphi" => ("φ", Ident),
+        "phi" => ("φ", Ident),
+        "varphi" => ("ϕ", Ident),
         "chi" => ("χ", Ident),
         "psi" => ("ψ", Ident),
         "omega" => ("ω", Ident),
@@ -951,31 +957,112 @@ pub fn to_svg(latex: &str, size: f64) -> (Vec<u8>, (f64, f64)) {
 }
 
 /// The LaTeX and point size of an equation placed by `math.insert` (an SVG graphic named
-/// `math.svg` whose alt text is the LaTeX), so it can be edited. `None` for any other item.
+/// `math.svg` whose alt text is the LaTeX), or a placed EPS, PDF, or SVG graphic carrying
+/// MathType (MTEF) data, so it can be edited. `None` for any other item, and for a PDF whose
+/// layers, page box or page rotation, or any graphic whose clipping path, may show only part of what that data
+/// describes (or show it turned).
 pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) -> Option<(String, f64)> {
+    use designcraft_doc::PdfCrop;
     let it = doc.item(id)?;
     let g = it.graphic()?;
     let asset = doc.assets.get(&g.asset)?;
-    if asset.mime != "image/svg+xml" || asset.name != "math.svg" || it.alt_text.trim().is_empty() {
+    let latex = if is_math_svg(doc, it) {
+        it.alt_text.clone()
+    } else if matches!(asset.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") {
+        // MathType data is read without regard to clipping paths, layers or page boxes, and the
+        // equation replacing the graphic sits upright in its frame.
+        if g.clip.is_some() || is_turned(g) || frame_hides_part(it, g) {
+            return None;
+        }
+        let bytes = asset.data.load().ok()?;
+        // Cached bytes of a linked file come back without the loader and its read roots.
+        if asset.data.linked_source().is_some_and(|source| !crate::cmd::may_read_kept(source, &bytes)) {
+            return None;
+        }
+        let layer_choice = !it.pdf_hidden_layers.is_empty()
+            || (!it.has_pdf_layer_override() && g.layer_options.as_ref().is_some_and(|o| o.has_visibility_overrides()));
+        let other_box = asset.pdf_crop != PdfCrop::Crop;
+        let pdf = asset.mime == "application/pdf";
+        if pdf && (layer_choice || other_box) {
+            return None;
+        }
+        // Looking for MathType data first spares other PDFs the checks below.
+        let latex = mtef::graphic_to_latex(&asset.mime, &bytes, asset.page as usize)?;
+        let page = asset.page as usize;
+        if pdf
+            && (designcraft_render::pdf_may_hide_content(&bytes)
+                || designcraft_render::pdf_page_may_be_cropped(&bytes, page)
+                || designcraft_render::pdf_page_may_be_rotated(&bytes, page))
+        {
+            return None;
+        }
+        latex
+    } else {
         return None;
-    }
+    };
+    let [_, _, c, d, _, _] = g.xf.as_coeffs();
+    let scale_y = c.hypot(d);
+    let target_h = if scale_y.is_finite() && scale_y > 0.0 { g.size.1 * scale_y } else { g.size.1 };
+    Some((latex.clone(), estimate_size(&latex, target_h)))
+}
+
+/// Whether `g` is rotated, sheared or flipped inside its frame.
+pub(crate) fn is_turned(g: &designcraft_doc::Graphic) -> bool {
+    let [a, b, c, d, _, _] = g.xf.as_coeffs();
+    // Written so that NaN counts as turned.
+    !(a > 0.0 && d > 0.0 && b.abs() <= 1e-9 * a && c.abs() <= 1e-9 * d)
+}
+
+/// Whether the frame of `it` shows less than the whole of its graphic `g`: it is smaller or
+/// moved off it, or is not a plain rectangle.
+pub(crate) fn frame_hides_part(it: &designcraft_doc::Item, g: &designcraft_doc::Graphic) -> bool {
+    use designcraft_geom::{Rect, Shape};
+    // Points; covers rounding where the frame was made to the graphic's own size.
+    const TOLERANCE: f64 = 0.01;
+    let frame = it.inner_bounds();
+    let full = g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1));
+    let Some(shown) = g.shown_bounds(frame) else { return true };
+    let edges = [shown.x0 - full.x0, shown.y0 - full.y0, shown.x1 - full.x1, shown.y1 - full.y1];
+    // A rectangle fills its bounds. Written so that NaN counts as hidden.
+    let rectangle = (it.path.to_bezpath().area().abs() - frame.area()).abs() <= 1e-6 * frame.area();
+    !(rectangle && it.corners.is_none() && edges.iter().all(|e| e.abs() <= TOLERANCE))
+}
+
+/// Whether `it` already is an equation: a `math.svg` graphic with its LaTeX as alt text.
+pub(crate) fn is_math_svg(doc: &designcraft_doc::Document, it: &designcraft_doc::Item) -> bool {
+    it.graphic().and_then(|g| doc.assets.get(&g.asset)).is_some_and(|a| is_generated_svg(a) && !it.alt_text.trim().is_empty())
+}
+
+/// Whether `a` is an SVG typeset by `math.insert`, whatever the object's alt text says.
+/// `math.insert` embeds what it typesets and writes no MathType data, so a linked file or one
+/// carrying that data is a placed file, whatever its name. Linked bytes are not read to tell.
+pub(crate) fn is_generated_svg(a: &designcraft_doc::Asset) -> bool {
+    a.mime == "image/svg+xml" && a.name == "math.svg" && a.data.embedded_bytes().is_some_and(|b| !mtef::carries_mathtype(&a.mime, b))
+}
+
+/// Estimate the point size of a LaTeX equation from its rendered height.
+pub(crate) fn estimate_size(latex: &str, target_height: f64) -> f64 {
     // Start from the height compared with 12 pt's, then refine: rules keep a minimum thickness,
     // so small sizes are not quite linear.
-    let (_, (_, h12)) = to_svg(&it.alt_text, 12.0);
-    let mut size = 12.0 * g.size.1 / h12;
+    let (_, (_, h12)) = to_svg(latex, 12.0);
+    if !h12.is_finite() || h12 <= 0.0 || !target_height.is_finite() || target_height <= 0.0 {
+        return 12.0;
+    }
+    let mut size = 12.0 * target_height / h12;
     for _ in 0..4 {
         if !size.is_finite() {
             break;
         }
-        let (_, (_, h)) = to_svg(&it.alt_text, size.clamp(2.0, 400.0));
+        let (_, (_, h)) = to_svg(latex, size.clamp(2.0, 400.0));
         if h.is_nan() || h <= 0.0 {
             break;
         }
-        size *= g.size.1 / h;
+        size *= target_height / h;
     }
-    let size = if size.is_finite() { ((size * 100.0).round() / 100.0).clamp(2.0, 400.0) } else { 12.0 };
-    Some((it.alt_text.clone(), size))
+    if size.is_finite() { ((size * 100.0).round() / 100.0).clamp(2.0, 400.0) } else { 12.0 }
 }
+
+pub mod mtef;
 
 #[cfg(test)]
 mod tests;

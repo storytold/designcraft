@@ -1089,6 +1089,7 @@ mod tests {
         let mut alpha = Item::new(ItemId(501), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         alpha.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: AssetId(1),
             size: (10.0, 10.0),

@@ -479,6 +479,7 @@ mod tests {
     fn padding_cells_of_pasted_rows_hold_no_picture() {
         let mut t = Table::new(1, 1, 3, 0, 0, 20.0);
         t.cells[2].graphic = Some(crate::Graphic {
+            source_asset: None,
             layer_options: None,
             asset: crate::AssetId(9),
             size: (10.0, 10.0),

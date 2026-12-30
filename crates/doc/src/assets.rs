@@ -223,7 +223,7 @@ fn item_refs(it: &Item, f: &mut impl FnMut(AssetId), depth: usize) -> bool {
         return false;
     }
     if let Content::Graphic(g) = &it.content {
-        f(g.asset);
+        g.asset_ids().for_each(&mut *f);
     }
     if let Some(p) = it.media.as_ref().and_then(|m| m.poster) {
         f(p);
@@ -241,7 +241,7 @@ fn story_refs(st: &Story, f: &mut impl FnMut(AssetId), depth: usize) -> bool {
     for t in st.tables.values() {
         for c in &t.cells {
             if let Some(g) = &c.graphic {
-                f(g.asset);
+                g.asset_ids().for_each(&mut *f);
             }
             complete &= story_refs(&c.text, f, depth + 1);
         }
@@ -284,6 +284,13 @@ fn remap_id(id: &mut AssetId, map: &HashMap<AssetId, AssetId>) {
     }
 }
 
+fn remap_graphic(g: &mut crate::Graphic, map: &HashMap<AssetId, AssetId>) {
+    remap_id(&mut g.asset, map);
+    if let Some(source) = &mut g.source_asset {
+        remap_id(source, map);
+    }
+}
+
 /// Rewrites the references in `it`, copying only the shared items that change.
 fn remap_item(it: &mut Arc<Item>, map: &HashMap<AssetId, AssetId>, depth: usize) {
     if depth > MAX_DEPTH || !item_uses(it, map) {
@@ -294,7 +301,7 @@ fn remap_item(it: &mut Arc<Item>, map: &HashMap<AssetId, AssetId>, depth: usize)
 
 fn remap_item_in(it: &mut Item, map: &HashMap<AssetId, AssetId>, depth: usize) {
     if let Content::Graphic(g) = &mut it.content {
-        remap_id(&mut g.asset, map);
+        remap_graphic(g, map);
     }
     if let Some(p) = it.media.as_mut().and_then(|m| m.poster.as_mut()) {
         remap_id(p, map);
@@ -316,12 +323,12 @@ fn remap_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, depth: usize) {
         }
     }
     for t in st.tables.values_mut() {
-        if !t.cells.iter().any(|c| c.graphic.as_ref().is_some_and(|g| map.contains_key(&g.asset)) || story_uses(&c.text, map)) {
+        if !t.cells.iter().any(|c| c.graphic.as_ref().is_some_and(|g| g.asset_ids().any(|a| map.contains_key(&a))) || story_uses(&c.text, map)) {
             continue;
         }
         for c in &mut Arc::make_mut(t).cells {
             if let Some(g) = &mut c.graphic {
-                remap_id(&mut g.asset, map);
+                remap_graphic(g, map);
             }
             remap_story(&mut c.text, map, depth + 1);
         }
@@ -565,7 +572,7 @@ impl Document {
             match node {
                 Node::Item(it) => {
                     if past
-                        && (it.graphic().is_some_and(|g| aids.contains(&g.asset))
+                        && (it.graphic().is_some_and(|g| g.asset_ids().any(|a| aids.contains(&a)))
                             || it.media.as_ref().and_then(|m| m.poster).is_some_and(|p| aids.contains(&p)))
                     {
                         return true;
@@ -575,7 +582,7 @@ impl Document {
                 Node::Story(st) => {
                     stack.extend(st.objects.iter().map(|o| (Node::Item(&o.item), depth + 1)));
                     for c in st.tables.values().flat_map(|t| &t.cells) {
-                        if past && c.graphic.as_ref().is_some_and(|g| aids.contains(&g.asset)) {
+                        if past && c.graphic.as_ref().is_some_and(|g| g.asset_ids().any(|a| aids.contains(&a))) {
                             return true;
                         }
                         stack.push((Node::Story(&c.text), depth + 1));
@@ -709,6 +716,7 @@ mod tests {
         let mut it = Item::new(ItemId(id), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         it.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: AssetId(asset),
             size: (10.0, 10.0),

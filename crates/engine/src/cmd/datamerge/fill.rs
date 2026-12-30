@@ -127,8 +127,9 @@ fn renumber_in(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Docum
             }
         }
         Content::Graphic(g) => {
-            if adopt && let Some(a) = dst.adopt_asset(src, g.asset) {
-                g.asset = a;
+            if adopt {
+                g.asset = dst.adopt_asset(src, g.asset).unwrap_or(g.asset);
+                g.source_asset = g.source_asset.map(|a| dst.adopt_asset(src, a).unwrap_or(a));
             }
         }
         Content::Group { items } => {
@@ -688,6 +689,7 @@ fn inline_image(
     }
     it.content = Content::Graphic(Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset,
         size: (nw, nh),
@@ -723,6 +725,7 @@ fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, c
     let mode = fitting_of(&options.fitting);
     let mut g = Graphic {
         transparency,
+        source_asset: None,
         layer_options: None,
         asset: AssetId(0),
         size: (nw, nh),

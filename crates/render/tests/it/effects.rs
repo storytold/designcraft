@@ -445,6 +445,7 @@ fn transparent_image_frame(d: &mut Document) -> ItemId {
     let id = rect_item(d, Rect::new(0.0, 0.0, 160.0, 160.0), "[None]");
     d.item_mut(id).unwrap().content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset: aid,
         size: (160.0, 160.0),

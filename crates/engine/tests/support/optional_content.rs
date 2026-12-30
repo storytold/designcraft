@@ -112,6 +112,7 @@ pub fn document(bytes: Vec<u8>, hidden_sets: &[&[&str]]) -> Document {
         item.pdf_hidden_layers = hidden.iter().map(|name| (*name).to_owned()).collect();
         item.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             asset,
             size: (100.0, 100.0),
             xf: Affine::IDENTITY,

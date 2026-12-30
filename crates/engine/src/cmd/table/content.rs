@@ -191,6 +191,7 @@ pub(crate) fn cell_graphic(
     fit: Fitting,
 ) -> designcraft_doc::Graphic {
     designcraft_doc::Graphic {
+        source_asset: None,
         layer_options: None,
         asset,
         size: natural,

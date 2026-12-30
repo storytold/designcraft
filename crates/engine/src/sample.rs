@@ -87,6 +87,7 @@ fn graphic_frame(d: &mut Document, sr: SpreadRef, r: Rect, asset: AssetId, px: (
     let k = (r.width() / nw).max(r.height() / nh);
     it.content = Content::Graphic(Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset,
         size: (nw, nh),

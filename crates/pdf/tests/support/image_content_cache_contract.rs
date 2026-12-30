@@ -41,6 +41,7 @@ fn place_named(d: &mut Document, data: Vec<u8>, x: f64, name: &str, mime: &str, 
     item.stroke.weight = 0.0;
     item.content = Content::Graphic(Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset: aid,
         size: (20.0, 20.0),

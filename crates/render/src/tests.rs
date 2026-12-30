@@ -546,6 +546,7 @@ fn display_performance_fast_draws_grey_boxes() {
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset: aid,
         size: (100.0, 100.0),
@@ -600,6 +601,7 @@ fn clipping_path_hides_the_image_outside_it() {
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset: aid,
         size: (100.0, 100.0),
@@ -1176,6 +1178,7 @@ fn images_in_view_are_decoded_together_before_drawing() {
         it.hidden = hidden;
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size: (r.width(), r.height()),

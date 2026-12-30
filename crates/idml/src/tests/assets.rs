@@ -680,6 +680,7 @@ fn a_graphic_cell_using_the_document_default_profile_is_an_unwritten_loss() {
     let mut story = Story::new(StoryId(900));
     story.insert_table(0, Table::new(901, 1, 1, 0, 0, 100.0));
     let graphic = Graphic {
+        source_asset: None,
         layer_options: None,
         asset: AssetId(1),
         size: (10.0, 10.0),

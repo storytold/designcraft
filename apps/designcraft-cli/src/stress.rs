@@ -223,6 +223,7 @@ pub fn synthetic(spec: &Spec) -> Result<Document, String> {
             let s = (r.width() / nw).max(r.height() / nh);
             it.content = Content::Graphic(Graphic {
                 transparency: Default::default(),
+                source_asset: None,
                 layer_options: None,
                 asset,
                 size: (nw, nh),

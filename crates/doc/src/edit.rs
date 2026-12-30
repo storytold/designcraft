@@ -1231,6 +1231,7 @@ mod placed_item_tests {
         image.xf = Affine::translate((-150.0, -150.0));
         image.content = Content::Graphic(crate::Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: crate::AssetId(1),
             size: (400.0, 400.0),

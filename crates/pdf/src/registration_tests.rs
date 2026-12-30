@@ -17,6 +17,7 @@ fn placed_document(source: Vec<u8>) -> Document {
         Item::new(ItemId(doc.alloc()), doc.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0)));
     item.content = Content::Graphic(Graphic {
         transparency: Default::default(),
+        source_asset: None,
         asset,
         size: (100.0, 100.0),
         xf: Affine::IDENTITY,
