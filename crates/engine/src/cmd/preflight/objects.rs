@@ -95,6 +95,32 @@ pub(super) fn walk_objects(d: &Document, cache: &Cache, f: &mut dyn FnMut(&Place
     }
 }
 
+/// Object `id` and what holds it, from the inside out, up to the first that is on a spread itself: the text frame that
+/// shows an anchored object, and between the two the groups and anchored frames it is in. Only `id` when no spread
+/// shows it.
+pub fn holders(d: &Document, cache: &Cache, id: ItemId) -> Vec<ItemId> {
+    let mut out = vec![id];
+    if d.find(id).is_some() {
+        return out;
+    }
+    let mut within = HashMap::new();
+    walk_objects(d, cache, &mut |placed| {
+        if let Object::Item(it) = placed.object {
+            within.entry(it.id).or_insert(placed.within);
+        }
+    });
+    // A holder is walked before what it holds, so this comes to an end.
+    let mut at = id;
+    while let Some(holder) = within.get(&at).copied().flatten() {
+        out.push(holder);
+        if d.find(holder).is_some() {
+            break;
+        }
+        at = holder;
+    }
+    out
+}
+
 /// `frame` and the text of the notes and table cells in it, at any depth, each with its story and
 /// the transform from its space to the one `xf` takes the frame's text to.
 fn texts(story: StoryId, frame: &FrameText, xf: Affine) -> Vec<(StoryId, &FrameText, Affine)> {

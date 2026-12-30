@@ -39,6 +39,7 @@ mod white_overprint;
 
 pub use gate::Gate;
 pub(crate) use gate::gate;
+pub use objects::holders;
 pub use scope::{Layers, Scope};
 pub use state::{DEFAULT_ROW_LIMIT, DocPreflight, OnOpen, PreflightPrefs, ROW_LIMITS, Resolved, embedded, readable, resolved, working_name};
 #[cfg(not(target_arch = "wasm32"))]

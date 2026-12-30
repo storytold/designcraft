@@ -10,7 +10,8 @@ use craft_ui_widgets::menu::{Menu, MenuItem};
 use craft_ui_widgets::primitives::IconSpec;
 use craft_ui_widgets::style::{TypeRole, Variant};
 use designcraft_doc::presets::same_name;
-use designcraft_engine::cmd::preflight::{Resolved, embedded, readable, resolved};
+use designcraft_doc::{AnchoredSel, ItemId, SpreadRef};
+use designcraft_engine::cmd::preflight::{Resolved, embedded, holders, readable, resolved, working_name};
 use designcraft_engine::preflight_profile::{PreflightProfile, RULES};
 use designcraft_engine::presets::{self, PresetKind, Source};
 use serde_json::json;
@@ -208,16 +209,72 @@ fn profile_notes(app: &DesignApp, used: &Resolved) -> Vec<String> {
     out
 }
 
-/// Goes to a Preflight issue: selects its item and shows its page.
+/// Goes to a Preflight issue: shows its page, or the parent its object is on, and selects the object.
 pub(crate) fn preflight_go_to(app: &mut DesignApp, issue: &designcraft_engine::cmd::preflight::Issue) {
     crate::canvas::hidden::action(app, "", |app| {
-        if let Some(id) = issue.item {
-            let _ = app.run("selection.set", json!({"ids": [id]}));
+        let held_by = app.session.active().zip(issue.item).map(|(st, id)| holders(&st.doc, &app.session.cache, ItemId(id))).unwrap_or_default();
+        // Showing or leaving the parents drops the selection, so either comes before it.
+        let parent = parent_of(app, &held_by);
+        if let Some(label) = parent.and_then(|id| crate::canvas::show_parent(app, id)) {
+            let said = crate::i18n::tr(&app.ui.language, "Editing parent {label}").replace("{label}", &label);
+            app.status_announced(said);
         }
-        if let Some(p) = issue.page {
+        let editing_parents = |app: &DesignApp| app.session.active().is_some_and(|st| st.editing_parents);
+        let page = issue.page.filter(|_| parent.is_none());
+        let leaves_parents = page.is_some() && editing_parents(app);
+        if leaves_parents && let Some(p) = page {
+            crate::canvas::show_page(app, p);
+            // The page is on a hidden spread: the alert asks first.
+            if editing_parents(app) {
+                return;
+            }
+        }
+        select_first(app, &held_by);
+        if let Some(p) = page.filter(|_| !leaves_parents) {
             crate::canvas::go_to_page(app, p);
         }
     });
+}
+
+/// The parent that shows the last of `held_by`, the one on a spread.
+fn parent_of(app: &DesignApp, held_by: &[ItemId]) -> Option<designcraft_doc::SpreadId> {
+    let doc = &app.session.active()?.doc;
+    let SpreadRef::Parent(at) = doc.find(*held_by.last()?)?.spread else { return None };
+    doc.parents.get(at).map(|parent| parent.id)
+}
+
+/// Selects the first of `held_by`, an object and what holds it, that can be selected.
+fn select_first(app: &mut DesignApp, held_by: &[ItemId]) {
+    for id in held_by {
+        if app.session.active().is_some_and(|st| st.doc.find(*id).is_some()) {
+            let _ = app.run("selection.set", json!({"ids": [id.0]}));
+            return;
+        }
+        if let Some(sel) = anchored(app, *id)
+            && app.run("anchored.select", designcraft_tools::anchored::params(sel)).is_ok()
+        {
+            return;
+        }
+    }
+    // It is gone, or no frame shows it.
+    if !held_by.is_empty() {
+        let _ = app.run("selection.set", json!({"ids": []}));
+    }
+}
+
+/// The anchored object that is or holds `id`, where the canvas shows one that can be selected.
+fn anchored(app: &DesignApp, id: ItemId) -> Option<AnchoredSel> {
+    let st = app.session.active()?;
+    let story = st.doc.anchored_items().into_iter().find(|(_, it)| it.id == id)?.0;
+    let placed = designcraft_tools::anchored::placed(&st.doc, &app.session.cache, &st.canvas_layout(), Some(story));
+    let holds = |sel: &AnchoredSel| {
+        let mut found = false;
+        if let Some(object) = sel.object(&st.doc) {
+            object.item.walk(&mut |it| found |= it.id == id);
+        }
+        found
+    };
+    placed.into_iter().map(|placed| placed.sel).find(holds)
 }
 
 /// The panel's body.
@@ -442,6 +499,60 @@ mod ui_preflight_navigation_tests {
         assert_eq!(app.session.journal.len(), journal_len + 1, "exactly one real selection command");
         assert_eq!(app.session.journal.last(), Some(&("selection.set".to_owned(), json!({"ids": [item]}))));
         assert_quiet(app, before, Some(st.uid));
+    }
+
+    fn issue_of(item: u64, page: Option<usize>) -> Issue {
+        Issue { severity: "error", category: "links", rule: "missing", kind: "missingLink", message: String::new(), item: Some(item), page }
+    }
+
+    /// An issue of an anchored object, or of one inside it, selects that object. One that can't be selected gives the
+    /// frame that shows it.
+    #[test]
+    fn preflight_goes_to_an_anchored_object_or_the_frame_that_holds_it() {
+        let (mut app, items) = fixture();
+        let boxes: Vec<u64> =
+            [0, 60].map(|x| app.run("frame.create", json!({"rect": [x, 300, x + 20, 310]})).unwrap()["id"].as_u64().unwrap()).into();
+        let group = app.run("object.group", json!({"ids": boxes})).unwrap()["id"].as_u64().unwrap();
+        let story = app.session.active().unwrap().doc.item(ItemId(items[1])).unwrap().text_frame().unwrap().story;
+        app.run("anchored.insert", json!({"ids": [group], "story": story.0, "pos": 5})).unwrap();
+        for item in [group, boxes[1]] {
+            app.run("selection.set", json!({"ids": []})).unwrap();
+            crate::canvas::go_to_page(&mut app, 0);
+            preflight_go_to(&mut app, &issue_of(item, Some(1)));
+            let selected = app.session.active().unwrap().selection.anchored;
+            assert_eq!(selected, Some(AnchoredSel { story, index: 0, cell: None }), "item {item}");
+            assert_eq!(crate::canvas::current_page(&app), Some(1));
+        }
+        let st = app.session.active_mut().unwrap();
+        let held = Arc::make_mut(&mut st.doc).anchored_scope_mut(ItemId(group)).unwrap();
+        Arc::make_mut(&mut held.objects[0]).item.locked = true;
+        st.bump_revision();
+        preflight_go_to(&mut app, &issue_of(boxes[1], Some(1)));
+        let selection = &app.session.active().unwrap().selection;
+        assert_eq!((selection.items.as_slice(), selection.anchored), ([ItemId(items[1])].as_slice(), None));
+    }
+
+    /// An issue on a parent page shows that parent with the object selected; the next one on a page goes back to the
+    /// pages.
+    #[test]
+    fn preflight_goes_to_a_parent_page_and_back() {
+        let (mut app, items) = fixture();
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let on_b = app.run("frame.create", json!({"spread": {"kind": "parent", "index": 1}, "rect": [72, 72, 200, 100]})).unwrap()["id"].clone();
+        app.run("layout.parents.edit", json!({"on": false})).unwrap();
+        for _ in 0..2 {
+            preflight_go_to(&mut app, &issue_of(on_b.as_u64().unwrap(), None));
+            assert_eq!(crate::canvas::current_spread(&app), Some(SpreadRef::Parent(1)));
+            let st = app.session.active().unwrap();
+            assert!(st.editing_parents);
+            assert_eq!(st.selection.items, [ItemId(on_b.as_u64().unwrap())]);
+
+            preflight_go_to(&mut app, &issue_of(items[2], Some(2)));
+            assert_eq!(crate::canvas::current_page(&app), Some(2));
+            let st = app.session.active().unwrap();
+            assert!(!st.editing_parents);
+            assert_eq!(st.selection.items, [ItemId(items[2])]);
+        }
     }
 
     /// The menu chooses the profile the document is checked with, and the button beside it keeps that profile in the
