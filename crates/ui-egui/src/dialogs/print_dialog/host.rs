@@ -82,7 +82,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
 
 /// The rows above the sections: the search for printers, a changed document, why the job is refused (`status`, unless the
 /// dialog's own notice says it) and what else is to be known.
-fn header_rows(app: &DesignApp, d: &crate::dialogs::Dialog, status: &str, in_notice: bool) -> Vec<Param> {
+fn header_rows(app: &DesignApp, d: &Dialog, status: &str, in_notice: bool) -> Vec<Param> {
     let lang = app.ui.language.as_str();
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let mut header = Vec::new();
