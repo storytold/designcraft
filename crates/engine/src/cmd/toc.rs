@@ -468,7 +468,14 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
     if toc.scope == TocScope::EntireBook && toc.create_bookmarks {
         return Err(bad("toc.update", NO_BOOK_BOOKMARKS));
     }
-    let found = found.unwrap_or_else(|| collect(d, &toc.entries, &toc_stories(d)));
+    // A new table isn't in `tocs` yet, and its own title is no heading.
+    let headings = |d: &Document| {
+        let mut skip = toc_stories(d);
+        skip.push(toc.story);
+        collect(d, &toc.entries, &skip)
+    };
+    let in_book = found.is_some();
+    let found = found.unwrap_or_else(|| headings(d));
     let levels = toc.entries.iter().map(|e| e.level).max().unwrap_or(1);
     let width = width.unwrap_or_else(|| {
         d.story(toc.story).and_then(|st| st.frames.first()).and_then(|f| d.item(*f)).map(|i| i.text_area().width()).unwrap_or(300.0)
@@ -480,6 +487,18 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
     for name in toc.entries.iter().flat_map(|e| [e.page_number_style.as_deref(), e.separator_style.as_deref()]).flatten() {
         char_style_exists(d, name, "toc.generate")?;
     }
+    let count = write_table(d, toc, found)?;
+    // Numbered lines of the table count in a list shared with the headings, which moves their numbers on.
+    let numbers_lines = |d: &Document| d.story(toc.story).is_some_and(|st| st.paras.iter().any(|f| is_numbered(d, f)));
+    if !in_book && numbers_lines(d) {
+        let renumbered = headings(d);
+        write_table(d, toc, renumbered)?;
+    }
+    Ok(count)
+}
+
+/// Write the title and the entries of `found` into the story of `toc`; returns the number of entries.
+fn write_table(d: &mut Document, toc: &Toc, found: Vec<Found>) -> Result<usize> {
     let found = if toc.scope == TocScope::CurrentDocument { sort_entries(found, &toc.entries) } else { found };
     let mut text = String::new();
     let mut styles = Vec::new();
@@ -918,6 +937,30 @@ mod tests {
         // An entry style with numbers of its own adds them when the line is drawn.
         s.execute("toc.generate", &json!({"entries": [{"style": "Chapter", "entryStyle": "Chapter"}], "title": "", "page": 1})).unwrap();
         assert_eq!(listed(&s), ["Zebra", "Ant"]);
+    }
+
+    /// A title numbered in the headings' own list takes a number, and the entries have the numbers after it.
+    #[test]
+    fn a_numbered_title_moves_the_numbers_of_the_entries_on() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        s.execute("list.define", &json!({"name": "Headings", "continueAcrossStories": true})).unwrap();
+        let numbered = json!({"listType": "numbers", "numberExpression": "^#.^t", "listName": "Headings"});
+        s.execute("style.paragraph.create", &json!({"name": "Chapter", "para": numbered})).unwrap();
+        let story =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [36, 36, 400, 500], "content": "text", "text": "Ant\nBee"})).unwrap()["story"]
+                .clone();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 7})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Chapter"})).unwrap();
+        let entries = json!([{"style": "Chapter", "level": 1}]);
+        s.execute("toc.generate", &json!({"entries": entries, "title": "Contents", "titleStyle": "Chapter", "page": 1, "createBookmarks": true}))
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(listed(&s), ["Contents", "2. Ant", "3. Bee"]);
+            let marks: Vec<_> = s.doc().unwrap().doc.bookmarks.iter().map(|b| b.name.clone()).collect();
+            assert_eq!(marks, ["2. Ant", "3. Bee"], "the bookmarks agree with the table");
+            s.execute("toc.update", &json!({})).unwrap();
+        }
     }
 
     fn sample_with_toc_page() -> (Session, usize) {
