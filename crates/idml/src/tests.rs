@@ -758,12 +758,15 @@ fn a_slanted_text_frames_gradient_keeps_its_parameter_off_the_axis() {
 </Gradient>
 </idPkg:Graphic>"#;
     let feathers = [
-        ("TransparencySetting", "Linear"),
-        ("StrokeTransparencySetting", "Linear"),
-        ("FillTransparencySetting", "Linear"),
-        ("ContentTransparencySetting", "Radial"),
+        ("TransparencySetting", "Linear", "250 150"),
+        ("StrokeTransparencySetting", "Linear", "250 150"),
+        ("FillTransparencySetting", "Linear", "250 150"),
+        // Off the line y = 150, which the slant leaves in place.
+        ("ContentTransparencySetting", "Radial", "250 100"),
     ]
-    .map(|(level, kind)| format!(r#"<{level}><GradientFeatherSetting Applied="true" Type="{kind}" Length="100" GradientStart="250 150"/></{level}>"#))
+    .map(|(level, kind, start)| {
+        format!(r#"<{level}><GradientFeatherSetting Applied="true" Type="{kind}" Length="100" GradientStart="{start}"/></{level}>"#)
+    })
     .concat();
     let designmap = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -807,7 +810,7 @@ fn a_slanted_text_frames_gradient_keeps_its_parameter_off_the_axis() {
     }
     // A radial feather keeps its centre and its radius point.
     let [x0, y0, x1, y1] = feather_of(&it.levels.text.effects).expect("the text's feather");
-    for (point, drawn) in [((x0, y0), (250.0, 150.0)), ((x1, y1), (350.0, 150.0))] {
+    for (point, drawn) in [((x0, y0), (250.0, 100.0)), ((x1, y1), (350.0, 100.0))] {
         assert!((it.xf * designcraft_geom::Point::from(point)).distance(drawn.into()) < 1e-9, "{point:?} instead of {drawn:?}");
     }
 }
