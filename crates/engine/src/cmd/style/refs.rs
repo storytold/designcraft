@@ -376,6 +376,17 @@ fn link_maps(d: &mut Document, chars: bool, v: &mut Visit) {
     );
 }
 
+/// No linked file brings in paragraph (or `chars`) style `name` any more: it was just deleted, and a later style under
+/// its name is another one.
+pub(crate) fn forget_in_linked_files(d: &mut Document, chars: bool, name: &str) {
+    let has_it = |link: &TextFileLink| link.own_styles.as_ref().is_some_and(|own| own.names(chars).contains(name));
+    change_links(d, has_it, |_, link| {
+        if let Some(own) = &mut link.own_styles {
+            own.names_mut(chars).remove(name);
+        }
+    });
+}
+
 /// Linked files that have a style `from` of their own bring it in as `to`, which it was just renamed to: under its
 /// own name, Update Link would add it to the document again.
 pub(crate) fn map_linked_files(d: &mut Document, kind: StyleKind, from: &str, to: &str) {

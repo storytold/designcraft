@@ -2928,6 +2928,27 @@ mod text_link_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// After a style of the file is deleted, another style under its name is not the file's.
+    #[test]
+    fn an_update_brings_back_a_deleted_style_and_leaves_a_later_one_of_its_name_alone() {
+        let dir = std::env::temp_dir().join(format!("dc-text-link-deleted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chapter.docx");
+        std::fs::write(&path, docx("<w:r><w:t>First draft.</w:t></w:r>")).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let place = json!({"path": path.to_string_lossy(), "rect": [72, 72, 300, 200], "link": true});
+        let sid = StoryId(s.execute("file.place", &place).unwrap()["story"].as_u64().unwrap());
+        s.execute("style.paragraph.delete", &json!({"name": "Body", "replaceWith": "[Basic Paragraph]", "preserveFormatting": false})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+        s.execute("style.paragraph.edit", &json!({"name": "Body", "rename": "Unrelated"})).unwrap();
+        std::fs::write(&path, docx("<w:r><w:t>Second draft.</w:t></w:r>")).unwrap();
+        s.execute("links.update", &json!({})).unwrap();
+        assert_eq!(styles(&story(&s, sid)), ["Title", "Body"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Two styles of the file in one style of the document both follow when that is renamed.
     #[test]
     fn an_update_keeps_a_renamed_style_that_two_styles_of_the_file_share() {
