@@ -37,7 +37,7 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let copied_cols = copy.kind == TrackKind::Columns;
     // A caret (no cell selection and no target named in the params) is no track selection, even
     // in a one-row or one-column table where its cell spans the table.
-    let named = ["rows", "row", "cols", "col"].iter().any(|k| p.get(*k).is_some());
+    let named = ["rows", "row", "cols", "col"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
     let caret = !named && s.doc()?.selection.cells.is_none();
     let cols = match (r.c0 == 0 && r.c1 + 1 == nc, r.r0 == 0 && r.r1 + 1 == nr) {
         _ if caret => copied_cols,
@@ -50,10 +50,10 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let (at, nb) = if after { (last + 1, last) } else { (first, first) };
     let (story, table) = (g.story, g.table);
     let frame = s.doc()?.selection.text.filter(|t| t.story == story).and_then(|t| t.frame);
-    // The copied cells' chains where they were copied from, in the document they came from.
-    let chains = copy.source.styles.copied_chains(&copy.regions, &copy.table.cells);
     s.edit(|d, sel| {
-        let mut src = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source);
+        let (mut src, from) = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source)?;
+        // The copied cells' chains where they were copied from.
+        let chains = from.copied_chains(&copy.regions, &src.cells);
         d.fresh_cell_table_ids(story, &mut src);
         let styles = std::sync::Arc::clone(&d.styles);
         let t = d.story_mut(story).and_then(|st| st.find_table_mut(table)).ok_or_else(|| bad(id, "no table"))?;

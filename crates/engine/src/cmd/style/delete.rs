@@ -90,7 +90,7 @@ fn check(cmd: &str, st: &Styles, kind: StyleKind, doomed: &[Doomed], group: Opti
 /// Delete one style through its kind's delete. Preserve Formatting acts only with the kind's
 /// plain replacement: text keeps its look as local overrides, cells and tables keep the deleted
 /// style's settings; off, they lose them.
-/// The second value is what kept no look (text kinds with Preserve Formatting).
+/// The second value is what kept no look (text and table styles with Preserve Formatting).
 fn delete_one(d: &mut Document, kind: StyleKind, name: &str, repl: &str, preserve: bool) -> std::result::Result<(usize, Option<LostLook>), String> {
     let plain = repl == kind.plain();
     match kind {
@@ -98,7 +98,10 @@ fn delete_one(d: &mut Document, kind: StyleKind, name: &str, repl: &str, preserv
         StyleKind::Character => super::paragraph::delete_text_style(d, false, name, repl, preserve && plain).map(|lost| (0, lost)),
         StyleKind::Object => super::object::delete_object_style(d, name, repl).map(|n| (n, None)),
         StyleKind::Cell => crate::cmd::table::delete_cell_style(d, name, repl, plain && !preserve).map(|()| (0, None)),
-        StyleKind::Table => crate::cmd::table::delete_table_style(d, name, repl, plain && !preserve).map(|()| (0, None)),
+        StyleKind::Table => {
+            let lost = if plain && preserve { LostLook::of_table(d, name) } else { None };
+            crate::cmd::table::delete_table_style(d, name, repl, plain && !preserve).map(|()| (0, lost))
+        }
     }
 }
 
@@ -133,9 +136,12 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
     let done = s.edit(|d, _| {
         let mut done = vec![None; doomed.len()];
         let mut lost = vec![None; doomed.len()];
+        super::refs::one_entry_each(d, kind, &doomed.iter().map(|x| (x.name.as_str(), x.repl.as_str())).collect(), true);
         for at in order {
             let Doomed { name, repl, preserve } = &doomed[at];
             let (restyled, kept_not) = delete_one(d, kind, name, repl, *preserve).map_err(|e| bad(cmd, e))?;
+            // The replacement keeps its own Export Tagging.
+            d.styles_mut().export_tags.remove(&format!("{}:{name}", kind.tag_prefix()));
             done[at] = Some((name.clone(), repl.clone(), restyled));
             lost[at] = kept_not;
         }
@@ -191,7 +197,8 @@ pub(crate) fn warnings_only(out: Outcome) -> Value {
 }
 
 /// `warnings`: one English sentence per style; `lostLook`: the same as data, `[{style, replacedWith, paragraphStyles,
-/// paragraphSettings, footnoteReference, footnoteMarks, toc}]`, which the window words in its own language.
+/// paragraphSettings, footnoteReference, footnoteMarks, toc, endnotes, linkedFiles}]`, which the window words in its
+/// own language.
 fn add_lost(r: &mut Value, lost: &[LostLook]) {
     if lost.is_empty() {
         return;
@@ -209,6 +216,8 @@ fn add_lost(r: &mut Value, lost: &[LostLook]) {
             "footnoteReference": l.footnote_reference,
             "footnoteMarks": l.footnote_marks,
             "toc": l.toc,
+            "endnotes": l.endnotes,
+            "linkedFiles": l.linked_files,
         })
     };
     r["lostLook"] = json!(lost.iter().map(data).collect::<Vec<_>>());
@@ -305,15 +314,14 @@ pub(super) fn delete_group(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn unlink_text_uses(d: &mut Document, para: bool, name: &str) {
     use crate::cmd::text::format::{unlink_para, unlink_run};
     let styles = d.styles.clone();
-    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
+    let kind = if para { StyleKind::Paragraph } else { StyleKind::Character };
+    for sid in super::refs::stories_using(d, kind, name) {
         let Some(story) = d.story_mut(sid) else { continue };
-        let mut visit = |st: &mut designcraft_doc::Story| {
+        let holds = |st: &designcraft_doc::Story| super::refs::text_uses(st, para, name);
+        super::refs::change_texts(story, &holds, &mut |st| {
             if para {
-                if st.paras.iter().any(|f| f.style == name) {
-                    st.paras.iter_mut().filter(|f| f.style == name).for_each(|f| unlink_para(&styles, f));
-                    st.rev = st.rev.wrapping_add(1);
-                }
-            } else if st.chars.iter().any(|r| r.format.style == name) {
+                st.paras.iter_mut().filter(|f| f.style == name).for_each(|f| unlink_para(&styles, f));
+            } else {
                 let paras: Vec<_> = st.paras.iter().map(|f| styles.resolve_para(f).1).collect();
                 let len = st.text.len();
                 for (r, pc) in st.para_ranges().into_iter().zip(&paras) {
@@ -331,13 +339,8 @@ pub(super) fn unlink_text_uses(d: &mut Document, para: bool, name: &str) {
                 {
                     unlink_run(&styles, pc, &mut run.format);
                 }
-                st.rev = st.rev.wrapping_add(1);
             }
-        };
-        story.for_each_text_mut(&mut visit);
-        // Endnotes are kept apart from the text `for_each_text_mut` visits.
-        for e in &mut story.endnotes {
-            std::sync::Arc::make_mut(e).text.for_each_text_mut(&mut visit);
-        }
+            st.rev = st.rev.wrapping_add(1);
+        });
     }
 }

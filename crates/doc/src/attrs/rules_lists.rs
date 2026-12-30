@@ -25,7 +25,8 @@ pub struct Rule {
     pub gap_color: String,
     #[serde(skip_serializing_if = "rule_full_tint")]
     pub gap_tint: f32,
-    /// Keep In Frame: a rule above the first line of a frame stays inside the frame.
+    /// Keep In Frame: a rule above the first line of a frame stays inside the frame, and the line
+    /// moves down to leave it its offset.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_in_frame: bool,
 }

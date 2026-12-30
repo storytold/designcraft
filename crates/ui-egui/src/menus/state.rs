@@ -142,6 +142,7 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         }
         "view.frameEdges" => app.ui.frame_edges,
         "app.trapPresetsSmallRows" => app.ui.trap_presets_small_rows,
+        "view.showHiddenSpreads" => crate::canvas::shows_hidden_spreads(app),
         "view.overprintPreview" => app.ui.overprint_preview,
         _ if id == "view.separationsAll" || id.starts_with(crate::separations::PLATE_COMMAND) => crate::separations::plate_command_checked(app, id),
         "view.separations" => {

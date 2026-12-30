@@ -989,9 +989,13 @@ fn warn_lost_look(app: &mut DesignApp, result: &Value) {
             if settings > 0 {
                 places.push(t("{count} settings of paragraphs' own formatting").replace("{count}", &settings.to_string()));
             }
-            for (key, label) in
-                [("footnoteReference", "the footnote reference style"), ("footnoteMarks", "footnote custom marks"), ("toc", "tables of contents")]
-            {
+            for (key, label) in [
+                ("footnoteReference", "the footnote reference style"),
+                ("footnoteMarks", "footnote custom marks"),
+                ("toc", "tables of contents"),
+                ("endnotes", "the endnotes"),
+                ("linkedFiles", "linked files"),
+            ] {
                 if flag(key) {
                     places.push(t(label));
                 }

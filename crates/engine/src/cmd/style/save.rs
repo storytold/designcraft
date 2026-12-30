@@ -92,6 +92,15 @@ pub(super) fn save_styles(s: &mut Session, p: &Value) -> Result<Value> {
     let names = names_param(p, d, &kinds)?;
     let asked = asked(d, &kinds, names);
     let mut file = Document::new(&NewDocument::default());
+    // Of a new document's swatches only the special ones stay ([Paper] can be edited), as this document defines them:
+    // the others would stand in for the document's own colours of the same names, which Load Styles brings where a
+    // style names them.
+    file.swatches.retain(|w| w.locked);
+    for w in &mut file.swatches {
+        if let Some(own) = d.swatch(&w.name) {
+            w.clone_from(own);
+        }
+    }
     // The styles the chosen ones name come with the document's definitions too, so a saved style resolves in the file
     // as it does here even when it is based on a built-in the new file defines its own way.
     load_styles(&mut file, d, &asked, &Conflicts::all(Conflict::Redefine).with_dependencies())?;

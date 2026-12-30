@@ -35,6 +35,7 @@ mod icon_data;
 pub mod icons;
 mod ink_manager;
 pub mod keys;
+mod layout_report;
 #[cfg(not(target_arch = "wasm32"))]
 mod links_worker;
 pub mod list_select;
@@ -226,12 +227,22 @@ pub struct DesignApp {
     /// The context the dialogs' wake-up repaints, once the first frame has run.
     #[cfg(not(target_arch = "wasm32"))]
     dialog_wake: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+    /// The id of the dialog open at the last [`DesignApp::show_file_dialogs`].
+    #[cfg(not(target_arch = "wasm32"))]
+    last_dialog: Option<String>,
+    /// The frame a dialog last closed or was replaced in: native dialogs wait until its window has gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    dialog_closed_frame: Option<u64>,
     pub session: Session,
     pub ui: UiState,
     pub services: Services,
     pub views: HashMap<u64, View>,
     /// Layout ▸ Go Back / Go Forward, by view (like `views`).
     pub(crate) page_history: HashMap<u64, page_history::PageHistory>,
+    /// The targeted page of each view, keyed as `views` (session state).
+    pub(crate) page_targets: HashMap<u64, state::PageTarget>,
+    /// View › Show Hidden Spreads of each view, and what goes with it (session state).
+    pub(crate) hidden_spreads: canvas::hidden::HiddenSpreads,
     /// The file name each document's PDF export was last saved under (#2712): its next export
     /// proposes that name instead of the document's. Keyed by the file the document was saved
     /// under, so closing and reopening it in the session finds the name again; a document without
@@ -273,6 +284,9 @@ pub struct DesignApp {
     /// The document that was active when Home was pressed: the start screen shows over it until another document is
     /// opened or a tab is picked.
     pub(crate) home_over: Option<u64>,
+    /// Home, shown in the main window, passed the focus from its pane to the second window's: the pane takes it back when
+    /// it is drawn again.
+    pub(crate) home_took_focus: bool,
     pub other_pane: Option<(CanvasCache, Option<egui::Rect>)>,
     /// Power Zoom in progress: the zoom to return to and the canvas point it will centre on.
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,
@@ -390,6 +404,9 @@ pub struct DesignApp {
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
+    /// The session's clipboards hold what a paste brought from another process, not a copy made here
+    /// ([`DesignApp::keeping_copies`]).
+    copy_from_elsewhere: bool,
     /// The last copy's rendered clipboard formats, being made on a worker thread; they are written
     /// when they arrive ([`DesignApp::poll_copy`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -456,6 +473,7 @@ pub struct DesignApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
     pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
+    pub(crate) clipboard_size_status: Option<app::clipboard::BitmapSizeStatus>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.

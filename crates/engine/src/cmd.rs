@@ -21,8 +21,8 @@ mod export;
 pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
 pub use export::{
-    Unknown as UnknownOutputSetting, check_export_pdf, from_params as output_settings_from_params, image_file_name, image_labels, pdf_preset,
-    pdf_presets,
+    Unknown as UnknownOutputSetting, check_export_pdf, from_params as output_settings_from_params, image_file_name, image_labels, image_page,
+    pdf_preset, pdf_presets,
 };
 pub mod export_batch;
 mod file;
@@ -346,16 +346,16 @@ pub(crate) fn bool_or(p: &Value, key: &str, default: bool) -> bool {
 pub(crate) fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
-/// Plain text from a parameter, with CR LF and lone CR (classic Mac and InDesign line ends) as
-/// `\n`, the paragraph separator, as edit.paste and text import already do. Kept as they were,
+/// Plain text from a parameter as story text ([`story_line_ends`]).
+pub(crate) fn text_param(p: &Value, key: &str) -> String {
+    story_line_ends(str_param(p, key).unwrap_or(""))
+}
+/// Plain text from outside with the line ends of story text: CR LF and lone CR (classic Mac and
+/// InDesign line ends) as `\n`, the paragraph separator, as text import does. Kept as they were,
 /// the CRs joined the paragraphs into one. A vertical tab (Word's and PowerPoint's Shift+Enter,
 /// Chr(11)) is a forced line break: kept, it was drawn as a missing-glyph box.
-pub(crate) fn text_param(p: &Value, key: &str) -> String {
-    str_param(p, key)
-        .unwrap_or("")
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\u{B}', designcraft_doc::story::FORCED_LINE_BREAK.encode_utf8(&mut [0; 4]))
+pub(crate) fn story_line_ends(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{B}', designcraft_doc::story::FORCED_LINE_BREAK.encode_utf8(&mut [0; 4]))
 }
 pub(crate) fn id_param(p: &Value, key: &str) -> Option<ItemId> {
     p.get(key).and_then(Value::as_u64).map(ItemId)
@@ -470,7 +470,7 @@ pub use file::{ReadDocument, read_document};
 pub use layout::chapter_numbering;
 pub use paste_image::{
     IMAGE_EXTENSIONS, MAX_PASTED_BYTES, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, VECTOR_EXTENSIONS, check_pasted_base64, check_pasted_size,
-    is_readable_vector, pasted_pixels, pasted_png,
+    has_paste_png_resolution, is_readable_vector, pasted_pixels, pasted_png,
 };
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;

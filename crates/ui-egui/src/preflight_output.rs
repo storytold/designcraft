@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::DesignApp;
 use crate::app::file_dialogs::Bound;
+use crate::app::link_open::HeldOutput;
 use crate::dialogs::framework::{AUTO_ANSWER, Form};
 use crate::dialogs::{Dialog, link_forms};
 use crate::effects_dialog::form::check;
@@ -67,7 +68,7 @@ pub(crate) fn hold(app: &mut DesignApp, mut d: Dialog) -> Result<Dialog, Result<
     if errors == Some(0) && unchecked.is_empty() {
         return Ok(d);
     }
-    app.link_open.held_output = Some(d);
+    app.link_open.held_output = Some(HeldOutput { dialog: d, asker: designcraft_engine::file_access::current() });
     // No count: the check has yet to end.
     app.ui.dialog = Some(Dialog::new(ALERT, json!({"uid": uid, "errors": errors, "profile": used.name, "unchecked": unchecked})));
     Err(Ok(Value::Null))
@@ -129,9 +130,15 @@ fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
 
 /// The alert's answer: Continue confirms the held output dialog again, past this check; Show
 /// Preflight, the default button, shows the panel instead of the output. Cancel and Escape show the
-/// output dialog again (`DesignApp::poll_link_open`).
+/// output dialog again (`DesignApp::poll_link_open`). The output runs inside the same automation
+/// roots as one held for its links ([`link_forms::confirm_output`]).
 pub(crate) fn confirm_alert(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    let Some(mut held) = app.link_open.held_output.take() else { return Ok(Value::Null) };
+    let Some(HeldOutput { dialog: held, asker }) = app.link_open.held_output.take() else { return Ok(Value::Null) };
+    let roots = designcraft_engine::file_access::current().or(asker);
+    designcraft_engine::file_access::confine(roots.as_ref(), || answered(app, d, held))
+}
+
+fn answered(app: &mut DesignApp, d: &Dialog, mut held: Dialog) -> Result<Value, String> {
     // The output is of the document the check was about.
     link_forms::activate_checked(app, d).inspect_err(|e| app.status(e.clone()))?;
     if d.s("action") != "continue" {

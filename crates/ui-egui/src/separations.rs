@@ -438,7 +438,7 @@ fn key(app: &DesignApp, si: usize, dpi: f32) -> Option<(Key, Job)> {
     Some((key.clone(), Job { key, doc: st.doc.clone(), cache: app.session.cache.clone() }))
 }
 
-/// What the spread nearest the view center is separated from now.
+/// What the current spread (the targeted page's, else the one nearest the view center) is separated from now.
 fn current_job(app: &DesignApp) -> Result<(Key, Job), String> {
     let st = app.session.active().ok_or("no document")?;
     let layout = st.canvas_layout();
@@ -453,7 +453,7 @@ fn current_job(app: &DesignApp) -> Result<(Key, Job), String> {
     key(app, si, dpi).ok_or_else(|| "no document".into())
 }
 
-/// The sheet of the spread nearest the view center, separated now if the canvas hasn't yet
+/// The sheet of the current spread, separated now if the canvas hasn't yet
 /// (for commands and automation, which want an answer).
 pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
     let (key, job) = current_job(app)?;
@@ -473,7 +473,7 @@ pub(crate) fn must_separate(app: &mut DesignApp) -> bool {
     current_job(app).is_ok_and(|(key, _)| app.canvas.separations.ready(&key).is_none())
 }
 
-/// Keeps spot plate command `number` until the spread nearest the view center is separated ([`run_asked`]).
+/// Keeps spot plate command `number` until the current spread is separated ([`run_asked`]).
 pub(crate) fn ask(app: &mut DesignApp, number: usize) {
     app.canvas.separations.asked = current_job(app).ok().map(|(key, _)| Asked { uid: key.uid, spread: key.spread, number });
     // The canvas separates it, also while the preview is off.
@@ -483,7 +483,7 @@ pub(crate) fn ask(app: &mut DesignApp, number: usize) {
 }
 
 /// Runs the spot plate's command that waited for its spread's sheet, or asks for that sheet. The
-/// command ends with a notice once its spread isn't the one nearest the view center or isn't among
+/// command ends with a notice once its spread isn't the current one or isn't among
 /// `visible`, the spreads the canvas separates; so it never picks a plate later. Another document
 /// drops it.
 fn run_asked(app: &mut DesignApp, ctx: &egui::Context, visible: &[usize]) {
@@ -517,7 +517,7 @@ fn run_asked(app: &mut DesignApp, ctx: &egui::Context, visible: &[usize]) {
     }
 }
 
-/// The sheet of the spread nearest the view center if the active document has one separated
+/// The sheet of the current spread if the active document has one separated
 /// already (possibly of an earlier revision, as the panel shows it), without separating.
 pub fn cached_sheet(app: &DesignApp) -> Option<Arc<Sheet>> {
     let uid = app.session.active()?.uid;
@@ -704,6 +704,39 @@ mod tests {
             app.canvas.separations.request(&ctx, job);
         }
         assert_eq!(app.canvas.separations.entries.len(), 2, "the next frame separates the other");
+    }
+
+    /// The plates show the inks as they print: Proof Colors proofs the canvas under them, not them.
+    #[test]
+    fn plates_with_one_hidden_look_the_same_with_proof_colors_on() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let painted = |proof: bool, hidden: &[&str]| {
+            let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            app.session.execute("file.new", &json!({"width": 64, "height": 64, "pages": 1, "margins": 4})).unwrap();
+            app.session.execute("swatch.create", &json!({"name": "Inks", "color": {"c": 90, "m": 60, "y": 10, "k": 0}})).unwrap();
+            let id = app.session.execute("frame.create", &json!({"rect": [8, 8, 56, 56]})).unwrap()["id"].clone();
+            app.session.execute("object.fill", &json!({"swatch": "Inks", "ids": [id]})).unwrap();
+            app.ui.proof_colors = proof;
+            app.ui.proof_setup.target = designcraft_color::cms::ProofTarget::Protanopia;
+            app.ui.separations = Some(super::Separations { hidden: hidden.iter().map(ToString::to_string).collect(), ..Default::default() });
+            // No worker thread: the sheet is separated in the frame that asks for it.
+            app.canvas.separations.worker_started = true;
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+            let view = crate::View { zoom: 1.0, origin: super::Point::new(0.0, 0.0), fitted: true, rotation: 0 };
+            let ctx = crate::test_window::context();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let layout = super::CanvasLayout::new(&app.session.active().unwrap().doc, false);
+                let painter = ui.painter().clone();
+                super::paint(&mut app, ui.ctx(), &painter, &super::Xf::new(rect, &view), &layout, rect);
+            });
+            let id = app.canvas.separations.entries[0].texture.as_ref().expect("the sheet is painted").1.id();
+            let egui::ImageData::Color(image) = output.textures_delta.set.remove(&id).and_then(|mut d| d.pop()).unwrap().image;
+            output.textures_delta.clear();
+            image.pixels.clone()
+        };
+        let no_cyan = painted(false, &["Cyan"]);
+        assert_ne!(no_cyan, painted(false, &[]), "hiding Cyan shows");
+        assert_eq!(painted(true, &["Cyan"]), no_cyan);
     }
 
     #[test]

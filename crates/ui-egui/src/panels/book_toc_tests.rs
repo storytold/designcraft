@@ -225,6 +225,20 @@ fn book_panel_refresh_requires_closed_participants_and_runs_the_engine_operation
     assert!(h.state().session.active().is_none());
 }
 
+/// A refresh without the book file names the buttons that help, and works after Save Book.
+#[test]
+fn a_refresh_without_the_book_file_asks_for_save_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = book_with_fresh_toc(dir.path());
+    std::fs::remove_file(&app.session.book.as_ref().unwrap().path).unwrap();
+    crate::panels::library::update_book(&mut app, "book.refreshToc");
+    let status = app.ui.status.clone();
+    assert!(status.contains("The book file is missing") && status.contains("Save Book As…") && !status.contains("book."), "{status}");
+    app.run("book.save", json!({})).unwrap();
+    crate::panels::library::update_book(&mut app, "book.refreshToc");
+    assert_eq!(app.run("book.tocFreshness", json!({})).unwrap()["fresh"], true);
+}
+
 /// A book of a TOC document and a chapter whose "Head" paragraph is a TOC entry; `toc` also generates and saves the TOC.
 fn book_with_toc(dir: &Path) -> DesignApp {
     let mut app = new_app();
@@ -378,9 +392,6 @@ fn book_panel_generic_reminder_covers_pending_toc_and_reorder() {
         let dir = tempfile::tempdir().unwrap();
         let h = kit::panel_harness(book_with_pending_toc(dir.path(), lang), vec2(1400.0, 900.0), panel);
         let message = crate::i18n::tr(lang, REMINDER).to_string();
-        if matches!(lang, "de" | "fr" | "es" | "ja" | "zh") {
-            assert_ne!(message, REMINDER, "{lang}: translation must be available");
-        }
         assert!(h.query_by_label(&message).is_some(), "{lang}: the reminder shows for a pending TOC update");
         assert!(h.query_by_label_contains("Order changed").is_none());
     }

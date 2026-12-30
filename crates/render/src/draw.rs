@@ -339,19 +339,31 @@ impl Renderer {
             Content::Group { items } if it.has_nested_items() => {
                 ctx.set_transform(f.view * xf);
                 ctx.push_clip_layer(bp);
+                // A frame that casts counts its pasted items' own silhouette passes one level deeper.
+                let casts = !self.bare && counts_as_caster(f, it);
+                self.casting_depth = self.casting_depth.saturating_add(u32::from(casts));
                 for c in items {
                     self.draw_item(ctx, f, c, xf, page);
                 }
+                self.casting_depth = self.casting_depth.saturating_sub(u32::from(casts));
                 ctx.pop_layer();
             }
             // The Text level takes in all the frame's text draws: glyphs, decorations, anchored objects.
             Content::Text(tf) => {
                 let cs = self.story(f, tf.story, page);
                 if let Some(ft) = cs.frame(it.id) {
+                    // The objects anchored in the text (also in its tables and footnotes) are drawn
+                    // inside this frame's silhouette passes like items pasted into a frame.
+                    // A Text level's proxy with inner effects draws all of this again for each of them
+                    // (`draw_coverage`): one more level.
+                    let proxy_redraws = self.proxy == Some(Level::Text) && fx::redraws_body(f.doc, it);
+                    let casts = u32::from(!self.bare && counts_as_caster(f, it)) + u32::from(!self.bare && proxy_redraws && counts_as_drawn(f));
+                    self.casting_depth = self.casting_depth.saturating_add(casts);
                     self.draw_level(ctx, f, body, Level::Text, |me, ctx| match &tf.options.path {
                         Some(pt) => me.draw_path_text(ctx, f, &cs, ft, xf, bp, pt),
                         None => me.draw_text(ctx, f, &cs, ft, xf * f.doc.text_local(it)),
                     });
+                    self.casting_depth = self.casting_depth.saturating_sub(casts);
                 }
             }
             _ => {}
@@ -427,6 +439,18 @@ impl Renderer {
             ctx.pop_layer();
         }
     }
+}
+
+/// Whether `it` raises the nesting depth of the silhouette passes ([`fx::MAX_NESTED_SILHOUETTE_DEPTH`])
+/// for what is drawn inside it. The Fast display draws no shadows or glows, and neither does a
+/// silhouette drawn bare (callers skip it then), so there is nothing to count.
+fn counts_as_caster(f: &Frame, it: &Item) -> bool {
+    counts_as_drawn(f) && fx::casts(f.doc, it)
+}
+
+/// Whether effects are drawn at all: not in the Fast display.
+fn counts_as_drawn(f: &Frame) -> bool {
+    f.opts.quality != DisplayQuality::Fast
 }
 
 /// The leaf item [`Renderer::draw_level`] draws a part of: the item, its outline, the transform

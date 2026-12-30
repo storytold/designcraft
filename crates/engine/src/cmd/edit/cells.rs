@@ -1,9 +1,12 @@
 //! Paste over table cells: tab-separated text fills a cell range from its top-left cell
 //! (TBL-P06 rules P2–P5), and copied cells or a copied table replace the cells they land on (P1).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use designcraft_doc::{Cell, CellAddr, CellChain, CellRange, Document, Selection, Story, StoryId, Table, TableSel, TextSel, restyle_cell};
+use designcraft_doc::{
+    Cell, CellAddr, CellChain, CellRange, CopiedTables, Document, Selection, Story, StoryId, Table, TableSel, TextSel, restyle_cell,
+};
 use serde_json::{Value, json};
 
 use crate::{Result, Session};
@@ -49,15 +52,19 @@ pub(super) fn cell_target(s: &Session, caret_rule: bool) -> Option<CellTarget> {
 
 /// Rows of fields from clipboard text: line ends made LF and story markers dropped
 /// ([`super::outside_text`]), rows split on LF and fields on TAB, a field in double quotes
-/// (`""` inside for one) holding TABs and LFs as spreadsheet applications write it. One final LF
-/// ends the last row. Short rows are padded with empty fields. Text with no TAB and no LF is one
-/// field as it is.
+/// (`""` inside for one) holding TABs and LFs as spreadsheet applications write it; a `"` that
+/// opens no such field is text ([`quote_literal_fields`]). One final LF ends the last row. Short
+/// rows are padded with empty fields. Text with no TAB and no LF is one field as it is.
 ///
 /// At most `max_rows` rows of `max_cols` fields are read; the rest is skipped as it is scanned,
 /// so oversized text is refused by [`check_fit`] without being built whole.
 pub(super) fn grid_from_text(text: &str, max_rows: usize, max_cols: usize) -> Result<Vec<Vec<String>>> {
     let text = super::outside_text(text)?;
-    let mut grid = if text.contains(['\t', '\n']) { craft_csv::records(&text, '\t', '"', max_rows, max_cols) } else { vec![vec![text]] };
+    let mut grid = if text.contains(['\t', '\n']) {
+        craft_csv::records(&quote_literal_fields(&text, max_rows), '\t', '"', max_rows, max_cols)
+    } else {
+        vec![vec![text]]
+    };
     let cols = grid.iter().map(Vec::len).max().unwrap_or(0);
     if cols == 0 {
         return Err(bad("the clipboard holds no text"));
@@ -66,6 +73,50 @@ pub(super) fn grid_from_text(text: &str, max_rows: usize, max_cols: usize) -> Re
         row.resize(cols, String::new());
     }
     Ok(grid)
+}
+
+/// The first `max_rows` rows of tab-separated `text` with each literal field that starts with `"`
+/// written as a quoted one. A field is a quoted one when its closing quote stands directly before
+/// a TAB, an LF or the end of the text; any other is literal up to the next TAB or LF, its quotes
+/// included. `craft_csv` takes every `"` at the start of a field for an opening one.
+fn quote_literal_fields(text: &str, max_rows: usize) -> Cow<'_, str> {
+    if !text.contains('"') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let (mut rest, mut rows) = (text, 0usize);
+    while rows < max_rows && !rest.is_empty() {
+        let quoted = quoted_field_len(rest);
+        let (field, tail) = rest.split_at(quoted.or_else(|| rest.find(['\t', '\n'])).unwrap_or(rest.len()));
+        if quoted.is_none() && field.starts_with('"') {
+            craft_csv::push_field(&mut out, field, '\t');
+        } else {
+            out.push_str(field);
+        }
+        let mut after = tail.chars();
+        if let Some(sep) = after.next() {
+            out.push(sep);
+            rows += usize::from(sep == '\n');
+        }
+        rest = after.as_str();
+    }
+    Cow::Owned(out)
+}
+
+/// The length of the quoted field `text` starts with, its quotes included; `None` when it starts
+/// with a literal field. The scan stops at the first `"` that is not doubled, so the unclosed
+/// quotes of a text are all found in one pass over it: a field after this one that starts with an
+/// unclosed quote is where this scan stopped, or past it.
+fn quoted_field_len(text: &str) -> Option<usize> {
+    let mut rest = text.strip_prefix('"')?;
+    loop {
+        rest = &rest[rest.find('"')? + 1..];
+        match rest.chars().next() {
+            Some('"') => rest = &rest[1..],
+            None | Some('\t' | '\n') => return Some(text.len() - rest.len()),
+            Some(_) => return None,
+        }
+    }
 }
 
 /// P4-1: a `rows` × `cols` grid pasted from cell `(r0, c0)` must fit in the table. Merged cells
@@ -186,7 +237,8 @@ fn write_text(cell: &mut Cell, field: &str) -> bool {
     true
 }
 
-/// `edit.paste` over table cells. `None`: not a cell paste, so the paste goes on as at any caret.
+/// `edit.paste` and `edit.pasteWithoutFormatting` over table cells. `None`: not a cell paste, so
+/// the paste goes on as at any caret.
 ///
 /// - P2: with cells selected, the clipboard's text (`text`, else the text copied here) fills
 ///   them from the top-left selected cell. Text whose fields are all empty is refused.
@@ -195,15 +247,16 @@ fn write_text(cell: &mut Cell, field: &str) -> bool {
 /// - P1: with cells selected, cells or a whole table copied here replace the cells from the
 ///   top-left selected cell; with text selected in a cell instead, the copy pastes at the caret
 ///   as a table nested in that cell.
-/// - Paste without Formatting (`formatted` false) never fills cells.
+/// - With `formatted` false (`plainText` with its own text, or Paste without Formatting) cells
+///   or a table copied here paste as plain text, by P2 and P3.
 pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) -> Result<Option<Value>> {
-    if !formatted || s.active().is_none() {
+    if s.active().is_none() {
         return Ok(None);
     }
     // The text copied here, while the system clipboard still holds it (the rule of `paste_text`).
     let own = s.text_clipboard.clone().filter(|(_, p, _)| text.is_none_or(|x| x.replace("\r\n", "\n") == *p));
     // P1: cells or a whole table copied here.
-    if let Some((slice, _, source)) = own.as_ref().filter(|(slice, _, _)| super::lone_table(slice).is_some()) {
+    if let Some((slice, _, source)) = own.as_ref().filter(|(slice, _, _)| formatted && super::lone_table(slice).is_some()) {
         return paste_copied_cells(s, slice, source);
     }
     // A copy with no plain text (a note reference alone) has only its stand-in, U+FFFC, to give:
@@ -211,7 +264,8 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     let text = match (text, own) {
         (Some("\u{FFFC}"), Some((slice, _, _))) if super::plain(&slice).is_empty() => return Ok(None),
         (Some(x), _) => x.to_string(),
-        (None, Some((slice, p, _))) if !super::plain(&slice).is_empty() => p,
+        // A table copied through its anchor has no plain text of its own, but `p` holds its cells.
+        (None, Some((slice, p, _))) if !super::plain(&slice).is_empty() || (p != "\u{FFFC}" && super::lone_table(&slice).is_some()) => p,
         _ => return Ok(None),
     };
     let Some(target) = cell_target(s, text.contains('\t')) else { return Ok(None) };
@@ -261,11 +315,9 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         return Err(refuse(TOO_DEEP));
     }
     let (rows, cols) = (copy.nrows(), copy.ncols());
-    // The copied cells' chains where they were copied from: a cut-out range's cells had the
-    // regions of their place in the table it was cut from; a whole table's cells have its own.
+    // The copied cells' regions where they were copied from: a cut-out range's cells had those of their place in the table it was cut from; a whole table's cells have its own.
     let own = s.copied_table.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice) && c.regions.len() == copy.cells.len());
     let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
-    let chains = source.styles.copied_chains(&regions, &copy.cells);
     let (mut slice, source) = ((**slice).clone(), source.clone());
     let story = target.story;
     paste_over_with(
@@ -283,12 +335,13 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
                     Arc::make_mut(t).style.clear();
                 }
             }
-            super::adopt_text(d, &mut slice, &source);
+            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
-            Ok(copy)
+            let chains = from.copied_chains(&regions, &copy.cells);
+            Ok((copy, chains))
         },
-        |pasted: &Arc<Table>, cell, i, j, landing: &Landing| write_copied(cell, pasted, &chains, i, j, landing),
+        |(pasted, chains): &(Arc<Table>, Vec<CellChain>), cell, i, j, landing: &Landing| write_copied(cell, pasted, chains, i, j, landing),
     )
     .map(Some)
 }

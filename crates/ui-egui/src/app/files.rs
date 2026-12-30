@@ -998,7 +998,10 @@ impl DesignApp {
         if progress["checking"].as_bool() == Some(true) || self.waiting_save.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
         }
-        let now = self.waiting_save.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        // Escape answers an open question about a hidden spread first.
+        let now = self.waiting_save.is_some()
+            && !self.hidden_spreads.alert_open()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         self.run_waiting_save(now);
     }
 
@@ -1022,6 +1025,11 @@ impl DesignApp {
             return;
         }
         let Some(waiting) = self.waiting_save.take() else { return };
+        canvas::hidden::unattended(self, |app| app.carry_out_save(waiting));
+    }
+
+    fn carry_out_save(&mut self, waiting: crate::WaitingSave) {
+        let uid = waiting.uid;
         let active = self.session.active().map(|d| d.uid);
         let index_of = |app: &Self, uid: u64| app.session.documents().iter().position(|d| d.uid == uid);
         if active != Some(uid)
@@ -1949,7 +1957,7 @@ pub(crate) mod browser_import_tests {
             app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request: request.clone(), name: name.into(), bytes: png(200) });
         }
         app.drain_inbox();
-        assert_eq!(app.ui.status, "Bildimport bei geöffnetem Dialog abgebrochen");
+        assert_eq!(app.ui.status, crate::i18n::tr("de", "Image import cancelled while a dialog is open"));
         assert!(app.ui.dialog.is_some());
         assert!(app.session.loaded.is_none());
     }

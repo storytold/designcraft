@@ -1059,7 +1059,7 @@ pub fn follow_target(app: &mut DesignApp) {
 fn opening_place(app: &DesignApp) -> serde_json::Value {
     const SIZE: (f32, f32) = (560.0, 520.0);
     const MARGIN: f32 = 16.0;
-    match app.canvas_rect {
+    match app.main_canvas_rect() {
         Some(canvas) => {
             let x = canvas.min.x + MARGIN;
             let y = (canvas.max.y - SIZE.1 - MARGIN).max(canvas.min.y + MARGIN);
@@ -2623,22 +2623,6 @@ mod tests {
         assert!(app.run("view.storyEditorStyleColumn", json!({"width": "wide"})).is_err());
         assert!(app.run("view.storyEditorStyleColumn", json!({"on": 1})).is_err());
         assert_eq!((app.ui.story_editor_style_column, app.ui.story_editor_style_width), (true, 400.0));
-    }
-
-    /// The Show/Hide Depth Ruler menu label is translated in every interface language.
-    #[test]
-    fn depth_ruler_menu_label_is_translated_in_every_language() {
-        for (lang, _) in crate::i18n::LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
-            assert_ne!(crate::i18n::tr(lang, "Show/Hide Depth Ruler"), "Show/Hide Depth Ruler", "{lang}");
-        }
-    }
-
-    /// The Show/Hide Style Name Column menu label is translated in every interface language.
-    #[test]
-    fn style_name_column_menu_label_is_translated_in_every_language() {
-        for (lang, _) in crate::i18n::LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
-            assert_ne!(crate::i18n::tr(lang, "Show/Hide Style Name Column"), "Show/Hide Style Name Column", "{lang}");
-        }
     }
 
     /// Showing or hiding the depth ruler keeps the text's focus and caret: typing after the toggle

@@ -133,6 +133,8 @@ fn same_document(old: &Document, new: &Document) -> bool {
         id_floor: _,
         // How the document is preflighted: nothing drawn depends on it.
         preflight_state: _,
+        // How the cells of a file just read say how they got their styles: it draws nothing.
+        cell_style_direct: _,
         font_scope,
         alpha_outlines,
     } = new;
