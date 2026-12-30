@@ -102,14 +102,14 @@ fn cross_references(d: &Document, cache: &Cache, text: &Shown, out: &mut Vec<Iss
             } else {
                 white_overprint::frames_showing(story, &shown, *at..*at + XREF_MARK.len_utf8()).into_iter().next().flatten()
             };
-            out.push(unresolved(d, item));
+            out.push(unresolved(d, cache, item));
         }
     });
 }
 
 /// The issue of a cross-reference that frame `item` shows; `None` in unplaced text.
-fn unresolved(d: &Document, item: Option<ItemId>) -> Issue {
-    let page = item.and_then(|id| d.find(id).zip(d.item(id))).and_then(|(loc, it)| super::page_of(d, loc.spread, it, d.parent_xf(&loc)));
+fn unresolved(d: &Document, cache: &Cache, item: Option<ItemId>) -> Issue {
+    let page = item.and_then(|id| super::shown_page(d, cache, id));
     let message = "Unresolved cross-reference: its destination is not in the document".into();
     Issue::new(Rule::CrossReferences, "unresolvedCrossRef", message, item, page)
 }

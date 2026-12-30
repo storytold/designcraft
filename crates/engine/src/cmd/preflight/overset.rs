@@ -1,7 +1,7 @@
 //! What a story's frames have no room for, and the text that is therefore, or for being hidden,
 //! not on any page: no other rule looks at it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use designcraft_compose::{Cache, ComposedStory, TableFrag};
@@ -124,14 +124,18 @@ impl Overset {
     }
 }
 
-/// The stories with a frame on a parent page, and those of the frames anchored in their text. Each
-/// page that shows the parent page composes them anew, with its own number and section marker.
-fn on_parents(d: &Document) -> HashSet<StoryId> {
+/// The stories with a frame on a parent page, and those of the frames anchored in their text, with
+/// the parent pages (parent spread, page of it) they are on. Each page that shows a parent page
+/// composes them anew, with its own number and section marker.
+fn on_parents(d: &Document) -> HashMap<StoryId, BTreeSet<(usize, usize)>> {
     let mut pending = Vec::new();
-    for it in d.parents.iter().flat_map(|sp| &sp.items) {
-        it.walk(&mut |it| pending.extend(it.text_frame().map(|tf| tf.story)));
+    for (pi, sp) in d.parents.iter().enumerate() {
+        for top in &sp.items {
+            let page = sp.page_at_x(top.bounds().center().x).unwrap_or(0);
+            top.walk(&mut |it| pending.extend(it.text_frame().map(|tf| (tf.story, (pi, page)))));
+        }
     }
-    let mut out = HashSet::new();
+    let mut out: HashMap<StoryId, BTreeSet<(usize, usize)>> = HashMap::new();
     if pending.is_empty() {
         return out;
     }
@@ -141,12 +145,43 @@ fn on_parents(d: &Document) -> HashSet<StoryId> {
             anchored.entry(owner).or_default().push(tf.story);
         }
     }
-    while let Some(id) = pending.pop() {
-        if out.insert(id) {
-            pending.extend(anchored.get(&id).into_iter().flatten());
+    while let Some((id, page)) = pending.pop() {
+        if out.entry(id).or_default().insert(page) {
+            pending.extend(anchored.get(&id).into_iter().flatten().map(|held| (*held, page)));
         }
     }
     out
+}
+
+/// Where `story`, on `parents`, ends on the page that has the most room for it, and the table rows
+/// none of its pages shows, by table. The whole story when no page shows it.
+fn end_on_pages(d: &Document, cache: &Cache, story: &Story, parents: &BTreeSet<(usize, usize)>) -> (usize, HashMap<u64, Range<usize>>) {
+    let pages: BTreeSet<usize> = parents.iter().flat_map(|parent| super::pages_showing(d, *parent)).collect();
+    if pages.is_empty() {
+        return (story.text.len(), HashMap::new());
+    }
+    let mut end = 0;
+    let mut lost: Option<HashMap<u64, Range<usize>>> = None;
+    for page in pages {
+        let cs = cache.get(d, story.id, Some(page));
+        end = end.max(cs.overset_at.unwrap_or(story.text.len()));
+        let here: HashMap<u64, Range<usize>> = cut_tables(d, story, &cs).into_iter().map(|cut| (cut.id, cut.lost)).collect();
+        lost = Some(match lost {
+            None => here,
+            Some(mut lost) => {
+                lost.retain(|id, rows| {
+                    let Some(cut) = here.get(id) else { return false };
+                    *rows = rows.start.max(cut.start)..rows.end.min(cut.end);
+                    !rows.is_empty()
+                });
+                lost
+            }
+        });
+        if end == story.text.len() && lost.as_ref().is_none_or(HashMap::is_empty) {
+            break;
+        }
+    }
+    (end, lost.unwrap_or_default())
 }
 
 /// The texts of the table cells and footnotes of `story`.
@@ -157,32 +192,37 @@ fn cells_and_notes(story: &Story) -> impl Iterator<Item = &Story> {
 /// The text of a document that its pages show, but for conditions and tracked deletions inside a
 /// story ([`Document::hides_run`]). Overset text, notes whose reference doesn't show, and the
 /// tables of deleted paragraphs are out, with everything in them. A story no frame shows is in: it
-/// is reported as such, and its text is still to be placed. A story of a parent page is in whole:
-/// text that one page has no room for can fit on another.
+/// is reported as such, and its text is still to be placed. A story of a parent page is in as far as
+/// the page with the most room shows it, and in whole when no page shows it.
 pub(super) struct Shown {
     /// Where the text that fits ends, for the stories with more.
     ends: HashMap<*const Story, usize>,
-    /// The same for the stories of parent pages, composed for no page.
-    parent_ends: HashMap<*const Story, usize>,
+    /// What pages show of the stories of parent pages past their end when composed for no page.
+    on_pages: HashMap<*const Story, Range<usize>>,
     out: HashSet<*const Story>,
+    parents: HashMap<StoryId, BTreeSet<(usize, usize)>>,
 }
 
 impl Shown {
     pub(super) fn new(d: &Document, cache: &Cache) -> Self {
-        let mut shown = Shown { ends: HashMap::new(), parent_ends: HashMap::new(), out: HashSet::new() };
-        let on_parents = on_parents(d);
+        let mut shown = Shown { ends: HashMap::new(), on_pages: HashMap::new(), out: HashSet::new(), parents: on_parents(d) };
         // The cells of rows left out.
         for story in d.stories.values().map(AsRef::as_ref).filter(|s: &&Story| !s.frames.is_empty()) {
             let cs = cache.get(d, story.id, None);
-            let Some(end) = cs.overset_at else { continue };
-            if on_parents.contains(&story.id) {
-                shown.parent_ends.insert(std::ptr::from_ref(story), end);
-                continue;
+            let Some(unpaged) = cs.overset_at else { continue };
+            let (end, lost) = match shown.parents.get(&story.id) {
+                Some(parents) => end_on_pages(d, cache, story, parents),
+                None => (unpaged, cut_tables(d, story, &cs).into_iter().map(|cut| (cut.id, cut.lost)).collect()),
+            };
+            if end > unpaged {
+                shown.on_pages.insert(std::ptr::from_ref(story), unpaged..end);
             }
-            shown.ends.insert(std::ptr::from_ref(story), end);
-            for cut in cut_tables(d, story, &cs) {
-                let Some(table) = story.tables.get(&cut.id) else { continue };
-                let cells = table.cells.iter().skip(cut.lost.start.saturating_mul(table.ncols())).take(cut.lost.len().saturating_mul(table.ncols()));
+            if end < story.text.len() || !shown.parents.contains_key(&story.id) {
+                shown.ends.insert(std::ptr::from_ref(story), end);
+            }
+            for (id, rows) in lost {
+                let Some(table) = story.tables.get(&id) else { continue };
+                let cells = table.cells.iter().skip(rows.start.saturating_mul(table.ncols())).take(rows.len().saturating_mul(table.ncols()));
                 shown.out.extend(cells.map(|c| std::ptr::from_ref(&c.text)));
             }
         }
@@ -213,14 +253,19 @@ impl Shown {
     }
 
     /// The byte ranges the frames of `story` show, for [`white_overprint::frames_showing`]: none for
-    /// a story with no frame of its own. What a parent page's frames have no room for without a page
+    /// a story with no frame of its own. What a parent page's frames have room for only on a page
     /// counts for the last of them.
     pub(super) fn frames(&self, d: &Document, cache: &Cache, story: &Story) -> Vec<(ItemId, Range<usize>)> {
         let mut out = white_overprint::frame_ranges(cache, d, story);
-        if let Some((end, last)) = self.parent_ends.get(&std::ptr::from_ref(story)).zip(story.frames.last()) {
-            out.push((*last, *end..story.text.len()));
+        if let Some((range, last)) = self.on_pages.get(&std::ptr::from_ref(story)).zip(story.frames.last()) {
+            out.push((*last, range.clone()));
         }
         out
+    }
+
+    /// Whether `story` is on a parent page, or in a frame anchored in text there.
+    pub(super) fn on_parent(&self, story: &Story) -> bool {
+        self.parents.contains_key(&story.id)
     }
 
     /// The frame that shows each table cell and note, at any depth, of the stories that have frames;

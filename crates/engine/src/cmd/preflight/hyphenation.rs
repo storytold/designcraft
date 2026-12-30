@@ -4,19 +4,28 @@ use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use designcraft_compose::hyphen;
 use designcraft_compose::shape::HIDDEN;
+use designcraft_compose::{Cache, hyphen};
 use designcraft_doc::{CharFormat, CharProps, Document, FOOTNOTE_REF, ItemId, ParaProps, Story};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Issue;
 use crate::preflight_profile::Rule;
 
-/// By language without patterns: a word found unhyphenated, the frame that shows it (`None`: a
-/// note's, a cell's or an unplaced story, which has no frame of its own) and the language's name
-/// there. The first word found is kept, except that one with no frame may be replaced by a later
-/// one. Keyed so that "Russian" and "ru" are one language.
-pub(super) type Found = BTreeMap<String, (Option<ItemId>, String, String)>;
+/// By language without patterns: the words found unhyphenated, the best last. Keyed so that
+/// "Russian" and "ru" are one language.
+pub(super) type Found = BTreeMap<String, Vec<Unhyphenated>>;
+
+pub(super) struct Unhyphenated {
+    /// The frame that shows it. `None`: a note's, a cell's or an unplaced story, which has no frame
+    /// of its own.
+    frame: Option<ItemId>,
+    word: String,
+    language: String,
+    /// Its issue stays, so no other word is needed. One in a frame of a parent page or outside the
+    /// scope of the check may be dropped.
+    certain: bool,
+}
 
 /// A story with the byte ranges of it that composition shows (conditional text that is switched
 /// off is not set) and its runs. Each is taken once per story, and only when a run asks for it.
@@ -72,10 +81,11 @@ impl<'a> Paragraph<'a> {
 
     /// Records the language of `run` (the part of a run inside this paragraph) if it has no
     /// patterns and a word that would otherwise be hyphenated. `frames` names the frames that
-    /// show some bytes of the story.
+    /// show some bytes of the story; `certain` as in [`Unhyphenated`].
     pub(super) fn check(
         &mut self,
         found: &mut Found,
+        certain: bool,
         text: &StoryText,
         props: &CharProps,
         run: Range<usize>,
@@ -90,8 +100,8 @@ impl<'a> Paragraph<'a> {
             Some(tag) => designcraft_doc::language_subtag(tag).to_string(),
             None => language.to_lowercase(),
         };
-        // One occurrence per language is enough; one with no frame to go to is replaced by one with.
-        if found.get(&key).is_some_and(|(frame, ..)| frame.is_some() || text.story.frames.is_empty()) {
+        // One occurrence per language is enough, one with a frame to go to if there is any.
+        if found.get(&key).is_some_and(|words| text.story.frames.is_empty() || words.iter().any(|w| w.certain && w.frame.is_some())) {
             return;
         }
         let (range, para, base) = (self.range, self.props, self.base);
@@ -100,7 +110,10 @@ impl<'a> Paragraph<'a> {
         let Some(shown) = scan.text.get(word.text.clone()) else { return };
         // Overset text is in no frame.
         if let Some(&frame) = frames(word.source.clone()).first() {
-            found.insert(key, (frame, shown.to_string(), language.to_string()));
+            let words = found.entry(key).or_default();
+            if !words.iter().any(|w| w.frame == frame) {
+                words.push(Unhyphenated { frame, word: shown.to_string(), language: language.to_string(), certain });
+            }
         }
     }
 }
@@ -263,11 +276,18 @@ fn issue(language: &str, word: &str, item: Option<ItemId>, page: Option<usize>) 
     Issue::new(Rule::Hyphenation, "hyphenationUnavailable", message, item, page)
 }
 
-/// One issue per language in [`Found`].
-pub(super) fn report(d: &Document, found: Found, out: &mut Vec<Issue>) {
-    for (item, word, language) in found.into_values() {
-        let page = item.and_then(|id| d.find(id).zip(d.item(id))).and_then(|(loc, it)| super::page_of(d, loc.spread, it, d.parent_xf(&loc)));
-        out.push(issue(&language, &word, item, page));
+/// One issue per language in [`Found`]: of a word in a frame whose issue `stays` keeps, if there is one.
+pub(super) fn report(d: &Document, cache: &Cache, found: Found, stays: &dyn Fn(&mut Vec<Issue>), out: &mut Vec<Issue>) {
+    for mut words in found.into_values() {
+        // One without a frame comes last.
+        words.sort_by_key(|w| (w.frame.is_none(), !w.certain));
+        let issues: Vec<Issue> =
+            words.iter().map(|w| issue(&w.language, &w.word, w.frame, w.frame.and_then(|f| super::shown_page(d, cache, f)))).collect();
+        let mut kept = issues.clone();
+        if !words.first().is_some_and(|w| w.certain && w.frame.is_some()) {
+            stays(&mut kept);
+        }
+        out.extend(kept.into_iter().next().or_else(|| issues.into_iter().next()));
     }
 }
 
@@ -669,7 +689,7 @@ mod tests {
             for run in &spans {
                 let mut found = super::Found::new();
                 let words = super::StoryText::new(&d, &story);
-                super::Paragraph::new(paragraph, &para, &props).check(&mut found, &words, &props, run.clone(), &mut |_| vec![None]);
+                super::Paragraph::new(paragraph, &para, &props).check(&mut found, true, &words, &props, run.clone(), &mut |_| vec![None]);
                 // Only a run that starts in the text can have a word.
                 if run.start >= end || paragraph.start >= end {
                     assert!(found.is_empty(), "{paragraph:?} {run:?} {found:?}");

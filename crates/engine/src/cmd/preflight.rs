@@ -357,6 +357,11 @@ fn overset_location(d: &Document, cache: &Cache, target: ItemId) -> Option<Locat
     None
 }
 
+/// The page of `item`: for one in text, that of the frame that shows it.
+fn shown_page(d: &Document, cache: &Cache, item: ItemId) -> Option<usize> {
+    overset_location(d, cache, item)?.1
+}
+
 /// Text that is in the document but not in a page-based export (PDF, PowerPoint): the overset
 /// part of a story, and a story with no frame at all. The export used to write the file and
 /// report nothing, so whole sentences left an imported document without a hint anywhere (#1465).
@@ -530,7 +535,7 @@ pub fn check_document_with(
     composed_stories(d, cache, profile, &mut text, &mut out);
     let shown = Shown::new(d, cache);
     if [Rule::Typography, Rule::Hyphenation, Rule::WhiteOverprint, Rule::MissingFonts].into_iter().any(|r| profile.on(r)) {
-        story_text(d, cache, &shown, profile, &mut text);
+        story_text(d, cache, &shown, (profile, scope), &mut text);
     }
     if profile.on(Rule::Typography) {
         out.extend(ruby_kenten_issue(text.has_ruby, text.has_kenten));
@@ -541,13 +546,17 @@ pub fn check_document_with(
     for message in std::mem::take(&mut text.unsupported_typography) {
         out.push(Issue::new(Rule::Typography, "unsupportedTypography", message, None, None));
     }
-    hyphenation::report(d, std::mem::take(&mut text.unhyphenated), &mut out);
+    let stays = |issues: &mut Vec<Issue>| {
+        scope::retain(d, cache, scope, issues);
+        pages::retain_shown_parent_items(d, cache, scope, issues);
+    };
+    hyphenation::report(d, cache, std::mem::take(&mut text.unhyphenated), &stays, &mut out);
     if profile.on(Rule::WhiteOverprint) {
         white_overprints(d, cache, text.white, &mut out);
     }
     for (face, chars, item) in text.missing_glyphs {
         let message = format!("Missing glyphs in {} {}: {}", face.family, face.style, listed_chars(&chars));
-        let page = d.find(item).zip(d.item(item)).and_then(|(loc, it)| page_of(d, loc.spread, it, d.parent_xf(&loc)));
+        let page = shown_page(d, cache, item);
         out.push(Issue::new(Rule::MissingGlyphs, "missingGlyphs", message, Some(item), page));
     }
     page_items(d, cache, document, profile, links, &mut out);
@@ -563,8 +572,7 @@ pub fn check_document_with(
         registration::check(d, cache, profile, &mut out);
     }
     settle(profile, &mut out);
-    scope::retain(d, cache, scope, &mut out);
-    pages::retain_shown_parent_items(d, cache, scope, &mut out);
+    stays(&mut out);
     out
 }
 
@@ -620,7 +628,7 @@ fn composed_stories(d: &Document, cache: &Cache, profile: &PreflightProfile, fou
 /// Paragraph and character settings of the text that shows, nested note and cell text included:
 /// its fonts, typography that is not applied, ruby and kenten, languages without hyphenation and
 /// white overprint.
-fn story_text(d: &Document, cache: &Cache, shown: &Shown, profile: &PreflightProfile, found: &mut TextFound) {
+fn story_text(d: &Document, cache: &Cache, shown: &Shown, (profile, scope): (&PreflightProfile, Scope), found: &mut TextFound) {
     super::fonts::for_each_story(d, &mut |story| {
         let Some(end) = shown.end(story) else { return };
         let ranges = story.para_ranges();
@@ -635,6 +643,7 @@ fn story_text(d: &Document, cache: &Cache, shown: &Shown, profile: &PreflightPro
             runs: story.runs().collect(),
             end,
             shown: None,
+            certain: scope == Scope::ALL && !shown.on_parent(story),
         };
         for (pi, pf) in story.paras.iter().enumerate() {
             let Some(range) = ranges.get(pi) else { continue };
@@ -662,6 +671,8 @@ struct StoryWalk<'a> {
     end: usize,
     /// The byte ranges its frames show, asked for at the first finding that names a frame.
     shown: Option<Vec<(ItemId, Range<usize>)>>,
+    /// No later step drops an issue about its frames.
+    certain: bool,
 }
 
 impl StoryWalk<'_> {
@@ -706,7 +717,7 @@ impl StoryWalk<'_> {
                     let shown = shown.get_or_insert_with(|| texts.frames(d, cache, story));
                     white_overprint::frames_showing(story, shown, at)
                 };
-                p.check(&mut found.unhyphenated, &self.text, &props, at.clone(), &mut frames);
+                p.check(&mut found.unhyphenated, self.certain, &self.text, &props, at.clone(), &mut frames);
             }
             let white = if self.profile.on(Rule::WhiteOverprint) { white_overprint::adornments(d, &props) } else { Vec::new() };
             if !white.is_empty() {

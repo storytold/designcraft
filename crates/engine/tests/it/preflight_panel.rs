@@ -905,3 +905,18 @@ fn a_report_of_an_oddly_named_document_is_whole() {
     }
     assert!(s.execute("preflight.report", &json!({"path": 5})).is_err());
 }
+
+#[test]
+fn parent_text_that_fits_on_no_page_is_not_examined() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"pages": 1, "facingPages": false}));
+    let filler = "filler ".repeat(200);
+    let text = format!("{filler}word");
+    let parent = json!({"kind": "parent", "index": 0});
+    let frame = run(&mut s, "frame.create", json!({"spread": parent, "rect": [72, 72, 192, 90], "content": "text", "text": text}));
+    select_text(&mut s, &frame["story"], filler.len(), text.len());
+    run(&mut s, "type.char", json!({"attrs": {"kenten": true, "kentenFill": "[Paper]", "kentenOverprintFill": "on"}}));
+    let r = run(&mut s, "preflight.run", json!({}));
+    assert_eq!(of_kind(&r, "overset").len(), 1, "{r}");
+    assert_eq!(of_kind(&r, "whiteOverprint").len(), 0, "no page shows the word: {r}");
+}

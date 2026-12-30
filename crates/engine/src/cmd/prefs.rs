@@ -79,11 +79,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 if !one_of("findMissingLinks", &["auto", "ask", "off"]) {
                     return Err(bad("prefs.set", "findMissingLinks must be auto, ask or off"));
                 }
-                // `documentDefaults` is absent from the serialized prefs while empty, and its
-                // `null`s remove keys, so `merge` doesn't take it.
                 if let Some(given) = p.get("preflight") {
                     super::preflight::row_limit_param("prefs.set", given)?;
                 }
+                // `documentDefaults` is absent from the serialized prefs while empty, and its
+                // `null`s remove keys, so `merge` doesn't take it.
                 let mut p = p.clone();
                 let given = p.as_object_mut().and_then(|o| o.remove("documentDefaults"));
                 let cur = serde_json::to_value(&s.prefs).map_err(|e| bad("prefs.set", e.to_string()))?;

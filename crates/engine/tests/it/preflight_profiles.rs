@@ -848,3 +848,37 @@ fn a_grouped_object_whose_stroke_reaches_the_page_is_in_scope() {
     run(&mut s, "object.group", json!({"ids": ids}));
     assert_eq!(count(&mut s, json!({"pasteboard": false}), "thinStroke"), 2, "grouped");
 }
+
+#[test]
+fn an_unused_parent_does_not_hide_the_hyphenation_warning_of_a_page() {
+    let mut s = new(json!({"pages": 1, "facingPages": false}));
+    run(&mut s, "layout.parents.new", json!({}));
+    let text = "donaudampfschiff und ein";
+    let mut german = |spread: Value| {
+        let frame = run(&mut s, "frame.create", json!({"spread": spread, "rect": [72, 72, 400, 400], "content": "text", "text": text}));
+        run(&mut s, "text.select", json!({"story": frame["story"], "anchor": 0, "focus": text.len()}));
+        run(&mut s, "type.char", json!({"attrs": {"language": "German"}}));
+        run(&mut s, "type.para", json!({"hyphenate": true}));
+        frame["id"].clone()
+    };
+    let on_page = german(json!(0));
+    german(json!({"kind": "parent", "index": 1}));
+    let found: Vec<Value> = issues(&mut s, json!({})).into_iter().filter(|i| i["kind"] == "hyphenationUnavailable").collect();
+    assert!(found.len() == 1 && found[0]["item"] == on_page, "{found:?}");
+}
+
+#[test]
+fn an_issue_in_an_anchored_frame_has_the_page_of_the_frame_that_shows_it() {
+    let mut s = new(json!({"pages": 2, "facingPages": false}));
+    profile(&mut s, "Rule", &json!({"text": {"crossReferences": {"on": true}}}));
+    let mut frame = |rect: Value| run(&mut s, "frame.create", json!({"spread": 1, "rect": rect, "content": "text", "text": "Body text"}));
+    let host = frame(json!([72, 72, 400, 400]));
+    let held = frame(json!([72, 500, 172, 560]));
+    edit(&mut s, |d| {
+        let gone = CrossRef { target: 0, format: String::new(), text: Some("x".into()), page: None };
+        d.story_mut(StoryId(held["story"].as_u64().unwrap())).unwrap().insert_xref(0, gone);
+    });
+    run(&mut s, "anchored.insert", json!({"ids": [held["id"]], "story": host["story"], "pos": 4}));
+    let found = issues(&mut s, json!({"profile": "Rule"}));
+    assert!(found.len() == 1 && found[0]["item"] == held["id"] && found[0]["page"] == 1, "{found:?}");
+}
