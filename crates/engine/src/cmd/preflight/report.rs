@@ -269,7 +269,7 @@ impl Report {
                 }
             }
         }
-        line(Style::Note, "This report lists preflight errors only. Use Package for a full inventory of fonts, links and inks.".into());
+        line(Style::Note, "This report lists preflight issues only. Use Package for a full list of fonts and links.".into());
         out
     }
 
