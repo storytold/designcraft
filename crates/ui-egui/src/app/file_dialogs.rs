@@ -140,7 +140,7 @@ impl DesignApp {
                 dialog = dialog.directory(directory);
             }
             for filter in open_filters(purpose) {
-                dialog = dialog.filter(filter.name, filter.extensions);
+                dialog = dialog.filter(crate::i18n::tr(&self.ui.language, filter.name), filter.extensions);
             }
             self.ask_file(dialog, bound, Step::Open(Box::new(then)));
             Ok(Value::Null)
@@ -169,7 +169,7 @@ impl DesignApp {
                 dialog = dialog.directory(directory);
             }
             for filter in open_filters(purpose) {
-                dialog = dialog.filter(filter.name, filter.extensions);
+                dialog = dialog.filter(crate::i18n::tr(&self.ui.language, filter.name), filter.extensions);
             }
             self.ask_file(dialog, bound, Step::OpenMany(Box::new(then)));
             Ok(Value::Null)
@@ -791,6 +791,7 @@ fn folder_of(path: &str) -> Option<std::path::PathBuf> {
 /// One file-type row in an open dialog.
 #[cfg(not(target_arch = "wasm32"))]
 struct OpenFilter {
+    /// Shown in the interface language: an `i18n` key.
     name: &'static str,
     extensions: &'static [&'static str],
 }
@@ -1045,6 +1046,29 @@ mod tests {
             }
             assert!(shown.replace(false), "with the window gone, the save dialog shows (then: {next:?})");
         }
+    }
+
+    /// The names of the file types reach the system dialog in the interface language.
+    #[test]
+    fn an_open_dialog_names_its_file_types_in_the_interface_language() {
+        let names = |lang: &str| {
+            let mut app = crate::DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+            app.ui.language = lang.to_owned();
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (saw, mut cancel) = (seen.clone(), answer_with(None));
+            app.answer_dialogs(move |request| {
+                if let craft_dialogs::Request::File(dialog) = request {
+                    saw.borrow_mut().extend(dialog.filters.iter().map(|filter| filter.name.clone()));
+                }
+                cancel(request)
+            });
+            app.ask_open("book", super::Bound::App, |_, _| Ok(serde_json::Value::Null)).unwrap();
+            app.settle_dialogs();
+            seen.take()
+        };
+        assert_eq!(names("en"), ["Book"]);
+        assert_eq!(names("ja"), [crate::i18n::tr("ja", "Book")]);
+        assert_ne!(names("ja"), names("en"));
     }
 
     #[test]
