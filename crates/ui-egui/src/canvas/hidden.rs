@@ -568,7 +568,7 @@ fn page_at(doc: &Document, spread: SpreadRef, r: DRect) -> Option<usize> {
 
 /// What the action the alert stopped was going to show.
 pub(super) enum Goal {
-    Page,
+    Page { select: bool },
     /// A rectangle on the page's spread.
     Rect(DRect),
     FitSelection,
@@ -711,7 +711,7 @@ fn go_on(app: &mut DesignApp, alert: &Alert, how: Reveal) -> bool {
     });
     let Some((page, spread, x)) = place else { return false };
     match alert.goal {
-        Goal::Page => show_page(app, page),
+        Goal::Page { select } => super::view::show_page_with_selection(app, page, select),
         Goal::Rect(r) => go_to_spread_rect(app, spread, r + DVec2::new(x - alert.x, 0.0)),
         Goal::FitSelection => {
             if let Some(rect) = app.canvas_rect {

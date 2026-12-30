@@ -26,6 +26,14 @@ use self::thumbs::{ThumbOf, thumb};
 use self::thumbs::{inline, worker};
 use crate::DesignApp;
 
+/// Select just the page an explicit jump reached, not its whole spread. Keep this selection
+/// when the viewport subsequently scrolls, just as for a page selected in the panel.
+pub(crate) fn select_jump_page(app: &mut DesignApp, abs: usize) {
+    let Some(id) = app.session.active().and_then(|st| st.doc.page(abs)).map(|page| page.id) else { return };
+    select_parent(app, None);
+    selection::select_pages(app, vec![id]);
+}
+
 /// Thumbnail sizes of the Pages panel (Panel Options › Size), InDesign's six.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

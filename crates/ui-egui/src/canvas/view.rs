@@ -458,11 +458,17 @@ pub fn page_box_go(app: &mut DesignApp, b: &PageBox, i: usize) {
 
 /// [`go_to_page`], leaving the parents first if they are shown.
 pub fn show_page(app: &mut DesignApp, abs: usize) {
-    hidden::action(app, "", |app| show_page_in_action(app, abs));
+    show_page_with_selection(app, abs, true);
 }
 
-fn show_page_in_action(app: &mut DesignApp, abs: usize) {
-    if hidden::stops(app, abs, Goal::Page) {
+// The hidden-spread alert must resume with the same selection semantics: a panel spread
+// label may already have picked all its pages, whereas an explicit page jump picks one.
+pub(super) fn show_page_with_selection(app: &mut DesignApp, abs: usize, select: bool) {
+    hidden::action(app, "", |app| show_page_in_action(app, abs, select));
+}
+
+fn show_page_in_action(app: &mut DesignApp, abs: usize, select: bool) {
+    if hidden::stops(app, abs, Goal::Page { select }) {
         return;
     }
     if app.session.active().is_some_and(|st| st.editing_parents) {
@@ -474,6 +480,9 @@ fn show_page_in_action(app: &mut DesignApp, abs: usize) {
         }
     }
     go_to_page(app, abs);
+    if select {
+        crate::panels::pages::select_jump_page(app, abs);
+    }
 }
 
 /// Show parent `id` for editing, fitted in the view, its first page the target. Its label.
@@ -587,7 +596,7 @@ pub fn step_page(app: &mut DesignApp, step: PageStep) -> Option<String> {
         }
         return Some(crate::i18n::tr(&app.ui.language, "Parent {label}").replace("{label}", &label));
     }
-    go_to_page(app, to);
+    show_page(app, to);
     let text = crate::i18n::tr(&app.ui.language, "Page {label} of {count}").replace("{count}", &count.to_string());
     Some(text.replace("{label}", &app.session.page_label(to)))
 }
@@ -598,7 +607,7 @@ pub fn step_page(app: &mut DesignApp, step: PageStep) -> Option<String> {
 /// This and the other jumps are actions of their own ([`hidden::action`]) unless they are part of one.
 pub fn go_to_page(app: &mut DesignApp, abs: usize) {
     hidden::action(app, "", |app| {
-        if hidden::stops(app, abs, Goal::Page) {
+        if hidden::stops(app, abs, Goal::Page { select: false }) {
             return;
         }
         note_jump(app, false);
