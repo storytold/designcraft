@@ -144,8 +144,7 @@ fn translating_group_changes_warning_page_without_changing_resolution() {
     let (mut s, id) = facing_raster();
     // A nonidentity frame transform also detects applying the frame transform twice.
     transform(&mut s, id, Affine::translate((-240.0, 0.0)), Affine::IDENTITY);
-    // Beside the page now.
-    warning_on_page(&mut s, id, json!({"minPpi": 301, "pasteboard": true}), 300, 301, 1);
+    warning_on_page(&mut s, id, json!({"minPpi": 301}), 300, 301, 1);
     group(&mut s, id, Affine::translate((880.0, 0.0)));
     // Translation moves the center to x=712, but does not change either image axis.
     assert!(resolutions(&mut s, json!({})).is_empty());
