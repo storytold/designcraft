@@ -9,7 +9,9 @@ impl Table {
     /// grid or is inverted; an end past the grid is clipped.
     ///
     /// Header rows lead and footer rows close this table, so the range's header and footer rows
-    /// lead and close the cut-out too; a range of those alone gives a table without a body row.
+    /// lead and close the cut-out too. A range of those alone gives a table without a body row;
+    /// pasted as a table of its own, its rows become body rows
+    /// ([`crate::CopiedTables::CutOut`]).
     /// The range's header columns are the cut-out's header columns, less one when it holds no
     /// other column. Every merge overlapping the grown range lies inside it, so the cloned spans
     /// stay inside the cut-out's grid.

@@ -58,19 +58,20 @@ impl<'a> TableLanding<'a> {
 
     /// Moves the copied tables, in `slice` (its own tables as `top` says) and in the stories
     /// `stories` of `d` made for the copy, to the styles here. `adopted` is what the copy's text
-    /// and objects brought. Returns `src`'s styles with their swatches named as here, for a caller
+    /// and objects brought; the hidden swatches that came under new names for the styles that came
+    /// along are added to it. Returns `src`'s styles with their swatches named as here, for a caller
     /// that settles copied cells itself.
     pub(crate) fn settle(
         self,
         d: &mut Document,
-        mut adopted: AdoptedStyles,
+        adopted: &mut AdoptedStyles,
         slice: Option<(&mut Story, CopiedTables)>,
         stories: impl IntoIterator<Item = StoryId>,
     ) -> Arc<Styles> {
         // The styles that came along name the copied hidden swatches under the names those took
         // here, those the cells override included.
         if let Some(before) = &self.before {
-            d.adopt_swatches_of_styles_since(self.src, before, &mut adopted);
+            d.adopt_swatches_of_styles_since(self.src, before, adopted);
         }
         let from = adopted.source_styles(&self.src.styles);
         let here = Arc::clone(&d.styles);

@@ -200,6 +200,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Gradient", "Gradient"),
     ("Transparency", "Transparens"),
     ("Effects", "Effekter"),
+    ("Clear Effects", "Rensa effekter"),
     ("Links", "Länkar"),
     ("Notes", "Anteckningar"),
     ("Conditions", "Villkor"),
@@ -1288,6 +1289,10 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Close Library", "Stäng bibliotek"),
     ("Collect", "Samla"),
     ("Color Settings…", "Färginställningar…"),
+    ("Assign Profiles…", "Tilldela profiler…"),
+    ("Assign Profiles", "Tilldela profiler"),
+    ("Image Color Settings…", "Bildens färginställningar…"),
+    ("Image Color Settings", "Bildens färginställningar"),
     ("Community & Project Links", "Länkar till gemenskap och projekt"),
     ("Container", "Behållare"),
     ("Content", "Innehåll"),
@@ -1329,6 +1334,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Document Endnote Options…", "Alternativ för dokumentets slutnoter…"),
     ("Document Preferences", "Inställningar för dokument"),
     ("Document Presets", "Dokumentförinställningar"),
+    ("Define…", "Definiera…"),
     ("Document…", "Dokument…"),
     ("Edit Parents", "Redigera mallsidor"),
     ("Edit Story", "Redigera text"),
@@ -3193,6 +3199,11 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Paste Before", "Klistra in före"),
     ("Paste After", "Klistra in efter"),
     ("Sort…", "Sortera…"),
+    ("New Element", "Nytt element"),
+    ("Move Element", "Flytta element"),
+    ("Delete Element", "Radera element"),
+    ("Set Attribute", "Ange attribut"),
+    ("Add Untagged Items", "Lägg till otaggade objekt"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[

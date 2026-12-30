@@ -16,6 +16,7 @@ use std::{hash::Hash, hash::Hasher};
 use designcraft_compose::Cache;
 use designcraft_doc::{AssetId, Document, Fingerprint};
 use designcraft_engine::cmd::LinkListChecks;
+use designcraft_engine::file_access::{AutomationRoots, confine};
 use serde_json::Value;
 
 // A document edit is checked at once. External changes (a file restored or edited elsewhere) are
@@ -38,20 +39,37 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 // Documents whose statuses are kept: going back to one shows them at once.
 const MAX_DOCUMENTS: usize = 8;
 
-/// A document as a check sees it: which one, which state of it, and where it is saved (relative
-/// links resolve against that).
+/// A document as a check sees it: which one, which state of it, where it is saved (relative
+/// links resolve against that), and the automation roots the check runs in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Key {
     pub(crate) uid: u64,
     document: usize,
     path: u64,
+    /// The address of the roots; 0: none given.
+    roots: usize,
 }
 
 impl Key {
     pub(crate) fn new(uid: u64, document: &Arc<Document>, path: Option<&str>) -> Self {
         let mut path_hash = std::collections::hash_map::DefaultHasher::new();
         path.hash(&mut path_hash);
-        Self { uid, document: Arc::as_ptr(document) as usize, path: path_hash.finish() }
+        Self { uid, document: Arc::as_ptr(document) as usize, path: path_hash.finish(), roots: 0 }
+    }
+
+    /// The same document checked inside `roots`.
+    pub(crate) fn within(self, roots: Option<&Arc<AutomationRoots>>) -> Self {
+        Self { roots: roots.map_or(0, |roots| Arc::as_ptr(roots) as usize), ..self }
+    }
+
+    /// Whether both name the same state of the same document, whatever roots they are for.
+    fn same_document(self, other: Self) -> bool {
+        Self { roots: other.roots, ..self } == other
+    }
+
+    /// What the latest check is kept under: a document has one for each roots it is checked in.
+    fn slot(self) -> (u64, usize) {
+        (self.uid, self.roots)
     }
 }
 
@@ -78,6 +96,8 @@ pub(crate) struct Rows {
 struct Job {
     token: u64,
     snapshot: Snapshot,
+    /// The automation roots the check runs in, as its key names them.
+    roots: Option<Arc<AutomationRoots>>,
     /// Set by the UI thread to end the check before its next file.
     stop: Arc<AtomicBool>,
 }
@@ -88,6 +108,8 @@ struct Done {
     /// Keeps the checked document's allocation, so no later document can reuse the address in
     /// `key` and pass for it once this one is dropped.
     pin: Weak<Document>,
+    /// Keeps the address of the roots in `key` too.
+    roots: Option<Arc<AutomationRoots>>,
     /// The checked rows; `None` when the check was stopped.
     rows: Option<Vec<Value>>,
     verified: Vec<(AssetId, Fingerprint)>,
@@ -106,7 +128,8 @@ enum Poll {
 type Runner = Box<dyn FnMut(&Snapshot, &mut LinkListChecks, &AtomicBool) -> Option<Vec<Value>> + Send>;
 
 /// What the checks remember (files already compared), handed from job to job and from a replaced
-/// worker to the next. Locked only between jobs, never while a file is asked for.
+/// worker to the next. A job with automation roots of its own neither takes nor adds any. Locked
+/// only between jobs, never while a file is asked for.
 type Pool = Arc<Mutex<LinkListChecks>>;
 
 /// Counts a worker thread as alive until it ends, however it ends. Its end frees a slot below
@@ -149,16 +172,21 @@ impl Worker {
             .name("designcraft-links".into())
             .spawn(move || {
                 let _alive = alive;
-                while let Ok(Job { token, snapshot, stop }) = jobs.recv() {
+                while let Ok(Job { token, snapshot, roots, stop }) = jobs.recv() {
                     let (key, pin, started) = (snapshot.key, Arc::downgrade(&snapshot.doc), Instant::now());
-                    let mut checks = std::mem::take(&mut *pool.lock().unwrap_or_else(PoisonError::into_inner));
-                    let rows = run(&snapshot, &mut checks, &stop);
+                    let mut checks = match roots {
+                        Some(_) => LinkListChecks::default(),
+                        None => std::mem::take(&mut *pool.lock().unwrap_or_else(PoisonError::into_inner)),
+                    };
+                    let rows = confine(roots.as_ref(), || run(&snapshot, &mut checks, &stop));
                     let verified = checks.take_verified();
-                    pool.lock().unwrap_or_else(PoisonError::into_inner).absorb(checks);
+                    if roots.is_none() {
+                        pool.lock().unwrap_or_else(PoisonError::into_inner).absorb(checks);
+                    }
                     // Before the result is sent: whoever receives it finds the document no longer
                     // held here (an edited document isn't kept alive by its check).
                     drop(snapshot);
-                    let done = Done { token, key, pin, rows, verified, took: started.elapsed(), finished: Instant::now() };
+                    let done = Done { token, key, pin, roots, rows, verified, took: started.elapsed(), finished: Instant::now() };
                     if done_tx.send(done).is_err() {
                         break;
                     }
@@ -214,8 +242,9 @@ fn with_statuses(document: &[Value], checked: Option<&[Value]>) -> Vec<Value> {
 /// The latest check of a document.
 struct Checked {
     key: Key,
-    /// As in [`Done`]: `key` names this document only while its allocation is kept.
+    /// As in [`Done`]: `key` names this document and these roots only while they are kept.
     _pin: Weak<Document>,
+    _roots: Option<Arc<AutomationRoots>>,
     rows: Vec<Value>,
     finished: Instant,
     /// When its files are asked again.
@@ -226,6 +255,7 @@ struct Checked {
 struct Structure {
     key: Key,
     _pin: Weak<Document>,
+    _roots: Option<Arc<AutomationRoots>>,
     rows: Vec<Value>,
 }
 
@@ -254,8 +284,8 @@ pub(crate) struct State {
     retry_at: Option<Instant>,
     next_token: u64,
     in_flight: Option<InFlight>,
-    /// The latest check of each document shown lately, by uid.
-    checked: HashMap<u64, Checked>,
+    /// The latest checks of the documents shown lately, by [`Key::slot`].
+    checked: HashMap<(u64, usize), Checked>,
     structure: Option<Structure>,
     /// `structure` with the statuses of the check that ended at the given time (none: `None`):
     /// what the panel draws.
@@ -273,6 +303,13 @@ pub(crate) struct State {
 
 impl State {
     pub(crate) fn rows(&mut self, ctx: &egui::Context, snapshot: Snapshot) -> Rows {
+        self.rows_within(ctx, snapshot, None)
+    }
+
+    /// [`Self::rows`], with the files asked inside `roots`: the statuses are those a check in the
+    /// same roots found.
+    pub(crate) fn rows_within(&mut self, ctx: &egui::Context, mut snapshot: Snapshot, roots: Option<&Arc<AutomationRoots>>) -> Rows {
+        snapshot.key = snapshot.key.within(roots);
         let key = snapshot.key;
         let mut verified = Vec::new();
         match self.worker.as_ref().map(Worker::poll) {
@@ -284,12 +321,13 @@ impl State {
                 // statuses are shown while the next check runs. What it read vouches only for
                 // the bytes it compared, so that is passed on for this very state alone.
                 if let Some(rows) = done.rows {
-                    if done.key == key {
+                    if done.key.same_document(key) {
                         verified = done.verified;
                     }
                     self.keep(Checked {
                         key: done.key,
                         _pin: done.pin,
+                        _roots: done.roots,
                         rows,
                         finished: done.finished,
                         due: done.finished + refresh_after(done.took),
@@ -333,11 +371,15 @@ impl State {
 
         self.note_focus(ctx.viewport_id(), ctx.input(|i| i.viewport().focused).unwrap_or(true));
 
-        let due = self.refresh_pending || self.checked.get(&key.uid).is_none_or(|checked| checked.key != key || Instant::now() >= checked.due);
+        let due = self.refresh_pending || self.checked.get(&key.slot()).is_none_or(|checked| checked.key != key || Instant::now() >= checked.due);
         if due && self.in_flight.is_none() && self.retry_at.is_none() {
             self.next_token = self.next_token.wrapping_add(1);
             let (token, stop) = (self.next_token, Arc::new(AtomicBool::new(false)));
-            if self.worker.as_ref().is_some_and(|worker| worker.submit(Job { token, snapshot: snapshot.clone(), stop: Arc::clone(&stop) })) {
+            if self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.submit(Job { token, snapshot: snapshot.clone(), roots: roots.cloned(), stop: Arc::clone(&stop) }))
+            {
                 self.in_flight = Some(InFlight { token, key, stop, stopping: None });
                 self.refresh_pending = false;
             } else {
@@ -346,12 +388,12 @@ impl State {
             }
         }
 
-        let values = self.shown(&snapshot);
+        let values = self.shown(&snapshot, roots);
         if let Some(at) = self.retry_at {
             // Nothing else wakes the panel for the next try.
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
         } else if self.in_flight.is_none()
-            && let Some(checked) = self.checked.get(&key.uid).filter(|checked| checked.key == key)
+            && let Some(checked) = self.checked.get(&key.slot()).filter(|checked| checked.key == key)
         {
             ctx.request_repaint_after(checked.due.saturating_duration_since(Instant::now()));
         }
@@ -387,14 +429,14 @@ impl State {
     }
 
     /// The rows to draw: built again only when the document or its latest check changes.
-    fn shown(&mut self, snapshot: &Snapshot) -> Arc<Vec<Value>> {
+    fn shown(&mut self, snapshot: &Snapshot, roots: Option<&Arc<AutomationRoots>>) -> Arc<Vec<Value>> {
         let key = snapshot.key;
         if self.structure.as_ref().is_none_or(|structure| structure.key != key) {
             let rows = self.preview(snapshot);
-            self.structure = Some(Structure { key, _pin: Arc::downgrade(&snapshot.doc), rows });
+            self.structure = Some(Structure { key, _pin: Arc::downgrade(&snapshot.doc), _roots: roots.cloned(), rows });
             self.shown = None;
         }
-        let checked = self.checked.get(&key.uid);
+        let checked = self.checked.get(&key.slot());
         let checked_at = checked.map(|checked| checked.finished);
         if let Some((at, rows)) = &self.shown
             && *at == checked_at
@@ -407,10 +449,17 @@ impl State {
         rows
     }
 
+    /// The rows [`Self::rows`] or [`Self::rows_within`] last returned, when they were for the
+    /// document state and roots of `key`; asks no file.
+    pub(crate) fn shown_rows(&self, key: Key) -> Option<Arc<Vec<Value>>> {
+        self.structure.as_ref().filter(|structure| structure.key == key)?;
+        self.shown.as_ref().map(|(_, rows)| Arc::clone(rows))
+    }
+
     fn keep(&mut self, checked: Checked) {
-        self.checked.insert(checked.key.uid, checked);
+        self.checked.insert(checked.key.slot(), checked);
         if self.checked.len() > MAX_DOCUMENTS
-            && let Some(oldest) = self.checked.iter().min_by_key(|(_, checked)| checked.finished).map(|(uid, _)| *uid)
+            && let Some(oldest) = self.checked.iter().min_by_key(|(_, checked)| checked.finished).map(|(slot, _)| *slot)
         {
             self.checked.remove(&oldest);
         }
@@ -433,7 +482,7 @@ mod tests {
     }
 
     fn key(uid: u64, document: usize) -> Key {
-        Key { uid, document, path: 0 }
+        Key { uid, document, path: 0, roots: 0 }
     }
 
     fn row(asset: u64, status: &str) -> Value {
@@ -511,7 +560,7 @@ mod tests {
     }
 
     fn done(token: u64, key: Key, rows: Vec<Value>) -> Done {
-        Done { token, key, pin: Weak::new(), rows: Some(rows), verified: Vec::new(), took: Duration::ZERO, finished: Instant::now() }
+        Done { token, key, pin: Weak::new(), roots: None, rows: Some(rows), verified: Vec::new(), took: Duration::ZERO, finished: Instant::now() }
     }
 
     #[test]
@@ -613,7 +662,7 @@ mod tests {
         let rows = state.rows(&ctx, snapshot(key(1, 1)));
 
         assert_eq!(statuses(&rows), ["ok"]);
-        let checked = &state.checked[&1];
+        let checked = &state.checked[&key(1, 1).slot()];
         assert_eq!((checked.finished, checked.due), (finished, finished + took));
     }
 
@@ -691,7 +740,7 @@ mod tests {
         state.rows(&ctx, snapshot(key(1, 1)));
         assert!(!state.checking(), "a check just made is current");
 
-        state.checked.get_mut(&1).unwrap().due = Instant::now();
+        state.checked.get_mut(&key(1, 1).slot()).unwrap().due = Instant::now();
         state.rows(&ctx, snapshot(key(1, 1)));
 
         assert!(state.checking(), "an external change shows within the interval");
@@ -895,7 +944,7 @@ mod tests {
             settle(&mut state, &ctx, key(uid, 1));
         }
         assert_eq!(state.checked.len(), MAX_DOCUMENTS);
-        assert!(!state.checked.contains_key(&1), "the document checked longest ago goes first");
+        assert!(!state.checked.contains_key(&(1, 0)), "the document checked longest ago goes first");
     }
 
     #[test]
@@ -975,6 +1024,48 @@ mod tests {
     }
 
     #[test]
+    fn a_check_inside_roots_has_rows_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (inside, outside) = (dir.path().join("in"), dir.path().join("outside"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let mut session = designcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        for (path, grey, x) in [(inside.join("a.png"), 200, 50), (outside.join("b.png"), 40, 150)] {
+            let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![grey; 16] }.to_png();
+            std::fs::write(&path, crate::tests::past_auto_embed(&png)).unwrap();
+            // At a place of its own: without one it would fill the frame just placed.
+            session.execute("file.place", &json!({"path": path.to_string_lossy(), "x": x, "y": 50})).unwrap();
+        }
+        let doc = Arc::clone(&session.doc().unwrap().doc);
+        let snapshot = Snapshot { key: Key::new(1, &doc, None), doc, cache: Arc::clone(&session.cache), document: None };
+        let roots = AutomationRoots::new(&[&inside], &[]).unwrap();
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        let mut check = |roots: Option<&Arc<AutomationRoots>>| {
+            let mut found = Vec::new();
+            for _ in 0..1000 {
+                let rows = state.rows_within(&ctx, snapshot.clone(), roots);
+                found =
+                    rows.values.iter().map(|row| (row["name"].as_str().unwrap().to_string(), row["status"].as_str().unwrap().to_string())).collect();
+                if found.iter().all(|(_, status)| status != "checking") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            found.sort();
+            found
+        };
+        let row = |name: &str, status: &str| (name.to_string(), status.to_string());
+
+        // One after the other: neither takes what the other found.
+        for _ in 0..2 {
+            assert_eq!(check(None), [row("a.png", "ok"), row("b.png", "ok")]);
+            assert_eq!(check(roots.as_ref()), [row("a.png", "ok"), row("b.png", "missing")]);
+        }
+    }
+
+    #[test]
     fn a_check_keeps_its_documents_address_from_being_reused() {
         let ctx = egui::Context::default();
         let (mut state, _) = state(|_| Vec::new(), |_, _| Some(Vec::new()));
@@ -998,7 +1089,7 @@ mod tests {
         // A weak reference keeps the allocation, so no later document can be given the address
         // in `key` while this check is kept. The worker let go of the document before it
         // answered, so nothing else holds it.
-        let pin = state.checked.get(&1).map(|checked| &checked._pin);
+        let pin = state.checked.get(&(1, 0)).map(|checked| &checked._pin);
         assert!(pin.is_some_and(|pin| pin.as_ptr() == address && pin.strong_count() == 0), "the check doesn't hold its document's allocation");
     }
 

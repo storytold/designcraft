@@ -103,6 +103,14 @@ pub(super) fn has_header_columns(s: &Session) -> std::result::Result<(), String>
 }
 
 /// Table › Go to Row…: select row `row` (from 1) of the header, body or footer rows.
+/// Whether `r` (a nested table's own coordinates, placed by `place`) shows inside `clip`, the part
+/// of the frame its container cells show (none: all of it).
+pub(super) fn shown_in_clip(place: designcraft_geom::Affine, clip: Option<designcraft_geom::Rect>, r: designcraft_geom::Rect) -> bool {
+    let r = place.transform_rect_bbox(r);
+    let v = clip.map_or(r, |k| k.intersect(r));
+    v.width() > 0.0 && v.height() > 0.0
+}
+
 pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.goToRow";
     // Only the table comes from `p`: `row` here counts within a section, not from the table's top.
@@ -137,28 +145,36 @@ pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
     let cs = s.cache.get(&st.doc, g.story, None);
     // The part of the table that shows the row, its frame, and the cells that cover the row there.
     // A nested table's fragment and cells are in its container cell's coordinates, turned with
-    // turned cell text; `place` maps them into the frame's inner space.
+    // turned cell text; `place` maps them into the frame's inner space, and `clip` is the part of
+    // the frame its containers show. A cell its containers hide entirely is left out.
     let placed = cs.frames.iter().find_map(|ft| {
-        super::compose::placed_table_frags(ft, g.table).into_iter().find_map(|(t, place, _)| {
-            let covering: Vec<designcraft_geom::Rect> =
-                t.cells.iter().filter(|c| !c.repeated && cells.contains(&(c.row, c.col))).map(|c| c.rect).collect();
-            (!covering.is_empty()).then_some((ft.frame, t, place, covering))
+        super::compose::placed_table_frags(ft, g.table).into_iter().find_map(|(t, place, clip)| {
+            let covering: Vec<designcraft_geom::Rect> = t
+                .cells
+                .iter()
+                .filter(|c| !c.repeated && cells.contains(&(c.row, c.col)) && shown_in_clip(place, clip, c.rect))
+                .map(|c| c.rect)
+                .collect();
+            (!covering.is_empty()).then_some((ft.frame, t, place, clip, covering))
         })
     });
-    let frame = placed.as_ref().map(|(f, _, _, _)| *f);
+    let frame = placed.as_ref().map(|(f, ..)| *f);
     let on_spread = frame.and_then(|f| frame_on_spread(&st.doc, &s.cache, g.story, f));
     // The document page under the row's first cell: a frame can span two pages of a spread.
-    let page = placed.as_ref().zip(on_spread).and_then(|((_, _, place, covering), (spread, xf))| {
+    let page = placed.as_ref().zip(on_spread).and_then(|((_, _, place, clip, covering), (spread, xf))| {
         let designcraft_doc::SpreadRef::Doc(si) = spread else { return None };
-        let at = xf * *place * covering.first()?.center();
+        // The visible part of the first cell.
+        let first = place.transform_rect_bbox(*covering.first()?);
+        let at = xf * clip.map_or(first, |k| k.intersect(first)).center();
         Some(st.doc.first_page_of_spread(si) + st.doc.spreads.get(si)?.page_at_x(at.x).unwrap_or(0) + 1)
     });
     // The row on its spread: across, the cells that cover it; from top to bottom, the row alone, also
     // inside cells merged across several rows.
-    let bounds = placed.as_ref().zip(on_spread).and_then(|((_, t, place, covering), (_, xf))| {
+    let bounds = placed.as_ref().zip(on_spread).and_then(|((_, t, place, clip, covering), (_, xf))| {
         let across = covering.iter().copied().reduce(|a, b| a.union(b))?;
         let &(_, top, bottom) = t.rows.iter().find(|r| r.0 == index)?;
-        Some((xf * *place).transform_rect_bbox(designcraft_geom::Rect::new(across.x0, top, across.x1, bottom)))
+        let row = place.transform_rect_bbox(designcraft_geom::Rect::new(across.x0, top, across.x1, bottom));
+        Some(xf.transform_rect_bbox(clip.map_or(row, |k| k.intersect(row))))
     });
     let spread = on_spread.map(|(si, _)| si);
     // The caret is shown in the frame that shows the row, and in no frame when the row is overset.

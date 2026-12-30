@@ -64,14 +64,15 @@ pub fn open(app: &mut DesignApp) -> Result<(), String> {
             json!({"name": l["name"].as_str().unwrap_or(""), "page": page, "status": l["status"].as_str().unwrap_or("ok")})
         })
         .collect();
-    // Spot inks print on their own plates unless the Ink Manager makes them process.
+    // Spot inks, of swatches and of placed graphics (`other`), print on their own plates unless
+    // the Ink Manager makes them process.
     let inks = app.session.execute("ink.list", &json!({})).unwrap_or_default();
     let all_process = inks["allToProcess"].as_bool().unwrap_or(false);
     let spot: Vec<Value> = inks["inks"]
         .as_array()
         .map(|a| {
             a.iter()
-                .filter(|i| !all_process && !i["process"].as_bool().unwrap_or(false))
+                .filter(|i| !all_process && i["kind"] != "process" && !i["process"].as_bool().unwrap_or(false))
                 .filter_map(|i| i["name"].as_str())
                 .map(|n| json!(n))
                 .collect()

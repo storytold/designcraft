@@ -522,7 +522,12 @@ mod tests {
         s.execute("style.character.create", &json!({"name": "Music"})).unwrap();
         let marks = json!({"marks": [{"text": "\u{266B}", "charStyle": "Music"}]});
         s.execute("footnote.options", &json!({"customMarks": marks})).unwrap();
-        s.execute("style.character.delete", &json!({"name": "Music", "replaceWith": designcraft_doc::NO_CHAR_STYLE})).unwrap();
+        // A delete points the marks at the replacement; a file can still name a style it lacks.
+        s.edit(|d, _| {
+            d.styles_mut().character.retain(|c| c.name != "Music");
+            Ok(())
+        })
+        .unwrap();
         s.execute("footnote.options", &json!({"startAt": 5})).unwrap();
         s.execute("footnote.options", &json!({"customMarks": marks, "prefix": "("})).unwrap();
         let o = s.doc().unwrap().doc.footnote_options.clone();

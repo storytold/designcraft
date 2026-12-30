@@ -84,8 +84,7 @@ pub struct RunningIndex {
 }
 
 fn clean(s: &str) -> String {
-    let t: String =
-        s.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
+    let t: String = designcraft_doc::without_markers(s).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
     t.trim().to_string()
 }
 
@@ -95,7 +94,7 @@ pub(crate) fn place(doc: &Document, cs: &ComposedStory, pos: usize) -> Option<(u
     let ft = cs.frames.get(fi)?;
     let loc = doc.find(ft.frame)?;
     let SpreadRef::Doc(si) = loc.spread else { return None };
-    let b = doc.item(ft.frame)?.bounds();
+    let b = doc.item_at(&loc)?.bounds_under(doc.parent_xf(&loc)).unwrap_or_default();
     let pi = doc.spreads.get(si)?.page_at_x(b.center().x).unwrap_or(0);
     Some((doc.first_page_of_spread(si) + pi, ((b.y0 + baseline) * 10.0) as i64, ((b.x0 + x) * 10.0) as i64))
 }

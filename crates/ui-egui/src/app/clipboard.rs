@@ -99,6 +99,21 @@ impl DesignApp {
     /// engine pastes as a table. A copy the session holds that this clipboard doesn't is left out
     /// of the command ([`Self::set_aside_copies_not_held`]).
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
+        // Change to's clipboard codes (^c ^C ~c ~C) insert the system clipboard's text.
+        if id == "find.change" {
+            let uses_clipboard =
+                params.get("change").and_then(Value::as_str).is_some_and(|c| ["^c", "^C", "~c", "~C"].iter().any(|code| c.contains(code)));
+            // A clipboard that holds no text passes as empty, so a text copy made here that another
+            // application has since replaced is not inserted.
+            if uses_clipboard
+                && params.get("clipboard").is_none()
+                && let Some(read) = self.services.clipboard_text.as_mut()
+                && let Some(o) = params.as_object_mut()
+            {
+                o.insert("clipboard".into(), Value::String(read().unwrap_or_default()));
+            }
+            return Pasted::Params { params, dropped: Vec::new() };
+        }
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
         // Paste Before and Paste After refuse once another copy has replaced the copied rows or
@@ -902,6 +917,116 @@ mod tests {
         assert_eq!(clip.borrow().object_reads, 2, "DesignCraft's flavour, then craft-objects");
     }
 
+    /// Regression: Paste in Place asks the profile question Paste asks, and its answer pastes the objects it asked
+    /// about, in place, though another app copied something else while the question was open.
+    #[test]
+    fn paste_in_place_asks_and_its_answer_pastes_what_it_asked_about() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let (mut app, clip) = app_over(None);
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        app.session.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        let frame = app.session.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        app.session.execute("object.color", &json!({"color": {"c": 60, "m": 10, "y": 0, "k": 0}, "ids": [frame]})).unwrap();
+        let copied = app.session.active().unwrap().doc.item(ItemId(frame)).unwrap().bounds();
+        app.session.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+        app.session.execute("color.settings", &json!({"askPasteMismatch": true})).unwrap();
+        let items = |app: &DesignApp| app.session.active().unwrap().doc.spreads[0].items.clone();
+        app.run("edit.pasteInPlace", json!({})).unwrap();
+        assert!(items(&app).is_empty(), "asking pastes nothing");
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("profileAlert"));
+        crate::test_clipboard::copy_elsewhere(&clip, Some("other words"), None);
+        crate::dialogs::confirm(&mut app).unwrap();
+        let pasted = items(&app);
+        assert_eq!(pasted.len(), 1, "{pasted:?}");
+        let item = &pasted[0];
+        assert!(item.text_frame().is_none(), "the copied frame, not the other app's text");
+        assert_eq!(item.bounds(), copied, "in place");
+    }
+
+    /// An answered profile question about another process's objects pastes them and leaves the session's own copy,
+    /// which the other clipboard may hold, as it was.
+    #[test]
+    fn an_answered_paste_question_leaves_the_copy_made_here_in_place() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let (mut app, clip) = app_over(None);
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        app.session.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        let frame = |app: &mut DesignApp, right: f64| {
+            let id = app.session.execute("frame.create", &json!({"rect": [72, 72, right, 172]})).unwrap()["id"].clone();
+            app.session.execute("object.color", &json!({"color": {"c": 60, "m": 10, "y": 0, "k": 0}, "ids": [id]})).unwrap();
+            app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        };
+        frame(&mut app, 172.0);
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        clip.borrow_mut().own = None;
+        frame(&mut app, 300.0);
+        app.session.execute("edit.copy", &json!({})).unwrap();
+        let made_here = app.session.clipboard.as_ref().unwrap().doc.clone();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+        app.session.execute("color.settings", &json!({"askPasteMismatch": true})).unwrap();
+        app.run("edit.pasteInPlace", json!({})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("profileAlert"));
+        crate::dialogs::confirm(&mut app).unwrap();
+        let items = &app.session.active().unwrap().doc.spreads[0].items;
+        assert_eq!(items.iter().map(|i| i.bounds().width()).collect::<Vec<_>>(), [100.0], "the other process's frame");
+        assert!(std::sync::Arc::ptr_eq(&app.session.clipboard.as_ref().unwrap().doc, &made_here));
+    }
+
+    /// Regression: formatted text copied from a document of another profile, while an earlier object copy is still the
+    /// session's, pastes formatted once its profile question is answered, at a caret and as a new text frame.
+    #[test]
+    fn an_answered_paste_question_pastes_the_formatted_text_it_asked_about() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let (mut app, _clip) = app_over(None);
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        app.session.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        app.session.execute("swatch.create", &json!({"name": "Press", "color": {"c": 60, "m": 10, "y": 0, "k": 0}})).unwrap();
+        let from = app.session.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "inked"})).unwrap();
+        app.session.execute("selection.set", &json!({"ids": [from["id"]]})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        app.session.execute("text.select", &json!({"story": from["story"], "anchor": 0, "focus": 5})).unwrap();
+        app.session.execute("type.char", &json!({"attrs": {"fill": "Press"}})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        assert!(app.session.clipboard.is_some(), "the object copy stays the session's");
+        let has_press = |app: &DesignApp| app.session.active().unwrap().doc.swatches.iter().any(|w| w.name == "Press");
+        let answer = |app: &mut DesignApp| {
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("profileAlert"));
+            assert!(!has_press(app), "asking pastes nothing");
+            crate::dialogs::confirm(app).unwrap();
+            assert!(has_press(app), "the formatted text pastes, with the swatch it uses");
+        };
+        let new_doc = |app: &mut DesignApp| {
+            app.session.execute("file.new", &json!({})).unwrap();
+            app.session.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+            app.session.execute("color.settings", &json!({"cmykPolicy": "preserve", "askPasteMismatch": true})).unwrap();
+        };
+
+        new_doc(&mut app);
+        let to = app.session.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "keep"})).unwrap();
+        app.session.execute("text.select", &json!({"story": to["story"], "anchor": 0, "focus": 4})).unwrap();
+        app.run("edit.paste", json!({})).unwrap();
+        answer(&mut app);
+        let story = designcraft_doc::StoryId(to["story"].as_u64().unwrap());
+        let text = app.session.active().unwrap().doc.story(story).unwrap().text.clone();
+        assert!(text.contains("inked") && !text.contains("keep"), "at the caret: {text:?}");
+
+        new_doc(&mut app);
+        app.run("edit.paste", json!({})).unwrap();
+        answer(&mut app);
+        let doc = &app.session.active().unwrap().doc;
+        assert!(doc.stories.values().any(|st| st.text.contains("inked")), "as a new text frame");
+    }
+
     #[test]
     fn paste_after_another_app_s_unreadable_copy_never_pastes_the_older_copy_made_here() {
         let (mut app, clip, _, _) = copied();
@@ -1417,6 +1542,22 @@ mod tests {
     }
 
     #[test]
+    fn paste_without_formatting_announces_a_refusal_and_its_warnings() {
+        let (mut app, _) = app_over(None);
+        app.session.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+        app.session.execute("text.insert", &json!({"text": "Intro"})).unwrap();
+        app.session.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+        app.session.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+        app.session.execute("table.merge", &json!({})).unwrap();
+        app.session.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+        let error = app.run("edit.pasteWithoutFormatting", json!({"text": "a\tb\tc"})).unwrap_err();
+        assert_eq!(app.ui.status_announce.take(), Some(error));
+        let r = app.run("edit.pasteWithoutFormatting", json!({"text": "a\tb"})).unwrap();
+        let warning = r["warnings"][0].as_str().unwrap();
+        assert!(app.ui.status_announce.as_deref().is_some_and(|said| said.contains(warning)), "{r}");
+    }
+
+    #[test]
     fn paste_with_cells_selected_routes_foreign_text_to_the_cells() {
         let html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>";
         let (mut app, clip) = app_over(Some("a\tb\nc\td\n"));
@@ -1445,5 +1586,21 @@ mod tests {
             let tables = app.session.active().unwrap().doc.story(target).unwrap().tables.len();
             assert_eq!(tables > 0, formatted, "{paste_from}");
         }
+    }
+
+    /// Change to's `^c` doesn't insert a text copy made here once another application has replaced it
+    /// with something that isn't text.
+    #[test]
+    fn find_change_clipboard_code_skips_a_copy_another_app_replaced() {
+        let (mut app, clip) = app_over(None);
+        let f = app.session.execute("frame.create", &json!({"rect": [72, 72, 272, 132], "content": "text", "text": "cat dog"})).unwrap();
+        let story = f["story"].as_u64().unwrap();
+        app.session.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 3})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        crate::test_clipboard::copy_elsewhere(&clip, None, Some((4, 4)));
+        let r = app.run("find.change", json!({"find": "dog", "change": "^c"}));
+        assert!(r.is_err(), "the clipboard holds no text: {r:?}");
+        let text = &app.session.doc().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text;
+        assert!(text.ends_with("dog"), "nothing changed: {text:?}");
     }
 }

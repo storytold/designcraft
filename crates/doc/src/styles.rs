@@ -9,9 +9,13 @@ use crate::attrs::{CharAttrs, CharProps, ParaAttrs, ParaProps};
 use crate::item::{Effects, Fill, Item, Stroke, TextFrameOptions};
 use crate::story::{BASIC_PARAGRAPH, CharFormat, NO_CHAR_STYLE, ParaFormat, Story};
 
+mod groups;
+mod settings;
 mod table_attrs;
 mod table_landing;
 mod table_levels;
+pub use groups::{MAX_GROUP_DEPTH, StyleGroupNode, StyleGroups, StyleKind, check_group_path, group_of, leaf_of, path_under};
+pub use settings::{style_settings, style_settings_of};
 pub use table_attrs::{CellAttr, TableAttr};
 pub use table_landing::CopiedTables;
 pub use table_levels::{CellChain, clear_edge_copies, restyle_cell, restyle_table, restyle_table_cells, table_overrides};
@@ -148,11 +152,12 @@ impl ObjectStyle {
 
     /// After an edit from `old`: the paragraphs of `st` still in the paragraph style `old` gives
     /// them (every paragraph, when `old` set none) with the one this style gives each, where that
-    /// differs. A paragraph in another style is left out.
-    pub fn restyle_from(&self, old: &ObjectStyle, styles: &Styles, st: &Story) -> Vec<(usize, String)> {
+    /// differs. A paragraph in another style is left out. `old` resolves its chain in `old_styles`
+    /// (the catalog before the change), this style in `styles`.
+    pub fn restyle_from(&self, old: &ObjectStyle, old_styles: &Styles, styles: &Styles, st: &Story) -> Vec<(usize, String)> {
         let n = st.paras.len();
         let Some(want) = self.paragraph_styles(styles, n) else { return Vec::new() };
-        let was = old.paragraph_styles(styles, n);
+        let was = old.paragraph_styles(old_styles, n);
         st.paras
             .iter()
             .zip(want)
@@ -195,6 +200,10 @@ pub struct Styles {
     pub cell: Vec<CellStyle>,
     #[serde(default)]
     pub table: Vec<TableStyle>,
+    /// Style groups kept even with no style in them, per kind. Other groups come from style names
+    /// (`Group/Name`); [`Styles::groups_of`] gives both.
+    #[serde(default, skip_serializing_if = "StyleGroups::is_empty")]
+    pub groups: StyleGroups,
     /// Default styles for new text/frames (the style selected with nothing selected).
     pub default_paragraph: String,
     pub default_character: String,
@@ -276,6 +285,7 @@ impl Default for Styles {
             ],
             cell: vec![CellStyle { name: NO_CELL_STYLE.into(), ..Default::default() }],
             table: vec![TableStyle { name: BASIC_TABLE.into(), ..Default::default() }],
+            groups: StyleGroups::default(),
             default_paragraph: BASIC_PARAGRAPH.into(),
             default_character: NO_CHAR_STYLE.into(),
             default_text_frame: BASIC_TEXT_FRAME.into(),

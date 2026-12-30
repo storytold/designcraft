@@ -234,7 +234,7 @@ pub fn plain(text: &str) -> Imported {
 /// `text` without the private-use characters (U+E000–U+E1FF) that stories use as markers: a
 /// stray one in a source file would be read as a marker without its payload.
 pub(crate) fn drop_story_markers(text: &str) -> String {
-    text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect()
+    designcraft_doc::without_markers(text).collect()
 }
 
 #[cfg(test)]
@@ -326,6 +326,14 @@ mod tests {
         assert!(i.warnings.iter().any(|w| w.contains("Link targets")), "{:?}", i.warnings);
         let i = import("anchor.md", b"<a id=\"top\"></a>\n\nJust text\n\n| A |\n|---|\n| <a name=\"x\"></a>b |\n").unwrap();
         assert!(i.warnings.is_empty(), "an anchor loses nothing: {:?}", i.warnings);
+    }
+
+    #[test]
+    fn html_links_into_the_copied_page_are_reported_as_lost() {
+        let lost = |html: &str| import_html(html).unwrap().warnings.iter().any(|w| w.contains("addresses were not imported"));
+        assert!(lost("<p>see <a href=\"#section\">below</a></p>"));
+        assert!(lost("<table><tr><td><a href=\"#section\">below</a></td></tr></table>"));
+        assert!(!lost("<p><a id=\"top\"></a>no link</p>"));
     }
 
     #[test]

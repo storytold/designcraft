@@ -1,6 +1,7 @@
 use super::{Arc, Story, StoryId, TABLE_ANCHOR, Table};
 use crate::CellAddr;
 use crate::endnotes::{ENDNOTE_REF, EditorialNote, NOTE_MARK};
+use crate::marks::{PointKind, PointVisitor};
 use crate::notes::{FOOTNOTE_REF, Footnote};
 
 /// The marks whose payloads [`Story::tables_to_text`] carries out of the cells, in the order it
@@ -22,7 +23,8 @@ fn same<T>(_: &Arc<T>, payload: &Arc<T>) -> Arc<T> {
 }
 
 /// Append `other` to `s` as new paragraphs. Tables anchored in `other` come along with their ids,
-/// which are unique in the tree both stories belong to.
+/// which are unique in the tree both stories belong to; so do its marker payloads, as
+/// [`Story::append_story`] carries them (anchored objects keep their item ids and caption links).
 pub(super) fn append_story(s: &mut Story, other: &Story) {
     if s.is_empty() {
         *s = Story { id: s.id, ..other.clone() };
@@ -41,6 +43,21 @@ pub(super) fn append_story(s: &mut Story, other: &Story) {
         let at = s.len();
         s.insert_with_raw(at, &other.text[r], f.clone());
     }
+    // The copy gave other's markers blank payloads at the end of each list: replace them with
+    // other's own.
+    struct DropBlanks<'a> {
+        s: &'a mut Story,
+        other: &'a Story,
+    }
+    impl PointVisitor for DropBlanks<'_> {
+        fn visit<K: PointKind>(&mut self) {
+            let m = self.other.text.matches(K::CHAR).count();
+            let list = K::list_mut(self.s);
+            list.truncate(list.len().saturating_sub(m));
+        }
+    }
+    crate::for_each_point_kind!(DropBlanks { s: &mut *s, other });
+    s.append_points(other);
     let first_new = s.paras.len() - other.paras.len();
     for (k, p) in other.paras.iter().enumerate() {
         if let Some(dst) = s.paras.get_mut(first_new + k) {
@@ -58,6 +75,50 @@ pub(super) fn append_story(s: &mut Story, other: &Story) {
         .collect();
     s.fix_tables_with(&claims);
     s.rev = s.rev.wrapping_add(1);
+}
+
+/// A story with `text` and, for each marker kind, a payload per marker in text order: the
+/// payloads of the cell markers each piece `(offset in text, cell story, range in it)` copied,
+/// blanks for markers elsewhere (separators). Only for [`Story::adopt_points`], which reads the
+/// text and the payload lists.
+fn cell_points(text: String, pieces: &[(usize, &Story, std::ops::Range<usize>)]) -> Story {
+    struct V<'a> {
+        src: Story,
+        pieces: &'a [(usize, &'a Story, std::ops::Range<usize>)],
+    }
+    impl PointVisitor for V<'_> {
+        fn visit<K: PointKind>(&mut self) {
+            let text = &self.src.text;
+            if !text.contains(K::CHAR) {
+                return;
+            }
+            let blank = || K::blanks(&self.src, 1).pop().map(Arc::new);
+            let mut list = Vec::new();
+            let mut done = 0;
+            // The last piece's cell story, where its range ended and the markers before that end:
+            // a cell's pieces come in order, so each counts only from where the one before ended.
+            let mut prev: Option<(&Story, usize, usize)> = None;
+            for (at, st, r) in self.pieces {
+                let gap = text.get(done..*at).map_or(0, |g| g.matches(K::CHAR).count());
+                list.extend((0..gap).filter_map(|_| blank()));
+                let lo = match prev {
+                    Some((p, end, n)) if std::ptr::eq(p, *st) && end <= r.start => n + st.text[end..r.start].matches(K::CHAR).count(),
+                    _ => st.text[..r.start].matches(K::CHAR).count(),
+                };
+                let n = st.text[r.clone()].matches(K::CHAR).count();
+                // A damaged cell may hold fewer payloads than markers.
+                list.extend((lo..lo + n).filter_map(|k| K::list(st).get(k).cloned().or_else(blank)));
+                prev = Some((*st, r.end, lo + n));
+                done = at + r.len();
+            }
+            let gap = text.get(done..).map_or(0, |g| g.matches(K::CHAR).count());
+            list.extend((0..gap).filter_map(|_| blank()));
+            *K::list_mut(&mut self.src) = list;
+        }
+    }
+    let mut v = V { src: Story { text, ..Story::new(StoryId(0)) }, pieces };
+    crate::for_each_point_kind!(v);
+    v.src
 }
 
 // ---------- tables in stories ----------
@@ -119,7 +180,7 @@ impl crate::Document {
             });
         }
         self.next_id = self.next_id.max(top);
-        let mut next = self.next_id;
+        let mut next = self.id_base();
         let mut high = 0;
         let mut changed = 0;
         for st in self.stories.values_mut() {
@@ -454,7 +515,21 @@ impl Story {
         dups.len()
     }
 
-    /// Visit this story and every text inside it (table cells, footnotes), mutably.
+    /// Visit this story and every text inside it: table cells, footnotes and endnotes.
+    pub fn for_each_text(&self, f: &mut impl FnMut(&Story)) {
+        f(self);
+        for t in self.tables.values() {
+            for c in &t.cells {
+                c.text.for_each_text(f);
+            }
+        }
+        for n in self.notes.iter().chain(&self.endnotes) {
+            n.text.for_each_text(f);
+        }
+    }
+
+    /// Visit this story and every text inside it (table cells, footnotes), mutably. Endnotes are
+    /// left out: callers that change them visit `endnotes` themselves.
     pub fn for_each_text_mut(&mut self, f: &mut impl FnMut(&mut Story)) {
         f(self);
         for t in self.tables.values_mut() {
@@ -600,25 +675,30 @@ impl Story {
 
     /// Convert Table to Text: replace table `id`'s anchor with its cells' text, cells joined by
     /// `col` and rows by `row`, a cell's paragraph breaks as spaces. Tables anchored in the cells
-    /// move into this story with their ids, each anchored in a paragraph of its own. Returns the
-    /// anchor's byte offset and the length of the text that replaced it.
+    /// move into this story with their ids, each anchored in a paragraph of its own. Marker
+    /// payloads come along as a paste carries them: anchored objects keep their item ids and
+    /// caption links, notes and anchors get ids free in this story. Returns the anchor's byte
+    /// offset and the length of the text that replaced it.
     pub fn table_to_text(&mut self, id: u64, col: &str, row: &str) -> Option<(usize, usize)> {
         let a = self.table_anchor(id)?;
         let t = Arc::clone(self.tables.get(&id)?);
         let mut out = String::new();
         let mut moved: Vec<(usize, Arc<Table>)> = Vec::new();
+        // Cell text copied into `out`: (offset in `out`, cell story, byte range in it).
+        let mut pieces: Vec<(usize, &Story, std::ops::Range<usize>)> = Vec::new();
         // A moved table's caption paragraphs, each its own paragraph: (start in `out`, table id).
         let mut captions: Vec<(usize, u64)> = Vec::new();
         // A moved table's anchor ends its paragraph: whatever follows starts a new one.
         let mut break_next = false;
-        let push = |out: &mut String, break_next: &mut bool, s: &str| {
+        let push = |out: &mut String, break_next: &mut bool, s: &str| -> usize {
             if s.is_empty() {
-                return;
+                return out.len();
             }
             if std::mem::take(break_next) && !s.starts_with('\n') {
                 out.push('\n');
             }
             out.push_str(s);
+            out.len() - s.len()
         };
         for r in 0..t.nrows() {
             for c in 0..t.ncols() {
@@ -636,7 +716,7 @@ impl Story {
                     st.tables.keys().flat_map(|&tid| st.caption_paras(tid).into_iter().map(move |i| (i, tid))).collect();
                 let mut prev_own = false;
                 for (k, pr) in st.para_ranges().into_iter().enumerate() {
-                    let piece = &st.text[pr];
+                    let piece = &st.text[pr.clone()];
                     let nested =
                         st.paras.get(k).and_then(|p| p.table).and_then(|tid| Some((Arc::clone(st.tables.get(&tid)?), piece.find(TABLE_ANCHOR)?)));
                     let caption = caption_of.get(&k).copied();
@@ -652,42 +732,35 @@ impl Story {
                             out.push('\n');
                         }
                         captions.push((a + out.len(), tid));
+                        // Its markers' payloads come along, as the cell's other text's do.
+                        pieces.push((out.len(), st, pr.clone()));
                         out.push_str(piece);
                         break_next = true;
                         continue;
                     }
                     let Some((nt, at)) = nested else {
-                        push(&mut out, &mut break_next, piece);
+                        let o = push(&mut out, &mut break_next, piece);
+                        pieces.push((o, st, pr));
                         continue;
                     };
-                    push(&mut out, &mut break_next, &piece[..at]);
+                    let o = push(&mut out, &mut break_next, &piece[..at]);
+                    pieces.push((o, st, pr.start..pr.start + at));
                     if std::mem::take(&mut break_next) || (!out.is_empty() && !out.ends_with('\n')) {
                         out.push('\n');
                     }
                     moved.push((a + out.len(), nt));
                     out.push(TABLE_ANCHOR);
                     break_next = true;
-                    push(&mut out, &mut break_next, &piece[at + TABLE_ANCHOR.len_utf8()..]);
+                    let rest = pr.start + at + TABLE_ANCHOR.len_utf8()..pr.end;
+                    let o = push(&mut out, &mut break_next, &st.text[rest.clone()]);
+                    pieces.push((o, st, rest));
                 }
             }
         }
+        let src = cell_points(out.clone(), &pieces);
         // The anchor is alone in its paragraph, so the text starts and ends at paragraph bounds.
-        let k = MARKS.map(|m| self.text[..a].matches(m).count());
         self.replace(a..a + TABLE_ANCHOR.len_utf8(), &out);
-        // The cells' marks arrive in row order with empty payloads, as in `tables_to_text_at`:
-        // the cells' own take their places. Tables nested in the cells move whole, with theirs.
-        let n = MARKS.map(|m| out.matches(m).count());
-        let cells = || t.cells.iter().map(|c| &c.text);
-        let note = |s: &Arc<Footnote>, o: &Arc<Footnote>| Arc::new(Footnote { id: s.id, text: o.text.clone() });
-        fill(&mut self.objects, k[0], n[0], cells().flat_map(|c| &c.objects), same);
-        fill(&mut self.notes, k[1], n[1], cells().flat_map(|c| &c.notes), note);
-        fill(&mut self.endnotes, k[2], n[2], cells().flat_map(|c| &c.endnotes), note);
-        fill(&mut self.editorial, k[3], n[3], cells().flat_map(|c| &c.editorial), |s, o| {
-            Arc::new(EditorialNote { id: s.id, ..EditorialNote::clone(o) })
-        });
-        fill(&mut self.index_refs, k[4], n[4], cells().flat_map(|c| &c.index_refs), same);
-        fill(&mut self.xrefs, k[5], n[5], cells().flat_map(|c| &c.xrefs), same);
-        fill(&mut self.anchors, k[6], n[6], cells().flat_map(|c| &c.anchors), same);
+        self.adopt_points(a, &src);
         if !moved.is_empty() {
             let mut free = None;
             let mut claims = Vec::new();
@@ -809,7 +882,7 @@ impl Story {
 
     /// Clear `caption_of` on every paragraph outside its table's caption run (the table is gone, or
     /// the paragraph was moved or cut away from the anchor paragraph).
-    fn fix_captions(&mut self) {
+    pub(crate) fn fix_captions(&mut self) {
         if self.paras.iter().all(|p| p.caption_of.is_none()) {
             return;
         }

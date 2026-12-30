@@ -5,22 +5,27 @@
 //! `+` when the target differs from it, with the differing attributes in its tooltip. Rows, menus and the footer are
 //! the `framework` helpers of the Paragraph and Object Styles panels.
 
-use craft_ui_panels::sections::Section;
-use craft_ui_widgets::buttons::{Button, ButtonOutput};
-use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
-use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
+use craft_ui_widgets::contract::{
+    ActivateOn, Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
+};
+use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::layout_components::{Row, Stack};
-use craft_ui_widgets::list::ThumbAspect;
+use craft_ui_widgets::list::{List, ListRow};
 use craft_ui_widgets::menu::Menu;
-use craft_ui_widgets::primitives::HAlign;
-use craft_ui_widgets::style::{TypeRole, Variant};
-use craft_ui_widgets::text::TextField;
-use designcraft_doc::{CellRange, StoryId};
+use craft_ui_widgets::primitives::ContentPainterCx;
+use craft_ui_widgets::style::TypeRole;
+use designcraft_doc::{CellRange, StoryId, StyleKind};
 use serde_json::{Value, json};
 
-use super::styles::framework::{Act, CURRENT, finish, glyph_button, item};
+use super::styles::StyleRow;
+use super::styles::framework::{
+    Act, Kit, Picked, StyleLine, before_list, delete_key, duplicable, empty_menu, finish, focused_row, glyph_button, group_events, group_menu, item,
+    keep_rect, last_rect, list_id, menu_label, new_group_button, panel_group_items, remember_opener, reveal_current, save_item, style_group_items,
+    style_text,
+};
 use crate::DesignApp;
 use crate::dialogs::table_style_forms;
+use crate::list_select::{NameSelect, SELECT_BY_NAME, multi};
 use crate::panels::table_read;
 use crate::theme::Tokens;
 
@@ -58,10 +63,6 @@ impl Kind {
         if self.is_cell() { "style.cell.create" } else { "style.table.create" }
     }
 
-    fn duplicate(self) -> &'static str {
-        if self.is_cell() { "style.cell.duplicate" } else { "style.table.duplicate" }
-    }
-
     fn redefine(self) -> &'static str {
         if self.is_cell() { "style.cell.redefine" } else { "style.table.redefine" }
     }
@@ -90,8 +91,13 @@ impl Kind {
         if self.is_cell() { "Cell Style 1" } else { "Table Style 1" }
     }
 
-    fn menu_label(self) -> &'static str {
-        if self.is_cell() { "Cell Styles Menu" } else { "Table Styles Menu" }
+    /// The panel's title, which names its list and its menu.
+    fn title(self) -> &'static str {
+        if self.is_cell() { "Cell Styles" } else { "Table Styles" }
+    }
+
+    fn style_kind(self) -> StyleKind {
+        if self.is_cell() { StyleKind::Cell } else { StyleKind::Table }
     }
 
     fn new_label(self) -> &'static str {
@@ -264,8 +270,6 @@ enum Step {
     Options(String),
     /// The New Cell Style or New Table Style dialog.
     New,
-    /// The delete dialog of the named style.
-    Delete(String),
     /// Redefine the current style from the target; announced, as the change happens away from the focus.
     Redefine,
     /// Clear the target's overrides; announced.
@@ -274,6 +278,19 @@ enum Step {
     ClearUndefined,
     /// Break the target's link to the named style (none for Mixed cells); announced.
     BreakLink(Option<String>),
+}
+
+impl Step {
+    /// Whether the step opens a dialog: the list takes the focus back when it closes.
+    fn opens_dialog(&self) -> bool {
+        match self {
+            Step::Framework(act) => {
+                matches!(act, Act::Delete(..) | Act::NewGroup(..) | Act::RenameGroup(..) | Act::CopyToGroup(..) | Act::DeleteGroup(..))
+            }
+            Step::Options(_) | Step::New => true,
+            Step::Redefine | Step::ClearOverrides | Step::ClearUndefined | Step::BreakLink(_) => false,
+        }
+    }
 }
 
 fn announce(ctx: &egui::Context, text: String) {
@@ -292,7 +309,6 @@ fn finish_steps(app: &mut DesignApp, ctx: &egui::Context, kind: Kind, steps: Vec
             Step::New => {
                 table_style_forms::open_new(app, kind.is_cell());
             }
-            Step::Delete(name) => table_style_forms::open_delete(app, kind.is_cell(), &name),
             Step::Redefine => {
                 if let Ok(done) = app.run(kind.redefine(), json!({})) {
                     let name = done["name"].as_str().unwrap_or_default();
@@ -336,7 +352,6 @@ struct Panel<'a> {
     target: bool,
     /// The default table style (Table Styles only).
     default: Option<&'a str>,
-    groups: &'a [String],
     /// "Overrides: …" when the target differs from the current style.
     overrides: Option<&'a str>,
 }
@@ -359,19 +374,23 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
     let over_text = overrides_text(&lang, found.of(kind));
     let icon = Tokens::get(ui.ctx()).icon;
     let platform = app.keymap.platform();
+    let ctx = ui.ctx().clone();
+    let style_kind = kind.style_kind();
+    let target = current.is_some();
+    let current_name = current.as_ref().and_then(Current::name).map(str::to_owned);
+    let Some(identity) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
+    reveal_current(app, style_kind, identity, current_name.as_deref());
     let doc = app.session.active().map(|st| {
         let styles = &st.doc.styles;
         let held: Vec<(String, String)> = if kind.is_cell() {
             styles.cell.iter().map(|s| (s.name.clone(), s.shortcut.clone())).collect()
         } else {
-            styles.table.iter().filter(|s| s.name != designcraft_doc::NO_TABLE_STYLE).map(|s| (s.name.clone(), s.shortcut.clone())).collect()
+            styles.table.iter().map(|s| (s.name.clone(), s.shortcut.clone())).collect()
         };
         let default = if styles.default_table.is_empty() { designcraft_doc::BASIC_TABLE.to_owned() } else { styles.default_table.clone() };
-        ((st.uid, st.identity_epoch), held, default)
+        (Kit::new(styles, style_kind, &app.ui.style_groups_open, &lang), held, default)
     });
-    let has_doc = doc.is_some();
-    let (identity, held, default) = doc.unwrap_or_default();
-    let names: Vec<String> = held.iter().map(|(n, _)| n.clone()).collect();
+    let Some((kit, held, default)) = doc else { return };
     // Each style's shortcut as menus show it and as a screen reader names it, by style name.
     let shortcuts: std::collections::HashMap<String, (String, String)> = held
         .into_iter()
@@ -381,14 +400,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
             (n, texts)
         })
         .collect();
-    let groups: Vec<String> = {
-        let mut g: Vec<String> = names.iter().filter_map(|n| n.rsplit_once('/').map(|(g, _)| g.to_owned())).collect();
-        g.sort();
-        g.dedup();
-        g
-    };
-    let target = current.is_some();
-    let current_name = current.as_ref().and_then(Current::name).map(str::to_owned);
+    let open = app.ui.style_groups_open.clone();
     // The style Delete acts on: the current one, unless it is a built-in one.
     let deletable = current_name.clone().filter(|n| !kind.built_in(n));
     // [No table style] (a table whose link was broken) is no style to edit, copy or redefine.
@@ -410,18 +422,20 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
         current: current_name.as_deref(),
         target,
         default: (!kind.is_cell()).then_some(default.as_str()),
-        groups: &groups,
         overrides: over_text.as_deref(),
     };
+    let list_id = list_id(style_kind, identity);
+    before_list(app, &ctx, list_id);
     let mut steps: Vec<Step> = Vec::new();
     let mut create = None;
+    let store = app.ui.lists.styles(style_kind).of(identity);
     ui.push_id(("framework-table-styles", kind, identity), |ui| {
-        Stack::new().id_salt("table_styles").fill_width().show(ui, |ui, _| {
+        Stack::new().id_salt("table_styles").fill().show(ui, |ui, _| {
             match &current {
                 Some(c) => {
                     Text::new(caption(&lang, c, over)).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                 }
-                None if has_doc => {
+                None => {
                     let hint = Text::new(tr("Place the insertion point in a table to apply a style"))
                         .role(TypeRole::Caption)
                         .shade(Shade::Muted)
@@ -429,37 +443,90 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                         .show(ui);
                     ui.ctx().accesskit_node_builder(hint.id, |b| b.set_live(egui::accesskit::Live::Polite));
                 }
-                None => {}
             }
-            // Ungrouped styles first, the built-in one leading as the document lists it; then each group.
-            for n in names.iter().filter(|n| !n.contains('/')) {
-                style_row(ui, &panel, (n.as_str(), shortcuts.get(n)), icon, &mut steps);
-            }
-            for g in &groups {
-                Section::new(g.clone()).id_salt(("table_style_group", kind, g)).show(ui, |ui, _| {
-                    for n in names.iter().filter(|n| n.rsplit_once('/').is_some_and(|(x, _)| x == g)) {
-                        style_row(ui, &panel, (n.as_str(), shortcuts.get(n)), icon, &mut steps);
+            let list_label = tr(kind.title());
+            let mut names_sel = NameSelect::load(&ctx, list_id, &lang);
+            let held = names_sel.before(ui, last_rect(ui, list_id), list_id);
+            let before = store.bound().clone();
+            let lines = &kit.lines;
+            let mut out = multi(List::<StyleRow>::new(list_label.clone()), &names_sel)
+                .id(list_id)
+                .activate(ActivateOn::Click)
+                .tree(true)
+                .deletable(true)
+                .sizing(Sizing::Fill)
+                .current(panel.current.map(|n| StyleRow::Style(n.to_owned())))
+                .selection(Bind::bound(store.bound()))
+                .show_items(ui, lines, &mut |_, icx| {
+                    let Some(line) = lines.0.get(icx.at) else { return ListRow::spacer() };
+                    match &line.key {
+                        StyleRow::Group(_) => Kit::group_row(line, icx.row.clone()),
+                        StyleRow::Style(n) => style_row(&panel, line, (n, shortcuts.get(n)), icon).state(icx.row.clone()),
                     }
                 });
+            keep_rect(ui, list_id, out.response.rect);
+            let mut events = std::mem::take(&mut out.events);
+            names_sel.after(ui, held, before, store.bound(), &mut events);
+            store.settle(|key| kit.shows(key));
+            let changes = group_events(&ctx, &kit, &open, &events, (out.activation_clicks >= 2, out.activation_clicks == 0));
+            if !changes.is_empty() {
+                steps.push(Step::Framework(Act::Open(style_kind, changes)));
             }
+            let several = store.keys().iter().filter(|k| k.style().is_some()).count() > 1;
+            let mods = craft_ui_widgets::runtime::pointer::mods(&ctx);
+            let mut empty_asked = false;
+            for event in &events {
+                match event {
+                    // Cmd picks rows and Shift extends the pick; Alt and Alt+Shift are apply variants.
+                    CollectionEvent::Activate(StyleRow::Style(n)) if !mods.cmd && (mods.alt || !mods.shift) => {
+                        if out.activation_clicks == 0 && several {
+                            steps.push(Step::Framework(Act::Status(crate::list_select::select_one_to_apply(&ctx, &lang))));
+                        } else {
+                            steps.extend(click_steps(&panel, n, out.activation_clicks >= 2, (mods.alt, mods.shift)));
+                        }
+                    }
+                    CollectionEvent::Delete(_) => steps.extend(delete_key(style_kind, event, &names_sel).map(Step::Framework)),
+                    CollectionEvent::EmptyContextMenu { .. } => empty_asked = true,
+                    _ => {}
+                }
+            }
+            let mut arm = false;
+            if let Some(row) = out.menu.as_ref().map(|request| request.key.clone()) {
+                let menu_id = list_id.with("row-menu");
+                let names = store.targets(&row, |k| k.style().filter(|n| !style_kind.is_builtin(n)).map(str::to_owned));
+                let mut acts: Vec<Act> = Vec::new();
+                match &row {
+                    StyleRow::Group(g) => {
+                        let groups = store.targets(&row, |k| k.group().map(str::to_owned));
+                        arm |= group_menu(ui, (&out.response, menu_id), &lang, (style_kind, g), (names, groups), &mut acts);
+                    }
+                    StyleRow::Style(n) => {
+                        let copies = store.targets(&row, |k| k.style().filter(|n| duplicable(style_kind, n)).map(str::to_owned));
+                        arm |= style_menu(ui, (&out.response, menu_id), &panel, n, (names.as_slice(), copies.as_slice()), &kit.groups, &mut steps);
+                    }
+                }
+                steps.extend(acts.into_iter().map(Step::Framework));
+            }
+            arm |= empty_menu(ui, &lang, (list_id, &list_label), &out.response, empty_asked, out.menu.is_some());
+            if arm {
+                names_sel.arm(&ctx, list_id);
+            }
+            names_sel.keep(&ctx);
+            let focused = focused_row(&ctx, (list_id, out.response.id), &out.shown, store.lead(), |key| kit.shows(key));
+            let picked = Picked::of(store, style_kind, editable_current.as_deref(), focused.as_ref());
             Row::new().id_salt("table_styles_footer").fill_width().show(ui, |ui, _| {
                 let hint = if cfg!(target_os = "macos") { "⌥-click clears overrides" } else { "Alt-click clears overrides" };
                 Text::new(tr(hint)).role(TypeRole::Caption).shade(Shade::Faint).sizing(Sizing::FillWidth).show(ui);
-                let menu_label = tr(kind.menu_label());
-                let opener = glyph_button(ui, "table_styles_menu_opener", "menu", &menu_label, has_doc, true);
-                let _ = Menu::new(menu_label).id_salt(("table_styles_menu", kind)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+                let label = menu_label(&lang, kind.title());
+                let opener = glyph_button(ui, "table_styles_menu_opener", "menu", &label, true, true);
+                let _ = Menu::new(label).id_salt(("table_styles_menu", kind)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
                     if item(ui, "new", tr(kind.new_label()), true) {
                         steps.push(Step::New);
-                    }
-                    if item(ui, "duplicate_current", tr("Duplicate Style"), editable_current.is_some())
-                        && let Some(n) = &editable_current
-                    {
-                        steps.push(run(kind.duplicate(), json!({"name": n})));
                     }
                     if item(ui, "delete_current", tr("Delete Style…"), deletable.is_some())
                         && let Some(n) = &deletable
                     {
-                        steps.push(Step::Delete(n.clone()));
+                        steps.push(Step::Framework(Act::Delete(style_kind, vec![n.clone()])));
                     }
                     if item(ui, "options", tr(kind.options_label()), editable_current.is_some())
                         && let Some(n) = &editable_current
@@ -485,20 +552,28 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                         steps.push(Step::BreakLink(n.clone()));
                     }
                     Divider::horizontal().show(ui);
+                    let mut acts: Vec<Act> = Vec::new();
+                    panel_group_items(ui, &lang, style_kind, &picked, &mut acts);
+                    Divider::horizontal().show(ui);
                     for (id, label) in [
                         ("app.loadCellStyles", "Load Cell Styles…"),
                         ("app.loadTableStyles", "Load Table Styles…"),
                         ("app.loadTableAndCellStyles", "Load Table and Cell Styles…"),
                     ] {
-                        if item(ui, id, tr(label), has_doc) {
-                            steps.push(run(id, json!({})));
+                        if item(ui, id, tr(label), true) {
+                            acts.push(Act::Run(id, json!({})));
                         }
                     }
+                    save_item(ui, &lang, style_kind, true, &mut acts);
+                    steps.extend(acts.into_iter().map(Step::Framework));
                 });
                 if glyph_button(ui, "table_styles_clear", "style-clear", &tr("Clear Overrides"), over, false).clicked() && over {
                     steps.push(Step::ClearOverrides);
                 }
-                let new = glyph_button(ui, "table_styles_new", "style-new", &tr("Create New Style"), has_doc, false);
+                if new_group_button(ui, &lang, "table_styles_new_group", true) {
+                    steps.push(Step::Framework(Act::NewGroup(style_kind, picked.lead_group.clone().unwrap_or_default(), Vec::new())));
+                }
+                let new = glyph_button(ui, "table_styles_new", "style-new", &tr("Create New Style"), true, false);
                 // The target a pointer press began on: automation can change the selection while the button is held,
                 // and the release then creates nothing rather than capture another range.
                 let pressed_on = ui.make_persistent_id(("table_styles_new_press", kind));
@@ -516,7 +591,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
                 if glyph_button(ui, "table_styles_delete", "trash", &tr("Delete Style"), deletable.is_some(), false).clicked()
                     && let Some(n) = &deletable
                 {
-                    steps.push(Step::Delete(n.clone()));
+                    steps.push(Step::Framework(Act::Delete(style_kind, vec![n.clone()])));
                 }
             });
         });
@@ -527,7 +602,7 @@ fn list(app: &mut DesignApp, ui: &mut egui::Ui, kind: Kind) {
         Some(_) => steps.push(run(kind.create(), json!({"name": kind.first_name(), "fromSelection": true}))),
         None => {}
     }
-    let ctx = ui.ctx().clone();
+    remember_opener(&ctx, list_id, steps.iter().any(Step::opens_dialog));
     finish_steps(app, &ctx, kind, steps);
 }
 
@@ -544,39 +619,33 @@ fn apply(kind: Kind, n: &str, clear_overrides: bool, clear_cell_styles: bool) ->
     run(kind.apply(), params)
 }
 
-/// What a click on a row asks for. The first click of a double click applies the style (with a target), the second
-/// opens its options; in Table Styles with no target, the second makes the style the default for new tables first.
-/// Alt clears overrides as it applies; Alt+Shift in Table Styles also clears the cells' own cell styles.
-fn click_steps(panel: &Panel<'_>, n: &str, out: &ButtonOutput) -> Vec<Step> {
+/// What a click on a row asks for (`double`: a double click's second click; `(alt, shift)`: the modifiers held). The
+/// first click of a double click applies the style (with a target), the second opens its options; in Table Styles with
+/// no target, the second makes the style the default for new tables first. Alt clears overrides as it applies;
+/// Alt+Shift in Table Styles also clears the cells' own cell styles.
+fn click_steps(panel: &Panel<'_>, n: &str, double: bool, (alt, shift): (bool, bool)) -> Vec<Step> {
     let editable = panel.kind.editable(n);
     let mut steps = Vec::new();
-    if out.clicks >= 2 {
+    if double {
         if !panel.kind.is_cell() && !panel.target {
             steps.push(run("style.table.setDefault", json!({"name": n})));
         }
         if editable {
             steps.push(Step::Options(n.to_owned()));
         }
-    } else if out.clicked() && panel.target {
-        steps.push(apply(panel.kind, n, out.mods.alt, out.mods.alt && out.mods.shift));
+    } else if panel.target {
+        steps.push(apply(panel.kind, n, alt, alt && shift));
     }
     steps
 }
 
-/// One style: the row button with its shortcut dimmed at the end and, in Table Styles, the default style's mark; its
-/// context menu holds edit, the apply variants, duplicate, move to group and delete. The current style reads
-/// "{name}+" when the target differs from it, and its tooltip and description list the differing attributes.
-fn style_row(ui: &mut egui::Ui, panel: &Panel<'_>, (n, shortcut): (&str, Option<&(String, String)>), icon: egui::Color32, steps: &mut Vec<Step>) {
-    let lang = panel.lang;
-    let kind = panel.kind;
-    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
-    let shown = n.rsplit('/').next().unwrap_or(n);
-    let label = if n.contains('/') { shown } else { crate::i18n::style_name(lang, shown) };
+/// One style's row: its shortcut dimmed at the end and, in Table Styles, the default style's mark. The current style
+/// reads "{name}+" when the target differs from it, and its tooltip and description list the differing attributes.
+fn style_row<'a>(panel: &Panel<'_>, line: &StyleLine, (n, shortcut): (&str, Option<&(String, String)>), icon: egui::Color32) -> ListRow<'a> {
+    let tr = |s: &str| crate::i18n::tr(panel.lang, s).to_owned();
     let is_current = panel.current == Some(n);
     let overrides = panel.overrides.filter(|_| is_current);
-    let row_label = format!("{label}{}", if overrides.is_some() { "+" } else { "" });
     let is_default = panel.default == Some(n);
-    let editable = kind.editable(n);
     let description: Vec<String> = [
         overrides.map(str::to_owned),
         is_current.then(|| tr("Current style")),
@@ -586,38 +655,47 @@ fn style_row(ui: &mut egui::Ui, panel: &Panel<'_>, (n, shortcut): (&str, Option<
     .into_iter()
     .flatten()
     .collect();
-    let line = Row::new().id_salt(("table_style_row_line", kind, n.to_owned())).fill_width().show(ui, |ui, _| {
-        let button = Button::new(row_label.clone())
-            .id_salt(("table_style_row", kind, n.to_owned()))
-            .variant(if is_current { CURRENT } else { Variant::GHOST })
-            .selected(is_current)
-            .align(HAlign::Start)
-            .sizing(Sizing::FillWidth);
-        let button = if description.is_empty() { button } else { button.description(description.join(", ")) };
-        let button = match overrides {
-            Some(text) => button.tooltip(text.to_owned()),
-            None => button,
-        };
-        let out = button.show(ui);
-        if let Some((shown, _)) = shortcut {
-            Text::new(shown.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        }
-        if panel.default.is_some() {
-            // The default style for new tables, marked as the Object Styles panel marks its defaults.
-            Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
-                if is_default {
-                    let mark = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
-                    cx.painter.rect_stroke(mark, 0.0, egui::Stroke::new(1.0, icon), egui::StrokeKind::Inside);
-                }
-            })
-            .id_salt(("table_style_mark", n.to_owned()))
-            .show(ui);
-        }
-        out
-    });
-    let Some(out) = line.inner else { return };
-    steps.extend(click_steps(panel, n, &out));
-    let _ = Menu::context(label.to_owned(), &out.response).id_salt(("table_style_menu", kind, n.to_owned())).show(ui, |ui, _| {
+    let mut row = ListRow::new(format!("{}{}", line.text, if overrides.is_some() { "+" } else { "" })).depth(line.depth);
+    if !description.is_empty() {
+        row = row.description(description.join(", "));
+    }
+    if let Some(text) = overrides {
+        row = row.tooltip(text.to_owned());
+    }
+    if let Some((shown, _)) = shortcut {
+        row = row.trailing(shown.clone());
+    }
+    if panel.default.is_some() {
+        // The default style for new tables, marked as the Object Styles panel marks its defaults.
+        row = row.lead_painter(move |cx: &ContentPainterCx<'_>, rect: egui::Rect| {
+            if is_default {
+                let mark = egui::Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
+                cx.painter.rect_stroke(mark, 0.0, egui::Stroke::new(1.0, icon), egui::StrokeKind::Inside);
+            }
+        });
+    }
+    row
+}
+
+/// The menu of the style `n`: edit and the apply variants act on `n`; Duplicate Style, Copy To Group, Move to Group and
+/// Delete on the menu's targets (`names`: no built-in style; `copies`: every style that can be copied). True when Select
+/// by Name ran.
+fn style_menu(
+    ui: &mut egui::Ui,
+    opener: (&egui::Response, egui::Id),
+    panel: &Panel<'_>,
+    n: &str,
+    (names, copies): (&[String], &[String]),
+    groups: &[String],
+    steps: &mut Vec<Step>,
+) -> bool {
+    let lang = panel.lang;
+    let kind = panel.kind;
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    let label = style_text(lang, n);
+    let editable = kind.editable(n);
+    let row_label = format!("{label}{}", if panel.current == Some(n) && panel.overrides.is_some() { "+" } else { "" });
+    let menu = Menu::context(row_label, opener.0).id(opener.1).show(ui, |ui, _| {
         if editable && item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", label), true) {
             steps.push(Step::Options(n.to_owned()));
         }
@@ -637,49 +715,20 @@ fn style_row(ui: &mut egui::Ui, panel: &Panel<'_>, (n, shortcut): (&str, Option<
                 steps.push(apply(kind, n, true, true));
             }
         }
-        if item(ui, "duplicate", tr("Duplicate Style"), editable) {
-            steps.push(run(kind.duplicate(), json!({"name": n})));
-        }
-        if !kind.built_in(n) {
-            group_menu(ui, panel, n, steps);
+        Divider::horizontal().show(ui);
+        let mut acts: Vec<Act> = Vec::new();
+        style_group_items(ui, lang, kind.style_kind(), (names, copies), groups, &mut acts);
+        if !names.is_empty() {
             Divider::horizontal().show(ui);
             if item(ui, "delete", tr("Delete Style…"), true) {
-                steps.push(Step::Delete(n.to_owned()));
+                acts.push(Act::Delete(kind.style_kind(), names.to_vec()));
             }
         }
-    });
-}
-
-/// Move to Group ›: out of its group, into another one, or into a new one named in the field.
-fn group_menu(ui: &mut egui::Ui, panel: &Panel<'_>, n: &str, steps: &mut Vec<Step>) {
-    let kind = panel.kind;
-    let tr = |s: &str| crate::i18n::tr(panel.lang, s).to_owned();
-    let _ = Menu::submenu_row(ui, tr("Move to Group"), |ui, _| {
-        let group = |to: &str| run("style.group", json!({"kind": kind.key(), "names": [n], "group": to}));
-        if n.contains('/') && item(ui, "no_group", tr("[No Group]"), true) {
-            steps.push(group(""));
-        }
-        for g in panel.groups {
-            if n.rsplit_once('/').map(|(x, _)| x) != Some(g.as_str()) && item(ui, &format!("group:{g}"), g.clone(), true) {
-                steps.push(group(g));
-            }
-        }
+        steps.extend(acts.into_iter().map(Step::Framework));
         Divider::horizontal().show(ui);
-        let id = ui.make_persistent_id(("new_table_style_group", kind));
-        let mut name: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-        let hint = tr("New group…");
-        let out = TextField::new(hint.clone(), Bind::bound(&mut name))
-            .id_salt(("new_table_style_group", kind))
-            .placeholder(hint)
-            .limit(None)
-            .submits()
-            .show(ui);
-        if out.events.committed().is_some() && !name.trim().is_empty() {
-            steps.push(group(name.trim()));
-            name.clear();
-        }
-        ui.data_mut(|d| d.insert_temp(id, name));
+        item(ui, "select_by_name", tr(SELECT_BY_NAME), true)
     });
+    menu.inner.unwrap_or(false)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -732,7 +781,11 @@ mod tests {
     }
 
     fn double_click(h: &mut Harness<'_, DesignApp>, label: &str) {
-        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, label).rect().center();
+        use egui::accesskit::Role;
+        // A row's accessible name is its label, then any description after ", ".
+        let names = |name: &str| name.strip_prefix(label).is_some_and(|rest| rest.is_empty() || rest.starts_with(", "));
+        let at =
+            h.get_by(|node| matches!(node.role(), Role::TreeItem | Role::ListItem) && node.label().is_some_and(|name| names(&name))).rect().center();
         event(h, Some(Event::PointerMoved(at)));
         // Each click's press and release share a frame, so the second press comes within the double-click time.
         for _ in 0..2 {
