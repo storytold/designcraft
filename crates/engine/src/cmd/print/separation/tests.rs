@@ -344,7 +344,7 @@ fn a_placed_graphics_spot_ink_is_listed_and_set_like_the_others() {
         s.execute("file.printInks", &json!({"allSpotsToProcess": true})).unwrap()["inks"].as_array().unwrap().last().unwrap().clone()
     };
     assert_eq!(all(&mut s)["plate"], "Gold");
-    s.execute("swatch.create", &json!({"name": "Gold", "spot": true, "color": {"model": "cmyk", "c": 0, "m": 20, "y": 80, "k": 0}})).unwrap();
+    s.execute("swatch.create", &json!({"name": "Gold", "spot": true, "color": {"c": 0, "m": 20, "y": 80, "k": 0}})).unwrap();
     assert_eq!((&all(&mut s)["kind"], &all(&mut s)["plate"]), (&json!("spot"), &json!("Gold")));
     let mut job = job(json!({"ink": "Gold", "frequency": 60}));
     let said = |answer: &Value| answer["warnings"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("Spot inks of placed PDFs"));
