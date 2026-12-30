@@ -12,8 +12,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::Issue;
 use crate::preflight_profile::Rule;
 
-/// By language without patterns: the words found unhyphenated, the best last. Keyed so that
-/// "Russian" and "ru" are one language.
+/// By language without patterns: the words found unhyphenated, one for each frame that shows some,
+/// until one is certain to be reported. Keyed so that "Russian" and "ru" are one language.
 pub(super) type Found = BTreeMap<String, Vec<Unhyphenated>>;
 
 #[derive(Debug)]
@@ -102,18 +102,31 @@ impl<'a> Paragraph<'a> {
             None => language.to_lowercase(),
         };
         // One occurrence per language is enough, one with a frame to go to if there is any.
-        if found.get(&key).is_some_and(|words| text.story.frames.is_empty() || words.iter().any(|w| w.certain && w.frame.is_some())) {
+        let known = found.get(&key).map(Vec::as_slice).unwrap_or_default();
+        if known.iter().any(|w| w.certain && w.frame.is_some()) {
+            return;
+        }
+        // Overset text is in no frame.
+        let mut open = frames(run.clone());
+        open.retain(|frame| !known.iter().any(|w| w.frame == *frame));
+        if open.is_empty() {
             return;
         }
         let (range, para, base) = (self.range, self.props, self.base);
         let scan = self.scan.get_or_insert_with(|| Scan::new(text, range, para, base));
-        let Some(word) = scan.first_starting_in(&run) else { return };
-        let Some(shown) = scan.text.get(word.text.clone()) else { return };
-        // Overset text is in no frame.
-        if let Some(&frame) = frames(word.source.clone()).first() {
-            let words = found.entry(key).or_default();
-            if !words.iter().any(|w| w.frame == frame) {
-                words.push(Unhyphenated { frame, word: shown.to_string(), language: language.to_string(), certain });
+        for word in scan.starting_in(&run) {
+            let Some(shown) = scan.text.get(word.text.clone()) else { continue };
+            for frame in frames(word.source.clone()) {
+                let Some(at) = open.iter().position(|f| *f == frame) else { continue };
+                open.swap_remove(at);
+                let word = Unhyphenated { frame, word: shown.to_string(), language: language.to_string(), certain };
+                found.entry(key.clone()).or_default().push(word);
+                if certain {
+                    return;
+                }
+            }
+            if open.is_empty() {
+                return;
             }
         }
     }
@@ -145,10 +158,11 @@ impl Scan {
         Self { text: shown, words }
     }
 
-    /// The first word that starts inside `run` (a byte range of the story).
-    fn first_starting_in(&self, run: &Range<usize>) -> Option<&Word> {
+    /// The words that start inside `run` (a byte range of the story).
+    fn starting_in(&self, run: &Range<usize>) -> impl Iterator<Item = &Word> {
         let at = self.words.partition_point(|w| w.source.start < run.start);
-        self.words.get(at).filter(|w| w.source.start < run.end)
+        let end = run.end;
+        self.words.get(at..).unwrap_or_default().iter().take_while(move |w| w.source.start < end)
     }
 }
 
@@ -271,24 +285,24 @@ fn hyphenates(c: char) -> bool {
             | '\u{FF21}'..='\u{FF5A}' | '\u{10780}'..='\u{107BF}' | '\u{1DF00}'..='\u{1DFFF}')
 }
 
-fn issue(language: &str, word: &str, item: Option<ItemId>, page: Option<usize>) -> Issue {
+fn issue(language: &str, word: &str, item: Option<ItemId>) -> Issue {
     let word: String = word.chars().take(40).collect();
     let message = format!("No hyphenation for language “{language}”: text such as “{word}” is not hyphenated");
-    Issue::new(Rule::Hyphenation, "hyphenationUnavailable", message, item, page)
+    Issue::new(Rule::Hyphenation, "hyphenationUnavailable", message, item, None)
 }
 
-/// One issue per language in [`Found`]: of a word in a frame whose issue `stays` keeps, if there is one.
+/// One issue per language in [`Found`]: of a word whose issue `stays` keeps, in a frame if there is one.
 pub(super) fn report(d: &Document, cache: &Cache, found: Found, stays: &dyn Fn(&mut Vec<Issue>), out: &mut Vec<Issue>) {
     for mut words in found.into_values() {
-        // One without a frame comes last.
         words.sort_by_key(|w| (w.frame.is_none(), !w.certain));
-        let issues: Vec<Issue> =
-            words.iter().map(|w| issue(&w.language, &w.word, w.frame, w.frame.and_then(|f| super::shown_page(d, cache, f)))).collect();
-        let mut kept = issues.clone();
+        let mut issues: Vec<Issue> = words.iter().map(|w| issue(&w.language, &w.word, w.frame)).collect();
         if !words.first().is_some_and(|w| w.certain && w.frame.is_some()) {
-            stays(&mut kept);
+            stays(&mut issues);
         }
-        out.extend(kept.into_iter().next().or_else(|| issues.into_iter().next()));
+        if let Some(mut issue) = issues.into_iter().next() {
+            issue.page = issue.item.and_then(|id| super::shown_page(d, cache, ItemId(id)));
+            out.push(issue);
+        }
     }
 }
 

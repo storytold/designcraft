@@ -209,9 +209,11 @@ impl Shown {
         // The cells of rows left out.
         for story in d.stories.values().map(AsRef::as_ref).filter(|s: &&Story| !s.frames.is_empty()) {
             let cs = cache.get(d, story.id, None);
-            let Some(unpaged) = cs.overset_at else { continue };
+            let unpaged = cs.overset_at.unwrap_or(story.text.len());
             let (end, lost) = match shown.parents.get(&story.id) {
+                // Page numbers and section markers can also leave less room on every page.
                 Some(parents) => end_on_pages(d, cache, story, parents),
+                None if cs.overset_at.is_none() => continue,
                 None => (unpaged, cut_tables(d, story, &cs).into_iter().map(|cut| (cut.id, cut.lost)).collect()),
             };
             if end > unpaged {

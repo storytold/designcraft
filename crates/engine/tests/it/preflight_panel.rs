@@ -906,17 +906,35 @@ fn a_report_of_an_oddly_named_document_is_whole() {
     assert!(s.execute("preflight.report", &json!({"path": 5})).is_err());
 }
 
+/// Page numbers and section markers give each page its own room for the text of a parent page.
 #[test]
-fn parent_text_that_fits_on_no_page_is_not_examined() {
-    let mut s = Session::new();
-    run(&mut s, "file.new", json!({"pages": 1, "facingPages": false}));
+fn parent_text_is_examined_as_far_as_a_page_shows_it() {
+    use designcraft_doc::story::SECTION_MARKER;
     let filler = "filler ".repeat(200);
-    let text = format!("{filler}word");
-    let parent = json!({"kind": "parent", "index": 0});
-    let frame = run(&mut s, "frame.create", json!({"spread": parent, "rect": [72, 72, 192, 90], "content": "text", "text": text}));
-    select_text(&mut s, &frame["story"], filler.len(), text.len());
-    run(&mut s, "type.char", json!({"attrs": {"kenten": true, "kentenFill": "[Paper]", "kentenOverprintFill": "on"}}));
-    let r = run(&mut s, "preflight.run", json!({}));
-    assert_eq!(of_kind(&r, "overset").len(), 1, "{r}");
-    assert_eq!(of_kind(&r, "whiteOverprint").len(), 0, "no page shows the word: {r}");
+    let marked = format!("{SECTION_MARKER} ");
+    // The text before the word, the section marker of each page, and whether a page shows the word.
+    let cases: [(&str, &[&str], bool); 6] = [
+        ("", &["A"], true),
+        (&filler, &["A"], false),
+        (&marked, &["A"], true),
+        (&marked, &[&filler], false),
+        (&marked, &[&filler, "A"], true),
+        (&marked, &["A", &filler], true),
+    ];
+    for (before, markers, shown) in cases {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({"pages": markers.len(), "facingPages": false}));
+        for (i, marker) in markers.iter().enumerate() {
+            run(&mut s, "layout.section", json!({"page": i + 1, "marker": marker}));
+        }
+        let text = format!("{before}word");
+        let parent = json!({"kind": "parent", "index": 0});
+        let frame = run(&mut s, "frame.create", json!({"spread": parent, "rect": [72, 72, 192, 90], "content": "text", "text": text}));
+        select_text(&mut s, &frame["story"], before.len(), text.len());
+        run(&mut s, "type.char", json!({"attrs": {"kenten": true, "kentenFill": "[Paper]", "kentenOverprintFill": "on"}}));
+        let r = run(&mut s, "preflight.run", json!({}));
+        let long = before == filler || markers.contains(&filler.as_str());
+        assert_eq!(!of_kind(&r, "overset").is_empty(), long, "{markers:?}: {r}");
+        assert_eq!(of_kind(&r, "whiteOverprint").len(), usize::from(shown), "{markers:?}: {r}");
+    }
 }

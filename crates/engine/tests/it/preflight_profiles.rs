@@ -849,36 +849,112 @@ fn a_grouped_object_whose_stroke_reaches_the_page_is_in_scope() {
     assert_eq!(count(&mut s, json!({"pasteboard": false}), "thinStroke"), 2, "grouped");
 }
 
+/// One warning per language, on a frame the check looks at if one shows the language, whatever else has text in it and in
+/// whichever order it was made. One in a table cell has no object.
 #[test]
-fn an_unused_parent_does_not_hide_the_hyphenation_warning_of_a_page() {
-    let mut s = new(json!({"pages": 1, "facingPages": false}));
-    run(&mut s, "layout.parents.new", json!({}));
-    let text = "donaudampfschiff und ein";
-    let mut german = |spread: Value| {
-        let frame = run(&mut s, "frame.create", json!({"spread": spread, "rect": [72, 72, 400, 400], "content": "text", "text": text}));
-        run(&mut s, "text.select", json!({"story": frame["story"], "anchor": 0, "focus": text.len()}));
-        run(&mut s, "type.char", json!({"attrs": {"language": "German"}}));
-        run(&mut s, "type.para", json!({"hyphenate": true}));
-        frame["id"].clone()
-    };
-    let on_page = german(json!(0));
-    german(json!({"kind": "parent", "index": 1}));
-    let found: Vec<Value> = issues(&mut s, json!({})).into_iter().filter(|i| i["kind"] == "hyphenationUnavailable").collect();
-    assert!(found.len() == 1 && found[0]["item"] == on_page, "{found:?}");
+fn a_hyphenation_warning_is_of_text_the_check_looks_at() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Place {
+        Page,
+        Cell,
+        Pasteboard,
+        UnusedParent,
+        /// One paragraph from a frame on the pasteboard to one on the page.
+        IntoPage,
+        /// One paragraph from the left parent page, which no page shows, to the right one.
+        IntoShownParent,
+    }
+    use Place::*;
+    const TEXT: &str = "donaudampfschiff und ein ";
+    /// Puts German text in `place`. Returns the frames of it that a check without the pasteboard, and one with it, looks at.
+    fn german(s: &mut Session, place: Place) -> (Vec<Value>, Vec<Value>) {
+        let mut frame =
+            |spread: Value, rect: Value, text: &str| run(s, "frame.create", json!({"spread": spread, "rect": rect, "content": "text", "text": text}));
+        let parent = |index: usize| json!({"kind": "parent", "index": index});
+        let long = TEXT.repeat(30);
+        let (first, next) = match place {
+            Page => (frame(json!(0), json!([50, 50, 350, 150]), TEXT), None),
+            Cell => (frame(json!(0), json!([50, 160, 350, 220]), ""), None),
+            Pasteboard => (frame(json!(0), json!([450, 50, 750, 150]), TEXT), None),
+            UnusedParent => (frame(parent(1), json!([50, 50, 350, 150]), TEXT), None),
+            IntoPage => (frame(json!(0), json!([450, 200, 750, 230]), &long), Some(frame(json!(0), json!([50, 230, 350, 480]), ""))),
+            IntoShownParent => (frame(parent(0), json!([50, 50, 350, 80]), &long), Some(frame(parent(0), json!([450, 50, 750, 480]), ""))),
+        };
+        if place == Cell {
+            run(s, "text.select", json!({"story": first["story"], "anchor": 0, "focus": 0}));
+            run(s, "table.insert", json!({"rows": 1, "cols": 1}));
+            edit(s, |d| {
+                let story = d.story_mut(StoryId(first["story"].as_u64().unwrap())).unwrap();
+                let cell = &mut Arc::make_mut(story.tables.values_mut().next().unwrap()).cells[0].text;
+                cell.insert(0, TEXT);
+                cell.format_chars(0..cell.len(), |f| f.over.language = Some("German".into()));
+                cell.paras[0].para.hyphenate = Some(true);
+            });
+            return (vec![], vec![]);
+        }
+        let len = if next.is_some() { long.len() } else { TEXT.len() };
+        run(s, "text.select", json!({"story": first["story"], "anchor": 0, "focus": len}));
+        run(s, "type.char", json!({"attrs": {"language": "German"}}));
+        run(s, "type.para", json!({"hyphenate": true}));
+        let first = first["id"].clone();
+        let next = next.map(|next| {
+            run(s, "text.thread", json!({"from": first, "to": next["id"]}));
+            next["id"].clone()
+        });
+        match (place, next) {
+            (Page, _) => (vec![first.clone()], vec![first]),
+            (Pasteboard, _) => (vec![], vec![first]),
+            (IntoPage, Some(next)) => (vec![next.clone()], vec![first, next]),
+            (_, Some(next)) => (vec![next.clone()], vec![next]),
+            _ => (vec![], vec![]),
+        }
+    }
+    let places = [Page, Cell, Pasteboard, UnusedParent, IntoPage, IntoShownParent];
+    let alone = places.iter().map(|p| vec![*p]);
+    let pairs = places.iter().flat_map(|a| places.iter().filter(move |b| *b != a).map(move |b| vec![*a, *b]));
+    for made in alone.chain(pairs) {
+        let mut s = new(json!({"pages": 1, "facingPages": true, "width": 400, "height": 500}));
+        run(&mut s, "layout.parents.new", json!({}));
+        let (mut inside, mut all) = (vec![], vec![]);
+        for place in &made {
+            let (on_page, anywhere) = german(&mut s, *place);
+            inside.extend(on_page);
+            all.extend(anywhere);
+        }
+        for (pasteboard, frames) in [(false, &inside), (true, &all)] {
+            let mut found = issues(&mut s, json!({"pasteboard": pasteboard}));
+            found.retain(|i| i["kind"] == "hyphenationUnavailable");
+            let right = match found.as_slice() {
+                [] => frames.is_empty() && !made.contains(&Cell),
+                [one] if frames.is_empty() => one["item"].is_null() && made.contains(&Cell),
+                [one] => frames.contains(&one["item"]),
+                _ => false,
+            };
+            assert!(right, "{made:?}, pasteboard {pasteboard}, one of {frames:?}: {found:?}");
+        }
+    }
 }
 
 #[test]
 fn an_issue_in_an_anchored_frame_has_the_page_of_the_frame_that_shows_it() {
     let mut s = new(json!({"pages": 2, "facingPages": false}));
-    profile(&mut s, "Rule", &json!({"text": {"crossReferences": {"on": true}}}));
-    let mut frame = |rect: Value| run(&mut s, "frame.create", json!({"spread": 1, "rect": rect, "content": "text", "text": "Body text"}));
-    let host = frame(json!([72, 72, 400, 400]));
-    let held = frame(json!([72, 500, 172, 560]));
+    let on = json!({"on": true});
+    profile(&mut s, "Rule", &json!({"text": {"crossReferences": on, "hyphenation": on, "missingGlyphs": on}}));
+    let text = "donaudampfschiff und ein \u{10fffd}";
+    let mut frame = |rect: Value, text: &str| run(&mut s, "frame.create", json!({"spread": 1, "rect": rect, "content": "text", "text": text}));
+    let host = frame(json!([72, 72, 400, 400]), "Body text");
+    let held = frame(json!([72, 500, 372, 560]), text);
+    run(&mut s, "text.select", json!({"story": held["story"], "anchor": 0, "focus": text.len()}));
+    run(&mut s, "type.char", json!({"attrs": {"language": "German"}}));
+    run(&mut s, "type.para", json!({"hyphenate": true}));
     edit(&mut s, |d| {
         let gone = CrossRef { target: 0, format: String::new(), text: Some("x".into()), page: None };
         d.story_mut(StoryId(held["story"].as_u64().unwrap())).unwrap().insert_xref(0, gone);
     });
     run(&mut s, "anchored.insert", json!({"ids": [held["id"]], "story": host["story"], "pos": 4}));
     let found = issues(&mut s, json!({"profile": "Rule"}));
-    assert!(found.len() == 1 && found[0]["item"] == held["id"] && found[0]["page"] == 1, "{found:?}");
+    for kind in ["unresolvedCrossRef", "hyphenationUnavailable", "missingGlyphs"] {
+        assert!(found.iter().any(|i| i["kind"] == kind), "{kind}: {found:?}");
+    }
+    assert!(found.iter().all(|i| i["item"] == held["id"] && i["page"] == 1), "{found:?}");
 }
