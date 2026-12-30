@@ -633,6 +633,64 @@ fn every_layer_choice_lists_the_inks_the_pages_have() {
     assert!(wrong.is_empty(), "the ink list is wrong for {wrong:#?}");
 }
 
+/// The ink list and the refusals go by a linked PDF as it is on disk now, whatever was there when they last looked.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_pdfs_inks_are_those_of_the_file_on_disk() {
+    use crate::asset_io::{content_hash, fingerprint_from};
+    use designcraft_doc::{AssetData, LinkedSource, Storage};
+    // What the file holds: the PDF it was placed with, without the spot ink; one that shows the ink; or no file.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum File {
+        Placed,
+        Changed,
+        Missing,
+    }
+    use File::{Changed, Missing, Placed};
+    let (placed, changed) = (layered_pdf("", ""), layered_pdf("/BaseState/Unchanged", ""));
+    let dir = std::env::temp_dir().join(format!("dc-print-linked-inks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("layers.pdf");
+    // Every change from one state to another, and each state as the first.
+    for order in
+        [vec![Placed, Changed, Placed, Missing, Placed], vec![Missing, Changed, Missing, Placed, Changed], vec![Changed, Missing, Changed, Placed]]
+    {
+        // A file of a type that isn't known to be PDF, as an Illustrator file saved again with PDF content.
+        for mime in ["application/pdf", "application/illustrator"] {
+            std::fs::write(&file, &placed).unwrap();
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"width": 100, "height": 100, "pages": 1, "facingPages": false})).unwrap();
+            s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&placed), "name": "layers.pdf", "x": 0, "y": 0})).unwrap();
+            let state = s.doc_mut().unwrap();
+            let asset = std::sync::Arc::make_mut(std::sync::Arc::make_mut(&mut state.doc).assets.values_mut().next().unwrap());
+            asset.link = Some(file.to_string_lossy().into_owned());
+            asset.link_fingerprint = Some(fingerprint_from(&std::fs::metadata(&file).unwrap()));
+            asset.link_hash = Some(content_hash(&placed));
+            asset.storage = Storage::Linked;
+            asset.data = AssetData::linked(LinkedSource::of(asset, None).unwrap());
+            asset.mime = mime.into();
+            for (step, holds) in order.iter().enumerate() {
+                match holds {
+                    Placed => std::fs::write(&file, &placed).unwrap(),
+                    Changed => std::fs::write(&file, &changed).unwrap(),
+                    Missing => std::fs::remove_file(&file).unwrap(),
+                }
+                let case = format!("{mime}, step {step} of {order:?}");
+                let listed = s.execute("file.printInks", &json!({})).unwrap()["inks"].to_string().contains("Varnish");
+                assert_eq!(listed, *holds == Changed, "{case}");
+                let off: Vec<Value> = ["Cyan", "Magenta", "Yellow", "Black"].map(|ink| json!({"ink": ink, "print": false})).into();
+                let job = json!({"colorMode": "separations", "plateResolution": 150, "inks": off});
+                if listed {
+                    assert_eq!(plates(&printed(&mut s, job).1, 0), ["Varnish"], "{case}");
+                } else {
+                    assert!(refused_by_all(&mut s, &job).iter().all(|why| why.contains("no page has ink")), "{case}");
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Every kind of picture page counts towards one limit over all jobs. The page that would pass it is named, nothing is
 /// sent, and a dry run stops there too where it makes the pages.
 #[test]

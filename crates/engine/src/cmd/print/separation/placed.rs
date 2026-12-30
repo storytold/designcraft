@@ -3,9 +3,11 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use designcraft_doc::build::NewDocument;
-use designcraft_doc::{Asset, Content, Document, Graphic, GraphicLayerOptions, Item, ItemId, Shape, SpreadRef};
+use designcraft_doc::{Asset, AssetData, Content, Document, Graphic, GraphicLayerOptions, Item, ItemId, Shape, SourceKey, SpreadRef};
 use designcraft_geom::{Affine, Rect, shapes};
 use designcraft_pdf::PdfOptions;
+
+use crate::asset_io::content_hash;
 
 /// The resolution, in dpi, a page is separated at to name its inks: craft-prepress finds inks at no more.
 const DPI: f32 = 7.2;
@@ -22,16 +24,32 @@ struct Layers {
     kept: Option<Box<GraphicLayerOptions>>,
 }
 
-/// The inks of each asset seen while it is in use, by the choice of its layers. A linked file that changes on disk is read
-/// again once its link is updated.
-static SEEN: Mutex<Vec<(Weak<Asset>, Layers, Vec<String>)>> = Mutex::new(Vec::new());
+/// Which bytes an export reads for an asset now.
+#[derive(Clone, PartialEq)]
+enum Source {
+    /// The asset's own, embedded or those its link was made with.
+    Own(SourceKey),
+    /// Those of a linked file that has changed since, by their hash.
+    Changed(String),
+}
+
+/// The inks an asset was found to have.
+struct Seen {
+    asset: Weak<Asset>,
+    source: Source,
+    layers: Layers,
+    inks: Vec<String>,
+}
+
+/// What was found for the assets in use, for the bytes each was read with last.
+static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
 /// The spot inks the placed PDFs of `doc` paint with the layers each placement shows, each once, by asset.
 pub(super) fn spots(doc: &Document) -> Vec<String> {
     let mut placed: Vec<(Graphic, Layers)> = Vec::new();
     let mut add = |graphic: Graphic, hidden: Option<&[String]>| {
         let layers = Layers { hidden: hidden.map(<[String]>::to_vec), kept: graphic.layer_options.clone() };
-        if is_pdf(doc, &graphic) && !placed.iter().any(|(known, with)| known.asset == graphic.asset && *with == layers) {
+        if may_be_pdf(doc, &graphic) && !placed.iter().any(|(known, with)| known.asset == graphic.asset && *with == layers) {
             placed.push((graphic, layers));
         }
     };
@@ -55,34 +73,47 @@ pub(super) fn spots(doc: &Document) -> Vec<String> {
     out
 }
 
-/// The export goes by the bytes; a linked file that isn't in memory is known by its type.
-fn is_pdf(doc: &Document, graphic: &Graphic) -> bool {
-    let pdf = |asset: &Arc<Asset>| asset.mime == "application/pdf" || asset.data.resident().is_some_and(|bytes| bytes.starts_with(b"%PDF"));
+/// Whether an export can find a PDF in the asset of `graphic`. It goes by the bytes, which [`of`] reads. A linked file that was
+/// a picture when it was placed is taken as one unless its bytes are in memory: reading every picture would take too long.
+fn may_be_pdf(doc: &Document, graphic: &Graphic) -> bool {
+    let pdf = |asset: &Arc<Asset>| !asset.mime.starts_with("image/") || asset.data.resident().is_some_and(|bytes| is_pdf(&bytes));
     doc.assets.get(&graphic.asset).is_some_and(pdf)
 }
 
-fn of(doc: &Document, graphic: Graphic, layers: Layers) -> Vec<String> {
-    let Some(asset) = doc.assets.get(&graphic.asset) else { return Vec::new() };
-    {
-        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.retain(|(asset, ..)| asset.strong_count() > 0);
-        if let Some((.., names)) = seen.iter().find(|(known, with, _)| std::ptr::eq(known.as_ptr(), Arc::as_ptr(asset)) && *with == layers) {
-            return names.clone();
-        }
-    }
-    let names = read(asset, graphic, layers.hidden.clone());
-    SEEN.lock().unwrap_or_else(PoisonError::into_inner).push((Arc::downgrade(asset), layers, names.clone()));
-    names
+fn is_pdf(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF")
 }
 
-/// The spot inks of a page that holds `graphic` alone, as Export PDF writes it: the export decides which layers show, and how
-/// a damaged or protected file is read. None for a graphic that fails the export, which fails the job too, and for the
-/// preview of a missing file, which is a picture.
-fn read(asset: &Arc<Asset>, graphic: Graphic, hidden: Option<Vec<String>>) -> Vec<String> {
+/// The spot inks `graphic` paints as an export would draw it now. None while its file is missing: its preview is a picture.
+fn of(doc: &Document, graphic: Graphic, layers: Layers) -> Vec<String> {
+    let Some(asset) = doc.assets.get(&graphic.asset) else { return Vec::new() };
+    let Ok((bytes, changed)) = asset.data.load_for_output() else { return Vec::new() };
+    if !is_pdf(&bytes) {
+        return Vec::new();
+    }
+    let source = if changed { Source::Changed(content_hash(&bytes)) } else { Source::Own(asset.data.key()) };
+    let of_asset = |seen: &Seen| std::ptr::eq(seen.asset.as_ptr(), Arc::as_ptr(asset));
+    {
+        let mut all = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|seen| seen.asset.strong_count() > 0 && (!of_asset(seen) || seen.source == source));
+        if let Some(seen) = all.iter().find(|seen| of_asset(seen) && seen.layers == layers) {
+            return seen.inks.clone();
+        }
+    }
+    let read_now = Asset { data: AssetData::embedded(bytes), ..(**asset).clone() };
+    let inks = read(read_now, graphic, layers.hidden.clone());
+    let seen = Seen { asset: Arc::downgrade(asset), source, layers, inks: inks.clone() };
+    SEEN.lock().unwrap_or_else(PoisonError::into_inner).push(seen);
+    inks
+}
+
+/// The spot inks of a page that holds `graphic` of `asset` alone, as Export PDF writes it: the export decides which layers show,
+/// and how a damaged or protected file is read. None for a graphic that the export can't draw.
+fn read(asset: Asset, graphic: Graphic, hidden: Option<Vec<String>>) -> Vec<String> {
     let side = |points: f64| if points.is_finite() { points.clamp(SIDES.0, SIDES.1) } else { SIDES.0 };
     let (width, height) = (side(graphic.size.0), side(graphic.size.1));
     let mut page = Document::new(&NewDocument { width, height, facing_pages: false, ..NewDocument::default() });
-    page.assets.insert(graphic.asset, asset.clone());
+    page.assets.insert(graphic.asset, Arc::new(asset));
     let id = ItemId(page.alloc());
     let mut item = Item::new(id, page.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, width, height)));
     item.pdf_layer_override = hidden.is_some();
