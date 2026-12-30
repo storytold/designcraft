@@ -655,9 +655,11 @@ fn a_linked_pdfs_inks_are_those_of_the_file_on_disk() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("layers.pdf");
     // Every change from one state to another, and each state as the first.
-    for order in
-        [vec![Placed, Changed, Placed, Missing, Placed], vec![Missing, Changed, Missing, Placed, Changed], vec![Changed, Missing, Changed, Placed]]
-    {
+    for order in [
+        vec![Placed, Changed, ChangedAgain, Changed, Placed, Missing, Placed],
+        vec![Missing, Changed, Missing, Placed, Changed],
+        vec![Changed, Missing, Changed, Placed],
+    ] {
         // The type the file had when it was placed can be another: the export goes by what it holds.
         for mime in ["application/pdf", "application/illustrator", "image/tiff"] {
             std::fs::write(&file, &placed).unwrap();

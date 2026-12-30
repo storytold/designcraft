@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::SystemTime;
 
 use designcraft_doc::build::NewDocument;
-use designcraft_doc::{Asset, AssetData, Content, Document, Graphic, GraphicLayerOptions, Item, ItemId, Shape, SpreadRef};
+use designcraft_doc::{Asset, AssetData, Content, Document, Graphic, GraphicLayerOptions, Item, ItemId, Shape, SpreadRef, Unavailable};
 use designcraft_geom::{Affine, Rect, shapes};
 use designcraft_pdf::PdfOptions;
 
@@ -108,11 +108,13 @@ fn of(doc: &Document, graphic: Graphic, layers: Layers) -> Vec<String> {
     }
     #[cfg(test)]
     READS.set(READS.get() + 1);
-    let Ok((bytes, _)) = asset.data.load_for_output() else { return Vec::new() };
-    let inks = if bytes.starts_with(b"%PDF") {
-        read(Asset { data: AssetData::embedded(bytes), ..(**asset).clone() }, graphic, layers.hidden.clone())
-    } else {
-        Vec::new()
+    let inks = match asset.data.load_for_output() {
+        Ok((bytes, _)) if bytes.starts_with(b"%PDF") => {
+            read(Asset { data: AssetData::embedded(bytes), ..(**asset).clone() }, graphic, layers.hidden.clone())
+        }
+        Ok(_) | Err(Unavailable::TooLarge) => Vec::new(),
+        // Not kept: a file that can't be read can come back with the size and time it had.
+        Err(_) => return Vec::new(),
     };
     let seen = Seen { asset: Arc::downgrade(asset), stamp, layers, inks: inks.clone() };
     SEEN.lock().unwrap_or_else(PoisonError::into_inner).push(seen);
