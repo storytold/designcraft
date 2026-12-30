@@ -20,6 +20,7 @@ mod ka;
 mod pl;
 mod pt_br;
 mod ru;
+mod sk;
 mod sv;
 mod uk;
 
@@ -46,10 +47,22 @@ pub const LANGUAGES: &[(&str, &str)] = &[
 
 /// Interface languages backed solely by the shared `craft-i18n` catalog (`CRAFT_I18N_DIR`),
 /// offered in the picker once their catalog is embedded at build time.
-const SHARED_LANGUAGES: &[(&str, &str)] = &[("tr", "Türkçe")];
+const SHARED_LANGUAGES: &[(&str, &str)] = &[("tr", "Türkçe"), ("sk", "Slovenčina")];
 
 fn shared_language_loaded(code: &str) -> bool {
-    code == "tr" && active_turkish_catalog().is_some()
+    active_shared_catalog(code).is_some()
+}
+
+fn active_shared_catalog(code: &str) -> Option<&'static SharedCatalog> {
+    match code {
+        "tr" => active_turkish_catalog(),
+        "sk" => {
+            static SLOVAK: OnceLock<SharedCatalog> = OnceLock::new();
+            let catalog = SLOVAK.get_or_init(|| SharedCatalog::new(CRAFT_I18N, "sk"));
+            catalog.is_loaded().then_some(catalog)
+        }
+        _ => None,
+    }
 }
 
 /// Whether `code` is an accepted `app.language` value: built-in languages in [`LANGUAGES`] and
@@ -75,15 +88,11 @@ pub(crate) fn validate_language(code: &str) -> Result<(), String> {
 /// C. Names in other scripts follow the Latin ones in code point order: Cyrillic, Hebrew, Arabic,
 /// Georgian, then the CJK languages.
 pub fn picker_languages() -> Vec<(&'static str, &'static str)> {
-    picker_languages_with(shared_language_loaded("tr"))
-}
-
-fn picker_languages_with(include_turkish: bool) -> Vec<(&'static str, &'static str)> {
     let mut rest: Vec<(&str, &str)> = LANGUAGES
         .iter()
         .copied()
         .filter(|(code, _)| !code.is_empty())
-        .chain(SHARED_LANGUAGES.iter().copied().filter(|(code, _)| include_turkish || *code != "tr"))
+        .chain(SHARED_LANGUAGES.iter().copied().filter(|(code, _)| shared_language_loaded(code)))
         .collect();
     rest.sort_by_cached_key(|(_, name)| name_sort_key(name));
     std::iter::once(LANGUAGES[0]).chain(rest).collect()
@@ -336,8 +345,8 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     if lang == "sv" {
         return swedish_catalog().get(s).unwrap_or(s);
     }
-    if lang == "tr" {
-        return active_turkish_catalog().and_then(|c| c.get(s)).unwrap_or(s);
+    if matches!(lang, "tr" | "sk") {
+        return active_shared_catalog(lang).and_then(|c| c.get(s)).unwrap_or(s);
     }
     if lang == "uk" {
         return UKRAINIAN.get_or_init(|| uk::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
@@ -363,8 +372,8 @@ pub fn tr_context<'a>(lang: &str, s: &'a str, context: &str) -> &'a str {
     if lang == "sv" {
         return swedish_catalog().get_context(s, context).unwrap_or_else(|| tr(lang, s));
     }
-    if lang == "tr" {
-        return active_turkish_catalog().and_then(|c| c.get_context(s, context)).unwrap_or_else(|| tr(lang, s));
+    if matches!(lang, "tr" | "sk") {
+        return active_shared_catalog(lang).and_then(|c| c.get_context(s, context)).unwrap_or_else(|| tr(lang, s));
     }
     let contexts = match lang {
         "hu" => hu::CONTEXT,
@@ -419,8 +428,8 @@ fn swedish_singular(noun: &str) -> Option<&'static str> {
     }
 }
 
-/// Caption for a counted category, e.g. `count_label("ru", "pages", 5)` is "страниц: 5". Czech
-/// picks the plural form for the count (1, 2–4, other); Swedish the singular for one.
+/// Caption for a counted category, e.g. `count_label("ru", "pages", 5)` is "страниц: 5". Czech and Slovak
+/// pick the plural form for the count (1, 2–4, other); Swedish the singular for one.
 pub fn count_label(lang: &str, noun: &str, count: usize) -> String {
     if category_first(lang) {
         return format!("{}: {count}", tr(lang, noun));
@@ -437,9 +446,12 @@ pub fn count_label(lang: &str, noun: &str, count: usize) -> String {
     {
         return format!("{count} {one}");
     }
-    if lang == "cs"
-        && let Some((_, [one, few, other])) = cs::PLURALS.iter().find(|(key, _)| *key == noun)
-    {
+    let forms = match lang {
+        "cs" => cs::PLURALS,
+        "sk" => sk::PLURALS,
+        _ => &[],
+    };
+    if let Some((_, [one, few, other])) = forms.iter().find(|(key, _)| *key == noun) {
         let form = match count {
             1 => one,
             2..=4 => few,
@@ -631,7 +643,7 @@ mod picker_order_tests {
     fn picker_lists_english_first_then_names_alphabetically() {
         let order = picker_languages();
         assert_eq!(order.first(), Some(&("", "English")));
-        assert_eq!(order.len(), LANGUAGES.len() + usize::from(active_turkish_catalog().is_some()));
+        assert_eq!(order.len(), LANGUAGES.len() + SHARED_LANGUAGES.iter().filter(|(code, _)| shared_language_loaded(code)).count());
         let keys: Vec<String> = order[1..].iter().map(|(_, name)| name_sort_key(name)).collect();
         assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
         let pos = |code: &str| order.iter().position(|(c, _)| *c == code).unwrap_or(usize::MAX);

@@ -540,6 +540,34 @@ fn interface_strings() -> HashSet<&'static str> {
 }
 
 #[test]
+fn slovak_catalog_controls_the_picker_and_falls_back_to_english() {
+    let (catalog, problems) = SharedCatalog::load(CRAFT_I18N, "sk");
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(picker_languages().contains(&("sk", "Slovenčina")), catalog.is_loaded());
+    assert_eq!(is_supported_language("sk"), catalog.is_loaded());
+    assert_eq!(tr("sk", "An unknown label"), "An unknown label");
+    if catalog.is_loaded() {
+        assert_eq!(tr("sk", "Adjust Layout"), "Upraviť rozloženie");
+    } else {
+        assert_eq!(tr("sk", "Adjust Layout"), "Adjust Layout");
+    }
+    let empty = SharedCatalog::new(&[], "sk");
+    assert!(!empty.is_loaded());
+    assert_eq!(empty.get("Adjust Layout"), None);
+    static SAMPLE: &craft_i18n::Embedded = &[("sk", "", "selection\tGroup\tSkupina\n")];
+    let sample = SharedCatalog::new(SAMPLE, "sk");
+    assert_eq!(sample.get_context("Group", "selection"), Some("Skupina"));
+    assert_eq!(sample.get("Group"), None);
+}
+
+#[test]
+fn slovak_page_counts() {
+    for (n, expected) in [(0, "0 strán"), (1, "1 strana"), (2, "2 strany"), (4, "4 strany"), (5, "5 strán"), (21, "21 strán")] {
+        assert_eq!(count_label("sk", "pages", n), expected);
+    }
+}
+
+#[test]
 fn czech_counts_use_the_plural_form_for_the_number() {
     for (noun, [one, few, other]) in cs::PLURALS {
         for (n, form) in [(0, other), (1, one), (2, few), (4, few), (5, other), (11, other), (22, other)] {
