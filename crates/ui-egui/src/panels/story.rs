@@ -673,17 +673,20 @@ mod optical_margin_sdk_tests {
     }
 
     #[test]
-    fn ui_story_optical_margin_natural_tab_space_enter_preserves_focus_and_independent_history_for_repeated_toggles() {
+    fn ui_story_optical_margin_natural_tab_space_preserves_focus_and_independent_history_for_repeated_toggles() {
         let (app, made) = fixture();
         let mut h = harness(app, 460.0);
         let before_focus = quiet(&h.state().app);
         tab_to(&mut h);
         assert_quiet(&h.state().app, &before_focus);
         let owner = control(&h).id;
-        for (key_code, on) in [(Key::Space, true), (Key::Space, false), (Key::Enter, true), (Key::Enter, false)] {
+        for on in [true, false, true, false] {
             focused(&h);
             let before = quiet(&h.state().app);
-            key(&mut h, key_code);
+            key(&mut h, Key::Enter);
+            assert_quiet(&h.state().app, &before);
+            focused(&h);
+            key(&mut h, Key::Space);
             assert_one_edit(&h.state().app, &before, &[made.stories[0]], on);
             assert_eq!(control(&h).id, owner, "a value or revision change is not a new story owner");
             focused(&h);
@@ -986,6 +989,56 @@ mod optical_margin_sdk_tests {
         assert_eq!(now.selection, old.selection);
         same_entries(&now.history.undo, &old.history.undo);
         assert!(Arc::ptr_eq(&now.saved_doc, &old.saved_doc));
+    }
+
+    /// Enter leaves a focused check box alone (it goes to a dialog's default button), and in a panel, which has none, it
+    /// must not go on to the canvas and replace the selected text.
+    #[test]
+    fn enter_on_the_focused_optical_margin_checkbox_changes_neither_it_nor_the_text() {
+        let (app, made) = fixture();
+        let mut h = crate::test_window::open(app, egui::vec2(1400.0, 1000.0));
+        let ctx = h.ctx.clone();
+        h.state_mut().app.install_framework(&ctx);
+        h.state_mut().app.run("window.panel", json!({"panel": "story"})).unwrap();
+        h.state_mut().app.run("tool.select", json!({"tool": "type"})).unwrap();
+        select_text(&mut h.state_mut().app, made.stories[0]);
+        fn step(h: &mut Harness<'_, crate::test_window::Window>, events: Vec<Event>) {
+            let mut raw = std::mem::take(h.input_mut());
+            raw.events.extend(events);
+            let ctx = h.ctx.clone();
+            h.state_mut().app.raw_input_hook(&ctx, &mut raw);
+            *h.input_mut() = raw;
+            h.step();
+        }
+        let press = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        for _ in 0..3 {
+            step(&mut h, vec![]);
+        }
+        assert!(h.state_mut().app.session.wants_text(), "typing goes to the selected text");
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, NAME).focus();
+        for _ in 0..3 {
+            step(&mut h, vec![]);
+        }
+        assert!(h.get_by_role_and_label(egui::accesskit::Role::CheckBox, NAME).is_focused());
+        let before = quiet(&h.state().app);
+        step(&mut h, press(Key::Enter).to_vec());
+        for _ in 0..3 {
+            step(&mut h, vec![]);
+        }
+        assert_quiet(&h.state().app, &before);
+        step(&mut h, press(Key::Space).to_vec());
+        for _ in 0..3 {
+            step(&mut h, vec![]);
+        }
+        assert_one_edit(&h.state().app, &before, &[made.stories[0]], true);
+        // The same Enter does replace the text once the check box has lost the focus.
+        h.ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap()));
+        for _ in 0..3 {
+            step(&mut h, vec![]);
+        }
+        let edits = h.state().app.session.journal.len();
+        step(&mut h, press(Key::Enter).to_vec());
+        assert_eq!(h.state().app.session.journal[edits..].iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["text.insert"]);
     }
 
     struct OwnedDocumentDirectory(std::path::PathBuf);
