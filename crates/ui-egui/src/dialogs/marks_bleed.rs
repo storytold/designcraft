@@ -428,8 +428,11 @@ pub(super) fn rows(lang: &str, d: &Dialog) -> Vec<Param> {
     let zero = [0.0; 4].map(|side: f64| format_measure(side, d.unit));
     rows.extend(side_rows(lang, d, doc.as_ref(), "bleed", !d.b("bleed"), zero, FOLLOW_BLEED));
     rows.push(Param::new("slug", text("Include Slug Area"), ParamKind::bool(false)));
-    let slug = doc.as_ref().map_or_else(Default::default, |doc| doc.slug.map(|side| format_measure(side, d.unit)));
-    rows.extend(side_rows(lang, d, doc.as_ref(), "slug", d.b("slug"), slug, FOLLOW_SLUG));
+    // The slug is the document's. Sides of the job's own, which only a script or stored settings give, show so they can be changed.
+    if SIDES.iter().any(|side| d.fields.get(&format!("slug{side}")).is_some_and(|v| !v.is_null())) {
+        let slug = doc.as_ref().map_or_else(Default::default, |doc| doc.slug.map(|side| format_measure(side, d.unit)));
+        rows.extend(side_rows(lang, d, doc.as_ref(), "slug", d.b("slug"), slug, FOLLOW_SLUG));
+    }
     rows
 }
 

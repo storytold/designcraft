@@ -29,6 +29,9 @@ const GUIDES: &str = "_guides";
 /// The button that fills the range with every page of one size.
 const SAME_SIZE: &str = "sameSize";
 
+/// The draft's note that it asked for a job per page size, so the check box stays once it is turned off.
+const SPLITS_SIZES: &str = "_splitsSizes";
+
 const LAYERS: [(&str, &str); 3] = [("visiblePrintable", "Visible & Printable Layers"), ("visible", "Visible Layers"), ("all", "All Layers")];
 
 pub(super) const SECTION: SectionSpec = SectionSpec {
@@ -64,6 +67,9 @@ const RANGES: [&str; 4] = ["all", "current", "range", "layouts"];
 pub(super) fn settle(d: &mut Dialog) {
     if !RANGES.contains(&d.s("range").as_str()) {
         d.fields.insert("range".into(), json!("all"));
+    }
+    if d.b("separateSizes") {
+        d.fields.insert(SPLITS_SIZES.into(), json!(true));
     }
 }
 
@@ -246,7 +252,7 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
         Param::new("reverseOrder", tr(&app.ui.language, "Reverse Order").to_owned(), ParamKind::bool(false)),
     ];
     rows.extend(page_rows(app, d));
-    rows.extend(order_rows(&app.ui.language));
+    rows.extend(order_rows(app, d));
     rows.extend(option_rows(app, d));
     rows
 }
@@ -319,28 +325,33 @@ fn page_rows(app: &DesignApp, d: &Dialog) -> Vec<Param> {
             of_pages(Param::new("separateJobs", text("Print each layout separately"), ParamKind::bool(false))).enabled_when("range", "layouts"),
         );
     }
-    let mixed = shown && sizes_differ(app, d);
-    rows.push(Param::new("separateSizes", text("Print each page size as its own job"), ParamKind::bool(false)).shown(mixed));
-    let mut parents = Param::new("parentPages", text("Print Parent Pages"), ParamKind::bool(false));
-    if doc.is_none_or(|doc| doc.parents.is_empty()) {
-        parents = parents.tooltip(text("The document has no parent pages"));
-        parents.enable = Enable::Off;
-    }
-    rows.push(parents);
+    // Only a script or the document's settings ask for it: the box is there to turn it off.
+    let split = shown && d.b(SPLITS_SIZES) && sizes_differ(app, d);
+    rows.push(Param::new("separateSizes", text("Print each page size as its own job"), ParamKind::bool(false)).shown(split));
     rows
 }
 
-fn order_rows(lang: &str) -> [Param; 3] {
+/// The Page Order group, with Print Parent Pages, which prints pages of its own in their order.
+fn order_rows(app: &DesignApp, d: &Dialog) -> [Param; 4] {
+    let lang = app.ui.language.as_str();
+    let mut parents = Param::new("parentPages", tr(lang, "Print Parent Pages").to_owned(), ParamKind::bool(false));
+    if super::document(app, d).is_none_or(|st| st.doc.parents.is_empty()) {
+        parents = parents.tooltip(tr(lang, "The document has no parent pages").to_owned());
+        parents.enable = Enable::Off;
+    }
     let sequences = [("all", "All Pages"), ("even", "Even Pages Only"), ("odd", "Odd Pages Only")];
     [
         Param::section(tr(lang, "Page Order").to_owned()),
         // Odd and even are positions of single pages, which a job of spreads has none of.
-        Param::new("sequence", tr(lang, "Sequence:").to_owned(), choice(lang, &sequences, ParamKind::choice)).enabled_when("spreads", false),
+        Param::new("sequence", tr(lang, "Sequence:").to_owned(), choice(lang, &sequences, ParamKind::choice))
+            .enabled_when("spreads", false)
+            .enabled_when("parentPages", false),
         Param::new("spreads", tr(lang, "Spreads").to_owned(), ParamKind::bool(false)).on_change(|fields| {
             if fields.bool("spreads") == Some(true) {
                 fields.set("sequence", "all");
             }
         }),
+        parents,
     ]
 }
 
@@ -360,9 +371,9 @@ fn option_rows(app: &DesignApp, d: &Dialog) -> Vec<Param> {
     }
     let mut rows = vec![
         Param::section(text("Options")),
-        blank,
         Param::new("layers", text("Print Layers:"), choice(lang, &LAYERS, ParamKind::choice)),
         Param::new("nonPrinting", text("Print Non-printing Objects"), ParamKind::bool(false)),
+        blank,
         guides,
     ];
     if plates {
@@ -457,7 +468,7 @@ fn params(d: &Dialog, p: &mut Value) {
     if d.b("separateSizes") {
         p["separateSizes"] = json!(true);
     }
-    p["sequence"] = if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) };
+    p["sequence"] = if spreads || prints_parents(d) { json!("all") } else { print_choice(d, "sequence", json!("all")) };
     p["reverseOrder"] = json!(d.b("reverseOrder"));
     p["spreads"] = json!(spreads);
     for (key, default) in [("printBlankPages", json!(true)), ("layers", json!("visiblePrintable")), ("nonPrinting", json!(false))] {

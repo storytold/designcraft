@@ -9,7 +9,10 @@
 use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::Label;
 use designcraft_doc::SpreadRef;
-use designcraft_engine::cmd::{PRINT_SCALE_PERCENT, PRINT_THUMBNAILS_PER_SHEET, check_print_paper, print_paper_sizes, print_tile_zero_point};
+use designcraft_engine::cmd::{
+    PRINT_SCALE_PERCENT, PRINT_THUMBNAILS_PER_SHEET, check_print_paper, print_paper_size, print_paper_sizes, print_tile_zero_point,
+};
+use designcraft_geom::format_measure;
 use serde_json::{Value, json};
 
 use super::host::choice;
@@ -177,6 +180,7 @@ fn height_changed(fields: &mut DialogFields) {
     }
 }
 
+/// The paper and how the sheet stands. The rows of a custom paper are always there; those of a named one show its size.
 fn paper_rows(d: &Dialog, lang: &str) -> Vec<Param> {
     let text = |s: &str| tr(lang, s).to_owned();
     let mut options: Vec<(String, Label)> = vec![(String::new(), text("Printer default").into())];
@@ -191,23 +195,36 @@ fn paper_rows(d: &Dialog, lang: &str) -> Vec<Param> {
         options.push((format!("{PRINTERS}{key}"), of_printer(&key).into()));
     }
     let last = options.len();
-    options.push((CUSTOM.to_owned(), text("Custom…").into()));
+    options.push((CUSTOM.to_owned(), text("Custom").into()));
     let mut rows = vec![Param::new("paperSize", text("Paper Size:"), ParamKind::choice(options, None)).separated_at(own).separated_at(last)];
     #[cfg(unix)]
     if d.print_queue.papers_failed() {
         rows.push(Param::content_line("papersFailed", text(crate::dialogs::print_controls::PAPERS_FAILED)).action(RETRY, text("Retry")));
     }
-    if paper_choice(d) == PaperChoice::Custom {
-        let measure = |key: &str, label: &str, default: &str| Param::new(key, text(label), ParamKind::text(default)).field_chars(MEASURE_CHARS);
-        rows.extend([
-            measure("paperWidth", "Width:", "").hint(text("Auto")),
-            measure("paperHeight", "Height:", "").hint(text("Auto")),
-            Param::content_line("paperNote", text("Larger than the page, bleed, slug and marks")),
-            measure("paperOffset", "Offset:", "0 pt"),
-            measure("paperGap", "Gap:", "0 pt"),
-            Param::new("paperTransverse", text("Transverse"), ParamKind::bool(false)),
-        ]);
+    let choice_now = paper_choice(d);
+    let custom = choice_now == PaperChoice::Custom;
+    let size = match &choice_now {
+        PaperChoice::Named(id) => print_paper_size(id).map(|(_, width, height)| (width, height)),
+        _ => None,
+    };
+    let side = |key: &str, label: &str, points: Option<f64>| {
+        let row = Param::new(key, text(label), ParamKind::text("")).field_chars(MEASURE_CHARS);
+        if custom {
+            return row.hint(text("Auto"));
+        }
+        // What was typed for a custom paper stays with it.
+        row.disabled().disabled_value(points.map(|points| format_measure(points, d.unit)).unwrap_or_default())
+    };
+    rows.push(side("paperWidth", "Width:", size.map(|(width, _)| width)));
+    rows.push(side("paperHeight", "Height:", size.map(|(_, height)| height)));
+    if custom {
+        rows.push(Param::content_line("paperNote", text("Larger than the page, bleed, slug and marks")));
     }
+    rows.push(Param::new("orientation", text("Orientation:"), choice(lang, &ORIENTATIONS, ParamKind::choice)));
+    let measure = |key: &str, label: &str| Param::new(key, text(label), ParamKind::text("0 pt")).field_chars(MEASURE_CHARS);
+    let feed =
+        [measure("paperOffset", "Offset:"), measure("paperGap", "Gap:"), Param::new("paperTransverse", text("Transverse"), ParamKind::bool(false))];
+    rows.extend(feed.map(|row| if custom { row } else { row.disabled() }));
     rows
 }
 
@@ -227,7 +244,7 @@ fn fit_label(d: &Dialog, lang: &str) -> String {
 
 fn scale_rows(d: &Dialog, lang: &str) -> Vec<Param> {
     let text = |s: &str| tr(lang, s).to_owned();
-    let scalings: Vec<(String, Label)> = vec![("shrinkToFit".into(), fit_label(d, lang).into()), ("exact".into(), text("Scale:").into())];
+    let scalings: Vec<(String, Label)> = vec![("exact".into(), text("Scale:").into()), ("shrinkToFit".into(), fit_label(d, lang).into())];
     let percent = |key: &str, label: &str| {
         let kind = ParamKind::number(Some(*PRINT_SCALE_PERCENT.start()), Some(*PRINT_SCALE_PERCENT.end()), 100.0, 1.0, 2);
         Param::new(key, text(label), kind).unit_label("%").under_option("exact").enabled_when("scaling", "exact")
@@ -258,7 +275,7 @@ fn tile_rows(app: &DesignApp, d: &Dialog, lang: &str) -> Vec<Param> {
     let text = |s: &str| tr(lang, s).to_owned();
     let mut rows = vec![Param::new("tile", text("Tile:"), choice(lang, &TILES, ParamKind::choice)).on_change(tile_changed)];
     if d.s("tile") == "manual" {
-        let zero = zero_point(app, d).map(|points| designcraft_geom::format_measure(points, d.unit));
+        let zero = zero_point(app, d).map(|points| format_measure(points, d.unit));
         let [x, y] = zero.map(ParamKind::text);
         rows.extend([
             Param::new("tileX", text("Zero point X:"), x).field_chars(MEASURE_CHARS),
@@ -289,14 +306,12 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     let lang = app.ui.language.as_str();
     let text = |s: &str| tr(lang, s).to_owned();
     let mut rows = paper_rows(d, lang);
-    rows.push(Param::new("orientation", text("Orientation:"), choice(lang, &ORIENTATIONS, ParamKind::choice)));
+    rows.extend(scale_rows(d, lang));
     let position = Param::new("position", text("Page Position:"), choice(lang, &POSITIONS, ParamKind::choice));
     match position_note(d) {
         Some(why) => rows.extend([position.disabled(), Param::content_line("positionNote", text(why))]),
         None => rows.push(position),
     }
-    rows.extend(scale_rows(d, lang));
-    rows.extend(tile_rows(app, d, lang));
     let counts = PRINT_THUMBNAILS_PER_SHEET.map(|count| (count.to_string(), Label::from(count.to_string())));
     let thumbnails = Param::new("thumbnails", text("Thumbnails"), ParamKind::bool(false)).on_change(thumbnails_changed);
     // Ticked before the color mode was chosen, they can still be turned off.
@@ -309,9 +324,8 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
     } else {
         rows.push(thumbnails);
     }
-    rows.extend(
-        [Param::new("perSheet", text("Per sheet:"), ParamKind::choice(counts.into(), Some("4".to_owned()))).enabled_when("thumbnails", true)],
-    );
+    rows.extend([Param::new("perSheet", text("Per Page:"), ParamKind::choice(counts.into(), Some("4".to_owned()))).enabled_when("thumbnails", true)]);
+    rows.extend(tile_rows(app, d, lang));
     if let Some(count) = d.fields.get(SHEETS).and_then(Value::as_u64) {
         rows.push(Param::content_line("sheetCount", sheet_count(lang, count)));
     }

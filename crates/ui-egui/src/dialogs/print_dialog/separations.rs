@@ -37,6 +37,9 @@ const OWN_ALL: &str = "_ownAllSpots";
 /// The Screening menu's choice the inks were last read as.
 const SCREENING_SHOWN: &str = "_screening";
 
+/// The draft's note that a proof of the plates was asked for, so the choice stays once it is changed.
+const ASKED_FOR_PROOF: &str = "_askedForProof";
+
 const OUTPUTS: [(&str, &str); 2] = [("plates", "Plates"), ("proof", "Proof of the plates")];
 const FLIPS: [(&str, &str); 4] = [("none", "None"), ("horizontal", "Horizontal"), ("vertical", "Vertical"), ("both", "Horizontal & Vertical")];
 
@@ -222,6 +225,9 @@ fn is_screening(picked: &str) -> bool {
 /// the polite live region.
 pub(super) fn settle(app: &mut DesignApp, d: &mut Dialog) -> Option<String> {
     let separations = mode(d) == "separations";
+    if proof(d) {
+        d.fields.insert(ASKED_FOR_PROOF.into(), json!(true));
+    }
     let document_all = super::document(app, d)?.doc.inks.all_to_process;
     // The document's setting shows until the job has one of its own.
     let own = d.fields.get("allSpotsToProcess").and_then(Value::as_bool).filter(|_| own_all(d));
@@ -262,38 +268,48 @@ pub(super) fn rows(lang: &str, d: &Dialog) -> Vec<Param> {
     let (least, most) = (*PRINT_PLATE_RESOLUTIONS.start(), *PRINT_PLATE_RESOLUTIONS.end());
     let resolution =
         Param::new("plateResolution", text("Resolution (dpi):"), ParamKind::number(Some(least), Some(most), DEFAULT_PRINT_PLATE_RESOLUTION, 1.0, 0));
+    // Every control is always listed, dimmed where the color mode has no use for it. Only the ink list isn't: reading it reads
+    // the placed PDFs.
+    let plates = mode(d) == "separations";
     let mut rows = Vec::new();
-    if mode(d) == "separations" {
-        rows.extend([
-            Param::content_line("platesNote", text("DesignCraft makes the plates itself and prints or saves them as PDF pages.")),
-            Param::new("separationsOutput", text("Output:"), choice(lang, &OUTPUTS, ParamKind::radio)),
-            resolution,
-            screening_row(lang, d),
-            inks_row(lang, d),
-            Param::new("allSpotsToProcess", text("Convert All Spots to Process"), ParamKind::bool(false)),
-            Param::content_line("inkManager", text("The Ink Manager changes the document's inks.")).action(INK_MANAGER, text("Ink Manager…")),
-        ]);
+    // Only a script or the document's settings ask for a proof: the choice is there to go back to plates.
+    if plates && d.b(ASKED_FOR_PROOF) {
+        rows.push(Param::new("separationsOutput", text("Output:"), choice(lang, &OUTPUTS, ParamKind::radio)));
+    }
+    rows.push(if plates {
+        resolution
+    } else if takes_overprint(d) {
+        resolution.enabled_when("simulateOverprint", true)
     } else {
-        let overprint = Param::new("simulateOverprint", text("Simulate Overprint"), ParamKind::bool(false));
-        if takes_overprint(d) {
-            rows.push(overprint);
-            rows.push(resolution.enabled_when("simulateOverprint", true));
-        } else {
-            rows.push(overprint.disabled());
-            rows.push(Param::content_line("overprintNote", text("Choose a composite color first to simulate overprint.")));
+        resolution.disabled()
+    });
+    rows.push(screening_row(lang, d));
+    if plates {
+        rows.push(inks_row(lang, d));
+    }
+    let all = Param::new("allSpotsToProcess", text("Convert All Spots to Process"), ParamKind::bool(false));
+    rows.push(if plates { all } else { all.disabled() });
+    rows.push(Param::content_line("inkManager", text("The Ink Manager changes the document's inks.")).action(INK_MANAGER, text("Ink Manager…")));
+    let film = [
+        Param::new("flip", text("Flip:"), choice(lang, &FLIPS, ParamKind::choice)),
+        Param::new("negative", text("Negative"), ParamKind::bool(false)),
+    ];
+    if takes_film(d) {
+        rows.extend(film);
+        rows.push(Param::content_line("film", film_line(lang, d)));
+    } else {
+        rows.extend(film.map(Param::disabled));
+        if plates {
+            rows.push(Param::content_line("filmNote", text("Flip and Negative apply to plates, not to a proof.")));
         }
     }
-    if matches!(mode(d).as_str(), "gray" | "separations") {
-        let film = [
-            Param::new("flip", text("Flip:"), choice(lang, &FLIPS, ParamKind::choice)),
-            Param::new("negative", text("Negative"), ParamKind::bool(false)),
-        ];
-        if takes_film(d) {
-            rows.extend(film);
-            rows.push(Param::content_line("film", film_line(lang, d)));
-        } else {
-            rows.extend(film.map(Param::disabled));
-            rows.push(Param::content_line("filmNote", text("Flip and Negative apply to plates, not to a proof.")));
+    let overprint = Param::new("simulateOverprint", text("Simulate Overprint"), ParamKind::bool(false));
+    if takes_overprint(d) {
+        rows.push(overprint);
+    } else {
+        rows.push(overprint.disabled());
+        if !plates {
+            rows.push(Param::content_line("overprintNote", text("Choose a composite color first to simulate overprint.")));
         }
     }
     rows
@@ -322,7 +338,7 @@ fn screening_row(lang: &str, d: &Dialog) -> Param {
         options.push(("custom".to_owned(), tr(lang, "Custom").to_owned().into()));
     }
     let row = Param::new("screening", tr(lang, "Screening:").to_owned(), ParamKind::choice(options, Some("default".to_owned())));
-    if proof(d) { row.disabled() } else { row }
+    if mode(d) != "separations" || proof(d) { row.disabled() } else { row }
 }
 
 /// The list's columns.
@@ -331,7 +347,6 @@ mod columns {
 
     pub(super) const PRINT: ColumnKey = ColumnKey::new("print");
     pub(super) const NAME: ColumnKey = ColumnKey::new("name");
-    pub(super) const TYPE: ColumnKey = ColumnKey::new("type");
     pub(super) const FREQUENCY: ColumnKey = ColumnKey::new("frequency");
     pub(super) const ANGLE: ColumnKey = ColumnKey::new("angle");
 }
@@ -394,12 +409,12 @@ fn angle_fits(typed: &str) -> bool {
     typed.trim().is_empty() || number(typed).is_some()
 }
 
-/// The ink list: a print toggle, the name, the type, and the screen's frequency and angle, whose fields
+/// The ink list: a print toggle, the name, and the screen's frequency and angle, whose fields
 /// show the document's values until something is typed. The table is one Tab stop: Up and Down move
 /// between inks, Space flips the selected one's toggle, Right moves into its fields, and Enter on a row, the
 /// second value, means Print as elsewhere in the dialog.
 fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[Ink], own: &mut Vec<Entry>, proof: bool) -> (egui::Response, bool) {
-    use columns::{ANGLE, FREQUENCY, NAME, PRINT, TYPE};
+    use columns::{ANGLE, FREQUENCY, NAME, PRINT};
     use craft_behavior::{ColumnWidth, Selection, SelectionChange};
     use craft_ui_widgets::contract::{
         Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, ShowCollection as _, Sizing, SpaceAction, ToggleColumn, Validity,
@@ -419,7 +434,6 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
         // The toggle cells are no focus stops, so Space on the row is their keyboard path.
         ColumnSpec::toggle(PRINT, text("Print"), ToggleColumn::sweepable()),
         ColumnSpec::new(NAME, text("Name"), ColumnWidth::fill(1.0)),
-        ColumnSpec::new(TYPE, text("Type"), ColumnWidth::Content),
         ColumnSpec::new(FREQUENCY, text("Frequency (lpi)"), ColumnWidth::Content),
         ColumnSpec::new(ANGLE, text("Angle (°)"), ColumnWidth::Content),
     ];
@@ -452,11 +466,6 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
         .show_items(ui, &rows, &mut |key, icx| {
             let at = *key;
             let (ink, entry) = &shown[at];
-            let kind = match ink.kind.as_str() {
-                "process" => text("Process"),
-                "spot" => text("Spot"),
-                _ => text("Placed"),
-            };
             let default = ink.frequency.map_or_else(|| "—".to_owned(), |lpi| lpi.to_string());
             let frequency = field(at, &frequency_name, &entry.frequency, default, &range, |message, typed| verdict(frequency_fits(typed), message))
                 .id_salt(("print_ink_frequency", at));
@@ -478,7 +487,6 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
             ListRow::new(ink.name.clone())
                 .cells(icx.cells())
                 .toggle(ToggleCell::check(PRINT, ToggleState::of(entry.print.unwrap_or(ink.print)), print_name.clone()))
-                .cell(TYPE, kind)
                 .cell_field(FREQUENCY, frequency, move |out| typed_frequency(&out.events))
                 .cell_field(ANGLE, angle, move |out| typed_angle(&out.events))
         });

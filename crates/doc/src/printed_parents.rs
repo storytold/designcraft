@@ -17,7 +17,8 @@ impl Document {
         let mut out = self.clone();
         for parent in parents.iter().filter_map(|&i| self.parents.get(i)) {
             let mut spread = (**parent).clone();
-            let info = spread.parent.get_or_insert_with(|| ParentInfo { prefix: "A".into(), name: "Parent".into(), based_on: None });
+            let info =
+                spread.parent.get_or_insert_with(|| ParentInfo { prefix: "A".into(), name: "Parent".into(), based_on: None, color_label: None });
             let base = info.based_on;
             spread.hidden = false;
             // The parent it is based on shows behind it, as a page's parent does.
