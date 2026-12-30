@@ -583,8 +583,9 @@ fn every_layer_choice_lists_the_inks_the_pages_have() {
         (Some(&[]), HIDES, true),
     ];
     let intact = layered_pdf("", "");
-    // The export can't read the state of the layers and shows them all. It can't set them either: the file can't be added to.
-    let unsettable = layered_pdf("/BaseState/Unchanged", "/XRefStm 0");
+    // The export can't read the state of the layers and shows them all. It can't set them either: a file that says it is
+    // encrypted can't be added to, though this one opens.
+    let unsettable = layered_pdf("/BaseState/Unchanged", "/Encrypt 9 0 R");
     let mut cases = Vec::new();
     for place in [Place::Page, Place::Group, Place::Anchored, Place::Parent, Place::Cell] {
         // A cell's graphic has no choice of its own.
@@ -592,6 +593,7 @@ fn every_layer_choice_lists_the_inks_the_pages_have() {
         cases.extend(of_place().map(|&(own, kept, prints)| (&intact, place, own, kept, prints)));
         cases.extend(of_place().filter(|(own, ..)| own.is_none()).map(|&(own, kept, _)| (&unsettable, place, own, kept, true)));
     }
+    let mut wrong = Vec::new();
     for (pdf, place, own, kept, prints) in cases {
         let case = format!("{place:?}, own {own:?}, kept {kept:?}, intact {}", *pdf == intact);
         let mut s = Session::new();
@@ -612,7 +614,10 @@ fn every_layer_choice_lists_the_inks_the_pages_have() {
         })
         .unwrap();
         let listed = s.execute("file.printInks", &json!({})).unwrap()["inks"].to_string().contains("Varnish");
-        assert_eq!(listed, prints, "{case}");
+        if listed != prints {
+            wrong.push(case);
+            continue;
+        }
         let off: Vec<Value> = ["Cyan", "Magenta", "Yellow", "Black"].map(|ink| json!({"ink": ink, "print": false})).into();
         let job = json!({"colorMode": "separations", "plateResolution": 150, "inks": off});
         if prints {
@@ -625,6 +630,7 @@ fn every_layer_choice_lists_the_inks_the_pages_have() {
             assert!(!made.contains(&"Varnish".to_owned()), "{case}: {made:?}");
         }
     }
+    assert!(wrong.is_empty(), "the ink list is wrong for {wrong:#?}");
 }
 
 /// Every kind of picture page counts towards one limit over all jobs. The page that would pass it is named, nothing is
