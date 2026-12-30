@@ -558,7 +558,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "<",
             "ui:view.proofColors",
             ">Separations Preview",
-            "ui:view.separations|Off|{\"view\": \"off\"}",
+            "ui:view.separations|Off|{\"plate\": null, \"inkLimit\": null}",
             "ui:view.separationsAll|All Inks",
             "ui:view.separationsPlate1",
             "ui:view.separationsPlate2",

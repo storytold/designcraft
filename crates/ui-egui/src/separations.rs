@@ -788,6 +788,13 @@ mod tests {
         assert!(shown.iter().any(|n| n == "Cyan") && !shown.iter().any(|n| n == "cyan" || n == "Gold"), "{r}");
         assert_eq!(names(&r["hidden"]).len(), 2, "each ink hidden once: {r}");
 
+        // A list alone leaves the plate picked alone.
+        let r = app
+            .run("view.separations", json!({"plate": "Cyan"}))
+            .and_then(|_| app.run("view.separations", json!({"hide": ["cyan", "Gold"]})))
+            .unwrap();
+        assert_eq!((names(&r["shown"]), names(&r["hidden"]).len()), (vec!["Cyan".to_string()], 2), "{r}");
+
         // Cyan picked, then toggled on a spread that prints neither spot: both stay hidden, and process Cyan is
         // hidden there in its own right.
         app.run("view.separations", json!({"plate": "Cyan"})).unwrap();
@@ -802,7 +809,7 @@ mod tests {
         // The hidden list given again with one ink more, as a drag across the eyes gives it, still names that spot.
         let mut hide = names(&r["hidden"]);
         hide.push("Magenta".into());
-        let r = app.run("view.separations", json!({"hide": hide})).unwrap();
+        let r = app.run("view.separations", json!({"plate": "all", "hide": hide})).unwrap();
         assert!(names(&r["shown"]).iter().any(|n| n == "Cyan") && !names(&r["shown"]).iter().any(|n| n == "Magenta"), "{r}");
         crate::canvas::go_to_page(&mut app, 0);
         let back = super::inspect(&app);
@@ -885,7 +892,6 @@ mod tests {
         for (bad, why) in [
             (json!({"view": "sepia"}), "`view`"),
             (json!({"inkLimit": -5}), "`inkLimit`"),
-            (json!({"inkLimit": 1e9}), "`inkLimit`"),
             (json!({"inkLimit": "abc"}), "`inkLimit`"),
             (json!({"richBlack": 49}), "`richBlack`"),
             (json!({"inkLimit": 300, "richBlack": 95}), "not both"),
@@ -911,6 +917,9 @@ mod tests {
         assert_eq!(run("view.separations", json!({})).unwrap()["view"], "separations", "the plates stay on screen");
         let r = run("view.separations", json!({"plate": null, "inkLimit": null})).unwrap();
         assert_eq!((r["on"].clone(), r["view"].clone()), (json!(false), json!("overprint")));
+        run("view.separations", json!({"richBlack": 80})).unwrap();
+        let r = run("view.separations", json!({"plate": null, "inkLimit": null})).unwrap();
+        assert_eq!((r["on"].clone(), r["view"].clone()), (json!(false), json!("overprint")), "Off in the View menu ends rich black too");
         run("view.overprintPreview", json!({})).unwrap();
         assert_eq!(run("view.separations", json!({})).unwrap()["view"], "off");
     }

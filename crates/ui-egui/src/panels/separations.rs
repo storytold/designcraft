@@ -222,7 +222,7 @@ fn drag_eyes(app: &mut DesignApp, ui: &egui::Ui, sheet: &Sheet, spread: usize, e
         drag = Some(EyeDrag { owner, first: eye.name.clone(), show: !eye.shown, hidden, passed: Vec::new(), at: origin });
     }
     let Some(mut drag) = drag else { return (None, false) };
-    let mut run = at.and_then(|at| drag.drag_to(at, eyes)).map(|hidden| json!({"hide": hidden}));
+    let mut run = at.and_then(|at| drag.drag_to(at, eyes)).map(|hidden| json!({"plate": "all", "hide": hidden}));
     let mut dragging = !drag.passed.is_empty();
     if !dragging && ends && at.is_some_and(|at| eyes.iter().any(|e| e.name == drag.first && e.rect.contains(at))) {
         run = Some(json!({"toggle": drag.first}));
@@ -505,7 +505,7 @@ fn menu_commands() -> [(&'static str, craft_keymap::CommandRef); 4] {
     [
         ("Show Single Plates In Black", view(json!({SINGLE_BLACK: "toggle"}))),
         ("Show All Plates", view(json!({"plate": "all"}))),
-        ("Hide All Plates", view(json!({"hide": "all"}))),
+        ("Hide All Plates", view(json!({"plate": "all", "hide": "all"}))),
         ("Ink Manager…", CommandRef::with_params("app.inkManager", json!({"panel": "separations"}))),
     ]
 }

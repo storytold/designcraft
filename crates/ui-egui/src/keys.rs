@@ -235,7 +235,8 @@ pub fn keymap_for(platform: Platform, overrides: Overrides) -> Keymap {
 
 /// Every bindable command, in dispatch order: where two share keys the earlier one runs. UI
 /// commands come first (⌘N is the New Document dialog, not a bare `file.new`), then engine
-/// commands, panels and tools.
+/// commands, panels and tools, and last the plate commands of Separations Preview, so that a key a
+/// user gave another command before those had one still runs that command.
 pub fn catalog() -> &'static [CommandDef] {
     &built().0
 }
@@ -311,6 +312,7 @@ fn build_catalog() -> (Vec<CommandDef>, HashSet<&'static str>) {
             add(tool(t.id), t.label, t.shortcut.as_slice(), None, kind);
         }
     }
+    out.sort_by_key(|b| b.command.id == "view.separationsAll" || b.command.id.starts_with(crate::separations::PLATE_COMMAND));
     for b in &mut out {
         // Shortcut sets file tools under Tools, which is no menu here.
         if matches!(b.kind, CommandKind::Tool { .. }) {
@@ -523,6 +525,23 @@ mod tests {
         let r = menus::run_ui(&mut app, "window.setShortcut", &json!({"id": "app.palette", "shortcut": sc, "steal": true})).unwrap();
         assert!(r.unwrap_err().ends_with("is reserved by the system"));
         assert_eq!(menus::shortcut_of(&app, "app.palette").as_deref(), Some("Cmd+Enter"));
+    }
+
+    /// A key set for a command, a panel or a tool before the plate commands took it by default still runs it.
+    #[test]
+    fn a_users_own_key_wins_over_a_plate_commands_default() {
+        let chord = "Cmd+Alt+Shift+1";
+        let engine = CommandRef::new("object.group");
+        assert!(catalog().iter().any(|b| b.command == engine));
+        for command in [engine, panel("stroke"), tool("pen")] {
+            assert!(catalog().iter().any(|b| b.command == command), "{} is bindable", command.key());
+            let mut saved = Overrides::new();
+            saved.insert(command.key(), vec![chord.to_string()]);
+            let km = keymap_for(Platform::Mac, saved);
+            let trigger = Binding::parse(chord).unwrap().trigger;
+            let first = km.catalog().iter().find(|b| km.bindings(&b.command).iter().any(|held| held.trigger == trigger));
+            assert_eq!(first.map(|b| b.command.key()), Some(command.key()));
+        }
     }
 
     /// Every command of the catalog has an id of its own and no params: the framework's command catalog indexes by id alone,

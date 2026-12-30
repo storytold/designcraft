@@ -78,8 +78,9 @@ pub struct Found {
 impl Found {
     /// The issues of `d`; `page_name` names its pages.
     pub fn new(d: &Document, issues: Vec<Issue>, in_book: bool, page_name: impl Fn(usize) -> String) -> Self {
+        let places = super::Places::new(d, &issues);
         let place = |issue: &Issue| {
-            let name = super::place_name(d, issue, &page_name)?;
+            let name = places.name(issue, &page_name)?;
             Some(if issue.page.is_some() { format!("page {name}") } else { name })
         };
         Found { groups: info::grouped(&issues), places: issues.iter().map(place).collect(), issues, in_book }

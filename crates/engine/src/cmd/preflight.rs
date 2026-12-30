@@ -3,7 +3,7 @@
 //! text frames, white or [Paper] set to overprint, hyphenation asked for in a language with no
 //! patterns, ruby and kenten that some exports leave out; and, when asked for, total ink over a limit.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::Path;
 
@@ -109,14 +109,37 @@ pub(crate) fn counted(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-/// Where `issue` of `d` is, as a list of issues says it: its page (`page_name` names pages), or
-/// the parent page of an object there ("parent A-Parent"). `None` for one that has no place.
-pub fn place_name(d: &Document, issue: &Issue, page_name: impl Fn(usize) -> String) -> Option<String> {
-    if let Some(page) = issue.page {
-        return Some(page_name(page));
+/// Where the issues of a document are, as a list of issues says it.
+pub struct Places<'a> {
+    doc: &'a Document,
+    /// The spread of each object, looked up once for all issues; empty when every issue has a page.
+    spreads: HashMap<ItemId, SpreadRef>,
+}
+
+impl<'a> Places<'a> {
+    pub fn new(doc: &'a Document, issues: &[Issue]) -> Self {
+        let mut spreads = HashMap::new();
+        if issues.iter().any(|i| i.page.is_none() && i.item.is_some()) {
+            for at in doc.spread_refs() {
+                for item in doc.spread(at).into_iter().flat_map(|s| &s.items) {
+                    item.walk(&mut |it| {
+                        spreads.entry(it.id).or_insert(at);
+                    });
+                }
+            }
+        }
+        Places { doc, spreads }
     }
-    let SpreadRef::Parent(at) = d.find(ItemId(issue.item?))?.spread else { return None };
-    d.parents.get(at)?.parent.as_ref().map(|p| format!("parent {}", p.label()))
+
+    /// The page of `issue` (`page_name` names pages), or the parent page of an object there ("parent A-Parent").
+    /// `None` for an issue that has no place.
+    pub fn name(&self, issue: &Issue, page_name: impl Fn(usize) -> String) -> Option<String> {
+        if let Some(page) = issue.page {
+            return Some(page_name(page));
+        }
+        let SpreadRef::Parent(at) = *self.spreads.get(&ItemId(issue.item?))? else { return None };
+        self.doc.parents.get(at)?.parent.as_ref().map(|p| format!("parent {}", p.label()))
+    }
 }
 
 /// Whether the active document belongs to the open book.

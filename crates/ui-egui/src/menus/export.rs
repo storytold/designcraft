@@ -1,7 +1,7 @@
 use super::{DesignApp, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
 use crate::separations::{Kept, PLATE_COMMAND, Separations, View};
-use designcraft_engine::separations::{MAX_INK_LIMIT, RICH_BLACK_START};
+use designcraft_engine::separations::RICH_BLACK_START;
 
 /// Both the native Save continuation and explicit control paths use this same result handler.
 pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
@@ -355,7 +355,7 @@ impl SeparationsParams {
             Some(Value::Null) => Ok(Some(None)),
             Some(v) => v.as_f64().filter(|v| range.contains(v)).map(|v| Some(Some(v as f32))).ok_or_else(|| format!("{refusal}, not {v}")),
         };
-        let ink_limit = percent("inkLimit", 0.0..=MAX_INK_LIMIT, "`inkLimit`: a percentage")?;
+        let ink_limit = percent("inkLimit", 0.0..=f64::MAX, "`inkLimit`: a percentage")?;
         let rich_black = percent("richBlack", RICH_BLACK_START, "`richBlack`: 50-100")?;
         let on = p.get("on").and_then(Value::as_bool);
         let plates = p.get("plate").is_some() || p.get("hide").is_some();
@@ -399,11 +399,11 @@ impl SeparationsParams {
 }
 
 /// The hidden plates `hide` lists: names, or `"all"` for every plate of the current spread. A name
-/// already hidden stays the plate it was hidden as, on whichever spread that prints.
-fn hidden_plates(app: &mut DesignApp, v: &Value, sep: &Separations, plate_name: impl Fn(&str) -> String) -> Result<Vec<String>, String> {
+/// hidden `before` stays the plate it was hidden as, on whichever spread that prints.
+fn hidden_plates(app: &mut DesignApp, v: &Value, before: &[String], plate_name: impl Fn(&str) -> String) -> Result<Vec<String>, String> {
     if v == "all" {
         let sheet = crate::separations::current_sheet(app)?;
-        let off_sheet = sep.hidden.iter().filter(|h| sheet.named(h).is_none()).cloned();
+        let off_sheet = before.iter().filter(|h| sheet.named(h).is_none()).cloned();
         return Ok(off_sheet.chain(sheet.inks().into_iter().map(|(name, _)| name)).collect());
     }
     let names = v
@@ -412,7 +412,7 @@ fn hidden_plates(app: &mut DesignApp, v: &Value, sep: &Separations, plate_name: 
         .ok_or_else(|| format!("`hide`: a list of ink names or \"all\", not {v}"))?;
     let mut hidden = Vec::new();
     for name in names {
-        let name = if sep.hidden.iter().any(|h| h == name) { name.to_owned() } else { plate_name(name) };
+        let name = if before.iter().any(|h| h == name) { name.to_owned() } else { plate_name(name) };
         if !hidden.contains(&name) {
             hidden.push(name);
         }
@@ -429,6 +429,7 @@ fn pick_plates(app: &mut DesignApp, p: &Value, sep: &mut Separations) -> Result<
     let names_given = matches!(p.get("plate"), Some(Value::String(_))) || matches!(p.get("hide"), Some(Value::Array(_)));
     let sheet = if app.session.active().is_some() && names_given { crate::separations::current_sheet(app).ok() } else { None };
     let plate_name = |s: &str| crate::separations::stored_name_on(sheet.as_deref(), s);
+    let before = sep.hidden.clone();
     let mut on = None;
     match p.get("plate") {
         Some(Value::String(s)) if s.eq_ignore_ascii_case("all") || s.is_empty() => {
@@ -448,11 +449,7 @@ fn pick_plates(app: &mut DesignApp, p: &Value, sep: &mut Separations) -> Result<
         None => {}
     }
     if let Some(v) = p.get("hide") {
-        sep.hidden = if v.is_null() { Vec::new() } else { hidden_plates(app, v, sep, plate_name)? };
-        // The hidden plates show only with none picked, so a list given by itself ends the pick.
-        if p.get("plate").is_none() {
-            sep.plate = None;
-        }
+        sep.hidden = if v.is_null() { Vec::new() } else { hidden_plates(app, v, &before, plate_name)? };
         on = Some(true);
     }
     Ok(on)

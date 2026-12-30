@@ -44,9 +44,9 @@ fn a_swatch_at_a_threshold_counts_as_it_was_entered() {
 #[test]
 fn the_ends_of_the_ranges_are_taken_and_past_them_refused() {
     let mut s = squares(&[[100, 100, 100, 100], [10, 0, 0, 0]]);
-    assert_eq!([0.0, 400.0, 3600.0].map(|limit| marked(&mut s, "inkLimit", limit).len()), [2, 0, 0]);
+    assert_eq!([0.0, 400.0, 1e9].map(|limit| marked(&mut s, "inkLimit", limit).len()), [2, 0, 0]);
     assert_eq!([50.0, 100.0].map(|start| marked(&mut s, "richBlack", start).len()), [1, 1]);
-    for bad in [json!({"inkLimit": 3600.5}), json!({"richBlack": 49.9}), json!({"richBlack": 100.1}), json!({"richBlack": true})] {
+    for bad in [json!({"inkLimit": -0.5}), json!({"richBlack": 49.9}), json!({"richBlack": 100.1}), json!({"richBlack": true})] {
         assert!(s.execute("ink.separations", &bad).is_err(), "{bad}");
     }
 }

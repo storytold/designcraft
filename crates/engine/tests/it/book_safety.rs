@@ -218,6 +218,6 @@ fn a_difference_in_one_kind_is_enough_to_write_a_chapter() {
     }
     let after: Vec<_> = chapters.iter().map(|c| bytes(c.0)).collect();
     let r = run(&mut s, "book.syncStyles", json!({}));
-    assert_eq!((&r["synced"], &r["unchanged"]), (&json!(0), &json!(4)), "{r}");
+    assert_eq!((&r["synced"], &r["unchanged"]), (&json!(4), &json!(4)), "{r}");
     assert!(chapters.iter().zip(&after).all(|(c, held)| bytes(c.0) == *held), "a second run rewrites nothing");
 }

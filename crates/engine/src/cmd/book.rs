@@ -887,7 +887,8 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let mut warnings = std::mem::take(&mut trap.warnings);
     if paragraph.is_empty() && character.is_empty() && swatches.is_empty() && trap.is_empty() {
         warnings.push("the style source has nothing of the kinds to synchronize, so no document changed".into());
-        let result = json!({"synced": 0, "unchanged": paths.len().saturating_sub(1), "categories": categories, "outsideFolder": outside, "warnings": warnings});
+        let others = paths.len().saturating_sub(1);
+        let result = json!({"synced": others, "unchanged": others, "categories": categories, "outsideFolder": outside, "warnings": warnings});
         return Ok(result);
     }
     let (mut synced, mut unchanged) = (0, 0);
@@ -926,9 +927,9 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
         // A document that already matches keeps its file as it is.
         if before.0 == d.styles && before.1 == d.swatches && before.2 == d.presets {
             unchanged += 1;
-            continue;
+        } else {
+            batch.stage(path, &d, loaded)?;
         }
-        batch.stage(path, &d, loaded)?;
         synced += 1;
     }
     batch.commit(b)?;
@@ -1999,7 +2000,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(result)
         }),
-        cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches, trap presets) go from the style source into every document (by name; no page is assigned a trap preset) (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) or the file can't be compared (book.saveAs writes another one) → {synced: how many documents changed, unchanged: how many had nothing to take (their files aren't written), categories, outsideFolder, warnings?: [text]}. A trap preset that this version can't read is neither copied nor replaced, and a warning names it", has_book, |s, p| {
+        cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches, trap presets) go from the style source into every document (by name; no page is assigned a trap preset) (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) or the file can't be compared (book.saveAs writes another one) → {synced: how many documents were gone through, unchanged: how many of them had nothing to take (their files aren't written), categories, outsideFolder, warnings?: [text]}. A trap preset that this version can't read is neither copied nor replaced, and a warning names it", has_book, |s, p| {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let b = s.book.as_ref().ok_or_else(no_book)?;

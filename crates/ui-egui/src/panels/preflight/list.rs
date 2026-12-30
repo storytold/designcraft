@@ -18,7 +18,7 @@ use craft_ui_widgets::runtime::env::Message;
 use craft_ui_widgets::style::TypeRole;
 use craft_ui_widgets::text::{SelectableText, TextField};
 use designcraft_engine::cmd::preflight::info::{grouped, info_of, label_of};
-use designcraft_engine::cmd::preflight::{Issue, Scope, check_active, counts, in_open_book, pages, place_name, resolved};
+use designcraft_engine::cmd::preflight::{Issue, Places, Scope, check_active, counts, in_open_book, pages, resolved};
 use designcraft_engine::preflight_profile::PreflightProfile;
 use egui::Ui;
 use serde_json::json;
@@ -131,6 +131,7 @@ impl Tree {
         let limit = of.limit.map_or(usize::MAX, |n| n.max(1) as usize);
         let heading = |label: &str, n: usize, more: bool| format!("{} ({n}{})", tr(label), if more { "+" } else { "" });
         let not_shown = |n: usize| tr("{n} more not shown. Raise the limit or filter pages to see them.").replace("{n}", &n.to_string());
+        let named = Places::new(&st.doc, &issues);
         let mut lines = Vec::new();
         for category in grouped(&issues) {
             let shown = |rows: &[usize]| rows.len().min(limit);
@@ -151,7 +152,7 @@ impl Tree {
                 }
                 for at in kind.rows.iter().take(limit).filter_map(|r| places.get(*r)) {
                     let (Some(issue), Some(key)) = (of.issues.get(*at), all.get(*at)) else { continue };
-                    let place = place_name(&st.doc, issue, |page| app.session.page_label(page));
+                    let place = named.name(issue, |page| app.session.page_label(page));
                     let text = issue.message.clone();
                     lines.push(Line { key: RowKey::Issue(*key), depth: 2, text, open: None, issue: Some(*at), place, more: None });
                 }

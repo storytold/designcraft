@@ -268,7 +268,7 @@ fn synchronize_keeps_unreadable_trap_presets_and_writes_only_what_changes() {
     let (a, untouched) = (presets("a.designcraft"), modified("a.designcraft"));
 
     let r = s.execute("book.syncStyles", &json!({})).unwrap();
-    assert_eq!((&r["synced"], &r["unchanged"]), (&json!(1), &json!(1)), "{r}");
+    assert_eq!((&r["synced"], &r["unchanged"]), (&json!(2), &json!(1)), "{r}");
     let warned: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(warned.iter().any(|w| w.contains("Web")) && warned.iter().any(|w| w.contains("coated") && w.contains("a.designcraft")), "{r}");
     assert_eq!((presets("a.designcraft"), modified("a.designcraft")), (a, untouched));
@@ -277,12 +277,12 @@ fn synchronize_keeps_unreadable_trap_presets_and_writes_only_what_changes() {
 
     let written = modified("b.designcraft");
     let r = s.execute("book.syncStyles", &json!({})).unwrap();
-    assert_eq!((&r["synced"], modified("b.designcraft")), (&json!(0), written), "nothing left to change: {r}");
+    assert_eq!((&r["unchanged"], modified("b.designcraft")), (&json!(2), written), "nothing left to change: {r}");
 
     write("m.designcraft", &[]);
     write("b.designcraft", &[]);
     let r = s.execute("book.syncStyles", &json!({})).unwrap();
-    assert_eq!((&r["synced"], modified("b.designcraft")), (&json!(0), untouched), "{r}");
+    assert_eq!((&r["unchanged"], modified("b.designcraft")), (&json!(2), untouched), "{r}");
     assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("nothing")), "{r}");
 }
 

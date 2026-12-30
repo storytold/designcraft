@@ -22,8 +22,6 @@ use crate::{EngineError, Result};
 pub const MAX_DPI: f32 = 300.0;
 /// The lowest resolution a preview separates at.
 pub const MIN_DPI: f32 = 9.0;
-/// The highest ink limit asked for, in percent: every ink a spread can separate into at 100%.
-pub const MAX_INK_LIMIT: f64 = 100.0 * (4 + craft_prepress::MAX_SPOT_INKS) as f64;
 /// The Black percentages rich black can be marked from.
 pub const RICH_BLACK_START: std::ops::RangeInclusive<f64> = 50.0..=100.0;
 /// The percentage points over the ink limit from which an area is far over: it shows in the darkest red.

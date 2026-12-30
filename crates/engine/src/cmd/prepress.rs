@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc};
-use crate::separations::{MAX_INK_LIMIT, Overlay, RICH_BLACK_START};
+use crate::separations::{Overlay, RICH_BLACK_START};
 use crate::{Result, Session};
 
 const ID: &str = "ink.separations";
@@ -15,7 +15,7 @@ const ID: &str = "ink.separations";
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "ink.separations", "Separations Preview", [], None,
-        "{page?: 1-based page position (default 1; its spread is separated), dpi?: 9–300 (default 72; lowered to fit 4 megapixels and 8192 pixels a side per plate, as for an A5 page or larger at 300; `dpi` then gives the value used, and a warning says so when it is more than 0.1 dpi lower), inkLimit?: percent (0–3600; inks entered at percentages that add up to it are not over it, though a plate, which holds 255 steps per ink, can read a little more), richBlack?: percent (50–100; marks areas with Black from this percentage and any Cyan, Magenta or Yellow under it; not with inkLimit), standard?: none|x4|a2b, compressImages?: bool, flatten?: high|medium|low|ppi (as file.exportPdf), show?: [ink names] (only these count as shown; statistics, the ink limit and rich black still cover every ink)} — the spread exported as Export PDF prints it and separated → {spread, dpi, width, height, conversion, inks: [{name, spot, print (the Ink Manager's print setting, which separated output will honour; this preview still shows and measures the plate), max, mean, area} (percent)], shown?: [names of the plates `show` shows], unseparated: [spot names past 32], maxTotal, maxTotalAt?: [x, y] (pt, spread), overLimit?: {limit, pixels, severe (pixels 50 points or more over), worst (the highest total percent over the limit; null when none is), regions: [{x, y, width, height}] (pt, spread; the largest 256)}, richBlack?: {start, pixels, regions (as overLimit)}, warnings}",
+        "{page?: 1-based page position (default 1; its spread is separated), dpi?: 9–300 (default 72; lowered to fit 4 megapixels and 8192 pixels a side per plate, as for an A5 page or larger at 300; `dpi` then gives the value used, and a warning says so when it is more than 0.1 dpi lower), inkLimit?: percent (0 or more; inks entered at percentages that add up to it are not over it, though a plate, which holds 255 steps per ink, can read a little more), richBlack?: percent (50–100; marks areas with Black from this percentage and any Cyan, Magenta or Yellow under it; not with inkLimit), standard?: none|x4|a2b, compressImages?: bool, flatten?: high|medium|low|ppi (as file.exportPdf), show?: [ink names] (only these count as shown; statistics, the ink limit and rich black still cover every ink)} — the spread exported as Export PDF prints it and separated → {spread, dpi, width, height, conversion, inks: [{name, spot, print (the Ink Manager's print setting, which separated output will honour; this preview still shows and measures the plate), max, mean, area} (percent)], shown?: [names of the plates `show` shows], unseparated: [spot names past 32], maxTotal, maxTotalAt?: [x, y] (pt, spread), overLimit?: {limit, pixels, severe (pixels 50 points or more over), worst (the highest total percent over the limit; null when none is), regions: [{x, y, width, height}] (pt, spread; the largest 256)}, richBlack?: {start, pixels, regions (as overLimit)}, warnings}",
         has_doc, separations),
         cmd!(query "file.flattenerPreview", "Flattener Preview", [], None,
         "{flatten?: high|medium|low|ppi (as file.exportPdf; default medium), page?: 1-based page position (default: every spread)} — what Export PDF's transparency flattener rasterises → {ppi, spreads: [{spread, whole (every page an image, for transparent parent items), regions: [{x, y, width, height}] (pt, spread), transparent: [ids], affected: [ids] (drawn into the regions)}]}; parent items are listed by their ids on the parent; an object on a layer that doesn't print makes no region (export's image of it doesn't print), though export's warning counts it",
@@ -63,7 +63,7 @@ fn overlay(p: &Value) -> Result<Overlay> {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_f64().filter(|v| range.contains(v)).map(|v| Some(v as f32)).ok_or_else(|| bad(ID, refusal)),
     };
-    match (percent("inkLimit", 0.0..=MAX_INK_LIMIT, "`inkLimit`: a percentage")?, percent("richBlack", RICH_BLACK_START, "`richBlack`: 50-100")?) {
+    match (percent("inkLimit", 0.0..=f64::MAX, "`inkLimit`: a percentage")?, percent("richBlack", RICH_BLACK_START, "`richBlack`: 50-100")?) {
         (Some(_), Some(_)) => Err(bad(ID, "give `inkLimit` or `richBlack`, not both")),
         (Some(limit), None) => Ok(Overlay::InkLimit(limit)),
         (None, Some(start)) => Ok(Overlay::RichBlack(start)),
