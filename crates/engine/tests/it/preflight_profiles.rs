@@ -850,74 +850,104 @@ fn a_grouped_object_whose_stroke_reaches_the_page_is_in_scope() {
 }
 
 /// One warning per language, on a frame the check looks at if one shows the language, whatever else has text in it and in
-/// whichever order it was made. One in a table cell has no object.
+/// whichever order it was made.
 #[test]
 fn a_hyphenation_warning_is_of_text_the_check_looks_at() {
     #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Text {
+        Frame,
+        Cell,
+        /// One paragraph that goes on in a second frame.
+        Long,
+        /// A word too wide for its frame, broken into a second one, with a format change before the break.
+        BrokenWord,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum Place {
         Page,
-        Cell,
         Pasteboard,
         UnusedParent,
-        /// One paragraph from a frame on the pasteboard to one on the page.
+        /// From the pasteboard to the page.
         IntoPage,
-        /// One paragraph from the left parent page, which no page shows, to the right one.
+        /// From the left parent page, which no page shows, to the right one.
         IntoShownParent,
     }
-    use Place::*;
-    const TEXT: &str = "donaudampfschiff und ein ";
+    const WORDS: &str = "donaudampfschiff und ein ";
     /// Puts German text in `place`. Returns the frames of it that a check without the pasteboard, and one with it, looks at.
-    fn german(s: &mut Session, place: Place) -> (Vec<Value>, Vec<Value>) {
-        let mut frame =
-            |spread: Value, rect: Value, text: &str| run(s, "frame.create", json!({"spread": spread, "rect": rect, "content": "text", "text": text}));
+    fn german(s: &mut Session, text: Text, place: Place) -> (Vec<Value>, Vec<Value>) {
         let parent = |index: usize| json!({"kind": "parent", "index": index});
-        let long = TEXT.repeat(30);
-        let (first, next) = match place {
-            Page => (frame(json!(0), json!([50, 50, 350, 150]), TEXT), None),
-            Cell => (frame(json!(0), json!([50, 160, 350, 220]), ""), None),
-            Pasteboard => (frame(json!(0), json!([450, 50, 750, 150]), TEXT), None),
-            UnusedParent => (frame(parent(1), json!([50, 50, 350, 150]), TEXT), None),
-            IntoPage => (frame(json!(0), json!([450, 200, 750, 230]), &long), Some(frame(json!(0), json!([50, 230, 350, 480]), ""))),
-            IntoShownParent => (frame(parent(0), json!([50, 50, 350, 80]), &long), Some(frame(parent(0), json!([450, 50, 750, 480]), ""))),
+        let long = match text {
+            Text::Long => WORDS.repeat(30),
+            Text::BrokenWord => "donaudampfschifffahrtsgesellschaft und ein".into(),
+            _ => WORDS.to_owned(),
         };
-        if place == Cell {
+        // The spread and left edge of the first frame.
+        let (spread, x) = match place {
+            Place::Page => (json!(0), 50),
+            Place::Pasteboard | Place::IntoPage => (json!(0), 450),
+            Place::UnusedParent => (parent(1), 50),
+            Place::IntoShownParent => (parent(0), 50),
+        };
+        let rect = if text == Text::BrokenWord { json!([x, 50, x + 60, 66]) } else { json!([x, 50, x + 300, 80]) };
+        let typed = if text == Text::Cell { "" } else { &long };
+        let first = run(s, "frame.create", json!({"spread": spread, "rect": rect, "content": "text", "text": typed}));
+        let story = StoryId(first["story"].as_u64().unwrap());
+        let german = |story: &mut Story| {
+            story.format_chars(0..story.len(), |f| f.over.language = Some("German".into()));
+            story.paras[0].para.hyphenate = Some(true);
+        };
+        if text == Text::Cell {
             run(s, "text.select", json!({"story": first["story"], "anchor": 0, "focus": 0}));
             run(s, "table.insert", json!({"rows": 1, "cols": 1}));
-            edit(s, |d| {
-                let story = d.story_mut(StoryId(first["story"].as_u64().unwrap())).unwrap();
+        }
+        edit(s, |d| {
+            let story = d.story_mut(story).unwrap();
+            if text == Text::Cell {
                 let cell = &mut Arc::make_mut(story.tables.values_mut().next().unwrap()).cells[0].text;
-                cell.insert(0, TEXT);
-                cell.format_chars(0..cell.len(), |f| f.over.language = Some("German".into()));
-                cell.paras[0].para.hyphenate = Some(true);
-            });
-            return (vec![], vec![]);
-        }
-        let len = if next.is_some() { long.len() } else { TEXT.len() };
-        run(s, "text.select", json!({"story": first["story"], "anchor": 0, "focus": len}));
-        run(s, "type.char", json!({"attrs": {"language": "German"}}));
-        run(s, "type.para", json!({"hyphenate": true}));
-        let first = first["id"].clone();
-        let next = next.map(|next| {
-            run(s, "text.thread", json!({"from": first, "to": next["id"]}));
-            next["id"].clone()
+                cell.insert(0, &long);
+                german(cell);
+            } else {
+                german(story);
+            }
+            if text == Text::BrokenWord {
+                story.format_chars(0..3, |f| f.over.tracking = Some(1.0));
+            }
         });
-        match (place, next) {
-            (Page, _) => (vec![first.clone()], vec![first]),
-            (Pasteboard, _) => (vec![], vec![first]),
-            (IntoPage, Some(next)) => (vec![next.clone()], vec![first, next]),
-            (_, Some(next)) => (vec![next.clone()], vec![next]),
-            _ => (vec![], vec![]),
-        }
+        let first = first["id"].clone();
+        let next = match place {
+            Place::IntoPage => run(s, "frame.create", json!({"spread": 0, "rect": [50, 230, 350, 480], "content": "text", "text": ""})),
+            Place::IntoShownParent => {
+                run(s, "frame.create", json!({"spread": parent(0), "rect": [450, 50, 750, 480], "content": "text", "text": ""}))
+            }
+            Place::Page => return (vec![first.clone()], vec![first]),
+            Place::Pasteboard => return (vec![], vec![first]),
+            Place::UnusedParent => return (vec![], vec![]),
+        }["id"]
+            .clone();
+        run(s, "text.thread", json!({"from": first, "to": next}));
+        let all = if place == Place::IntoPage { vec![first, next.clone()] } else { vec![next.clone()] };
+        (vec![next], all)
     }
-    let places = [Page, Cell, Pasteboard, UnusedParent, IntoPage, IntoShownParent];
-    let alone = places.iter().map(|p| vec![*p]);
-    let pairs = places.iter().flat_map(|a| places.iter().filter(move |b| *b != a).map(move |b| vec![*a, *b]));
+    let kinds = [
+        (Text::Frame, Place::Page),
+        (Text::Frame, Place::Pasteboard),
+        (Text::Frame, Place::UnusedParent),
+        (Text::Cell, Place::Page),
+        (Text::Cell, Place::Pasteboard),
+        (Text::Cell, Place::UnusedParent),
+        (Text::Long, Place::IntoPage),
+        (Text::Long, Place::IntoShownParent),
+        (Text::BrokenWord, Place::IntoPage),
+        (Text::BrokenWord, Place::IntoShownParent),
+    ];
+    let alone = kinds.iter().map(|k| vec![*k]);
+    let pairs = kinds.iter().flat_map(|a| kinds.iter().filter(move |b| *b != a).map(move |b| vec![*a, *b]));
     for made in alone.chain(pairs) {
         let mut s = new(json!({"pages": 1, "facingPages": true, "width": 400, "height": 500}));
         run(&mut s, "layout.parents.new", json!({}));
         let (mut inside, mut all) = (vec![], vec![]);
-        for place in &made {
-            let (on_page, anywhere) = german(&mut s, *place);
+        for (text, place) in &made {
+            let (on_page, anywhere) = german(&mut s, *text, *place);
             inside.extend(on_page);
             all.extend(anywhere);
         }
@@ -925,8 +955,7 @@ fn a_hyphenation_warning_is_of_text_the_check_looks_at() {
             let mut found = issues(&mut s, json!({"pasteboard": pasteboard}));
             found.retain(|i| i["kind"] == "hyphenationUnavailable");
             let right = match found.as_slice() {
-                [] => frames.is_empty() && !made.contains(&Cell),
-                [one] if frames.is_empty() => one["item"].is_null() && made.contains(&Cell),
+                [] => frames.is_empty(),
                 [one] => frames.contains(&one["item"]),
                 _ => false,
             };

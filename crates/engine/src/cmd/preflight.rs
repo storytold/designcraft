@@ -643,7 +643,7 @@ fn story_text(d: &Document, cache: &Cache, shown: &Shown, (profile, scope): (&Pr
             runs: story.runs().collect(),
             end,
             shown: None,
-            certain: scope == Scope::ALL && !shown.on_parent(story),
+            certain: scope == Scope::ALL && !story.frames.is_empty() && !shown.on_parent(story),
         };
         for (pi, pf) in story.paras.iter().enumerate() {
             let Some(range) = ranges.get(pi) else { continue };
@@ -714,6 +714,9 @@ impl StoryWalk<'_> {
             if let Some(p) = &mut hyphenated {
                 let (cache, texts, story, shown) = (self.cache, self.texts, self.story, &mut self.shown);
                 let mut frames = |at| {
+                    if story.frames.is_empty() {
+                        return vec![texts.host(d, cache, story)];
+                    }
                     let shown = shown.get_or_insert_with(|| texts.frames(d, cache, story));
                     white_overprint::frames_showing(story, shown, at)
                 };

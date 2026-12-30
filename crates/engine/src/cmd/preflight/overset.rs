@@ -1,6 +1,7 @@
 //! What a story's frames have no room for, and the text that is therefore, or for being hidden,
 //! not on any page: no other rule looks at it.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -153,10 +154,9 @@ fn on_parents(d: &Document) -> HashMap<StoryId, BTreeSet<(usize, usize)>> {
     out
 }
 
-/// Where `story`, on `parents`, ends on the page that has the most room for it, and the table rows
-/// none of its pages shows, by table. The whole story when no page shows it.
-fn end_on_pages(d: &Document, cache: &Cache, story: &Story, parents: &BTreeSet<(usize, usize)>) -> (usize, HashMap<u64, Range<usize>>) {
-    let pages: BTreeSet<usize> = parents.iter().flat_map(|parent| super::pages_showing(d, *parent)).collect();
+/// Where `story` ends on the one of `pages` that has the most room for it, and the table rows none
+/// of them shows, by table. The whole story when there is no page.
+fn end_on_pages(d: &Document, cache: &Cache, story: &Story, pages: BTreeSet<usize>) -> (usize, HashMap<u64, Range<usize>>) {
     if pages.is_empty() {
         return (story.text.len(), HashMap::new());
     }
@@ -201,18 +201,27 @@ pub(super) struct Shown {
     on_pages: HashMap<*const Story, Range<usize>>,
     out: HashSet<*const Story>,
     parents: HashMap<StoryId, BTreeSet<(usize, usize)>>,
+    /// The frames of cells and notes, taken when a finding first asks for one.
+    hosts: OnceCell<HashMap<*const Story, ItemId>>,
 }
 
 impl Shown {
     pub(super) fn new(d: &Document, cache: &Cache) -> Self {
-        let mut shown = Shown { ends: HashMap::new(), on_pages: HashMap::new(), out: HashSet::new(), parents: on_parents(d) };
+        let mut shown = Shown { ends: HashMap::new(), on_pages: HashMap::new(), out: HashSet::new(), parents: on_parents(d), hosts: OnceCell::new() };
+        let mut showing: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
         // The cells of rows left out.
         for story in d.stories.values().map(AsRef::as_ref).filter(|s: &&Story| !s.frames.is_empty()) {
             let cs = cache.get(d, story.id, None);
             let unpaged = cs.overset_at.unwrap_or(story.text.len());
             let (end, lost) = match shown.parents.get(&story.id) {
                 // Page numbers and section markers can also leave less room on every page.
-                Some(parents) => end_on_pages(d, cache, story, parents),
+                Some(parents) => {
+                    let mut pages = BTreeSet::new();
+                    for parent in parents {
+                        pages.extend(showing.entry(*parent).or_insert_with(|| super::pages_showing(d, *parent)).iter().copied());
+                    }
+                    end_on_pages(d, cache, story, pages)
+                }
                 None if cs.overset_at.is_none() => continue,
                 None => (unpaged, cut_tables(d, story, &cs).into_iter().map(|cut| (cut.id, cut.lost)).collect()),
             };
@@ -270,10 +279,15 @@ impl Shown {
         self.parents.contains_key(&story.id)
     }
 
+    /// The frame that shows `story`, the text of a table cell or note; `None` for an unplaced story.
+    pub(super) fn host(&self, d: &Document, cache: &Cache, story: &Story) -> Option<ItemId> {
+        self.hosts.get_or_init(|| Self::hosts(d, cache)).get(&std::ptr::from_ref(story)).copied()
+    }
+
     /// The frame that shows each table cell and note, at any depth, of the stories that have frames;
     /// the first one for a cell shown again (a repeated header row). A text no frame has room for has
     /// the frame of what it is in, or its story's last.
-    pub(super) fn hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, ItemId> {
+    fn hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, ItemId> {
         let mut hosts: HashMap<*const Story, ItemId> = HashMap::new();
         let endnotes = d.endnote_story.and_then(|id| d.story(id)).and_then(|s| s.frames.first()).copied();
         for story in d.stories.values() {

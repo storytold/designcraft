@@ -88,7 +88,6 @@ fn cross_references(d: &Document, cache: &Cache, text: &Shown, out: &mut Vec<Iss
     if !any {
         return;
     }
-    let mut hosts = None;
     crate::cmd::fonts::for_each_story(d, &mut |story| {
         let gone: Vec<usize> =
             story.xrefs.iter().enumerate().filter(|(_, x)| x.target == 0 || !anchors.contains(&x.target)).map(|(k, _)| k).collect();
@@ -98,7 +97,7 @@ fn cross_references(d: &Document, cache: &Cache, text: &Shown, out: &mut Vec<Iss
         let marks: Vec<usize> = story.text.match_indices(XREF_MARK).map(|(at, _)| at).collect();
         for at in gone.into_iter().filter_map(|k| marks.get(k)).filter(|at| **at < end && visible.iter().any(|r| r.contains(*at))) {
             let item = if story.frames.is_empty() {
-                hosts.get_or_insert_with(|| Shown::hosts(d, cache)).get(&std::ptr::from_ref(story)).copied()
+                text.host(d, cache, story)
             } else {
                 white_overprint::frames_showing(story, &shown, *at..*at + XREF_MARK.len_utf8()).into_iter().next().flatten()
             };

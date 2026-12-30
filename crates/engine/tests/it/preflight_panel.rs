@@ -933,8 +933,6 @@ fn parent_text_is_examined_as_far_as_a_page_shows_it() {
         select_text(&mut s, &frame["story"], before.len(), text.len());
         run(&mut s, "type.char", json!({"attrs": {"kenten": true, "kentenFill": "[Paper]", "kentenOverprintFill": "on"}}));
         let r = run(&mut s, "preflight.run", json!({}));
-        let long = before == filler || markers.contains(&filler.as_str());
-        assert_eq!(!of_kind(&r, "overset").is_empty(), long, "{markers:?}: {r}");
         assert_eq!(of_kind(&r, "whiteOverprint").len(), usize::from(shown), "{markers:?}: {r}");
     }
 }

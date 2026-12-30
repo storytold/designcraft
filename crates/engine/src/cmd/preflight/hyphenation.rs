@@ -18,13 +18,12 @@ pub(super) type Found = BTreeMap<String, Vec<Unhyphenated>>;
 
 #[derive(Debug)]
 pub(super) struct Unhyphenated {
-    /// The frame that shows it. `None`: a note's, a cell's or an unplaced story, which has no frame
-    /// of its own.
+    /// The frame that shows it, also in a table cell or note there. `None`: in an unplaced story.
     frame: Option<ItemId>,
     word: String,
     language: String,
-    /// Its issue stays, so no other word is needed. One in a frame of a parent page or outside the
-    /// scope of the check may be dropped.
+    /// Its issue stays, so no other word is needed. One on a parent page or outside the scope of the
+    /// check may be dropped.
     certain: bool,
 }
 
@@ -106,8 +105,9 @@ impl<'a> Paragraph<'a> {
         if known.iter().any(|w| w.certain && w.frame.is_some()) {
             return;
         }
-        // Overset text is in no frame.
-        let mut open = frames(run.clone());
+        // The last word that starts in the run may end after it. Overset text is in no frame.
+        let rest = text.story.text.get(run.end..self.range.end).unwrap_or_default();
+        let mut open = frames(run.start..run.end.saturating_add(rest.find(char::is_whitespace).unwrap_or(rest.len())));
         open.retain(|frame| !known.iter().any(|w| w.frame == *frame));
         if open.is_empty() {
             return;
