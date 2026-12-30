@@ -1084,17 +1084,18 @@ fn wrap_encloses_something(it: &Item) -> bool {
     if it.wrap.mode != WrapMode::Contour {
         return !on_one_line(&it.path.subpaths);
     }
-    let filled = !it.fill.is_none();
-    let outlined = |sub: &&designcraft_geom::SubPath| sub.closed || (filled && sub.anchors.len() > 2);
+    // A fill closes an open path.
+    let outlined = |sub: &&designcraft_geom::SubPath| sub.closed || !it.fill.is_none();
     it.path.subpaths.iter().filter(outlined).any(|sub| !on_one_line(std::slice::from_ref(sub)))
 }
 
-/// Whether every point of `subpaths` is on one straight line.
+/// Whether every segment of `subpaths` is on one straight line.
 fn on_one_line(subpaths: &[designcraft_geom::SubPath]) -> bool {
-    let points = || subpaths.iter().flat_map(|sub| &sub.anchors).flat_map(|a| [a.p, a.h_in, a.h_out]);
-    let Some(start) = points().next() else { return true };
-    let far = points().map(|p| p - start).fold(designcraft_geom::Vec2::ZERO, |far, d| if d.hypot2() > far.hypot2() { d } else { far });
-    points().all(|p| far.cross(p - start).abs() <= 1e-6 * far.hypot().max(1.0))
+    let segments = subpaths.iter().flat_map(|sub| (0..sub.segment_count()).map(|i| sub.segment(i)));
+    let points: Vec<Point> = segments.flat_map(|s| [s.p0, s.p1, s.p2, s.p3]).collect();
+    let Some(&start) = points.first() else { return true };
+    let far = points.iter().map(|&p| p - start).fold(designcraft_geom::Vec2::ZERO, |far, d| if d.hypot2() > far.hypot2() { d } else { far });
+    points.iter().all(|&p| far.cross(p - start).abs() <= 1e-6 * far.hypot().max(1.0))
 }
 
 /// How far the stroke of `it` pushes its own `wrap` out: a group has none, and text kept inside is

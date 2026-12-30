@@ -1965,7 +1965,7 @@ fn an_inverted_wrap_in_vertical_text_other_modes_and_out_of_reach() {
 /// once it is filled, or in its box.
 #[test]
 fn an_inverted_wrap_needs_an_object_with_an_inside() {
-    use designcraft_geom::{PathData, SubPath};
+    use designcraft_geom::{Anchor, PathData, SubPath};
     let open = |points: &[(f64, f64)]| {
         let points: Vec<designcraft_geom::Point> = points.iter().copied().map(Into::into).collect();
         PathData::single(SubPath::polyline(&points, false))
@@ -1973,6 +1973,15 @@ fn an_inverted_wrap_needs_an_object_with_an_inside() {
     let vertical = open(&[(120.0, 90.0), (120.0, 210.0)]);
     let diagonal = open(&[(100.0, 90.0), (200.0, 210.0)]);
     let corner = open(&[(100.0, 90.0), (200.0, 90.0), (200.0, 210.0)]);
+    // Handles of 160 pt upwards: outside the segment, or on it, which makes it an arch.
+    let with_handles = |outside: bool| {
+        let anchor = |x: f64, handle_out: bool| {
+            let (p, up) = (designcraft_geom::Point::new(x, 210.0), designcraft_geom::Point::new(x, 50.0));
+            Anchor { h_in: if handle_out { p } else { up }, h_out: if handle_out { up } else { p }, ..Anchor::corner(p) }
+        };
+        PathData::single(SubPath::new(vec![anchor(100.0, !outside), anchor(200.0, outside)], false))
+    };
+    let (straight, arch) = (with_handles(true), with_handles(false));
     let inside_of = |shape: &PathData, mode, offset: f64, fill: bool| {
         let layout = |invert| {
             let top = designcraft_doc::VerticalJustification::Top;
@@ -1993,7 +2002,10 @@ fn an_inverted_wrap_needs_an_object_with_an_inside() {
                 let case = format!("{mode:?} {offset} filled: {fill}");
                 assert!(!inside_of(&vertical, mode, offset, fill), "vertical line, {case}");
                 assert!(!inside_of(&diagonal, mode, offset, fill), "diagonal line, {case}");
-                assert_eq!(inside_of(&corner, mode, offset, fill), fill || mode == WrapMode::BoundingBox, "corner, {case}");
+                assert!(!inside_of(&straight, mode, offset, fill), "straight segment with outer handles, {case}");
+                for (name, shape) in [("corner", &corner), ("arch", &arch)] {
+                    assert_eq!(inside_of(shape, mode, offset, fill), fill || mode == WrapMode::BoundingBox, "{name}, {case}");
+                }
             }
         }
     }
