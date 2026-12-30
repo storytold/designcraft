@@ -110,6 +110,18 @@ pub(crate) fn badge_at(app: &DesignApp, xf: &Xf, screen: Rect, p: Pos2) -> Optio
     badges(app, xf, screen).into_iter().rev().find(|b| b.rect.contains(p))
 }
 
+/// The badge under the pointer at `p`, with no button down and no menu open: shows a pointing hand and what a click
+/// does. Returns whether there is one.
+pub(super) fn hover(app: &DesignApp, ui: &egui::Ui, resp: &egui::Response, xf: &Xf, screen: Rect, p: Pos2) -> bool {
+    if ui.input(|i| i.pointer.any_down()) || super::context_menu_open(ui.ctx()) {
+        return false;
+    }
+    let Some(b) = badge_at(app, xf, screen, p) else { return false };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    resp.clone().on_hover_text_at_pointer(crate::i18n::tr(&app.ui.language, tip(b.state)));
+    true
+}
+
 /// Draws the badges.
 pub(super) fn draw(app: &DesignApp, painter: &egui::Painter, xf: &Xf, screen: Rect, t: &Tokens) {
     for b in badges(app, xf, screen) {

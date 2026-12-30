@@ -483,22 +483,11 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     {
         crate::taskbar::show(app, &ui.ctx().clone(), r, screen);
     }
-    // Cursor. Over a link badge: a pointing hand and what a click does.
+    // Cursor. A link badge has its own.
+    let over = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere);
     #[cfg(not(target_arch = "wasm32"))]
-    let over_badge = {
-        let badge = resp
-            .hover_pos()
-            .filter(|p| screen.contains(*p) && !elsewhere && !ui.input(|i| i.pointer.any_down()) && !context_menu_open(ui.ctx()))
-            .and_then(|p| link_badges::badge_at(app, &xf, screen, p));
-        if let Some(b) = badge {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            resp.clone().on_hover_text_at_pointer(crate::i18n::tr(&app.ui.language, link_badges::tip(b.state)));
-        }
-        badge.is_some()
-    };
-    #[cfg(target_arch = "wasm32")]
-    let over_badge = false;
-    if !over_badge && let Some(p) = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere) {
+    let over = over.filter(|p| !link_badges::hover(app, ui, &resp, &xf, screen, *p));
+    if let Some(p) = over {
         let c = pointer_cursor(app, ui, &xf, p);
         let c = locked_rows::lock_cursor(app, &resp, &xf, p, c);
         let c = table_cursor::cursor(app, c);
