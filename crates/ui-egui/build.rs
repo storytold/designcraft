@@ -60,34 +60,12 @@ fn craft_i18n() -> String {
     };
     let mut o = String::from("/// (locale, shared catalog, DesignCraft catalog), one entry per embedded locale; `\"\"` when absent.\n");
     o.push_str("pub static CRAFT_I18N: &craft_i18n::Embedded = &[\n");
-    let mut sv_app = None;
-    let mut sv_shared = None;
     for (code, shared, app) in entries {
-        if code == "sv" {
-            sv_shared = shared.clone();
-            sv_app = app.clone();
-        }
         let shared = shared.map_or_else(|| "\"\"".to_string(), |p| format!("include_str!({p:?})"));
         let app = app.map_or_else(|| "\"\"".to_string(), |p| format!("include_str!({p:?})"));
         let _ = writeln!(o, "    ({code:?}, {shared}, {app}),");
     }
     o.push_str("];\n");
-    match sv_app {
-        Some(p) => {
-            let _ = writeln!(o, "pub(crate) static CRAFT_I18N_SV_APP: &craft_i18n::Embedded = &[(\"sv\", \"\", include_str!({p:?}))];");
-        }
-        None => {
-            o.push_str("pub(crate) static CRAFT_I18N_SV_APP: &craft_i18n::Embedded = &[];\n");
-        }
-    }
-    match sv_shared {
-        Some(p) => {
-            let _ = writeln!(o, "pub(crate) static CRAFT_I18N_SV_SHARED: &craft_i18n::Embedded = &[(\"sv\", include_str!({p:?}), \"\")];");
-        }
-        None => {
-            o.push_str("pub(crate) static CRAFT_I18N_SV_SHARED: &craft_i18n::Embedded = &[];\n");
-        }
-    }
     o
 }
 
