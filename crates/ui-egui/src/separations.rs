@@ -492,6 +492,7 @@ fn run_asked(app: &mut DesignApp, ctx: &egui::Context, visible: &[usize]) {
     if let Some((key, job)) = current
         && key.uid == asked.uid
         && key.spread == asked.spread
+        && visible.contains(&key.spread)
     {
         if app.canvas.separations.ready(&key).is_some() {
             app.canvas.separations.asked = None;
@@ -500,14 +501,12 @@ fn run_asked(app: &mut DesignApp, ctx: &egui::Context, visible: &[usize]) {
             }
             return;
         }
-        if visible.contains(&key.spread) {
-            app.canvas.separations.request(ctx, job);
-            // Separated on the UI thread (the web build) it is there already: the next frame runs the command.
-            if app.canvas.separations.ready(&key).is_some() {
-                ctx.request_repaint();
-            }
-            return;
+        app.canvas.separations.request(ctx, job);
+        // Separated on the UI thread (the web build) it is there already: the next frame runs the command.
+        if app.canvas.separations.ready(&key).is_some() {
+            ctx.request_repaint();
         }
+        return;
     }
     app.canvas.separations.asked = None;
     if app.session.active().is_some_and(|st| st.uid == asked.uid) {
@@ -999,12 +998,15 @@ mod tests {
     }
 
     /// A spot plate's command whose spread the canvas doesn't separate, or is no longer nearest the view center, ends
-    /// with a notice and picks nothing when the spread comes back.
+    /// with a notice and picks nothing when the spread comes back, also when its sheet is ready by then.
     #[test]
     fn a_spot_plate_command_ends_when_its_spread_is_out_of_view() {
-        for (page, visible) in [(1, vec![0, 1]), (0, vec![])] {
+        for (page, visible, ready) in [(1, vec![0, 1], false), (0, vec![], false), (0, vec![], true)] {
             let mut app = gold_on_the_first_page();
             app.run("view.separationsPlate5", json!({})).unwrap();
+            if ready {
+                super::current_sheet(&mut app).unwrap();
+            }
             crate::canvas::go_to_page(&mut app, page);
             canvas_frame(&mut app, &visible);
             assert!(app.ui.status.contains("is not separated now"), "page {page}: {}", app.ui.status);
