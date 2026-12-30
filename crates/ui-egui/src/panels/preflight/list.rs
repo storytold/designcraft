@@ -226,6 +226,8 @@ struct PageRange {
 struct CheckedNow {
     doc: DocKey,
     revision: u64,
+    /// Its place among the checks ([`crate::preflight_worker::next_check`]).
+    nth: u64,
     rules: Rules,
     /// Whether live preflight was on.
     live: bool,
@@ -321,6 +323,7 @@ impl PageRange {
 pub(crate) fn check_now(app: &mut DesignApp) -> Result<serde_json::Value, String> {
     app.run("window.panel.activate", json!({"panel": "preflight"}))?;
     let doc = doc_key(app).ok_or("no document")?;
+    let nth = crate::preflight_worker::next_check();
     let issues = check_active(&mut app.session).map_err(|e| e.to_string())?;
     let (errors, warnings) = counts(&issues);
     let time = designcraft_engine::cmd::preflight::report::utc(designcraft_doc::vars::now());
@@ -328,7 +331,7 @@ pub(crate) fn check_now(app: &mut DesignApp) -> Result<serde_json::Value, String
     let time = time.as_deref().and_then(|t| t.split_once('T')?.1.get(..5).map(|t| format!("{t} UTC"))).unwrap_or_default();
     let live = crate::preflight_worker::live(app);
     let revision = app.session.active().map_or(0, |st| st.revision);
-    app.ui.preflight_list.now = Some(CheckedNow { doc, revision, rules: rules(app), live, issues: Arc::new(issues), time });
+    app.ui.preflight_list.now = Some(CheckedNow { doc, revision, nth, rules: rules(app), live, issues: Arc::new(issues), time });
     Ok(json!({"errors": errors, "warnings": warnings}))
 }
 
@@ -359,7 +362,7 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
     }
     state.range.text = typed;
 
-    if state.now.as_ref().is_some_and(|now| !holds(app, now, doc, live)) {
+    if state.now.as_ref().is_some_and(|now| !holds(app, now)) {
         state.now = None;
     }
     if state.now.is_none() {
@@ -399,21 +402,19 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
     }
 }
 
-/// Whether what File › Preflight… found is still what the panel shows. With live preflight on it
-/// is until the document changes; with it off, until it is turned on.
-fn holds(app: &DesignApp, now: &CheckedNow, doc: DocKey, live: bool) -> bool {
+/// Whether what File › Preflight… found still stands, for the panel and before output. With live preflight on it does
+/// until the document changes or a later check finds something else in it, such as a linked file that is gone; with it
+/// off, until it is turned on.
+fn holds(app: &DesignApp, now: &CheckedNow) -> bool {
+    let live = crate::preflight_worker::live(app);
+    let same = Some(now.doc) == doc_key(app) && now.live == live && now.rules == rules(app);
     let revision = app.session.active().map(|st| st.revision);
-    now.doc == doc && now.live == live && now.rules == rules(app) && (!live || Some(now.revision) == revision)
+    same && (!live || (Some(now.revision) == revision && !crate::preflight_worker::found_others_since(app, now.nth, &now.issues)))
 }
 
-/// What File › Preflight… found in the active document, every rule of its profile included, when the document,
-/// the profile and the scope are still as they were.
+/// What File › Preflight… found in the active document, every rule of its profile included, while it stands.
 pub(crate) fn checked_now(app: &DesignApp) -> Option<Arc<Vec<Issue>>> {
-    let doc = doc_key(app)?;
-    let revision = app.session.active().map(|st| st.revision);
-    let now = app.ui.preflight_list.now.as_ref()?;
-    let same = now.doc == doc && Some(now.revision) == revision && now.rules == rules(app);
-    same.then(|| Arc::clone(&now.issues))
+    app.ui.preflight_list.now.as_ref().filter(|now| holds(app, now)).map(|now| Arc::clone(&now.issues))
 }
 
 /// Says which kinds of issue are gone since the last check of the document under the same rules.

@@ -15,7 +15,7 @@ use designcraft_compose::Cache;
 use designcraft_doc::Document;
 use designcraft_engine::cmd::LinkListChecks;
 use designcraft_engine::cmd::preflight::{Issue, Scope, check_document_with, resolved};
-use designcraft_engine::preflight_profile::PreflightProfile;
+use designcraft_engine::preflight_profile::{PreflightProfile, RULES};
 
 use crate::DesignApp;
 
@@ -89,9 +89,17 @@ impl Checked {
     }
 }
 
+/// The place of a check among all checks, in the order they were asked for.
+pub(crate) fn next_check() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The issues found for one state of a document.
 struct Found {
     of: Checked,
+    /// The check's [`next_check`].
+    nth: u64,
     issues: Arc<Vec<Issue>>,
     /// How long the check took.
     #[cfg(not(target_arch = "wasm32"))]
@@ -224,6 +232,21 @@ pub(crate) fn current(app: &mut DesignApp) -> Option<Arc<Vec<Issue>>> {
     Some(app.preflight.check_here(of, &doc, &cache, 0.0))
 }
 
+/// Whether a check asked for after check `nth` found other issues in the active document, as it is now, than `issues`.
+/// Those of the rules that only an explicit check looks at don't count: the checks kept here leave them out.
+pub(crate) fn found_others_since(app: &DesignApp, nth: u64, issues: &[Issue]) -> bool {
+    let Some(uid) = app.session.active().map(|st| st.uid) else { return false };
+    let Some(found) = app.preflight.found.iter().find(|f| f.of.uid == uid && f.nth > nth) else { return false };
+    if !Checked::new(app).is_some_and(|(of, _)| found.of.same(&of)) {
+        return false;
+    }
+    let live = |i: &&Issue| RULES.iter().any(|d| d.live && d.id == i.rule && d.category.id() == i.category);
+    let (mut before, mut now): (Vec<&Issue>, Vec<&Issue>) = (issues.iter().filter(live).collect(), found.issues.iter().collect());
+    before.sort_unstable();
+    now.sort_unstable();
+    before != now
+}
+
 impl State {
     /// Checks `doc`, which is state `of`, on this thread and keeps what it finds.
     fn check_here(&mut self, of: Checked, doc: &Document, cache: &Cache, now: f64) -> Arc<Vec<Issue>> {
@@ -242,6 +265,7 @@ impl State {
         }
         self.keep(Found {
             of,
+            nth: next_check(),
             issues: Arc::clone(&issues),
             #[cfg(not(target_arch = "wasm32"))]
             took: Duration::ZERO,
@@ -261,6 +285,8 @@ fn refresh_after(took: Duration) -> Duration {
 #[cfg(not(target_arch = "wasm32"))]
 struct Job {
     of: Checked,
+    /// The check's [`next_check`].
+    nth: u64,
     doc: Arc<Document>,
     cache: Arc<Cache>,
 }
@@ -358,7 +384,7 @@ impl Worker {
         let pending = self.in_flight.iter().any(|(job, _)| job.same(&of)) || self.waiting.as_ref().is_some_and(|job| job.of.same(&of));
         if (again && !pending) || !self.asked.same(&of) {
             self.asked = of.clone();
-            self.waiting = Some(Job { of, doc, cache: Arc::clone(cache) });
+            self.waiting = Some(Job { of, nth: next_check(), doc, cache: Arc::clone(cache) });
         }
         self.send_waiting();
         self.channels.is_some()
@@ -507,7 +533,7 @@ fn check(own: &mut Option<(u64, Cache)>, links: &mut LinkListChecks, job: Job) -
     );
     // The checked state isn't kept alive by its check once the result is sent.
     drop(job.doc);
-    Found { of: job.of, issues: Arc::new(issues), took: started.elapsed(), asked_at: 0.0 }
+    Found { of: job.of, nth: job.nth, issues: Arc::new(issues), took: started.elapsed(), asked_at: 0.0 }
 }
 
 /// The cache a worker checks `job` with: a cache over the interface thread's cache, which the

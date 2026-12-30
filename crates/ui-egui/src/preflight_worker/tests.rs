@@ -123,7 +123,7 @@ fn an_unchanged_document_is_checked_again_after_the_refresh_interval() {
     let (jobs, done) = stalled_worker(&mut app);
     assert!(super::issues_at(&mut app, &ctx, 10.0).is_none());
     let job = jobs.try_recv().expect("the state is queued");
-    done.send(super::Found { of: job.of, issues: Arc::new(vec![]), took: std::time::Duration::ZERO, asked_at: 0.0 }).unwrap();
+    done.send(super::Found { of: job.of, nth: job.nth, issues: Arc::new(vec![]), took: std::time::Duration::ZERO, asked_at: 0.0 }).unwrap();
     assert!(super::issues_at(&mut app, &ctx, 11.0).is_some(), "the worker's result");
     let refresh = super::REFRESH_MIN.as_secs_f64();
     assert!(super::issues_at(&mut app, &ctx, 11.0 + refresh - 0.5).is_some());
@@ -148,7 +148,7 @@ fn shown_issues_ask_for_a_frame_when_they_are_due_again() {
     let (jobs, done) = stalled_worker(&mut app);
     assert!(super::issues_at(&mut app, &ctx, 10.0).is_none());
     let job = jobs.try_recv().expect("the state is queued");
-    done.send(super::Found { of: job.of, issues: Arc::new(vec![]), took: std::time::Duration::ZERO, asked_at: 0.0 }).unwrap();
+    done.send(super::Found { of: job.of, nth: job.nth, issues: Arc::new(vec![]), took: std::time::Duration::ZERO, asked_at: 0.0 }).unwrap();
     for _ in 0..3 {
         ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
     }
@@ -238,17 +238,18 @@ fn a_check_of_an_older_state_keeps_the_current_compositions() {
     let cache = Arc::clone(&app.session.cache);
     let current = cache.get(&doc, sid, None);
     let mut own = None;
-    let found = super::check(&mut own, &mut Default::default(), super::Job { of: older, doc: Arc::clone(&older_doc), cache: Arc::clone(&cache) });
+    let found =
+        super::check(&mut own, &mut Default::default(), super::Job { of: older, nth: 0, doc: Arc::clone(&older_doc), cache: Arc::clone(&cache) });
     assert_eq!(found.issues.iter().filter(|i| i.severity == "error").count(), 1);
     assert!(Arc::ptr_eq(&cache.get(&doc, sid, None), &current), "the current state's composition is kept");
     // The worker keeps its compositions for the next check of the document over the same cache.
     let earlier = own.as_ref().unwrap().1.get(&older_doc, sid, None);
     let (of, doc) = Checked::new(&app).unwrap();
-    super::check(&mut own, &mut Default::default(), super::Job { of, doc, cache: Arc::clone(&cache) });
+    super::check(&mut own, &mut Default::default(), super::Job { of, nth: 0, doc, cache: Arc::clone(&cache) });
     assert!(Arc::ptr_eq(&own.as_ref().unwrap().1.get(&older_doc, sid, None), &earlier), "kept for the next check");
     let reloaded = Arc::new(designcraft_compose::Cache::new());
     let (of, doc) = Checked::new(&app).unwrap();
-    super::check(&mut own, &mut Default::default(), super::Job { of, doc, cache: Arc::clone(&reloaded) });
+    super::check(&mut own, &mut Default::default(), super::Job { of, nth: 0, doc, cache: Arc::clone(&reloaded) });
     assert!(own.as_ref().unwrap().1.base().is_some_and(|b| Arc::ptr_eq(b, &reloaded)), "a new cache after a font reload");
 }
 
@@ -284,7 +285,8 @@ fn another_documents_result_keeps_the_active_documents_issues() {
     for k in 1..=super::MAX_DOCUMENTS as u64 + 2 {
         let mut other = current(&app);
         other.uid += k;
-        done.send(super::Found { of: other, issues: Arc::new(vec![]), took: std::time::Duration::ZERO, asked_at: 0.0 }).unwrap();
+        done.send(super::Found { of: other, nth: super::next_check(), issues: Arc::new(vec![]), took: std::time::Duration::ZERO, asked_at: 0.0 })
+            .unwrap();
         assert_eq!(errors(&mut app), Some(1), "the active document's issues");
     }
     assert_eq!(app.preflight.found.len(), super::MAX_DOCUMENTS);
@@ -675,4 +677,51 @@ fn an_error_rule_that_is_not_checked_live_is_named_before_output() {
         assert!(!held(&mut app), "{severity}: checked in full");
         app.run("frame.create", json!({"rect": [10, 10, 60, 60]})).unwrap();
     }
+}
+
+/// What File › Preflight… found stands while the worker finds the same, whose checks leave out the rules that aren't live,
+/// and gives way to what a later check finds, in the panel and before output. A check from before it changes nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_manual_check_gives_way_to_what_a_later_check_finds() {
+    use crate::panels::preflight::checked_now;
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("art.png");
+    let png = designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png();
+    std::fs::write(&image, crate::tests::past_auto_embed(&png)).unwrap();
+    let (mut app, _) = overset_app();
+    app.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    let inked = app.run("frame.create", json!({"rect": [72, 300, 172, 400]})).unwrap()["id"].clone();
+    app.run("object.fill", json!({"swatch": "[Registration]", "ids": [inked]})).unwrap();
+    app.run("preset.save", json!({"kind": "preflight", "name": "Ink", "settings": {"color": {"inkLimit": {"on": true}}}})).unwrap();
+    app.run("preflight.options", json!({"workingProfile": "Ink", "checkBeforeOutput": true})).unwrap();
+    let ctx = crate::test_window::context();
+    let (jobs, done) = stalled_worker(&mut app);
+    assert!(super::issues_at(&mut app, &ctx, 10.0).is_none());
+    let before = jobs.try_recv().expect("the state is queued");
+    app.run("app.preflightNow", json!({})).unwrap();
+    let kinds = |app: &crate::DesignApp| checked_now(app).map(|issues| issues.iter().map(|i| i.kind).collect::<Vec<_>>());
+    let found = kinds(&app).expect("a result");
+    assert!(found.contains(&"inkLimit") && found.contains(&"overset") && !found.contains(&"missingLink"), "{found:?}");
+
+    done.send(super::Found { of: before.of, nth: before.nth, issues: Arc::new(vec![]), took: std::time::Duration::ZERO, asked_at: 0.0 }).unwrap();
+    super::issues_at(&mut app, &ctx, 20.0);
+    assert_eq!(kinds(&app).as_ref(), Some(&found), "an earlier check");
+    for (now, gone) in [(30.0, false), (40.0, true)] {
+        if gone {
+            std::fs::remove_file(&image).unwrap();
+        }
+        super::issues_at(&mut app, &ctx, now);
+        let job = jobs.try_recv().expect("checked again");
+        done.send(super::check(&mut None, &mut super::LinkListChecks::default(), job)).unwrap();
+        super::issues_at(&mut app, &ctx, now + 0.5);
+        assert_eq!(kinds(&app).as_ref(), (!gone).then_some(&found), "the file is gone: {gone}");
+    }
+    let output = crate::dialogs::Dialog::new("pdfExport", json!({}));
+    assert!(crate::preflight_output::hold(&mut app, output).is_err());
+    assert_eq!(app.ui.dialog.take().unwrap().fields["errors"], 2, "the overset text and the missing link");
+    let mut h = test_window::open(app, vec2(1200.0, 700.0));
+    h.run_steps(4);
+    let link = h.query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().is_some_and(|l| l.contains("Missing link: "))).next();
+    assert!(link.is_some());
 }

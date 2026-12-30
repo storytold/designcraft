@@ -46,7 +46,7 @@ pub use state::{DEFAULT_ROW_LIMIT, DocPreflight, OnOpen, PreflightPrefs, ROW_LIM
 pub(crate) use state::{Kept, Profiles, in_window, profile_json, scope_params};
 pub(crate) use state::{embed_working, moved, row_limit_param};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
     /// `error` or `warning`.
