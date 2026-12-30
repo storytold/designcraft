@@ -451,6 +451,11 @@ fn refusal(d: &Dialog) -> Option<(&'static SectionSpec, String)> {
     PRINT_SECTIONS.iter().find_map(|spec| (spec.check)(d).map(|why| (spec, why)))
 }
 
+/// Whether the dialog says already that the job is refused for `why`, so that a note needn't repeat it.
+fn refused_for(d: &Dialog, why: &str) -> bool {
+    d.s("status") == why
+}
+
 /// Keeps the dialog open, saying `why` on the section `spec`, or on the shown one.
 fn refuse(app: &mut DesignApp, mut d: Dialog, spec: Option<&SectionSpec>, why: String) -> Result<Value, String> {
     match spec {
@@ -521,9 +526,7 @@ pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Strin
     if let Err(why) = same_document(app, &d) {
         return refuse(app, d, None, why);
     }
-    // The control channel may have changed the draft since it was last shown.
-    setup::settle(&mut d);
-    separations::settle(app, &mut d);
+    host::settle_unshown(app, &mut d);
     if let Some((spec, why)) = refusal(&d) {
         return refuse(app, d, Some(spec), why);
     }

@@ -5,7 +5,7 @@ use super::host::NOTICE;
 use super::settings::{stored_form, to_store};
 use super::{print_params, print_seed};
 use crate::DesignApp;
-use egui::accesskit::Role;
+use egui::accesskit::{Live, Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use serde_json::{Value, json};
 
@@ -2259,7 +2259,42 @@ fn the_window_keeps_its_size_and_opens_on_the_printers() {
     }
 }
 
-/// A row whose value Print refuses says why in sight, by the name it has there, and has the keyboard, wherever in the section it
+/// A setting the control channel gives in another form, or leaves out, prints the same whether the dialog was shown between the
+/// change and the confirmation or not.
+#[test]
+fn a_draft_confirmed_unshown_is_settled_as_a_shown_one() {
+    for fields in [
+        json!({"tile": false, "orientation": false, "position": false}),
+        json!({"duplex": false, "colorMode": false, "sendData": false, "fonts": false}),
+        json!({"tile": "", "duplex": "", "colorMode": "", "copies": "", "bitmapResolution": ""}),
+        json!({"asBitmap": true, "bitmapResolution": "600", "copies": "2"}),
+        json!({"scaling": "exact", "scaleWidth": "50", "scaleHeight": "50"}),
+        json!({"scaling": "exact", "tile": "manual"}),
+        json!({"range": "layouts"}),
+        json!({"spreads": true, "sequence": "odd"}),
+    ] {
+        let confirmed = |shown: bool| {
+            let mut app = kit::app(3, true);
+            crate::dialogs::open_print(&mut app);
+            let mut h = kit::harness(app);
+            kit::steps(&mut h, 2);
+            for (key, value) in fields.as_object().unwrap() {
+                set(h.state_mut(), key, value.clone());
+            }
+            if shown {
+                kit::steps(&mut h, 2);
+            }
+            // Refused for its marks alone, so that no job goes to a printer.
+            set(h.state_mut(), "marksCrop", json!(true));
+            set(h.state_mut(), "marksOffset", json!("far"));
+            let why = crate::dialogs::confirm(h.state_mut()).unwrap_err();
+            (print_params(kit::draft(&h)), why)
+        };
+        assert_eq!(confirmed(false), confirmed(true), "{fields}");
+    }
+}
+
+/// A row whose value Print refuses says why in sight, once, by the name it has there, and has the keyboard, wherever in the section it
 /// stands.
 #[test]
 fn a_refused_row_says_why_and_takes_the_keyboard() {
@@ -2272,6 +2307,7 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         (json!({"scaling": "exact", "scaleWidth": 5000}), "Width"),
         (json!({"marksCrop": true, "marksOffset": "far"}), "Offset"),
         (json!({"colorMode": "cmyk", "printerProfile": "No such profile"}), "Printer Profile"),
+        (json!({"colorMode": "rgb", "standard": "x4"}), "Color"),
         (json!({"colorMode": "separations", "thumbnails": true}), "Thumbnails"),
         (json!({"colorMode": "separations", "asBitmap": true}), "Print as Bitmap"),
         // No control of the ink list takes the keyboard.
@@ -2291,8 +2327,15 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
         }
         // On the screen, not only for a screen reader.
         let named = ["thumbnails", "asBitmap", "inks"].iter().fold(why.clone(), |why, key| why.replace(&format!("`{key}`"), label));
-        let shown = h.query_all_by_label_contains(&named).next().is_some() || h.query_all_by_value(&named).next().is_some();
-        assert!(shown, "{fields}: {named}");
+        // The preview, under the list of sections, has the reason in place of a sheet that can't be laid out.
+        let list = h.query_all_by_label("Summary").next().unwrap().rect();
+        let in_preview = |node: &egui_kittest::Node<'_>| node.rect().top() > list.bottom() && node.rect().left() < list.right();
+        let says = |node: &egui_kittest::Node<'_>| {
+            let said = node.accesskit_node();
+            let text = [said.label(), said.value()].into_iter().flatten().any(|said| said.contains(&named));
+            text && said.live() == Live::Off && said.bounding_box().is_some() && !in_preview(node)
+        };
+        assert_eq!(h.query_all(egui_kittest::kittest::By::new()).filter(says).count(), 1, "{fields}: {named}");
     }
     assert!(missed.is_empty(), "{missed:#?}");
 }

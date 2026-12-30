@@ -135,29 +135,10 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         host.noticed.clone_from(&notice);
     }
 
-    let specs: Vec<&'static SectionSpec> = PRINT_SECTIONS.iter().filter(|spec| (spec.shown)(app, &d)).collect();
-    let Some(current) = specs.iter().find(|spec| spec.id == d.s("section")).or(specs.first()).copied() else { return };
-    d.fields.insert("section".into(), json!(current.id));
-    let mut fields = fields_of(&d);
-    let mut sections = Vec::with_capacity(specs.len());
-    for spec in &specs {
-        let mut rows = (spec.rows)(app, &d);
-        for row in &mut rows {
-            show_value(row, &mut d, &mut fields);
-        }
-        // A field the draft lacks reads as its row's default before the pass, so the default is no edit.
-        open_fields(&rows, &mut fields);
-        sections.push((tr(spec.label), rows));
-    }
+    let Some(Rows { specs, current, sections, fields }) = settle_rows(app, &mut d) else { return };
     let status = in_row_names(shown_error(&lang, &d.s("status")), &sections);
     if std::mem::take(&mut d.announce_status) && !status.is_empty() {
         announce(ctx, status.clone(), Politeness::Polite);
-    }
-    // What a row shows is what prints: a default the draft lacks goes into it. A printer option's stays the queue's.
-    for (key, value) in fields.iter().filter(|(key, _)| advanced::keyword_of(key).is_none()) {
-        if d.fields.get(key).is_none_or(Value::is_null) {
-            d.fields.insert(key.to_owned(), serde_json::to_value(value).unwrap_or_default());
-        }
     }
 
     let own = crate::dialogs::framework::own_windows(app);
@@ -294,15 +275,73 @@ fn refused_row(d: &Dialog, sections: &[(String, Vec<Param>)], section: &str) -> 
     (shown && !key.is_empty()).then_some(key)
 }
 
-/// Makes the draft consistent before it is shown: what the control channel may have set, and what
-/// the spooler has answered since the last pass.
-fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
+/// The sections of a draft with their rows, and the values the rows show.
+struct Rows {
+    specs: Vec<&'static SectionSpec>,
+    /// The section shown.
+    current: &'static SectionSpec,
+    /// The name and the rows of each of `specs`.
+    sections: Vec<(String, Vec<Param>)>,
+    fields: DialogFields,
+}
+
+/// Makes the rows of every section and writes to the draft what they show, which is what prints. `None` when no section is
+/// there.
+fn settle_rows(app: &mut DesignApp, d: &mut Dialog) -> Option<Rows> {
+    let specs: Vec<&'static SectionSpec> = PRINT_SECTIONS.iter().filter(|spec| (spec.shown)(app, d)).collect();
+    let current = specs.iter().find(|spec| spec.id == d.s("section")).or(specs.first()).copied()?;
+    d.fields.insert("section".into(), json!(current.id));
+    let mut fields = fields_of(d);
+    let mut sections = Vec::with_capacity(specs.len());
+    for spec in &specs {
+        let mut rows = (spec.rows)(app, d);
+        for row in &mut rows {
+            show_value(row, d, &mut fields);
+        }
+        // A field the draft lacks reads as its row's default before the pass, so the default is no edit.
+        open_fields(&rows, &mut fields);
+        sections.push((crate::i18n::tr(&app.ui.language, spec.label).to_owned(), rows));
+    }
+    // A default the draft lacks goes into it. A printer option's stays the queue's.
+    for (key, value) in fields.iter().filter(|(key, _)| advanced::keyword_of(key).is_none()) {
+        if d.fields.get(key).is_none_or(Value::is_null) {
+            d.fields.insert(key.to_owned(), serde_json::to_value(value).unwrap_or_default());
+        }
+    }
+    Some(Rows { specs, current, sections, fields })
+}
+
+/// Settles a draft the control channel may have changed since it was last shown, as showing it does.
+pub(super) fn settle_unshown(app: &mut DesignApp, d: &mut Dialog) {
+    settle_settings(d);
+    #[cfg(unix)]
+    settle_paper(&app.ui.language, d);
+    separations::settle(app, d);
+    settle_rows(app, d);
+}
+
+/// Settles settings that exclude each other and the forms in which the control channel may give them.
+fn settle_settings(d: &mut Dialog) {
     general::settle(d);
     marks_bleed::settle(d);
     setup::settle(d);
     if d.b("spreads") && d.s("sequence") != "all" {
         d.fields.insert("sequence".into(), json!("all"));
     }
+}
+
+/// Takes away a paper the queue is known not to have, and says so.
+#[cfg(unix)]
+fn settle_paper(lang: &str, d: &mut Dialog) {
+    if let Some(paper) = setup::settle_media(d) {
+        say(d, crate::i18n::tr(lang, "The printer doesn't offer the paper {name}, so it uses its default paper").replace("{name}", &paper));
+    }
+}
+
+/// Makes the draft consistent before it is shown: what the control channel may have set, and what
+/// the spooler has answered since the last pass.
+fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
+    settle_settings(d);
     if let Some((found, refreshed)) = d.print_printers.poll(ctx, spooler) {
         if found.is_none() {
             announce(ctx, crate::i18n::tr(lang, PRINTERS_FAILED).to_owned(), Politeness::Polite);
@@ -315,9 +354,7 @@ fn settle(lang: &str, d: &mut Dialog, ctx: &egui::Context, spooler: &Spooler) {
         for failed in d.print_queue.poll(ctx, &printer, spooler) {
             announce(ctx, crate::i18n::tr(lang, failed).to_owned(), Politeness::Polite);
         }
-        if let Some(paper) = setup::settle_media(d) {
-            say(d, crate::i18n::tr(lang, "The printer doesn't offer the paper {name}, so it uses its default paper").replace("{name}", &paper));
-        }
+        settle_paper(lang, d);
         let paper = setup::paper_choice(d);
         d.print_queue.poll_margins(ctx, &paper, spooler);
     }

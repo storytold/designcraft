@@ -198,7 +198,7 @@ fn range_note(app: &DesignApp, d: &Dialog) -> Option<String> {
     }
     let pages = match chosen(app, d)? {
         Ok(pages) => pages,
-        Err(why) => return Some(format!("{} {why}", text("Error:"))),
+        Err(why) => return (!super::refused_for(d, &why)).then(|| format!("{} {why}", text("Error:"))),
     };
     let doc = &super::document(app, d)?.doc;
     let (count, one, many) = if d.b("spreads") {

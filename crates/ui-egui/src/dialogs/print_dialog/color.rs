@@ -79,7 +79,7 @@ pub(super) fn output_rows(app: &DesignApp, d: &Dialog) -> Vec<Param> {
     }
     let black = Param::new("textAsBlack", tr(lang, "Text As Black").to_owned(), ParamKind::bool(false)).beside_previous();
     let mut rows = vec![color, black];
-    if let Some((_, why)) = ruled_out {
+    if let Some((_, why)) = ruled_out.filter(|(_, why)| !super::refused_for(d, why)) {
         rows.push(line(lang, "colorModeNote", why));
     }
     let sent = sent(d);
@@ -208,7 +208,8 @@ fn rows(app: &mut DesignApp, d: &Dialog) -> Vec<Param> {
         rows.push(line(lang, "preserveNote", why));
     }
     if !by_app {
-        rows.push(line(lang, "colorNote", if sent.rules_printer_out() { SETTINGS_CONVERT } else { printer_note(&sent) }));
+        let note = if sent.rules_printer_out() { SETTINGS_CONVERT } else { printer_note(&sent) };
+        rows.extend((!super::refused_for(d, note)).then(|| line(lang, "colorNote", note)));
     } else if sent.converted() {
         rows.push(line(lang, "colorNote", PRINT_DOUBLE_CONVERSION));
     }
