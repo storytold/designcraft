@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Type"],
             None,
             "{text?} — a reference at the insertion point; the first one makes the endnote frame on a new last page → {story, id, frame}",
-            has_text,
+            can_insert,
             insert
         ),
         cmd!(
@@ -144,6 +144,18 @@ fn target(p: &Value) -> Result<(StoryId, u64)> {
     let sid = p.get("story").and_then(Value::as_u64).ok_or_else(|| bad("endnote", "`story` required"))?;
     let id = p.get("id").and_then(Value::as_u64).ok_or_else(|| bad("endnote", "`id` required"))?;
     Ok((StoryId(sid), id))
+}
+
+/// Insert Endnote is offered where it can put a reference: in story text, not a table cell or the endnote frame
+/// (where Insert Endnote itself leaves the caret).
+fn can_insert(s: &Session) -> std::result::Result<(), String> {
+    has_text(s)?;
+    let st = s.doc().map_err(|e| e.to_string())?;
+    match st.selection.text {
+        Some(ts) if ts.cell.is_some() => Err("endnotes go in story text, not tables or footnotes".into()),
+        Some(ts) if st.doc.endnote_story == Some(ts.story) => Err("the endnote frame lists the endnotes".into()),
+        _ => Ok(()),
+    }
 }
 
 fn insert(s: &mut Session, p: &Value) -> Result<Value> {
@@ -946,6 +958,25 @@ mod tests {
         let t = s.doc().unwrap().selection.text.unwrap();
         assert_eq!((t.anchor, t.focus), (6, 10));
         assert_eq!(&s.doc().unwrap().doc.stories[&sid].text[t.anchor..t.focus], "beta");
+    }
+
+    /// Insert Endnote isn't offered in the endnote frame, where it can't put a reference and where it leaves the
+    /// caret: the menu says why, and is offered again back in the body.
+    #[test]
+    fn insert_endnote_is_not_offered_in_the_endnote_frame() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let insert = crate::cmd::find_command("endnote.insert").unwrap();
+        assert_eq!((insert.enabled)(&s), Ok(()));
+        s.execute("endnote.insert", &json!({"text": "Note."})).unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        assert_eq!(s.doc().unwrap().selection.text.unwrap().story, esid, "the caret is in the endnote frame");
+        assert_eq!((insert.enabled)(&s), Err("the endnote frame lists the endnotes".to_owned()));
+        assert!(s.execute("endnote.insert", &json!({})).is_err());
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 1, "focus": 1})).unwrap();
+        assert_eq!((insert.enabled)(&s), Ok(()), "offered again in the body");
     }
 
     /// Rejecting a typed space just before an endnote's return takes out the space, not the return, with the caret
