@@ -367,9 +367,10 @@ pub struct Found {
     key: (usize, i64, i64),
 }
 
-/// `s` on one line, without story markers.
+/// `s` on one line, its tabs as spaces, without other story markers.
 fn entry_text(s: &str) -> String {
-    let shown = s.chars().filter(|c| !designcraft_doc::is_story_marker(*c)).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c });
+    let spaced = |c| if matches!(c, '\t' | '\u{2028}' | designcraft_doc::RIGHT_INDENT_TAB) { ' ' } else { c };
+    let shown = s.chars().map(spaced).filter(|c| !designcraft_doc::is_story_marker(*c));
     shown.collect::<String>().trim().to_string()
 }
 
@@ -877,7 +878,7 @@ mod tests {
         s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
         for (name, para) in [
             ("Chapter", json!({"listType": "numbers", "numberExpression": "^#.^t", "listName": "Headings"})),
-            ("Section", json!({"listType": "numbers", "numberExpression": "^1.^#.^t", "listName": "Headings", "listLevel": 2})),
+            ("Section", json!({"listType": "numbers", "numberExpression": "^1.^#.^y", "listName": "Headings", "listLevel": 2})),
             ("Appendix", json!({})),
             ("Note", json!({"listType": "bullets"})),
         ] {
