@@ -217,8 +217,13 @@ impl Default for Spooler {
 /// answer, so an empty one is checked with this.
 #[cfg(unix)]
 fn scheduler_answers() -> bool {
-    use craft_print::cups;
-    cups::configured_servers().and_then(|servers| cups::printers_at(&servers)).is_ok()
+    craft_print::cups::configured_servers().is_ok_and(|servers| scheduler_answers_at(&servers))
+}
+
+/// CUPS refuses the list of printers with "not found" when it has none; `queues_at` takes that for the answer it is.
+#[cfg(unix)]
+fn scheduler_answers_at(servers: &[craft_print::cups::Server]) -> bool {
+    craft_print::cups::queues_at(servers, false).is_ok()
 }
 
 /// Windows and the browser have no second way to ask.
@@ -652,5 +657,59 @@ mod tests {
         assert!(apply_driver_properties(d, fail).is_err());
         d.set_field("printer", json!("Second"));
         assert!(d.print_driver.error.is_none() && d.print_driver.settings.is_none());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod scheduler_tests {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    /// Whether a scheduler counts as answering when it replies to every request with this IPP status, or with nothing.
+    fn answers(status: Option<u16>) -> bool {
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("cups.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = Vec::new();
+                let mut part = [0; 4096];
+                // The request's attributes end with the byte 3.
+                while request.last() != Some(&3) {
+                    let read = stream.read(&mut part).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&part[..read]);
+                }
+                if let Some(status) = status {
+                    let mut body = vec![1, 1];
+                    body.extend(status.to_be_bytes());
+                    body.extend([0, 0, 0, 1, 1]);
+                    for (tag, name, value) in [(0x47, "attributes-charset", "utf-8"), (0x48, "attributes-natural-language", "en")] {
+                        body.push(tag);
+                        for text in [name, value] {
+                            body.extend(u16::try_from(text.len()).unwrap().to_be_bytes());
+                            body.extend(text.as_bytes());
+                        }
+                    }
+                    body.push(3);
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    stream.write_all(&[head.as_bytes(), &body].concat()).unwrap();
+                }
+            }
+        });
+        scheduler_answers_at(&[craft_print::cups::Server::Unix(socket)])
+    }
+
+    #[test]
+    fn a_scheduler_without_printers_is_not_one_that_does_not_answer() {
+        assert!(answers(Some(0x0406)), "CUPS says \"not found\" when it has no printers");
+        assert!(answers(Some(0)));
+        assert!(!answers(Some(0x0502)), "service unavailable");
+        assert!(!answers(None));
     }
 }
