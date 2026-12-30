@@ -92,13 +92,13 @@ pub(crate) fn command(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
 
 /// The preset manager's New….
 pub(crate) fn new_from_manager(app: &mut DesignApp) {
-    let manager = manager_of(app);
+    let manager = crate::presets_dialog::open_fields(app);
     open_new(app, manager);
 }
 
 /// The preset manager's Edit… on the user profile `name`.
 pub(crate) fn edit_from_manager(app: &mut DesignApp, name: &str) {
-    let manager = manager_of(app);
+    let manager = crate::presets_dialog::open_fields(app);
     if let Err(e) = open_stored(app, name, manager) {
         app.status_announced(e);
     }
@@ -106,13 +106,8 @@ pub(crate) fn edit_from_manager(app: &mut DesignApp, name: &str) {
 
 /// The preset manager's Edit a Copy…: the copy is kept once it is saved.
 pub(crate) fn copy_from_manager(app: &mut DesignApp, settings: &Value, name: &str) {
-    let manager = manager_of(app);
+    let manager = crate::presets_dialog::open_fields(app);
     open(app, name, settings, None, manager);
-}
-
-/// The open preset manager's fields, to open it again when the editor closes.
-fn manager_of(app: &DesignApp) -> Option<Map<String, Value>> {
-    app.ui.dialog.as_ref().filter(|d| d.id == crate::presets_dialog::ID).map(|d| d.fields.clone())
 }
 
 fn open_new(app: &mut DesignApp, manager: Option<Map<String, Value>>) {

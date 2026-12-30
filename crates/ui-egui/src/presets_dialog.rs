@@ -176,6 +176,11 @@ pub(crate) fn open(app: &mut DesignApp, kind: &str, select: Option<&str>, return
     Ok(Value::Null)
 }
 
+/// The fields of the open manager, for [`reopen`].
+pub(crate) fn open_fields(app: &DesignApp) -> Option<Map<String, Value>> {
+    app.ui.dialog.as_ref().filter(|d| d.id == ID).map(|d| d.fields.clone())
+}
+
 /// Opens the manager again on `kind` once the editor it opened closed. `manager` holds the fields it had: its selection
 /// stays, unless the editor `saved` a user preset, which is selected then, and Done still goes back where it would have.
 pub(crate) fn reopen(app: &mut DesignApp, manager: &Map<String, Value>, kind: &str, saved: Option<&str>) {
@@ -1043,6 +1048,50 @@ mod tests {
         super::delete(&mut app, jobs, Source::User, &["Client".to_owned()]);
         let said = status(&app).unwrap_or_default();
         assert!(said.contains("Deleted") && said.contains("default"), "{said}");
+    }
+
+    /// The trap preset editor goes back to the user preset it was opened on, by OK and by Cancel, also when the document
+    /// has one of the same name.
+    #[test]
+    fn the_trap_editor_goes_back_to_the_user_preset() {
+        let mut app = kit::app(1, false);
+        app.run("trap.presetSave", json!({"name": "Coated", "settings": {"step": 20}})).unwrap();
+        app.run("preset.save", json!({"kind": "trap", "name": "Coated", "settings": {"step": 30}})).unwrap();
+        app.run("app.managePresets", json!({"kind": "trap", "select": "Coated"})).unwrap();
+        let selected = |app: &crate::DesignApp| super::selected_key(app.ui.dialog.as_ref().filter(|d| d.id == super::ID)?, "trap");
+        assert_eq!(selected(&app).as_deref(), Some("document:Coated"));
+        for ok in [true, false] {
+            super::edit_trap_preset(&mut app, "Coated");
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(crate::dialogs::trap_forms::OPTIONS_ID));
+            if ok {
+                crate::dialogs::confirm(&mut app).unwrap();
+            } else {
+                crate::dialogs::cancel(&mut app);
+            }
+            assert_eq!(selected(&app).as_deref(), Some("user:Coated"), "ok: {ok}");
+        }
+    }
+
+    /// Yes to a question about a document's profile does nothing once another document is active.
+    #[test]
+    fn a_profile_step_runs_only_on_the_document_it_was_asked_for() {
+        use designcraft_engine::cmd::preflight::embedded;
+        let mut app = kit::app(1, false);
+        app.run("preset.save", json!({"kind": "preflight", "name": "Proof", "settings": {}})).unwrap();
+        app.run("file.new", json!({})).unwrap();
+        for index in [1, 0] {
+            app.run("file.activate", json!({"index": index})).unwrap();
+            app.run("preflight.embed", json!({"name": "Proof"})).unwrap();
+        }
+        app.run("app.managePresets", json!({"kind": "preflight"})).unwrap();
+        super::ask_profile_step(&mut app, json!({"remove": "Proof"}));
+        let step = app.ui.dialog.as_ref().unwrap().fields[super::PENDING_PROFILE].clone();
+        let kept = |app: &crate::DesignApp| app.session.documents().iter().map(|st| embedded(&st.doc).is_some()).collect::<Vec<_>>();
+        for (active, left) in [(1, [true, true]), (0, [false, true])] {
+            app.run("file.activate", json!({"index": active})).unwrap();
+            super::confirmed_profile_step(&mut app, &step);
+            assert_eq!(kept(&app), left, "document {active} is active");
+        }
     }
 
     /// Backspace asks as Delete does, also after a cancelled question.

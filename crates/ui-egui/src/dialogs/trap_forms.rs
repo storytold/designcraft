@@ -44,6 +44,8 @@ const NO_ENGINE: &str = "Note: trapping isn't built into this version yet. Prese
 const NO_ENGINE_USER: &str = "Note: trapping isn't built into this version yet. Trap presets change no output.";
 /// The prefix of the draft fields that hold edited settings.
 const EDIT: &str = "s.";
+/// The fields of the preset manager the options were opened from.
+const MANAGER: &str = "returnTo";
 /// The widest trap the built-in engine makes, in points.
 const ENGINE_MAX_WIDTH: f64 = 4.0;
 
@@ -152,9 +154,9 @@ pub(crate) fn open_options(app: &mut DesignApp, name: Option<&str>) -> Result<Va
 pub(crate) const NO_OPTIONS: &str = "[No Trap Preset] has no options";
 
 /// The options form over a user preset, from the preset manager: `name` to change it, or without one a new preset
-/// named `new_name` with the settings `base` (`None`: the defaults).
+/// named `new_name` with the settings `base` (`None`: the defaults). The manager opens again when the form closes.
 pub(crate) fn open_user(app: &mut DesignApp, name: Option<&str>, new_name: &str, base: Option<Value>) {
-    let mut fields = json!({"user": true});
+    let mut fields = json!({"user": true, MANAGER: crate::presets_dialog::open_fields(app)});
     match name {
         Some(name) => {
             fields["name"] = json!(name);
@@ -451,20 +453,22 @@ fn confirm_user(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let params = json!({"kind": TrapSettings::ID, "name": name, "settings": edited(&base, &d), "replace": !d.b("new")});
     let done = app.run("preset.save", params);
     match &done {
-        Ok(_) => open_manager(app, &name),
+        Ok(_) => reopen_manager(app, &d, &name),
         Err(e) => keep_open(app, d, e),
     }
     done
 }
 
-fn open_manager(app: &mut DesignApp, select: &str) {
-    let _ = crate::presets_dialog::open(app, TrapSettings::ID, Some(select), None);
+/// The preset manager the options `d` were opened from, with the user preset `name` selected when there is one.
+fn reopen_manager(app: &mut DesignApp, d: &Dialog, name: &str) {
+    let manager = d.fields.get(MANAGER).and_then(Value::as_object).cloned().unwrap_or_default();
+    crate::presets_dialog::reopen(app, &manager, TrapSettings::ID, Some(name));
 }
 
 /// After Cancel: options opened from the preset manager go back to it.
 pub(crate) fn cancelled(app: &mut DesignApp, d: &Dialog) {
     if d.id == OPTIONS_ID && d.b("user") {
-        open_manager(app, &d.s("name"));
+        reopen_manager(app, d, &d.s("name"));
     }
     if d.id == LOAD_ID {
         app.ui.trap_load = None;
