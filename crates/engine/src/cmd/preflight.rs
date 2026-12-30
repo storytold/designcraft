@@ -43,7 +43,7 @@ pub use scope::{Layers, Scope};
 pub use state::{DEFAULT_ROW_LIMIT, DocPreflight, OnOpen, PreflightPrefs, ROW_LIMITS, Resolved, embedded, readable, resolved, working_name};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use state::{Kept, Profiles, in_window, profile_json, scope_params};
-pub(crate) use state::{embed_working, moved};
+pub(crate) use state::{embed_working, moved, row_limit_param};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

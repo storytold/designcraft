@@ -710,6 +710,17 @@ fn unknown_preflight_settings_lose_only_themselves() {
     assert_ne!(read.scale_strokes, s.prefs.scale_strokes);
     assert_ne!(read.preflight.pasteboard, s.prefs.preflight.pasteboard, "the options beside it stay");
     assert!(s.execute("prefs.set", &json!({"preflight": {"onOpen": "askEachTime"}})).is_err());
+    for limit in [json!(0), json!(10_001), json!(2.5)] {
+        assert!(s.execute("prefs.set", &json!({"preflight": {"rowLimit": limit}})).is_err(), "{limit}");
+    }
+    for limit in [json!(10_000), json!(null)] {
+        assert_eq!(run(&mut s, "prefs.set", json!({"preflight": {"rowLimit": limit}}))["preflight"]["rowLimit"], limit);
+    }
+    let mut prefs = serde_json::to_value(&s.prefs).unwrap();
+    prefs["preflight"]["rowLimit"] = json!(0);
+    prefs["preflight"]["pasteboard"] = json!(false);
+    let read: designcraft_engine::Prefs = serde_json::from_value(prefs).unwrap();
+    assert!(!read.preflight.pasteboard, "a file with a limit out of range is read");
     let mut doc = serde_json::to_value(&*s.doc().unwrap().doc).unwrap();
     doc["preflightState"] = json!({"on": "yes", "profile": "House"});
     let state = serde_json::from_value::<Document>(doc).unwrap().preflight_state;

@@ -444,7 +444,7 @@ pub(crate) fn scope_params(cmd: &str, p: &Value, scope: Scope) -> Result<Scope> 
 }
 
 /// The `rowLimit` of the options in `p`: `None` when it is not given, `Some(None)` for null, no limit.
-pub(super) fn row_limit_param(cmd: &str, p: &Value) -> Result<Option<Option<u32>>> {
+pub(crate) fn row_limit_param(cmd: &str, p: &Value) -> Result<Option<Option<u32>>> {
     match p.get("rowLimit") {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
