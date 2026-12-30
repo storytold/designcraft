@@ -16,13 +16,13 @@ of in-scope menu items (75% against the documented menu tree) (see [target-app-p
 bound.
 
 <!-- SUMMARY -->
-**Weighted breadth parity: 99%** over 281 features.
+**Weighted breadth parity: 99%** over 280 features.
 
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
 | P0 | 104 | 102 | 2 | 0 | 99% |
 | P1 | 100 | 100 | 0 | 0 | 100% |
-| P2 | 77 | 72 | 5 | 0 | 97% |
+| P2 | 76 | 71 | 5 | 0 | 97% |
 
 | Area | Parity |
 |---|---|
