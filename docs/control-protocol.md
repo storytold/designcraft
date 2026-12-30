@@ -63,7 +63,7 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `ui.dialog.set` / `ui.dialog.confirm` / `ui.dialog.cancel` | `{field, value}` | Fill and confirm the open dialog |
 | `ui.resize`, `ui.focus` | | Window control |
 | `ui.screenshot` | `{path?, inline?}` | PNG of the whole window, written to `path`; with `inline: true` and no `path` (in the web build there is no file system, so a call with no `path` is always inline), in the reply as `pngBase64` |
-| `agent.folders` | — | The folders this channel's requests may open and save files in: `read_folder`, `write_folder` (on `--control`: `unrestricted: true`) |
+| `agent.folders` | — | The folders this channel's requests may open and save files in: `read_folder`, `write_folder` (on `--control`: `unrestricted: true`; the web build answers the same for the page's own channel, where there is no file system and a file given a `path` is offered as a browser download) |
 | `ui.render` | `{path?, page?, scale?, bleed?}` | Render a document page headlessly (PNG; base64 if no path); without a canvas, document mode defaults to page 0; parent editing mode requires an explicit 0-based `page` |
 | `app.open` / `app.save` / `app.export` | | Files |
 | `app.quit` | | Quit without asking about unsaved changes (the `app.quit` command, like ⌘Q, asks) |

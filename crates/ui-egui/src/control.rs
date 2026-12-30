@@ -75,13 +75,17 @@ impl ControlRequest {
     }
 }
 
-/// The `agent_folders` answer on the person's own channel (`--control`), which isn't confined.
+/// The `agent_folders` answer on the person's own channel (`--control`, or the page's in the web build), which isn't confined.
 fn unrestricted_folders() -> Value {
+    #[cfg(not(target_arch = "wasm32"))]
+    let note = "This channel was opened with --control: its file commands open and save wherever the user can.";
+    #[cfg(target_arch = "wasm32")]
+    let note = "This is the page's own channel: there is no file system, and a file given a `path` is offered as a browser download.";
     json!({
         "read_folder": null,
         "write_folder": null,
         "unrestricted": true,
-        "note": "This channel was opened with --control: its file commands open and save wherever the user can.",
+        "note": note,
     })
 }
 
