@@ -92,14 +92,16 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             // build the new ones at the old inner corner and keep `xf`.
             let at = old.path.bounds().ok_or_else(|| bad("math.insert", "equation has no geometry"))?;
             let it = math_item(d, &latex, size, lid, (at.x0, at.y0));
-            let target = match d.find(id) {
-                Some(_) => d.item_mut(id),
-                None => d.anchored_item_mut(id),
+            let edit = |target: &mut Item| {
+                target.path = it.path;
+                target.content = it.content;
+                target.alt_text = latex.clone();
+            };
+            match d.find(id) {
+                Some(_) => d.item_mut(id).map(edit),
+                None => d.edit_anchored_item(id, edit),
             }
             .ok_or_else(|| bad("math.insert", "no such object"))?;
-            target.path = it.path;
-            target.content = it.content;
-            target.alt_text = latex.clone();
             Ok(json!({"id": id.0}))
         });
     }
@@ -243,5 +245,31 @@ mod tests {
         let after = s.doc().unwrap().doc.item(id).unwrap().bounds();
         assert_eq!((before.x0, before.y0), (after.x0, after.y0));
         assert_eq!((after.x0, after.y0), (150.0, 140.0));
+    }
+
+    #[test]
+    fn editing_an_anchored_equation_keeps_its_object_at_the_origin() {
+        // Composition places an anchored object by its bounds' top-left, kept at the origin.
+        for grouped in [false, true] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let eq = s.execute("math.insert", &json!({"latex": "x", "x": 100, "y": 100})).unwrap()["id"].clone();
+            s.execute("transform.rotate", &json!({"ids": [eq], "angle": 30})).unwrap();
+            let mut top = eq.clone();
+            if grouped {
+                let near = s.execute("frame.create", &json!({"rect": [104, 104, 110, 110]})).unwrap()["id"].clone();
+                top = s.execute("object.group", &json!({"ids": [eq, near]})).unwrap()["id"].clone();
+                s.execute("transform.rotate", &json!({"ids": [top], "angle": 20})).unwrap();
+            }
+            let f = s.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "text", "text": "Area: "})).unwrap();
+            s.execute("anchored.insert", &json!({"ids": [top], "story": f["story"], "pos": 6})).unwrap();
+            let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+            let bounds = |s: &Session| s.doc().unwrap().doc.stories[&sid].objects[0].item.bounds();
+            let before = bounds(&s);
+            s.execute("math.insert", &json!({"id": eq, "latex": r"\frac{a+b+c+d}{e}"})).unwrap();
+            let after = bounds(&s);
+            assert!(after.width() > before.width() && after.height() > before.height(), "grouped {grouped}: {before:?} -> {after:?}");
+            assert!(after.x0.abs() < 1e-6 && after.y0.abs() < 1e-6, "grouped {grouped}: {after:?}");
+        }
     }
 }

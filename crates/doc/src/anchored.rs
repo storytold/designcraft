@@ -112,10 +112,17 @@ pub struct AnchoredObject {
 
 impl AnchoredObject {
     /// Wrap `item`, moving it so its bounds start at the origin.
-    pub fn new(mut item: Item, position: AnchorPosition) -> Self {
-        let b = item.bounds();
-        item.xf = designcraft_geom::Affine::translate((-b.x0, -b.y0)) * item.xf;
-        AnchoredObject { item, position, caption_id: None }
+    pub fn new(item: Item, position: AnchorPosition) -> Self {
+        let mut object = AnchoredObject { item, position, caption_id: None };
+        object.move_to_origin();
+        object
+    }
+
+    /// Move the item so its bounds start at the origin, where composition places it: needed
+    /// after its geometry, or that of an item grouped in it, changes.
+    pub fn move_to_origin(&mut self) {
+        let b = self.item.bounds();
+        self.item.xf = designcraft_geom::Affine::translate((-b.x0, -b.y0)) * self.item.xf;
     }
 
     /// Width and height.
@@ -400,9 +407,10 @@ impl Document {
         anchored_scope_mut(self.story_mut(owner)?, id, 0)
     }
 
-    /// The item `id` anchored in text, or inside a group anchored there. The stories around it
-    /// count as changed.
-    pub fn anchored_item_mut(&mut self, id: ItemId) -> Option<&mut Item> {
+    /// Edit the item `id` anchored in text, or inside a group anchored there; the anchored object
+    /// then returns to its origin. The stories around it count as changed. `None` without such an
+    /// item.
+    pub fn edit_anchored_item<R>(&mut self, id: ItemId, edit: impl FnOnce(&mut Item) -> R) -> Option<R> {
         fn within(it: &mut Item, id: ItemId) -> Option<&mut Item> {
             if it.id == id {
                 return Some(it);
@@ -416,7 +424,10 @@ impl Document {
         };
         let top = self.anchored_items().into_iter().find_map(|(_, it)| holds(it).then_some(it.id))?;
         let object = self.anchored_scope_mut(top)?.objects.iter_mut().find(|o| o.item.id == top)?;
-        within(&mut Arc::make_mut(object).item, id)
+        let object = Arc::make_mut(object);
+        let result = edit(within(&mut object.item, id)?);
+        object.move_to_origin();
+        Some(result)
     }
 
     /// The stories the anchored text frames in `st` show, and the stories shown by the frames
