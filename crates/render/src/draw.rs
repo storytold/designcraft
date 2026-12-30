@@ -38,7 +38,7 @@ fn skipped(f: &Frame, it: &Item) -> bool {
 fn each_top_item(doc: &Document, sr: SpreadRef, opts: &RenderOptions, mut visit: impl FnMut(&Item, Affine, ShownOn)) {
     let Some(sp) = doc.spread(sr) else { return };
     // Document pages show their parent and its bases; a parent spread shows its bases.
-    let shown: Vec<_> = (0..sp.pages.len()).map(|pi| doc.shown_parent_items(sr, pi)).collect();
+    let shown = doc.shown_parent_artwork(sr);
     let first = match sr {
         SpreadRef::Doc(si) => Some(doc.first_page_of_spread(si)),
         SpreadRef::Parent(_) => None,
@@ -53,10 +53,8 @@ fn each_top_item(doc: &Document, sr: SpreadRef, opts: &RenderOptions, mut visit:
         if !layer.visible || opts.printing_only && !layer.printable {
             continue;
         }
-        for (pi, items) in shown.iter().enumerate() {
-            for s in items.iter().filter(|s| s.item.layer == layer.id) {
-                visit(s.item, Affine::translate((s.dx, 0.0)), shown_on(pi));
-            }
+        for (page, item) in shown.iter().filter(|(_, item)| item.item.layer == layer.id) {
+            visit(item.item, Affine::translate((item.dx, 0.0)), shown_on(*page));
         }
         for it in &sp.items {
             if it.layer == layer.id {

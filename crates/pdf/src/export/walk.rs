@@ -1,6 +1,6 @@
 use super::common::{TagEntry, blend, norm, rects_overlap, solid_fill, tf, to_path};
 use super::graphics::draw_coverage;
-use super::pipeline::{drawn_children, item_exported, layer_exported, shown_parent_items};
+use super::pipeline::{drawn_children, item_exported, layer_exported};
 use super::*;
 use designcraft_doc::{ItemId, ParaRole, StoryId, StructNode, StructRole, XmlContent, pdf_para_role};
 
@@ -785,19 +785,17 @@ fn hidden_by_cells(clips: &[BezPath]) -> bool {
 }
 
 /// The top-level items the export draws on spread `si`, back to front, each with its parent's
-/// transform and, for a parent page's item, the page it shows on: for each exported layer, the
-/// parent pages' items of each page, then the spread's own items.
+/// transform and, for a parent page's item, the page it shows on. For each exported layer,
+/// draw the inherited parent artwork in spread stacking order, then the spread's own items.
 fn spread_items(doc: &Document, si: usize) -> Vec<(Affine, &Item, Option<usize>)> {
     let Some(sp) = doc.spreads.get(si) else { return Vec::new() };
     let first = doc.first_page_of_spread(si);
-    let parents: Vec<_> = (0..sp.pages.len()).map(|pi| shown_parent_items(doc, si, pi)).collect();
+    let parents = doc.shown_parent_artwork(SpreadRef::Doc(si));
     let mut out = Vec::new();
     for layer in doc.layers.iter().rev().filter(|l| layer_exported(l)) {
-        for (pi, items) in parents.iter().enumerate() {
-            for &(xf, it) in items {
-                if it.layer == layer.id {
-                    out.push((xf, &**it, Some(first + pi)));
-                }
+        for &(page, item) in &parents {
+            if item.item.layer == layer.id {
+                out.push((Affine::translate((item.dx, 0.0)), item.item, Some(first + page)));
             }
         }
         out.extend(sp.items.iter().filter(|it| it.layer == layer.id).map(|it| (Affine::IDENTITY, &**it, None)));

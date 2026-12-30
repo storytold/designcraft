@@ -415,6 +415,72 @@ fn parent_hit_reaches_base_parent_items_topmost_first() {
     assert_eq!(hit(&d, 120.0, 120.0), None);
 }
 
+#[test]
+fn override_click_across_the_spine_picks_the_visible_parent_and_uses_its_owning_page() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let parent = d.parents[0].id;
+    d.apply_parent(&[1, 2], Some(parent)).unwrap();
+    let lid = d.default_layer();
+    let mut frame =
+        |left, right| d.add_text_frame(SpreadRef::Parent(0), Rect::new(left, 100.0, right, 200.0), lid, "", ParaFormat::default()).unwrap().0;
+    let back = frame(550.0, 850.0);
+    let front = frame(460.0, 720.0);
+    let override_click = |d: &Document| {
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(d, false));
+        let p = l.to_canvas(SpreadRef::Doc(1), Point::new(640.0, 150.0));
+        let mut t = create("selection");
+        click(&mut t, &ctx(d, &s, &c, &l), p, Mods { cmd: true, shift: true, ..Default::default() })
+    };
+    assert_eq!(override_click(&d), vec![Action::Exec("layout.overrideParentItems".into(), serde_json::json!({"page": 1, "ids": [front.0]}))]);
+    Arc::make_mut(&mut d.spreads[1]).pages[0].overridden.push(front);
+    assert_eq!(override_click(&d), vec![Action::Exec("layout.overrideParentItems".into(), serde_json::json!({"page": 2, "ids": [back.0]}))]);
+}
+
+/// A narrower destination page can put a parent's translated center on another page.
+/// Recovery currently locates copies by that center, so don't newly allow its override
+/// from the neighboring page. A lower item must not be picked through it.
+#[test]
+fn override_click_does_not_open_a_cross_page_recovery_mismatch() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let parent = d.parents[0].id;
+    d.apply_parent(&[1, 2], Some(parent)).unwrap();
+    let front_layer = d.default_layer();
+    let back_layer = designcraft_doc::LayerId(d.alloc());
+    let mut layer = d.layer(front_layer).unwrap().clone();
+    layer.id = back_layer;
+    layer.name = "Back".into();
+    d.layers.push(layer);
+    let spread = Arc::make_mut(&mut d.spreads[1]);
+    let page = &mut spread.pages[0];
+    page.move_to(page.x + page.width - 300.0);
+    page.width = 300.0;
+    let (front, _) = d.add_text_frame(SpreadRef::Parent(0), Rect::new(240.0, 100.0, 560.0, 200.0), front_layer, "", ParaFormat::default()).unwrap();
+    let shown = d.shown_parent_items(SpreadRef::Doc(1), 0);
+    let front_placement = shown.iter().find(|p| p.item.id == front).unwrap();
+    let center = front_placement.item.bounds().center() + designcraft_geom::Vec2::new(front_placement.dx, 0.0);
+    let owner = Point::new(front_placement.item.bounds().x0 + front_placement.dx + 10.0, center.y);
+    let spread = &d.spreads[1];
+    assert_eq!(spread.page_at_x(center.x), Some(1));
+    assert_eq!(spread.page_at_x(owner.x), Some(0));
+    let source_x = d.parents[0].pages[1].x + center.x - spread.pages[1].x;
+    let (back, _) = d
+        .add_text_frame(SpreadRef::Parent(0), Rect::new(source_x - 20.0, 100.0, source_x + 20.0, 200.0), back_layer, "", ParaFormat::default())
+        .unwrap();
+    let override_click = |d: &Document, point: Point| {
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(d, false));
+        let p = l.to_canvas(SpreadRef::Doc(1), point);
+        let mut t = create("selection");
+        click(&mut t, &ctx(d, &s, &c, &l), p, Mods { cmd: true, shift: true, ..Default::default() })
+    };
+    assert_eq!(override_click(&d, owner), vec![Action::Exec("layout.overrideParentItems".into(), serde_json::json!({"page": 1, "ids": [front.0]}))]);
+    assert!(
+        !override_click(&d, center).iter().any(|a| matches!(a, Action::Exec(cmd, _) if cmd == "layout.overrideParentItems")),
+        "the unsafe front item and the hidden back item must not be overridden"
+    );
+    Arc::make_mut(&mut d.spreads[1]).pages[0].overridden.push(front);
+    assert_eq!(override_click(&d, center), vec![Action::Exec("layout.overrideParentItems".into(), serde_json::json!({"page": 2, "ids": [back.0]}))]);
+}
+
 /// While editing parent pages, a click doesn't pick items on a hidden or locked layer (#2221).
 #[test]
 fn parent_mode_hit_skips_hidden_and_locked_layers() {

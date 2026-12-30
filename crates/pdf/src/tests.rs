@@ -616,6 +616,28 @@ fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Point)>, Vec<kurbo::Rect>) {
     (rec.0, rec.1)
 }
 
+#[test]
+fn pdf_spread_keeps_the_parent_artwork_in_stacking_order() {
+    let mut doc = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let parent = doc.parents[0].id;
+    doc.apply_parent(&[1, 2], Some(parent)).unwrap();
+    let layer = doc.default_layer();
+    let back = Rect::new(550.0, 100.0, 850.0, 200.0);
+    let front = Rect::new(460.0, 110.0, 720.0, 190.0);
+    for bounds in [back, front] {
+        let id = ItemId(doc.alloc());
+        let mut item = Item::new(id, layer, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(bounds));
+        item.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+        doc.insert_item(SpreadRef::Parent(0), item, None).unwrap();
+    }
+    let opts = PdfOptions { spreads: true, pages: Some(vec![1]), ..Default::default() };
+    let bytes = export_pdf(&doc, &Cache::new(), &opts).unwrap();
+    let (_, rects) = drawn(&bytes);
+    let back_at = rects.iter().position(|rect| (rect.width() - back.width()).abs() < 0.01).expect("back rectangle is exported");
+    let front_at = rects.iter().position(|rect| (rect.width() - front.width()).abs() < 0.01).expect("front rectangle is exported");
+    assert!(back_at < front_at, "PDF paints the back rectangle first");
+}
+
 /// The page's paint operations in order: `fill`/`stroke` + ` text`/` path` and the stroke width.
 fn paint_order(bytes: &[u8]) -> Vec<(String, f32)> {
     paint_events(bytes, false)
