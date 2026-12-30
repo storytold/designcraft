@@ -95,7 +95,7 @@ fn text_that_does_not_show_is_not_examined() {
 
     let kinds = ["missingGlyphs", "missingFont", "registrationUsed"];
     let found = |s: &mut Session| {
-        let r = run(s, "preflight.run", json!({}));
+        let r = run(s, "preflight.run", json!({"profile": "[Print Ready]"}));
         assert_eq!(of_kind(&r, "overset").len(), 1, "{r}");
         kinds.map(|k| of_kind(&r, k).len())
     };
@@ -147,11 +147,14 @@ fn registration_is_reported_once_per_object_but_for_thin_strokes() {
         ids.sort_unstable();
         ids
     };
-    assert_eq!(items(&mut s), expect(&[&filled, &stroked, &text["id"], &parent]));
-    let profile = json!({"color": {"registration": {"on": true, "strokeAllowedUpTo": 0.5}}});
-    run(&mut s, "preset.save", json!({"kind": "preflight", "name": "Marks by hand", "settings": profile}));
-    run(&mut s, "preflight.setProfile", json!({"name": "Marks by hand"}));
-    assert_eq!(items(&mut s), expect(&[&filled, &text["id"], &parent]));
+    assert_eq!(items(&mut s), expect(&[]), "[Basic] leaves it out");
+    let mut with = |name: &str, rule: Value| {
+        run(&mut s, "preset.save", json!({"kind": "preflight", "name": name, "settings": {"color": {"registration": rule}}}));
+        run(&mut s, "preflight.setProfile", json!({"name": name}));
+        items(&mut s)
+    };
+    assert_eq!(with("Marks", json!({"on": true})), expect(&[&filled, &stroked, &text["id"], &parent]));
+    assert_eq!(with("Marks by hand", json!({"on": true, "strokeAllowedUpTo": 0.5})), expect(&[&filled, &text["id"], &parent]));
 }
 
 /// The document one case of [`registration_is_found_wherever_it_paints`] changes: a text frame of
@@ -325,7 +328,7 @@ fn painted(swatches: &[designcraft_doc::color::Swatch], paint: fn(&mut Paint)) -
     let story = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
     paint(&mut Paint { d, frame: id(&frame["id"]), dashed: id(&dashed), image: id(&image), story, swatch });
     st.bump_revision();
-    let r = run(&mut s, "preflight.run", json!({}));
+    let r = run(&mut s, "preflight.run", json!({"profile": "[Print Ready]"}));
     of_kind(&r, "registrationUsed").iter().map(|i| i["message"].as_str().unwrap().to_owned()).collect()
 }
 
@@ -449,8 +452,8 @@ fn page_range_scope_and_row_limit_match_an_independent_filter() {
         let mut s = Session::new();
         run(&mut s, "file.new", json!({"pages": PAGES, "facingPages": false, "width": 400, "height": 400}));
         run(&mut s, "layout.parents.new", json!({}));
-        let strokes = json!({"objects": {"strokeWeight": {"on": true}}});
-        run(&mut s, "preset.save", json!({"kind": "preflight", "name": "With strokes", "settings": strokes}));
+        let rules = json!({"objects": {"strokeWeight": {"on": true}}, "color": {"registration": {"on": true}}});
+        run(&mut s, "preset.save", json!({"kind": "preflight", "name": "With strokes", "settings": rules}));
         run(&mut s, "preflight.setProfile", json!({"name": "With strokes"}));
         let layers = generated_layers(&mut s);
         let mut known = generated_objects(&mut s, &mut rnd, PAGES, &layers);
@@ -666,7 +669,8 @@ fn marked(s: &mut Session, rect: Value) -> Value {
     id
 }
 
-fn registration(s: &mut Session, p: Value) -> usize {
+fn registration(s: &mut Session, mut p: Value) -> usize {
+    p["profile"] = json!("[Print Ready]");
     of_kind(&run(s, "preflight.run", p), "registrationUsed").len()
 }
 
@@ -715,9 +719,10 @@ fn registration_that_the_export_does_not_draw_is_not_reported() {
         let mut s = Session::new();
         run(&mut s, "file.new", json!({"pages": 1}));
         make(&mut s);
-        assert_eq!(registration(&mut s, json!({})), 0, "{case}");
-        let all = json!({"layers": "all", "includeNonPrinting": true, "pasteboard": true});
-        assert_eq!(registration(&mut s, all), 0, "{case}, with every object in scope");
+        for (layers, more) in [("visibleAndPrintable", false), ("all", true)] {
+            let scope = json!({"layers": layers, "includeNonPrinting": more, "pasteboard": more});
+            assert_eq!(registration(&mut s, scope), 0, "{case}, {layers}");
+        }
     }
 }
 
@@ -822,7 +827,7 @@ fn an_object_anchored_in_parent_page_text_follows_the_parent_page() {
     let parent = d.parents[1].id;
     std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].parent = Some(parent);
     st.bump_revision();
-    let r = run(&mut s, "preflight.run", json!({}));
+    let r = run(&mut s, "preflight.run", json!({"profile": "[Print Ready]"}));
     let found = of_kind(&r, "registrationUsed");
     assert!(found.len() == 1 && found[0].get("page").is_none(), "{r}");
     assert_eq!([1, 2].map(|page| registration(&mut s, json!({"pages": page.to_string()}))), [0, 1]);

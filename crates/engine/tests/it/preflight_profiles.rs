@@ -131,12 +131,14 @@ fn duplicate_spots_are_reported_once() {
     let mut s = new(json!({}));
     let spot = |name: &str| json!({"name": name, "spot": true, "color": {"c": 0, "m": 100, "y": 80, "k": 0}});
     run(&mut s, "swatch.create", spot("Brand"));
-    let count = |s: &mut Session| issues(s, json!({"profile": "[Basic]"})).iter().filter(|i| i["kind"] == "duplicateSpot").count();
+    let count = |s: &mut Session| kinds(s, json!({"profile": "[Print Ready]"})).iter().filter(|k| *k == "duplicateSpot").count();
     assert_eq!(count(&mut s), 0);
     run(&mut s, "swatch.create", spot("Logo"));
     assert_eq!(count(&mut s), 1);
+    assert!(!kinds(&mut s, json!({"profile": "[Basic]"})).contains(&"duplicateSpot".to_owned()), "[Basic] leaves them out");
     run(&mut s, "swatch.create", json!({"name": "LOGO", "spot": true, "color": {"c": 50, "m": 0, "y": 0, "k": 0}}));
-    let names = issues(&mut s, json!({"profile": "[Basic]"})).iter().filter(|i| i["message"].as_str().unwrap().contains("names differ only")).count();
+    let names =
+        issues(&mut s, json!({"profile": "[Print Ready]"})).iter().filter(|i| i["message"].as_str().unwrap().contains("names differ only")).count();
     assert_eq!(names, 1, "inks alike in name but not in colour are not said to look the same");
 }
 
@@ -209,7 +211,8 @@ fn objects_in_text_are_checked_as_those_on_the_page() {
             let story = d.story_mut(StoryId(outer["story"].as_u64().unwrap())).unwrap();
             Arc::make_mut(&mut story.objects[0]).item.nonprinting = true;
         });
-        assert_eq!(kinds(&mut s, json!({"profile": "Rule"})), Vec::<String>::new(), "{host}: in the text of a nonprinting frame");
+        let printing = json!({"profile": "Rule", "includeNonPrinting": false});
+        assert_eq!(kinds(&mut s, printing), Vec::<String>::new(), "{host}: in the text of a nonprinting frame");
     }
 
     let mut s = new(json!({}));
@@ -282,7 +285,7 @@ fn an_object_against_the_page_edge_is_on_the_page() {
             (it.path, it.xf) = (path, Affine::IDENTITY);
             (it.stroke.swatch, it.stroke.weight, it.stroke.align) = ("[Black]".into(), weight, StrokeAlign::Center);
         });
-        assert_eq!(!issues(&mut s, json!({"profile": "Rule"})).is_empty(), on, "{what}");
+        assert_eq!(!issues(&mut s, json!({"profile": "Rule", "pasteboard": false})).is_empty(), on, "{what}");
     }
 }
 
@@ -364,9 +367,16 @@ fn the_scope_decides_which_objects_are_checked() {
     edit(&mut s, |d| d.item_mut(ItemId(group)).unwrap().nonprinting = true);
     run(&mut s, "swatch.create", json!({"name": "Screen", "color": [10, 20, 200]}));
 
+    let empty = |found: &[Value]| {
+        let mut ids: Vec<u64> = found.iter().filter(|i| i["kind"] == "emptyText").map(|i| i["item"].as_u64().unwrap()).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let all = [shown, on_nonprinting_layer, on_hidden_layer, nonprinting, below_the_page].map(|id| id.0);
+    assert_eq!(empty(&issues(&mut s, json!({}))), all, "every object until the options say otherwise");
     let mut expected = vec![shown];
     for (params, added) in [
-        (json!({}), None),
+        (json!({"layers": "visibleAndPrintable", "includeNonPrinting": false, "pasteboard": false}), None),
         (json!({"layers": "visible"}), Some(on_nonprinting_layer)),
         (json!({"layers": "all"}), Some(on_hidden_layer)),
         (json!({"includeNonPrinting": true}), Some(nonprinting)),
@@ -375,11 +385,9 @@ fn the_scope_decides_which_objects_are_checked() {
         run(&mut s, "preflight.options", params.clone());
         expected.extend(added);
         let found = issues(&mut s, json!({}));
-        let mut empty: Vec<u64> = found.iter().filter(|i| i["kind"] == "emptyText").map(|i| i["item"].as_u64().unwrap()).collect();
         let mut wanted: Vec<u64> = expected.iter().map(|id| id.0).collect();
-        empty.sort_unstable();
         wanted.sort_unstable();
-        assert_eq!(empty, wanted, "{params}");
+        assert_eq!(empty(&found), wanted, "{params}");
         assert!(found.iter().any(|i| i["kind"] == "rgbColor"), "{params}: an issue without an object stays");
     }
 }
@@ -768,8 +776,8 @@ fn a_grouped_object_whose_stroke_reaches_the_page_is_in_scope() {
     for y in [50.0, 150.0] {
         line(&mut s, 0, (401.0, y), (401.0, y + 40.0), "[Black]", 4.0);
     }
-    assert_eq!(count(&mut s, json!({}), "thinStroke"), 2, "on their own");
+    assert_eq!(count(&mut s, json!({"pasteboard": false}), "thinStroke"), 2, "on their own");
     let ids: Vec<u64> = s.doc().unwrap().doc.spreads[0].items.iter().map(|i| i.id.0).collect();
     run(&mut s, "object.group", json!({"ids": ids}));
-    assert_eq!(count(&mut s, json!({}), "thinStroke"), 2, "grouped");
+    assert_eq!(count(&mut s, json!({"pasteboard": false}), "thinStroke"), 2, "grouped");
 }
