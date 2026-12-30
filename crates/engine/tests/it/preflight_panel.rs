@@ -239,6 +239,17 @@ const PAINTS: &[(&str, &str, fn(&mut Paint))] = &[
     ("strikethrough", "underline or strikethrough", |p| {
         p.chars(|c, s| (c.strikethrough, c.strikethrough_color) = (Some(true), Some(s.into())));
     }),
+    ("underline of text without ink", "underline or strikethrough", |p| {
+        p.chars(|c, s| {
+            (c.fill, c.fill_tint, c.underline) = (Some(s.into()), Some(0.0), Some(true));
+            (c.underline_color, c.underline_tint) = (Some(s.into()), Some(1.0));
+        });
+    }),
+    ("underlined space", "underline or strikethrough", |p| {
+        let swatch = p.swatch.clone();
+        p.d.story_mut(p.story).unwrap().format_chars(5..6, |run| (run.over.fill, run.over.underline) = (Some(swatch.clone()), Some(true)));
+    }),
+    ("underlined text", "text color", |p| p.chars(|c, s| (c.fill, c.underline) = (Some(s.into()), Some(true)))),
     ("ruby", "ruby color", |p| p.chars(|c, s| (c.ruby, c.ruby_fill) = (Some("ruby".into()), Some(s.into())))),
     ("kenten", "kenten color", |p| p.chars(|c, s| (c.kenten, c.kenten_fill) = (Some(true), Some(s.into())))),
     ("rule above", "rule, shading or border", |p| {

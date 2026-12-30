@@ -59,6 +59,15 @@ impl Part {
 
 type Parts = BTreeSet<Part>;
 
+/// Which bars across the text of a style are in [Registration].
+#[derive(Clone, Copy, Default)]
+struct Bars {
+    /// One in a swatch or tint of its own.
+    own: bool,
+    /// One in the text's. It is not named beside the text, only where that has no letters.
+    as_text: bool,
+}
+
 /// Whether a paint at `tint` lays down ink: one at 0% does not. A tint that is no number counts.
 fn inks(tint: f32) -> bool {
     tint > 0.0 || tint.is_nan()
@@ -247,13 +256,14 @@ impl Finder<'_> {
             return;
         }
         // What a glyph of each style draws, and the bars across it. Most text uses none of it.
-        let styles: Vec<(Parts, bool)> = story.styles.iter().map(|s| (self.glyph(s, &story.styles, scale), self.bars(s, scale))).collect();
-        if styles.iter().any(|(glyph, bars)| *bars || !glyph.is_empty()) {
+        let styles: Vec<(Parts, Bars)> = story.styles.iter().map(|s| (self.glyph(s, &story.styles, scale), self.bars(s, scale))).collect();
+        if styles.iter().any(|(glyph, bars)| bars.own || bars.as_text || !glyph.is_empty()) {
             for g in drawn_glyphs(frame).filter(|g| !is_ruby(g)) {
                 parts.extend(styles.get(g.style as usize).into_iter().flat_map(|(glyph, _)| glyph));
             }
-            let mut ruled = frame.lines.iter().flat_map(|l| &l.glyphs).filter(|g| g.spans_rules());
-            if ruled.any(|g| styles.get(g.style as usize).is_some_and(|(_, bars)| *bars)) {
+            let ruled = frame.lines.iter().flat_map(|l| &l.glyphs).filter(|g| g.spans_rules());
+            let named = parts.contains(&Part::Text);
+            if ruled.filter_map(|g| styles.get(g.style as usize)).any(|(_, bars)| bars.own || (bars.as_text && !named)) {
                 parts.insert(Part::Bar);
             }
         }
@@ -328,9 +338,16 @@ impl Finder<'_> {
         parts
     }
 
-    /// Whether the underline or strikethrough of `s` is in it, in a colour of its own.
-    fn bars(&self, s: &RunStyle, scale: f64) -> bool {
-        let bars = [(s.underline, &s.underline_rule), (s.strikethrough, &s.strike_rule)];
-        bars.into_iter().any(|(on, rule)| on && rule.color != s.fill && self.is(&rule.color, rule.tint) && self.heavy(rule.weight, scale))
+    /// The underline and strikethrough of `s` that are in it.
+    fn bars(&self, s: &RunStyle, scale: f64) -> Bars {
+        let mut bars = Bars::default();
+        for (on, rule) in [(s.underline, &s.underline_rule), (s.strikethrough, &s.strike_rule)] {
+            if on && self.is(&rule.color, rule.tint) && self.heavy(rule.weight, scale) {
+                let as_text = rule.color == s.fill && rule.tint == s.fill_tint;
+                bars.own |= !as_text;
+                bars.as_text |= as_text;
+            }
+        }
+        bars
     }
 }
