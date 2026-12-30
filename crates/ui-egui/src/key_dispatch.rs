@@ -107,8 +107,25 @@ impl Dispatcher {
                         }
                     }
                 }
-                // A repeat that does not run leaves its clipboard event in place with it.
+                // Page Break is single-shot. Do not pass its repeat through to the Type tool,
+                // where Enter (or a remapped editing key) would edit the story instead.
+                // Match with the same layout/context as the initial press, without changing
+                // the double-press matcher or consuming unrelated typing or clipboard events.
                 Event::Key { pressed: true, repeat: true, .. } => {
+                    if active.typing && text_of[i].is_none() {
+                        let raw_in = key_input(&event, platform, input);
+                        let key_in = if types_shifted_period_or_comma_symbol(&raw_in) { self.layout.adjust(raw_in, "") } else { raw_in };
+                        let plain_clip = self.layout.resolve(&key_in).is_some_and(|chord| is_plain_clipboard(chord.key, chord.mods));
+                        if !plain_clip
+                            && Matcher::single(&self.layout, keymap, &key_in, active, &[])
+                                .is_some_and(|hit| hit.command.id == "app.insertPageBreak" && accept(&hit))
+                        {
+                            if let Some(j) = causes[i] {
+                                caused_taken[j] = Some(true);
+                            }
+                            continue;
+                        }
+                    }
                     if let Some(j) = causes[i] {
                         caused_taken[j] = Some(false);
                     }
