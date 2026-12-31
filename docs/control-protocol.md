@@ -102,6 +102,15 @@ missing), `links.relinkExtensionDialog {asset?}` opens Relink File Extension (de
 `{on}`. The warnings on open and before output are dialogs (`linkWarning`, `linkCheckOutput`); `ui.dialog.cancel`
 closes them.
 
+Booklets: `file.printBooklet` writes or prints imposed pages: `type` (`saddleStitch`, `perfectBound`,
+`twoUpConsecutive`, `threeUpConsecutive`, `fourUpConsecutive`), `pages` (several impositions separated by `;`),
+`pageNumbering`, `signatureSize`, `spaceBetween`, `bleedBetween`, `creep`, `binding`, `printBlankPages`,
+`printBlankSpreads`, `autoMargins`, `margins`, `paper`, `orientation`, `scaleToFit`, `marks`, `bleed`, `output`,
+`sequence`, `reverseOrder`, and the job options of `file.print` with `print: true`. `file.bookletPlan` takes the same
+parameters except `path` and writes nothing: it returns the printer spreads (`cells` are page numbers, `rects` where
+they lie on the sheet and `visible` what is drawn of each: cut at the fold and at margins too small for it, in points),
+each part's sheet, and `conflicts`; one of level `error` is why `file.printBooklet` would refuse.
+
 Headless window screenshots (locked screen, hidden window): `cargo run -p designcraft-ui-egui --example ui_shot -- script.jsonl`, where each line is one of the requests above, `{"shot": "/abs/out.png"}` or `{"steps": n}` (renders the whole UI offscreen with wgpu).
 
 The MCP server (`designcraft-cli mcp`) wraps the same methods for Claude and other agents.

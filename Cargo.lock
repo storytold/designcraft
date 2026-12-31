@@ -2884,6 +2884,7 @@ version = "0.23.0"
 dependencies = [
  "caseless",
  "craft-atomic",
+ "craft-cms",
  "craft-csv",
  "craft-docpath",
  "craft-file-formats",
@@ -3045,6 +3046,7 @@ dependencies = [
  "chrono",
  "craft-cms",
  "craft-image-codecs",
+ "craft-pages",
  "craft-pdf",
  "craft-prepress",
  "craft-xml",

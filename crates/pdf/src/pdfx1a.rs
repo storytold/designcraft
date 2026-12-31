@@ -39,6 +39,22 @@ impl ProcessConversion {
     }
 }
 
+/// Refuses the CMYK of `cms` as the output intent of a PDF/X-1a file. The file is PDF 1.4, which allows an ICC v2 profile
+/// and no later one; a registered printing condition goes in by name, without its profile. Coated FOGRA39, which is one,
+/// stands in for a profile that couldn't be written (`replaced`).
+pub(crate) fn check_intent(cms: &designcraft_color::cms::Cms, replaced: bool) -> crate::Result<()> {
+    let Some(space) = cms.output_intent().ok().filter(|space| !replaced && space.identifier == "Custom") else { return Ok(()) };
+    let version = match space.icc.get(8) {
+        Some(2) => return Ok(()),
+        Some(major) => format!("ICC v{major}"),
+        None => "unreadable".to_owned(),
+    };
+    Err(PdfError::Unsupported(format!(
+        "the output intent's profile `{}` is {version}, and PDF/X-1a (PDF 1.4) allows only ICC v2 profiles: choose a CMYK working space with an ICC v2 profile, or Coated FOGRA39",
+        space.condition
+    )))
+}
+
 pub(crate) fn flatten_x1a(pdf: &[u8], dpi: f32, pages: &[PageGraphics], warnings: &mut Vec<String>) -> crate::Result<Vec<u8>> {
     let (bytes, findings) = craft_prepress::pdfx1a::flatten_x1a(pdf, dpi, pages).map_err(PdfError::Write)?;
     warnings.extend(findings);

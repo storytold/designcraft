@@ -292,12 +292,7 @@ pub fn print_settings(app: &DesignApp) -> Print {
     Print {
         standard: designcraft_engine::separations::Standard::parse(&s.standard).unwrap_or_default(),
         compress_images: s.compress_images,
-        flatten: match flatten {
-            "high" => Some(300.0),
-            "medium" => Some(150.0),
-            "low" => Some(72.0),
-            _ => None,
-        },
+        flatten: designcraft_engine::flattener::builtin(flatten).map(|(_, settings)| settings),
     }
 }
 
@@ -687,7 +682,7 @@ mod tests {
         // Unset flatten before any dialog choice falls back to global flattener.
         app.ui.pdf_export.flatten = String::new();
         app.ui.pdf_export.flatten_chosen = false;
-        assert_eq!(super::print_settings(&app).flatten, Some(72.0));
+        assert_eq!(super::print_settings(&app).flatten.map(|f| f.gradient_ppi), Some(72));
         // Explicit No Flattening choice keeps live transparency despite global flattener = "low".
         app.ui.pdf_export.flatten = String::new();
         app.ui.pdf_export.flatten_chosen = true;

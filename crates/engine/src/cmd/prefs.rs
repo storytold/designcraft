@@ -140,7 +140,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 let settings = serde_json::from_value(new.clone()).map_err(|e| bad("document.preferences", e.to_string()))?;
                 if p.as_object().is_some_and(|o| !o.is_empty()) {
                     s.edit(|d, _| {
+                        // The output settings are none of the preferences: the live ones stay, with what isn't written.
+                        let output = std::mem::take(&mut d.settings.output);
                         d.settings = settings;
+                        d.settings.output = output;
                         Ok(Value::Null)
                     })?;
                 }

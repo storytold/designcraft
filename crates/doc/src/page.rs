@@ -145,6 +145,9 @@ pub struct Guide {
     pub liquid: bool,
 }
 
+/// The colour ruler guides are drawn in.
+pub const RULER_GUIDE_COLOR: [u8; 3] = [74, 227, 255];
+
 impl Guide {
     /// Shown when its layer is visible with Show Guides on.
     pub fn visible_in(&self, d: &crate::Document) -> bool {

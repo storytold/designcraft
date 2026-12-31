@@ -28,12 +28,13 @@ mod layout_forms;
 pub(crate) mod link_forms;
 #[cfg(test)]
 mod link_tests;
+pub(crate) mod marks_bleed;
 mod object_format;
 mod options;
 pub(crate) mod paragraph_forms;
 pub(crate) mod preferences;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod print_controls;
+pub(crate) mod print_dialog;
 pub(crate) mod relink_forms;
 pub(crate) mod special_codes;
 mod special_forms;
@@ -57,6 +58,7 @@ pub(crate) mod table_sort_form;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
+pub use print_dialog::open_print;
 pub(crate) use table_forms::{
     default_style_dialog, open_alternating_fills, open_alternating_strokes, open_insert_tracks, open_table_options, open_with_default_style,
 };
@@ -131,12 +133,21 @@ pub struct Dialog {
     /// What the Preferences window keeps between passes: the picked page, the search and the opening values.
     #[serde(skip)]
     preferences: Option<Box<preferences::Shell>>,
+    /// The dialog this one was opened from, which comes back when this one closes.
+    #[serde(skip)]
+    pub(crate) held: Option<Box<Dialog>>,
     #[cfg(windows)]
     #[serde(skip)]
     print_driver: print_controls::DriverDraft,
     #[cfg(unix)]
     #[serde(skip)]
-    print_paper: print_controls::PaperDraft,
+    print_queue: print_controls::QueueDraft,
+    #[serde(skip)]
+    print_printers: print_controls::PrinterDraft,
+    /// The fields of the Print dialog's draft that a client gave or the user edited since it opened. Only `spreads` and
+    /// the three marks are read, and the set is complete for those alone.
+    #[serde(skip)]
+    print_given: std::collections::BTreeSet<String>,
 }
 
 impl Dialog {
@@ -164,6 +175,7 @@ impl Dialog {
             "convertTableToText" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph"}),
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
             "findChange" => json!({"find": "", "change": "", "wholeWord": false, "scope": "document"}),
+            print_dialog::ID => print_dialog::defaults(),
             "documentSetup" => json!({}),
             "pdfExport" => {
                 json!({
@@ -187,11 +199,15 @@ impl Dialog {
                     "flatten": "",
                     "spreads": false,
                     "bleed": true,
+                    "slug": false,
                     "marksCrop": false,
                     "marksBleed": false,
+                    "marksRegistration": false,
+                    "marksColorBars": false,
                     "marksPageInfo": false,
-                    "marksWeight": "0.25",
-                    "marksOffset": "6",
+                    "marksType": "default",
+                    "marksWeight": "0.25 pt",
+                    "marksOffset": "6 pt",
                     "tagged": true
                 })
             }
@@ -248,10 +264,13 @@ impl Dialog {
             announce_status: false,
             move_pages_source: None,
             preferences: None,
+            held: None,
             #[cfg(windows)]
             print_driver: Default::default(),
             #[cfg(unix)]
-            print_paper: Default::default(),
+            print_queue: Default::default(),
+            print_printers: Default::default(),
+            print_given: Default::default(),
         }
     }
     /// A new queue starts with no driver settings and no refusal from the old one.
@@ -267,10 +286,13 @@ impl Dialog {
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "mode")).then(|| (find_mode(self) == "object", find_change_params(self)));
-        #[cfg(windows)]
-        if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
-            self.forget_printer_driver();
+        if self.id == print_dialog::ID && key == "printer" {
+            // Null and an empty name are both the system's default queue.
+            let name = value.as_str().map_or_else(|| if value.is_null() { String::new() } else { value.to_string() }, str::to_owned);
+            print_dialog::choose_printer(self, &name);
+            return false;
         }
+        let print_edit = self.id == print_dialog::ID && !matches!(key, "section" | "status") && self.fields.get(key) != Some(&value);
         if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
             self.fields.remove("status");
             self.announce_status = false;
@@ -287,9 +309,13 @@ impl Dialog {
                     diagonal.insert(k.into(), value);
                 }
             }
+            _ if self.id == print_dialog::ID => print_dialog::give(self, key, value),
             _ => {
                 self.fields.insert(key.into(), value);
             }
+        }
+        if print_edit {
+            print_dialog::edited(self);
         }
         before.is_some_and(|(object, params)| {
             object != (find_mode(self) == "object") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
@@ -1810,52 +1836,6 @@ mod color_theme_tests {
     }
 }
 
-/// File › Print, with the printers the system knows.
-pub fn open_print(app: &mut DesignApp) {
-    let p = app.session.execute("file.printers", &json!({})).unwrap_or_default();
-    let printer = p["default"].as_str().map(str::to_string).or_else(|| p["printers"][0].as_str().map(str::to_string)).unwrap_or_default();
-    app.ui.dialog = Some(Dialog::new(
-        "print",
-        json!({
-            "printers": p["printers"],
-            "defaultPrinter": p["default"],
-            "printer": printer,
-            "copies": 1,
-            "collate": true,
-            "grayscale": false,
-            "range": "all",
-            "pages": "1",
-            "sequence": "all",
-            "reverseOrder": false,
-            "spreads": false,
-            "scaling": "shrinkToFit",
-            "duplex": "default",
-            "bleed": false,
-            "marksCrop": false,
-            "marksBleed": false,
-            "marksPageInfo": false,
-            "marksWeight": "0.25 pt",
-            "marksOffset": "6 pt",
-            "standard": "none",
-            "flatten": "",
-            "compressImages": false,
-        }),
-    ));
-}
-
-/// Queue choices common to the print command and the Windows properties dialog.
-fn print_job_params(d: &Dialog) -> Value {
-    let printer = d.s("printer");
-    json!({
-        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
-        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-        "collate": d.fields.get("collate").filter(|v| !v.is_null()).cloned().unwrap_or(json!(true)),
-        "duplex": print_choice(d, "duplex", json!("default")),
-        "grayscale": d.b("grayscale"),
-        "media": d.fields.get("media").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
-    })
-}
-
 /// File › Export PDF…: the "Export PDF" options dialog, seeded from the persisted settings
 /// (`UiState.pdf_export`). `pages` is per-job (not persisted); `flatten` falls back to the global
 /// flattener preset until the user has chosen a flattener in the dialog (`flatten_chosen`).
@@ -1891,6 +1871,8 @@ pub fn open_pdf_export(app: &mut DesignApp) {
         }
     }
     let mut d = Dialog::new("pdfExport", fields);
+    d.unit = doc_unit(app);
+    marks_bleed::open(&mut d, app.session.active().map(|st| &*st.doc));
     d.announce_status = announce;
     app.ui.dialog = Some(d);
 }
@@ -1974,6 +1956,7 @@ pub fn open_book_pdf_export(app: &mut DesignApp) {
     if let Some(d) = app.ui.dialog.as_mut() {
         d.fields.insert("book".into(), json!(true));
         d.fields.insert("chapterPages".into(), json!(counts));
+        marks_bleed::open(d, None);
         // What File › Export PDF remembers is not the book's: no preset's standard, no standard, no tagging, whether or
         // not the range merges. They are chosen again, for a range that takes them.
         keep_merge_options_off(d);
@@ -2078,7 +2061,7 @@ pub(crate) fn sync_booklet_orientation(app: &DesignApp, d: &mut Dialog) {
         return;
     }
     let Some(st) = app.session.active() else { return };
-    let gap = d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0);
+    let gap = if booklet_has_gap(d) { d.m("spaceBetween").filter(|g| g.is_finite()).unwrap_or(0.0) } else { 0.0 };
     let landscape = designcraft_engine::cmd::booklet_spread_is_landscape(&st.doc, gap);
     let shown = if landscape { "landscape" } else { "portrait" };
     d.fields.insert("orientation".into(), json!(shown));
@@ -2142,19 +2125,24 @@ fn checked_image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, Str
 /// presets (`designcraft_doc::build::PRESETS`) by name, which `file.printBooklet` takes as `paper`.
 const BOOKLET_PAPERS: &[&str] = &["Letter", "Legal", "Tabloid", "A5", "A4", "A3", "B5"];
 
+/// Whether Print Booklet's type takes a Space Between Pages: saddle-stitched pages meet at the fold.
+pub(crate) fn booklet_has_gap(d: &Dialog) -> bool {
+    d.s("type") != "saddleStitch"
+}
+
 /// The `file.printBooklet` options Print Booklet's fields stand for, or what is wrong with them.
 fn print_booklet_params(d: &Dialog) -> Result<Value, String> {
-    let gap = match d.s("spaceBetween").trim() {
-        "" => 0.0,
-        _ => d
-            .m("spaceBetween")
-            .filter(|g| g.is_finite() && (0.0..=14_400.0).contains(g))
-            .ok_or("Space Between Pages must be a measure between 0 and 200 in.")?,
-    };
     let kind = match d.s("type").as_str() {
         "saddleStitch" => "saddleStitch",
         "twoUpConsecutive" | "twoUp" => "twoUpConsecutive",
         other => return Err(format!("Booklet Type must be 2-up Saddle Stitch or 2-up Consecutive, not {other}.")),
+    };
+    let gap = match d.s("spaceBetween").trim() {
+        typed if typed.is_empty() || !booklet_has_gap(d) => 0.0,
+        _ => d
+            .m("spaceBetween")
+            .filter(|g| g.is_finite() && (0.0..=14_400.0).contains(g))
+            .ok_or("Space Between Pages must be a measure between 0 and 200 in.")?,
     };
     let mut params = json!({"type": kind, "spaceBetween": gap});
     let paper = d.s("paper");
@@ -2303,96 +2291,20 @@ fn pdf_output_param(d: &Dialog) -> Option<Value> {
     })
 }
 
-fn marks_params(d: &Dialog) -> Value {
-    json!({
-        "crop": d.b("marksCrop"),
-        "bleed": d.b("marksBleed"),
-        "pageInfo": d.b("marksPageInfo"),
-        "weight": d.pt("marksWeight").unwrap_or(0.25),
-        "offset": d.pt("marksOffset").unwrap_or(6.0),
-    })
-}
-
 /// The `file.exportPdf` options the Export PDF dialog's fields stand for (pages and title aside).
 fn pdf_export_params(d: &Dialog) -> Value {
     let mut params = json!({
         "standard": d.s("standard"),
         "compression": pdf_images_param(d),
         "spreads": d.b("spreads"),
-        "bleed": d.b("bleed"),
         "tagged": d.b("tagged"),
-        "marks": marks_params(d),
     });
+    marks_bleed::params(d, &mut params);
     let flatten = d.s("flatten");
     params["flatten"] = if flatten.is_empty() { json!(false) } else { json!(flatten) };
     if let Some(output) = pdf_output_param(d) {
         params["output"] = output;
     }
-    params
-}
-
-/// Whether the Print dialog's draft asks for printer's marks: an individual mark, or the legacy boolean `marks: true`.
-fn print_marks_on(d: &Dialog) -> bool {
-    d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo") || d.b("marks")
-}
-
-/// Why the Print dialog's mark weight or offset cannot be used, when marks are on and the text is not a measure.
-fn print_marks_error(d: &Dialog) -> Option<String> {
-    if !print_marks_on(d) {
-        return None;
-    }
-    [("marksWeight", "Enter the mark weight as a measure."), ("marksOffset", "Enter the mark offset as a measure.")]
-        .into_iter()
-        .find(|(k, _)| d.fields.contains_key(*k) && d.pt(k).is_none())
-        .map(|(_, e)| e.to_string())
-}
-
-/// Why the Print dialog's Copies field can't print as typed: a value that isn't a whole number from
-/// 1 to 999. Left empty, the job prints one copy.
-fn print_copies_error(d: &Dialog) -> Option<String> {
-    let typed = match d.fields.get("copies") {
-        None | Some(Value::Null) => return None,
-        Some(Value::String(s)) if s.trim().is_empty() => return None,
-        Some(_) => d.n("copies"),
-    };
-    match typed {
-        Some(n) if n.fract() == 0.0 && (1.0..=999.0).contains(&n) => None,
-        _ => Some("Copies must be a whole number from 1 to 999.".to_string()),
-    }
-}
-
-/// A choice field as `file.print` takes it: a text as typed, a boolean or number as given, and `fallback` when it is
-/// missing, null or empty.
-fn print_choice(d: &Dialog, k: &str, fallback: Value) -> Value {
-    match d.fields.get(k) {
-        None | Some(Value::Null) => fallback,
-        Some(Value::String(s)) if s.is_empty() => fallback,
-        Some(v) => v.clone(),
-    }
-}
-
-/// The `file.print` options the Print dialog's fields stand for (alternate-layout choices aside).
-pub(crate) fn print_params(d: &Dialog) -> Value {
-    let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-    // A draft that sets the legacy boolean `marks: true` directly, with no individual mark, has all three marks on.
-    let mut marks = marks_params(d);
-    if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) && d.b("marks") {
-        for key in ["crop", "bleed", "pageInfo"] {
-            marks[key] = json!(true);
-        }
-    }
-    let spreads = d.b("spreads");
-    let mut params = print_job_params(d);
-    params["pages"] = pages;
-    params["sequence"] = if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) };
-    params["reverseOrder"] = json!(d.b("reverseOrder"));
-    params["spreads"] = json!(spreads);
-    params["scaling"] = print_choice(d, "scaling", json!("shrinkToFit"));
-    params["bleed"] = json!(d.b("bleed"));
-    params["marks"] = marks;
-    params["standard"] = print_choice(d, "standard", json!("none"));
-    params["flatten"] = print_choice(d, "flatten", json!(false));
-    params["compressImages"] = json!(d.b("compressImages"));
     params
 }
 
@@ -2476,6 +2388,8 @@ fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
     d.fields.insert("standard".into(), json!(p.get("standard").and_then(Value::as_str).unwrap_or("none")));
     d.fields.insert("marksCrop".into(), json!(mark("crop")));
     d.fields.insert("marksBleed".into(), json!(mark("bleed")));
+    d.fields.insert("marksRegistration".into(), json!(mark("registration")));
+    d.fields.insert("marksColorBars".into(), json!(mark("colorBars")));
     d.fields.insert("marksPageInfo".into(), json!(mark("pageInfo")));
     d.fields.insert("flatten".into(), json!(p.get("flatten").and_then(Value::as_str).unwrap_or_default()));
     let srgb = designcraft_color::cms::SRGB;
@@ -3901,6 +3815,14 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
         crate::ink_manager::show(app, ctx, enabled);
         return;
     }
+    let print = app.ui.dialog.as_ref().is_some_and(|d| d.id == print_dialog::ID);
+    if print || app.print_dialog.is_open() {
+        // Also the frame after the draft closed or gave way to another dialog, which takes the window down.
+        print_dialog::host::show(app, ctx, enabled);
+        if print {
+            return;
+        }
+    }
     if let Some(form) = app.ui.dialog.as_ref().and_then(|d| framework::form(&d.id)) {
         framework::show(app, ctx, form, enabled);
     }
@@ -4979,64 +4901,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             result
         }
         "pdfImport" => confirm_pdf_import_options(app, d),
-        "print" => {
-            if let Some(e) = print_marks_error(&d).or_else(|| print_copies_error(&d)) {
-                // Keep the dialog open, saying why, rather than print with a default weight, offset or copy count.
-                let mut d = d.clone();
-                d.fields.insert("status".into(), json!(e));
-                d.announce_status = true;
-                app.ui.dialog = Some(d);
-                return Err(e);
-            }
-            let mut params = print_params(&d);
-            params["pageNumbering"] = page_numbering_param(app);
-            if d.s("range") == "layouts" {
-                let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
-                if chosen.as_array().is_some_and(Vec::is_empty) {
-                    // Keep the dialog open, saying why.
-                    let e = "Choose at least one layout.".to_string();
-                    let mut d = d.clone();
-                    d.fields.insert("status".into(), json!(e));
-                    d.announce_status = true;
-                    app.ui.dialog = Some(d);
-                    return Err(e);
-                }
-                params["layouts"] = chosen;
-                params["separateJobs"] = json!(d.b("separateJobs"));
-            }
-            // Missing or modified links are said before printing, not after.
-            let d = match link_forms::hold_output(app, d) {
-                Ok(d) => d,
-                Err(held) => return held,
-            };
-            #[cfg(windows)]
-            if let Some(error) = d.print_driver.error.clone() {
-                app.ui.dialog = Some(d);
-                return Err(error);
-            }
-            #[cfg(windows)]
-            app.session.stage_print_driver_settings(d.print_driver.settings.clone());
-            let result = app.run("file.print", params);
-            #[cfg(windows)]
-            app.session.stage_print_driver_settings(None);
-            let r = match result {
-                Ok(r) => r,
-                Err(e) => {
-                    // Keep the dialog (and the layouts chosen) open, saying why.
-                    let mut d = d;
-                    d.fields.insert("status".into(), json!(e));
-                    d.announce_status = true;
-                    app.ui.dialog = Some(d);
-                    return Err(e);
-                }
-            };
-            let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
-            let said = crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
-                .replace("{count}", &r["pages"].to_string())
-                .replace("{printer}", printer);
-            app.status(app.with_hidden_note(&said, &r));
-            Ok(r)
-        }
+        "print" => print_dialog::confirm(app, d),
         "printBooklet" => {
             let params = match print_booklet_params(&d) {
                 Ok(p) => p,
@@ -5113,7 +4978,8 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "pdfExport" => {
             // Resolutions that don't read keep the dialog open to be fixed, rather than silently
             // not downsampling.
-            if let Some(e) = pdf_images_error(&d, &app.ui.language) {
+            let marks = || marks_bleed::check(&d).map(|why| crate::i18n::tr(&app.ui.language, &why).to_owned());
+            if let Some(e) = pdf_images_error(&d, &app.ui.language).or_else(marks) {
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
                 d.announce_status = true;
@@ -5147,12 +5013,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.ui.pdf_export.flatten = d.s("flatten");
                 app.ui.pdf_export.flatten_chosen = true;
                 app.ui.pdf_export.spreads = d.b("spreads");
-                app.ui.pdf_export.bleed = d.b("bleed");
-                app.ui.pdf_export.marks_crop = d.b("marksCrop");
-                app.ui.pdf_export.marks_bleed = d.b("marksBleed");
-                app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
-                app.ui.pdf_export.marks_weight = d.s("marksWeight");
-                app.ui.pdf_export.marks_offset = d.s("marksOffset");
+                marks_bleed::remember(&d, &mut app.ui.pdf_export);
                 app.ui.pdf_export.tagged = d.b("tagged");
             }
 

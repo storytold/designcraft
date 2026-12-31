@@ -22,6 +22,7 @@ pub mod dtd;
 pub mod file_access;
 pub mod flattener;
 pub mod guard;
+pub mod halftone;
 pub mod io;
 pub mod links;
 pub mod math;
@@ -36,7 +37,7 @@ mod tooling;
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
-use designcraft_doc::{Document, LayerId, Selection, SpreadId, StoryId};
+use designcraft_doc::{Document, LayerId, OutputKind, OutputParams, Selection, SpreadId, StoryId};
 use serde_json::Value;
 
 pub use cmd::params::{check_keys, check_params};
@@ -1216,6 +1217,50 @@ impl Session {
                     _ => next_revision(),
                 };
             }
+        }
+    }
+
+    /// Store `new` as the active document's print settings without an undo step. Undo and redo don't
+    /// bring the old ones back: every state that follows the same undoable change of the settings as
+    /// the current one ([`designcraft_doc::DocOutput::print_change`]) gets `new` too. The states on the
+    /// other side of such a change keep theirs, as does the saved document, which is what the file has.
+    pub(crate) fn set_print_settings_outside_history(&mut self, new: Option<OutputParams>) {
+        let Some(uid) = self.active().map(|st| st.uid) else { return };
+        // A panic after this puts the history back.
+        self.guard_save_doc_history(uid);
+        let Some(st) = self.active_mut() else { return };
+        let change = st.doc.settings.output.print_change;
+        // Snapshots that are one document stay one.
+        let mut replaced: Vec<(Arc<Document>, Arc<Document>)> = Vec::new();
+        let mut replace = |held: &mut Arc<Document>| {
+            if held.settings.output.print_change != change {
+                return false;
+            }
+            let known = replaced.iter().find(|(was, _)| Arc::ptr_eq(was, held)).map(|(_, now)| now.clone());
+            let now = known.unwrap_or_else(|| {
+                let mut doc = (**held).clone();
+                doc.settings.output.set(OutputKind::Print, new.clone());
+                let now = Arc::new(doc);
+                replaced.push((held.clone(), now.clone()));
+                now
+            });
+            *held = now;
+            true
+        };
+        let began_here = st.interaction.as_ref().is_some_and(|it| Arc::ptr_eq(&it.doc, &st.doc));
+        if replace(&mut st.doc) {
+            st.revision = next_revision();
+        }
+        if let Some(it) = st.interaction.as_mut()
+            && replace(&mut it.doc)
+        {
+            it.revision = if began_here { st.revision } else { next_revision() };
+        }
+        if let Some(stash) = st.preview_stash.as_mut() {
+            replace(stash);
+        }
+        for entry in st.history.undo.iter_mut().chain(st.history.redo.iter_mut()) {
+            replace(&mut entry.doc);
         }
     }
 

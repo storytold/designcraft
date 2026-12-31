@@ -131,6 +131,7 @@ impl DesignApp {
             pdf_export_names: HashMap::new(),
             pdf_export_file_keys: HashMap::new(),
             preset_rows: Default::default(),
+            print_dialog: Default::default(),
             canvas: CanvasCache::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links_worker: crate::links_worker::State::default(),

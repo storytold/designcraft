@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use craft_prepress::{CmsConversion, Fallback, InkId, Options, Plates, Process};
 use designcraft_compose::Cache;
-use designcraft_doc::{Document, PageSide};
+use designcraft_doc::{Document, FlattenerSettings, PageSide};
 use designcraft_geom::Rect;
 use designcraft_pdf::PdfOptions;
 pub use designcraft_pdf::Standard;
@@ -57,13 +57,25 @@ fn sheet_area(doc: &Document, si: usize) -> Option<Rect> {
     Some(Rect::new(trim.x0 - l, trim.y0 - b[0], trim.x1 + r, trim.y1 + b[1]))
 }
 
-/// The print profile: the working CMYK space's output intent, as PDF/X-4 export embeds it.
-fn printing_condition() -> (Fallback, CmsConversion) {
-    let Ok(intent) = designcraft_color::cms::active().output_intent() else { return (Fallback::Fogra39, CmsConversion::fogra39()) };
+/// The print profile: the CMYK space's output intent in `cms`, as PDF/X-4 export embeds it.
+pub(crate) fn printing_condition(cms: &designcraft_color::cms::Cms) -> (Fallback, CmsConversion) {
+    let Ok(intent) = cms.output_intent() else { return (Fallback::Fogra39, CmsConversion::fogra39()) };
     match CmsConversion::new(&intent.icc) {
         Ok(cms) => (Fallback::Profile(Arc::from(intent.icc.as_ref())), cms),
         Err(_) => (Fallback::Fogra39, CmsConversion::fogra39()),
     }
+}
+
+/// The warning that a `sheet` was separated at `used` dpi because `dpi`, which `wanted` puts into
+/// words, would pass `max_pixels` per plate or the renderer's side limit, which holds `along`.
+/// `None` unless `used` is more than a tenth lower, so that the two differ at one decimal place.
+pub(crate) fn lowered(used: f32, dpi: f32, wanted: &str, sheet: &str, max_pixels: f32, along: &str) -> Option<String> {
+    (used < dpi - 0.1).then(|| {
+        format!(
+            "separated at {used:.1} dpi, not {wanted}: at that resolution the {sheet} would be more than {:.0} megapixels per plate or 8192 pixels {along}",
+            max_pixels / 1.0e6
+        )
+    })
 }
 
 /// The Export PDF settings that change what a page prints.
@@ -71,8 +83,8 @@ fn printing_condition() -> (Fallback, CmsConversion) {
 pub struct Print {
     pub standard: Standard,
     pub compress_images: bool,
-    /// The transparency flattener's resolution, in ppi.
-    pub flatten: Option<f64>,
+    /// What the transparency flattener runs with; `None` keeps transparency live.
+    pub flatten: Option<FlattenerSettings>,
 }
 
 /// Exports spread `si` as Export PDF prints it with `print` (one page for the spread, with
@@ -93,24 +105,19 @@ pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Prin
         compress_images: print.compress_images,
         ..PdfOptions::default()
     };
-    let report = crate::cmd::print_pdf(doc, cache, &opts, print.flatten)?;
+    let report = crate::cmd::print_pdf(doc, cache, &opts, print.flatten.as_ref())?;
     let asked = dpi;
     let dpi = if dpi.is_finite() { dpi.clamp(MIN_DPI, MAX_DPI) } else { MIN_DPI };
-    let (fallback, cms) = printing_condition();
+    let (fallback, cms) = printing_condition(&designcraft_color::cms::active());
     let plates = craft_prepress::plates(&report.bytes, 0, dpi, &Options { overprint: true, fallback })
         .map_err(|e| EngineError::Other(format!("separations: {e}")))?;
     let mut warnings = report.warnings;
     // Total-ink checks depend on resolution (a thin rich-black rule averages under the limit at a
     // low one), so a resolution lowered to fit the plate size is said, not only reported.
-    // More than a tenth of a dpi lower, so the two values differ at one decimal place.
-    if plates.dpi < dpi - 0.1 {
-        // A request outside the range was clamped first; that one is said too.
-        let wanted = if asked == dpi { format!("the {dpi:.1} dpi asked for") } else { format!("{dpi:.1} dpi ({asked} dpi was asked for)") };
-        warnings.push(format!(
-            "separated at {:.1} dpi, not {wanted}: at that resolution the spread would be more than {:.0} megapixels per plate or 8192 pixels a side",
-            plates.dpi,
-            craft_prepress::MAX_PLATE_PIXELS / 1.0e6
-        ));
+    // A request outside the range was clamped first; that one is said too.
+    let wanted = if asked == dpi { format!("the {dpi:.1} dpi asked for") } else { format!("{dpi:.1} dpi ({asked} dpi was asked for)") };
+    if let Some(warning) = lowered(plates.dpi, dpi, &wanted, "spread", craft_prepress::MAX_PLATE_PIXELS, "a side") {
+        warnings.push(warning);
     } else if asked != dpi {
         // Clamped to the supported range and kept there: the plate size isn't the reason.
         let bound = if dpi >= MAX_DPI { "the most" } else { "the least" };

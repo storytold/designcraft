@@ -124,10 +124,16 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.exportXml", "Export XML…", None, "{path?} — the tagged content"),
     (
+        "file.printDialog",
+        "Print Dialog…",
+        None,
+        "{section?: general|setup|marksAndBleed|output|graphics|colorManagement|advanced|summary} — the Print dialog, on that section, else on the one shown last (file.print prints without it)",
+    ),
+    (
         "app.printBooklet",
         "Print Booklet…",
         None,
-        "{path?, type?, spaceBetween?, paper?, orientation?, print?, printer?, copies?, collate?, duplex?, scaling?, grayscale?, driverOptions?, dryRun?} — printer spreads as PDF, saved or sent to a printer (file.printBooklet's options); with a path, saved there; with print: true, sent to the printer without the dialog (not with a path); otherwise the Print Booklet dialog filled with type, spaceBetween, paper and orientation (Print To: a PDF file, then the save dialog, or a printer)",
+        "{path?, type?, spaceBetween?, paper?, orientation?, print?, printer?, copies?, collate?, duplex?, scaling?, colorMode?: unchanged|gray, grayscale?, driverOptions?, dryRun?} — printer spreads as PDF, saved or sent to a printer (file.printBooklet's options); with a path, saved there; with print: true, sent to the printer without the dialog (not with a path); otherwise the Print Booklet dialog filled with type, spaceBetween, paper and orientation (Print To: a PDF file, then the save dialog, or a printer)",
     ),
     ("app.qrCode", "Generate QR Code…", None, "{} — the QR Code dialog (object.qrCode does the work)"),
     ("app.userDictionary", "User Dictionary…", None, "{} — hyphenation exceptions (hyphenation.* commands)"),

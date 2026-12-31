@@ -32,7 +32,7 @@ pub(crate) fn with_save_extension(path: &str, ext: &str) -> String {
 /// refused, not dropped.
 fn print_booklet_route(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     const DIALOG: [&str; 5] = ["path", "type", "spaceBetween", "paper", "orientation"];
-    const PRINT: [&str; 9] = ["print", "printer", "copies", "collate", "duplex", "scaling", "grayscale", "driverOptions", "dryRun"];
+    const PRINT: [&str; 10] = ["print", "printer", "copies", "collate", "duplex", "scaling", "colorMode", "grayscale", "driverOptions", "dryRun"];
     let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
     if let Some(k) = keys.iter().find(|k| !DIALOG.contains(k) && !PRINT.contains(k)) {
         return Err(format!("app.printBooklet: unknown option `{k}`"));
@@ -555,6 +555,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         // From the menu, the Print Booklet options first; with a path, straight to the file; with
         // `print`, straight to the printer.
         "app.printBooklet" => print_booklet_route(app, p),
+        "file.printDialog" => crate::dialogs::print_dialog::open_command(app, p),
         "app.menus" => {
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)

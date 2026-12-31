@@ -496,12 +496,12 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
             // `pageNumbering`, `preset` and `useDocumentSettings` resolve here; the packaged copy has the document's
             // sections and stored settings.
             let o = super::export::effective_params_with(
-                super::export::Stored::Document(&st.doc),
+                super::export::Stored::Document(s, &st.doc),
                 "file.package",
                 designcraft_doc::OutputKind::PdfExport,
                 o,
             )?;
-            super::export::check_pdf_options("file.exportPdf", &o, st.doc.page_count())?;
+            super::export::check_pdf_options(s, "file.exportPdf", &o, st.doc.page_count())?;
             Some(o)
         }
         Some(v) => return Err(bad("file.package", format!("`pdf` is true, false or PDF export options, not {v}"))),
@@ -565,7 +565,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(params) = pdf {
         let path = package_output_path(&dir, &title, "pdf")?;
-        let pdf = super::export::pdf_report(&packed, &s.cache, &params)?;
+        let pdf = super::export::pdf_report(s, &packed, &s.cache, &params)?;
         root.write(&path, &pdf.bytes)?;
         warnings.extend(pdf.warnings);
         files.push(path);

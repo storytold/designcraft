@@ -11,7 +11,7 @@ use std::sync::Arc;
 use designcraft_geom::Rect;
 
 use crate::story::Story;
-use crate::{Asset, AssetId, Cell, Column, Content, Document, Fingerprint, Graphic, Item, Row, RowHeightMode};
+use crate::{Asset, AssetId, AssetRole, Cell, Column, Content, Document, Fingerprint, Graphic, Item, Row, RowHeightMode};
 
 /// Nesting limit for groups, anchored objects, table cells and notes. A document nested deeper
 /// is treated as using every asset, so nothing it references is merged away or pruned.
@@ -80,6 +80,57 @@ impl Document {
     pub fn has_graphic_layer_visibility_overrides(&self) -> bool {
         self.spreads.iter().chain(&self.parents).flat_map(|spread| &spread.items).any(|item| item_layer_options(item, 0, true))
             || self.stories.values().any(|story| story_layer_options(story, 0, true))
+    }
+}
+
+/// The weight, in points, of the lines a placeholder is drawn with.
+pub const PLACEHOLDER_WEIGHT: f64 = 0.25;
+
+/// The two diagonals of `r`: what a placeholder shows in place of a graphic.
+pub fn crossbar(r: Rect) -> designcraft_geom::BezPath {
+    let mut path = designcraft_geom::BezPath::new();
+    path.move_to((r.x0, r.y0));
+    path.line_to((r.x1, r.y1));
+    path.move_to((r.x1, r.y0));
+    path.line_to((r.x0, r.y1));
+    path
+}
+
+impl Document {
+    /// Whether graphic `g` is drawn as a crossed frame instead of its file.
+    pub fn is_placeholder(&self, g: &Graphic) -> bool {
+        self.assets.get(&g.asset).is_some_and(|a| a.role == AssetRole::Placeholder)
+    }
+
+    /// A copy for output in which every placed graphic, on spreads and parents, in groups, cells
+    /// and text, is drawn as its frame with crossed diagonals. The frames lose their opacity,
+    /// blend modes, effects and layer choices, which would act on the graphic; their fill stays.
+    /// Nothing text composes against changes: the frames keep their size, stroke, wrap and clipping
+    /// path, and the assets their bytes. Pictures the output made itself stay pictures.
+    pub fn with_placeholder_graphics(&self) -> Document {
+        let mut out = self.clone();
+        for asset in out.assets.values_mut().filter(|a| a.role == AssetRole::File) {
+            Arc::make_mut(asset).role = AssetRole::Placeholder;
+        }
+        let files: BTreeSet<AssetId> = out.assets.values().filter(|a| a.role == AssetRole::Placeholder).map(|a| a.id).collect();
+        out.update_placed_items(
+            |it| it.graphic().is_some_and(|g| files.contains(&g.asset)),
+            |it| {
+                it.opacity = 1.0;
+                it.blend = Default::default();
+                it.effects = Default::default();
+                *it.levels = Default::default();
+                it.isolate = false;
+                it.knockout = false;
+                it.pdf_hidden_layers.clear();
+                it.pdf_layer_override = false;
+                if let Content::Graphic(g) = &mut it.content {
+                    *g.transparency = Default::default();
+                    g.layer_options = None;
+                }
+            },
+        );
+        out
     }
 }
 

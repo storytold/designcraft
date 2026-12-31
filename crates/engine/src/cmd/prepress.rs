@@ -12,10 +12,10 @@ const ID: &str = "ink.separations";
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "ink.separations", "Separations Preview", [], None,
-        "{page?: 1-based page position (default 1; its spread is separated), dpi?: 9–300 (default 72; lowered to fit 4 megapixels and 8192 pixels a side per plate, as for an A5 page or larger at 300; `dpi` then gives the value used, and a warning says so when it is more than 0.1 dpi lower), inkLimit?: percent, standard?: none|x4|a2b, compressImages?: bool, flatten?: high|medium|low|ppi (as file.exportPdf), show?: [ink names] (only these count as shown; statistics and the ink limit still cover every ink)} — the spread exported as Export PDF prints it and separated → {spread, dpi, width, height, conversion, inks: [{name, spot, print (the Ink Manager's print setting, which separated output will honour; this preview still shows and measures the plate), max, mean, area} (percent)], shown?: [names of the plates `show` shows], unseparated: [spot names past 32], maxTotal, maxTotalAt?: [x, y] (pt, spread), overLimit?: {limit, pixels, regions: [{x, y, width, height}] (pt, spread)}, warnings}",
+        "{page?: 1-based page position (default 1; its spread is separated), dpi?: 9–300 (default 72; lowered to fit 4 megapixels and 8192 pixels a side per plate, as for an A5 page or larger at 300; `dpi` then gives the value used, and a warning says so when it is more than 0.1 dpi lower), inkLimit?: percent, standard?: none|x4|a2b, compressImages?: bool, flatten?: high|medium|low|ppi (as file.exportPdf), show?: [ink names] (only these count as shown; statistics and the ink limit still cover every ink)} — the spread exported as Export PDF prints it and separated → {spread, dpi, width, height, conversion, inks: [{name, spot, print (the Ink Manager's print setting, which file.print with colorMode separations follows; this preview still shows and measures the plate), max, mean, area} (percent)], shown?: [names of the plates `show` shows], unseparated: [spot names past 32], maxTotal, maxTotalAt?: [x, y] (pt, spread), overLimit?: {limit, pixels, regions: [{x, y, width, height}] (pt, spread)}, warnings}",
         has_doc, separations),
         cmd!(query "file.flattenerPreview", "Flattener Preview", [], None,
-        "{flatten?: high|medium|low|ppi (as file.exportPdf; default medium), page?: 1-based page position (default: every spread)} — what Export PDF's transparency flattener rasterises → {ppi, spreads: [{spread, whole (every page an image, for transparent parent items), regions: [{x, y, width, height}] (pt, spread), transparent: [ids], affected: [ids] (drawn into the regions)}]}; parent items are listed by their ids on the parent; an object on a layer that doesn't print makes no region (export's image of it doesn't print), though export's warning counts it",
+        "{flatten?: high|medium|low|ppi (as file.exportPdf; default medium; the preview shows only the effect of the resolution: a settings object's members other than gradientPpi are ignored, without a warning here), page?: 1-based page position (default: every spread)} — what Export PDF's transparency flattener rasterises → {ppi, spreads: [{spread, whole (every page an image, for transparent parent items), regions: [{x, y, width, height}] (pt, spread), transparent: [ids], affected: [ids] (drawn into the regions)}]}; parent items are listed by their ids on the parent; an object on a layer that doesn't print makes no region (export's image of it doesn't print), though export's warning counts it",
         has_doc, flattener_preview),
     ]
 }
@@ -24,10 +24,12 @@ const PREVIEW: &str = "file.flattenerPreview";
 
 fn flattener_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let d = &s.doc()?.doc;
-    let ppi = match p.get("flatten") {
-        None | Some(Value::Null) => crate::flattener::preset_ppi("medium").unwrap_or(150.0),
-        _ => super::export::flatten_ppi(PREVIEW, p)?.ok_or_else(|| bad(PREVIEW, "`flatten`: high|medium|low or 36–1200 ppi"))?,
+    let settings = match p.get("flatten") {
+        None | Some(Value::Null) => crate::flattener::builtin("medium").map(|(_, settings)| settings).unwrap_or_default(),
+        _ => super::export::flatten_settings(s, PREVIEW, p)?
+            .ok_or_else(|| bad(PREVIEW, "`flatten`: preset name, ppi 36 to 1200 or settings object"))?,
     };
+    let ppi = crate::flattener::renderer_ppi(&settings);
     let spreads: Vec<usize> = match p.get("page") {
         None | Some(Value::Null) => (0..d.spreads.len()).collect(),
         Some(v) => {
@@ -85,7 +87,7 @@ fn separations(s: &mut Session, p: &Value) -> Result<Value> {
     let print = crate::separations::Print {
         standard,
         compress_images: p.get("compressImages").and_then(Value::as_bool).unwrap_or(false),
-        flatten: super::export::flatten_ppi(ID, p)?,
+        flatten: super::export::flatten_settings(s, ID, p)?,
     };
     let show: Option<Vec<&str>> = match p.get("show") {
         None | Some(Value::Null) => None,
@@ -107,6 +109,7 @@ fn separations(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     let mut warnings = sheet.warnings.clone();
+    warnings.extend(crate::flattener::unapplied(p.get("flatten")).map(String::from));
     let shown = show.map(|names| {
         for name in names.iter().filter(|n| sheet.ink(n).is_none()) {
             warnings.push(format!("this spread prints no `{name}` plate"));

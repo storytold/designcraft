@@ -237,6 +237,7 @@ impl Document {
             cell_style_direct: true,
             font_scope: 0,
             alpha_outlines: Vec::new(),
+            laid_parents: 0,
         };
         let lid = LayerId(d.alloc());
         d.layers.push(Layer {

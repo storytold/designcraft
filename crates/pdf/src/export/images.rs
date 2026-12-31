@@ -68,8 +68,9 @@ pub(super) const UNCONVERTED_VECTORS_WARNING: &str =
 
 /// A conversion's identity: the bytes converted, the placed width (as `f64` bits) Compression
 /// sized it for, so an image downsampled for a small placement is never reused for a larger one,
-/// and its Image Color Settings ([`ImageColour::key`], 0 for the file as stored).
-pub(super) type ImageContentKey = (Arc<Vec<u8>>, Option<u64>, u64);
+/// its Image Color Settings ([`ImageColour::key`], 0 for the file as stored) and which of the job's
+/// two compressions it takes ([`PdfOptions::compresses_as_placed`]).
+pub(super) type ImageContentKey = (Arc<Vec<u8>>, Option<u64>, u64, bool);
 
 #[cfg(not(test))]
 pub(super) type ImageContentCache = HashMap<ImageContentKey, ConvertedImage>;
@@ -845,6 +846,13 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
     }
 }
 
+/// Whether the image file `data` is of the monochrome class of Compression: a 1-bit raster, or one whose every pixel is
+/// opaque black or white.
+pub fn is_monochrome(data: &[u8]) -> bool {
+    designcraft_images::is_bitmap(data)
+        || designcraft_images::decode_rgba(data).is_some_and(|img| matches!(classify(&image::DynamicImage::ImageRgba8(img)), Class::Mono))
+}
+
 /// The Compression class an image's pixels put it in, whatever its file's colour type:
 /// monochrome when every pixel is opaque black or white, grey when every pixel is neutral, colour
 /// otherwise.
@@ -1317,8 +1325,9 @@ impl super::Exporter<'_> {
     /// widest of their widths, as they share one embedded image. Empty, without walking the
     /// document, when no class downsamples.
     pub(super) fn placed_widths_on(&mut self, views: &[(usize, super::Rect)]) -> HashMap<designcraft_doc::AssetId, f64> {
-        let c = &self.opts.compression;
-        if [c.color.downsample, c.gray.downsample, c.mono.downsample].iter().all(|d| *d == crate::Downsample::None) {
+        let downsamples =
+            |c: &crate::CompressionSettings| [c.color.downsample, c.gray.downsample, c.mono.downsample].iter().any(|d| *d != crate::Downsample::None);
+        if !downsamples(&self.opts.compression) && !self.opts.placed_compression.as_ref().is_some_and(downsamples) {
             return HashMap::new();
         }
         let mut out = self.drawn_widths(views);
@@ -1414,6 +1423,7 @@ mod image_content_cache_tests {
             svgs: HashMap::new(),
             fonts: HashMap::new(),
             reverse_cmaps: HashMap::new(),
+            used_fonts: HashMap::new(),
             rgb_only: false,
             srgb: false,
             to_cmyk: None,

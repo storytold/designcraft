@@ -468,6 +468,8 @@ const NOT_SEARCHED: &[&str] = &[
     "app.deleteStyleGroup",
     // The one selected character, which the text context menu loads in Find/Change.
     "app.loadGlyphInFind",
+    // The Print dialog on a section: File › Print… (`file.print`) is the entry people search for.
+    "file.printDialog",
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
     // The interface keys Preferences sets; without a value it only reads them.

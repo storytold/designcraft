@@ -27,6 +27,30 @@ fn draw_body_fill(ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, x
     }
 }
 
+/// What stands in for a graphic left out ([`Document::with_placeholder_graphics`]), as PDF export
+/// draws it: the outline of `frame` and the diagonals of its box, which show inside the frame and
+/// inside `clip` (with its even-odd rule), the graphic's clipping path. `xf` maps both to the
+/// spread, where the lines have their weight.
+pub(crate) fn draw_crossed_frame(ctx: &mut RenderContext, f: &Frame, xf: Affine, frame: &BezPath, clip: Option<(BezPath, bool)>) {
+    let black = f.doc.resolve_color(designcraft_color::swatch::BLACK, 1.0).unwrap_or(designcraft_color::Color::BLACK);
+    let outline = xf * frame.clone();
+    ctx.set_transform(f.view);
+    ctx.push_clip_layer(&outline);
+    if let Some((region, even_odd)) = &clip {
+        ctx.set_fill_rule(if *even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
+        ctx.push_clip_layer(&(xf * region.clone()));
+        ctx.set_fill_rule(peniko::Fill::NonZero);
+    }
+    ctx.set_paint(color_of(&black, 1.0));
+    ctx.set_stroke(kurbo::Stroke::new(designcraft_doc::PLACEHOLDER_WEIGHT));
+    ctx.stroke_path(&(xf * designcraft_doc::crossbar(frame.bounding_box())));
+    if clip.is_some() {
+        ctx.pop_layer();
+    }
+    ctx.pop_layer();
+    ctx.stroke_path(&outline);
+}
+
 /// Whether the render skips `it`: hidden itself, in the render options, or non-printing in a
 /// printing render.
 fn skipped(f: &Frame, it: &Item) -> bool {
@@ -103,6 +127,7 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out
         return;
     }
     match &it.content {
+        Content::Graphic(g) if f.doc.is_placeholder(g) => {}
         Content::Graphic(g) => {
             let g = &if it.media.is_some() { it.drawn_graphic(&f.doc.assets).unwrap_or_else(|| g.clone()) } else { g.clone() };
             let Some(asset) = f.doc.assets.get(&g.asset) else { return };
@@ -319,6 +344,12 @@ impl Renderer {
         // With no fill there is nothing for the Fill level's effects to apply to; they stay stored.
         if !it.fill.is_none() {
             self.draw_level(ctx, f, body, Level::Fill, |_, ctx| draw_body_fill(ctx, f, it, bp, xf));
+        }
+        if let Content::Graphic(g) = &it.content
+            && f.doc.is_placeholder(g)
+        {
+            draw_crossed_frame(ctx, f, xf, bp, g.clip_region());
+            return;
         }
         // Content.
         match &it.content {

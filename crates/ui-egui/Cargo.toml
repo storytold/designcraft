@@ -28,6 +28,8 @@ craft-window-sdk = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }
 # The Keyboard Shortcuts dialog (craft_menu::shortcuts), on the desktop and in the browser.
 craft-menu = { workspace = true }
+# The Print dialog (craft_print::ui); in the browser `file.print` refuses the job.
+craft-print = { workspace = true, features = ["ui"] }
 craft-file-formats = { workspace = true }
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
@@ -78,7 +80,6 @@ toml = "1"
 # never block the frame.
 craft-update = { workspace = true }
 craft-dialogs = { workspace = true }
-craft-print = { workspace = true, features = ["ui"] }
 raw-window-handle = { workspace = true }
 # Agents in the open window: the ArtCraft Launcher's switch, the link host (control server, token,
 # connection file) and the Agents page of Preferences.
