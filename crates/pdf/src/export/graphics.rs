@@ -445,6 +445,18 @@ impl Exporter<'_> {
                 self.warn(format!("{}: the placed PDF has no page {}", asset.name, u64::from(asset.page) + 1));
             }
             Some((placed, _)) => {
+                if variant.spot.spectral {
+                    self.warn(format!(
+                        "{}: export omits the placed PDF's spectral spot colour data. Supply the original measurements to the printer.",
+                        asset.name
+                    ));
+                }
+                if variant.spot.mixing {
+                    self.warn(format!(
+                        "{}: export omits the placed PDF's ink mixing hints. Confirm the printing order with the printer.",
+                        asset.name
+                    ));
+                }
                 self.has_optional_content |= variant.has_optional_content;
                 s.push_transform(&tf(g.xf));
                 let clip = shown.and_then(|_| to_path(&Rect::new(0.0, 0.0, g.size.0, g.size.1).to_path(0.1)));
@@ -587,9 +599,7 @@ impl Exporter<'_> {
 }
 
 /// `paint` through `mask`'s coverage, a luminosity mask: the color's own inks (spot, process),
-/// never an RGB raster. The shadow multiplies with what is beneath it, as InDesign's drop shadow
-/// does by default (the shadow model has no blend mode of its own), so a spot under a black
-/// shadow keeps its full ink.
+/// with the shadow blend mode set by the caller.
 pub(super) fn draw_coverage(s: &mut Surface, mask: &crate::ShadowMask, paint: krilla::color::Color) {
     let r = mask.rect;
     let (Some(size), Some(rect), Some(image)) = (
@@ -607,13 +617,11 @@ pub(super) fn draw_coverage(s: &mut Surface, mask: &crate::ShadowMask, paint: kr
     ms.pop();
     ms.finish();
     let stream = sb.finish();
-    s.push_blend_mode(krilla::blend::BlendMode::Multiply);
     s.push_mask(krilla::mask::Mask::new(stream, krilla::mask::MaskType::Luminosity));
     s.set_stroke(None);
     s.set_fill(Some(Fill { paint: paint.into(), ..Default::default() }));
     s.draw_path(&rect);
     s.set_fill(None);
-    s.pop();
     s.pop();
 }
 

@@ -135,11 +135,21 @@ pub fn has_rgb_groups(pdf: &[u8]) -> bool {
     })
 }
 
+// Scan the remaining literal names without converting large binary streams to UTF-8.
+fn has_literal_name(mut bytes: &[u8], name: &[u8]) -> bool {
+    use std::io::BufRead;
+    while let Ok(1..) = bytes.skip_until(b'/') {
+        if bytes.starts_with(name) {
+            return true;
+        }
+    }
+    false
+}
+
 /// PDF/X-4 checks on an exported file: what's missing or not allowed, device RGB under the CMYK
 /// output intent included (empty = passes these checks).
 pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     let mut issues = Vec::new();
-    let text = String::from_utf8_lossy(pdf);
     let file = craft_pdf::syntax::Pdf::new(pdf.to_vec()).ok();
     if !pdf.starts_with(b"%PDF-1.") || pdf.get(7).is_none_or(|v| *v > b'6') {
         issues.push("the PDF version must be 1.6 or lower".into());
@@ -148,7 +158,7 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if intents.is_empty() {
         issues.push("no PDF/X output intent".into());
     }
-    if !intents.iter().any(|oi| oi.contains_key(b"DestOutputProfile")) {
+    if !intents.iter().any(|oi| oi.get::<Stream<'_>>(b"DestOutputProfile").is_some()) {
         issues.push("the output intent has no destination profile".into());
     }
     if file.as_ref().and_then(|f| info_text(pdf, f, b"GTS_PDFXVersion")).as_deref() != Some("PDF/X-4") {
@@ -165,10 +175,11 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if property("xmpMM:VersionID").is_none() {
         issues.push("the XMP metadata has no xmpMM:VersionID".into());
     }
-    if text.contains("/Interpolate true") {
+    let (interpolation, rgb) = content_issues(file.as_ref());
+    if interpolation {
         issues.push("an image asks for interpolation".into());
     }
-    if text.contains("/Encrypt") {
+    if crate::optional_content::trailer_encryption(pdf).unwrap_or_else(|| has_literal_name(pdf, b"Encrypt")) {
         issues.push("the file is encrypted".into());
     }
     // Each page's own dictionary, read as an object: counting `/Type/Page` and `/TrimBox` in the
@@ -179,6 +190,7 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     let without_trim = match file.as_ref() {
         Some(f) => f.pages().iter().filter(|p| !is_rect(p.raw(), b"TrimBox") && !is_rect(p.raw(), b"ArtBox")).count(),
         None => {
+            let text = String::from_utf8_lossy(pdf);
             let pages = text.matches("/Type/Page/").count() + text.matches("/Type/Page>").count();
             pages.saturating_sub(text.matches("/TrimBox").count())
         }
@@ -186,14 +198,16 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if without_trim > 0 {
         issues.push("every page needs a trim box".into());
     }
-    if text.contains("/Subtype/Type3") {
+    if has_literal_name(pdf, b"Subtype/Type3") {
         issues.push("Type 3 fonts aren't allowed".into());
     }
     if let Some(f) = file.as_ref() {
         issues.extend(box_nesting(f));
     }
-    issues.extend(device_rgb(file.as_ref()));
-    issues.extend(fonts::unembedded_fonts(pdf));
+    issues.extend(rgb);
+    if let Some(f) = file.as_ref() {
+        issues.extend(fonts::unembedded_fonts(f));
+    }
     issues
 }
 
@@ -334,14 +348,13 @@ pub(crate) fn info_text(pdf: &[u8], file: &craft_pdf::syntax::Pdf, key: &[u8]) -
 /// resources. DeviceCMYK and DeviceGray are the output intent's own device values, so they stay.
 /// This walks every page's content, the images, forms, patterns, shadings and soft masks it uses,
 /// and the transparency groups, and reports each kind of device RGB it finds with the pages it is
-/// on. Nothing is reported when the file has no CMYK PDF/X output intent.
-fn device_rgb(file: Option<&craft_pdf::syntax::Pdf>) -> Vec<String> {
+/// on. Check image interpolation during the same walk, even without a CMYK intent.
+fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) {
     let Some(file) = file else {
-        return vec!["the file couldn't be read to check its colour spaces".into()];
+        return (false, vec!["the file couldn't be read to check its colour spaces".into()]);
     };
-    if !cmyk_output_intent(file) {
-        return Vec::new();
-    }
+    let mut interpolation = false;
+    let check_rgb = cmyk_output_intent(file);
     let mut found: Vec<(String, Vec<usize>)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     for (i, page) in file.pages().iter().enumerate() {
@@ -353,6 +366,10 @@ fn device_rgb(file: Option<&craft_pdf::syntax::Pdf>) -> Vec<String> {
         if let Some(content) = page.page_stream() {
             scan.content(content, res, 0);
         }
+        interpolation |= scan.interpolation;
+        if !check_rgb {
+            continue;
+        }
         for what in scan.found {
             match at.get(&what).and_then(|k| found.get_mut(*k)) {
                 Some((_, pages)) => pages.push(i + 1),
@@ -363,7 +380,7 @@ fn device_rgb(file: Option<&craft_pdf::syntax::Pdf>) -> Vec<String> {
             }
         }
     }
-    found
+    let rgb = found
         .into_iter()
         .map(|(what, pages)| {
             let list: Vec<String> = pages.iter().take(10).map(ToString::to_string).collect();
@@ -371,7 +388,8 @@ fn device_rgb(file: Option<&craft_pdf::syntax::Pdf>) -> Vec<String> {
             let s = if pages.len() == 1 { "" } else { "s" };
             format!("{what} on page{s} {}{more}: under a CMYK output intent RGB needs an ICC profile", list.join(", "))
         })
-        .collect()
+        .collect();
+    (interpolation, rgb)
 }
 
 /// Whether the file's PDF/X output intent has a four-channel (CMYK) destination profile.
@@ -404,6 +422,8 @@ pub(crate) const MAX_DEPTH: usize = 16;
 /// What one page uses in device RGB, in the order found.
 #[derive(Default)]
 struct RgbScan {
+    // Interpolation matters independently of the output intent and DefaultRGB.
+    interpolation: bool,
     /// What was found, in the order found; `known` is the same as a set.
     found: Vec<String>,
     known: HashSet<String>,
@@ -467,9 +487,12 @@ impl RgbScan {
                         }
                     }
                 }
-                b"BI" | b"EI" if !managed => {
+                b"BI" | b"EI" => {
                     if let Some(Object::Stream(img)) = last {
-                        self.inline_image(&img, res);
+                        self.interpolation |= img.dict().get::<bool>(b"I").or_else(|| img.dict().get::<bool>(b"Interpolate")) == Some(true);
+                        if !managed {
+                            self.inline_image(&img, res);
+                        }
                     }
                 }
                 _ => {}
@@ -492,6 +515,12 @@ impl RgbScan {
     }
 
     fn image(&mut self, img: &Stream<'_>, managed: bool) {
+        self.interpolation |= img.dict().get::<bool>(b"Interpolate") == Some(true);
+        for key in [b"SMask".as_slice(), b"Mask"] {
+            if let Some(mask) = img.dict().get::<Stream<'_>>(key) {
+                self.interpolation |= mask.dict().get::<bool>(b"Interpolate") == Some(true);
+            }
+        }
         let id = img.obj_id();
         if managed || !self.seen.insert(id) || img.dict().get::<bool>(b"ImageMask") == Some(true) {
             return;

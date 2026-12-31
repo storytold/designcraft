@@ -473,3 +473,49 @@ fn x1a_with_a_destination_converts_rgb_once() {
         assert!((got - want).abs() < 0.01, "fill {fill:?}, converter {:?}", [c, m, y, k]);
     }
 }
+
+#[test]
+fn vector_shadow_keeps_the_spot_plate_under_black() {
+    let (mut doc, mut opts) = transparent_doc();
+    let id = *opts.shadows.keys().next().unwrap();
+    doc.item_mut(id).unwrap().effects.drop_shadow.opacity = 0.5;
+    // Without a cached coverage mask the flattener can keep the shadow as a DeviceN path.
+    opts.shadows = Default::default();
+    let report = export_pdf_with_report(&doc, &Cache::new(), &opts).unwrap();
+    let pdf = Pdf::new(report.bytes).unwrap();
+    let page = &pdf.pages()[0];
+    let content = page.page_stream().unwrap();
+    let text = String::from_utf8_lossy(content);
+    let tokens: Vec<_> = text.split(|c: char| c.is_whitespace() || c == '/').filter(|s| !s.is_empty()).collect();
+    let mut found = false;
+    for paint in tokens.windows(5).filter(|w| w[1] == "cs" && w[4] == "scn") {
+        let space = page.resources().get_color_space(&Name::new_unescaped(paint[0].as_bytes())).unwrap().into_array().unwrap();
+        let Some(Object::Array(inks)) = space.iter::<Object<'_>>().nth(1) else { continue };
+        let names: Vec<_> = inks.iter::<Name<'_>>().collect();
+        let value = |ink: &[u8]| names.iter().position(|name| name.as_ref() == ink).map(|i| paint[2 + i].parse::<f32>().unwrap());
+        if let (Some(k), Some(gold)) = (value(b"Black"), value(b"Gold")) {
+            assert!((k - 0.5).abs() < 0.01 && gold > 0.99, "shadow inks: {paint:?}");
+            found = true;
+        }
+    }
+    assert!(found, "missing black shadow over Gold");
+}
+
+#[test]
+fn live_shadow_uses_the_selected_blend_with_and_without_coverage() {
+    let (mut doc, mut opts) = transparent_doc();
+    opts.standard = Standard::PdfX4;
+    let id = *opts.shadows.keys().next().unwrap();
+    doc.item_mut(id).unwrap().effects.drop_shadow.mode = designcraft_color::BlendMode::Screen;
+    for masked in [true, false] {
+        if !masked {
+            opts.shadows = Default::default();
+        }
+        let report = export_pdf_with_report(&doc, &Cache::new(), &opts).unwrap();
+        let pdf = Pdf::new(report.bytes).unwrap();
+        assert!(
+            pdf.objects().into_iter().any(|o| matches!(o, Object::Dict(d) if d.get::<Name<'_>>(b"BM").is_some_and(|n| n.as_ref() == b"Screen"))),
+            "missing Screen with mask={masked}"
+        );
+    }
+}

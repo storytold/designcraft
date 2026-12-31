@@ -232,3 +232,26 @@ fn check_registered(bytes: &[u8], hidden: bool) {
         }
     }
 }
+
+#[test]
+fn placed_output_intent_reports_lost_spot_metadata() {
+    // Synthetic ink and opaque payload. Only the catalog references determine what is lost.
+    for (spectral, mixing) in [(true, true), (true, false), (false, true), (false, false)] {
+        let data = if spectral { "6 0 R" } else { "null" };
+        let hints = if mixing { "<</PrintingOrder[/Black/Ink]>>" } else { "null" };
+        let doc = placed_document(assemble(&[
+            "<</Type/Catalog/Pages 2 0 R/OutputIntents[<</Info(/SpectralData /MixingHints)>> 5 0 R]>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>/Contents 4 0 R>>".into(),
+            "<</Length 3>>\nstream\nq Q\nendstream".into(),
+            format!("<</Type/OutputIntent/S/GTS_PDFX/SpectralData {data}/MixingHints {hints}>>"),
+            "<</Ink 7 0 R>>".into(),
+            "<</Length 3>>\nstream\nink\nendstream".into(),
+        ]));
+        let opts = PdfOptions { standard: Standard::PdfX4, ..Default::default() };
+        let report = crate::export_pdf_with_report(&doc, &Cache::new(), &opts).unwrap();
+        let mentions = |term: &str| report.warnings.iter().any(|w| w.contains("placed.pdf") && w.contains(term));
+        assert_eq!(mentions("spectral"), spectral);
+        assert_eq!(mentions("mixing"), mixing);
+    }
+}

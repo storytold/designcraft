@@ -18,8 +18,7 @@ const MAX_LONG_SCAN_BYTES: usize = 64 << 20;
 const LIMIT_WARNING: &str = "font scan operation limit reached: PDF/X-4 font embedding checks are incomplete";
 const DEPTH_WARNING: &str = "font scan nesting depth limit reached: PDF/X-4 font embedding checks are incomplete";
 
-pub(super) fn unembedded_fonts(pdf: &[u8]) -> Vec<String> {
-    let Ok(file) = craft_pdf::syntax::Pdf::new(pdf.to_vec()) else { return Vec::new() };
+pub(super) fn unembedded_fonts(file: &craft_pdf::syntax::Pdf) -> Vec<String> {
     let mut found: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut scan = FontScan::default();
     for (i, page) in file.pages().iter().enumerate() {
