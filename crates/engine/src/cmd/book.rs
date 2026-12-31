@@ -1161,7 +1161,9 @@ fn export_pdf_inner(s: &Session, p: &Value, fonts: bool, mut read: impl FnMut(&s
         }
         let r = super::export::pdf_report(s, &d, &cache, &options)
             .map_err(|e| EngineError::Other(format!("Book PDF preparation failed for {path}: {e}")))?;
-        let unfit = super::export::content_warnings(&d, &cache, &options, r.widget_frames)?;
+        // A merge redraws the chapter's pages without their widgets, so none stands in for a frame's text.
+        let widget_frames = if merge { Default::default() } else { r.widget_frames };
+        let unfit = super::export::content_warnings(&d, &cache, &options, widget_frames)?;
         warnings.extend(r.warnings.into_iter().chain(unfit).map(|w| format!("{path}: {w}")));
         // The spreads this chapter exports, each read by its first page as `pdf_report` does.
         let exported = designcraft_pdf::sheet_spreads(&d, &super::export::visible_options(&d, &options)?.0);
