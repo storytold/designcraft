@@ -102,6 +102,15 @@ working (tsume removes the side bearings before mojikumi runs).
     compression needed),
   - hanging punctuation as zero-width boxes allowed past the measure.
   Knuth–Plass already takes tiered stretch (`TIER_COST`), so this plugs into `kp_pass`.
+  The spacing the mojikumi table allows to be closed up is taken first, at no cost: a line that
+  fits by squeezing within the table is not a tight line. This covers the table's shrink between
+  characters, at the line start and at the line end, up to the squeeze the line can take. Between
+  characters, glyphs with a locked advance do not count, nor does a gap on a word space (an
+  ideographic space set as one included): its shrink is not in the line's shrink. The squeeze is
+  not free under push out first or only (InDesign 20.4.1 ends the line before the character there,
+  even where the line could close up to take it in), nor in a paragraph without CJK text, whose
+  breaks the kinsoku type leaves alone. It is not yet limited to punctuation (whether InDesign
+  does so is unverified).
 - Justification in `layout_line` distributes by the same tiers; the last line follows the
   paragraph's last-line alignment; CJK lines justify by default (JLREQ).
 - A justified Japanese or Chinese line with no word space, set without a mojikumi table, is rated

@@ -1,5 +1,6 @@
 //! Pages to and from another open document: the pages (size, margins, columns, guides) with their
-//! objects and what those need there: stories, graphics, swatches, styles, layers and parents.
+//! objects and what those need there: stories, graphics, swatches, styles, layers, parents and trap
+//! presets.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Move Pages to Document…",
             ["Layout", "Pages"],
             None,
-            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
+            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers, parents and trap presets those use that the other document lacks (one of the same name there is used as it is; a page without a trap preset assigned follows the `[Default]` there; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
             has_other_document,
             move_to_document
         ),
@@ -91,6 +92,10 @@ fn move_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     };
     if delete && distinct_pages(&pages) >= count {
         return Err(bad(MOVE, "a document keeps at least one page: leave one here, or copy the pages (deleteAfterMoving: false)"));
+    }
+    // Refused here, or the other document would keep the copies.
+    if delete {
+        s.doc()?.doc.check_delete_pages(&pages).map_err(|e| bad(MOVE, e.to_string()))?;
     }
     // A copy of a previewed state would outlive the preview, a deletion would be taken back with it.
     if s.doc()?.interaction.is_some() {
@@ -182,28 +187,39 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     // One operation for the parents and the pages, so a button on one can name an object on the other.
     let (parents, parent_items, mut stories) = adopt_parents(d, src, &pages, op, &mut dropped)?;
 
-    // The pages, one by one in their order, with the size, margins and columns they had.
-    let mut copies: Vec<(usize, PageId)> = Vec::with_capacity(pages.len());
-    for (k, &abs) in pages.iter().enumerate() {
-        let parent = src.page(abs).and_then(|pg| pg.parent).and_then(|id| parents.get(&id).copied());
-        let after = at.saturating_add(k).checked_sub(1);
-        let id = d.insert_pages(after, 1, parent)?.first().copied().ok_or_else(|| bad(COPY, "inserting a page failed"))?;
-        copies.push((abs, id));
+    // The pages, in their order and together, with the size, margins and columns they had.
+    let owners = d.page_owners();
+    let copies: Vec<(usize, PageId)> = pages.iter().copied().zip(d.insert_pages_owned(&owners, at.checked_sub(1), pages.len(), None)?).collect();
+    if copies.len() != pages.len() {
+        return Err(bad(COPY, "inserting a page failed"));
     }
+    d.group_copies(&owners, &src.copy_groups(&copies));
+    // A hidden spread that goes with all its pages stays hidden; single pages of one are shown.
+    let whole = |abs: usize| {
+        let Some((si, pi)) = src.page_loc(abs) else { return false };
+        let first = abs.saturating_sub(pi);
+        src.spreads.get(si).is_some_and(|sp| sp.hidden && (first..first.saturating_add(sp.pages.len())).all(|p| pages.binary_search(&p).is_ok()))
+    };
+    let hidden: std::collections::HashSet<PageId> = copies.iter().filter(|(abs, _)| whole(*abs)).map(|(_, id)| *id).collect();
+    d.hide_pages(&owners, &d.pages().filter(|(_, _, pg)| hidden.contains(&pg.id)).map(|(abs, _, _)| abs).collect::<Vec<_>>());
     for &(abs, id) in &copies {
         let Some(from) = src.page(abs) else { continue };
         // The other pages of its spread keep their objects and guides when its width changes.
         if let Some((si, pi)) = page_loc_by_id(d, id) {
-            super::pages::resize_spread_page(d, SpreadRef::Doc(si), pi, Some(from.width), Some(from.height), 0);
+            super::pages::resize_spread_page(d, SpreadRef::Doc(si), pi, (Some(from.width), Some(from.height)), 0, &owners, None);
         }
         let Some((si, pi)) = page_loc_by_id(d, id) else { continue };
         let pg = &mut Arc::make_mut(&mut d.spreads[si]).pages[pi];
+        pg.parent = from.parent.and_then(|id| parents.get(&id).copied());
         let columns = pg.columns_from(from);
         (pg.margins, pg.local_margins, pg.columns, pg.liquid) = (from.margins, from.local_margins, columns, from.liquid);
         (pg.show_parent_items, pg.show_parent_overlay, pg.transition, pg.view_rotation) =
             (from.show_parent_items, from.show_parent_overlay, from.transition, from.view_rotation);
+        pg.trap_preset = from.trap_preset.clone();
+        pg.color_label.clone_from(&from.color_label);
         pg.overridden = from.overridden.iter().filter_map(|i| parent_items.get(i).copied()).collect();
     }
+    crate::trapping::adopt_presets(d, src, &pages);
     // A page that follows its parent's margins and columns takes the ones of the parent it has here.
     d.sync_parent_margins();
     // Guides and objects once every copy has its final place on its spread.

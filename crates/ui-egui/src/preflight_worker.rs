@@ -14,12 +14,10 @@ use std::time::{Duration, Instant};
 use designcraft_compose::Cache;
 use designcraft_doc::Document;
 use designcraft_engine::cmd::LinkListChecks;
-use designcraft_engine::cmd::preflight::{Issue, check_document};
+use designcraft_engine::cmd::preflight::{Issue, Scope, check_document_with, resolved};
+use designcraft_engine::preflight_profile::{PreflightProfile, RULES};
 
 use crate::DesignApp;
-
-/// Lowest effective resolution, in pixels per inch, before a placed image is reported.
-pub(crate) const MIN_PPI: f64 = 150.0;
 
 /// Documents whose issues are kept: going back to one shows its issues at once.
 const MAX_DOCUMENTS: usize = 8;
@@ -46,9 +44,16 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 #[cfg(not(target_arch = "wasm32"))]
 const FORGET_AFTER: Duration = Duration::from_secs(60);
 
+/// What a check looks for: the document's profile and the objects in scope.
+#[derive(Default, PartialEq)]
+struct Rules {
+    profile: PreflightProfile,
+    scope: Scope,
+}
+
 /// A state of a document as a check sees it: which document, which state of it with which
-/// compositions (a font reload replaces the cache and bumps the revision), and where it is saved
-/// (relative links resolve against that). The state isn't kept alive: once it is dropped, no
+/// compositions (a font reload replaces the cache and bumps the revision), where it is saved
+/// (relative links resolve against that), and what is looked for in it. The state isn't kept alive: once it is dropped, no
 /// later state can pass for it.
 #[derive(Clone, Default)]
 struct Checked {
@@ -57,6 +62,7 @@ struct Checked {
     doc: Weak<Document>,
     cache: Weak<Cache>,
     path: Option<String>,
+    rules: Arc<Rules>,
 }
 
 impl Checked {
@@ -68,6 +74,7 @@ impl Checked {
             doc: Arc::downgrade(&st.doc),
             cache: Arc::downgrade(&app.session.cache),
             path: st.path.clone(),
+            rules: Arc::new(Rules { profile: resolved(&app.session).profile, scope: app.session.prefs.preflight.scope() }),
         };
         Some((of, Arc::clone(&st.doc)))
     }
@@ -76,14 +83,23 @@ impl Checked {
         self.uid == other.uid
             && self.revision == other.revision
             && self.path == other.path
+            && self.rules == other.rules
             && Weak::ptr_eq(&self.cache, &other.cache)
             && self.doc.upgrade().zip(other.doc.upgrade()).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b))
     }
 }
 
+/// The place of a check among all checks, in the order they were asked for.
+pub(crate) fn next_check() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The issues found for one state of a document.
 struct Found {
     of: Checked,
+    /// The check's [`next_check`].
+    nth: u64,
     issues: Arc<Vec<Issue>>,
     /// How long the check took.
     #[cfg(not(target_arch = "wasm32"))]
@@ -113,16 +129,34 @@ impl State {
         }
         self.found.push(found);
     }
+
+    /// Stops live preflight work and drops cached issues and queued jobs.
+    pub(crate) fn stop(&mut self) {
+        self.found.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.worker.stop();
+    }
+}
+
+/// Whether the active document is checked while it is edited. Without a document: whether one
+/// opened now would be.
+pub(crate) fn live(app: &DesignApp) -> bool {
+    app.session.active().map_or(app.session.prefs.preflight.enable_for_all, |st| st.preflight.on)
 }
 
 /// The issues of the active document: those last found, which may be of an earlier state of it
-/// while the worker checks the current one. `None` until the first check of the document ends.
+/// while the worker checks the current one. `None` while the document is not checked, and until the
+/// first check of it under its profile ends.
 pub(crate) fn issues(app: &mut DesignApp, ctx: &egui::Context) -> Option<Arc<Vec<Issue>>> {
     let now = ctx.input(|i| i.time);
     issues_at(app, ctx, now)
 }
 
 fn issues_at(app: &mut DesignApp, ctx: &egui::Context, now: f64) -> Option<Arc<Vec<Issue>>> {
+    if !live(app) {
+        app.preflight.stop();
+        return None;
+    }
     let Some((of, doc)) = Checked::new(app) else {
         // A job waiting for the worker would keep a closed document alive.
         #[cfg(not(target_arch = "wasm32"))]
@@ -175,23 +209,71 @@ fn issues_at(app: &mut DesignApp, ctx: &egui::Context, now: f64) -> Option<Arc<V
     }
     #[cfg(not(target_arch = "wasm32"))]
     if state.worker.ask(ctx, of.clone(), Arc::clone(&doc), &cache, false) {
-        return state.found.iter().find(|f| f.of.uid == of.uid).map(|f| Arc::clone(&f.issues));
+        // Issues found under another profile or scope are not this one's.
+        return state.found.iter().find(|f| f.of.uid == of.uid && f.of.rules == of.rules).map(|f| Arc::clone(&f.issues));
     }
-    let _ = (ctx, now);
-    let issues = Arc::new(check_document(&doc, &cache, of.path.as_deref().map(std::path::Path::new), MIN_PPI, &mut LinkListChecks::default()));
-    #[cfg(test)]
-    {
-        state.inline_checks += 1;
+    let _ = ctx;
+    Some(state.check_here(of, &doc, &cache, now))
+}
+
+/// The issues of the active document as it is now, not those of an earlier state of it. `None`
+/// while the worker has yet to find them: it is not waited for. Where checks run on this thread (on
+/// the web, or when no worker could be started) a check is made here.
+pub(crate) fn current(app: &mut DesignApp) -> Option<Arc<Vec<Issue>>> {
+    let (of, doc) = Checked::new(app)?;
+    let cache = Arc::clone(&app.session.cache);
+    if let Some(found) = app.preflight.found.iter().find(|f| f.of.same(&of)) {
+        return Some(Arc::clone(&found.issues));
     }
-    state.keep(Found {
-        of,
-        issues: Arc::clone(&issues),
-        #[cfg(not(target_arch = "wasm32"))]
-        took: Duration::ZERO,
-        #[cfg(not(target_arch = "wasm32"))]
-        asked_at: now,
-    });
-    Some(issues)
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.preflight.worker.enabled() {
+        return None;
+    }
+    Some(app.preflight.check_here(of, &doc, &cache, 0.0))
+}
+
+/// Whether a check asked for after check `nth` found other issues in the active document, as it is now, than `issues`.
+/// Those of the rules that only an explicit check looks at don't count: the checks kept here leave them out.
+pub(crate) fn found_others_since(app: &DesignApp, nth: u64, issues: &[Issue]) -> bool {
+    let Some(uid) = app.session.active().map(|st| st.uid) else { return false };
+    let Some(found) = app.preflight.found.iter().find(|f| f.of.uid == uid && f.nth > nth) else { return false };
+    if !Checked::new(app).is_some_and(|(of, _)| found.of.same(&of)) {
+        return false;
+    }
+    let live = |i: &&Issue| RULES.iter().any(|d| d.live && d.id == i.rule && d.category.id() == i.category);
+    let (mut before, mut now): (Vec<&Issue>, Vec<&Issue>) = (issues.iter().filter(live).collect(), found.issues.iter().collect());
+    before.sort_unstable();
+    now.sort_unstable();
+    before != now
+}
+
+impl State {
+    /// Checks `doc`, which is state `of`, on this thread and keeps what it finds.
+    fn check_here(&mut self, of: Checked, doc: &Document, cache: &Cache, now: f64) -> Arc<Vec<Issue>> {
+        let _ = now;
+        let issues = Arc::new(check_document_with(
+            doc,
+            cache,
+            of.path.as_deref().map(std::path::Path::new),
+            &of.rules.profile,
+            of.rules.scope,
+            &mut LinkListChecks::default(),
+        ));
+        #[cfg(test)]
+        {
+            self.inline_checks += 1;
+        }
+        self.keep(Found {
+            of,
+            nth: next_check(),
+            issues: Arc::clone(&issues),
+            #[cfg(not(target_arch = "wasm32"))]
+            took: Duration::ZERO,
+            #[cfg(not(target_arch = "wasm32"))]
+            asked_at: now,
+        });
+        issues
+    }
 }
 
 /// How long a check that took `took` stays current.
@@ -203,17 +285,30 @@ fn refresh_after(took: Duration) -> Duration {
 #[cfg(not(target_arch = "wasm32"))]
 struct Job {
     of: Checked,
+    /// The check's [`next_check`].
+    nth: u64,
     doc: Arc<Document>,
     cache: Arc<Cache>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type Channels = (std::sync::mpsc::SyncSender<Job>, std::sync::mpsc::Receiver<Found>);
+struct Channel {
+    tx: std::sync::mpsc::SyncSender<Job>,
+    rx: std::sync::mpsc::Receiver<Found>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Channel {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Worker {
-    channels: Option<Channels>,
+    channels: Option<Channel>,
     /// The state last asked for.
     asked: Checked,
     /// The job for that state while the worker's queue is full. A newer state replaces it, so at
@@ -249,20 +344,33 @@ impl Worker {
         self.failed.map(|at| RETRY_AFTER.saturating_sub(at.elapsed()))
     }
 
-    fn fail(&mut self) {
+    fn stop(&mut self) {
         self.channels = None;
         self.asked = Checked::default();
         self.waiting = None;
         self.in_flight.clear();
+    }
+
+    fn fail(&mut self) {
+        self.stop();
         self.failed = Some(Instant::now());
     }
 
     /// Asks the worker for state `of` unless it was the last state asked for (`again` asks for it
-    /// anyway). False when there is no worker, so the caller checks on its own thread.
+    /// anyway). False when background checks are disabled or waiting to retry after a failure, so
+    /// the caller checks on its own thread. True when a job is queued/in-flight, or when
+    /// [`MAX_WORKERS`] threads are already busy and the interface will be woken once a slot frees.
     fn ask(&mut self, ctx: &egui::Context, of: Checked, doc: Arc<Document>, cache: &Arc<Cache>, again: bool) -> bool {
+        self.ask_with(ctx, of, doc, cache, again, background())
+    }
+
+    fn ask_with(&mut self, ctx: &egui::Context, of: Checked, doc: Arc<Document>, cache: &Arc<Cache>, again: bool, allow_background: bool) -> bool {
         if self.channels.is_none() {
-            if !background() || !self.retry_due() {
+            if !allow_background || !self.retry_due() {
                 return false;
+            }
+            if self.live.load(std::sync::atomic::Ordering::Acquire) >= MAX_WORKERS {
+                return true;
             }
             self.failed = None;
             self.channels = spawn(ctx.clone(), &self.live);
@@ -276,7 +384,7 @@ impl Worker {
         let pending = self.in_flight.iter().any(|(job, _)| job.same(&of)) || self.waiting.as_ref().is_some_and(|job| job.of.same(&of));
         if (again && !pending) || !self.asked.same(&of) {
             self.asked = of.clone();
-            self.waiting = Some(Job { of, doc, cache: Arc::clone(cache) });
+            self.waiting = Some(Job { of, nth: next_check(), doc, cache: Arc::clone(cache) });
         }
         self.send_waiting();
         self.channels.is_some()
@@ -292,7 +400,7 @@ impl Worker {
             ctx.request_repaint_after(SUPERSEDE_AFTER - running);
             return;
         }
-        if self.live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_WORKERS {
+        if self.live.load(std::sync::atomic::Ordering::Acquire) >= MAX_WORKERS {
             return;
         }
         if let Some(channels) = spawn(ctx.clone(), &self.live) {
@@ -304,9 +412,9 @@ impl Worker {
 
     /// Queues the waiting job if the worker's queue has room.
     fn send_waiting(&mut self) {
-        let (Some(job), Some((tx, _))) = (self.waiting.take(), self.channels.as_ref()) else { return };
+        let (Some(job), Some(channel)) = (self.waiting.take(), self.channels.as_ref()) else { return };
         let of = job.of.clone();
-        match tx.try_send(job) {
+        match channel.tx.try_send(job) {
             Ok(()) => self.in_flight.push_back((of, Instant::now())),
             Err(std::sync::mpsc::TrySendError::Full(job)) => self.waiting = Some(job),
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => self.fail(),
@@ -315,10 +423,10 @@ impl Worker {
 
     /// The results the worker sent since the last poll, oldest first.
     fn poll(&mut self) -> Vec<Found> {
-        let Some((_, rx)) = self.channels.as_ref() else { return Vec::new() };
+        let Some(channel) = self.channels.as_ref() else { return Vec::new() };
         let mut latest = Vec::new();
         loop {
-            match rx.try_recv() {
+            match channel.rx.try_recv() {
                 Ok(found) => {
                     self.in_flight.pop_front();
                     latest.push(found);
@@ -338,7 +446,7 @@ impl Worker {
     /// Waits for the worker's next result.
     #[cfg(test)]
     fn wait(&mut self) -> Option<Found> {
-        let found = self.channels.as_ref()?.1.recv().ok()?;
+        let found = self.channels.as_ref()?.rx.recv().ok()?;
         self.in_flight.pop_front();
         self.send_waiting();
         Some(found)
@@ -348,62 +456,84 @@ impl Worker {
 /// Whether checks run on the worker: not in tests (they can start one with [`start_worker`]) and
 /// not with `DESIGNCRAFT_SYNC_RENDER` set.
 #[cfg(not(target_arch = "wasm32"))]
-fn background() -> bool {
+pub(crate) fn background() -> bool {
     !cfg!(test) && std::env::var_os("DESIGNCRAFT_SYNC_RENDER").is_none()
 }
 
-/// Counts a worker thread as alive until it ends, however it ends.
+/// Counts a worker thread as alive until it ends, however it ends, and wakes the interface
+/// when a slot frees at the [`MAX_WORKERS`] cap.
 #[cfg(not(target_arch = "wasm32"))]
-struct Alive(Arc<std::sync::atomic::AtomicUsize>);
+struct Alive {
+    live: Arc<std::sync::atomic::AtomicUsize>,
+    ctx: egui::Context,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Alive {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        if self.live.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) >= MAX_WORKERS {
+            self.ctx.request_repaint();
+        }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(ctx: egui::Context, live: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Channels> {
+fn spawn(ctx: egui::Context, live: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Channel> {
     let (tx, jobs) = std::sync::mpsc::sync_channel::<Job>(1);
     let (done_tx, rx) = std::sync::mpsc::channel::<Found>();
-    live.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let alive = Alive(Arc::clone(live));
-    std::thread::Builder::new()
-        .name("designcraft-preflight".into())
-        .spawn(move || {
-            let _alive = alive;
-            let mut own = None;
-            // The linked files read and what they held, so a file is read once per new time.
-            let mut links = LinkListChecks::default();
-            loop {
-                let job = match jobs.recv_timeout(FORGET_AFTER) {
-                    Ok(job) => job,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        own = None;
-                        links = LinkListChecks::default();
-                        continue;
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                if done_tx.send(check(&mut own, &mut links, job)).is_err() {
-                    break;
-                }
-                ctx.request_repaint();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancelled = Arc::clone(&cancel);
+    live.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let alive = Alive { live: Arc::clone(live), ctx };
+    std::thread::Builder::new().name("designcraft-preflight".into()).spawn(move || run_worker(jobs, done_tx, cancelled, alive)).ok()?;
+    Some(Channel { tx, rx, cancel })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_worker(
+    jobs: std::sync::mpsc::Receiver<Job>,
+    done_tx: std::sync::mpsc::Sender<Found>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    alive: Alive,
+) {
+    let mut own = None;
+    // The linked files read and what they held, so a file is read once per new time.
+    let mut links = LinkListChecks::default();
+    loop {
+        let job = match jobs.recv_timeout(FORGET_AFTER) {
+            Ok(job) => job,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                own = None;
+                links = LinkListChecks::default();
+                continue;
             }
-        })
-        .ok()?;
-    Some((tx, rx))
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
+        if done_tx.send(check(&mut own, &mut links, job)).is_err() {
+            break;
+        }
+        alive.ctx.request_repaint();
+    }
 }
 
 /// Checks `job` with the worker's own compositions, `own`.
 #[cfg(not(target_arch = "wasm32"))]
 fn check(own: &mut Option<(u64, Cache)>, links: &mut LinkListChecks, job: Job) -> Found {
     let started = Instant::now();
-    let issues = check_document(&job.doc, reader(own, &job), job.of.path.as_deref().map(std::path::Path::new), MIN_PPI, links);
+    let issues = check_document_with(
+        &job.doc,
+        reader(own, &job),
+        job.of.path.as_deref().map(std::path::Path::new),
+        &job.of.rules.profile,
+        job.of.rules.scope,
+        links,
+    );
     // The checked state isn't kept alive by its check once the result is sent.
     drop(job.doc);
-    Found { of: job.of, issues: Arc::new(issues), took: started.elapsed(), asked_at: 0.0 }
+    Found { of: job.of, nth: job.nth, issues: Arc::new(issues), took: started.elapsed(), asked_at: 0.0 }
 }
 
 /// The cache a worker checks `job` with: a cache over the interface thread's cache, which the

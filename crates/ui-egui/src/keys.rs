@@ -235,7 +235,8 @@ pub fn keymap_for(platform: Platform, overrides: Overrides) -> Keymap {
 
 /// Every bindable command, in dispatch order: where two share keys the earlier one runs. UI
 /// commands come first (⌘N is the New Document dialog, not a bare `file.new`), then engine
-/// commands, panels and tools.
+/// commands, panels and tools, and last the plate commands of Separations Preview, so that a key a
+/// user gave another command before those had one still runs that command.
 pub fn catalog() -> &'static [CommandDef] {
     &built().0
 }
@@ -311,6 +312,7 @@ fn build_catalog() -> (Vec<CommandDef>, HashSet<&'static str>) {
             add(tool(t.id), t.label, t.shortcut.as_slice(), None, kind);
         }
     }
+    out.sort_by_key(|b| picks_plates(&b.command));
     for b in &mut out {
         // Shortcut sets file tools under Tools, which is no menu here.
         if matches!(b.kind, CommandKind::Tool { .. }) {
@@ -361,22 +363,46 @@ fn menu_paths() -> HashMap<String, Vec<Vec<String>>> {
     out
 }
 
-/// The binding a command shows: the first in its home scope, else its first.
-fn shown_binding(keymap: &Keymap, cmd: &CommandRef) -> Option<Binding> {
-    let bindings = keymap.bindings(cmd);
-    bindings.iter().find(|b| b.scope.is_none()).or_else(|| bindings.first()).cloned()
+/// Whether `cmd` is one of Separations Preview's plate commands, whose default keys give way to a key set for any
+/// other command.
+fn picks_plates(cmd: &CommandRef) -> bool {
+    cmd.id == "view.separationsAll" || cmd.id.starts_with(crate::separations::PLATE_COMMAND)
+}
+
+/// The bindings of a command that menus and lists may show. A plate command shows no key that another command holds in
+/// any scope: the macOS menu bar takes the keys its items show before the keymap sees them.
+pub(crate) fn shown_bindings(keymap: &Keymap, cmd: &CommandRef) -> Vec<Binding> {
+    let mut bindings = keymap.bindings(cmd);
+    if picks_plates(cmd) {
+        // The plate commands are the last of the catalog, so any other holder comes first.
+        bindings.retain(|b| b.trigger.chord().is_some_and(|chord| keymap.holders(&chord).first() == Some(cmd)));
+    }
+    bindings
+}
+
+/// The binding of `bindings` to name: the first in the command's home scope, else the first.
+fn named(bindings: &[Binding]) -> Option<&Binding> {
+    bindings.iter().find(|b| b.scope.is_none()).or_else(|| bindings.first())
+}
+
+/// The shortcut set for a command, also where another command holds the key and runs instead.
+pub(crate) fn assigned(keymap: &Keymap, cmd: &CommandRef) -> Option<String> {
+    named(&keymap.bindings(cmd)).map(|b| text_of(keymap, cmd, b))
+}
+
+fn text_of(keymap: &Keymap, cmd: &CommandRef, b: &Binding) -> String {
+    let home = keymap.bindable(cmd).map_or_else(Scope::app, |c| c.scope.clone());
+    b.text(&home)
 }
 
 /// The shortcut in effect for a command, as stored and sent ("Cmd+Alt+K", "Text: F7").
 pub fn shortcut(keymap: &Keymap, cmd: &CommandRef) -> Option<String> {
-    let b = shown_binding(keymap, cmd)?;
-    let home = keymap.bindable(cmd).map_or_else(Scope::app, |c| c.scope.clone());
-    Some(b.text(&home))
+    named(&shown_bindings(keymap, cmd)).map(|b| text_of(keymap, cmd, b))
 }
 
 /// The shortcut in effect for a command, for menus and lists (⌥⌘K on macOS, Ctrl+Alt+K elsewhere).
 pub fn shortcut_display(keymap: &Keymap, cmd: &CommandRef) -> Option<String> {
-    shown_binding(keymap, cmd).map(|b| b.trigger.display(keymap.platform()))
+    named(&shown_bindings(keymap, cmd)).map(|b| b.trigger.display(keymap.platform()))
 }
 
 /// A key press as shortcut text ("Cmd+Shift+K"); `None` for a key the keymap has no name for.
@@ -523,6 +549,26 @@ mod tests {
         let r = menus::run_ui(&mut app, "window.setShortcut", &json!({"id": "app.palette", "shortcut": sc, "steal": true})).unwrap();
         assert!(r.unwrap_err().ends_with("is reserved by the system"));
         assert_eq!(menus::shortcut_of(&app, "app.palette").as_deref(), Some("Cmd+Enter"));
+    }
+
+    /// A key set for a command, a panel or a tool before the plate commands took it by default still runs it.
+    #[test]
+    fn a_users_own_key_wins_over_a_plate_commands_default() {
+        let chord = "Cmd+Alt+Shift+1";
+        let engine = CommandRef::new("object.group");
+        assert!(catalog().iter().any(|b| b.command == engine));
+        let anywhere = [engine.clone(), panel("stroke"), tool("pen")].map(|command| (command, chord.to_string()));
+        for (command, binding) in anywhere.into_iter().chain([(engine, format!("Text: {chord}"))]) {
+            assert!(catalog().iter().any(|b| b.command == command), "{} is bindable", command.key());
+            let mut saved = Overrides::new();
+            saved.insert(command.key(), vec![binding]);
+            let km = keymap_for(Platform::Mac, saved);
+            let trigger = Binding::parse(chord).unwrap().trigger;
+            let first = km.catalog().iter().find(|b| km.bindings(&b.command).iter().any(|held| held.trigger == trigger));
+            assert_eq!(first.map(|b| b.command.key()), Some(command.key()));
+            assert_eq!(shortcut(&km, &CommandRef::new("view.separationsPlate1")), None, "the menu bar would take the key for Cyan");
+            assert_eq!(shortcut(&km, &CommandRef::new("view.separationsPlate2")).as_deref(), Some("Cmd+Alt+Shift+2"));
+        }
     }
 
     /// Every command of the catalog has an id of its own and no params: the framework's command catalog indexes by id alone,

@@ -1,3 +1,4 @@
+use designcraft_doc::{MAX_BASELINES, baseline_grid_lines};
 use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -827,6 +828,7 @@ fn display_option_change_drops_the_render_in_flight() {
         size: (10.0, 10.0),
         editing_parents: false,
         pasteboard_revision: 0,
+        left_out: 0,
         images: 0,
         images_pending: false,
         links: 0,
@@ -2393,6 +2395,9 @@ fn only_the_pane_with_the_keyboard_follows_the_caret() {
 
 #[test]
 fn right_clicking_a_ruler_sets_that_rulers_units() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     let mut h = harness(app);
@@ -2400,41 +2405,44 @@ fn right_clicking_a_ruler_sets_that_rulers_units() {
     assert_eq!(units(&h), (Unit::Picas, Unit::Picas));
     // Vertical ruler: the current unit is checked; picking one sets only the vertical units.
     right_click(&mut h, pos2(rect.min.x - RULER / 2.0, rect.center().y));
-    h.get_by_label("✓ Picas");
-    h.get_by_label("   Millimeters").click();
+    assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Picas").accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::MenuItemCheckBox, "Millimeters").click();
     h.run_steps(3);
     assert_eq!(units(&h), (Unit::Picas, Unit::Millimeters));
     // Horizontal ruler.
     right_click(&mut h, pos2(rect.center().x, rect.min.y - RULER / 2.0));
-    h.get_by_label("✓ Picas");
-    h.get_by_label("   Inches").click();
+    assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Picas").accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::MenuItemCheckBox, "Inches").click();
     h.run_steps(3);
     assert_eq!(units(&h), (Unit::Inches, Unit::Millimeters));
     // The corner where the rulers meet sets both, as InDesign's: nothing is checked while
     // they differ.
     let corner = rect.min - vec2(RULER / 2.0, RULER / 2.0);
     right_click(&mut h, corner);
-    assert!(h.query_by_label("✓ Inches").is_none() && h.query_by_label("✓ Millimeters").is_none());
-    let _ = h.get_by_label_contains("Hide Rulers");
-    let _ = h.get_by_label("   Lock Zero Point");
-    assert!(h.query_by_label("   Delete All Guides on Spread").is_none(), "only on the horizontal ruler");
-    h.get_by_label("   Points").click();
+    for unit in ["Inches", "Millimeters"] {
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, unit).accesskit_node().toggled(), Some(Toggled::False));
+    }
+    let _ = h.get_by_role_and_label(Role::MenuItem, "Hide Rulers");
+    let _ = h.get_by_role_and_label(Role::MenuItem, "Lock Zero Point");
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Delete All Guides on Spread").is_none(), "only on the horizontal ruler");
+    h.get_by_role_and_label(Role::MenuItemCheckBox, "Points").click();
     h.run_steps(3);
     assert_eq!(units(&h), (Unit::Points, Unit::Points));
     // InDesign's list: no Q or Ha.
     right_click(&mut h, corner);
-    h.get_by_label("✓ Points");
-    assert!(h.query_by_label("   Q").is_none() && h.query_by_label("   Ha").is_none());
-    let _ = h.get_by_label("   Inches Decimal");
+    assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Points").accesskit_node().toggled(), Some(Toggled::True));
+    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Q").is_none() && h.query_by_role_and_label(Role::MenuItemCheckBox, "H").is_none());
+    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Ha").is_none());
+    let _ = h.get_by_role_and_label(Role::MenuItemCheckBox, "Inches Decimal");
     // The horizontal ruler's menu also deletes the spread's guides; Hide Rulers hides them.
     right_click(&mut h, pos2(rect.center().x, rect.min.y - RULER / 2.0));
-    let _ = h.get_by_label("   Delete All Guides on Spread");
-    h.get_by_label_contains("Hide Rulers").click();
+    let _ = h.get_by_role_and_label(Role::MenuItem, "Delete All Guides on Spread");
+    h.get_by_role_and_label(Role::MenuItem, "Hide Rulers").click();
     h.run_steps(3);
     assert!(!h.state().ui.rulers);
     // The page opens no units menu.
     right_click(&mut h, rect.center());
-    assert!(h.query_by_label("   Points").is_none());
+    assert!(h.query_by_role_and_label(Role::MenuItemCheckBox, "Points").is_none());
 }
 
 /// The live-corner widget draws on a selected rectangle frame; clicking it draws the diamonds.
@@ -2542,6 +2550,8 @@ fn zero_point(h: &Harness<'_, DesignApp>) -> [f64; 2] {
 
 #[test]
 fn the_ruler_corner_drags_resets_and_locks_the_zero_point() {
+    use egui::accesskit::Role;
+
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"pages": 3})).unwrap();
     let mut h = fast_harness(app);
@@ -2580,14 +2590,14 @@ fn the_ruler_corner_drags_resets_and_locks_the_zero_point() {
     assert_eq!(zero_point(&h), [0.0, 0.0]);
     // Locked from the corner's context menu, the corner ignores drags and double-clicks.
     right_click(&mut h, corner);
-    h.get_by_label("   Lock Zero Point").click();
+    h.get_by_role_and_label(Role::MenuItem, "Lock Zero Point").click();
     h.run_steps(3);
     assert!(h.state().session.doc().unwrap().doc.settings.zero_point_locked);
     corner_drag(&mut h, corner, dest);
     assert_eq!(zero_point(&h), [0.0, 0.0]);
     // Unlocked again from the same menu.
     right_click(&mut h, corner);
-    h.get_by_label("   Unlock Zero Point").click();
+    h.get_by_role_and_label(Role::MenuItem, "Unlock Zero Point").click();
     h.run_steps(3);
     corner_drag(&mut h, corner, dest);
     assert_ne!(zero_point(&h), [0.0, 0.0]);
@@ -3348,7 +3358,7 @@ fn rulers_open_no_units_menu_without_a_document() {
     let mut h = harness(DesignApp::new(designcraft_engine::Session::new(), crate::Services::default()));
     let Some(rect) = h.state().canvas_rect else { return };
     right_click(&mut h, pos2(rect.center().x, rect.min.y - RULER / 2.0));
-    assert!(h.query_by_label("   Points").is_none());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::MenuItemCheckBox, "Points").is_none());
 }
 
 /// One frame of the whole app with `events`; returns what it asks of the system IME.
@@ -6592,4 +6602,34 @@ fn a_new_document_with_short_pages_opens_on_its_first_page() {
     let h = harness(app);
     assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)));
     assert_eq!(page_box(h.state()).unwrap().current, 0, "the page box shows the first page");
+}
+
+#[test]
+fn ruler_labels_keep_the_decimals_each_tick_needs() {
+    assert_eq!(fmt_tick(0.0), "0");
+    assert_eq!(fmt_tick(3.0), "3");
+    assert_eq!(fmt_tick(0.25), "0.25");
+    assert_eq!(fmt_tick(0.75), "0.75");
+    assert_eq!(fmt_tick(0.0625), "0.0625");
+    assert_eq!(fmt_tick(0.03125), "0.03125");
+    assert_eq!(fmt_tick(1.25), "1.25");
+    assert_eq!(fmt_tick(-0.000004), "0");
+}
+
+#[test]
+fn neighbouring_major_ticks_get_distinct_labels_matching_their_positions() {
+    for unit in [Unit::Inches, Unit::InchesDecimal, Unit::Millimeters] {
+        for zoom in [1.0, 4.5, 8.0, 17.9, 40.0] {
+            let (major, _) = unit.ruler_ticks(zoom);
+            let mut last = None;
+            for k in 0..6 {
+                let v = unit.from_pt(major * f64::from(k));
+                let label = fmt_tick(v);
+                let parsed: f64 = label.parse().unwrap();
+                assert!((parsed - v).abs() < 1e-5, "{unit:?} {zoom}: {label} vs {v}");
+                assert_ne!(last.as_deref(), Some(label.as_str()), "{unit:?} {zoom}: repeated {label}");
+                last = Some(label);
+            }
+        }
+    }
 }

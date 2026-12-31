@@ -419,8 +419,18 @@ fn swedish_singular(noun: &str) -> Option<&'static str> {
     }
 }
 
+/// The key of the singular of `noun`, a plural key, where the catalogs have one.
+fn singular(noun: &str) -> Option<&'static str> {
+    match noun {
+        "errors" => Some("error"),
+        "warnings" => Some("warning"),
+        _ => None,
+    }
+}
+
 /// Caption for a counted category, e.g. `count_label("ru", "pages", 5)` is "страниц: 5". Czech
-/// picks the plural form for the count (1, 2–4, other); Swedish the singular for one.
+/// picks the plural form for the count (1, 2–4, other); Swedish and Hebrew the singular for one.
+/// Every count of errors and warnings is worded here: "1 error", "2 errors".
 pub fn count_label(lang: &str, noun: &str, count: usize) -> String {
     if category_first(lang) {
         return format!("{}: {count}", tr(lang, noun));
@@ -449,7 +459,17 @@ pub fn count_label(lang: &str, noun: &str, count: usize) -> String {
             return format!("{count} {form}");
         }
     }
-    format!("{count} {}", tr(lang, noun))
+    let many = tr(lang, noun);
+    if count == 1
+        && let Some(key) = singular(noun)
+    {
+        let one = tr(lang, key);
+        // A language that has only the plural keeps it, rather than an English word.
+        if one != key || many == noun {
+            return format!("{count} {one}");
+        }
+    }
+    format!("{count} {many}")
 }
 
 /// Localize reserved built-in style names only; user-defined names are document data.

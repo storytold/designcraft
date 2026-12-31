@@ -75,16 +75,18 @@ pub const LOSSY_IDML_SAVE: &str = "saving as IDML would lose content";
 /// The longer side of the first-page picture saved in the file, in pixels.
 pub(super) const PREVIEW_PX: f64 = 320.0;
 
-/// [`to_bytes`] with a picture of the first page, which the start screen shows next to the file
-/// in its recent files. A page that can't be drawn just leaves the picture out.
+/// [`to_bytes`] with a picture of the first page (not of a hidden spread), which the start screen
+/// shows next to the file in its recent files. A page that can't be drawn just leaves the picture out.
 pub(super) fn to_bytes_with_preview(d: &Document, cache: &crate::Cache) -> Result<Vec<u8>> {
-    let preview = d.page_loc(0).and_then(|(si, pi)| {
+    let page = d.visible_pages(None).0.first().copied().unwrap_or(0);
+    let preview = d.page_loc(page).and_then(|(si, pi)| {
         let b = d.spreads.get(si)?.pages.get(pi)?.bounds();
         let side = b.width().max(b.height());
         (side.is_finite() && side > 0.0).then_some(PREVIEW_PX / side)
     });
-    let png =
-        preview.and_then(|scale| designcraft_render::Renderer::new().render_page(d, cache, 0, scale, false, &Default::default())).map(|r| r.to_png());
+    let png = preview
+        .and_then(|scale| designcraft_render::Renderer::new().render_page(d, cache, page, scale, false, &Default::default()))
+        .map(|r| r.to_png());
     let bytes = save_bytes(d, png.as_deref())?;
     // `file.open` and `file.revert` refuse a longer file, so don't write one the app can't read back.
     if bytes.len() as u64 > crate::io::MAX_FILE_BYTES {
@@ -97,10 +99,10 @@ pub(super) fn to_bytes_with_preview(d: &Document, cache: &crate::Cache) -> Resul
 /// DesignCraft's own format with its first-page picture (Preferences › File Handling › Save
 /// documents as). An IDML save that would lose content IDML can't hold (editorial notes,
 /// endnotes, hyphenation exceptions, broken cell style links, the document's colour profiles, stored output
-/// settings, settings of inks without a swatch, removed words, Compose Using) is refused unless `allow_loss`: the
+/// settings, settings of inks without a swatch, removed words, Compose Using, embedded presets, the trap presets assigned to pages) is refused unless `allow_loss`: the
 /// save marks the document saved and drops its recovery copy, so the loss would be silent and for good. Also → the warnings an IDML export
 /// gives (images written as links past the embedded-image limit, Bounding Box crops of PDFs that
-/// can't be read, and hyphenation exceptions and broken cell style links that are not written).
+/// can't be read, and hyphenation exceptions, embedded presets and trap preset assignments and broken cell style links that are not written).
 pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss: bool) -> Result<(Vec<u8>, Vec<String>)> {
     match crate::SaveFormat::of_path(path) {
         crate::SaveFormat::Idml => {
@@ -113,6 +115,8 @@ pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss
                     (lost.output_settings, "kind(s) of stored output settings"),
                     (lost.ink_settings, "ink setting(s) of inks without a swatch"),
                     (lost.removed_words, "removed word(s)"),
+                    (lost.presets, "embedded preset(s)"),
+                    (lost.trap_assignments, "page(s) with a trap preset assigned"),
                 ];
                 let mut kinds: Vec<String> = counted.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
                 if lost.color_profiles {
@@ -156,7 +160,8 @@ pub fn from_bytes(b: &[u8]) -> Result<Document> {
 pub(super) fn load_bytes(b: &[u8]) -> Result<(Document, Vec<String>)> {
     let (mut d, renamed) = designcraft_format::load_with_renamed_cells(b).map_err(|e| EngineError::Other(e.to_string()))?;
     crate::cmd::links::keep_unedited(&mut d, &renamed);
-    let warnings = d.fix_parent_bases();
+    let mut warnings = d.fix_parent_bases();
+    warnings.extend(d.show_spreads_if_all_hidden());
     Ok((d, warnings))
 }
 

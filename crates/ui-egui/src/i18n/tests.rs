@@ -338,6 +338,14 @@ fn hebrew_counts_of_one_use_the_singular() {
     assert_eq!(count_label("he", "a new noun", 1), "1 a new noun");
 }
 
+#[test]
+fn one_error_and_one_warning_are_singular() {
+    assert_eq!(["errors", "warnings"].map(|noun| count_label("en", noun, 1)), ["1 error", "1 warning"]);
+    assert_eq!(["errors", "warnings"].map(|noun| count_label("en", noun, 0)), ["0 errors", "0 warnings"]);
+    assert_eq!(count_label("fr", "errors", 1), "1 erreur");
+    assert_ne!(count_label("fr", "warnings", 1), "1 warning", "a language without a singular row stays in its own words");
+}
+
 /// Built-in style and workspace names follow the interface language; names people give their
 /// own styles and workspaces are document data and stay as typed.
 #[test]
@@ -512,13 +520,13 @@ fn interface_strings() -> HashSet<&'static str> {
         // Adjust Layout dialog labels (translations live in storytold/craft-i18n).
         "Bleed out of range",
         "Font size limits must satisfy {lowest} <= min <= max <= {highest} pt",
-        "Include locked objects and guides",
-        "Limit scaled text sizes",
+        "Adjust Locked Content",
+        "Set Font Size Limits",
         "Margins out of range",
         "Max:",
         "Page size out of range (1 pt to 216 in)",
         "Scale margins with the page size",
-        "Scale text with the page size",
+        "Adjust Font Size",
         "The document the dialog opened on is no longer the active one",
         // Status-bar messages.
         "Alternate layout",

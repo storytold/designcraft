@@ -511,18 +511,18 @@ fn overlaps(xf: Affine, row: Rect, target: Rect) -> bool {
 
 /// The text of a table's lines on document spreads that no exported page shows: the page is left
 /// out of the export, or the line is off the pages or cut off by a frame around its own.
-/// `bleeds`: each exported spread's sheets.
+/// `areas`: what each exported spread's sheets show (the bleed, or the slug area when included).
 fn unexported(
     doc: &Document,
     cache: &designcraft_compose::Cache,
     story: designcraft_doc::StoryId,
     placed: &PlacedFrames,
-    bleeds: &HashMap<usize, Vec<Rect>>,
+    areas: &HashMap<usize, Vec<Rect>>,
 ) -> Spans {
     let mut out = Vec::new();
     for &si in placed.by_spread.keys() {
         let sheet = sheet_lines(doc, cache, story, si, Some(placed), true);
-        let bleeds = bleeds.get(&si).map_or(&[][..], Vec::as_slice);
+        let areas = areas.get(&si).map_or(&[][..], Vec::as_slice);
         for &(f, l) in &sheet.lines {
             let Some(frame) = sheet.frames.get(f) else { continue };
             let Some(line) = frame.composed.frames.get(frame.index).and_then(|ft| ft.lines.get(l)) else { continue };
@@ -536,7 +536,7 @@ fn unexported(
             } else {
                 (frame.transform, Rect::new(line.x0, line.baseline - line.ascent, line.x1, line.baseline + line.descent).abs())
             };
-            let seen = bleeds.iter().any(|bleed| overlaps(xf, row, clip.map_or(*bleed, |c| c.intersect(*bleed))));
+            let seen = areas.iter().any(|area| overlaps(xf, row, clip.map_or(*area, |c| c.intersect(*area))));
             // A stroke cut to outside the letters may show nothing of a row the clip crosses.
             let cut_through = !frame.on_path
                 && clip.is_some_and(|c| {
@@ -765,14 +765,14 @@ pub(crate) fn toc_links(ex: &crate::export::Exporter, sheets: &[Sheet], index: &
     let toc_stories: HashSet<_> = doc.tocs.iter().map(|toc| toc.story).collect();
     let frame_pages = std::cell::OnceCell::new();
     let mut clips = heading::AncestorClips::default();
-    let mut bleeds: HashMap<usize, Vec<Rect>> = HashMap::new();
+    let mut areas: HashMap<usize, Vec<Rect>> = HashMap::new();
     for sheet in sheets {
-        bleeds.entry(sheet.spread).or_default().push(sheet.bleed);
+        areas.entry(sheet.spread).or_default().push(sheet.shown());
     }
     doc.tocs
         .iter()
         .map(|toc| {
-            links_for_toc(doc, ex.cache, toc, &toc_stories, &bleeds, &mut clips, || {
+            links_for_toc(doc, ex.cache, toc, &toc_stories, &areas, &mut clips, || {
                 frame_pages.get_or_init(|| heading::Headings::new(ex, sheets, index))
             })
         })
@@ -784,7 +784,7 @@ fn links_for_toc<'a>(
     cache: &designcraft_compose::Cache,
     toc: &designcraft_doc::Toc,
     toc_stories: &HashSet<designcraft_doc::StoryId>,
-    bleeds: &HashMap<usize, Vec<Rect>>,
+    areas: &HashMap<usize, Vec<Rect>>,
     clips: &mut heading::AncestorClips<'a>,
     headings: impl Fn() -> &'a heading::Headings<'a>,
 ) -> TocLinks {
@@ -854,7 +854,7 @@ fn links_for_toc<'a>(
         })
         .collect();
     let placed = PlacedFrames::new(doc, cache, toc.story, &sources);
-    let unexported = unexported(doc, cache, toc.story, &placed, bleeds);
+    let unexported = unexported(doc, cache, toc.story, &placed, areas);
     // What the PDF draws of the table's text: not what is track-deleted or hidden by its conditions.
     let shown_text = doc.visible_spans(story);
     let title = story.toc_title_range(&toc.title);
@@ -950,7 +950,7 @@ pub(crate) fn annotations(
             HyperlinkSource::Item { .. } => None,
         };
         for r in rects {
-            let r = r.intersect(sh.bleed);
+            let r = r.intersect(sh.shown());
             if r.width() <= 0.0 || r.height() <= 0.0 {
                 continue;
             }
@@ -990,7 +990,7 @@ pub(crate) fn annotations(
         let Some(b) = it.button.as_ref().filter(|_| !buttons_as_fields && it.form_field.is_none()) else { continue };
         let reported = reported.get_or_insert_with(|| crate::forms::actions::reported(doc));
         let Some((action, page)) = crate::forms::actions::link_action(doc, sheets, idx, it.id, b, reported) else { continue };
-        let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.bleed);
+        let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.shown());
         let rect = krilla::geom::Rect::from_ltrb(
             (r.x0 - sh.media.x0) as f32,
             (r.y0 - sh.media.y0) as f32,
@@ -1013,7 +1013,7 @@ pub(crate) fn annotations(
                 let Some(i) = index.page_index(x.target).and_then(|p| pages.sheet_of_page(p)) else { continue };
                 let src = HyperlinkSource::Text { story: st.id, start: pos, end: pos + designcraft_doc::XREF_MARK.len_utf8() };
                 for r in source_rects(doc, cache, &src, sh.spread, &mut text, false) {
-                    let r = r.intersect(sh.bleed);
+                    let r = r.intersect(sh.shown());
                     let rect = krilla::geom::Rect::from_ltrb(
                         (r.x0 - sh.media.x0) as f32,
                         (r.y0 - sh.media.y0) as f32,

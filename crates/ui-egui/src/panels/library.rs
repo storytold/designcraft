@@ -223,17 +223,66 @@ pub(crate) fn update_book(app: &mut DesignApp, command: &str) {
         return;
     }
     // Without consent: should a chapter be outside after all, the engine refuses and says so.
-    match app.run(command, json!({})) {
-        Ok(_) => book_updated(app, command),
-        Err(e) => app.status_error("Book", e),
-    }
+    let _ = run_update(app, command, json!({}));
 }
 
-/// What the status line says after `command` updated the book.
-pub(crate) fn book_updated(app: &mut DesignApp, command: &str) {
-    if command == "book.refreshToc" {
-        app.status(crate::i18n::tr(&app.ui.language, "Book Table of Contents refreshed.").to_string());
+/// Runs the book update `command`, its outcome in the status line and its warnings in their own window.
+pub(crate) fn run_update(app: &mut DesignApp, command: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let done = app.run(command, params);
+    match &done {
+        Ok(_) if command == "book.refreshToc" => {
+            app.status(crate::i18n::tr(&app.ui.language, "Book Table of Contents refreshed.").to_string());
+        }
+        Ok(result) if command == "book.syncStyles" => {
+            let file = app.session.book.as_ref().map(|b| b.path.clone()).unwrap_or_default();
+            let name = std::path::Path::new(&file).file_name().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
+            app.show_warnings("Synchronize Book", &name, result);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let why = window_error(&app.ui.language, e);
+            app.status_error("Book", why);
+        }
     }
+    done
+}
+
+/// The engine error `e` as the window shows it. The refusals over a book file that another session changed, that is
+/// missing or that can't be checked name commands and parameters for automation; here they name the panel's own buttons.
+pub(crate) fn window_error(language: &str, e: &str) -> String {
+    use designcraft_engine::cmd::book::{BOOK_MISSING, CANNOT_CHECK, NOT_UPDATED, changed_on_disk};
+    if e.contains(BOOK_MISSING) {
+        return crate::i18n::tr(
+            language,
+            "The book file is missing, so no document was updated. In the Book panel, choose Save Book, or Save Book As… if that fails. Then update again.",
+        )
+        .to_string();
+    }
+    if !changed_on_disk(e) {
+        let reason = e.split_once(CANNOT_CHECK.0).and_then(|(_, rest)| rest.strip_suffix(CANNOT_CHECK.1));
+        return reason.map_or_else(
+            || e.to_string(),
+            |reason| {
+                crate::i18n::tr(
+                    language,
+                    "No document was updated, because the book file can't be checked for changes {reason}. In the Book panel, choose Save Book As… and save the book in another file. Then update again.",
+                )
+                .replace("{reason}", reason.trim())
+            },
+        );
+    }
+    if e.contains(NOT_UPDATED) {
+        return crate::i18n::tr(
+            language,
+            "The book file changed on disk since it was opened, so no document was updated. In the Book panel, choose Save Book and then Replace, or open the book again. Then update again.",
+        )
+        .to_string();
+    }
+    crate::i18n::tr(
+        language,
+        "The book file changed on disk since it was opened. In the Book panel, choose Save Book and then Replace, or open the book again.",
+    )
+    .to_string()
 }
 
 /// Whether `book.refreshToc` is enabled, and why not. Its check resolves every chapter on disk,
@@ -295,6 +344,8 @@ enum BookAction {
     Paginate,
     Sync,
     Export,
+    Preflight,
+    CancelPreflight,
     RefreshToc,
     StyleSource(usize),
     /// The list changed the selection to these documents; `by_key` announces it.
@@ -331,8 +382,9 @@ impl craft_behavior::DisplayOrder<usize> for BookRows {
 }
 impl craft_behavior::ItemSource<usize> for BookRows {}
 
-/// A row's range and status: `5–12 · Open, unsaved`, and the same for a screen reader: `pages 5–12, Open, unsaved`.
-fn book_row_caption(lang: &str, d: &serde_json::Value) -> (String, String) {
+/// A row's range, preflight result (`mark`) and status: `5–12 · × 2 errors · Open, unsaved`, and the same for a screen
+/// reader: `pages 5–12, 2 errors, Open, unsaved`. A narrow panel cuts the caption at its end, so the result comes early.
+fn book_row_caption(lang: &str, d: &serde_json::Value, mark: Option<&crate::book_preflight::Mark>) -> (String, String) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let status = d["status"].as_str().unwrap_or("available");
     let available = status == "available";
@@ -356,9 +408,16 @@ fn book_row_caption(lang: &str, d: &serde_json::Value) -> (String, String) {
     if available && d["numberingCurrent"].as_bool() == Some(false) {
         words.push(tr("Needs numbering update"));
     }
-    let caption = std::iter::once(range.clone()).chain(words.iter().cloned()).collect::<Vec<_>>().join(" · ");
-    let spoken = std::iter::once(tr("pages {range}").replace("{range}", &range)).chain(words).collect::<Vec<_>>().join(", ");
-    (caption, spoken)
+    let (mut shown, mut spoken) = (words.clone(), words);
+    if let Some(mark) = mark {
+        // Of a document that can't be read, the status is the reason why nothing is known.
+        let at = if available { 0 } else { shown.len() };
+        shown.insert(at, mark.shown());
+        spoken.insert(at, mark.spoken().to_owned());
+    }
+    shown.insert(0, range.clone());
+    spoken.insert(0, tr("pages {range}").replace("{range}", &range));
+    (shown.join(" · "), spoken.join(", "))
 }
 
 /// The Book panel: New, Open, Save, Save As and Close, the document list, and the book-wide actions.
@@ -367,7 +426,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     use craft_ui_widgets::contract::{
         Bind, CollectionEvent, DragScope, LeadSource, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
     };
-    use craft_ui_widgets::display::{Divider, Shade, Text};
+    use craft_ui_widgets::display::{Divider, Elide, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::{List, ListRow, RowEvent, TrailingFace};
     use craft_ui_widgets::primitives::IconSpec;
@@ -399,6 +458,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     engine_selection.sort_unstable();
     engine_selection.dedup();
     let modified = info.as_ref().is_some_and(|i| i["modified"].as_bool() == Some(true));
+    let preflight = crate::book_preflight::progress(app);
     let app_ref: &DesignApp = app;
     Stack::new().id_salt("book").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("book_open_buttons").wrap(true).show(ui, |ui, _| {
@@ -451,6 +511,8 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 .show(ui);
         }
         let paths: Vec<String> = documents.iter().map(|d| d["path"].as_str().unwrap_or_default().to_string()).collect();
+        // A book that was never preflighted has no marks.
+        let marked = preflight.running || documents.iter().any(|d| !d["preflight"].is_null());
         let rows = BookRows(paths.iter().map(|p| book_stem(p)).collect());
         // The engine owns the selection; the list's lead and anchor are kept here between frames.
         let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
@@ -483,13 +545,19 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 let Some(d) = documents.get(i) else { return ListRow::spacer() };
                 let path = &paths[i];
                 // Open takes the file resolved against the book's folder: a `./` name is the book's, not the working folder's.
-                let file = d["file"].as_str().unwrap_or(path).to_string();
-                let (caption, spoken) = book_row_caption(&lang, d);
+                let file = d["file"].as_str().unwrap_or(path);
+                let mark = marked.then(|| crate::book_preflight::mark(&lang, d));
+                let (caption, spoken) = book_row_caption(&lang, d, mark.as_ref());
+                let mut tip = format!("{file}\n{caption}");
+                tip.extend(mark.and_then(|mark| mark.why).map(|why| format!("\n{why}")));
+                // Cut with an ellipsis where the row lacks room, unlike a plain trailing text. It covers the row there, so it
+                // has the row's tooltip.
+                let caption = Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).elide(Elide::End).tooltip(tip.clone());
                 let name = rows.0[i].clone();
                 ListRow::new(name.clone())
                     .accessible_name(format!("{name}: {path} ({}), {spoken}", i + 1))
-                    .tooltip(file)
-                    .trailing(caption)
+                    .tooltip(tip)
+                    .trailing_field(caption, |_| {})
                     .trailing_part(SOURCE_PART, TrailingFace::toggle(IconSpec::disc(), i == source), book_row_name(&lang, "Style source", path, i))
                     .trailing_part(REMOVE_PART, TrailingFace::Icon(IconSpec::svg(crate::icons::id("trash"))), book_row_name(&lang, "Remove", path, i))
                     .state(icx.row.clone())
@@ -562,10 +630,18 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             if book_button(app_ref, ui, "book_sync", &tr("Synchronize")) {
                 acts.push(BookAction::Sync);
             }
+            // One button, so the focus stays on it when the check starts and ends.
+            let label = tr(if preflight.running { "Cancel Preflight" } else { "Preflight Book…" });
+            if book_action(app_ref, ui, "book_preflight", &label, !preflight.stopping && (preflight.running || !documents.is_empty())) {
+                acts.push(if preflight.running { BookAction::CancelPreflight } else { BookAction::Preflight });
+            }
             if book_button(app_ref, ui, "book_export", &tr("Export PDF…")) {
                 acts.push(BookAction::Export);
             }
         });
+        if let Some(line) = &preflight.line {
+            Text::new(line.clone()).role(TypeRole::Caption).sizing(Sizing::FillWidth).show(ui);
+        }
     });
     for act in acts {
         match act {
@@ -595,7 +671,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 report(app, "Book", asked);
             }
             BookAction::Save => {
-                let _ = save_book(app, false, None);
+                let _ = save_book(app, None, None);
             }
             BookAction::SaveAs => {
                 let book = app.session.book.as_ref().map(|b| b.path.clone());
@@ -611,7 +687,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                             Ok(result)
                         }
                         // The book's own file, changed by another session: Save Book asks before replacing it.
-                        Err(e) if e.contains("changed on disk") => save_book(app, false, None),
+                        Err(e) if e.contains(designcraft_engine::cmd::book::CHANGED_ON_DISK) => save_book(app, None, None),
                         Err(e) => report_err(app, "Book", e),
                     }
                 });
@@ -640,6 +716,12 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             BookAction::Export => {
                 crate::dialogs::open_book_pdf_export(app);
             }
+            BookAction::Preflight => {
+                if let Err(e) = app.run("app.preflightBook", json!({})) {
+                    app.status_error("Book", e);
+                }
+            }
+            BookAction::CancelPreflight => crate::book_preflight::cancel(app),
             BookAction::RefreshToc => update_book(app, "book.refreshToc"),
             BookAction::Move { from, to } => {
                 if from == to {
@@ -678,13 +760,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 Ok(_) => {}
                 Err(e) => app.status_error("Book", e),
             },
-            BookAction::OpenDocuments(documents) => {
-                for index in documents {
-                    if let Err(e) = app.run("book.openDocument", json!({"index": index})) {
-                        app.status_error("Book", e);
-                    }
-                }
-            }
+            BookAction::OpenDocuments(documents) => crate::book_preflight::open_documents(app, &documents),
             BookAction::Remove(i) => {
                 if app.run("book.remove", json!({"index": i})).is_ok() {
                     follow_marks(&ctx, |k| removed_index(k, &[i]));
@@ -725,9 +801,10 @@ fn is_interchange(path: &str) -> bool {
 /// What runs once Save Book has written the book.
 type AfterSave = Box<dyn FnOnce(&mut DesignApp) -> Result<serde_json::Value, String>>;
 
-/// Book › Save Book, then `after`. A manifest another session changed on disk is replaced only after the user agrees.
-fn save_book(app: &mut DesignApp, overwrite: bool, after: Option<AfterSave>) -> Result<serde_json::Value, String> {
-    let params = if overwrite { json!({"overwrite": true}) } else { json!({}) };
+/// Book › Save Book, then `after`. A manifest another session changed on disk is replaced only after the user agrees;
+/// `agreed` is the digest of the version they agreed to replace, and another one is asked about again.
+fn save_book(app: &mut DesignApp, agreed: Option<String>, after: Option<AfterSave>) -> Result<serde_json::Value, String> {
+    let params = agreed.map_or_else(|| json!({}), |digest| json!({"overwrite": true, "replaces": digest}));
     match app.run("book.save", params) {
         Ok(result) => {
             book_saved(app, &result);
@@ -736,7 +813,15 @@ fn save_book(app: &mut DesignApp, overwrite: bool, after: Option<AfterSave>) -> 
                 None => Ok(result),
             }
         }
-        Err(e) if !overwrite && e.contains("changed on disk") => {
+        Err(e) if designcraft_engine::cmd::book::changed_on_disk(&e) => {
+            // Taken before the question shows, so the answer never covers a version saved while it is open.
+            let asked_about = match app.session.book.as_ref().map(designcraft_engine::cmd::book::manifest_digest) {
+                Some(Ok(Some(digest))) => digest,
+                // Deleted since the refusal: nothing is left to ask about, and a plain save writes it again.
+                Some(Ok(None)) => return save_book(app, None, after),
+                Some(Err(e)) => return report_err(app, "Book", e),
+                None => return Ok(serde_json::Value::Null),
+            };
             let lang = app.ui.language.clone();
             let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
             let book = app.session.book.as_ref().map(|b| b.path.clone());
@@ -751,7 +836,7 @@ fn save_book(app: &mut DesignApp, overwrite: bool, after: Option<AfterSave>) -> 
                     if app.session.book.as_ref().map(|b| b.path.clone()) != book {
                         return Ok(serde_json::Value::Null);
                     }
-                    save_book(app, true, after)
+                    save_book(app, Some(asked_about), after)
                 },
             );
             report(app, "Book", asked);
@@ -794,7 +879,7 @@ pub(crate) fn with_saved_book(
             if !save && book_mark(app) != held {
                 return with_saved_book(app, &asked, then);
             }
-            if save { save_book(app, false, Some(Box::new(move |app: &mut DesignApp| then(app, false)))) } else { then(app, true) }
+            if save { save_book(app, None, Some(Box::new(move |app: &mut DesignApp| then(app, false)))) } else { then(app, true) }
         },
     )
 }
@@ -2970,6 +3055,130 @@ mod book_update_tests {
         }
         let e = crate::dialogs::confirm(&mut app).unwrap_err();
         assert!(e.contains("not a book update"), "{e}");
+    }
+
+    /// The book file as another session saves it, a different version for each `n`.
+    fn saved_elsewhere(n: usize) -> Vec<u8> {
+        serde_json::to_vec(&json!({"documents": [], "savedBy": n})).unwrap()
+    }
+
+    /// Replace covers the version of the book file it was asked about. A version saved while the question is open is
+    /// asked about in turn, and what waits for the save runs once, after the last answer, or not at all.
+    #[test]
+    fn replace_the_book_file_covers_only_the_version_asked_about() {
+        use craft_dialogs::{Answer, MessageResult};
+        use std::{cell::RefCell, rc::Rc};
+        #[derive(Clone, Copy, Debug)]
+        enum Meanwhile {
+            Nothing,
+            Saved,
+            Deleted,
+            /// The version this session read is back.
+            Restored,
+        }
+        use Meanwhile::{Deleted, Nothing, Restored, Saved};
+        // What happens while each question is open, and whether the last one is answered Replace.
+        for (questions, replace) in [
+            (vec![Nothing], true),
+            (vec![Nothing], false),
+            (vec![Saved, Nothing], true),
+            (vec![Saved, Nothing], false),
+            (vec![Saved, Saved, Nothing], true),
+            (vec![Deleted], true),
+            (vec![Saved, Deleted], true),
+            (vec![Restored], true),
+        ] {
+            let case = format!("{questions:?}, replace: {replace}");
+            let root = tempfile::tempdir().unwrap();
+            let (mut app, _, _) = book_with_a_chapter_elsewhere(root.path());
+            let book = root.path().join("book").join("Guide.dcbook");
+            let known = std::fs::read(&book).unwrap();
+            app.run("book.syncOptions", json!({"swatches": false})).unwrap();
+            std::fs::write(&book, saved_elsewhere(0)).unwrap();
+
+            let asked_about = Rc::new(RefCell::new(Vec::new()));
+            let (seen, file, all) = (asked_about.clone(), book.clone(), questions.clone());
+            app.answer_dialogs(move |_| {
+                let n = seen.borrow().len();
+                seen.borrow_mut().push(std::fs::read(&file).unwrap());
+                match all.get(n) {
+                    Some(Saved) => std::fs::write(&file, saved_elsewhere(n + 1)).unwrap(),
+                    Some(Deleted) => std::fs::remove_file(&file).unwrap(),
+                    Some(Restored) => std::fs::write(&file, &known).unwrap(),
+                    Some(Nothing) | None => {}
+                }
+                let last = n + 1 >= all.len();
+                Answer::Message(if last && !replace { MessageResult::Cancel } else { MessageResult::Yes })
+            });
+            let ran = Rc::new(RefCell::new(0));
+            let runs = ran.clone();
+            let after: AfterSave = Box::new(move |app| {
+                *runs.borrow_mut() += 1;
+                close_book(app, false)
+            });
+            save_book(&mut app, None, Some(after)).unwrap();
+            app.settle_dialogs();
+
+            let expected: Vec<_> = (0..questions.len()).map(saved_elsewhere).collect();
+            assert!(*asked_about.borrow() == expected, "{case}: each version was asked about once");
+            assert_eq!(*ran.borrow(), usize::from(replace), "{case}: what waits for the save");
+            assert_eq!(app.session.book.is_none(), replace, "{case}: Close Book ran after the save only");
+            let on_disk = std::fs::read(&book).unwrap();
+            if replace {
+                let saved: serde_json::Value = serde_json::from_slice(&on_disk).unwrap();
+                assert_eq!(saved["syncOptions"]["swatches"], false, "{case}: this session's book was saved");
+            } else {
+                assert!(on_disk == *expected.last().unwrap(), "{case}: Cancel keeps the file");
+                assert!(app.session.book.as_ref().unwrap().modified, "{case}: the change is still unsaved");
+            }
+        }
+    }
+
+    /// The panel's updates refuse on a book file another session saved, in words for a person, and work again after
+    /// Save Book and Replace. Update Anyway in the dialog about chapters elsewhere shows the refusal too.
+    #[test]
+    fn a_refused_book_update_names_the_buttons_that_help() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, beside, mine) = book_with_a_chapter_elsewhere(root.path());
+        let book = root.path().join("book").join("Guide.dcbook");
+        let chapters = || (std::fs::read(&beside).unwrap(), std::fs::read(&mine).unwrap());
+        let before = chapters();
+        let explains = |app: &DesignApp, case: &str| {
+            let status = &app.ui.status;
+            assert!(status.contains("no document was updated") && status.contains("Save Book") && status.contains("Replace"), "{case}: {status}");
+            assert!(!status.contains("book.") && !status.contains("overwrite"), "{case}: {status}");
+        };
+        std::fs::write(&book, saved_elsewhere(0)).unwrap();
+        for command in ["book.paginate", "book.syncStyles"] {
+            update_book(&mut app, command);
+            crate::dialogs::confirm(&mut app).unwrap_err();
+            explains(&app, command);
+            assert!(chapters() == before, "{command}: nothing is written");
+        }
+        // With no chapter elsewhere the update runs without the dialog.
+        app.run("book.remove", json!({"index": 1})).unwrap();
+        for command in ["book.paginate", "book.syncStyles"] {
+            app.ui.status.clear();
+            update_book(&mut app, command);
+            assert!(app.ui.dialog.is_none(), "{command}");
+            explains(&app, command);
+        }
+
+        // A book file that can't be compared: another button helps, and the reason is kept.
+        std::fs::remove_file(&book).unwrap();
+        std::fs::create_dir(&book).unwrap();
+        update_book(&mut app, "book.paginate");
+        let status = &app.ui.status;
+        assert!(status.contains("Save Book As…") && status.contains("not a regular file") && !status.contains("book."), "{status}");
+        std::fs::remove_dir(&book).unwrap();
+        std::fs::write(&book, saved_elsewhere(0)).unwrap();
+
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(None));
+        save_book(&mut app, None, None).unwrap();
+        app.settle_dialogs();
+        app.ui.status.clear();
+        update_book(&mut app, "book.paginate");
+        assert_eq!(app.ui.status, "", "the update runs once this session's book is saved");
     }
 
     /// A book whose chapters are all beside it updates at once, without a question.

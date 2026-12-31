@@ -1,8 +1,15 @@
 use super::common::{tf, to_path};
 use super::images::ImageContentCache;
-use super::metadata::file_info_metadata;
-use super::pipeline::print_color;
+use super::metadata::{export_time, file_info_metadata};
+use super::pipeline::{destination_warning, marks_extent, outset, print_color};
+use super::sheets::draw_clipped;
 use super::*;
+
+mod plan;
+pub use plan::{
+    BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, MAX_BOOKLET_PARTS,
+    plan_booklet,
+};
 
 /// One PDF from several (a book's documents), every page carried over as vectors; each part
 /// comes with its pages' sizes (points).
@@ -57,72 +64,45 @@ fn merge_pdfs_inner(parts: &[(Vec<u8>, Vec<(f32, f32)>)], title: Option<&str>) -
     if has_optional_content { crate::optional_content::register(&bytes) } else { Ok(bytes) }
 }
 
-/// File › Print Booklet: how pages pair up on printer spreads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BookletKind {
-    /// Folded and stapled: pages padded to a multiple of 4, outer pages together.
-    #[default]
-    SaddleStitch,
-    /// Two pages side by side in reading order.
-    TwoUpConsecutive,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct BookletOptions {
-    pub kind: BookletKind,
-    /// Gap between the two pages of a printer spread (points).
-    pub space_between: f64,
-    pub title: Option<String>,
-    /// Sheet size (points, orientation applied). `None`: each sheet is the printer spread's size.
-    /// A spread larger than the sheet is scaled down to fit; each spread is centred on its sheet.
-    pub paper: Option<(f64, f64)>,
-}
-
-/// The printer spreads for `n` pages: (left, right) absolute page indices, `None` = blank.
-pub fn booklet_pairs(n: usize, kind: BookletKind) -> Vec<(Option<usize>, Option<usize>)> {
-    let page = |i: usize| (i < n).then_some(i);
-    match kind {
-        BookletKind::TwoUpConsecutive => (0..n.div_ceil(2)).map(|k| (page(2 * k), page(2 * k + 1))).collect(),
-        BookletKind::SaddleStitch => {
-            let m = n.div_ceil(4).max(1) * 4;
-            (0..m / 2).map(|i| if i % 2 == 0 { (page(m - 1 - i), page(i)) } else { (page(i), page(m - 1 - i)) }).collect()
-        }
-    }
-}
-
-/// The sheet size for a printer spread of `spread` points, and where the spread goes on it:
-/// scaled down to fit `paper` when larger (never up) and centred.
-fn sheet_placement(spread: (f64, f64), paper: Option<(f64, f64)>) -> ((f64, f64), Affine) {
-    let Some((w, h)) = paper.filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0) else {
-        return (spread, Affine::IDENTITY);
-    };
-    let k = (w / spread.0).min(h / spread.1).min(1.0);
-    let at = Affine::translate(((w - spread.0 * k) / 2.0, (h - spread.1 * k) / 2.0));
-    ((w, h), at * Affine::scale(k))
-}
-
-/// An imposed PDF: two document pages per sheet, in booklet order.
+/// Plans the booklet `opts` asks for ([`plan_booklet`]) and writes it; a plan that can't be written
+/// is refused with its reason. The report's warnings hold the plan's conflicts too.
 pub fn export_booklet(doc: &Document, cache: &Cache, opts: &BookletOptions) -> Result<ExportReport> {
-    write::guard(|| export_booklet_inner(doc, cache, opts))
+    let plan = plan_booklet(doc, cache, opts)?;
+    let mut report = write_booklet(doc, cache, opts, &plan)?;
+    report.warnings.extend(plan.conflicts.into_iter().map(|c| c.message));
+    Ok(report)
 }
 
-fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) -> Result<ExportReport> {
-    let n = doc.page_count();
-    if n == 0 {
+/// The imposed PDF of `plan`, which [`plan_booklet`] made of `doc` and `opts`: a page per printer
+/// spread, in the order the plan lists them (a caller may drop or reorder them).
+pub fn write_booklet(doc: &Document, cache: &Cache, opts: &BookletOptions, plan: &BookletPlan) -> Result<ExportReport> {
+    let scoped = opts.pdf.scope.document(doc);
+    write::guard(|| write_booklet_inner(&scoped, cache, opts, plan))
+}
+
+fn write_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions, plan: &BookletPlan) -> Result<ExportReport> {
+    if let Some(refusal) = plan.refusal() {
+        return Err(if refusal.code == ConflictCode::NoPages { PdfError::NoPages } else { PdfError::Unsupported(refusal.message.clone()) });
+    }
+    if plan.spreads.is_empty() {
         return Err(PdfError::NoPages);
     }
-    let pdf_opts = PdfOptions { title: opts.title.clone(), ..PdfOptions::default() };
+    // Only what [`BookletOptions::pdf`] says is read: the walk would otherwise tag or embed media.
+    let pdf_opts = &PdfOptions { standard: Standard::None, spreads: false, tagged: false, media: false, ..opts.pdf.clone() };
     let mut warnings = Vec::new();
     let cms = designcraft_color::cms::for_document(&doc.color_profiles);
-    let (base, cmyk_icc) = if print_color(doc, &pdf_opts) {
-        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(&cms, false)?;
-        warnings.extend(warning);
+    let srgb = crate::srgb_destination(&pdf_opts.output);
+    let to_cmyk = if srgb { None } else { crate::color_out::CmykConverter::with_source(&pdf_opts.output, cms.clone())? };
+    let (base, cmyk_icc) = if print_color(doc, pdf_opts) {
+        let blending = to_cmyk.as_ref().map_or(&*cms, |conv| conv.destination());
+        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(blending, false)?;
+        warnings.extend(destination_warning(warning, to_cmyk.as_deref()));
         (settings, Some(icc))
     } else {
         (krilla::SerializeSettings::default(), None)
     };
-    let settings = krilla::SerializeSettings { compress_content_streams: true, ..base };
-    let metadata = file_info_metadata(doc, opts.title.as_deref(), None);
+    let settings = krilla::SerializeSettings { compress_content_streams: pdf_opts.compress, ..base };
+    let metadata = file_info_metadata(doc, pdf_opts.title.as_deref(), None);
     let mut writer = Writer::new(settings, metadata);
     let pdf = writer.document_mut();
     let mut ex = Exporter {
@@ -131,7 +111,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         doc,
         cache,
         composed: HashMap::new(),
-        opts: &pdf_opts,
+        opts: pdf_opts,
         // A booklet gets no form fields, so a field frame's text is the only thing showing it.
         field_items: Default::default(),
         clip: Rect::ZERO,
@@ -156,9 +136,10 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         svgs: HashMap::new(),
         fonts: HashMap::new(),
         reverse_cmaps: HashMap::new(),
-        rgb_only: false,
-        srgb: false,
-        to_cmyk: None,
+        used_fonts: HashMap::new(),
+        rgb_only: crate::rgb_output(pdf_opts),
+        srgb,
+        to_cmyk,
         x1a_process: None,
         cms: cms.clone(),
         tags: Vec::new(),
@@ -170,47 +151,69 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         text_area: None,
         para_tags: HashMap::new(),
     };
-    let pairs = booklet_pairs(n, opts.kind);
-    // Each page is drawn in its own area of its spread.
-    let page_area = |si: usize, pi: usize| {
-        let p = &doc.spreads[si].pages[pi];
-        Rect::new(p.x, 0.0, p.x + p.width, p.height)
-    };
-    let views: Vec<(usize, Rect)> =
-        pairs.iter().flat_map(|(l, r)| [l, r]).filter_map(|abs| abs.and_then(|a| doc.page_loc(a))).map(|(si, pi)| (si, page_area(si, pi))).collect();
+    let locate = |cell: Option<usize>| cell.and_then(|abs| doc.page_loc(abs));
+    // Each page with the area of its document spread it draws, by printer spread and cell.
+    type Drawn = (usize, (usize, usize), Rect);
+    let drawn: Vec<Vec<Drawn>> = plan
+        .spreads
+        .iter()
+        .map(|spread| {
+            let pages = spread.cells.iter().enumerate().filter_map(|(cell, page)| Some((cell, locate(*page)?)));
+            pages.filter_map(|(cell, at)| Some((cell, at, plan::cell_area(doc, opts, plan.parts.get(spread.part)?, spread, cell, at)?))).collect()
+        })
+        .collect();
+    let views: Vec<(usize, Rect)> = drawn.iter().flatten().map(|(_, (si, _), area)| (*si, *area)).collect();
     ex.placed_widths = ex.placed_widths_on(&views);
-    // Sheet size from the largest page.
-    let (mut pw, mut ph) = (0.0f64, 0.0f64);
-    for i in 0..n {
-        if let Some((si, pi)) = doc.page_loc(i) {
-            let p = &doc.spreads[si].pages[pi];
-            pw = pw.max(p.width);
-            ph = ph.max(p.height);
+    let title = pdf_opts.title.clone().unwrap_or_else(|| doc.title.clone());
+    let created = pdf_opts.created.or_else(export_time);
+    for (spread, pages) in plan.spreads.iter().zip(&drawn) {
+        let part = plan.parts.get(spread.part).ok_or(PdfError::NoPages)?;
+        let size = Size::from_wh(part.sheet_size.0 as f32, part.sheet_size.1 as f32).ok_or(PdfError::NoPages)?;
+        let trim = Rect::new(0.0, 0.0, part.trim.0, part.trim.1);
+        let mut settings = PageSettings::new(size);
+        // Without marks and bleed the sheet's own box says all there is to say.
+        if pdf_opts.marks.any() || part.bleed.iter().any(|side| *side > 0.0) {
+            let paper = Rect::new(0.0, 0.0, part.sheet_size.0, part.sheet_size.1);
+            let on_paper = |r: Rect| {
+                let r = part.placement.matrix().transform_rect_bbox(r).intersect(paper);
+                krilla::geom::Rect::from_ltrb(r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32)
+            };
+            settings = settings.with_trim_box(on_paper(trim)).with_bleed_box(on_paper(outset(trim, part.bleed)));
         }
-    }
-    let gap = opts.space_between.max(0.0);
-    let spread = (2.0 * pw + gap, ph);
-    let (sheet, placement) = sheet_placement(spread, opts.paper);
-    let size = Size::from_wh(sheet.0 as f32, sheet.1 as f32).ok_or(PdfError::NoPages)?;
-    for (left, right) in &pairs {
-        let mut page = pdf.start_page_with(PageSettings::new(size));
+        let mut page = pdf.start_page_with(settings);
         let mut s = page.surface();
         #[cfg(all(test, not(target_arch = "wasm32")))]
         unwind_tests::inject(&mut s);
-        s.push_transform(&tf(placement));
-        for (slot, abs) in [(0.0, left), (pw + gap, right)] {
-            let Some((si, pi)) = abs.and_then(|a| doc.page_loc(a)) else { continue };
-            let p = &doc.spreads[si].pages[pi];
-            let r = page_area(si, pi);
-            // Pages narrower than the slot sit against the fold.
-            let dx = if slot == 0.0 { pw - p.width } else { 0.0 };
-            s.push_transform(&tf(Affine::translate((slot + dx - p.x, (ph - p.height) / 2.0))));
-            ex.clip = r;
-            if let Some(clip) = to_path(&r.to_path(0.1)) {
-                s.push_clip_path(&clip, &FillRule::NonZero);
-                ex.spread(&mut s, si);
-                s.pop();
-            }
+        s.push_transform(&tf(part.placement.matrix()));
+        // Paper wider than the spread and its margins would show what the margins cut off.
+        let margins = if part.clipped { to_path(&outset(trim, part.margins).to_path(0.1)) } else { None };
+        if let Some(clip) = &margins {
+            s.push_clip_path(clip, &FillRule::NonZero);
+        }
+        for (cell, (si, pi), area) in pages {
+            let Some(p) = doc.spreads.get(*si).and_then(|sp| sp.pages.get(*pi)) else { continue };
+            let x = part.cell_x(*cell, spread.shifts.get(*cell).copied().unwrap_or(0.0));
+            ex.clip = *area;
+            draw_clipped(&mut s, Affine::translate((x - p.x, 0.0)), *area, |s| {
+                ex.spread(s, *si);
+                ex.guides(s, *si, *pi, part.placement.scale);
+            });
+        }
+        if pdf_opts.marks.any() {
+            let names: Vec<String> = spread.cells.iter().flatten().map(|abs| doc.page_name(*abs)).collect();
+            let sheet = Sheet {
+                spread: pages.first().map_or(0, |(_, (si, _), _)| *si),
+                pages: spread.cells.iter().flatten().copied().collect(),
+                trim,
+                bleed: outset(trim, part.bleed),
+                slug: None,
+                marks: marks_extent(&pdf_opts.marks, trim, part.bleed),
+                media: outset(trim, part.margins),
+                label: names.join("–"),
+            };
+            ex.marks(&mut s, &sheet, &title, created);
+        }
+        if margins.is_some() {
             s.pop();
         }
         s.pop();
@@ -228,5 +231,5 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
     let mut warnings = ex.warnings;
     bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), &cms, Standard::None, &mut warnings)?;
     warnings.dedup();
-    Ok(ExportReport { bytes, pages: pairs.len(), warnings })
+    Ok(ExportReport { bytes, pages: plan.spreads.len(), warnings, of_settings: Vec::new(), subset_fallbacks: Vec::new() })
 }

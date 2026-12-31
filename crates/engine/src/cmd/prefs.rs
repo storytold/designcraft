@@ -68,7 +68,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Preferences",
             [],
             None,
-            "{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text and Spreadsheet Files), relinkPreservesDimensions? (a relinked graphic keeps its box; off: its scale), relinkFolder?: original|recent|document (where relink pickers start), findMissingLinks?: auto|ask|off (on open), checkLinksOnOpen?, recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents), clipboardPaste?: formatted|textOnly (content from other applications pastes with its formatting or as plain text), documentDefaults?: {baselineGrid?, grid?, pasteboard?, marginColor?, columnColor?, bleedColor?, slugColor?, advancedType?, overprintBlack?, glyphFallback?} (what new documents start with, in document.preferences form; objects merge one level deep; null restores the factory value)} → all application preferences",
+            "{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text and Spreadsheet Files), relinkPreservesDimensions? (a relinked graphic keeps its box; off: its scale), relinkFolder?: original|recent|document (where relink pickers start), findMissingLinks?: auto|ask|off (on open), checkLinksOnOpen?, recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents), clipboardPaste?: formatted|textOnly (content from other applications pastes with its formatting or as plain text), documentDefaults?: {baselineGrid?, grid?, pasteboard?, marginColor?, columnColor?, bleedColor?, slugColor?, advancedType?, overprintBlack?, glyphFallback?} (what new documents start with, in document.preferences form; objects merge one level deep; null restores the factory value), preflight?: {embedWorking?, onOpen?, layers?, includeNonPrinting?, pasteboard?, enableForAll?, rowLimit?, checkBeforeOutput?} (as in preflight.options)} → all application preferences",
             super::always,
             |s, p| {
                 // The enum preferences get a message naming their values, not serde's.
@@ -79,12 +79,18 @@ pub fn specs() -> Vec<CommandSpec> {
                 if !one_of("findMissingLinks", &["auto", "ask", "off"]) {
                     return Err(bad("prefs.set", "findMissingLinks must be auto, ask or off"));
                 }
+                if let Some(given) = p.get("preflight") {
+                    super::preflight::row_limit_param("prefs.set", given)?;
+                }
                 // `documentDefaults` is absent from the serialized prefs while empty, and its
                 // `null`s remove keys, so `merge` doesn't take it.
                 let mut p = p.clone();
                 let given = p.as_object_mut().and_then(|o| o.remove("documentDefaults"));
                 let cur = serde_json::to_value(&s.prefs).map_err(|e| bad("prefs.set", e.to_string()))?;
                 let new = merge("prefs.set", cur, &p, None)?;
+                if let Some(v) = new.get("preflight") {
+                    <super::preflight::PreflightPrefs as serde::Deserialize>::deserialize(v).map_err(|e| bad("prefs.set", format!("preflight: {e}")))?;
+                }
                 let mut prefs: crate::Prefs = serde_json::from_value(new).map_err(|e| bad("prefs.set", e.to_string()))?;
                 prefs.default_units.check().map_err(|e| bad("prefs.set", e))?;
                 if let Some(given) = given {
@@ -140,7 +146,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 let settings = serde_json::from_value(new.clone()).map_err(|e| bad("document.preferences", e.to_string()))?;
                 if p.as_object().is_some_and(|o| !o.is_empty()) {
                     s.edit(|d, _| {
+                        // The output settings are none of the preferences: the live ones stay, with what isn't written.
+                        let output = std::mem::take(&mut d.settings.output);
                         d.settings = settings;
+                        d.settings.output = output;
                         Ok(Value::Null)
                     })?;
                 }

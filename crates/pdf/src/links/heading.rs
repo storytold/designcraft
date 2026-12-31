@@ -121,7 +121,7 @@ impl<'a> Headings<'a> {
         for (i, page) in doc.spreads[si].pages.iter().enumerate() {
             let abs = place.first + i;
             let trim = page.bounds();
-            let clip = self.index.sheet_of_page(abs).map_or(trim, |s| self.sheets[s].bleed);
+            let clip = self.index.sheet_of_page(abs).map_or(trim, |s| self.sheets[s].shown());
             let Some(area) = clips.visible_area(doc, loc, abs, trim, clip) else { return Ink::Unknown };
             if area.area() > 0. {
                 views.push((abs, area));

@@ -66,6 +66,13 @@ fn table_of_contents_lines_link_to_their_headings() {
 }
 
 #[test]
+fn table_lines_in_the_slug_area_link_only_when_the_slug_is_exported() {
+    let mut s = session_with(json!({"styles": ["Heading"], "page": 1, "rect": [50, 800, 400, 900]}));
+    assert_eq!(destinations(&mut s, json!({"slug": [0, 150, 0, 0]})), [1, 2]);
+    assert_eq!(destinations(&mut s, json!({})), Vec::<usize>::new());
+}
+
+#[test]
 fn print_export_has_no_table_of_contents_links() {
     let mut s = session();
     let params = json!({"standard": "pdfx4", "tagged": true});

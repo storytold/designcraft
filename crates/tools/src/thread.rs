@@ -30,7 +30,7 @@ const CLICK_FRAME_HEIGHT: f64 = 72.0;
 pub fn port_center(doc: &Document, layout: &CanvasLayout, id: ItemId, out: bool, zoom: f64) -> Option<Point> {
     let it = doc.item(id)?;
     let loc = doc.find(id)?;
-    let m = layout.xf(loc.spread) * doc.parent_xf(&loc) * it.xf;
+    let m = layout.slot(loc.spread)?.xf * doc.parent_xf(&loc) * it.xf;
     let r = it.inner_bounds();
     let (corner, toward) = if out { (Point::new(r.x1, r.y1), Point::new(r.x1, r.y0)) } else { (Point::new(r.x0, r.y0), Point::new(r.x0, r.y1)) };
     let c = m * corner;

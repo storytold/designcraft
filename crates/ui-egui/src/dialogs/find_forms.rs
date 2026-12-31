@@ -23,6 +23,7 @@ use craft_ui_widgets::primitives::IconSpec;
 use craft_ui_widgets::runtime::overlay::Backdrop;
 use craft_ui_widgets::style::{SurfaceKind, TypeRole};
 use craft_ui_widgets::text::TextField;
+use designcraft_doc::ItemId;
 use egui::Ui;
 use serde_json::{Map, Value, json};
 
@@ -156,7 +157,11 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         }
         if Button::new(tr("Find All")).id_salt("find_all_objects").show(ui).clicked() {
             status = Some(match app.run("find.objects", criteria.clone()) {
-                Ok(r) => format!("{} found", r["ids"].as_array().map_or(0, Vec::len)),
+                Ok(r) => {
+                    let ids: Vec<ItemId> = r["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(ItemId).collect();
+                    let template = if crate::canvas::hidden::any_unseen(app, &ids) { SOME_UNSEEN } else { "{count} found" };
+                    template.replace("{count}", &ids.len().to_string())
+                }
                 Err(e) => e,
             });
         }
@@ -174,8 +179,11 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
 }
 
 /// Find/Change's messages with a count, as they are stored (in English, the count filled in).
-const FIND_CHANGE_COUNTS: [&str; 6] =
-    ["{count} match(es)", "{count} replacement(s) made", "{count} found", "{count} changed", TABLES_SKIPPED, RETURNS_KEPT];
+const FIND_CHANGE_COUNTS: [&str; 7] =
+    ["{count} match(es)", "{count} replacement(s) made", "{count} found", SOME_UNSEEN, "{count} changed", TABLES_SKIPPED, RETURNS_KEPT];
+
+/// What Find All says when it left objects unselected because no view shows them.
+const SOME_UNSEEN: &str = "{count} found; those on hidden spreads are not selected";
 
 /// What Change says about matches it left alone because of a table: the table itself, and a return that gives a table
 /// its paragraph or a place where a copied table would part a table from its caption.
@@ -1061,13 +1069,13 @@ mod tests {
         let english = "Choose at least one layout.";
         let mut app = kit::app(1, false);
         app.ui.language = "de".into();
-        app.ui.dialog = Some(Dialog::new("print", json!({"range": "layouts", "layouts": []})));
+        app.ui.dialog = Some(crate::dialogs::print_dialog::draft(&mut app, json!({"range": "layouts", "layouts": []})));
         assert!(crate::dialogs::confirm(&mut app).is_err(), "OK is refused");
         let german = crate::i18n::tr("de", english);
         let mut h = kit::harness(app);
         kit::steps(&mut h, 2);
         assert_eq!(kit::draft(&h).s("status"), english, "the status stays English");
-        assert!(h.query_by_label(german).is_some(), "the status line is German");
+        assert!(h.query_all_by_label_contains(german).next().is_some(), "the status line is German");
     }
 
     /// Find/Change keeps its count messages in English and shows them in the interface language.

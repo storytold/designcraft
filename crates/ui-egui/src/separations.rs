@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use designcraft_doc::SpreadRef;
-use designcraft_engine::separations::{MAX_DPI, MIN_DPI, Print, Sheet};
+use designcraft_engine::separations::{MAX_DPI, MIN_DPI, Overlay, Print, Sheet};
 use designcraft_geom::Point;
 use designcraft_tools::CanvasLayout;
 use egui::{Color32, pos2};
@@ -25,13 +25,82 @@ use crate::canvas::Xf;
 /// [`Sheet::ink`] reads them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Separations {
-    /// The ink shown alone as film; `None` shows every ink as printed.
+    /// The ink shown alone; `None` shows every ink as printed.
     pub plate: Option<String>,
     /// Ink Limit: areas whose total ink is over this percentage show in red over gray.
     pub ink_limit: Option<f32>,
+    /// Rich Black: areas with Black from this percentage and colour under it show in blue over
+    /// gray. Never set together with `ink_limit`.
+    pub rich_black: Option<f32>,
     /// The inks hidden while no single plate is picked. Kept across spreads; a spread that
     /// doesn't print one ignores it.
     pub hidden: Vec<String>,
+    /// Show Traps: the plates as they are after trapping. Off until chosen, and with the preview;
+    /// always off while [`designcraft_engine::trapping::AVAILABLE`] is false.
+    pub traps: bool,
+}
+
+/// Why Show Traps can't be turned on, while that is so.
+pub(crate) const NO_TRAPS: &str = "Trapping isn't built into this version yet";
+
+/// The percentages Ink Limit and Rich Black start from when they are chosen: the last ones used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kept {
+    pub ink_limit: f32,
+    pub rich_black: f32,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Kept { ink_limit: 300.0, rich_black: 95.0 }
+    }
+}
+
+/// The panel's View selector: one choice for the preview and View › Overprint Preview together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Off,
+    Separations,
+    InkLimit,
+    RichBlack,
+    /// View › Overprint Preview with no plates shown.
+    Overprint,
+}
+
+impl View {
+    pub const ALL: [View; 5] = [View::Off, View::Separations, View::InkLimit, View::RichBlack, View::Overprint];
+
+    /// The name `view.separations` takes and reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Off => "off",
+            View::Separations => "separations",
+            View::InkLimit => "inkLimit",
+            View::RichBlack => "richBlack",
+            View::Overprint => "overprint",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            View::Off => "Off",
+            View::Separations => "Separations",
+            View::InkLimit => "Ink Limit",
+            View::RichBlack => "Rich Black",
+            View::Overprint => "Overprint Preview",
+        }
+    }
+
+    /// The choice in effect. Plates on screen win over Overprint Preview, which may be on under them.
+    pub fn of(ui: &crate::UiState) -> View {
+        match &ui.separations {
+            Some(sep) if sep.ink_limit.is_some() => View::InkLimit,
+            Some(sep) if sep.rich_black.is_some() => View::RichBlack,
+            Some(_) => View::Separations,
+            None if ui.overprint_preview => View::Overprint,
+            None => View::Off,
+        }
+    }
 }
 
 /// The name a view stores for plate name `s` when no sheet prints it: its PDF name
@@ -52,6 +121,15 @@ pub(crate) fn stored_name_on(sheet: Option<&Sheet>, s: &str) -> String {
 }
 
 impl Separations {
+    /// What the view marks over the plates.
+    pub fn overlay(&self) -> Overlay {
+        match (self.ink_limit, self.rich_black) {
+            (Some(limit), _) => Overlay::InkLimit(limit),
+            (None, Some(start)) => Overlay::RichBlack(start),
+            (None, None) => Overlay::None,
+        }
+    }
+
     /// Whether ink `name` is shown: as `sheet` shows it when that sheet prints it, else, by its
     /// [`stored_name`], the picked plate alone or every ink not hidden.
     pub fn shows(&self, name: &str, sheet: Option<&Sheet>) -> bool {
@@ -73,17 +151,23 @@ impl Separations {
         sheet.inks().into_iter().zip(shown).filter(|(_, on)| *on).map(|((name, _), _)| name).collect()
     }
 
+    /// The hidden list that shows on `sheet` just what this view shows there, with no plate picked:
+    /// its plates not shown, and the hidden inks it doesn't print.
+    pub fn hidden_on(&self, sheet: &Sheet) -> Vec<String> {
+        let off_sheet = self.hidden.iter().filter(|h| sheet.named(h).is_none()).cloned();
+        let shown = sheet.shown(self.plate.as_deref(), &self.hidden);
+        off_sheet.chain(sheet.inks().into_iter().zip(shown).filter(|(_, on)| !on).map(|((name, _), _)| name)).collect()
+    }
+
     /// Hides or shows ink `name` on `sheet`, the current spread's plates; `name` reads as
     /// [`Sheet::ink`] reads it. With a plate picked, the toggle starts from what the sheet
     /// showed: the picked plate alone when the sheet prints it, so toggling the picked plate
     /// itself hides every plate, else every plate. Hidden inks the sheet doesn't print stay hidden
     /// for the spreads that do. Either way the pick ends. Hiding every plate leaves none shown.
     pub fn toggle(&mut self, name: &str, sheet: &Sheet) {
-        if let Some(p) = self.plate.take() {
-            self.hidden.retain(|h| sheet.named(h).is_none());
-            if let Some(picked) = sheet.named(&p) {
-                self.hidden.extend(sheet.inks().into_iter().map(|(n, _)| n).filter(|n| sheet.named(n) != Some(picked)));
-            }
+        if self.plate.is_some() {
+            self.hidden = self.hidden_on(sheet);
+            self.plate = None;
         }
         // The sheet's own name for the ink, so another spread's hidden spot `cyan` isn't taken for process Cyan.
         let target = stored_name_on(Some(sheet), name);
@@ -123,8 +207,10 @@ pub struct Key {
 struct Entry {
     key: Key,
     sheet: Result<Arc<Sheet>, String>,
-    /// The texture of the current view of `sheet`.
-    texture: Option<(Separations, egui::TextureHandle)>,
+    /// The texture of the current view of `sheet`, single plates in black or not.
+    texture: Option<(Separations, bool, egui::TextureHandle)>,
+    /// How many areas an overlay marks on `sheet`, counted when the panel first asks.
+    areas: Option<(Overlay, usize)>,
     /// The frame it was last drawn in.
     used: u64,
 }
@@ -183,6 +269,17 @@ fn separate(job: Job) -> Done {
     Done { key: job.key, sheet, ms: crate::now_ms() - t0 }
 }
 
+/// A spot plate's command that waits for its spread's sheet, which says whether there is such a plate.
+/// Until then it changes nothing, not even whether the preview is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Asked {
+    /// The document and the spread it was given on.
+    uid: u64,
+    spread: usize,
+    /// The number after [`PLATE_COMMAND`].
+    pub(crate) number: usize,
+}
+
 /// The canvas's separated sheets.
 #[derive(Default)]
 pub struct Preview {
@@ -204,6 +301,10 @@ pub struct Preview {
     pub last_ms: f64,
     /// The pixels per point the canvas last drew at (0 before it drew).
     ppp: f64,
+    /// The drag across the panel's eyes, from the press on one to its release.
+    pub(crate) eye_drag: Option<crate::panels::separations::EyeDrag>,
+    /// A spot plate's command given while its spread wasn't separated: see [`Asked`].
+    pub(crate) asked: Option<Asked>,
 }
 
 impl Preview {
@@ -211,8 +312,8 @@ impl Preview {
         self.pending.retain(|k| *k != key);
         let frame = self.frame;
         match self.entries.iter_mut().find(|e| e.key.spread == key.spread) {
-            Some(e) => *e = Entry { key, sheet, texture: None, used: frame },
-            None => self.entries.push(Entry { key, sheet, texture: None, used: frame }),
+            Some(e) => *e = Entry { key, sheet, texture: None, areas: None, used: frame },
+            None => self.entries.push(Entry { key, sheet, texture: None, areas: None, used: frame }),
         }
         let limit = self.visible.clamp(MAX_SHEETS, MAX_VISIBLE);
         if self.entries.len() > limit {
@@ -278,10 +379,29 @@ impl Preview {
         self.insert(done.key, done.sheet.map(Arc::new));
     }
 
+    /// The sheet separated for `key` at any resolution, if there is one.
+    fn ready(&mut self, key: &Key) -> Option<Result<Arc<Sheet>, String>> {
+        self.poll();
+        let same = |k: &Key| k.uid == key.uid && k.revision == key.revision && k.spread == key.spread && k.print == key.print && k.cms == key.cms;
+        self.entries.iter().find(|e| same(&e.key)).map(|e| e.sheet.clone())
+    }
+
     /// The newest sheet of spread `si` (it may be of an earlier revision while the current one
     /// is being separated).
     pub fn sheet(&self, si: usize) -> Option<&Result<Arc<Sheet>, String>> {
         self.entries.iter().find(|e| e.key.spread == si).map(|e| &e.sheet)
+    }
+
+    /// How many areas `overlay` marks on spread `si`'s sheet, at most
+    /// [`craft_prepress::MAX_REGIONS`]; `None` without a sheet or with nothing to mark.
+    pub fn areas(&mut self, si: usize, overlay: Overlay) -> Option<usize> {
+        let entry = self.entries.iter_mut().find(|e| e.key.spread == si)?;
+        if let Some((_, count)) = entry.areas.filter(|(counted, _)| *counted == overlay) {
+            return Some(count);
+        }
+        let count = overlay.marked(&entry.sheet.as_ref().ok()?.plates)?.regions().len();
+        entry.areas = Some((overlay, count));
+        Some(count)
     }
 }
 
@@ -292,12 +412,7 @@ pub fn print_settings(app: &DesignApp) -> Print {
     Print {
         standard: designcraft_engine::separations::Standard::parse(&s.standard).unwrap_or_default(),
         compress_images: s.compress_images,
-        flatten: match flatten {
-            "high" => Some(300.0),
-            "medium" => Some(150.0),
-            "low" => Some(72.0),
-            _ => None,
-        },
+        flatten: designcraft_engine::flattener::builtin(flatten).map(|(_, settings)| settings),
     }
 }
 
@@ -318,9 +433,8 @@ fn key(app: &DesignApp, si: usize, dpi: f32) -> Option<(Key, Job)> {
     Some((key.clone(), Job { key, doc: st.doc.clone(), cache: app.session.cache.clone() }))
 }
 
-/// The sheet of the spread nearest the view center, separated now if the canvas hasn't yet
-/// (for commands and automation, which want an answer).
-pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
+/// What the current spread (the targeted page's, else the one nearest the view center) is separated from now.
+fn current_job(app: &DesignApp) -> Result<(Key, Job), String> {
     let st = app.session.active().ok_or("no document")?;
     let layout = st.canvas_layout();
     let slot = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).map(|s| s.spread);
@@ -331,15 +445,16 @@ pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
     };
     let ppp = if app.canvas.separations.ppp > 0.0 { app.canvas.separations.ppp } else { 1.0 };
     let dpi = app.view().map_or(72.0, |v| dpi_for(v.zoom, ppp));
-    let (key, job) = key(app, si, dpi).ok_or("no document")?;
+    key(app, si, dpi).ok_or_else(|| "no document".into())
+}
+
+/// The sheet of the current spread, separated now if the canvas hasn't yet
+/// (for commands and automation, which want an answer).
+pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
+    let (key, job) = current_job(app)?;
     let preview = &mut app.canvas.separations;
-    preview.poll();
-    if let Some(e) = preview
-        .entries
-        .iter()
-        .find(|e| e.key.uid == key.uid && e.key.revision == key.revision && e.key.spread == si && e.key.print == key.print && e.key.cms == key.cms)
-    {
-        return e.sheet.clone();
+    if let Some(sheet) = preview.ready(&key) {
+        return sheet;
     }
     let done = separate(job);
     preview.last_ms = done.ms;
@@ -348,12 +463,85 @@ pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
     sheet
 }
 
-/// The sheet of the spread nearest the view center if the active document has one separated
+/// Whether [`current_sheet`] would have to separate the spread first.
+pub(crate) fn must_separate(app: &mut DesignApp) -> bool {
+    current_job(app).is_ok_and(|(key, _)| app.canvas.separations.ready(&key).is_none())
+}
+
+/// Keeps spot plate command `number` until the current spread is separated ([`run_asked`]).
+pub(crate) fn ask(app: &mut DesignApp, number: usize) {
+    app.canvas.separations.asked = current_job(app).ok().map(|(key, _)| Asked { uid: key.uid, spread: key.spread, number });
+    // The canvas separates it, also while the preview is off.
+    if let Some(ctx) = &app.egui_ctx {
+        ctx.request_repaint();
+    }
+}
+
+/// Runs the spot plate's command that waited for its spread's sheet, or asks for that sheet. The
+/// command ends with a notice once its spread isn't the current one or isn't among
+/// `visible`, the spreads the canvas separates; so it never picks a plate later. Another document
+/// drops it.
+fn run_asked(app: &mut DesignApp, ctx: &egui::Context, visible: &[usize]) {
+    let Some(asked) = app.canvas.separations.asked else { return };
+    let current = current_job(app).ok();
+    if let Some((key, job)) = current
+        && key.uid == asked.uid
+        && key.spread == asked.spread
+        && visible.contains(&key.spread)
+    {
+        if app.canvas.separations.ready(&key).is_some() {
+            app.canvas.separations.asked = None;
+            if let Err(e) = app.run(&format!("{PLATE_COMMAND}{}", asked.number), serde_json::json!({})) {
+                app.status_error("Separations Preview", e);
+            }
+            return;
+        }
+        app.canvas.separations.request(ctx, job);
+        // Separated on the UI thread (the web build) it is there already: the next frame runs the command.
+        if app.canvas.separations.ready(&key).is_some() {
+            ctx.request_repaint();
+        }
+        return;
+    }
+    app.canvas.separations.asked = None;
+    if app.session.active().is_some_and(|st| st.uid == asked.uid) {
+        let nth = asked.number.saturating_sub(craft_prepress::Process::ALL.len()).to_string();
+        let notice = crate::i18n::tr(&app.ui.language, "Spot plate {number} is not shown: its spread is not separated now").replace("{number}", &nth);
+        app.status_announced(notice);
+    }
+}
+
+/// The sheet of the current spread if the active document has one separated
 /// already (possibly of an earlier revision, as the panel shows it), without separating.
 pub fn cached_sheet(app: &DesignApp) -> Option<Arc<Sheet>> {
     let uid = app.session.active()?.uid;
     let Some(SpreadRef::Doc(si)) = crate::canvas::current_spread(app) else { return None };
     app.canvas.separations.entries.iter().find(|e| e.key.uid == uid && e.key.spread == si)?.sheet.as_ref().ok().cloned()
+}
+
+/// The commands that show one plate: this and a number, 1 to 4 for the process inks in plate order,
+/// then the spread's spot inks in plate order.
+pub(crate) const PLATE_COMMAND: &str = "view.separationsPlate";
+
+/// The spot ink plate command `number` (5 for the first) shows on `sheet`.
+pub(crate) fn spot_plate(sheet: &Sheet, number: usize) -> Option<String> {
+    let nth = number.checked_sub(craft_prepress::Process::ALL.len() + 1)?;
+    sheet.inks().into_iter().filter(|(_, spot)| *spot).nth(nth).map(|(name, _)| name)
+}
+
+/// Whether plate command `id` names what the preview shows: every plate, or the plate picked.
+pub(crate) fn plate_command_checked(app: &DesignApp, id: &str) -> bool {
+    let Some(view) = &app.ui.separations else { return false };
+    let sheet = cached_sheet(app);
+    let Some(number) = id.strip_prefix(PLATE_COMMAND).and_then(|n| n.parse::<usize>().ok()) else {
+        let hides = sheet.map_or(!view.hidden.is_empty(), |sheet| sheet.shown(None, &view.hidden).contains(&false));
+        return view.plate.is_none() && !hides;
+    };
+    let ink = match number.checked_sub(1).and_then(|i| craft_prepress::Process::ALL.get(i).copied()) {
+        Some(ink) => Some(ink.name().to_owned()),
+        None => sheet.and_then(|sheet| spot_plate(&sheet, number)),
+    };
+    ink.is_some() && view.plate == ink
 }
 
 /// The preview's state for `ui.inspect`: the view, and each kept sheet's plates (`null` when the
@@ -376,9 +564,13 @@ pub fn inspect(app: &DesignApp) -> serde_json::Value {
         .collect();
     let current = cached_sheet(app);
     serde_json::json!({
+        "view": View::of(&app.ui).name(),
         "plate": view.plate.as_deref().unwrap_or("all"),
         "inkLimit": view.ink_limit,
+        "richBlack": view.rich_black,
+        "singlePlatesInBlack": app.ui.separations_single_black,
         "hidden": view.hidden,
+        "traps": view.traps,
         "shown": current.as_ref().map(|sheet| view.shown(sheet)),
         "pending": preview.pending.len(),
         "lastMs": preview.last_ms,
@@ -388,11 +580,12 @@ pub fn inspect(app: &DesignApp) -> serde_json::Value {
 
 /// Draws the preview over each visible spread of the canvas.
 pub fn paint(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, xf: &Xf, layout: &CanvasLayout, screen: egui::Rect) {
-    let Some(view) = app.ui.separations.clone() else {
+    if app.ui.separations.is_none() && app.canvas.separations.asked.is_none() {
         // Off: free the plates.
         app.canvas.separations.entries.clear();
         return;
-    };
+    }
+    let single_black = app.ui.separations_single_black;
     let ppp = f64::from(ctx.pixels_per_point());
     let dpi = dpi_for(xf.zoom, ppp);
     app.canvas.separations.ppp = ppp;
@@ -414,6 +607,9 @@ pub fn paint(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, 
         .take(MAX_VISIBLE)
         .collect();
     app.canvas.separations.visible = visible.len();
+    let spreads: Vec<usize> = visible.iter().map(|(si, _)| *si).collect();
+    run_asked(app, ctx, &spreads);
+    let Some(view) = app.ui.separations.clone() else { return };
     for (si, slot) in visible {
         let Some(sp) = doc.spreads.get(si) else { continue };
         if let Some(c) = hover {
@@ -429,9 +625,9 @@ pub fn paint(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, 
         entry.used = frame;
         let Ok(sheet) = &entry.sheet else { continue };
         let texture = match &entry.texture {
-            Some((v, tex)) if *v == view => tex.clone(),
+            Some((v, black, tex)) if *v == view && *black == single_black => tex.clone(),
             _ => {
-                let rgba = sheet.image(&sheet.shown(view.plate.as_deref(), &view.hidden), view.ink_limit);
+                let rgba = sheet.image(&sheet.shown(view.plate.as_deref(), &view.hidden), view.overlay(), single_black);
                 let size = [sheet.plates.width as usize, sheet.plates.height as usize];
                 if size[0] == 0 || size[1] == 0 || rgba.len() != size[0] * size[1] * 4 {
                     continue;
@@ -439,7 +635,7 @@ pub fn paint(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, 
                 let ci = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
                 let ci = crate::widgets::fit_texture(ci, ctx.input(|i| i.max_texture_side));
                 let tex = ctx.load_texture(format!("separations-{si}"), ci, egui::TextureOptions::LINEAR);
-                entry.texture = Some((view.clone(), tex.clone()));
+                entry.texture = Some((view.clone(), single_black, tex.clone()));
                 tex
             }
         };
@@ -527,7 +723,7 @@ mod tests {
                 let painter = ui.painter().clone();
                 super::paint(&mut app, ui.ctx(), &painter, &super::Xf::new(rect, &view), &layout, rect);
             });
-            let id = app.canvas.separations.entries[0].texture.as_ref().expect("the sheet is painted").1.id();
+            let id = app.canvas.separations.entries[0].texture.as_ref().expect("the sheet is painted").2.id();
             let egui::ImageData::Color(image) = output.textures_delta.set.remove(&id).and_then(|mut d| d.pop()).unwrap().image;
             output.textures_delta.clear();
             image.pixels.clone()
@@ -586,6 +782,13 @@ mod tests {
         assert!(shown.iter().any(|n| n == "Cyan") && !shown.iter().any(|n| n == "cyan" || n == "Gold"), "{r}");
         assert_eq!(names(&r["hidden"]).len(), 2, "each ink hidden once: {r}");
 
+        // A list alone leaves the plate picked alone.
+        let r = app
+            .run("view.separations", json!({"plate": "Cyan"}))
+            .and_then(|_| app.run("view.separations", json!({"hide": ["cyan", "Gold"]})))
+            .unwrap();
+        assert_eq!((names(&r["shown"]), names(&r["hidden"]).len()), (vec!["Cyan".to_string()], 2), "{r}");
+
         // Cyan picked, then toggled on a spread that prints neither spot: both stay hidden, and process Cyan is
         // hidden there in its own right.
         app.run("view.separations", json!({"plate": "Cyan"})).unwrap();
@@ -597,6 +800,11 @@ mod tests {
         // Shown again there, process Cyan comes back while the other spread's spot `cyan` stays hidden.
         let r = app.run("view.separations", json!({"toggle": "Cyan"})).unwrap();
         assert!(names(&r["shown"]).iter().any(|n| n == "Cyan") && names(&r["hidden"]).iter().any(|n| n == "cyan"), "{r}");
+        // The hidden list given again with one ink more, as a drag across the eyes gives it, still names that spot.
+        let mut hide = names(&r["hidden"]);
+        hide.push("Magenta".into());
+        let r = app.run("view.separations", json!({"plate": "all", "hide": hide})).unwrap();
+        assert!(names(&r["shown"]).iter().any(|n| n == "Cyan") && !names(&r["shown"]).iter().any(|n| n == "Magenta"), "{r}");
         crate::canvas::go_to_page(&mut app, 0);
         let back = super::inspect(&app);
         assert!(!names(&back["shown"]).iter().any(|n| n == "cyan"), "{back}");
@@ -664,6 +872,146 @@ mod tests {
         assert!(!shown.is_empty() && !shown.iter().any(|n| n == "Cyan"), "{r}");
     }
 
+    /// PRE-002, PRE-003, PRE-015: the ink limit and the rich black start exclude each other and are kept while the
+    /// preview is off; Overprint Preview is a view of its own only without plates; a refused call changes nothing.
+    #[test]
+    fn views_exclude_each_other_and_keep_their_percentages() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let mut run = |id: &str, params: Value| app.run(id, params);
+        let marks = |r: &Value| (r["view"].as_str().unwrap().to_string(), r["inkLimit"].as_f64(), r["richBlack"].as_f64());
+        run("view.separations", json!({"inkLimit": 280})).unwrap();
+        let r = run("view.separations", json!({"richBlack": 90, "singlePlatesInBlack": false})).unwrap();
+        assert_eq!(marks(&r), ("richBlack".into(), None, Some(90.0)));
+        for (bad, why) in [
+            (json!({"view": "sepia"}), "`view`"),
+            (json!({"inkLimit": -5}), "`inkLimit`"),
+            (json!({"inkLimit": "abc"}), "`inkLimit`"),
+            (json!({"richBlack": 49}), "`richBlack`"),
+            (json!({"inkLimit": 300, "richBlack": 95}), "not both"),
+            (json!({"process": true, "plate": "Cyan"}), "give `process` alone"),
+            (json!({"inkLimit": 200, "singlePlatesInBlack": "yes"}), "must be true or false"),
+        ] {
+            let e = run("view.separations", bad.clone()).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        let r = run("view.separations", json!({"view": "off"})).unwrap();
+        assert_eq!((r["on"].clone(), r["singlePlatesInBlack"].clone()), (json!(false), json!(false)));
+        let r = run("view.separations", json!({"view": "inkLimit"})).unwrap();
+        assert_eq!(marks(&r), ("inkLimit".into(), Some(280.0), None));
+        let r = run("view.separations", json!({"view": "richBlack"})).unwrap();
+        assert_eq!(marks(&r), ("richBlack".into(), None, Some(90.0)));
+        let r = run("view.separations", json!({"richBlack": null})).unwrap();
+        assert_eq!(marks(&r), ("separations".into(), None, None));
+        let saved = crate::UiState::from_preferences_json(&serde_json::to_vec(&app.ui).unwrap()).unwrap();
+        assert!(!saved.separations_single_black && saved.separations.is_none(), "the next start keeps the setting, not the view");
+        let mut run = |id: &str, params: Value| app.run(id, params);
+
+        run("view.overprintPreview", json!({})).unwrap();
+        assert_eq!(run("view.separations", json!({})).unwrap()["view"], "separations", "the plates stay on screen");
+        let r = run("view.separations", json!({"plate": null, "inkLimit": null})).unwrap();
+        assert_eq!((r["on"].clone(), r["view"].clone()), (json!(false), json!("overprint")));
+        run("view.separations", json!({"richBlack": 80})).unwrap();
+        let r = run("view.separations", json!({"plate": null, "inkLimit": null})).unwrap();
+        assert_eq!((r["on"].clone(), r["view"].clone()), (json!(false), json!("overprint")), "Off in the View menu ends rich black too");
+        run("view.overprintPreview", json!({})).unwrap();
+        assert_eq!(run("view.separations", json!({})).unwrap()["view"], "off");
+    }
+
+    /// Two pages, the first with a Gold square, in a canvas that separates on the UI thread as the web's does, so a
+    /// request separates its sheet at once and the next frame finds it.
+    fn gold_on_the_first_page() -> crate::DesignApp {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 2, "facing": false})).unwrap();
+        app.run("swatch.create", json!({"name": "Gold", "spot": true, "color": {"c": 0, "m": 20, "y": 80, "k": 10}})).unwrap();
+        let id = app.run("frame.create", json!({"spread": 0, "rect": [72, 72, 172, 172]})).unwrap()["id"].clone();
+        app.run("object.fill", json!({"swatch": "Gold", "ids": [id]})).unwrap();
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)));
+        app.view_mut().unwrap().zoom = 0.125;
+        crate::canvas::go_to_page(&mut app, 0);
+        app.canvas.separations.worker_started = true;
+        app
+    }
+
+    /// A frame of the canvas with the spreads `visible`, as far as a waiting plate command goes.
+    fn canvas_frame(app: &mut crate::DesignApp, visible: &[usize]) {
+        app.canvas.separations.frame += 1;
+        super::run_asked(app, &egui::Context::default(), visible);
+    }
+
+    /// PRE-017, PRE-018: the plate commands turn the preview on and pick by the spread's plate order; one for a spot
+    /// the spread doesn't have warns and leaves the view, and none runs without a document.
+    #[test]
+    fn plate_commands_pick_by_the_spreads_plate_order() {
+        let mut empty = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(empty.run("view.separationsPlate1", json!({})).is_err() && empty.ui.separations.is_none(), "no document");
+        let mut app = gold_on_the_first_page();
+        for id in ["view.separations", "view.separationsAll", "view.separationsPlate1", "view.separationsPlate5"] {
+            assert!(!crate::menus::enabled(&empty, id) && crate::menus::enabled(&app, id), "{id}");
+        }
+        super::current_sheet(&mut app).unwrap();
+        for (id, plate) in [("view.separationsPlate4", "Black"), ("view.separationsPlate5", "Gold"), ("view.separationsAll", "all")] {
+            let r = app.run(id, json!({})).unwrap();
+            assert_eq!(r["plate"], plate, "{id}: {r}");
+            assert_eq!(crate::menus::checked(&app, id, &Value::Null), Some(true), "{id}");
+        }
+        let view = app.ui.separations.clone();
+        let r = app.run("view.separationsPlate6", json!({})).unwrap();
+        assert!(r["warning"].as_str().is_some_and(|w| w.contains("no spot plate 2")), "{r}");
+        assert_eq!(app.ui.separations, view);
+    }
+
+    /// On a spread not separated yet, no plate command holds the window: a process plate shows at once, and a spot's
+    /// waits for the sheet without changing anything. From off as from on, a plate the spread lacks then changes
+    /// nothing and says so, and one it has shows.
+    #[test]
+    fn a_spot_plate_command_changes_nothing_until_its_sheet_shows_the_plate() {
+        let mut app = gold_on_the_first_page();
+        assert_eq!(app.run("view.separationsPlate5", json!({})).unwrap()["waiting"], true);
+        assert_eq!(app.run("view.separationsPlate4", json!({})).unwrap()["plate"], "Black");
+        assert!(app.canvas.separations.asked.is_none(), "the process plate took its place");
+        assert!(app.canvas.separations.entries.is_empty(), "no command separated anything");
+        let plate = |app: &crate::DesignApp| app.ui.separations.as_ref().and_then(|sep| sep.plate.clone());
+        for start in [json!({"view": "off"}), json!({"plate": "Black"})] {
+            for (id, shows) in [("view.separationsPlate6", None), ("view.separationsPlate5", Some("Gold".to_string()))] {
+                app.run("view.separations", start.clone()).unwrap();
+                app.canvas.separations.entries.clear();
+                app.ui.status.clear();
+                let before = app.ui.separations.clone();
+                app.run(id, json!({})).unwrap();
+                canvas_frame(&mut app, &[0]);
+                assert_eq!(app.ui.separations, before, "{id} from {start}: waiting changes nothing");
+                canvas_frame(&mut app, &[0]);
+                if shows.is_some() {
+                    assert_eq!(plate(&app), shows, "{id} from {start}");
+                } else {
+                    assert_eq!(app.ui.separations, before, "{id} from {start}");
+                    assert!(app.ui.status.contains("no spot plate 2"), "{id} from {start}: {}", app.ui.status);
+                }
+            }
+        }
+    }
+
+    /// A spot plate's command whose spread the canvas doesn't separate, or is no longer nearest the view center, ends
+    /// with a notice and picks nothing when the spread comes back, also when its sheet is ready by then.
+    #[test]
+    fn a_spot_plate_command_ends_when_its_spread_is_out_of_view() {
+        for (page, visible, ready) in [(1, vec![0, 1], false), (0, vec![], false), (0, vec![], true)] {
+            let mut app = gold_on_the_first_page();
+            app.run("view.separationsPlate5", json!({})).unwrap();
+            if ready {
+                super::current_sheet(&mut app).unwrap();
+            }
+            crate::canvas::go_to_page(&mut app, page);
+            canvas_frame(&mut app, &visible);
+            assert!(app.ui.status.contains("is not separated now"), "page {page}: {}", app.ui.status);
+            crate::canvas::go_to_page(&mut app, 0);
+            super::current_sheet(&mut app).unwrap();
+            canvas_frame(&mut app, &[0]);
+            assert!(app.ui.separations.is_none(), "page {page}");
+        }
+    }
+
     /// Plates separated under other color settings (another CMYK working space) aren't reused.
     #[test]
     fn plates_of_other_color_settings_are_separated_again() {
@@ -686,7 +1034,7 @@ mod tests {
         // Unset flatten before any dialog choice falls back to global flattener.
         app.ui.pdf_export.flatten = String::new();
         app.ui.pdf_export.flatten_chosen = false;
-        assert_eq!(super::print_settings(&app).flatten, Some(72.0));
+        assert_eq!(super::print_settings(&app).flatten.map(|f| f.gradient_ppi), Some(72));
         // Explicit No Flattening choice keeps live transparency despite global flattener = "low".
         app.ui.pdf_export.flatten = String::new();
         app.ui.pdf_export.flatten_chosen = true;

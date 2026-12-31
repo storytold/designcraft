@@ -160,7 +160,7 @@ impl Exporter<'_> {
             source
         };
         let placed = self.placed_widths.get(&id).copied();
-        let key = (data, placed.map(f64::to_bits), colour.key());
+        let key = (data, placed.map(f64::to_bits), colour.key(), self.opts.compresses_as_placed(asset.role));
         if let Some(converted) = self.images_by_content.get(&key).cloned() {
             for warning in converted.warnings {
                 self.warn(format!("{}: {warning}", asset.name));
@@ -179,7 +179,7 @@ impl Exporter<'_> {
         let mut warnings = Vec::new();
         let mode = RasterMode::for_standard(self.opts.standard);
         let compression = Compression {
-            settings: &self.opts.compression,
+            settings: self.opts.compression_of(asset.role),
             legacy_jpeg: self.opts.compress_images,
             placed,
             to_cmyk: if self.rgb_only { None } else { self.to_cmyk.clone() },
@@ -498,6 +498,9 @@ impl Exporter<'_> {
                 if let Err(error) = tree.draw(s, size, craft_pdf::write::svg::SvgSettings::default()) {
                     self.warn(format!("{}: the placed SVG could not be drawn: {error}", asset.name));
                 }
+                if tree.omitted_svgs() > 0 {
+                    self.warn(format!("{}: left out SVG images inside the placed SVG that are damaged or, together, too large", asset.name));
+                }
                 s.pop();
             }
             None => self.warn(format!("{}: can't read the placed SVG", asset.name)),
@@ -534,7 +537,7 @@ impl Exporter<'_> {
         };
         let Some(rgba) = designcraft_images::decode_rgba(&bytes) else { return false };
         let compression = Compression {
-            settings: &self.opts.compression,
+            settings: self.opts.compression_of(self.doc.assets.get(&g.asset).map(|a| a.role).unwrap_or_default()),
             legacy_jpeg: self.opts.compress_images,
             placed: self.placed_widths.get(&g.asset).copied(),
             to_cmyk: None,

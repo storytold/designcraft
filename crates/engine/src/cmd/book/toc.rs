@@ -2,8 +2,8 @@
 use super::super::bad;
 use super::super::toc::{book_toc, one_book_toc};
 use super::{
-    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, within_batch_limit, writable_chapter,
-    written_outside,
+    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, require_known_manifest,
+    within_batch_limit, writable_chapter, written_outside,
 };
 use crate::{EngineError, Result, Session};
 use designcraft_doc::{Document, Toc, TocScope};
@@ -157,7 +157,9 @@ impl Snapshot {
         if book.documents.len() > MAX_BATCH_CHAPTERS {
             return Err(bad(REFRESH, "at most 4096 Book documents are supported"));
         }
-        let book_identity = identity(&book.path)?;
+        if !writing {
+            identity(&book.path)?;
+        }
         let mut chapters_out = Vec::new();
         let mut by_identity = HashMap::new();
         let mut toc_identity = None;
@@ -211,6 +213,15 @@ impl Snapshot {
         }
         let toc_identity = toc_identity
             .ok_or_else(|| bad(REFRESH, "configure and save an Entire Book TOC in a Book document first; Current Document TOCs are not converted"))?;
+        let book_identity = match identity(&book.path) {
+            // Only now, with every chapter usable, so that saving the book as this refusal advises is what helps. For
+            // the same reason a book file another session changed is left to the check before the commit.
+            Err(e) if writing => {
+                require_known_manifest(&book, REFRESH)?;
+                return Err(e);
+            }
+            found => found?,
+        };
         let snapshot = Self { book, book_identity, chapters: chapters_out, by_identity, toc_identity, live, all: false, regenerated: HashMap::new() };
         snapshot.verify(s)?;
         Ok(snapshot)
@@ -436,6 +447,7 @@ impl Prepared {
         }
         // Final preflight happens after serialization/staging, before any Book/chapter mutation.
         snapshot.verify(s)?;
+        require_known_manifest(&snapshot.book, REFRESH)?;
         let mut book = snapshot.book.clone();
         book.toc_state = None;
         // A write that fails partway leaves some chapters renumbered, so the numbering is owed from here on; only the

@@ -8,7 +8,7 @@ the feature-breadth question only. Depth, fidelity and readiness for real work a
 Formerly `docs/parity.md`.
 
 Edit a row's status, then run `cargo xtask parity` to regenerate the summary; don't edit the
-summary by hand. Each row of the InDesign feature catalogue is scored **D** (done), **P** (partial: works but lacks options or UI) or **M** (missing), weighted by priority (**P0** core = 3, **P1** = 2, **P2** = 1). Out-of-scope rows (Adobe cloud services, plug-ins, Typekit, Flash) are excluded.
+summary by hand. Each row of the InDesign feature catalogue is scored **D** (done), **P** (partial: works but lacks options or UI) or **M** (missing), weighted by priority (**P0** core = 3, **P1** = 2, **P2** = 1). Out-of-scope rows (Adobe cloud services, plug-ins, Typekit, Flash) are excluded. So is Layout Adjustment, left out on purpose: Adjust Layout makes the same changes when asked, and nothing adjusts the layout by itself.
 
 Caveat (2026-10-10 review): rows were graded by the agents that built the features, at a coarse
 grain. A measured match of InDesign 21.6's own menu dump against DesignCraft's labels finds 69%
@@ -22,7 +22,7 @@ bound.
 |---|---|---|---|---|---|
 | P0 | 104 | 102 | 2 | 0 | 99% |
 | P1 | 100 | 100 | 0 | 0 | 100% |
-| P2 | 76 | 72 | 4 | 0 | 97% |
+| P2 | 76 | 71 | 5 | 0 | 97% |
 
 | Area | Parity |
 |---|---|
@@ -40,7 +40,7 @@ bound.
 | Tables | 100% |
 | Long documents | 100% |
 | Interactivity & digital | 100% |
-| Output & production | 92% |
+| Output & production | 90% |
 | XML & automation | 100% |
 | View & navigation | 100% |
 | Undo, history, saving | 100% |
@@ -48,7 +48,7 @@ bound.
 
 Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print).
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 2 no (window 2, os 0, engine-gap 0), 3 partial, 275 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 2 no (window 2, os 0, engine-gap 0), 4 partial, 274 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
 ## Rows
 
@@ -90,7 +90,6 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Documents, pages, spreads | Parent item overrides | P0 | D |
 | Documents, pages, spreads | Page transitions | P2 | D |
 | Documents, pages, spreads | Spread view rotation | P2 | D |
-| Documents, pages, spreads | Layout Adjustment | P2 | D |
 | Documents, pages, spreads | Adjust Layout | P2 | D |
 | Documents, pages, spreads | Liquid layout | P2 | D |
 | Documents, pages, spreads | Alternate layouts | P2 | D |
@@ -306,6 +305,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Output & production | Export RTF/TXT/Tagged text | P2 | D |
 | Output & production | Export XML | P2 | D |
 | Output & production | Separations / Flattener / Ink limit preview | P2 | D |
+| Output & production | Trap presets | P2 | P | partial (window) |
 | XML & automation | Tags panel, Structure | P2 | D |
 | XML & automation | Import/Export XML | P2 | D |
 | XML & automation | Data Merge | P2 | D |

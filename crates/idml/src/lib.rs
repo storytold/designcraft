@@ -100,6 +100,10 @@ pub struct Unwritten {
     pub removed_words: usize,
     /// Compose Using is other than both lists: not written, so the package composes with both.
     pub compose_using: bool,
+    /// Named presets kept in the document (a preflight profile): not written.
+    pub presets: usize,
+    /// Pages assigned a trap preset, or `[No Trap Preset]`: not written, so every page uses `[Default]`.
+    pub trap_assignments: usize,
 }
 
 impl Unwritten {
@@ -112,7 +116,7 @@ impl Unwritten {
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count; the
 /// tables include those nested in cells and footnotes. Hyphenation exceptions, colour profiles,
-/// stored output settings, ink settings, removed words and Compose Using belong to the document.
+/// stored output settings, ink settings, removed words, Compose Using, presets and their assignment to pages belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     let document_default = || {
         d.placed_items()
@@ -130,6 +134,8 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
         ink_settings: unwritten_ink_settings(d),
         removed_words: d.removed_words.len(),
         compose_using: !d.settings.compose_using.is_both(),
+        presets: d.presets.0.values().map(Vec::len).sum(),
+        trap_assignments: unwritten_trap_assignments(d),
         ..Unwritten::default()
     };
     d.stories.values().fold(all, |u, st| Unwritten {
@@ -138,6 +144,12 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
         broken_cell_links: u.broken_cell_links.saturating_add(broken_cell_links(&d.styles, st)),
         ..u
     })
+}
+
+/// How many trap preset assignments the IDML writer leaves out: one for each document page that has
+/// one.
+pub(crate) fn unwritten_trap_assignments(d: &designcraft_doc::Document) -> usize {
+    d.pages().filter(|(_, _, page)| page.assigned_trap_preset().is_some()).count()
 }
 
 /// How many ink settings the IDML writer leaves out: those of inks that are neither a process ink
