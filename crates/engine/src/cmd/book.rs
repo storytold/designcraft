@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, cmd, ok, str_param};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::disk_version::FileStamp;
 use crate::{EngineError, Result, Session};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -37,6 +39,10 @@ pub struct Book {
     /// Selected document indices: sorted, without duplicates, each below `documents.len()`. Session only.
     #[serde(skip)]
     pub selection: Vec<usize>,
+    /// What the latest Preflight Book found. Session only.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    pub(crate) preflight: Option<std::sync::Arc<preflight::BookPreflight>>,
 }
 
 /// What Synchronize copies from the style source.
@@ -46,6 +52,8 @@ pub struct SyncOptions {
     pub paragraph_styles: bool,
     pub character_styles: bool,
     pub swatches: bool,
+    /// Trap presets, the style source's own `[Default]` included. Off by default.
+    pub trap_presets: bool,
     /// Categories a later build added, kept through this build's rewrite.
     #[serde(flatten)]
     pub(crate) extra: serde_json::Map<String, Value>,
@@ -53,7 +61,7 @@ pub struct SyncOptions {
 
 impl Default for SyncOptions {
     fn default() -> Self {
-        Self { paragraph_styles: true, character_styles: true, swatches: true, extra: serde_json::Map::new() }
+        Self { paragraph_styles: true, character_styles: true, swatches: true, trap_presets: false, extra: serde_json::Map::new() }
     }
 }
 
@@ -688,7 +696,16 @@ fn writable_chapter(s: &Session, path: &str, command: &'static str) -> Result<()
 mod toc;
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "book/trap_presets.rs"]
+mod trap_presets;
+#[cfg(not(target_arch = "wasm32"))]
+use trap_presets::conflicts as trap_conflicts;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use toc::PendingToc;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod preflight;
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Generate (`params`) or update the active document's Entire Book table of contents through
@@ -842,10 +859,9 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let b = s.book.as_ref().ok_or_else(no_book)?;
     within_batch_limit(b.documents.len(), "book.syncStyles")?;
     let o = &b.sync_options;
-    let categories: Vec<&str> = [("paragraphStyles", o.paragraph_styles), ("characterStyles", o.character_styles), ("swatches", o.swatches)]
-        .into_iter()
-        .filter_map(|(name, on)| on.then_some(name))
-        .collect();
+    let kinds =
+        [("paragraphStyles", o.paragraph_styles), ("characterStyles", o.character_styles), ("swatches", o.swatches), ("trapPresets", o.trap_presets)];
+    let categories: Vec<&str> = kinds.into_iter().filter_map(|(name, on)| on.then_some(name)).collect();
     // A manifest edited by hand can turn every kind off; rewriting every chapter unchanged would report a sync that copied nothing.
     if categories.is_empty() {
         return Err(bad("book.syncStyles", "turn on at least one kind to synchronize"));
@@ -861,19 +877,25 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let styles = src.styles.clone();
     // A kind that is turned off copies nothing, so the chapter keeps its own.
     let swatches = if o.swatches { src.swatches.clone() } else { Vec::new() };
+    let mut trap = if o.trap_presets { trap_presets::source(&src) } else { Default::default() };
     drop(src);
     // A name the source defines twice keeps its last definition, at its last position.
     let paragraph = if o.paragraph_styles { keep_last(&styles.paragraph, |x| x.name.as_str()) } else { Vec::new() };
     let character = if o.character_styles { keep_last(&styles.character, |x| x.name.as_str()) } else { Vec::new() };
     let (paragraph_names, character_names): (HashSet<&str>, HashSet<&str>) =
         (paragraph.iter().map(|x| x.name.as_str()).collect(), character.iter().map(|x| x.name.as_str()).collect());
-    let mut n = 0;
+    let mut warnings = std::mem::take(&mut trap.warnings);
+    if paragraph.is_empty() && character.is_empty() && swatches.is_empty() && trap.is_empty() {
+        warnings.push("the style source has nothing of the kinds to synchronize, so no document changed".into());
+    }
+    let (mut synced, mut unchanged) = (0, 0);
     for (i, path) in paths.iter().enumerate() {
         if i == b.style_source {
             continue;
         }
         writable_chapter(s, path, "book.syncStyles")?;
         let (mut d, loaded) = load_hashed(path)?;
+        let before = (d.styles.clone(), d.swatches.clone(), d.presets.clone());
         {
             // The source's styles replace the chapter's of the same names and go last, in the
             // source's order (one pass over each list, not one per style).
@@ -898,15 +920,30 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        batch.stage(path, &d, loaded)?;
-        n += 1;
+        warnings.extend(trap_presets::put(&mut d, &b.documents[i], &trap));
+        // A document that already matches keeps its file as it is.
+        if before.0 == d.styles && before.1 == d.swatches && before.2 == d.presets {
+            unchanged += 1;
+        } else {
+            batch.stage(path, &d, loaded)?;
+        }
+        synced += 1;
     }
     batch.commit(b)?;
-    Ok(json!({"synced": n, "categories": categories, "outsideFolder": outside}))
+    let mut result = json!({"synced": synced, "unchanged": unchanged, "categories": categories, "outsideFolder": outside});
+    if !warnings.is_empty() {
+        result["warnings"] = json!(warnings);
+    }
+    Ok(result)
 }
 
 #[cfg(target_arch = "wasm32")]
 fn paginate(_: &Session, _: &Value) -> Result<Value> {
+    Err(EngineError::Other("books need a file system".into()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn trap_conflicts(_: &Session) -> Result<Value> {
     Err(EngineError::Other("books need a file system".into()))
 }
 
@@ -1094,7 +1131,7 @@ fn export_pdf_inner(s: &Session, p: &Value, fonts: bool, mut read: impl FnMut(&s
     // A preset resolves here, once it is known whether chapters merge.
     let resolved = super::export::book_params(p, merge)?;
     let p = &resolved;
-    super::export::check_pdf_options(ID, p, total)?;
+    super::export::check_pdf_options(s, ID, p, total)?;
     if merge {
         refuse_unmergeable(p)?;
     }
@@ -1122,7 +1159,7 @@ fn export_pdf_inner(s: &Session, p: &Value, fonts: bool, mut read: impl FnMut(&s
         for name in crate::colormgmt::register_unrecorded(&d) {
             warnings.push(format!("{path}: profile {name} isn't available; the working space is used"));
         }
-        let r = super::export::pdf_report(&d, &cache, &options)
+        let r = super::export::pdf_report(s, &d, &cache, &options)
             .map_err(|e| EngineError::Other(format!("Book PDF preparation failed for {path}: {e}")))?;
         let unfit = super::export::content_warnings(&d, &cache, &options)?;
         warnings.extend(r.warnings.into_iter().chain(unfit).map(|w| format!("{path}: {w}")));
@@ -1434,22 +1471,41 @@ impl MemberStatus {
     }
 }
 
-/// The member file at `path` (resolved), from `cache` while its length and modified time are unchanged, and its
-/// canonical path when it has one.
+/// What the file system says about the member file at `path` (resolved), or why there is none to load.
 #[cfg(not(target_arch = "wasm32"))]
-fn probe(cache: &mut HashMap<std::path::PathBuf, MemberInfo>, path: &str) -> (MemberStatus, Option<std::path::PathBuf>) {
+fn regular_file(path: &str) -> std::result::Result<crate::io::Metadata, MemberStatus> {
     if let Err(e) = crate::file_access::check_read(path) {
-        return (MemberStatus::Refused(format!("{path}: {e}")), None);
+        return Err(MemberStatus::Refused(format!("{path}: {e}")));
     }
-    let meta = match crate::io::metadata(path) {
-        Ok(meta) if crate::io::is_file(path) => meta,
-        Ok(_) => return (MemberStatus::Missing(format!("{path} is not a file")), None),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (MemberStatus::Missing(format!("{path}: {e}")), None),
-        Err(e) => return (MemberStatus::Unreadable(format!("{path}: {e}")), None),
+    match crate::io::metadata(path) {
+        Ok(meta) if crate::io::is_file(path) => Ok(meta),
+        Ok(_) => Err(MemberStatus::Missing(format!("{path} is not a file"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(MemberStatus::Missing(format!("{path}: {e}"))),
+        Err(e) => Err(MemberStatus::Unreadable(format!("{path}: {e}"))),
+    }
+}
+
+/// What [`probe`] finds of a member.
+#[cfg(not(target_arch = "wasm32"))]
+struct Probed {
+    status: MemberStatus,
+    /// The canonical path of the file, when there is one.
+    key: Option<std::path::PathBuf>,
+    /// The version of the file, looked at before it was read.
+    stamp: Option<FileStamp>,
+}
+
+/// The member file at `path` (resolved), from `cache` while its length and modified time are unchanged.
+#[cfg(not(target_arch = "wasm32"))]
+fn probe(cache: &mut HashMap<std::path::PathBuf, MemberInfo>, path: &str) -> Probed {
+    let meta = match regular_file(path) {
+        Ok(meta) => meta,
+        Err(status) => return Probed { status, key: None, stamp: None },
     };
+    let stamp = Some(FileStamp::from(&meta));
     let key = match crate::io::canonicalize(path) {
         Ok(key) => key,
-        Err(e) => return (MemberStatus::Unreadable(format!("{path}: {e}")), None),
+        Err(e) => return Probed { status: MemberStatus::Unreadable(format!("{path}: {e}")), key: None, stamp },
     };
     let (len, modified) = (meta.len(), meta.modified().ok());
     if let Some(info) = cache.get(&key)
@@ -1457,9 +1513,9 @@ fn probe(cache: &mut HashMap<std::path::PathBuf, MemberInfo>, path: &str) -> (Me
         && info.len == len
         && info.modified == modified
     {
-        return (MemberStatus::Available(info.clone()), Some(key));
+        return Probed { status: MemberStatus::Available(info.clone()), key: Some(key), stamp };
     }
-    match load(path) {
+    let status = match load(path) {
         Ok(d) => {
             let pages = d.page_count();
             let info = MemberInfo {
@@ -1476,13 +1532,14 @@ fn probe(cache: &mut HashMap<std::path::PathBuf, MemberInfo>, path: &str) -> (Me
             if modified.is_some() {
                 cache.insert(key.clone(), info.clone());
             }
-            (MemberStatus::Available(info), Some(key))
+            MemberStatus::Available(info)
         }
         Err(e) => {
             cache.remove(&key);
-            (MemberStatus::Unreadable(e.to_string()), Some(key))
+            MemberStatus::Unreadable(e.to_string())
         }
-    }
+    };
+    Probed { status, key: Some(key), stamp }
 }
 
 /// The open book's document at `index`, read through the session's member cache.
@@ -1491,7 +1548,7 @@ pub fn member_status(s: &mut Session, index: usize) -> Result<MemberStatus> {
     let b = s.book.as_ref().ok_or_else(no_book)?;
     let stored = b.documents.get(index).ok_or_else(|| bad("book", format!("no document {index}")))?;
     Ok(match chapter(b, stored) {
-        Ok(path) => probe(&mut s.book_members, &path).0,
+        Ok(path) => probe(&mut s.book_members, &path).status,
         Err(e) => MemberStatus::Refused(e.to_string()),
     })
 }
@@ -1528,30 +1585,35 @@ fn refuse_unavailable(s: &Session, command: &str, indices: &[usize], before: &st
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list(s: &mut Session) -> Result<Value> {
+    let rows = std::mem::take(&mut s.book_rows);
     let b = s.book.as_ref().ok_or_else(no_book)?;
     let mut probed = Vec::with_capacity(b.documents.len());
     for stored in &b.documents {
         probed.push(match chapter(b, stored) {
             Ok(file) => {
-                let (status, key) = probe(&mut s.book_members, &file);
-                (file, status, key)
+                let found = probe(&mut s.book_members, &file);
+                (file, found)
             }
-            Err(e) => (stored.clone(), MemberStatus::Refused(e.to_string()), None),
+            Err(e) => (stored.clone(), Probed { status: MemberStatus::Refused(e.to_string()), key: None, stamp: None }),
         });
     }
-    // Open documents are looked up only when a member has a file to compare, so a book of unresolvable paths
+    // A member whose file is gone can still be open. A refused path is not looked at: a book of nothing else
     // touches no file.
-    let mut open: Option<Vec<(std::path::PathBuf, bool)>> = None;
+    let place = |(file, found): &(String, Probed)| match found.status {
+        MemberStatus::Refused(_) => None,
+        _ => found.key.clone().or_else(|| preflight::location(file)),
+    };
+    let places: Vec<_> = probed.iter().map(place).collect();
+    let open = if places.iter().any(Option::is_some) { preflight::open_documents(s) } else { HashMap::new() };
     let (mut first, mut expected, mut blocked) = (1usize, Some(1usize), None);
     // The chapter number of the document before, as Update Numbering would give it.
     let mut chapter = Some(0u32);
     let mut docs = Vec::with_capacity(probed.len());
-    for (i, (stored, (file, status, key))) in b.documents.iter().zip(&probed).enumerate() {
-        let (is_open, modified) = key.as_ref().map_or((false, false), |key| {
-            let open = open.get_or_insert_with(|| s.docs.iter().filter_map(|d| Some((identity(d.path.as_deref()?).ok()?, d.is_dirty()))).collect());
-            open.iter().find(|(id, _)| id == key).map_or((false, false), |(_, dirty)| (true, *dirty))
-        });
-        let row = match status.info() {
+    let mut preflight = preflight::Standings::new(s, rows);
+    for (i, ((stored, (file, Probed { status, stamp, .. })), place)) in b.documents.iter().zip(&probed).zip(&places).enumerate() {
+        let window = place.as_ref().and_then(|place| open.get(place)).copied();
+        let (is_open, modified) = (window.is_some(), window.is_some_and(crate::DocState::is_dirty));
+        let mut row = match status.info() {
             Some(m) => {
                 chapter = chapter.map(|c| chapter_after(c, m.chapter_source, m.chapter_number));
                 let current = expected.and_then(|e| u32::try_from(e).ok()).is_some_and(|e| e == m.first_number) && chapter == Some(m.chapter_number);
@@ -1575,6 +1637,7 @@ fn list(s: &mut Session) -> Result<Value> {
                 })
             }
         };
+        row["preflight"] = preflight.as_mut().map_or(Value::Null, |p| p.row(file, preflight::OnDisk::probed(status, *stamp), window));
         docs.push(row);
     }
     let sync_options = serde_json::to_value(&b.sync_options).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -1582,8 +1645,11 @@ fn list(s: &mut Session) -> Result<Value> {
         "path": b.path, "modified": b.modified, "styleSource": b.style_source, "numberingNeedsUpdate": b.numbering_needs_update, "documents": docs,
         "selection": b.selection, "syncOptions": sync_options, "blockedBy": blocked
     });
-    let kept: HashSet<std::path::PathBuf> = probed.into_iter().filter_map(|(_, _, key)| key).collect();
+    let rows = preflight.map(preflight::Standings::into_rows).unwrap_or_default();
+    drop(open);
+    let kept: HashSet<std::path::PathBuf> = probed.into_iter().filter_map(|(_, found)| found.key).collect();
     s.book_members.retain(|key, _| kept.contains(key));
+    s.book_rows = rows;
     Ok(result)
 }
 
@@ -1886,12 +1952,18 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.saveAs", "Save Book As…", [], None,
         "{path, overwrite?: bool} — write the book to a new .dcbook file and keep working on that one; the old file is not touched, and stored document paths are rewritten to name the same files (an existing file needs overwrite). The book's own file is saved as book.save saves it, without overwrite → {path, bytes}", has_book, save_as),
         cmd!(noundo "book.syncOptions", "Synchronize Options", [], None,
-        "{paragraphStyles?: bool, characterStyles?: bool, swatches?: bool} — the kinds book.syncStyles copies from the style source; stored in the book, at least one on (no params: the stored options) → {paragraphStyles, characterStyles, swatches}", has_book, |s, p| {
+        "{paragraphStyles?: bool, characterStyles?: bool, swatches?: bool, trapPresets?: bool (off in a new book; the window has no control for these options yet)} — the kinds book.syncStyles copies from the style source; stored in the book, at least one on (no params: the stored options) → {paragraphStyles, characterStyles, swatches, trapPresets}", has_book, |s, p| {
             let mut b = s.book.as_ref().ok_or_else(no_book)?.clone();
             let (mut given, mut changed) = (false, false);
             {
                 let o = &mut b.sync_options;
-                for (key, on) in [("paragraphStyles", &mut o.paragraph_styles), ("characterStyles", &mut o.character_styles), ("swatches", &mut o.swatches)] {
+                let kinds = [
+                    ("paragraphStyles", &mut o.paragraph_styles),
+                    ("characterStyles", &mut o.character_styles),
+                    ("swatches", &mut o.swatches),
+                    ("trapPresets", &mut o.trap_presets),
+                ];
+                for (key, on) in kinds {
                     if let Some(v) = p.get(key) {
                         let v = v.as_bool().ok_or_else(|| bad("book.syncOptions", format!("`{key}` must be true or false")))?;
                         given = true;
@@ -1899,7 +1971,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         *on = v;
                     }
                 }
-                if given && !(o.paragraph_styles || o.character_styles || o.swatches) {
+                if given && !(o.paragraph_styles || o.character_styles || o.swatches || o.trap_presets) {
                     return Err(bad("book.syncOptions", "turn on at least one kind to synchronize"));
                 }
             }
@@ -1911,7 +1983,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(options)
         }),
         cmd!(query "book.list", "Book", [], None,
-        "{} → {path, modified (book changes not yet saved with book.save), styleSource, numberingNeedsUpdate, selection, syncOptions, blockedBy: the index of the first document that is not available, or null, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), status: available|missing|refused|unreadable, error (when not available), pages, firstPage (counted through the available documents), firstName, lastName (the document's own page names), expectedFirstPage (continuous numbering; null from the first unavailable document on), numberingCurrent, open, modified (open with unsaved changes)}]}; a document is read again only when its file's length or modified time changed", has_book, |s, _| list(s)),
+        "{} → {path, modified (book changes not yet saved with book.save), styleSource, numberingNeedsUpdate, selection, syncOptions, blockedBy: the index of the first document that is not available, or null, documents: [{path (as the book stores it), file (resolved against the book's folder; the stored path when it can't be resolved), status: available|missing|refused|unreadable, error (when not available), pages, firstPage (counted through the available documents), firstName, lastName (the document's own page names), expectedFirstPage (continuous numbering; null from the first unavailable document on), numberingCurrent, open, modified (open with unsaved changes), preflight (what the latest book.preflight found, as in book.preflightResult; null when the document was not checked)}]}; a document is read again only when its file's length or modified time changed", has_book, |s, _| list(s)),
         cmd!(noundo "book.paginate", "Update Numbering", [], None, "{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared in the session's book (book.save writes it; the documents are saved at once; chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) or the file can't be compared (book.saveAs writes another one) → {pages, chapters, outsideFolder}", has_book, |s, p| {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -1930,7 +2002,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(result)
         }),
-        cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) or the file can't be compared (book.saveAs writes another one) → {synced, categories, outsideFolder}", has_book, |s, p| {
+        cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches, trap presets) go from the style source into every document (by name; no page is assigned a trap preset) (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) or the file can't be compared (book.saveAs writes another one) → {synced: how many documents were gone through, unchanged: how many of them had nothing to take (their files aren't written), categories, outsideFolder, warnings?: [text]}. A trap preset that this version can't read is neither copied nor replaced, and a warning names it", has_book, |s, p| {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let b = s.book.as_ref().ok_or_else(no_book)?;
@@ -1944,6 +2016,8 @@ pub fn specs() -> Vec<CommandSpec> {
             forget_members(s);
             synced
         }),
+        cmd!(query "trap.bookConflicts", "Trap Preset Conflicts", [], None,
+        "{} → [{name, documents: [paths as the book stores them]}]: the trap presets that documents of the open book hold under one name with different settings, with the documents that hold them. `[Default]` counts where documents have their own settings for it. The documents are read from their files, so save them first", has_book, |s, _| trap_conflicts(s)),
         cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"|\"book.refreshToc\"} — the chapters outside the book's own folder that update may rewrite, links resolved, to ask about first (default book.paginate, which may rewrite chapters when their numbering or page layout changes; book.refreshToc and an Entire Book toc.generate or toc.update may rewrite them all) → {chapters}", has_book, |s, p| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
             // Only a missing `command` takes the default; one of another type is an error.
@@ -1964,7 +2038,31 @@ pub fn specs() -> Vec<CommandSpec> {
         "{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when the book file is missing (book.save writes it again, or book.saveAs another one when that fails), when another session changed it since this one read or saved it (see book.save) or when it can't be compared (book.saveAs) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}", refresh_available, refresh_toc),
         cmd!(query "book.tocFreshness", "Book Table of Contents Freshness", [], None,
         "{check?: bool} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content. configured is false with fresh false and a reason when the Book could not be checked for an Entire Book table (an unreadable chapter, or a size limit). With check false it only looks for an Entire Book table and returns {configured} without fresh when there is one", has_book, |s, p| toc_freshness(s, p)),
-        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?, pages?: \"1-3,5\" or [n] (counted through the book, in book order), pageNumbering?: absolute (section is refused: a book has no single set of sections), preset?: name (a built-in PDF preset, as file.exportPdf; when pages of several chapters are merged, its tagging is left out and a preset with a standard is refused unless standard is given; useDocumentSettings is refused: a book has no single document's settings), …the options of file.exportPdf (bleed, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created, view, pageLayout, fullScreen, bookmarksPanel and advanceSeconds only when the pages come from one chapter)} — every document in order as one PDF; refused while numberingNeedsUpdate is set (reordered, or an Entire Book table of contents not yet saved: Update Numbering or save it first) and while the Book has an Entire Book table of contents that is out of date, see book.tocFreshness → {path, bytes, pages, warnings} (no path: {base64, …}); skippedHidden: how many pages on hidden spreads were left out, when there are any", has_book, |s, p| {
+        cmd!(noundo "book.preflight", "Preflight Book", [], None,
+        "{documents?: [index] (default the whole book), profile?: name of a built-in or user preflight profile (default the working profile), useEmbedded?: bool = false (each document with the profile it opens with; `profile` is ignored), layers?: all|visible|visibleAndPrintable, includeNonPrinting?: bool, pasteboard?: bool (default: the Preflight Options), report?: {format?: txt|pdf (default: by the extension of its path, else txt), path?} (writes what was found in each document, with the cause and the fix of each kind of issue)} — checks the documents in book order, one that is open as it is now, the others from their files; no document is opened or changed, and one that can't be checked doesn't stop the others. Refused while a preflight of the book that writes a report is running → as book.preflightResult, and with `report` also report: {path, bytes}, or {base64, fileName} without a path", has_book, |s, p| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                preflight::run(s, p)
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (s, p);
+                Err(bad("book.preflight", "books need a file system"))
+            }
+        }),
+        cmd!(query "book.preflightResult", "Preflight Book Results", [], None,
+        "{} → what the latest book.preflight of this session found, as it stands now; null before the first: {checked, unknown (documents checked and not), documentsWithErrors, errors, warnings (in the documents checked; a file listed twice, under one name or two, counts once), members: [{index, path, file, status: clean (no errors)|errors|unknown, errors, warnings (null when unknown), stale (it was checked and changed since: its status is unknown), error? (why it is unknown), profile: {name, source, missing?}, profileDiffers, opensWith? (the profile it opens with, when that is another one), usedOpenDocument}], profile? (the one for every document), useEmbedded, layers, includeNonPrinting, pasteboard, running, stopped (ended before the last document), finished?: UTC time}. The results stay until the book is closed", has_book, |s, _| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                preflight::result(s)
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = s;
+                Err(bad("book.preflightResult", "books need a file system"))
+            }
+        }),
+        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{preflight?: off (default)|warn|block (check the documents whose pages are exported first, each with the preflight profile it opens with: warn adds a warning that counts the errors and warnings, block writes nothing when there are errors or a document can't be checked), path?, pages?: \"1-3,5\" or [n] (counted through the book, in book order), pageNumbering?: absolute (section is refused: a book has no single set of sections), preset?: name (a built-in PDF preset, as file.exportPdf; when pages of several chapters are merged, its tagging is left out and a preset with a standard is refused unless standard is given; useDocumentSettings is refused: a book has no single document's settings), …the options of file.exportPdf (bleed, slug, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created, view, pageLayout, fullScreen, bookmarksPanel and advanceSeconds only when the pages come from one chapter)} — every document in order as one PDF; refused while numberingNeedsUpdate is set (reordered, or an Entire Book table of contents not yet saved: Update Numbering or save it first) and while the Book has an Entire Book table of contents that is out of date, see book.tocFreshness → {path, bytes, pages, warnings} (no path: {base64, …}); skippedHidden: how many pages on hidden spreads were left out, when there are any", has_book, |s, p| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
             // Chapters numbered in an old order print wrong page numbers, with or without a table of contents.
             if b.numbering_needs_update {
@@ -1974,7 +2072,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 return Err(bad("book.exportPdf", "The Book's page numbering is out of date: the chapter order changed, or an Entire Book table of contents moved the chapters and was not saved. Run Update Numbering before exporting."));
             }
-            let (bytes, pages, warnings, skipped) = export_pdf(s, p)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let preflight = preflight::export_gate(s, p)?;
+            #[cfg(target_arch = "wasm32")]
+            let preflight = None::<String>;
+            let (bytes, pages, mut warnings, skipped) = export_pdf(s, p)?;
+            warnings.extend(preflight);
             let out = match str_param(p, "path") {
                 Some(path) => {
                     #[cfg(not(target_arch = "wasm32"))]

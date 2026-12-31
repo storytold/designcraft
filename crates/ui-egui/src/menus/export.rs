@@ -1,5 +1,7 @@
 use super::{DesignApp, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
+use crate::separations::{Kept, PLATE_COMMAND, Separations, View};
+use designcraft_engine::separations::RICH_BLACK_START;
 
 /// Both the native Save continuation and explicit control paths use this same result handler.
 pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
@@ -298,19 +300,130 @@ fn keep_skipped(mut out: Value, r: &Value) -> Value {
     out
 }
 
-/// View › Separations Preview (`view.separations`): updates the plate, the hidden plates and the
-/// ink limit and reports the plates of the spread nearest the view center.
-pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
-    let toggle = match p.get("toggle") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(v) => return Err(format!("`toggle`: an ink name, not {v}")),
-    };
-    if toggle.is_some() && (p.get("plate").is_some() || p.get("hide").is_some() || p.get("on") == Some(&Value::Bool(false))) {
-        return Err("give `toggle` alone".into());
+/// The parameters of `view.separations`, read and checked before anything changes.
+struct SeparationsParams {
+    view: Option<View>,
+    toggle: Option<String>,
+    process: bool,
+    single_black: Option<bool>,
+    traps: Option<bool>,
+    /// `Some(None)` is an explicit null.
+    ink_limit: Option<Option<f32>>,
+    rich_black: Option<Option<f32>>,
+    on: Option<bool>,
+}
+
+impl SeparationsParams {
+    fn read(p: &Value, single_black: bool, traps: bool) -> Result<Self, String> {
+        let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+        let toggle = match p.get("toggle") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(v) => return Err(format!("`toggle`: an ink name, not {v}")),
+        };
+        let view = match p.get("view") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                View::ALL
+                    .into_iter()
+                    .find(|view| v.as_str() == Some(view.name()))
+                    .ok_or("`view`: off, separations, inkLimit, richBlack or overprint")?,
+            ),
+        };
+        let process = match p.get("process") {
+            None | Some(Value::Null | Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(v) => return Err(format!("`process`: true, not {v}")),
+        };
+        let single_black = match p.get("singlePlatesInBlack") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(on)) => Some(*on),
+            Some(Value::String(s)) if s == "toggle" => Some(!single_black),
+            Some(_) => return Err("`singlePlatesInBlack` must be true or false".into()),
+        };
+        let traps = match p.get("traps") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(on)) => Some(*on),
+            Some(Value::String(s)) if s == "toggle" => Some(!traps),
+            Some(_) => return Err("`traps` must be true or false".into()),
+        };
+        if traps == Some(true) && !designcraft_engine::trapping::AVAILABLE {
+            return Err(crate::separations::NO_TRAPS.into());
+        }
+        let percent = |key: &str, range: std::ops::RangeInclusive<f64>, refusal: &str| match p.get(key) {
+            None => Ok(None),
+            Some(Value::Null) => Ok(Some(None)),
+            Some(v) => {
+                v.as_f64().filter(|v| range.contains(v)).map(|v| Some(Some((v as f32).min(f32::MAX)))).ok_or_else(|| format!("{refusal}, not {v}"))
+            }
+        };
+        let ink_limit = percent("inkLimit", 0.0..=f64::MAX, "`inkLimit`: a percentage")?;
+        let rich_black = percent("richBlack", RICH_BLACK_START, "`richBlack`: 50-100")?;
+        let on = p.get("on").and_then(Value::as_bool);
+        let plates = p.get("plate").is_some() || p.get("hide").is_some();
+        if toggle.is_some() && (plates || process || view.is_some() || on == Some(false)) {
+            return Err("give `toggle` alone".into());
+        }
+        if process && plates {
+            return Err("give `process` alone".into());
+        }
+        if given("inkLimit") && given("richBlack") {
+            return Err("give `inkLimit` or `richBlack`, not both".into());
+        }
+        if view.is_some() && on.is_some() {
+            return Err("give `view` or `on`, not both".into());
+        }
+        Ok(SeparationsParams { view, toggle, process, single_black, traps, ink_limit, rich_black, on })
     }
-    let mut sep = app.ui.separations.clone().unwrap_or_default();
-    let mut on = app.ui.separations.is_some();
+
+    /// Sets the marks: a percentage given turns its mark on, in place of the other, and is kept for the next time.
+    fn mark(&self, sep: &mut Separations, kept: &mut Kept) {
+        if let Some(limit) = self.ink_limit {
+            sep.ink_limit = limit;
+        }
+        if let Some(start) = self.rich_black {
+            sep.rich_black = start;
+        }
+        if let Some(limit) = self.ink_limit.flatten() {
+            kept.ink_limit = limit;
+            sep.rich_black = None;
+        }
+        if let Some(start) = self.rich_black.flatten() {
+            kept.rich_black = start;
+            sep.ink_limit = None;
+        }
+        // The view chosen decides which mark shows.
+        if let Some(view) = self.view {
+            sep.ink_limit = (view == View::InkLimit).then_some(kept.ink_limit);
+            sep.rich_black = (view == View::RichBlack).then_some(kept.rich_black);
+        }
+    }
+}
+
+/// The hidden plates `hide` lists: names, or `"all"` for every plate of the current spread. A name
+/// hidden `before` stays the plate it was hidden as, on whichever spread that prints.
+fn hidden_plates(app: &mut DesignApp, v: &Value, before: &[String], plate_name: impl Fn(&str) -> String) -> Result<Vec<String>, String> {
+    if v == "all" {
+        let sheet = crate::separations::current_sheet(app)?;
+        let off_sheet = before.iter().filter(|h| sheet.named(h).is_none()).cloned();
+        return Ok(off_sheet.chain(sheet.inks().into_iter().map(|(name, _)| name)).collect());
+    }
+    let names = v
+        .as_array()
+        .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+        .ok_or_else(|| format!("`hide`: a list of ink names or \"all\", not {v}"))?;
+    let mut hidden = Vec::new();
+    for name in names {
+        let name = if before.iter().any(|h| h == name) { name.to_owned() } else { plate_name(name) };
+        if !hidden.contains(&name) {
+            hidden.push(name);
+        }
+    }
+    Ok(hidden)
+}
+
+/// Applies `plate` and `hide` to `sep`; whether they turn the preview on (`plate: null` turns it off).
+fn pick_plates(app: &mut DesignApp, p: &Value, sep: &mut Separations) -> Result<Option<bool>, String> {
     // Names given are stored by the plate the current spread prints by that name (a spot named
     // `cyan` is not process Cyan), as the panel's plate rows send them. A name the spread doesn't
     // print, or any name with no spread separated, is stored by its PDF name, a process ink's in
@@ -318,59 +431,61 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
     let names_given = matches!(p.get("plate"), Some(Value::String(_))) || matches!(p.get("hide"), Some(Value::Array(_)));
     let sheet = if app.session.active().is_some() && names_given { crate::separations::current_sheet(app).ok() } else { None };
     let plate_name = |s: &str| crate::separations::stored_name_on(sheet.as_deref(), s);
+    let before = sep.hidden.clone();
+    let mut on = None;
     match p.get("plate") {
         Some(Value::String(s)) if s.eq_ignore_ascii_case("all") || s.is_empty() => {
             sep.plate = None;
             sep.hidden.clear();
-            on = true;
+            on = Some(true);
         }
         Some(Value::String(s)) => {
             sep.plate = Some(plate_name(s));
-            on = true;
+            on = Some(true);
         }
         Some(Value::Null) => {
             sep.plate = None;
-            on = false;
+            on = Some(false);
         }
         Some(v) => return Err(format!("`plate`: an ink name, \"all\" or null, not {v}")),
         None => {}
     }
-    match p.get("hide") {
-        None => {}
-        Some(Value::Null) => {
-            sep.hidden.clear();
-            on = true;
-        }
-        Some(v) => {
-            let names = v
-                .as_array()
-                .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-                .ok_or_else(|| format!("`hide`: a list of ink names, not {v}"))?;
-            sep.hidden.clear();
-            for name in names {
-                let name = plate_name(name);
-                if !sep.hidden.contains(&name) {
-                    sep.hidden.push(name);
-                }
-            }
-            on = true;
-        }
+    if let Some(v) = p.get("hide") {
+        sep.hidden = if v.is_null() { Vec::new() } else { hidden_plates(app, v, &before, plate_name)? };
+        on = Some(true);
     }
-    match p.get("inkLimit") {
-        Some(Value::Null) => sep.ink_limit = None,
-        Some(v) => {
-            let l = v.as_f64().filter(|l| l.is_finite() && *l >= 0.0).ok_or_else(|| format!("`inkLimit`: a percentage, not {v}"))?;
-            sep.ink_limit = Some(l as f32);
-            on = true;
-        }
-        None => {}
+    Ok(on)
+}
+
+/// View › Separations Preview (`view.separations`): updates the view, the plate, the hidden plates
+/// and the marks, and reports the plates of the spread nearest the view center.
+pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let mut sep = app.ui.separations.clone().unwrap_or_default();
+    let params = SeparationsParams::read(p, app.ui.separations_single_black, sep.traps)?;
+    let mut on = app.ui.separations.is_some();
+    if let Some(turn) = pick_plates(app, p, &mut sep)? {
+        on = turn;
     }
-    on |= sep.ink_limit.is_some() || toggle.is_some();
-    if let Some(v) = p.get("on").and_then(Value::as_bool) {
-        on = v;
+    if params.process {
+        let sheet = crate::separations::current_sheet(app)?;
+        sep.plate = None;
+        sep.hidden = sheet.inks().into_iter().filter(|(_, spot)| *spot).map(|(name, _)| name).collect();
+        on = true;
+    }
+    let mut kept = app.ui.separations_kept;
+    params.mark(&mut sep, &mut kept);
+    if let Some(traps) = params.traps {
+        sep.traps = traps;
+    }
+    on |= params.traps == Some(true) || sep.ink_limit.is_some() || params.rich_black.flatten().is_some() || params.toggle.is_some();
+    if let Some(turn) = params.on {
+        on = turn;
+    }
+    if let Some(view) = params.view {
+        on = !matches!(view, View::Off | View::Overprint);
     }
     let mut warning = None;
-    if on && let Some(name) = &toggle {
+    if on && let Some(name) = &params.toggle {
         if app.session.active().is_none() {
             return Err("no document".into());
         }
@@ -380,9 +495,23 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
             warning = Some(format!("this spread prints no `{name}` plate"));
         }
     }
+    if let Some(view) = params.view {
+        set_overprint_preview(app, view == View::Overprint);
+        if !on {
+            sep = Separations::default();
+        }
+    }
+    app.ui.separations_kept = kept;
+    if let Some(black) = params.single_black {
+        app.ui.separations_single_black = black;
+    }
     // Turned off, the preview forgets its view: on again it starts with every plate shown.
     app.ui.separations = on.then_some(sep.clone());
-    let mut out = json!({"on": on, "plate": sep.plate.as_deref().unwrap_or("all"), "inkLimit": sep.ink_limit, "hidden": sep.hidden});
+    if !on || ["plate", "toggle", "process"].iter().any(|key| p.get(key).is_some()) {
+        // Another pick, or none, in place of a spot plate still waiting for its sheet.
+        app.canvas.separations.asked = None;
+    }
+    let mut out = view_report(app, &sep);
     if on && app.session.active().is_some() {
         match crate::separations::current_sheet(app) {
             Ok(sheet) => {
@@ -403,6 +532,88 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         out["warning"] = json!(w);
     }
     Ok(out)
+}
+
+/// The view's settings as `view.separations` and the plate commands report them; `sep` is the view, or what was
+/// left of it when it went off.
+fn view_report(app: &DesignApp, sep: &Separations) -> Value {
+    let on = app.ui.separations.is_some();
+    json!({
+        "on": on,
+        "view": View::of(&app.ui).name(),
+        "plate": sep.plate.as_deref().unwrap_or("all"),
+        "inkLimit": sep.ink_limit,
+        "richBlack": sep.rich_black,
+        "hidden": sep.hidden,
+        "traps": on && sep.traps,
+        "singlePlatesInBlack": app.ui.separations_single_black,
+    })
+}
+
+/// The plate commands (`view.separationsAll`, `view.separationsPlate1` to `7`): every plate, a process
+/// ink alone, or the first to third spot ink of the spread in view alone. They turn the preview on.
+/// From the keyboard and the menus they don't hold the window while the spread is separated; for
+/// automation, which wants the plates in the answer, they do. One for a spot the spread doesn't have
+/// warns and changes nothing, whether the preview was on or off.
+pub(super) fn separations_plate(app: &mut DesignApp, id: &str) -> Result<Value, String> {
+    if app.session.active().is_none() {
+        return Err("no document".into());
+    }
+    let number = id.strip_prefix(PLATE_COMMAND).and_then(|n| n.parse::<usize>().ok());
+    let process = number.and_then(|n| craft_prepress::Process::ALL.get(n.checked_sub(1)?).copied()).map(|ink| ink.name());
+    let spot = number.filter(|_| process.is_none());
+    // The web build has no control channel.
+    #[cfg(target_arch = "wasm32")]
+    let automation = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let automation = app.control_input();
+    if !automation && crate::separations::must_separate(app) {
+        if let Some(number) = spot {
+            // Whether the spread has the plate shows in its sheet: until then nothing changes.
+            crate::separations::ask(app, number);
+        } else {
+            let mut sep = app.ui.separations.take().unwrap_or_default();
+            sep.plate = process.map(str::to_owned);
+            if number.is_none() {
+                sep.hidden.clear();
+            }
+            app.ui.separations = Some(sep);
+            app.canvas.separations.asked = None;
+        }
+        let mut out = view_report(app, &app.ui.separations.clone().unwrap_or_default());
+        out["waiting"] = json!(spot.is_some());
+        return Ok(out);
+    }
+    let Some(number) = spot else {
+        return separations_view(app, &json!({"plate": process.unwrap_or("all")}));
+    };
+    let sheet = crate::separations::current_sheet(app)?;
+    match crate::separations::spot_plate(&sheet, number) {
+        Some(name) => separations_view(app, &json!({"plate": name})),
+        None => {
+            let nth = number.saturating_sub(craft_prepress::Process::ALL.len()).to_string();
+            app.status_announced(crate::i18n::tr(&app.ui.language, "This spread has no spot plate {number}").replace("{number}", &nth));
+            Ok(json!({"warning": format!("this spread has no spot plate {nth}")}))
+        }
+    }
+}
+
+/// View › Overprint Preview (`view.overprintPreview`): `on`, or the other state without it.
+pub(super) fn overprint_preview(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let on = match p.get("on") {
+        None | Some(Value::Null) => !app.ui.overprint_preview,
+        Some(Value::Bool(on)) => *on,
+        Some(v) => return Err(format!("`on`: true or false, not {v}")),
+    };
+    set_overprint_preview(app, on);
+    Ok(json!(on))
+}
+
+fn set_overprint_preview(app: &mut DesignApp, on: bool) {
+    if app.ui.overprint_preview != on {
+        app.canvas.shown = None;
+        app.ui.overprint_preview = on;
+    }
 }
 
 /// File › Export PDF…: ask for a path, export through `file.exportPdf` and write the bytes with the

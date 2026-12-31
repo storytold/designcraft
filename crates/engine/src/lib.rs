@@ -22,9 +22,11 @@ pub mod dtd;
 pub mod file_access;
 pub mod flattener;
 pub mod guard;
+pub mod halftone;
 pub mod io;
 pub mod links;
 pub mod math;
+pub mod preflight_profile;
 pub mod presets;
 pub mod profile;
 pub mod recovery;
@@ -32,11 +34,12 @@ pub mod sample;
 pub mod script;
 pub mod separations;
 mod tooling;
+pub mod trapping;
 
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
-use designcraft_doc::{Document, LayerId, Selection, SpreadId, StoryId};
+use designcraft_doc::{Document, LayerId, OutputKind, OutputParams, Selection, SpreadId, StoryId};
 use serde_json::Value;
 
 pub use cmd::params::{check_keys, check_params};
@@ -127,6 +130,10 @@ pub struct DocState {
     /// no verified baseline must use Save As rather than trusting the current disk contents.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) disk_version: Option<disk_version::DiskVersion>,
+    /// The version of its file that holds `saved_doc`: the one it was read from, looked at before the read, or written
+    /// to. A copy or an export written over the file leaves it, since `saved_doc` isn't what they wrote.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) saved_stamp: Option<disk_version::FileStamp>,
     /// Names the document state for caches keyed `(uid, revision)` (see
     /// [`DocState::bump_revision`]).
     pub revision: u64,
@@ -166,6 +173,9 @@ pub struct DocState {
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
     pub links: cmd::native_links::OpenLinks,
+    /// Whether the document is checked while it is edited, and with which preflight profile.
+    /// Kept beside the document: no undo step, no unsaved change; a save writes it.
+    pub preflight: cmd::preflight::DocPreflight,
     /// Monotonic counter incremented when `edit.undo`/`edit.redo` removes page IDs from `doc`.
     pub page_removal_seq: u64,
     /// Minimum `page_removal_seq` still tracked exactly in [`Self::page_removed_at`] after pruning.
@@ -302,6 +312,7 @@ impl DocState {
         crate::cmd::alpha_wrap::sync(&mut doc);
         let active_layer = doc.working_layer();
         let pasteboard_bounds = Arc::new(snapshot_pasteboards(&doc));
+        let preflight = cmd::preflight::DocPreflight::of(&doc);
         let doc = Arc::new(doc);
         let revision = next_revision();
         let identity_epoch = NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -313,6 +324,8 @@ impl DocState {
             path,
             #[cfg(not(target_arch = "wasm32"))]
             disk_version: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            saved_stamp: None,
             revision,
             saved_revision: revision,
             active_layer,
@@ -329,6 +342,7 @@ impl DocState {
             button_runtime: None,
             fonts: None,
             links: Default::default(),
+            preflight,
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
@@ -492,6 +506,8 @@ impl DocState {
             path: self.path.clone(),
             #[cfg(not(target_arch = "wasm32"))]
             disk_version: self.disk_version.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            saved_stamp: self.saved_stamp,
             revision: self.revision,
             saved_revision: self.saved_revision,
             saved_doc: self.saved_doc.clone(),
@@ -509,6 +525,7 @@ impl DocState {
             button_runtime: self.button_runtime.clone(),
             fonts: self.fonts.clone(),
             links: self.links.clone(),
+            preflight: self.preflight.clone(),
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
@@ -678,6 +695,16 @@ pub struct Prefs {
     /// keys that differ from the factory settings are kept.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty", deserialize_with = "object_or_empty")]
     pub document_defaults: serde_json::Map<String, serde_json::Value>,
+    /// Preflight Options. The working profile is the default preset of kind `preflight`.
+    #[serde(deserialize_with = "readable_or_default")]
+    pub preflight: cmd::preflight::PreflightPrefs,
+}
+
+/// A group of options, each at its default when it can't be read: options a newer version wrote lose only themselves, not
+/// the whole of `prefs.json`. `prefs.set` refuses what this would drop.
+fn readable_or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> std::result::Result<T, D::Error> {
+    let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(designcraft_doc::preflight::readable_fields(v))
 }
 
 /// A JSON object as it is, anything else as an empty map: a `documentDefaults` in `prefs.json` that isn't an object
@@ -914,14 +941,16 @@ impl Default for Prefs {
             default_units: DefaultUnits::default(),
             paste_from_other_apps: PasteFrom::Formatted,
             document_defaults: serde_json::Map::new(),
+            preflight: cmd::preflight::PreflightPrefs::default(),
         }
     }
 }
 
-/// Journaled commands that run on the button preview (`button_runtime`), beside the document: they
-/// change neither the document nor its selection.
+/// Journaled commands that change neither the document nor its selection, and leave a preview, a
+/// text composition and a gesture as they are: those that run on the button preview
+/// (`button_runtime`), and Preflight Book, which checks what the windows show.
 fn runs_beside_document(id: &str) -> bool {
-    matches!(id, "button.press" | "button.resetPreview")
+    matches!(id, "button.press" | "button.resetPreview" | "book.preflight")
 }
 
 /// `s` without case, one character at a time, so the fold of a name's start is the start of its
@@ -1054,6 +1083,9 @@ pub struct Session {
     /// its length or modified time changes.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) book_members: std::collections::HashMap<std::path::PathBuf, cmd::book::MemberInfo>,
+    /// What `book.list` last said of each member's preflight, made again only for a member that changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) book_rows: cmd::book::preflight::Rows,
     /// Content Collector conveyor: collected objects as snippets (name, bytes).
     pub conveyor: Vec<(String, Vec<u8>)>,
     /// New Document's Preview: the preview document's uid and the uid of the document that was
@@ -1149,6 +1181,8 @@ impl Session {
             pending_book_toc: None,
             #[cfg(not(target_arch = "wasm32"))]
             book_members: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            book_rows: Default::default(),
             untitled: 0,
             new_document_preview: None,
             user_dictionaries: Arc::default(),
@@ -1216,6 +1250,50 @@ impl Session {
                     _ => next_revision(),
                 };
             }
+        }
+    }
+
+    /// Store `new` as the active document's print settings without an undo step. Undo and redo don't
+    /// bring the old ones back: every state that follows the same undoable change of the settings as
+    /// the current one ([`designcraft_doc::DocOutput::print_change`]) gets `new` too. The states on the
+    /// other side of such a change keep theirs, as does the saved document, which is what the file has.
+    pub(crate) fn set_print_settings_outside_history(&mut self, new: Option<OutputParams>) {
+        let Some(uid) = self.active().map(|st| st.uid) else { return };
+        // A panic after this puts the history back.
+        self.guard_save_doc_history(uid);
+        let Some(st) = self.active_mut() else { return };
+        let change = st.doc.settings.output.print_change;
+        // Snapshots that are one document stay one.
+        let mut replaced: Vec<(Arc<Document>, Arc<Document>)> = Vec::new();
+        let mut replace = |held: &mut Arc<Document>| {
+            if held.settings.output.print_change != change {
+                return false;
+            }
+            let known = replaced.iter().find(|(was, _)| Arc::ptr_eq(was, held)).map(|(_, now)| now.clone());
+            let now = known.unwrap_or_else(|| {
+                let mut doc = (**held).clone();
+                doc.settings.output.set(OutputKind::Print, new.clone());
+                let now = Arc::new(doc);
+                replaced.push((held.clone(), now.clone()));
+                now
+            });
+            *held = now;
+            true
+        };
+        let began_here = st.interaction.as_ref().is_some_and(|it| Arc::ptr_eq(&it.doc, &st.doc));
+        if replace(&mut st.doc) {
+            st.revision = next_revision();
+        }
+        if let Some(it) = st.interaction.as_mut()
+            && replace(&mut it.doc)
+        {
+            it.revision = if began_here { st.revision } else { next_revision() };
+        }
+        if let Some(stash) = st.preview_stash.as_mut() {
+            replace(stash);
+        }
+        for entry in st.history.undo.iter_mut().chain(st.history.redo.iter_mut()) {
+            replace(&mut entry.doc);
         }
     }
 
@@ -1361,6 +1439,7 @@ impl Session {
         }
         self.stop_data_preview();
         self.unload_place_cursor();
+        d.preflight.open(&d.doc, &self.prefs.preflight);
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
         self.sync_tool_doc();

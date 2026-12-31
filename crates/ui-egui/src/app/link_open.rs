@@ -63,7 +63,7 @@ pub(crate) struct LinkOpen {
     /// Documents waiting for their statuses, their search, or a moment to show the warning.
     pending: HashMap<u64, Pending>,
     /// The output dialog (`pdfExport`, `print`, `printBooklet`, `epubExport`) waiting while `linkCheckOutput`
-    /// asks: confirmed again to continue, shown again to cancel.
+    /// or `preflightCheckOutput` (`packageDialog` too) asks: confirmed again to continue, shown again to cancel.
     pub(crate) held_output: Option<HeldOutput>,
     /// The automation roots in force where a document was opened (an agent's request or queued
     /// input), by uid, until the next frame notes the document: whoever opened it asked for the
@@ -85,7 +85,7 @@ fn run_for<T>(asker: &Asker, f: impl FnOnce() -> T) -> T {
     }
 }
 
-/// An output dialog held by the check before output, and who confirmed it.
+/// An output dialog held by a check before output, and who confirmed it.
 pub(crate) struct HeldOutput {
     pub(crate) dialog: crate::dialogs::Dialog,
     pub(crate) asker: Asker,
@@ -368,10 +368,12 @@ impl DesignApp {
         craft_ui_widgets::contract::announce(ctx, text, craft_ui_widgets::contract::Politeness::Polite);
     }
 
-    /// The output dialog held by `linkCheckOutput` comes back when that dialog was closed
+    /// The output dialog held by `linkCheckOutput` or `preflightCheckOutput` comes back when that dialog was closed
     /// without an answer (Escape); another dialog in its place drops it.
     fn restore_held_output(&mut self) {
-        if self.link_open.held_output.is_none() || self.ui.dialog.as_ref().is_some_and(|d| d.id == crate::dialogs::link_forms::OUTPUT) {
+        if self.link_open.held_output.is_none()
+            || self.ui.dialog.as_ref().is_some_and(|d| [crate::dialogs::link_forms::OUTPUT, crate::preflight_output::ALERT].contains(&d.id.as_str()))
+        {
             return;
         }
         let held = self.link_open.held_output.take().map(|held| held.dialog);

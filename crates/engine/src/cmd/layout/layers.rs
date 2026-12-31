@@ -1,9 +1,27 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use designcraft_doc::{Guide, Item, ItemId, SpreadRef, Story, StoryId};
+use designcraft_doc::{Document, Guide, Item, ItemId, SpreadRef, Story, StoryId};
 
 use super::{LAYER_COLORS, Layer, LayerId, Result, Session, Value, bad, json, ok};
+
+/// The layers `layer.delete`, `layer.duplicate` and `layer.move` act on: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
+pub(super) fn layer_ids_param(command: &str, p: &Value) -> Result<Vec<LayerId>> {
+    let give = || bad(command, "give id or ids");
+    let entries: Vec<&Value> = match (p.get("id"), p.get("ids")) {
+        (Some(id), None) => vec![id],
+        (None, Some(ids)) => ids.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?.iter().collect(),
+        _ => return Err(give()),
+    };
+    let mut ids: Vec<LayerId> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad(command, "no such layer"))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
 
 /// Layer Options: every field in one undo step; a bad name or colour changes nothing.
 pub(super) fn set_layer(s: &mut Session, p: &Value) -> Result<Value> {
@@ -59,130 +77,151 @@ pub(super) fn set_layer(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Duplicate Layer: a new layer above `id` with its settings and a copy of every object on it, on document and parent
-/// spreads, in one undo step. Copied text frames stay threaded to the other copied frames of their story, and each copy
-/// of a story holds all of its text. A copied override of a parent item overrides that item's copy, or is detached when
-/// the parent item is on another layer. Pages hide a parent item's copy where they hide the parent item. Hyperlinks on
-/// copied objects and text get copies that go to the same destinations.
+/// Duplicate Layer: a copy of each named layer above it, in one undo step; the last copy becomes the active layer.
 pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
-    const ID: &str = "layer.duplicate";
-    let id = LayerId(p.get("id").and_then(Value::as_u64).ok_or_else(|| bad(ID, "missing id"))?);
-    let r = s.edit(|d, _| {
-        let i = d.layers.iter().position(|l| l.id == id).ok_or_else(|| bad(ID, "no such layer"))?;
-        let mut seen = HashMap::new();
-        if d.spreads.iter().chain(&d.parents).flat_map(|sp| sp.items.iter()).any(|it| it.layer == id && too_deep(it, d, &mut seen)) {
-            return Err(bad(ID, "the layer's objects are nested too deeply to copy"));
-        }
-        let new_id = LayerId(d.alloc());
+    let ids = layer_ids_param(DUPLICATE, p)?;
+    let copies = s.edit(|d, _| copy_layers(d, &ids))?;
+    let last = *copies.last().ok_or_else(|| bad(DUPLICATE, "no such layer"))?;
+    s.doc_mut()?.active_layer = last;
+    Ok(if p.get("ids").is_some() { json!({"ids": copies.iter().map(|id| id.0).collect::<Vec<_>>()}) } else { json!({"id": last.0}) })
+}
+
+const DUPLICATE: &str = "layer.duplicate";
+
+/// A new layer above each of `layers` with its settings and a copy of every object on it, on document and parent spreads;
+/// returns the new layers. The layers are copied together: what linked objects on them links their copies. Copied text
+/// frames stay threaded to the other copied frames of their story, and each copy of a story holds all of its text. A
+/// copied override of a parent item overrides that item's copy, or is detached when the parent item is on a layer that is
+/// not copied. Pages hide a parent item's copy where they hide the parent item. Hyperlinks on copied objects and text get
+/// copies that go to the same destinations.
+fn copy_layers(d: &mut Document, layers: &[LayerId]) -> Result<Vec<LayerId>> {
+    if layers.iter().any(|id| d.layer(*id).is_none()) {
+        return Err(bad(DUPLICATE, "no such layer"));
+    }
+    let mut seen = HashMap::new();
+    if d.spreads.iter().chain(&d.parents).flat_map(|sp| sp.items.iter()).any(|it| layers.contains(&it.layer) && too_deep(it, d, &mut seen)) {
+        return Err(bad(DUPLICATE, "the layer's objects are nested too deeply to copy"));
+    }
+    let mut made = Vec::with_capacity(layers.len());
+    for id in layers {
+        let i = d.layers.iter().position(|l| l.id == *id).ok_or_else(|| bad(DUPLICATE, "no such layer"))?;
         let mut layer = d.layers[i].clone();
-        layer.id = new_id;
+        layer.id = LayerId(d.alloc());
         layer.name = copy_name(&d.layers, &layer.name);
+        made.push((*id, layer.id));
         d.layers.insert(i, layer);
-        let src = d.clone();
-        let mut stories = HashMap::new();
-        let mut ids = HashMap::new();
+    }
+    let copy_of = |layer: LayerId| made.iter().find(|(old, _)| *old == layer).map(|(_, new)| *new);
+    let src = d.clone();
+    let mut stories = HashMap::new();
+    // The new layer of the frames each story was first copied with, for its anchored objects that are on no copied layer.
+    let mut homes: HashMap<StoryId, LayerId> = HashMap::new();
+    let mut ids = HashMap::new();
+    let mut copies = Vec::new();
+    let mut field_names = super::super::object::CopiedFieldNames::default();
+    for (id, new_id) in &made {
         let refs = (0..src.parents.len()).map(SpreadRef::Parent).chain((0..src.spreads.len()).map(SpreadRef::Doc));
-        let mut copies = Vec::new();
-        let mut field_names = super::super::object::CopiedFieldNames::default();
         for r in refs {
             let Some(sp) = src.spread(r) else { continue };
-            for it in sp.items.iter().filter(|it| it.layer == id) {
+            for it in sp.items.iter().filter(|it| it.layer == *id) {
                 let mut copy = Item::clone(it);
                 if !super::super::object::renumber(d, &src, &mut copy, &mut stories) {
-                    return Err(bad(ID, "the layer's objects are nested too deeply to copy"));
+                    return Err(bad(DUPLICATE, "the layer's objects are nested too deeply to copy"));
                 }
                 super::super::object::rename_copied_fields(d, &mut copy, &mut field_names);
                 map_ids(it, &copy, &mut ids);
-                copies.push((r, copy));
+                copies.push((r, *new_id, copy));
             }
-        }
-        // The story copies hold copies of the original's anchored objects with ids of their own (and copies of the
-        // stories of anchored text frames): record each copy's id against the original's.
-        for (old, new) in &stories {
-            if let (Some(orig), Some(copy)) = (src.story(*old), d.story(*new)) {
-                map_anchored(orig, copy, &mut ids);
-            }
-        }
-        // Every copy, anchored objects included, has its id before overrides are pointed at the copied parent items and
-        // live captions at the copied objects.
-        for (r, mut copy) in copies {
-            move_copy(&mut copy, new_id, &ids);
-            d.insert_item(r, copy, None)?;
         }
         for new in stories.values() {
-            if let Some(st) = d.story_mut(*new) {
-                move_anchored(st, new_id, &ids);
-            }
+            homes.entry(*new).or_insert(*new_id);
         }
-        // Each story copy gets its frames in the original order, text anchors of its own, which its cross-references
-        // and those of the other copies point at, and tables with ids of their own, the tables in its cells and notes
-        // included, allocated in story order.
-        let mut anchors = HashMap::new();
-        // The copies' own anchors are given ids below, so only the other stories' anchors count as taken.
-        let copied: HashSet<StoryId> = stories.values().copied().collect();
-        let mut used = HashSet::new();
-        for st in d.stories.values().filter(|st| !copied.contains(&st.id)) {
-            anchor_ids(st, &mut used);
+    }
+    // The story copies hold copies of the original's anchored objects with ids of their own (and copies of the
+    // stories of anchored text frames): record each copy's id against the original's.
+    for (old, new) in &stories {
+        if let (Some(orig), Some(copy)) = (src.story(*old), d.story(*new)) {
+            map_anchored(orig, copy, &mut ids);
         }
-        let mut order: Vec<(StoryId, StoryId)> = stories.iter().map(|(old, new)| (*old, *new)).collect();
-        order.sort_unstable_by_key(|(_, new)| *new);
-        for (old, new) in &order {
-            let Some(mut st) = d.story(*new).cloned() else { continue };
-            if let Some((parent, revision)) = st.link {
-                st.link = Some((stories.get(&parent).copied().unwrap_or(parent), revision));
-            }
-            st.frames = src.story(*old).map(|o| o.frames.iter().filter_map(|f| ids.get(f).copied()).collect()).unwrap_or_default();
-            // The copy's anchors may already have new ids: each is keyed by the id of the original's anchor, which the
-            // copied cross-references still point at.
-            let originals: Vec<u64> = src.story(*old).map(|o| o.anchors.iter().map(|a| a.id).collect()).unwrap_or_default();
-            for ((k, a), orig_id) in (1..).zip(st.anchors.iter_mut()).zip(originals) {
-                // `story id << 24 | n`, as anchors are made, or a new id when another anchor has that one or the story id
-                // does not fit.
-                let made = new.0.checked_mul(1 << 24).and_then(|base| base.checked_add(k)).filter(|id| !used.contains(id));
-                let id = match made {
-                    Some(id) => id,
-                    None => loop {
-                        let id = d.alloc();
-                        if !used.contains(&id) {
-                            break id;
-                        }
-                    },
-                };
-                anchors.insert(orig_id, id);
-                used.insert(id);
-                Arc::make_mut(a).id = id;
-            }
-            renumber_tables(d, &mut st);
-            renumber_nested_anchors(d, &mut st, &mut anchors, &mut used);
-            d.stories.insert(*new, Arc::new(st));
+    }
+    // Every copy, anchored objects included, has its id before overrides are pointed at the copied parent items and
+    // live captions at the copied objects.
+    for (r, layer, mut copy) in copies {
+        move_copy(&mut copy, layer, &ids);
+        d.insert_item(r, copy, None)?;
+    }
+    for new in stories.values() {
+        if let (Some(home), Some(st)) = (homes.get(new), d.story_mut(*new)) {
+            move_anchored(st, &|layer| copy_of(layer).unwrap_or(*home), &ids);
         }
-        for new in stories.values() {
-            if let Some(st) = d.story_mut(*new) {
-                remap_xrefs(st, &anchors);
-            }
+    }
+    // Each story copy gets its frames in the original order, text anchors of its own, which its cross-references
+    // and those of the other copies point at, and tables with ids of their own, the tables in its cells and notes
+    // included, allocated in story order.
+    let mut anchors = HashMap::new();
+    // The copies' own anchors are given ids below, so only the other stories' anchors count as taken.
+    let copied: HashSet<StoryId> = stories.values().copied().collect();
+    let mut used = HashSet::new();
+    for st in d.stories.values().filter(|st| !copied.contains(&st.id)) {
+        anchor_ids(st, &mut used);
+    }
+    let mut order: Vec<(StoryId, StoryId)> = stories.iter().map(|(old, new)| (*old, *new)).collect();
+    order.sort_unstable_by_key(|(_, new)| *new);
+    for (old, new) in &order {
+        let Some(mut st) = d.story(*new).cloned() else { continue };
+        if let Some((parent, revision)) = st.link {
+            st.link = Some((stories.get(&parent).copied().unwrap_or(parent), revision));
         }
-        // With every copy and copied anchor given its id, copied button actions act on the copies of what they name.
-        super::super::object::retarget_buttons_of_copies(d, &src, &ids, &stories, &anchors);
-        // The hyperlinks of copied objects and copied text get copies too.
-        super::super::object::copy_hyperlinks(d, &src, &ids, &stories, &anchors, super::super::object::CopyFrom::SameDocument);
-        // A page, document or parent, hides a parent item's copy where it hides the parent item, and its ruler guides on
-        // the layer get copies on the new layer.
-        let hidden = |pg: &designcraft_doc::Page| -> Vec<ItemId> { pg.overridden.iter().filter_map(|o| ids.get(o).copied()).collect() };
-        for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
-            if sp.pages.iter().all(|pg| hidden(pg).is_empty() && pg.guides.iter().all(|g| g.layer != Some(id))) {
-                continue;
-            }
-            for pg in &mut Arc::make_mut(sp).pages {
-                let copies = hidden(pg);
-                pg.overridden.extend(copies);
-                let guides: Vec<_> = pg.guides.iter().filter(|g| g.layer == Some(id)).map(|g| Guide { layer: Some(new_id), ..g.clone() }).collect();
-                pg.guides.extend(guides);
-            }
+        st.frames = src.story(*old).map(|o| o.frames.iter().filter_map(|f| ids.get(f).copied()).collect()).unwrap_or_default();
+        // The copy's anchors may already have new ids: each is keyed by the id of the original's anchor, which the
+        // copied cross-references still point at.
+        let originals: Vec<u64> = src.story(*old).map(|o| o.anchors.iter().map(|a| a.id).collect()).unwrap_or_default();
+        for ((k, a), orig_id) in (1..).zip(st.anchors.iter_mut()).zip(originals) {
+            // `story id << 24 | n`, as anchors are made, or a new id when another anchor has that one or the story id
+            // does not fit.
+            let made = new.0.checked_mul(1 << 24).and_then(|base| base.checked_add(k)).filter(|id| !used.contains(id));
+            let id = match made {
+                Some(id) => id,
+                None => loop {
+                    let id = d.alloc();
+                    if !used.contains(&id) {
+                        break id;
+                    }
+                },
+            };
+            anchors.insert(orig_id, id);
+            used.insert(id);
+            Arc::make_mut(a).id = id;
         }
-        Ok(new_id)
-    })?;
-    s.doc_mut()?.active_layer = r;
-    Ok(json!({"id": r.0}))
+        renumber_tables(d, &mut st);
+        renumber_nested_anchors(d, &mut st, &mut anchors, &mut used);
+        d.stories.insert(*new, Arc::new(st));
+    }
+    for new in stories.values() {
+        if let Some(st) = d.story_mut(*new) {
+            remap_xrefs(st, &anchors);
+        }
+    }
+    // With every copy and copied anchor given its id, copied button actions act on the copies of what they name.
+    super::super::object::retarget_buttons_of_copies(d, &src, &ids, &stories, &anchors);
+    // The hyperlinks of copied objects and copied text get copies too.
+    super::super::object::copy_hyperlinks(d, &src, &ids, &stories, &anchors, super::super::object::CopyFrom::SameDocument);
+    // A page, document or parent, hides a parent item's copy where it hides the parent item, and its ruler guides on
+    // a copied layer get copies on its new layer.
+    let hidden = |pg: &designcraft_doc::Page| -> Vec<ItemId> { pg.overridden.iter().filter_map(|o| ids.get(o).copied()).collect() };
+    for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
+        if sp.pages.iter().all(|pg| hidden(pg).is_empty() && pg.guides.iter().all(|g| g.layer.and_then(copy_of).is_none())) {
+            continue;
+        }
+        for pg in &mut Arc::make_mut(sp).pages {
+            let copies = hidden(pg);
+            pg.overridden.extend(copies);
+            let guides: Vec<_> =
+                pg.guides.iter().filter_map(|g| g.layer.and_then(copy_of).map(|layer| Guide { layer: Some(layer), ..g.clone() })).collect();
+            pg.guides.extend(guides);
+        }
+    }
+    Ok(made.into_iter().map(|(_, new)| new).collect())
 }
 
 /// The name of a copy of layer `name`: "<name> copy", then "<name> copy 2" and up while a layer has the name.
@@ -355,9 +394,11 @@ fn move_copy(it: &mut Item, to: LayerId, ids: &HashMap<ItemId, ItemId>) {
 
 /// Run [`move_copy`] on the anchored objects of `st` and of the stories of its table cells and notes. [`too_deep`] bounds
 /// the nesting.
-fn move_anchored(st: &mut Story, to: LayerId, ids: &HashMap<ItemId, ItemId>) {
+fn move_anchored(st: &mut Story, to: &dyn Fn(LayerId) -> LayerId, ids: &HashMap<ItemId, ItemId>) {
     for o in &mut st.objects {
-        move_copy(&mut Arc::make_mut(o).item, to, ids);
+        let item = &mut Arc::make_mut(o).item;
+        let layer = to(item.layer);
+        move_copy(item, layer, ids);
     }
     for t in st.tables.values_mut() {
         for c in &mut Arc::make_mut(t).cells {
@@ -387,6 +428,15 @@ mod layer_tests {
         }
         s.execute("layer.move", &json!({"id": l1, "to": 0})).unwrap();
         assert_eq!(order(&s), [l1, l2]);
+        // Several layers move in one undo step and keep their order; `to` counts the layers that stay.
+        let l3 = s.execute("layer.new", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.move", &json!({"id": l3, "to": 0})).unwrap();
+        assert!(s.execute("layer.move", &json!({"ids": [l3, l1], "to": 2})).is_err(), "one layer stays");
+        assert!(s.execute("layer.move", &json!({"id": l1, "to": u64::MAX})).is_err());
+        s.execute("layer.move", &json!({"ids": [l1, l3], "to": 1})).unwrap();
+        assert_eq!(order(&s), [l2, l3, l1]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(order(&s), [l3, l1, l2]);
     }
 
     #[test]
@@ -415,6 +465,25 @@ mod layer_tests {
 
     fn on_layer(d: &designcraft_doc::Document, layer: u64) -> Vec<std::sync::Arc<designcraft_doc::Item>> {
         d.spreads.iter().chain(&d.parents).flat_map(|sp| sp.items.iter().filter(|i| i.layer.0 == layer).cloned()).collect()
+    }
+
+    #[test]
+    fn a_layer_move_that_changes_nothing_adds_no_undo_step() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for _ in 0..2 {
+            s.execute("layer.new", &json!({})).unwrap();
+        }
+        let order = |s: &crate::Session| s.doc().unwrap().doc.layers.iter().map(|l| l.id.0).collect::<Vec<_>>();
+        let undo_steps = |s: &crate::Session| s.doc().unwrap().history.undo.len();
+        let (start, steps) = (order(&s), undo_steps(&s));
+        for (ids, to) in [(vec![start[0]], 0), (vec![start[2]], 2), (vec![start[1], start[0]], 0), (vec![start[1], start[2]], 1), (start.clone(), 0)]
+        {
+            s.execute("layer.move", &json!({"ids": ids, "to": to})).unwrap();
+            assert_eq!((order(&s), undo_steps(&s)), (start.clone(), steps), "{ids:?} to {to}");
+        }
+        s.execute("layer.move", &json!({"ids": [start[0]], "to": 1})).unwrap();
+        assert_eq!(undo_steps(&s), steps + 1);
     }
 
     #[test]
@@ -460,7 +529,12 @@ mod layer_tests {
         for bad in [json!({"id": 999}), json!({})] {
             assert!(s.execute("layer.duplicate", &bad).is_err(), "{bad}");
         }
-        // One undo step.
+        // Several layers in one undo step, each copy above its original.
+        s.execute("edit.undo", &json!({})).unwrap();
+        let copies = s.execute("layer.duplicate", &json!({"ids": [art, base]})).unwrap()["ids"].clone();
+        let order: Vec<u64> = s.doc().unwrap().doc.layers.iter().map(|l| l.id.0).collect();
+        assert_eq!(json!(order), json!([copies[0], art, copies[1], base]));
+        assert!(s.execute("layer.duplicate", &json!({"ids": [art, 999]})).is_err());
         s.execute("edit.undo", &json!({})).unwrap();
         let d = &s.doc().unwrap().doc;
         assert_eq!(d.layers, before.layers);
@@ -536,6 +610,70 @@ mod layer_tests {
         let want: Vec<_> = [a, b].iter().map(|f| d.item(designcraft_doc::ItemId(*f)).unwrap().path.clone()).collect();
         assert_eq!(order, want);
         assert!(st.frames.iter().all(|f| pos(*f).is_some()));
+    }
+
+    /// What linked objects on several layers links their copies when the layers are duplicated in one step.
+    #[test]
+    fn duplicated_layers_keep_their_objects_linked_to_each_other() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"facingPages": false})).unwrap();
+        let base = s.doc().unwrap().doc.layers[0].id.0;
+        let text = |s: &mut crate::Session, rect: [f64; 4], t: &str| {
+            s.execute("frame.create", &json!({"rect": rect, "content": "text", "text": t})).unwrap()["id"].as_u64().unwrap()
+        };
+        let folio = json!({"spread": {"kind": "parent", "index": 0}, "rect": [72, 720, 300, 750], "content": "text", "text": "Folio"});
+        s.execute("frame.create", &folio).unwrap();
+        let a = text(&mut s, [10.0, 10.0, 100.0, 50.0], "One two three four five six seven eight nine ten eleven twelve");
+        let art = s.execute("layer.new", &json!({"name": "Art"})).unwrap()["id"].as_u64().unwrap();
+        let b = text(&mut s, [300.0, 10.0, 400.0, 50.0], "");
+        s.execute("text.thread", &json!({"from": a, "to": b})).unwrap();
+        let o = s.execute("layout.overrideParentItems", &json!({"page": 0})).unwrap()["ids"][0].as_u64().unwrap();
+        s.execute("object.setLayer", &json!({"layer": art, "ids": [o]})).unwrap();
+        s.edit(|d, _| {
+            let page = &mut std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0];
+            for (position, layer) in [(100.0, base), (200.0, art)] {
+                page.guides.push(designcraft_doc::Guide {
+                    orientation: designcraft_doc::Orientation::Vertical,
+                    position,
+                    spread: false,
+                    locked: false,
+                    layer: Some(designcraft_doc::LayerId(layer)),
+                    liquid: false,
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+        for order in [[base, art], [art, base]] {
+            let stories = s.doc().unwrap().doc.stories.len();
+            let made = s.execute("layer.duplicate", &json!({"ids": order})).unwrap()["ids"].clone();
+            let copy = |of: u64| made[order.iter().position(|id| *id == of).unwrap()].as_u64().unwrap();
+            let d = s.doc().unwrap().doc.clone();
+            let (on_base, on_art) = (on_layer(&d, copy(base)), on_layer(&d, copy(art)));
+            assert_eq!((on_base.len(), on_art.len()), (2, 2));
+            let story = |id: designcraft_doc::ItemId| d.item(id).and_then(|i| i.text_frame()).map(|t| t.story).unwrap();
+            let threaded = d.story(story(designcraft_doc::ItemId(a))).unwrap();
+            assert_eq!(threaded.frames.iter().map(|f| f.0).collect::<Vec<_>>(), [a, b], "the original thread is unchanged");
+            let in_spread = |on: &[std::sync::Arc<designcraft_doc::Item>]| {
+                on.iter().find(|i| i.overrides.is_none() && matches!(d.find(i.id).unwrap().spread, designcraft_doc::SpreadRef::Doc(_))).unwrap().id
+            };
+            let (a2, b2) = (in_spread(&on_base), in_spread(&on_art));
+            assert_eq!(story(a2), story(b2));
+            let copied = d.story(story(a2)).unwrap();
+            assert_ne!(copied.id, threaded.id);
+            assert_eq!(copied.frames, [a2, b2], "threaded as the originals");
+            let parent = on_base.iter().find(|i| i.id != a2).unwrap();
+            let over = on_art.iter().find(|i| i.overrides.is_some()).unwrap();
+            assert_eq!(over.overrides, Some(parent.id), "the override's copy overrides the parent item's copy");
+            assert_eq!(d.stories.len() - stories, 3, "one story each for the thread, the parent item and its override");
+            for (layer, at) in [(base, 100.0), (art, 200.0)] {
+                let guides: Vec<f64> =
+                    d.spreads[0].pages[0].guides.iter().filter(|g| g.layer.map(|l| l.0) == Some(copy(layer))).map(|g| g.position).collect();
+                assert_eq!(guides, [at]);
+            }
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().doc.layers.len(), 2, "one undo step");
+        }
     }
 
     #[test]
