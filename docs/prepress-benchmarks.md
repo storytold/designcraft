@@ -157,6 +157,25 @@ output intent. The export report now names the placed file and warns about each 
 The generated regression checks the two entries independently and includes a control with
 the same names in ordinary text.
 
+## Native drop shadow plate check
+
+This synthetic control uses DesignCraft shapes. On a 240 × 140 pt page place two
+60 pt squares at (20, 20) and (140, 20), both filled with [Black]. Give only the
+first a drop shadow with distance 14 pt and size 4 pt. Export PDF/X-4 with Preserve
+Numbers and separate with Ghostscript 10.08.1 `tiffsep` at 300 dpi.
+
+| Sample in pixels from top left | Before, CMYK ink (0–255) | After, CMYK ink (0–255) |
+|---|---|---|
+| Shadowed square (200, 200) | 114, 95, 92, 236 | 0, 0, 0, 255 |
+| Untreated control (700, 200) | 0, 0, 0, 255 | 0, 0, 0, 255 |
+| Shadow alone (350, 200) | 84, 70, 64, 165 | 0, 0, 0, 174 |
+
+Check that C, M and Y are empty across the page and the shadow still has black
+coverage. Repeat with a Gold spot fill (alternate CMYK 0/30/90/10) on the first
+square. Its centre should have full Gold and no process ink. If even the untreated
+control gains CMY, check the RIP destination against the embedded output intent
+before attributing the change to the effect.
+
 ## Additional release checks
 
 | Reference | What to measure |

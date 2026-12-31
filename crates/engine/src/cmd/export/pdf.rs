@@ -377,7 +377,14 @@ pub(crate) fn print_pdf(
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
-    let shadows = if x1a || opts.ink_shadows { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
+    // A CMYK conversion after rasterizing the entire object in RGB cannot recover
+    // black-only fills, spot plates or overprint. Rasterize just the shadow coverage.
+    let cmyk_destination = opts.output.conversion != designcraft_pdf::ColorConversion::None && !designcraft_pdf::rgb_output(&opts);
+    let shadows = if opts.standard.is_pdfx() || cmyk_destination || opts.ink_shadows {
+        shadow_masks(base2, cache, f64::from(opts.flatten_dpi))
+    } else {
+        Default::default()
+    };
     let (fx_doc, fx_count) = rasterize_effects(base2, cache, &shadows, opts.placed_compression.as_ref());
     let interactive_fx = interactive_effects_kept(base2, &shadows);
     let undecodable = if fx_count > 0 { undecodable_in_effects(base2, &shadows) } else { Vec::new() };
@@ -415,11 +422,11 @@ pub(crate) fn print_pdf(
         let images = format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images");
         r.of_settings.push(images.clone());
         r.warnings.push(images);
-        if opts.ink_shadows {
-            let spots = "Spot inks in the images of soft effects print as process colours, and nothing in them overprints";
-            r.of_settings.push(spots.into());
-            r.warnings.push(spots.into());
-        }
+    }
+    if (fx_count > 0 || flattened.as_ref().is_some_and(|(_, n, _)| *n > 0)) && (opts.ink_shadows || designcraft_pdf::print_color(doc, opts)) {
+        let inks = "RGB rasterization can change CMYK values, including black-only artwork. Spot inks in rasterized areas print as process colours and overprint is lost.";
+        r.of_settings.push(inks.into());
+        r.warnings.push(inks.into());
     }
     if interactive_fx > 0 {
         r.warnings.push(format!("{interactive_fx} object(s) with buttons or form fields exported without their soft effects"));

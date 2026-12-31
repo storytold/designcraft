@@ -434,8 +434,8 @@ fn shadow_only(it: &designcraft_doc::Item) -> bool {
         && !it.has_nested_items()
 }
 
-/// For PDF/X-1a: the coverage of each spread object's soft drop shadow at `ppi`, so the PDF draws
-/// the shadow in its own swatch's inks through a mask (which craft-prepress flattens per ink)
+/// The coverage of each spread object's soft drop shadow at `ppi`, so the print PDF draws
+/// the shadow in its own swatch's inks through a mask (flattened per ink for PDF/X-1a)
 /// instead of an RGB image of the object. Objects whose only soft effect is the drop shadow.
 ///
 /// The coverage comes from the object drawn alone, at full opacity and Normal blending, with its

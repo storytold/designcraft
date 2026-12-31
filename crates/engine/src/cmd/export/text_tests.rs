@@ -1197,3 +1197,32 @@ fn exports_keep_the_label_of_an_all_hidden_list_paragraph() {
     let epub = read(&mut z, "OEBPS/content.xhtml");
     assert!(epub.matches("<li ").count() == 3 && !epub.contains("Geheim"), "{epub}");
 }
+
+#[test]
+fn print_shadow_keeps_the_spot_object_and_black_shadow_in_their_inks() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 180, "height": 140, "margins": 0})).unwrap();
+    s.execute("swatch.create", &json!({"name": "Gold", "color": {"c": 0, "m": 30, "y": 90, "k": 10}, "spot": true})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [20, 20, 80, 80]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"ids": [f], "swatch": "Gold"})).unwrap();
+    s.execute("object.attributes", &json!({"ids": [f], "overprintFill": true})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 14, "size": 4})).unwrap();
+
+    for mut options in [json!({"standard": "x4"}), json!({"output": {"conversion": "preserveNumbers"}})] {
+        options["compression"] = json!({"compressText": false});
+        let r = s.execute("file.exportPdf", &options).unwrap();
+        let pdf = super::super::file::base64_decode(r["base64"].as_str().unwrap());
+        let spaces = image_spaces(&pdf);
+        assert_eq!(spaces, ["DeviceGray"], "only the shadow coverage should be an image, {options}");
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("0 0 0 1 k"), "the mask should paint pure black, {options}");
+        assert!(text.contains("/Separation") && text.contains("/Gold") && text.contains("/op true"), "{options}");
+        assert!(!r["warnings"].to_string().contains("RGB"), "{}", r["warnings"]);
+    }
+
+    let flattened = s.execute("file.exportPdf", &json!({"standard": "x4", "flatten": "low"})).unwrap();
+    assert!(flattened["warnings"].to_string().contains("RGB"), "{}", flattened["warnings"]);
+    s.execute("object.effects", &json!({"ids": [f], "effects": {"innerGlow": {"on": true, "size": 5}}})).unwrap();
+    let glow = s.execute("file.exportPdf", &json!({"standard": "x4"})).unwrap();
+    assert!(glow["warnings"].to_string().contains("RGB"), "{}", glow["warnings"]);
+}
