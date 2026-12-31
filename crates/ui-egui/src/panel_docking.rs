@@ -1212,7 +1212,6 @@ fn dock_config() -> DockConfig {
         .tab_close_buttons(false)
         .group_order_items(true)
         .panel_menu_always(true)
-        .flyout_float_button(true)
         // The panel menu's three-line mark, so it reads apart from the tab strip's "⋯" overflow beside it.
         .panel_menu_icon(crate::icons::id("menu"))
         .native_windows(!cfg!(target_arch = "wasm32"))
