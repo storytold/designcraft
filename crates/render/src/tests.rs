@@ -251,6 +251,38 @@ fn renders_page_with_text_and_fill() {
     assert!(r.stats.glyphs >= 15);
 }
 
+/// A greeked line occupies the whole composed text span, not just its first glyph in reading order.
+#[test]
+fn greeked_lines_span_the_text_in_both_directions() {
+    use designcraft_doc::{Align, ParaAttrs, TextDirection};
+    let scale = 0.5;
+    for (text, direction, align) in
+        [("abcdefghijklm", TextDirection::LeftToRight, Align::Left), ("אבגדהוזחטיכלמ", TextDirection::RightToLeft, Align::Right)]
+    {
+        let mut d = Document::new(&NewDocument::default());
+        let para = ParaAttrs { direction: Some(direction), align: Some(align), ..Default::default() };
+        let (_, sid) = d
+            .add_text_frame(
+                SpreadRef::Doc(0),
+                Rect::new(36.0, 36.0, 576.0, 200.0),
+                d.default_layer(),
+                text,
+                ParaFormat { para, ..Default::default() },
+            )
+            .unwrap();
+        let cache = Cache::new();
+        let cs = cache.get(&d, sid, None);
+        let line = &cs.frames[0].lines[0];
+        let left = line.glyphs.iter().map(|g| g.x).fold(f64::INFINITY, f64::min);
+        let span = (line.end_x - left) * scale;
+        assert!(span > 12.0, "{direction:?}: the fixture needs a visible line");
+        let opts = RenderOptions { greek_below_px: 100.0, ..Default::default() };
+        let img = Renderer::new().render_page(&d, &cache, 0, scale, false, &opts).unwrap();
+        let ink_columns = (0..img.width).filter(|&x| (0..img.height).any(|y| img.pixel(x, y)[0] < 245)).count() as f64;
+        assert!(ink_columns >= span * 0.8 && ink_columns <= span * 1.2, "{direction:?}: {ink_columns} px of a {span} px line");
+    }
+}
+
 /// An inside-aligned stroke is the stroke of the path inset by half its weight: a band from the
 /// edge inwards, its rounded corners concentric with the frame's.
 #[test]
@@ -513,6 +545,7 @@ fn display_performance_fast_draws_grey_boxes() {
     let id = designcraft_doc::ItemId(d.alloc());
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: aid,
         size: (100.0, 100.0),
@@ -523,6 +556,7 @@ fn display_performance_fast_draws_grey_boxes() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let cache = Cache::new();
@@ -565,6 +599,7 @@ fn clipping_path_hides_the_image_outside_it() {
     let id = designcraft_doc::ItemId(d.alloc());
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: aid,
         size: (100.0, 100.0),
@@ -575,6 +610,7 @@ fn clipping_path_hides_the_image_outside_it() {
         wrap: Default::default(),
         clip: Some(Arc::new(clip.clone())),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let cache = Cache::new();
@@ -1139,6 +1175,7 @@ fn images_in_view_are_decoded_together_before_drawing() {
         let mut it = Item::new(designcraft_doc::ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
         it.hidden = hidden;
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (r.width(), r.height()),
@@ -1149,6 +1186,7 @@ fn images_in_view_are_decoded_together_before_drawing() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         data

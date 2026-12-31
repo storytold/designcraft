@@ -1305,6 +1305,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-browse"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=48083dd36e06fd27bea8f64c15627e7e7fa20ffc#48083dd36e06fd27bea8f64c15627e7e7fa20ffc"
+dependencies = [
+ "craft-behavior",
+ "craft-docpath",
+ "craft-host",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-platform",
+ "craft-settings",
+ "craft-theme",
+ "craft-ui",
+ "egui",
+ "kurbo",
+ "serde",
+]
+
+[[package]]
 name = "craft-cfb"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=48083dd36e06fd27bea8f64c15627e7e7fa20ffc#48083dd36e06fd27bea8f64c15627e7e7fa20ffc"
@@ -1872,6 +1891,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-pages"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=48083dd36e06fd27bea8f64c15627e7e7fa20ffc#48083dd36e06fd27bea8f64c15627e7e7fa20ffc"
+dependencies = [
+ "craft-text",
+ "kurbo",
+ "serde",
+]
+
+[[package]]
 name = "craft-pathops"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=48083dd36e06fd27bea8f64c15627e7e7fa20ffc#48083dd36e06fd27bea8f64c15627e7e7fa20ffc"
@@ -2142,6 +2171,14 @@ dependencies = [
  "roxmltree 0.21.2",
  "thiserror 2.0.21",
  "usvg 0.48.1",
+]
+
+[[package]]
+name = "craft-text"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=48083dd36e06fd27bea8f64c15627e7e7fa20ffc#48083dd36e06fd27bea8f64c15627e7e7fa20ffc"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -2725,6 +2762,7 @@ dependencies = [
  "serde_json",
  "unicode-bidi",
  "unicode-bidi-mirroring",
+ "unicode-normalization",
  "unicode-properties",
  "unicode-script",
  "unicode-segmentation",
@@ -2735,6 +2773,7 @@ name = "designcraft-doc"
 version = "0.23.0"
 dependencies = [
  "chrono",
+ "craft-pages",
  "designcraft-color",
  "designcraft-geom",
  "proptest",
@@ -2752,6 +2791,7 @@ dependencies = [
  "craft-csv",
  "craft-docpath",
  "craft-file-formats",
+ "craft-host",
  "craft-indd",
  "craft-keymap",
  "craft-mime",
@@ -2760,12 +2800,14 @@ dependencies = [
  "craft-prepress",
  "craft-print",
  "craft-proof",
+ "craft-settings",
  "craft-svg",
  "craft-xls",
  "craft-xml",
  "designcraft-color",
  "designcraft-compose",
  "designcraft-doc",
+ "designcraft-engine",
  "designcraft-epub",
  "designcraft-fonts",
  "designcraft-format",
@@ -2848,6 +2890,7 @@ version = "0.23.0"
 dependencies = [
  "craft-file-formats",
  "craft-idml",
+ "craft-prepress",
  "craft-xml",
  "designcraft-color",
  "designcraft-compose",
@@ -3006,9 +3049,11 @@ version = "0.23.0"
 dependencies = [
  "craft-automation",
  "craft-behavior",
+ "craft-browse",
  "craft-color-ui",
  "craft-control",
  "craft-dialogs",
+ "craft-docpath",
  "craft-file-formats",
  "craft-host",
  "craft-i18n",
@@ -3057,6 +3102,7 @@ dependencies = [
 name = "designcraft-web"
 version = "0.23.0"
 dependencies = [
+ "craft-host",
  "designcraft-engine",
  "designcraft-format",
  "designcraft-ui-egui",
@@ -3067,6 +3113,7 @@ dependencies = [
  "log",
  "rfd",
  "serde_json",
+ "toml",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

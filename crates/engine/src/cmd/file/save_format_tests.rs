@@ -125,12 +125,12 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     document_with(&mut s, "Has a note");
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0})
+        json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
     );
     s.execute("note.new", &json!({"text": "Check this"})).unwrap();
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0})
+        json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
     );
 
     let path = dir.join("Notes.idml");
@@ -151,7 +151,7 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     s.execute("endnote.insert", &json!({"text": "An endnote."})).unwrap();
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0, "brokenCellLinks": 0})
+        json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
     );
     assert!(s.execute("file.save", &json!({})).is_err());
     assert!(s.doc().unwrap().is_dirty());
@@ -159,6 +159,17 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     assert!(!s.doc().unwrap().is_dirty());
     s.execute("file.saveACopy", &json!({"path": copy.to_string_lossy(), "allowLoss": true})).unwrap();
     assert!(copy.exists());
+
+    // Output settings stored with the document aren't written either.
+    let mut s = Session::new();
+    document_with(&mut s, "Has settings");
+    s.execute("document.outputSettings", &json!({"kind": "pdfExport", "settings": {"spreads": true}})).unwrap();
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap()["outputSettings"], 1);
+    let settings = dir.join("Settings.idml");
+    let e = s.execute("file.saveAs", &json!({"path": settings.to_string_lossy()})).unwrap_err();
+    assert!(e.to_string().starts_with(super::bytes::LOSSY_IDML_SAVE), "{e}");
+    assert!(e.to_string().contains("output settings") && !e.to_string().contains("editorial"), "names only the losses it has: {e}");
+    assert!(!settings.exists(), "nothing written");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

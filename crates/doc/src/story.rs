@@ -252,9 +252,13 @@ pub struct TextFileLink {
     /// source: while size and time are unchanged, the Links panel doesn't read the file.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub mtime: i64,
-    /// Imported style name → document style (`styleMap`), including the names Auto Rename chose.
+    /// Imported style name → document style (`styleMap`), including the names Auto Rename chose: for paragraph styles,
+    /// and for character styles too while `char_style_map` is absent. Read it through [`Self::mapped`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub style_map: BTreeMap<String, String>,
+    /// The same for character styles, when it differs from the paragraph styles' map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_style_map: Option<BTreeMap<String, String>>,
     /// `styleConflicts`: useExisting, redefine or autoRename.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style_conflicts: String,
@@ -274,6 +278,20 @@ pub struct TextFileLink {
     /// it was kept, which refresh the story's first table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<u64>,
+}
+
+impl TextFileLink {
+    /// Imported paragraph (or `character`) style name → document style. An entry counts only while the document has a
+    /// style of that kind under the name: one map can hold both kinds' names.
+    pub fn mapped(&self, character: bool) -> &BTreeMap<String, String> {
+        self.char_style_map.as_ref().filter(|_| character).unwrap_or(&self.style_map)
+    }
+
+    /// Keep `para` and `chars` as the two kinds' maps, stored as one while they are equal.
+    pub fn set_mapped(&mut self, para: BTreeMap<String, String>, chars: BTreeMap<String, String>) {
+        self.char_style_map = (chars != para).then_some(chars);
+        self.style_map = para;
+    }
 }
 
 /// Spreadsheet Import Options: which cells of a workbook File › Place brings in and how. The
@@ -575,25 +593,7 @@ impl Story {
             return;
         }
         let pos = floor_char_boundary(&self.text, pos);
-        let refs = text.matches(crate::notes::FOOTNOTE_REF).count();
-        if refs > 0 {
-            let k = self.notes_before(pos);
-            self.notes_inserted(k, refs);
-        }
-        let erefs = text.matches(crate::endnotes::ENDNOTE_REF).count();
-        if erefs > 0 {
-            let k = self.endnotes_before(pos);
-            self.endnotes_inserted(k, erefs);
-        }
-        if text.contains([
-            crate::xref::ANCHOR_MARK,
-            crate::xref::XREF_MARK,
-            crate::index::INDEX_MARK,
-            crate::anchored::OBJECT_MARK,
-            crate::endnotes::NOTE_MARK,
-        ]) {
-            self.marks_inserted(pos, text);
-        }
+        self.points_inserted(pos, text);
         // Paragraph formats: each new '\n' splits the current paragraph; the new paragraphs copy it.
         // An append (an import building a story piece by piece) is in the last paragraph: no prefix count.
         let at_end = pos == self.text.len();
@@ -637,22 +637,19 @@ impl Story {
 
     /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's format.
     pub fn delete(&mut self, range: std::ops::Range<usize>) {
+        self.delete_with_returns(range);
+    }
+
+    /// [`Story::delete`], returning the byte offsets (in the text after the deletion, before the
+    /// returns, ascending) where the table fix-up inserted paragraph returns: a merged paragraph
+    /// holding two table anchors is split again before the later one.
+    pub(crate) fn delete_with_returns(&mut self, range: std::ops::Range<usize>) -> Vec<usize> {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));
         let b = floor_char_boundary(&self.text, range.end.min(self.text.len())).max(a);
         if a == b {
-            return;
+            return Vec::new();
         }
-        let refs = self.text[a..b].matches(crate::notes::FOOTNOTE_REF).count();
-        if refs > 0 {
-            let k = self.notes_before(a);
-            self.notes.drain(k..(k + refs).min(self.notes.len()));
-        }
-        let erefs = self.text[a..b].matches(crate::endnotes::ENDNOTE_REF).count();
-        if erefs > 0 {
-            let k = self.endnotes_before(a);
-            self.endnotes.drain(k..(k + erefs).min(self.endnotes.len()));
-        }
-        self.marks_deleted(a, b);
+        self.points_deleted(a, b);
         let pi = self.para_at(a);
         let removed = self.text[a..b].bytes().filter(|c| *c == b'\n').count();
         // Merged paragraphs keep the tables whose anchors survive the deletion (the fix-up gives
@@ -681,8 +678,9 @@ impl Story {
         self.text.replace_range(a..b, "");
         self.remove_run_bytes(a, b - a);
         self.normalize();
-        self.fix_tables_with(&claims);
+        let returns = self.fix_tables_with(&claims);
         self.rev = self.rev.wrapping_add(1);
+        returns
     }
 
     /// Replace a range with text (delete + insert using the format at the start of the range).
@@ -786,6 +784,17 @@ impl Story {
         self.rev = self.rev.wrapping_add(1);
     }
 
+    /// Give every paragraph the format at its index of `formats`. Tables stay where they are
+    /// anchored, and a caption flag is dropped where its paragraph doesn't stand next to its table
+    /// or to more of that table's caption.
+    pub fn set_para_formats(&mut self, formats: Vec<ParaFormat>) {
+        for (p, f) in self.paras.iter_mut().zip(formats) {
+            *p = ParaFormat { table: p.table, ..f };
+        }
+        self.fix_captions();
+        self.rev = self.rev.wrapping_add(1);
+    }
+
     /// Plain text of a range.
     pub fn slice(&self, range: std::ops::Range<usize>) -> &str {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));
@@ -817,9 +826,8 @@ impl Story {
             }
         }
         self.check_tables()?;
-        self.check_notes()?;
-        self.check_endnotes()?;
-        self.check_marks()
+        self.check_points()?;
+        self.check_notes()
     }
 
     // ---------- run helpers ----------

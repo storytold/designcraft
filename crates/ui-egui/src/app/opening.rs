@@ -18,6 +18,8 @@ pub(crate) struct Opening {
     name: String,
     cancel: Arc<AtomicBool>,
     read: Receiver<Result<ReadDocument, String>>,
+    /// The automation roots in force where the open was asked for: the read and the open keep to them.
+    roots: Option<Arc<designcraft_engine::file_access::AutomationRoots>>,
 }
 
 impl Drop for Opening {
@@ -42,9 +44,9 @@ impl DesignApp {
         // The file roots in force here apply on the worker too.
         let roots = designcraft_engine::file_access::current();
         let wake = self.egui_ctx.clone();
-        let (worker_path, worker_cancel) = (path.clone(), Arc::clone(&cancel));
+        let (worker_path, worker_cancel, worker_roots) = (path.clone(), Arc::clone(&cancel), roots.clone());
         let spawned = std::thread::Builder::new().name("designcraft-open".into()).spawn(move || {
-            let read = designcraft_engine::file_access::confine(roots.as_ref(), || {
+            let read = designcraft_engine::file_access::confine(worker_roots.as_ref(), || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| designcraft_engine::cmd::read_document(&worker_path, &worker_cancel)))
             });
             let read = match read {
@@ -61,7 +63,7 @@ impl DesignApp {
             log::warn!("opening {path} without a thread: {e}");
             return self.open_file("file.open", json!({"path": path}));
         }
-        self.opening.push(Opening { path, name, cancel, read });
+        self.opening.push(Opening { path, name, cancel, read, roots });
         self.show_opening();
         Ok(Value::Null)
     }
@@ -77,6 +79,11 @@ impl DesignApp {
     /// for all of them on Esc. Repaints at a low rate while reads run, so the status line stays.
     pub(crate) fn poll_opening(&mut self, ctx: &egui::Context) {
         if self.opening.is_empty() {
+            return;
+        }
+        // A question about a hidden spread is answered first: the document that opens would close it. Escape goes to it too.
+        if self.hidden_spreads.alert_open() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
             return;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -108,12 +115,20 @@ impl DesignApp {
             match read {
                 Ok(read) => {
                     self.session.stage_open(read);
-                    let _ = self.open_named_file("file.open", params, o.name.clone());
+                    let roots = o.roots.clone();
+                    let name = o.name.clone();
+                    let open = |app: &mut Self| app.open_named_file("file.open", params, name);
+                    let _ = designcraft_engine::file_access::confine(roots.as_ref(), || crate::canvas::hidden::unattended(self, open));
                 }
                 Err(e) => {
                     let alert = json!({"title": "Can't Open the File", "file": o.name, "message": e});
                     self.status(e);
-                    self.ui.dialog = Some(crate::dialogs::Dialog::new("alert", alert));
+                    let alert = crate::dialogs::Dialog::new("alert", alert);
+                    if self.profile_alert_waits() {
+                        self.queued_open_dialogs.push_back((None, alert));
+                    } else {
+                        self.ui.dialog = Some(alert);
+                    }
                 }
             }
         }
@@ -144,7 +159,7 @@ mod tests {
             let cancel = Arc::new(AtomicBool::new(false));
             let read_document = designcraft_engine::cmd::read_document(&path, &cancel).unwrap();
             let (send, read) = std::sync::mpsc::channel();
-            app.opening.push(Opening { path, name: title.into(), cancel, read });
+            app.opening.push(Opening { path, name: title.into(), cancel, read, roots: None });
             sends.push((send, read_document));
         }
         let (second, second_document) = sends.pop().unwrap();
@@ -158,5 +173,29 @@ mod tests {
         let titles: Vec<_> = app.session.documents().iter().map(|document| document.doc.title.as_str()).collect();
         assert_eq!(titles, ["First", "Second"]);
         assert_eq!(app.session.active().unwrap().doc.title, "Second");
+    }
+
+    #[test]
+    fn a_file_waits_until_the_question_about_a_hidden_spread_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Later.designcraft").to_string_lossy().into_owned();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"title": "Later"})).unwrap();
+        app.run("file.saveAs", json!({"path": path})).unwrap();
+        app.run("file.new", json!({"title": "Asked about", "pages": 4})).unwrap();
+        app.run("layout.spreadVisibility", json!({"pages": [4], "hidden": true})).unwrap();
+        app.run("view.goToPage", json!({"page": 4})).unwrap();
+        assert!(app.hidden_spreads.alert_open());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let document = designcraft_engine::cmd::read_document(&path, &cancel).unwrap();
+        let (send, read) = std::sync::mpsc::channel();
+        assert!(send.send(Ok(document)).is_ok());
+        app.opening.push(Opening { path, name: "Later".into(), cancel, read, roots: None });
+        let ctx = egui::Context::default();
+        app.poll_opening(&ctx);
+        assert!(app.hidden_spreads.alert_open() && app.session.active().unwrap().doc.title == "Asked about");
+        crate::canvas::hidden::cancel_alert(&mut app);
+        app.poll_opening(&ctx);
+        assert_eq!(app.session.active().unwrap().doc.title, "Later");
     }
 }

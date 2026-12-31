@@ -178,6 +178,7 @@ pub fn import_idml_linked(
     })?;
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
+    warnings.extend(document.show_spreads_if_all_hidden());
     // A file can repeat a table's id inside its own cells; commands find tables by id.
     document.repair_table_ids();
     // Region cells were read as [None], with their region's look; they take the name of that
@@ -931,7 +932,9 @@ impl<'r> Importer<'r> {
             color_groups: std::mem::take(&mut self.color_groups),
             conditions: std::mem::take(&mut self.conditions),
             inks: std::mem::take(&mut self.inks),
+            color_profiles: Default::default(),
             stroke_styles: std::mem::take(&mut self.stroke_styles),
+            presets: Default::default(),
             articles: vec![],
             xml: Default::default(),
             endnote_options: Default::default(),
@@ -942,7 +945,9 @@ impl<'r> Importer<'r> {
             data_merge: Default::default(),
             bookmarks: vec![],
             user_words: vec![],
+            removed_words: vec![],
             hyphenation_exceptions: vec![],
+            dictionaries: Default::default(),
             tocs: std::mem::take(&mut self.tocs),
             toc_styles: std::mem::take(&mut self.toc_styles),
             text_variables: self.text_vars.take().unwrap_or_else(designcraft_doc::vars::defaults),
@@ -952,6 +957,7 @@ impl<'r> Importer<'r> {
             created: self.created.unwrap_or_else(designcraft_doc::vars::now),
             modified: self.modified.unwrap_or(0),
             next_id: self.next_id,
+            id_floor: Default::default(),
             cell_style_direct: true,
             font_scope: 0,
             alpha_outlines: Vec::new(),

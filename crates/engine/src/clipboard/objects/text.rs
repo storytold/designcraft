@@ -212,7 +212,7 @@ fn plain_marker(c: char) -> Option<&'static str> {
         designcraft_doc::RIGHT_INDENT_TAB => Some("\t"),
         // The rest of DesignCraft's private-use characters: markers of page numbers and sections,
         // breaks (each followed by a paragraph separator), and anchors of what the side lists hold.
-        '\u{E000}'..='\u{E1FF}' => Some(""),
+        c if designcraft_doc::is_story_marker(c) => Some(""),
         _ => None,
     }
 }
@@ -634,7 +634,7 @@ pub(super) fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story
     let (text, at) = map_text(&story.text, |i, c| match tables.get(&i) {
         Some((_, Some(_))) => Some(anchor.as_str()),
         Some((_, None)) => Some(""),
-        None => ('\u{E000}'..='\u{E1FF}').contains(&c).then_some("\u{FFFD}"),
+        None => designcraft_doc::is_story_marker(c).then_some("\u{FFFD}"),
     });
     let mut st = Story::new(StoryId(0));
     st.paras = story.paragraphs.iter().map(|p| para_format_in(r, p)).collect();
@@ -913,7 +913,6 @@ pub(super) fn text_from_objects(payload: &co::Payload) -> Option<crate::clipboar
         all
     })?;
     // As DesignCraft's own text copies: markers (table anchors) left out.
-    let plain: String =
-        slice.text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();
+    let plain: String = designcraft_doc::without_markers(&slice.text).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();
     Some((Arc::new(slice), plain, Arc::new(r.doc)))
 }

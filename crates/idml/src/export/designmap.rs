@@ -1,4 +1,4 @@
-use super::common::{uid, xref_format_self};
+use super::common::{condition_self, uid, xref_format_self};
 use super::{CHAR_BUILTINS, Document, El, Ex, HashSet, PARA_BUILTINS, names, num};
 
 impl<'a> Ex<'a> {
@@ -17,6 +17,11 @@ impl<'a> Ex<'a> {
             &format!("{} {}", num(x), num(y)),
             &d.layers.first().map(|l| uid(l.id.0)).unwrap_or_else(|| "n".into()),
         ));
+        // The IDML spelling of the document's profiles and intents is not confirmed, so they are
+        // left out, and said to be.
+        if !d.color_profiles.is_empty() {
+            self.warnings.push("the document's colour profiles and intents (Edit › Assign Profiles) are not written to IDML".to_string());
+        }
         // Settings InDesign has no place for, kept as document labels it carries along.
         if let Some(c) = d.footnote_options.custom()
             && let Some(json) = footnote_marks_label(c, d.footnote_options.style)
@@ -31,20 +36,19 @@ impl<'a> Ex<'a> {
             root.push(crate::xml::from_craft(lang));
         }
         let mut sets = std::collections::BTreeMap::new();
-        let mut paras: Vec<&designcraft_doc::ParaAttrs> = Vec::new();
-        for s in d.stories.values() {
-            s.for_each_text(&mut |t| paras.extend(t.paras.iter().map(|p| &p.para)));
-        }
-        // The last set of a name is the one written: styles and story text go after cells and footnotes.
-        paras.extend(d.styles.paragraph.iter().map(|p| &p.para));
-        paras.extend(d.stories.values().flat_map(|s| s.paras.iter().map(|p| &p.para)));
-        for a in paras {
+        let mut add = |a: &designcraft_doc::ParaAttrs| {
             if let Some(Some(k)) = &a.kinsoku
                 && !k.name.is_empty()
             {
-                sets.insert(&k.name, k);
+                sets.insert(k.name.clone(), k.clone());
             }
+        };
+        // The last set of a name is the one written: styles and story text go after cells and notes.
+        for s in d.stories.values() {
+            s.for_each_text(&mut |t| t.paras.iter().for_each(|p| add(&p.para)));
         }
+        d.styles.paragraph.iter().for_each(|p| add(&p.para));
+        d.stories.values().flat_map(|s| &s.paras).for_each(|p| add(&p.para));
         for k in sets.values() {
             root.push(crate::xml::from_craft(
                 craft_idml::model::KinsokuTableValues {
@@ -66,9 +70,9 @@ impl<'a> Ex<'a> {
         root.push(crate::xml::from_craft(craft_idml::model::NumberingListValues::default_list().to_el()));
         root.push(crate::xml::from_craft(craft_idml::designmap_include("Preferences", "Resources/Preferences.xml")));
         for c in &d.conditions {
+            let self_id = Some(condition_self(&c.name));
             root.push(crate::xml::from_craft(
-                craft_idml::model::ConditionValues { self_id: None, name: Some(c.name.clone()), indicator_rgb: Some(c.color), visible: c.visible }
-                    .to_el(),
+                craft_idml::model::ConditionValues { self_id, name: Some(c.name.clone()), indicator_rgb: Some(c.color), visible: c.visible }.to_el(),
             ));
         }
         // Variables InDesign's cross-reference page/chapter blocks rely on.

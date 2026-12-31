@@ -2,8 +2,11 @@
 //! selected frame, or a new frame on the page; with autoflow, pages and threaded frames are added
 //! until the whole story fits (InDesign's Shift-click with a loaded text cursor).
 
+use std::collections::BTreeMap;
+
 use designcraft_doc::{
-    CharacterStyle, Content, Document, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, TextDirection, TextFileLink, TextSel,
+    CharacterStyle, Content, Document, PageOwners, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, StyleKind, TextDirection,
+    TextFileLink, TextSel,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -14,6 +17,15 @@ use crate::{Result, Session};
 mod cell;
 mod refresh;
 mod sheet;
+
+/// Gives the tables of an imported story the document's table style `name`, as a new table takes
+/// it. Only for tables whose cell and table options the import left unset.
+fn style_tables(d: &Document, story: &mut Story, name: &str) {
+    let style = d.styles.resolve_table_style(name);
+    for table in story.tables.values_mut() {
+        style.apply_to(std::sync::Arc::make_mut(table), &d.styles.cell);
+    }
+}
 
 /// Add the imported styles the document doesn't have yet (existing styles win, as in InDesign's
 /// default style-conflict option).
@@ -47,52 +59,64 @@ impl Conflict {
     }
 }
 
+/// Imported style name → document style, per kind: a file's paragraph and character styles can share a name.
+#[derive(Clone, Default)]
+struct StyleMaps {
+    para: BTreeMap<String, String>,
+    chars: BTreeMap<String, String>,
+}
+
+impl StyleMaps {
+    /// The maps with only the targets the document has in their kind: a style mapped to anything else is imported.
+    fn new(d: &Document, para: &BTreeMap<String, String>, chars: &BTreeMap<String, String>) -> Self {
+        let live = |kind, map| super::style::refs::live_map(&d.styles, kind, map);
+        StyleMaps { para: live(StyleKind::Paragraph, para), chars: live(StyleKind::Character, chars) }
+    }
+}
+
+/// `map` with a new name for each of `imported` that has a style's name in the document (Auto Rename).
+fn auto_rename(map: &mut BTreeMap<String, String>, imported: &[designcraft_textimport::ImportedStyle], count: usize, taken: impl Fn(&str) -> bool) {
+    for s in imported.iter().filter(|s| taken(&s.name)) {
+        if map.contains_key(&s.name) {
+            continue;
+        }
+        if let Some(n) = (1..=count + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| !taken(n)) {
+            map.insert(s.name.clone(), n);
+        }
+    }
+}
+
 /// Map imported style names (`styleMap`) and resolve name clashes in the import before it lands.
-/// Returns `map` with the names Auto Rename chose.
-fn map_styles(
-    d: &Document,
-    imp: &mut designcraft_textimport::Imported,
-    map: &std::collections::HashMap<String, String>,
-    conflict: Conflict,
-) -> std::collections::HashMap<String, String> {
-    let mut rename: std::collections::HashMap<String, String> = map.clone();
+/// Returns `maps` with the names Auto Rename chose.
+fn map_styles(d: &Document, imp: &mut designcraft_textimport::Imported, maps: &StyleMaps, conflict: Conflict) -> StyleMaps {
+    let mut rename = maps.clone();
     if conflict == Conflict::AutoRename {
         let st = &d.styles;
-        for s in imp.para_styles.iter().filter(|s| !map.contains_key(&s.name) && st.para(&s.name).is_some()) {
-            if let Some(n) = (1..=st.paragraph.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| st.para(n).is_none()) {
-                rename.insert(s.name.clone(), n);
-            }
-        }
-        for s in imp.char_styles.iter().filter(|s| !map.contains_key(&s.name) && st.char_style(&s.name).is_some()) {
-            if let Some(n) = (1..=st.character.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| st.char_style(n).is_none()) {
-                rename.insert(s.name.clone(), n);
-            }
-        }
-    }
-    if rename.is_empty() {
-        return rename;
+        auto_rename(&mut rename.para, &imp.para_styles, st.paragraph.len(), |n| st.para(n).is_some());
+        auto_rename(&mut rename.chars, &imp.char_styles, st.character.len(), |n| st.char_style(n).is_some());
     }
     // Mapped styles aren't imported; renamed ones come in under their new name.
-    imp.para_styles.retain(|s| !map.contains_key(&s.name));
-    imp.char_styles.retain(|s| !map.contains_key(&s.name));
-    for s in imp.para_styles.iter_mut().chain(imp.char_styles.iter_mut()) {
-        if let Some(n) = rename.get(&s.name) {
-            s.name = n.clone();
+    for (styles, mapped, rename) in [(&mut imp.para_styles, &maps.para, &rename.para), (&mut imp.char_styles, &maps.chars, &rename.chars)] {
+        styles.retain(|s| !mapped.contains_key(&s.name));
+        for name in styles.iter_mut().flat_map(|s| std::iter::once(&mut s.name).chain(&mut s.based_on)) {
+            if let Some(n) = rename.get(name) {
+                name.clone_from(n);
+            }
         }
-        if let Some(b) = s.based_on.as_ref().and_then(|b| rename.get(b)) {
-            s.based_on = Some(b.clone());
-        }
+    }
+    if rename.para.is_empty() && rename.chars.is_empty() {
+        return rename;
     }
     // The story and every text inside it (table cells, footnotes).
     imp.story.for_each_text_mut(&mut |s| {
         let n = s.len();
         s.format_paras(0..n, |p| {
-            if let Some(m) = rename.get(&p.style) {
+            if let Some(m) = rename.para.get(&p.style) {
                 p.style = m.clone();
             }
         });
         s.format_chars(0..n, |f| {
-            if let Some(m) = rename.get(&f.style) {
+            if let Some(m) = rename.chars.get(&f.style) {
                 f.style = m.clone();
             }
         });
@@ -207,23 +231,23 @@ fn text_link(
     path: &str,
     bytes: &[u8],
     before: Option<designcraft_doc::Fingerprint>,
-    map: std::collections::HashMap<String, String>,
+    maps: StyleMaps,
     conflict: Conflict,
     remove: bool,
     story: &Story,
 ) -> TextFileLink {
-    TextFileLink {
+    let mut link = TextFileLink {
         path: path.to_string(),
         size: bytes.len() as u64,
         hash: super::links::fnv_hex(bytes),
         mtime: before.filter(|f| f.size == bytes.len() as u64 && super::links::settled(f)).map_or(0, |f| f.mtime),
-        style_map: map.into_iter().collect(),
         style_conflicts: conflict.name().into(),
         remove_styles: remove,
         story_hash: super::links::story_hash(story),
-        sheet: None,
-        table: None,
-    }
+        ..Default::default()
+    };
+    link.set_mapped(maps.para, maps.chars);
+    link
 }
 
 /// Update Link of a linked text file: `bytes` (read from `path`) imported again into the story
@@ -252,20 +276,17 @@ pub(crate) fn reimport(
     }
     let conflict = Conflict::parse(&link.style_conflicts)?;
     // A mapping to a style the document no longer has is dropped: that style is imported again.
-    let map: std::collections::HashMap<String, String> =
-        link.style_map.into_iter().filter(|(_, to)| d.styles.para(to).is_some() || d.styles.char_style(to).is_some()).collect();
-    let map = map_styles(d, &mut imp, &map, conflict);
+    let maps = StyleMaps::new(d, link.mapped(false), link.mapped(true));
+    let maps = map_styles(d, &mut imp, &maps, conflict);
     add_styles(d, &imp, conflict);
     if spreadsheet {
         sheet::quotes(d, &mut imp.story, &options);
     }
     // A story only on paths holds no tables, on update as on the first placement.
     let on_path = crate::cmd::edit::story_on_path(d, sid);
-    if on_path {
-        let n = imp.story.tables_to_text().len();
-        if n > 0 {
-            imp.warnings.push(crate::cmd::edit::tables_as_text_warning(n));
-        }
+    let n = crate::cmd::edit::slice_for_story(d, sid, &mut imp.story);
+    if n > 0 {
+        imp.warnings.push(crate::cmd::edit::tables_as_text_warning(n));
     }
     let once = spreadsheet && !on_path && options.table == designcraft_doc::SheetTable::FormattedOnce;
     // A story without the linked table to refresh is rebuilt.
@@ -283,6 +304,8 @@ pub(crate) fn reimport(
         if spreadsheet {
             let more = sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Warn)?;
             imp.warnings.extend(more);
+        } else {
+            style_tables(d, &mut imp.story, designcraft_doc::BASIC_TABLE);
         }
         let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
         fill(story, &imp.story);
@@ -291,7 +314,7 @@ pub(crate) fn reimport(
     // A rebuilt story holds only the import, so its first table is the spreadsheet's.
     let table = kept.or_else(|| spreadsheet.then(|| refresh::first_table(story)).flatten());
     let sheet = spreadsheet.then(|| Box::new(options));
-    story.file_link = Some(TextFileLink { sheet, table, ..text_link(path, bytes, before, map, conflict, link.remove_styles, story) });
+    story.file_link = Some(TextFileLink { sheet, table, ..text_link(path, bytes, before, maps, conflict, link.remove_styles, story) });
     Ok((imp.warnings, replaced))
 }
 
@@ -391,6 +414,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
     let flow = Flow { dir, vertical, primary };
+    let owners = d.page_owners();
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
@@ -412,7 +436,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         let rate = held.checked_div(full).map_or(0, |per_frame| len.saturating_sub(at).div_ceil(per_frame.max(1)));
         let want = rate.saturating_add(forced).max(1);
         let last = *d.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
-        let page = d.page_of_item(last).unwrap_or(d.page_count().saturating_sub(1));
+        let page = owners.page_of_item(d, last).unwrap_or(d.page_count().saturating_sub(1));
         let layer = d.default_layer();
         let mut prev = last;
         if std::mem::take(&mut first) {
@@ -460,14 +484,14 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
         let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, batch.min(max_pages - added)) };
         let first_frame = made.len();
-        let batch_pages = add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?;
+        let batch_pages = add_flow_pages(d, &owners, (page, pages), flow, prev, &mut made, cmd)?;
         if !usable_frames(d, sid, at, &made[first_frame..]) {
             // The default text frame style leaves the new frames no room: take them and their
             // pages out again and leave the rest overset.
             for f in made.drain(first_frame..).rev() {
                 d.remove_item(f)?;
             }
-            d.delete_pages(&(page + 1..=page + pages).collect::<Vec<_>>())?;
+            d.delete_pages_owned(&owners, &d.page_positions(&batch_pages))?;
             break;
         }
         new_pages.extend(batch_pages);
@@ -480,19 +504,22 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         if *tail != f || cs.frame(f).is_some_and(|ft| !ft.range.is_empty()) {
             break;
         }
-        let page = d.page_of_item(f);
-        if d.page_of_item(*before) != page {
+        let page = owners.page_of_item(d, f);
+        if owners.page_of_item(d, *before) != page {
             // The first frame on its page: the estimate asked for more pages than the text needs.
             // Drop the page too when autoflow added it and the frame is all it holds; a page the
             // document had keeps whatever else is on it.
             match page.filter(|pg| d.page(*pg).is_some_and(|p| new_pages.contains(&p.id))) {
                 Some(pg) => {
-                    let alone = d.spreads.iter().flat_map(|sp| sp.items.iter()).all(|it| it.id == f || d.page_of_item(it.id) != Some(pg));
+                    let alone = d
+                        .page_loc(pg)
+                        .and_then(|(si, pi)| Some((d.spreads.get(si)?, pi)))
+                        .is_some_and(|(sp, pi)| sp.items.iter().all(|it| it.id == f || owners.page_on(sp, it) != Some(pi)));
                     if !alone {
                         break;
                     }
                     d.remove_item(f)?;
-                    d.delete_pages(&[pg])?;
+                    d.delete_pages_owned(&owners, &[pg])?;
                     added = added.saturating_sub(1);
                 }
                 None => {
@@ -514,8 +541,8 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
             let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
             // Where autoflow itself would add them: pages after the last frame may be of another size.
             let end = probe.page_count().saturating_sub(1);
-            let page = if primary { probe.page_of_item(prev).unwrap_or(end) } else { end };
-            add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
+            let page = if primary { owners.page_of_item(&probe, prev).unwrap_or(end) } else { end };
+            add_flow_pages(&mut probe, &owners, (page, 3), flow, prev, &mut Vec::new(), cmd)?;
             let (overset, _, _, _, more_rows) = fit(&probe, sid);
             overset.is_none_or(|a| a > at || more_rows > rows)
         }
@@ -548,12 +575,12 @@ struct Flow {
     primary: bool,
 }
 
-/// Insert `pages` pages after `page`, each with the frames autoflow sets on a page, threaded
+/// Insert `pages` pages after `page` (after its spread, when that can't hold them), each with the frames autoflow sets on a page, threaded
 /// after `prev` and listed in `made`. Returns the new pages.
 fn add_flow_pages(
     d: &mut Document,
-    page: usize,
-    pages: usize,
+    owners: &PageOwners,
+    (page, pages): (usize, usize),
     flow: Flow,
     mut prev: designcraft_doc::ItemId,
     made: &mut Vec<designcraft_doc::ItemId>,
@@ -562,8 +589,8 @@ fn add_flow_pages(
     let Flow { dir, vertical, primary } = flow;
     let layer = d.default_layer();
     let parent = d.page_loc(page).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
-    let new = d.insert_pages(Some(page), pages, parent)?;
-    for pg in page + 1..=page + pages {
+    let new = d.insert_pages_owned(owners, Some(page), pages, parent)?;
+    for pg in d.page_positions(&new) {
         let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
         let columns = d.spreads[si].pages[pi].columns.clone();
         for r in flow_rects(d, dir, vertical, pg) {
@@ -632,12 +659,13 @@ pub(super) fn place_text(
         imp.char_styles.clear();
     }
     let conflict = Conflict::parse(p.get("styleConflicts").and_then(Value::as_str).unwrap_or("useExisting"))?;
-    let map: std::collections::HashMap<String, String> = p
+    let map: BTreeMap<String, String> = p
         .get("styleMap")
         .and_then(Value::as_object)
         .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    let map = map_styles(&s.doc()?.doc, &mut imp, &map, conflict);
+    let maps = StyleMaps::new(&s.doc()?.doc, &map, &map);
+    let maps = map_styles(&s.doc()?.doc, &mut imp, &maps, conflict);
     // Create Links When Placing Text and Spreadsheet Files (only a file on disk can be linked).
     let link = path.filter(|_| p.get("link").and_then(Value::as_bool).unwrap_or(s.prefs.link_text_files));
     // A file too large for the Links panel to check isn't linked.
@@ -667,10 +695,8 @@ pub(super) fn place_text(
             _ => None,
         }),
     };
-    if let Some(sid) = into
-        && crate::cmd::edit::story_on_path(&st.doc, sid)
-    {
-        let n = imp.story.tables_to_text().len();
+    if let Some(sid) = into {
+        let n = crate::cmd::edit::slice_for_story(&st.doc, sid, &mut imp.story);
         if n > 0 {
             warnings.push(crate::cmd::edit::tables_as_text_warning(n));
         }
@@ -683,9 +709,11 @@ pub(super) fn place_text(
         if spreadsheet {
             warnings.extend(sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Fail)?);
             sheet::quotes(d, &mut imp.story, &options);
+        } else {
+            style_tables(d, &mut imp.story, designcraft_doc::BASIC_TABLE);
         }
         if !had_notes {
-            adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| map.get(n).unwrap_or(n).as_str()));
+            adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| maps.para.get(n).unwrap_or(n).as_str()));
         }
         let sid = if let Some(t) = caret {
             // Into the text at the insertion point (replacing the selection); in a cell or a
@@ -760,7 +788,7 @@ pub(super) fn place_text(
                 sheet: spreadsheet.then(|| Box::new(options.clone())),
                 // The story holds only the import, so its first table is the spreadsheet's.
                 table: spreadsheet.then(|| refresh::first_table(story)).flatten(),
-                ..text_link(path, bytes, before, map.clone(), conflict, remove, story)
+                ..text_link(path, bytes, before, maps.clone(), conflict, remove, story)
             });
             *sel = designcraft_doc::Selection::items(vec![fid]);
             sid

@@ -49,6 +49,7 @@ fn linked_graphics(paths: &[Option<&str>]) -> (DesignApp, Vec<designcraft_doc::I
             }),
         );
         doc.item_mut(id).unwrap().content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (72.0, 72.0),
@@ -59,6 +60,7 @@ fn linked_graphics(paths: &[Option<&str>]) -> (DesignApp, Vec<designcraft_doc::I
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         items.push(id);
         assets.push(aid);
@@ -1248,6 +1250,17 @@ fn properties_text_wrap_shows_and_sets_the_offsets() {
     let mut h = panel(app);
     // The offsets are behind Text Wrap's •••.
     press_more_below(&mut h, "Text Wrap");
+    // The Invert checkbox has an accessible name even when its visible label is missing. Check the painted label too.
+    let (top, bottom) = (h.get_by_label("Text Wrap").rect().bottom(), h.get_by_label("Quick Actions").rect().top());
+    let label_visible = h.output().shapes.iter().any(|s| {
+        let egui::Shape::Text(text) = &s.shape else { return false };
+        let bounds = text.visual_bounding_rect();
+        let y = bounds.center().y;
+        // Painted inside its clip rectangle, allowing 1 px of glyph overshoot.
+        let shown = s.clip_rect.expand(1.0).contains_rect(bounds);
+        text.galley.job.text == "Invert" && !text.galley.elided && y > top && y < bottom && shown
+    });
+    assert!(label_visible, "the Invert label is visible in Text Wrap");
     // The fields between the Text Wrap heading and Quick Actions: Top, Left, Bottom, Right.
     let fields = |h: &Harness<'_, DesignApp>| {
         let (top, bottom) = (h.get_by_label("Text Wrap").rect().bottom(), h.get_by_label("Quick Actions").rect().top());
@@ -2026,7 +2039,8 @@ fn properties_shows_flex_layout_only_where_it_applies() {
 fn image_quick_actions_open_the_link_and_embed_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("my photo.png");
-    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    std::fs::write(&path, crate::tests::past_auto_embed(&designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()))
+        .unwrap();
     // The system opener, recording what it was asked to open.
     let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let log = opened.clone();
@@ -2159,7 +2173,8 @@ fn image_quick_actions_resolve_a_relative_link_against_the_document() {
 fn without_an_opener_the_linked_file_actions_grey_out() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("photo.png");
-    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    std::fs::write(&path, crate::tests::past_auto_embed(&designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()))
+        .unwrap();
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();

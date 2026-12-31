@@ -761,7 +761,8 @@ impl TypeTool {
                         }
                         let Some(loc) = cx.doc.find(ft.frame) else { continue };
                         let Some(it) = cx.doc.item_at(&loc) else { continue };
-                        let xf = cx.layout.xf(loc.spread) * cx.doc.parent_xf(&loc) * cx.doc.text_xf(it);
+                        let Some(slot) = cx.layout.slot(loc.spread) else { continue };
+                        let xf = slot.xf * cx.doc.parent_xf(&loc) * cx.doc.text_xf(it);
                         let det = xf.determinant().abs();
                         if !(det.is_finite() && det > 1e-12) {
                             continue;

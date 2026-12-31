@@ -5,17 +5,27 @@ use serde_json::{Value, json};
 use crate::DesignApp;
 use crate::app::file_dialogs::Bound;
 
-fn dest_text(lang: &str, d: &Value) -> String {
-    if let Some(u) = d.get("url").and_then(Value::as_str) {
-        return u.to_string();
+/// A hyperlink's destination (`hyperlink.list`'s `dest`) as the panel shows it. A text anchor
+/// shows its name and page from `anchors` (`anchor.list`), or that it is missing once its text is gone.
+fn dest_text(lang: &str, d: &Value, anchors: &[Value]) -> String {
+    use crate::i18n::tr;
+    let v = &d["value"];
+    match d["kind"].as_str() {
+        Some("url") => v.as_str().unwrap_or("").to_string(),
+        Some("email") => format!("mailto:{}", v.as_str().unwrap_or("")),
+        Some("page") => format!("{} {}", tr(lang, "Page"), v.as_u64().unwrap_or(0) + 1),
+        Some("anchor") => match anchors.iter().find(|a| a["id"] == *v) {
+            Some(a) => {
+                let name = a["name"].as_str().unwrap_or("");
+                match a["page"].as_str() {
+                    Some(page) => tr(lang, "Text anchor “{name}” on page {page}").replace("{name}", name).replace("{page}", page),
+                    None => tr(lang, "Text anchor “{name}”").replace("{name}", name),
+                }
+            }
+            None => tr(lang, "Missing text anchor: its text was deleted").to_string(),
+        },
+        _ => d.to_string(),
     }
-    if let Some(e) = d.get("email").and_then(Value::as_str) {
-        return format!("mailto:{e}");
-    }
-    if let Some(p) = d.get("page").and_then(Value::as_u64) {
-        return format!("{} {}", crate::i18n::tr(lang, "Page"), p + 1);
-    }
-    d.to_string()
 }
 
 /// The room under a panel's last line, so the body never ends flush against the edge of its window.
@@ -45,8 +55,8 @@ pub fn articles(app: &mut DesignApp, ui: &mut egui::Ui) {
     bottom_inset(ui);
 }
 
-/// Tags panel and structure: tags (click to tag the selection), the structure in reading order,
-/// XML export/import.
+/// Tags panel and structure: document and preset tags (click to tag the selection), the stored
+/// structure with its Add Untagged Items, New Element and move actions, XML export/import.
 pub fn tags(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::tags(app, ui);
     bottom_inset(ui);
@@ -68,6 +78,26 @@ struct TagsWorkflowDraft {
     document: Option<(u64, u64)>,
     name: String,
     problems: Option<Vec<String>>,
+    /// The structure row selected in the panel.
+    selected: Option<StructKey>,
+    /// The control that takes key focus once it is drawn again (its id changes with the edit it made), and the
+    /// passes it has been asked for.
+    refocus: Option<(Refocus, u8)>,
+}
+
+/// A structure row's identity across edits: a structural element by its id, a story or item node by its frame, which
+/// stays when the node is given an element id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StructKey {
+    Element(u64),
+    Frame(u64),
+}
+
+/// What gets key focus back after a Tags action rebuilt the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refocus {
+    Row(StructKey),
+    Action(&'static str),
 }
 
 fn tags_identity(app: &DesignApp) -> Option<(u64, u64, u64)> {
@@ -90,16 +120,22 @@ fn tags_targets(app: &DesignApp) -> String {
 /// Hyperlinks, Bookmarks, Articles and Tags on the craft framework, drawn with framework components only. Ids are
 /// scoped by the document state, so a press held over one document's control never lands on another's.
 mod framework {
-    use super::{TagsWorkflowDraft, ask_then_run, dest_text, tags_editable, tags_identity, tags_targets};
+    use super::{Refocus, StructKey, TagsWorkflowDraft, ask_then_run, dest_text, tags_editable, tags_identity, tags_targets};
     use crate::DesignApp;
+    use craft_behavior::{DisplayOrder, ItemSource, Selection};
     use craft_theme::ControlSize;
     use craft_theme::Srgba;
-    use craft_ui_widgets::buttons::{Button, Link};
+    use craft_ui_widgets::buttons::Button;
     use craft_ui_widgets::choice::Checkbox;
-    use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::contract::{
+        ActivateOn, Bind, CollectionEvent, LeadOnOpen, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+        Sizing, SpaceAction, announce,
+    };
     use craft_ui_widgets::display::{Divider, Icon, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
-    use craft_ui_widgets::primitives::{HAlign, IconSpec, Wrap};
+    use craft_ui_widgets::list::{List, ListRow};
+    use craft_ui_widgets::primitives::{HAlign, IconSpec};
+    use craft_ui_widgets::runtime::focus::FocusRequest;
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::text::TextField;
     use serde_json::{Value, json};
@@ -181,6 +217,7 @@ mod framework {
         let has_target = app.session.active().is_some_and(|d| d.selection.text.is_some_and(|t| !t.is_caret()) || !d.selection.items.is_empty());
         let uid = app.session.active().map(|st| st.uid);
         let links = list(app, "hyperlink.list");
+        let anchors = if links.iter().any(|l| l["dest"]["kind"] == "anchor") { list(app, "anchor.list") } else { Vec::new() };
         let mut create = false;
         let mut commands = Commands::new();
         Stack::new().id_salt(("hyperlinks", document(app))).fill_width().show(ui, |ui, _| {
@@ -203,7 +240,7 @@ mod framework {
                 let target = link["id"].clone();
                 Row::new().id_salt(("hyperlink", target.to_string())).fill_width().show(ui, |ui, _| {
                     let name = link["name"].as_str().unwrap_or("").to_owned();
-                    if name_button(ui, "hyperlink_source", name, dest_text(&lang, &link["dest"])) {
+                    if name_button(ui, "hyperlink_source", name, dest_text(&lang, &link["dest"], &anchors)) {
                         commands.push(("hyperlink.goToSource", json!({"id": target})));
                     }
                     if row_action(app, ui, ("hyperlink", target.to_string()), "hyperlink.delete", ("Delete", None), true, None) {
@@ -318,6 +355,276 @@ mod framework {
         button.show(ui).clicked() && enabled
     }
 
+    /// A Structure action: a framed Tags action that asks for key focus in this pass when `focus` is set. Returns
+    /// whether it was pressed and whether it holds the focus.
+    fn structure_action(ui: &mut egui::Ui, id: egui::Id, name: &str, enabled: bool, focus: bool) -> (bool, bool) {
+        let enabled = enabled && tags_editable(ui);
+        let button = Button::new(name.to_owned()).id(id).enabled(enabled).size(ControlSize::Sm).variant(Variant::SECONDARY).tooltip(name.to_owned());
+        let button = if focus && enabled { button.request_focus(FocusRequest::Take) } else { button };
+        let out = button.show(ui);
+        (out.clicked() && enabled, out.has_focus())
+    }
+
+    /// The panel state a pass was drawn from. An action runs only while the document is still in that state, and a
+    /// tag action only while the targets are too.
+    struct Pass {
+        snapshot: Option<(u64, u64, u64)>,
+        targets: String,
+        /// The base of the actions' ids: a press held over one state never lands on another's.
+        actions: egui::Id,
+    }
+
+    impl Pass {
+        fn current(&self, app: &DesignApp) -> bool {
+            tags_identity(app) == self.snapshot
+        }
+
+        fn same_targets(&self, app: &DesignApp) -> bool {
+            self.current(app) && tags_targets(app) == self.targets
+        }
+    }
+
+    /// What a tag row tags: the selected text, else the selected page items, else the structural element selected in
+    /// the panel.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TagTarget {
+        Text,
+        Items,
+        Element(u64),
+        Nothing,
+    }
+
+    fn apply_tag(app: &mut DesignApp, target: TagTarget, tag: &str) {
+        let result = match target {
+            TagTarget::Text => app.run("xml.tagText", json!({"tag": tag})),
+            TagTarget::Items => app.run("xml.tag", json!({"tag": tag})),
+            TagTarget::Element(element) => app.run("xml.tag", json!({"tag": tag, "element": element})),
+            TagTarget::Nothing => return,
+        };
+        if let Err(e) = result {
+            app.status_error("Tags", e);
+        }
+    }
+
+    /// A tag's colour (`[r, g, b]`) as a framework swatch; a tag without one keeps an empty swatch's place.
+    fn swatch(color: &Value) -> IconSpec<'static> {
+        let channels: Vec<u8> = color.as_array().into_iter().flatten().map(|v| v.as_u64().unwrap_or(0) as u8).collect();
+        match channels.as_slice() {
+            [r, g, b] => IconSpec::swatch(Srgba::rgb(f32::from(*r) / 255.0, f32::from(*g) / 255.0, f32::from(*b) / 255.0)),
+            _ => IconSpec::empty_swatch(),
+        }
+    }
+
+    /// One tag's row: its swatch, the action that tags `target` with it and, for a document tag, Delete. A preset
+    /// not in the document has no Delete.
+    fn tag_row(app: &mut DesignApp, ui: &mut egui::Ui, pass: &Pass, tag: &Value, target: TagTarget, deletable: bool) {
+        let lang = app.ui.language.clone();
+        let n = tag["name"].as_str().unwrap_or("").to_owned();
+        let row = pass.actions.with(("tag", tag.to_string()));
+        Row::new().id_salt(("tag", tag.to_string())).fill_width().show(ui, |ui, _| {
+            Icon::new(swatch(&tag["color"])).id_salt("tag_color").show(ui);
+            let name = format!("{} <{}>", tr(&lang, "Tag the selection"), n);
+            let ready = tags_editable(ui) && target != TagTarget::Nothing && pass.current(app);
+            if tag_action(ui, row.with("apply"), &name, &n, ready, true) && pass.same_targets(app) {
+                apply_tag(app, target, &n);
+            }
+            if deletable {
+                let name = format!("{} <{}>", tr(&lang, "Delete"), n);
+                if tag_action(ui, row.with("delete"), &name, &tr(&lang, "Delete"), tags_editable(ui) && pass.current(app), false) && pass.current(app)
+                {
+                    let _ = app.run("xml.deleteTag", json!({"name": n}));
+                }
+            }
+        });
+    }
+
+    /// One row of `xml.structure`'s `tree`, in pre-order.
+    struct StructRow {
+        element: Option<u64>,
+        frame: Option<u64>,
+        tag: String,
+        depth: usize,
+        kind: String,
+        text: String,
+        /// The whole row as the query gave it: a press binds to the row's full content.
+        raw: String,
+    }
+
+    impl StructRow {
+        fn parse(v: &Value) -> Self {
+            StructRow {
+                element: v["element"].as_u64(),
+                frame: v["frame"].as_u64(),
+                tag: v["tag"].as_str().unwrap_or("").to_owned(),
+                depth: v["depth"].as_u64().map_or(0, |d| usize::try_from(d).unwrap_or(usize::MAX)),
+                kind: v["kind"].as_str().unwrap_or("").to_owned(),
+                text: v["text"].as_str().unwrap_or("").chars().take(40).collect(),
+                raw: v.to_string(),
+            }
+        }
+
+        /// A story's paragraph-mapped or inline-tagged text: shown, not selectable or editable.
+        fn derived(&self) -> bool {
+            self.kind == "text"
+        }
+
+        /// A structural element (an Article, a custom wrapper): it holds children and stands for no frame.
+        fn structural(&self) -> bool {
+            self.kind == "element"
+        }
+
+        fn key(&self) -> Option<StructKey> {
+            if self.derived() {
+                None
+            } else if self.structural() {
+                self.element.map(StructKey::Element)
+            } else {
+                self.frame.map(StructKey::Frame).or(self.element.map(StructKey::Element))
+            }
+        }
+
+        /// The node reference the structure commands take.
+        fn node(&self) -> Value {
+            match self.element {
+                Some(element) => json!({"element": element}),
+                None => json!({"item": self.frame}),
+            }
+        }
+
+        /// The painted text: the tag, then the text the node starts with.
+        fn painted(&self) -> String {
+            if self.structural() { format!("<{}>", self.tag) } else { format!("<{}> {}", self.tag, self.text) }
+        }
+
+        /// The row's shown and accessible name: the tag and text and the object or element the row stands for, so
+        /// rows whose text starts alike stay apart.
+        fn name(&self, lang: &str) -> String {
+            match self.frame {
+                Some(frame) => format!("{} {} (Object {frame})", tr(lang, "Structure"), self.painted()),
+                None => format!("{} {} (Element {})", tr(lang, "Structure"), self.painted(), self.element.unwrap_or(0)),
+            }
+        }
+    }
+
+    /// A Structure row's key in the list: its place and its whole content, so a press held while the row's content
+    /// changes lands on no row.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct RowId {
+        at: usize,
+        raw: String,
+    }
+
+    /// The Structure tree as the rows of a list. A story's derived text rows show but take no lead, pick or activation.
+    struct StructRows<'a>(&'a [StructRow]);
+
+    impl StructRows<'_> {
+        /// The row `id` names, while the tree still holds it with the same content.
+        fn row(&self, id: &RowId) -> Option<&StructRow> {
+            self.0.get(id.at).filter(|row| row.raw == id.raw)
+        }
+    }
+
+    impl DisplayOrder<RowId> for StructRows<'_> {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn key(&self, at: usize) -> RowId {
+            RowId { at, raw: self.0[at].raw.clone() }
+        }
+
+        fn index_of(&self, key: &RowId) -> Option<usize> {
+            self.row(key).map(|_| key.at)
+        }
+
+        fn depth(&self, at: usize) -> usize {
+            self.0.get(at).map_or(0, |row| row.depth)
+        }
+
+        fn enabled(&self, at: usize) -> bool {
+            self.0.get(at).is_some_and(|row| !row.derived())
+        }
+    }
+
+    impl ItemSource<RowId> for StructRows<'_> {}
+
+    fn structure_rows(structure: &Value) -> Vec<StructRow> {
+        structure["tree"].as_array().into_iter().flatten().map(StructRow::parse).collect()
+    }
+
+    /// The row `tree[at]` is a child of: the nearest earlier row one level up; `None` for a child of the root.
+    fn parent_of(tree: &[StructRow], at: usize) -> Option<usize> {
+        let depth = tree[at].depth;
+        if depth == 0 {
+            return None;
+        }
+        (0..at).rev().find(|&i| tree[i].depth < depth)
+    }
+
+    /// The children of `parent` (`None`: the root), in order.
+    fn children_of(tree: &[StructRow], parent: Option<usize>) -> Vec<usize> {
+        let (start, depth) = match parent {
+            Some(p) => (p + 1, tree[p].depth + 1),
+            None => (0, 0),
+        };
+        let mut out = Vec::new();
+        for (i, row) in tree.iter().enumerate().skip(start) {
+            if row.depth < depth {
+                break;
+            }
+            if row.depth == depth {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// The Move actions: id key, label, and what the move announces.
+    const MOVES: [(&str, &str, &str); 4] = [
+        ("move-up", "Move Up", "Moved <{tag}> up"),
+        ("move-down", "Move Down", "Moved <{tag}> down"),
+        ("move-in", "Move In", "Moved <{tag}> in"),
+        ("move-out", "Move Out", "Moved <{tag}> out"),
+    ];
+
+    /// The `xml.moveElement` params of each of [`MOVES`] for `tree[at]`: up and down within its parent, into the
+    /// structural element before it (at its end), out of its parent (right after it). `None` where the move is not
+    /// possible: at either end, with no structural element before it, at the root.
+    fn moves(tree: &[StructRow], at: usize) -> [Option<Value>; 4] {
+        let node = tree[at].node();
+        let id = |row: Option<usize>| row.and_then(|r| tree[r].element).map_or(Value::Null, Value::from);
+        let to = |parent: Value, index: usize| Some(json!({"node": node, "parent": parent, "index": index}));
+        let parent = parent_of(tree, at);
+        let siblings = children_of(tree, parent);
+        let Some(k) = siblings.iter().position(|&i| i == at) else { return Default::default() };
+        let up = if k > 0 { to(id(parent), k - 1) } else { None };
+        let down = if k + 1 < siblings.len() { to(id(parent), k + 1) } else { None };
+        let into = k
+            .checked_sub(1)
+            .map(|before| siblings[before])
+            .filter(|&before| tree[before].structural() && tree[before].element.is_some())
+            .and_then(|before| to(id(Some(before)), children_of(tree, Some(before)).len()));
+        let out = parent.and_then(|p| {
+            let grand = parent_of(tree, p);
+            let place = children_of(tree, grand).iter().position(|&i| i == p)?;
+            to(id(grand), place + 1)
+        });
+        [up, down, into, out]
+    }
+
+    /// What Add Untagged Items says it did ("Added 3 stories and 2 figures"), or that nothing needed a tag.
+    fn added(lang: &str, result: &Value) -> String {
+        let count = |key: &str| result[key].as_u64().unwrap_or(0);
+        let (stories, figures) = (count("stories"), count("figures"));
+        if stories + figures == 0 {
+            return tr(lang, "No untagged items");
+        }
+        let counted = |n: u64, one: &str, many: &str| if n == 1 { tr(lang, one) } else { tr(lang, many).replace("{n}", &n.to_string()) };
+        tr(lang, "Added {stories} and {figures}")
+            .replace("{stories}", &counted(stories, "1 story", "{n} stories"))
+            .replace("{figures}", &counted(figures, "1 figure", "{n} figures"))
+    }
+
     pub(super) fn tags(app: &mut DesignApp, ui: &mut egui::Ui) {
         let memory = ui.make_persistent_id("tags-workflow-current-draft");
         let snapshot = tags_identity(app);
@@ -333,7 +640,6 @@ mod framework {
         let editable = tags_editable(ui);
         let root = ui.make_persistent_id(("tags-workflow", document_key));
         let targets = tags_targets(app);
-        let actions = root.with((snapshot, targets.clone(), info.to_string()));
         let has_sel = app.session.active().is_some_and(|d| !d.selection.items.is_empty());
         // Selected text is tagged inline instead of its frame; a caret alone is not a text range.
         let text_sel = app.session.active().and_then(|d| d.selection.text).is_some_and(|t| !t.range().is_empty());
@@ -341,6 +647,43 @@ mod framework {
             .data(|d| d.get_temp::<TagsWorkflowDraft>(memory))
             .filter(|d| d.document == document)
             .unwrap_or_else(|| TagsWorkflowDraft { document, ..Default::default() });
+        let structure = app.session.execute("xml.structure", &json!({})).unwrap_or_default();
+        let tree = structure_rows(&structure);
+        // A row the structure no longer has is no longer selected.
+        let selected = draft.selected.and_then(|key| tree.iter().position(|row| row.key() == Some(key)));
+        if selected.is_none() {
+            draft.selected = None;
+        }
+        let pass = Pass { snapshot, targets: targets.clone(), actions: root.with((snapshot, targets, info.to_string(), draft.selected)) };
+        let actions = pass.actions;
+        let target = if text_sel {
+            TagTarget::Text
+        } else if has_sel {
+            TagTarget::Items
+        } else {
+            selected.filter(|&at| tree[at].structural()).and_then(|at| tree[at].element).map_or(TagTarget::Nothing, TagTarget::Element)
+        };
+        let move_params = selected.map(|at| moves(&tree, at)).unwrap_or_default();
+        // Key focus goes back to the control an action left (its id changed with the edit). A Move Up or Move Down the
+        // edit made impossible hands it to the other one, else to the moved row. A request that has not landed after a
+        // few passes is dropped.
+        let tries = draft.refocus.map_or(0, |(_, tries)| tries);
+        let wants = match draft.refocus.map(|(r, _)| r).filter(|_| editable) {
+            Some(Refocus::Action(key)) if MOVES.iter().position(|(k, ..)| *k == key).is_some_and(|i| move_params[i].is_none()) => {
+                let other = match key {
+                    "move-up" => Some(1),
+                    "move-down" => Some(0),
+                    _ => None,
+                };
+                match other.filter(|&i| move_params[i].is_some()) {
+                    Some(i) => Some(Refocus::Action(MOVES[i].0)),
+                    None => draft.selected.map(Refocus::Row),
+                }
+            }
+            other => other,
+        };
+        let mut refocus = wants.map(|r| (r, tries.saturating_add(1))).filter(|(_, tries)| *tries <= 4);
+        let wants = refocus.map(|(r, _)| r);
         Stack::new().id_salt(("tags", document_key)).fill_width().show(ui, |ui, _| {
             Row::new().id_salt("tags_new").fill_width().show(ui, |ui, _| {
                 let enabled = tags_editable(ui);
@@ -367,36 +710,23 @@ mod framework {
                     }
                 }
             });
-            for tag in info["tags"].as_array().cloned().unwrap_or_default() {
-                let n = tag["name"].as_str().unwrap_or("").to_owned();
-                let color = tag["color"].as_array().map(|a| a.iter().map(|v| v.as_u64().unwrap_or(0) as u8).collect::<Vec<_>>()).unwrap_or_default();
-                let row = actions.with(("tag", tag.to_string()));
-                Row::new().id_salt(("tag", tag.to_string())).fill_width().show(ui, |ui, _| {
-                    // The tag's colour as a framework swatch; a tag without one keeps an empty swatch's place.
-                    let chip = match color.as_slice() {
-                        [r, g, b] => IconSpec::swatch(Srgba::rgb(f32::from(*r) / 255.0, f32::from(*g) / 255.0, f32::from(*b) / 255.0)),
-                        _ => IconSpec::empty_swatch(),
-                    };
-                    Icon::new(chip).id_salt("tag_color").show(ui);
-                    let name = format!("{} <{}>", tr(&lang, "Tag the selection"), n);
-                    let ready = editable && (has_sel || text_sel) && tags_identity(app) == snapshot;
-                    if tag_action(ui, row.with("apply"), &name, &n, ready, true) && tags_identity(app) == snapshot && tags_targets(app) == targets {
-                        let _ = if text_sel { app.run("xml.tagText", json!({"tag": n})) } else { app.run("xml.tag", json!({"tag": n})) };
-                    }
-                    let name = format!("{} <{}>", tr(&lang, "Delete"), n);
-                    if tag_action(ui, row.with("delete"), &name, &tr(&lang, "Delete"), editable && tags_identity(app) == snapshot, false)
-                        && tags_identity(app) == snapshot
-                    {
-                        let _ = app.run("xml.deleteTag", json!({"name": n}));
-                    }
-                });
+            let doc_tags = info["tags"].as_array().cloned().unwrap_or_default();
+            for tag in &doc_tags {
+                tag_row(app, ui, &pass, tag, target, true);
+            }
+            // The presets the document does not hold yet, under their own caption, so they read apart by more than
+            // their colours.
+            let presets: Vec<Value> =
+                info["presets"].as_array().into_iter().flatten().filter(|p| !doc_tags.iter().any(|t| t["name"] == p["name"])).cloned().collect();
+            if !presets.is_empty() {
+                Text::new(tr(&lang, "Preset tags")).id_salt("tags_presets_caption").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
+            for preset in &presets {
+                tag_row(app, ui, &pass, preset, target, false);
             }
             if has_sel || text_sel {
                 let label = tr(&lang, "Untag Selection");
-                if tag_action(ui, actions.with("untag"), &label, &label, editable && tags_identity(app) == snapshot, false)
-                    && tags_identity(app) == snapshot
-                    && tags_targets(app) == targets
-                {
+                if tag_action(ui, actions.with("untag"), &label, &label, editable && pass.current(app), false) && pass.same_targets(app) {
                     let _ = if text_sel { app.run("xml.tagText", json!({"tag": null})) } else { app.run("xml.tag", json!({"tag": null})) };
                 }
             }
@@ -411,30 +741,160 @@ mod framework {
             }
             Divider::horizontal().id_salt("tags_divider_structure").show(ui);
             Text::new(tr(&lang, "Structure")).id_salt("tags_structure_heading").role(TypeRole::BodyStrong).show(ui);
-            let structure = app.session.execute("xml.structure", &json!({})).unwrap_or_default();
+            Row::new().id_salt("tags_structure_actions").fill_width().wrap(true).show(ui, |ui, _| {
+                let ready = editable && pass.current(app);
+                let wanted = wants == Some(Refocus::Action("add-untagged"));
+                let (pressed, focused) = structure_action(ui, actions.with("add-untagged"), &tr(&lang, "Add Untagged Items"), ready, wanted);
+                if wanted && focused {
+                    refocus = None;
+                }
+                if pressed && pass.current(app) {
+                    match app.run("xml.addUntagged", json!({})) {
+                        Ok(result) => {
+                            announce(ui.ctx(), added(&lang, &result), Politeness::Polite);
+                            refocus = Some((Refocus::Action("add-untagged"), 0));
+                        }
+                        Err(e) => app.status_error("Tags", e),
+                    }
+                }
+                // An Article at the end, or around the selected row.
+                let wanted = wants == Some(Refocus::Action("new-element"));
+                let (pressed, focused) = structure_action(ui, actions.with("new-element"), &tr(&lang, "New Element"), ready, wanted);
+                if wanted && focused {
+                    refocus = None;
+                }
+                if pressed && pass.current(app) {
+                    let params = match selected {
+                        Some(at) => json!({"wrap": [tree[at].node()]}),
+                        None => json!({}),
+                    };
+                    match app.run("xml.newElement", params) {
+                        Ok(result) => {
+                            // The new element is selected, as a click on its row would: tag rows retag it.
+                            if let Some(element) = result["element"].as_u64() {
+                                draft.selected = Some(StructKey::Element(element));
+                            }
+                            let _ = app.run("selection.set", json!({"ids": []}));
+                            announce(ui.ctx(), tr(&lang, "Added element <{tag}>").replace("{tag}", "Article"), Politeness::Polite);
+                            refocus = Some((Refocus::Action("new-element"), 0));
+                        }
+                        Err(e) => app.status_error("Tags", e),
+                    }
+                }
+            });
             Text::new(structure["root"].as_str().unwrap_or("Root").to_owned())
                 .id_salt("tags_structure_root")
                 .role(TypeRole::Caption)
                 .shade(Shade::Muted)
                 .show(ui);
-            let structure_id = actions.with(("structure", structure.to_string()));
-            for el in structure["elements"].as_array().cloned().unwrap_or_default() {
-                let text: String = el["text"].as_str().unwrap_or("").chars().take(40).collect();
-                let painted = format!("<{}> {}", el["tag"].as_str().unwrap_or(""), text);
-                let name = format!("{} {} (Object {})", tr(&lang, "Structure"), painted, el["id"]);
-                let enabled = editable && tags_identity(app) == snapshot && tags_editable(ui);
-                // The whole name wraps rather than elides: two elements whose previews start alike stay apart.
-                let clicked = Link::new(name)
-                    .id(structure_id.with(el.to_string()))
-                    .wrap(Wrap::Wrap)
+            if tree.is_empty() {
+                empty(ui, tr(&lang, "No structure yet. Tag frames, or click Add Untagged Items."));
+            } else {
+                let rows = StructRows(&tree);
+                let chosen = draft.selected;
+                let chosen_at = chosen.and_then(|key| tree.iter().position(|row| row.key() == Some(key)));
+                let mut selection = chosen_at.map_or_else(Selection::default, |at| Selection::single(rows.key(at)));
+                let enabled = editable && pass.current(app) && tags_editable(ui);
+                // Key focus comes back to the row an action left, as the list's lead.
+                let focus_at = match wants {
+                    Some(Refocus::Row(key)) if enabled => tree.iter().position(|row| row.key() == Some(key)),
+                    _ => None,
+                };
+                // The id follows the structure's content, so a press held while it changes lands on no row; the
+                // refocus above brings key focus back after a change.
+                let list = List::<RowId>::new(tr(&lang, "Structure"))
+                    .id(actions.with(("structure", structure.to_string())))
+                    .select(SelectMode::Single)
+                    .activate(ActivateOn::Click)
+                    // The arrows move the lead only; a click, Enter or Space selects the row, as before.
+                    .arrows_select(false)
+                    .space(SpaceAction::ActivateLead)
+                    .lead_on_open(LeadOnOpen::First)
+                    .tree(true)
+                    .natural_height(true)
                     .sizing(Sizing::FillWidth)
                     .enabled(enabled)
-                    .show(ui)
-                    .clicked();
-                if clicked && enabled && tags_identity(app) == snapshot {
-                    let _ = app.run("selection.set", json!({"ids": [el["id"]]}));
+                    .selection(Bind::bound(&mut selection));
+                let list = match focus_at {
+                    Some(at) => list.keyboard_lead(Bind::given(Some(rows.key(at)))).request_focus(FocusRequest::Take),
+                    None => list,
+                };
+                let out = list.show_items(ui, &rows, &mut |_, icx| {
+                    let Some(row) = tree.get(icx.at) else { return ListRow::spacer() };
+                    let base = ListRow::new(if row.derived() { row.painted() } else { row.name(&lang) }).depth(row.depth).state(icx.row.clone());
+                    // The whole name wraps inside the row rather than eliding, so two elements whose previews start
+                    // alike stay apart. The selected row is marked by a glyph as well as by the selection's fill.
+                    let painted = if row.derived() {
+                        Text::new(row.painted()).shade(Shade::Muted)
+                    } else if row.key().is_some() && row.key() == chosen {
+                        Text::new(format!("• {}", row.name(&lang)))
+                    } else {
+                        Text::new(row.name(&lang))
+                    };
+                    base.label_field(painted, |_| {})
+                });
+                if focus_at.is_some() && out.response.has_focus() {
+                    refocus = None;
+                }
+                let activated = out.events.iter().find_map(|event| match event {
+                    CollectionEvent::Activate(id) => rows.row(id).filter(|row| !row.derived()),
+                    _ => None,
+                });
+                if let Some(row) = activated
+                    && enabled
+                    && pass.current(app)
+                {
+                    let key = row.key();
+                    draft.selected = key;
+                    refocus = key.map(|k| (Refocus::Row(k), 0));
+                    // A structural row clears the page selection, so the tag rows retag it.
+                    let ids: Vec<u64> = row.frame.into_iter().collect();
+                    let _ = app.run("selection.set", json!({"ids": ids}));
                 }
             }
+            Row::new().id_salt("tags_structure_moves").fill_width().wrap(true).show(ui, |ui, _| {
+                let ready = editable && pass.current(app);
+                let tag = selected.map_or("", |at| tree[at].tag.as_str());
+                for (i, &(key, label, said)) in MOVES.iter().enumerate() {
+                    let wanted = wants == Some(Refocus::Action(key));
+                    let (pressed, focused) = structure_action(ui, actions.with(key), &tr(&lang, label), ready && move_params[i].is_some(), wanted);
+                    if wanted && focused {
+                        refocus = None;
+                    }
+                    if pressed
+                        && pass.current(app)
+                        && let Some(params) = move_params[i].clone()
+                    {
+                        match app.run("xml.moveElement", params) {
+                            Ok(_) => {
+                                announce(ui.ctx(), tr(&lang, said).replace("{tag}", tag), Politeness::Polite);
+                                refocus = Some((Refocus::Action(key), 0));
+                            }
+                            Err(e) => app.status_error("Tags", e),
+                        }
+                    }
+                }
+                let wanted = wants == Some(Refocus::Action("delete-element"));
+                let (pressed, focused) =
+                    structure_action(ui, actions.with("delete-element"), &tr(&lang, "Delete Element"), ready && selected.is_some(), wanted);
+                if wanted && focused {
+                    refocus = None;
+                }
+                if pressed
+                    && pass.current(app)
+                    && let Some(at) = selected
+                {
+                    match app.run("xml.deleteElement", json!({"node": tree[at].node()})) {
+                        Ok(_) => {
+                            announce(ui.ctx(), tr(&lang, "Deleted element <{tag}>").replace("{tag}", tag), Politeness::Polite);
+                            draft.selected = None;
+                            // Delete is disabled with nothing selected; focus stays in the Structure section.
+                            refocus = Some((Refocus::Action("new-element"), 0));
+                        }
+                        Err(e) => app.status_error("Tags", e),
+                    }
+                }
+            });
             // Validation results stay until the next validation or an explicit Load or Delete DTD.
             Row::new().id_salt("tags_dtd").fill_width().wrap(true).show(ui, |ui, _| {
                 let label = tr(&lang, "Load DTD…");
@@ -499,6 +959,7 @@ mod framework {
         // Room under the last row, so the panel does not end at the window's edge.
         ui.add_space(8.0);
         if editable && tags_identity(app).map(|(uid, epoch, _)| (uid, epoch)) == document {
+            draft.refocus = refocus;
             ui.data_mut(|d| d.insert_temp(memory, draft));
         }
     }
@@ -576,7 +1037,7 @@ pub fn states(app: &mut DesignApp, ui: &mut egui::Ui) {
     bottom_inset(ui);
 }
 
-/// Buttons and Forms panel: the selected objects' On Release action.
+/// Buttons and Forms panel: the selected object's events, their action lists and its form field.
 pub fn buttons(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework_b::buttons(app, ui);
     bottom_inset(ui);
@@ -656,6 +1117,41 @@ pub fn track_changes(app: &mut DesignApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "interactive_tests_b.rs"]
 mod framework_tests_b;
+
+#[cfg(test)]
+mod hyperlink_dest_tests {
+    use designcraft_engine::Session;
+    use serde_json::json;
+
+    /// The Hyperlinks panel names a link's text anchor, and says so once the anchor's text is gone.
+    #[test]
+    fn an_anchor_destination_shows_its_anchor_or_that_it_is_missing() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [20, 20, 280, 100], "content": "text", "text": "Target here, link there"})).unwrap();
+        let story = f["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 6})).unwrap();
+        let anchor = s.execute("anchor.create", &json!({"name": "Target"})).unwrap();
+        let text = |s: &Session| s.doc().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text.clone();
+        let link = text(&s).find("link").unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": link, "focus": link + 4})).unwrap();
+        s.execute("hyperlink.create", &json!({"anchor": anchor["id"].clone()})).unwrap();
+        let shown = |s: &mut Session| {
+            let links = s.execute("hyperlink.list", &json!({})).unwrap();
+            let anchors = s.execute("anchor.list", &json!({})).unwrap();
+            super::dest_text("en", &links[0]["dest"], anchors.as_array().map_or(&[][..], Vec::as_slice))
+        };
+        let live = shown(&mut s);
+        assert!(live.contains("Target") && !live.contains("kind"), "{live}");
+
+        let end = text(&s).find(" here").unwrap();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": end})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        assert!(!text(&s).contains(designcraft_doc::ANCHOR_MARK), "the anchor's text is gone");
+        let gone = shown(&mut s);
+        assert!(!gone.contains("Target") && !gone.contains("kind"), "{gone}");
+    }
+}
 
 #[cfg(test)]
 mod liquid_panel_tests {
@@ -1348,7 +1844,7 @@ mod ui223_interactive_actions_tests {
 mod ui223_object_states_forms_tests {
     use super::*;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
-    use designcraft_doc::{ButtonAction, FieldKind, FormField, ItemId};
+    use designcraft_doc::{ButtonAction, ButtonEvent, FieldKind, FormField, ItemId, Zoom};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
     use std::collections::HashSet;
@@ -1502,7 +1998,12 @@ mod ui223_object_states_forms_tests {
         h.state().app.session.active().unwrap().doc.item(id).unwrap().form_field.clone().unwrap()
     }
     fn action(h: &Harness<'_, Window>, id: ItemId) -> Option<ButtonAction> {
-        h.state().app.session.active().unwrap().doc.item(id).unwrap().button.clone()
+        let button = h.state().app.session.active().unwrap().doc.item(id).unwrap().button.clone()?;
+        button.actions(ButtonEvent::ReleaseOrTap).first().map(|a| a.action.clone())
+    }
+    fn actions_of(h: &Harness<'_, Window>, id: ItemId) -> Vec<ButtonAction> {
+        let button = h.state().app.session.active().unwrap().doc.item(id).unwrap().button.clone().unwrap_or_default();
+        button.actions(ButtonEvent::ReleaseOrTap).iter().map(|a| a.action.clone()).collect()
     }
     fn no_replay(h: &mut Harness<'_, Window>) {
         let before = (journal(h), undo(h));
@@ -1766,10 +2267,14 @@ mod ui223_object_states_forms_tests {
             ("Go To Page", "page"),
         ] {
             let before = undo(&h);
-            choose(&mut h, "On Release Action", caption);
-            last(&h, "button.set", json!({"action": action_name, "page": 0, "url": "https://"}));
+            choose(&mut h, "Add Action", caption);
+            let mut params = json!({"event": "releaseOrTap", "action": action_name});
+            if action_name == "page" {
+                params["page"] = json!(0);
+            }
+            last(&h, "button.addAction", params);
             assert_eq!(undo(&h), before + 1);
-            assert_eq!(action(&h, a), action(&h, b));
+            assert_eq!(actions_of(&h, a), actions_of(&h, b), "the same action goes on every selected object");
             no_replay(&mut h);
         }
         let page = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Button target page").rect();
@@ -1777,27 +2282,35 @@ mod ui223_object_states_forms_tests {
         key_mod(&mut h, Key::A, Modifiers::COMMAND);
         event(&mut h, Event::Text("3".to_owned()));
         key(&mut h, Key::Enter);
-        last(&h, "button.set", json!({"action": "page", "page": 2}));
-        assert_eq!(action(&h, a), Some(ButtonAction::GoToPage { page: 2 }));
-        choose(&mut h, "On Release Action", "Go To URL");
-        last(&h, "button.set", json!({"action": "url", "page": 2, "url": "https://"}));
-        assert_eq!(action(&h, b), Some(ButtonAction::GoToUrl { url: "https://".to_owned() }));
-        choose(&mut h, "On Release Action", "Not a button");
-        last(&h, "button.set", json!({"action": "none", "page": 0, "url": "https://"}));
-        assert_eq!(action(&h, a), None);
-        assert_eq!(action(&h, b), None);
+        last(
+            &h,
+            "button.editAction",
+            json!({"ids": [a.0, b.0], "event": "releaseOrTap", "index": 4, "action": "page", "page": 2, "zoom": "inherit"}),
+        );
+        assert_eq!(actions_of(&h, a).last(), Some(&ButtonAction::GoToPage { page: 2, zoom: Zoom::Inherit }));
+        assert_eq!(actions_of(&h, a), actions_of(&h, b), "an edit changes every selected object that holds the list");
+        choose(&mut h, "Add Action", "Go To URL");
+        last(&h, "button.addAction", json!({"event": "releaseOrTap", "action": "url", "url": "https://"}));
+        assert_eq!(actions_of(&h, b).last(), Some(&ButtonAction::GoToUrl { url: "https://".to_owned() }));
+        let before = undo(&h);
+        click(&mut h, "Delete Selected Action");
+        last(&h, "button.removeAction", json!({"ids": [a.0, b.0], "event": "releaseOrTap", "index": 5}));
+        assert_eq!(undo(&h), before + 1);
+        assert_eq!(actions_of(&h, a).len(), 5);
+        assert_eq!(actions_of(&h, a), actions_of(&h, b), "a delete changes every selected object that holds the list");
         no_replay(&mut h);
     }
 
     #[test]
-    fn ui223_buttons_real_select_natural_keyboard_escape_and_commit_do_not_preview_engine_edits() {
+    fn ui223_buttons_zoom_select_natural_keyboard_escape_and_commit_do_not_preview_engine_edits() {
         let mut app = app();
         let id = item(&mut app, 72);
         select(&mut app, &[id]);
+        app.run("button.set", json!({"action": "page", "page": 0})).unwrap();
         let mut h = fixture(app, buttons);
-        let action = node(&h, "Select", "On Release Action");
-        assert_eq!(action.facts.as_ref().unwrap().role, "ComboBox");
-        tab_to(&mut h, action.id);
+        let zoom = node(&h, "Select", "Zoom");
+        assert_eq!(zoom.facts.as_ref().unwrap().role, "ComboBox");
+        tab_to(&mut h, zoom.id);
         let before = (journal(&h), undo(&h));
         key(&mut h, Key::Space);
         key(&mut h, Key::ArrowDown);
@@ -1808,8 +2321,9 @@ mod ui223_object_states_forms_tests {
         key(&mut h, Key::Home);
         key(&mut h, Key::ArrowDown);
         key(&mut h, Key::Enter);
-        last(&h, "button.set", json!({"action": "nextPage", "page": 0, "url": "https://"}));
+        last(&h, "button.editAction", json!({"id": id.0, "event": "releaseOrTap", "index": 0, "action": "page", "page": 0, "zoom": "fitPage"}));
         assert_eq!(undo(&h), before.1 + 1);
+        assert_eq!(action(&h, id), Some(ButtonAction::GoToPage { page: 0, zoom: Zoom::FitPage }));
         no_replay(&mut h);
     }
 
@@ -1830,7 +2344,11 @@ mod ui223_object_states_forms_tests {
         no_replay(&mut h);
         type_text(&mut h, "Button URL", "https://example.com/corrected?q=a%20b#part");
         key(&mut h, Key::Escape);
-        last(&h, "button.set", json!({"action": "url", "url": "https://example.com/corrected?q=a%20b#part"}));
+        last(
+            &h,
+            "button.editAction",
+            json!({"id": id.0, "event": "releaseOrTap", "index": 0, "action": "url", "url": "https://example.com/corrected?q=a%20b#part"}),
+        );
         assert_eq!(undo(&h), before.1 + 1, "Escape ends the old TextEdit draft; it is not a document rollback");
         h.state_mut().app.run("edit.undo", json!({})).unwrap();
         idle(&mut h, 3);
@@ -2029,7 +2547,7 @@ mod ui223_object_states_forms_tests {
     fn ui223_forms_disabled_parent_measurement_and_narrow_real_parent_do_not_mutate_or_escape_bounds() {
         let (app, id) = prepared_form("comboBox");
         let mut h = fixture(app, buttons);
-        for name in ["On Release Action", "Form Field Type"] {
+        for name in ["Event", "Form Field Type"] {
             let element = node(&h, "Select", name);
             assert!(h.state().parent.expand(0.5).contains_rect(element.rect));
         }
@@ -2062,11 +2580,12 @@ mod ui223_object_states_forms_tests {
     #[test]
     fn ui223_forms_kind_change_and_button_action_change_cannot_recommit_the_old_editor() {
         let (mut app, id) = prepared_form("textField");
-        app.run("button.set", json!({"action": "url", "url": "https://example.com/original"})).unwrap();
+        // A form field takes events through button.addAction; button.set would make it a button.
+        app.run("button.addAction", json!({"action": "url", "url": "https://example.com/original"})).unwrap();
         let mut h = fixture(app, buttons);
         type_text(&mut h, "Button URL", "https://example.com/pending");
-        choose(&mut h, "On Release Action", "Go To Next Page");
-        assert_eq!(action(&h, id), Some(ButtonAction::GoToNextPage));
+        click(&mut h, "Delete Selected Action");
+        assert_eq!(action(&h, id), None);
         assert_eq!(h.query_all_by_label("Button URL").count(), 0);
         no_replay(&mut h);
         type_text(&mut h, "Form field name", "Pending old kind");
@@ -2096,6 +2615,71 @@ mod ui223_object_states_forms_tests {
         idle(&mut h, 3);
         assert_eq!(field(&h, id).value, "Initial");
         assert_eq!(node(&h, "TextField", "Form field default value").facts.unwrap().value.as_deref(), Some("Initial"));
+        no_replay(&mut h);
+    }
+
+    /// FND-INTER Tests 8: "+" adds an action and "−" deletes one, each changing `button.list` by one, and after a delete
+    /// focus is on a row (the one that followed) or on "+", never on nothing.
+    #[test]
+    fn fnd_inter_add_and_delete_change_the_list_by_one_and_focus_stays_on_a_row_or_add() {
+        fn listed(h: &mut Harness<'_, Window>, id: ItemId) -> usize {
+            let list = h.state_mut().app.session.execute("button.list", &json!({})).unwrap();
+            let Some(button) = list.as_array().unwrap().iter().find(|b| b["id"] == json!(id.0)) else { return 0 };
+            button["events"].as_array().unwrap().iter().map(|e| e["actions"].as_array().unwrap().len()).sum()
+        }
+        let mut app = app();
+        let id = item(&mut app, 72);
+        select(&mut app, &[id]);
+        let mut h = fixture(app, buttons);
+        let before = listed(&mut h, id);
+        choose(&mut h, "Add Action", "Go To First Page");
+        assert_eq!(listed(&mut h, id), before + 1);
+        choose(&mut h, "Add Action", "Go To Last Page");
+        assert_eq!(listed(&mut h, id), before + 2);
+        let add = node(&h, "Button", "Add Action");
+
+        click(&mut h, "Go To First Page, 1 of 2, on");
+        click(&mut h, "Delete Selected Action");
+        assert_eq!(listed(&mut h, id), before + 1);
+        let list = node(&h, "List", "Actions");
+        let focused = h.ctx.memory(|m| m.focused()).expect("focus stays on a control after a delete");
+        let on_row = focused == list.id || h.ctx.read_response(focused).is_some_and(|r| list.rect.expand(0.5).contains(r.rect.center()));
+        assert!(on_row, "the row that followed the deleted one takes focus");
+
+        click(&mut h, "Delete Selected Action");
+        assert_eq!(listed(&mut h, id), before);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(add.id), "with no row after the deleted one, focus goes to +");
+        no_replay(&mut h);
+    }
+
+    /// FND-INTER S04: with a row selected and focus in the list, Space switches the action off and Alt+Up moves it.
+    #[test]
+    fn fnd_inter_space_and_alt_arrows_act_on_the_focused_row() {
+        let mut app = app();
+        let id = item(&mut app, 72);
+        select(&mut app, &[id]);
+        app.run("button.set", json!({"action": "firstPage"})).unwrap();
+        app.run("button.addAction", json!({"action": "lastPage"})).unwrap();
+        let mut h = fixture(app, buttons);
+        let enabled = |h: &Harness<'_, Window>| {
+            let doc = &h.state().app.session.active().unwrap().doc;
+            doc.item(id)
+                .unwrap()
+                .button
+                .as_ref()
+                .unwrap()
+                .actions(designcraft_doc::ButtonEvent::ReleaseOrTap)
+                .iter()
+                .map(|e| e.enabled)
+                .collect::<Vec<_>>()
+        };
+
+        click(&mut h, "Go To Last Page, 2 of 2, on");
+        key(&mut h, Key::Space);
+        assert_eq!(enabled(&h), [true, false], "Space switches the focused row's action off");
+        key_mod(&mut h, Key::ArrowUp, Modifiers::ALT);
+        assert_eq!(actions_of(&h, id), [ButtonAction::GoToLastPage { zoom: Zoom::Inherit }, ButtonAction::GoToFirstPage { zoom: Zoom::Inherit }]);
+        assert_eq!(enabled(&h), [false, true], "Alt+Up moves the action with its switch");
         no_replay(&mut h);
     }
 }
@@ -3235,9 +3819,53 @@ mod ui223_tags_xml_workflow_tests {
     }
     fn structure_name(app: &mut DesignApp, id: ItemId) -> String {
         let structure = app.session.execute("xml.structure", &json!({})).unwrap();
-        let el = structure["elements"].as_array().unwrap().iter().find(|el| el["id"] == json!(id.0)).unwrap();
-        let preview: String = el["text"].as_str().unwrap_or("").chars().take(40).collect();
-        format!("Structure <{}> {} (Object {})", el["tag"].as_str().unwrap(), preview, id.0)
+        let row = structure["tree"].as_array().unwrap().iter().find(|row| row["kind"] != json!("text") && row["frame"] == json!(id.0)).unwrap();
+        let preview: String = row["text"].as_str().unwrap_or("").chars().take(40).collect();
+        format!("Structure <{}> {} (Object {})", row["tag"].as_str().unwrap(), preview, id.0)
+    }
+    /// A Structure row as AccessKit reports it.
+    struct StructureRow {
+        id: egui::accesskit::NodeId,
+        rect: egui::Rect,
+        selected: Option<bool>,
+        focused: bool,
+        disabled: bool,
+    }
+    fn structure_row(h: &Harness<'_, Window>, name: &str) -> StructureRow {
+        use egui_kittest::kittest::NodeT as _;
+        let row = h.get_by_role_and_label(egui::accesskit::Role::TreeItem, name);
+        let access = row.accesskit_node();
+        StructureRow {
+            id: access.locate().0,
+            rect: row.rect(),
+            selected: access.is_selected(),
+            focused: access.is_focused(),
+            disabled: access.is_disabled(),
+        }
+    }
+    /// Moves key focus to the Structure row named `name` as a keyboard user does: Tab to the list, one stop, then the
+    /// arrow keys down its rows.
+    fn focus_row(h: &mut Harness<'_, Window>, name: &str) {
+        fn in_list(h: &Harness<'_, Window>) -> bool {
+            use egui_kittest::kittest::NodeT as _;
+            h.query_all_by_role(egui::accesskit::Role::TreeItem).any(|row| row.accesskit_node().is_focused())
+        }
+        for _ in 0..64 {
+            if in_list(h) {
+                break;
+            }
+            key(h, Key::Tab);
+        }
+        assert!(in_list(h), "ordinary Tab reaches the Structure list");
+        for _ in 0..64 {
+            let row = structure_row(h, name);
+            assert!(!row.disabled);
+            if row.focused {
+                return;
+            }
+            key(h, Key::ArrowDown);
+        }
+        panic!("the arrow keys must reach the Structure row {name:?}");
     }
     fn painted(h: &Harness<'_, Window>) -> Vec<String> {
         fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
@@ -3261,7 +3889,7 @@ mod ui223_tags_xml_workflow_tests {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 720.0)).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 1400.0)).build_ui_state(
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
@@ -3361,7 +3989,6 @@ mod ui223_tags_xml_workflow_tests {
         let role = match target.component {
             "TextField" => egui::accesskit::Role::TextInput,
             "Button" => egui::accesskit::Role::Button,
-            "Link" => egui::accesskit::Role::Link,
             component => panic!("unqualified Tags Tab target {component}"),
         };
         let mut seen = HashSet::new();
@@ -3557,7 +4184,7 @@ mod ui223_tags_xml_workflow_tests {
     }
 
     #[test]
-    fn structure_uses_actual_reading_order_full_object_identity_and_unelided_wrapped_navigation() {
+    fn structure_uses_actual_reading_order_full_object_identity_and_row_navigation() {
         let mut app = app();
         let prefix = "word ".repeat(8);
         let (_, lower) = frame(&mut app, &format!("{prefix}lower-tail"), 240.0);
@@ -3570,25 +4197,29 @@ mod ui223_tags_xml_workflow_tests {
         let b = structure_name(&mut app, lower);
         assert_ne!(a, b);
         let mut h = fixture(app);
-        let an = node(&h, "Link", &a);
-        let bn = node(&h, "Link", &b);
+        let an = structure_row(&h, &a);
+        let bn = structure_row(&h, &b);
         assert_ne!(an.id, bn.id);
         assert!(an.rect.top() < bn.rect.top());
         for n in [&an, &bn] {
-            assert!(h.state().parent.expand(1.0).contains_rect(n.rect), "full genuine wrapped link fits the narrow real parent");
+            assert!(h.state().parent.expand(1.0).contains_rect(n.rect), "the full wrapped row fits the narrow real parent");
         }
         assert!(painted(&h).contains(&a));
         assert!(painted(&h).contains(&b));
+        assert_ne!(an.selected, Some(true));
         let before = undo(&h);
-        tab_to(&mut h, an.id);
+        focus_row(&mut h, &a);
         key(&mut h, Key::Enter);
         last(&h, "selection.set", json!({"ids":[upper.0]}));
         assert_eq!(undo(&h), before);
-        let bn = node(&h, "Link", &b);
-        tab_to(&mut h, bn.id);
+        assert_eq!(structure_row(&h, &a).selected, Some(true), "the activated row reports its selected state");
+        assert_ne!(structure_row(&h, &b).selected, Some(true));
+        focus_row(&mut h, &b);
         key(&mut h, Key::Space);
         last(&h, "selection.set", json!({"ids":[lower.0]}));
         assert_eq!(undo(&h), before);
+        assert_eq!(structure_row(&h, &b).selected, Some(true));
+        assert_ne!(structure_row(&h, &a).selected, Some(true), "selecting another row deselects the first");
         no_replay(&mut h);
     }
 
@@ -3779,6 +4410,28 @@ mod ui223_tags_xml_workflow_tests {
     }
 
     #[test]
+    fn a_move_that_reaches_the_top_hands_key_focus_to_the_other_move() {
+        use egui_kittest::kittest::NodeT as _;
+        let mut app = app();
+        let (_, upper) = frame(&mut app, "Upper", 72.0);
+        let (_, lower) = frame(&mut app, "Lower", 240.0);
+        app.run("xml.tag", json!({"tag":"Body","ids":[upper.0, lower.0]})).unwrap();
+        app.run("selection.set", json!({"ids":[]})).unwrap();
+        let name = structure_name(&mut app, lower);
+        let mut h = fixture(app);
+        let row = structure_row(&h, &name);
+        click_rect(&mut h, row.rect);
+        let up = node(&h, "Button", "Move Up");
+        tab_to(&mut h, up.id);
+        key(&mut h, Key::Enter);
+        let first = h.state_mut().app.session.execute("xml.structure", &json!({})).unwrap()["elements"][0]["id"].clone();
+        assert_eq!(first, json!(lower.0), "the row moved to the top");
+        assert!(node(&h, "Button", "Move Up").facts.as_ref().is_some_and(|facts| facts.disabled));
+        let focused = |name: &str| h.get_by_role_and_label(egui::accesskit::Role::Button, name).accesskit_node().is_focused();
+        assert!(focused("Move Down"), "key focus is not lost when the pressed move turns off");
+    }
+
+    #[test]
     fn held_structure_action_binds_full_content_beyond_the_same_forty_scalar_preview() {
         let mut app = app();
         let prefix = "x".repeat(40);
@@ -3787,14 +4440,14 @@ mod ui223_tags_xml_workflow_tests {
         app.run("selection.set", json!({"ids":[]})).unwrap();
         let name = structure_name(&mut app, id);
         let mut h = fixture(app);
-        let held = node(&h, "Link", &name);
+        let held = structure_row(&h, &name);
         pointer(&mut h, held.rect, true);
         h.state_mut().app.run("text.select", json!({"story":sid.0,"anchor":40,"focus":43})).unwrap();
         h.state_mut().app.run("text.insert", json!({"text":"new"})).unwrap();
         h.state_mut().app.run("selection.set", json!({"ids":[]})).unwrap();
         idle(&mut h, 2);
         assert_eq!(structure_name(&mut h.state_mut().app, id), name, "a preview is not a semantic identity");
-        let fresh = node(&h, "Link", &name);
+        let fresh = structure_row(&h, &name);
         assert_ne!(held.id, fresh.id);
         let before = (journal(&h), undo(&h));
         pointer(&mut h, fresh.rect, false);

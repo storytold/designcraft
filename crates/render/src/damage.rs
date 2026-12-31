@@ -28,9 +28,13 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         || old.swatches != new.swatches
         || old.layers != new.layers
         || old.settings != new.settings
+        // Assigning a profile (without converting) changes how every colour displays.
+        || old.color_profiles != new.color_profiles
         || old.sections != new.sections
         || old.title != new.title
         || old.text_variables != new.text_variables
+        // Their exceptions hyphenate text.
+        || old.dictionaries != new.dictionaries
         || old.footnote_options != new.footnote_options
         || old.xref_formats != new.xref_formats
         || old.spreads.len() != new.spreads.len()
@@ -185,7 +189,7 @@ fn item_area(it: &Item) -> Option<Rect> {
     it.walk(&mut |i| {
         // Text wrap reflows other frames. A nested item's effects are drawn through its parents'
         // transforms, which can scale how far they reach.
-        if i.has_wrap() || !std::ptr::eq(i, it) && i.effects.any() {
+        if i.has_wrap() || !std::ptr::eq(i, it) && i.any_effects() {
             ok = false;
         }
     });
@@ -309,6 +313,7 @@ mod tests {
             designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)),
         );
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),
@@ -319,6 +324,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         Arc::make_mut(&mut d.spreads[0]).items.push(Arc::new(it));
         let old = d.clone();

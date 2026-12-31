@@ -189,6 +189,32 @@ pub fn word_end(i: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) ->
     Some(j)
 }
 
+/// Where the letters from the word that ends at item `j` end when one or more `~` join them to
+/// the words after it (`alpha~bet`, `alpha~~bet`), for the hyphenation exceptions that name such a
+/// word. It stops at `limit`, the longest such word, so a long `a~a~a…` costs nothing past it,
+/// and a joined run longer than that is no candidate. `None` when no `~` with a letter after it
+/// follows.
+pub fn tilde_joined_end(j: usize, limit: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> Option<usize> {
+    let tilde = |k: usize| item(k).is_some_and(|(c, continues, no_break)| c == '~' && !continues && !no_break);
+    let mut end = j;
+    while end < limit && tilde(end) {
+        let mut after = end;
+        while tilde(after) {
+            after = after.saturating_add(1);
+        }
+        let Some(next) = word_end(after, &item) else { break };
+        if next > limit {
+            // Longer than any exception word: no exception names it, and a prefix isn't the word.
+            return None;
+        }
+        end = next;
+    }
+    if end >= limit && tilde(end) {
+        return None;
+    }
+    (end > j).then_some(end)
+}
+
 /// Whether the word `i..j` has a discretionary hyphen in it or right before it, which replaces
 /// automatic hyphenation.
 pub fn discretionary(i: usize, j: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> bool {
@@ -446,16 +472,25 @@ pub fn hyphen_points(word: &str, lim: &Limits) -> Vec<usize> {
 
 /// [`hyphen_points`] for a language.
 pub fn hyphen_points_in(word: &str, lim: &Limits, lang: Lang) -> Vec<usize> {
-    let chars: Vec<char> = word.chars().collect();
     let (pts, _) = word_breaks_in(word, lang);
     if pts.is_empty() {
         return pts;
     }
+    let chars: Vec<char> = word.chars().collect();
+    let allowed = within_limits(&chars, lim, lang);
+    pts.into_iter().filter(|&p| allowed(p)).collect()
+}
+
+/// The paragraph limits as a test of one hyphenation point of the word `chars` (a char index;
+/// the hyphen goes before that char), applied to the point's letter run: the run's minimum
+/// length, the letters before and after the point, and Hyphenate Capitalized Words. A point
+/// outside the word is not allowed.
+pub(crate) fn within_limits<'a>(chars: &'a [char], lim: &'a Limits, lang: Lang) -> impl Fn(usize) -> bool + 'a {
     let min_before = lim.after_first.max(1);
     let min_after = lim.before_last.max(1);
     let elides = matches!(lang, Lang::Patterns(hypher::Lang::French | hypher::Lang::Italian));
     // Run bounds of each point's letter run (trimmed of apostrophes).
-    let run_of = |p: usize| {
+    let run_of = move |p: usize| {
         let mut a = p;
         while a > 0 && is_word_char(chars[a - 1]) {
             a -= 1;
@@ -476,24 +511,28 @@ pub fn hyphen_points_in(word: &str, lim: &Limits, lang: Lang) -> Vec<usize> {
         }
         (a, b)
     };
-    pts.into_iter()
-        .filter(|&p| {
-            let (a, b) = run_of(p);
-            let run = &chars[a..b];
-            let letters = run.iter().filter(|c| c.is_alphabetic()).count();
-            if letters < lim.min_word.max(2) {
-                return false;
-            }
-            // Words in capitals (FERRUM COMMODI) hyphenate like capitalized words, as InDesign's: Hyphenate
-            // Capitalized Words off keeps both, acronyms included, whole.
-            if !lim.capitalized && run[0].is_uppercase() {
-                return false;
-            }
-            let before = chars[a..p].iter().filter(|c| c.is_alphabetic()).count();
-            let after = chars[p..b].iter().filter(|c| c.is_alphabetic()).count();
-            before >= min_before && after >= min_after
-        })
-        .collect()
+    move |p| {
+        if p > chars.len() {
+            return false;
+        }
+        let (a, b) = run_of(p);
+        if a > p || p > b {
+            return false;
+        }
+        let run = &chars[a..b];
+        let letters = run.iter().filter(|c| c.is_alphabetic()).count();
+        if letters < lim.min_word.max(2) {
+            return false;
+        }
+        // Words in capitals (FERRUM COMMODI) hyphenate like capitalized words, as InDesign's: Hyphenate
+        // Capitalized Words off keeps both, acronyms included, whole.
+        if !lim.capitalized && run[0].is_uppercase() {
+            return false;
+        }
+        let before = chars[a..p].iter().filter(|c| c.is_alphabetic()).count();
+        let after = chars[p..b].iter().filter(|c| c.is_alphabetic()).count();
+        before >= min_before && after >= min_after
+    }
 }
 
 /// `word` with `-` at every hyphenation point (tests and diagnostics).
