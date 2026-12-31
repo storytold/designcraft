@@ -1,10 +1,11 @@
-//! Framework forms of Export PDF (with its presets), EPUB Export Options (with the cover picker), Print and Print Booklet. They edit the
+//! Framework forms of Export PDF (with its presets), EPUB Export Options (with the cover picker) and Print Booklet. They edit the
 //! drafts the native bodies edit; OK and Cancel go through the host's `confirm` and `cancel`, so the files written and the
 //! settings kept are what the native windows produced.
 
 use super::find_forms::picker;
 use super::frame_forms::{captioned, check, field, select, text, text_chars, text_chars_named};
 use super::framework::Form;
+use super::marks_bleed;
 use super::{
     Bound, Dialog, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, book_export_range, keep_merge_options_off,
     pdf_images_error, pdf_preset_sets_standard, set_epub_cover,
@@ -12,9 +13,9 @@ use super::{
 use crate::DesignApp;
 use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
 use craft_theme::variant::Tone;
-use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
+use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::buttons::Button;
-use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
+use craft_ui_widgets::choice::{Radio, RadioGroup};
 use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, announce};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::FieldGroup;
@@ -28,8 +29,6 @@ pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export);
 pub(crate) const EPUB_EXPORT: Form = Form::new(epub_export);
 /// Export Images.
 pub(crate) const IMAGE_EXPORT: Form = Form::new(image_export);
-/// Print.
-pub(crate) const PRINT: Form = Form::new(print);
 /// Print Booklet.
 pub(crate) const PRINT_BOOKLET: Form = Form::new(print_booklet);
 
@@ -51,28 +50,10 @@ fn note(ui: &mut Ui, text: &str) {
     Text::new(text.to_owned()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
 }
 
-/// Shared "Marks and Bleeds" group used by both Export PDF and Print.
-fn marks_and_bleeds_group(ui: &mut Ui, d: &mut Dialog, lang: &str, id_prefix: &str) {
-    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
-    GroupBox::new(tr("Marks and Bleeds"), None).id_salt(format!("{id_prefix}_marks")).show(ui, |ui, _| {
-        check(ui, d, "bleed", &tr("Include document bleed"), true);
-        check(ui, d, "marksCrop", &tr("Crop Marks"), true);
-        check(ui, d, "marksBleed", &tr("Bleed Marks"), true);
-        check(ui, d, "marksPageInfo", &tr("Page Information"), true);
-        // Weight and Offset side by side, each a short measure.
-        Row::new().id_salt(format!("{id_prefix}_marks_fields")).show(ui, |ui, _| {
-            FieldGroup::new(tr("Marks and Bleeds")).id_salt(format!("{id_prefix}_marks_weight")).show(ui, |ui, _| {
-                field(ui, &tr("Weight:"), "marks_weight", |ui| {
-                    text_chars(ui, d, "marksWeight", &tr("Weight:"), true, MARK_CHARS);
-                });
-            });
-            FieldGroup::new(tr("Marks and Bleeds")).id_salt(format!("{id_prefix}_marks_offset")).show(ui, |ui, _| {
-                field(ui, &tr("Offset:"), "marks_offset", |ui| {
-                    text_chars(ui, d, "marksOffset", &tr("Offset:"), true, MARK_CHARS);
-                });
-            });
-        });
-    });
+/// The Marks and Bleeds group of Export PDF: the rows Print's Marks and Bleed section has.
+pub(super) fn marks_and_bleeds_group(ui: &mut Ui, d: &mut Dialog, lang: &str, id_prefix: &str) {
+    let title = crate::i18n::tr(lang, "Marks and Bleeds").to_owned();
+    GroupBox::new(title, None).id_salt(format!("{id_prefix}_marks")).show(ui, |ui, _| marks_bleed::show(ui, d, lang));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -390,144 +371,6 @@ fn image_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Print
-
-fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let lang = app.ui.language.clone();
-    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
-    let sequences = captioned(&lang, &[("all", "All"), ("odd", "Odd Pages"), ("even", "Even Pages")]);
-    let scalings = captioned(&lang, &[("shrinkToFit", "Shrink to Fit"), ("exact", "Actual Size")]);
-    // The shared print panel's words (craft-print `PrintWords`), so moving onto it changes no caption.
-    #[cfg(target_arch = "wasm32")]
-    let sides = captioned(&lang, &[("default", "Printer default"), ("off", "One-sided"), ("longEdge", "Long edge"), ("shortEdge", "Short edge")]);
-    let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4")]);
-    let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
-    #[cfg(target_arch = "wasm32")]
-    let printers: Vec<(String, String)> = d
-        .fields
-        .get("printers")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(|p| (p.to_owned(), p.to_owned()))).collect())
-        .unwrap_or_default();
-    let layouts: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
-    let ranges: Vec<(&str, &str)> =
-        [("all", "All"), ("range", "Range:")].into_iter().chain((layouts.len() > 1).then_some(("layouts", "Layouts:"))).collect();
-    // Alternate layouts: the ones to print, all unless chosen.
-    let chosen: Vec<String> = d.fields.get("layouts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_else(|| layouts.clone());
-    let mut next_chosen = chosen.clone();
-    Stack::new().id_salt("print").fill_width().scroll(Scroll::vertical()).room_height(super::framework::body_room(ui)).show(ui, |ui, _| {
-        // The shared print panel: destination, copies, collation, two-sided, grayscale and paper.
-        #[cfg(not(target_arch = "wasm32"))]
-        super::print_controls::show(app, ui, d);
-        #[cfg(target_arch = "wasm32")]
-        FieldGroup::new(tr("Print")).id_salt("print_fields").show(ui, |ui, _| {
-            field(ui, &tr("Printer:"), "printer", |ui| {
-                if printers.is_empty() {
-                    Text::new(tr("System default")).show(ui);
-                } else if let Some(next) = picker(ui, "printer", &tr("Printer:"), &d.s("printer"), &printers, false) {
-                    d.fields.insert("printer".into(), json!(next));
-                }
-            });
-            field(ui, &tr("Copies:"), "copies", |ui| {
-                text_chars(ui, d, "copies", &tr("Copies:"), true, 6);
-            });
-        });
-        let before = d.s("range");
-        // The page range is a group of its own: its name over the options, with the range typed beside Range.
-        Section::fixed(tr("Pages:")).strength(HeaderStrength::Caption).id_salt("print_pages_section").show(ui, |ui, _| {
-            let shown = RadioGroup::new(tr("Pages:"), Bind::given(before.clone())).id_salt("print_range").show(ui, |ui, _| {
-                Stack::new().id_salt("print_ranges").show(ui, |ui, _| {
-                    for (value, caption) in &ranges {
-                        if *value == "range" {
-                            Row::new().id_salt("print_range_row").show(ui, |ui, _| {
-                                Radio::new((*value).to_owned()).label(tr(caption)).id_salt(("print_range_radio", *value)).show(ui);
-                                text_chars(ui, d, "pages", &tr("Pages:"), true, 12);
-                            });
-                        } else {
-                            Radio::new((*value).to_owned()).label(tr(caption)).id_salt(("print_range_radio", *value)).show(ui);
-                        }
-                    }
-                });
-            });
-            if let Some(next) = shown.output.events.landed().filter(|next| **next != before).cloned() {
-                d.fields.insert("range".into(), json!(next));
-            }
-        });
-        if layouts.len() > 1 {
-            let on = d.s("range") == "layouts";
-            Row::new().id_salt("print_layouts").wrap(true).show(ui, |ui, _| {
-                for name in &layouts {
-                    let checked = chosen.contains(name);
-                    let out = Checkbox::new(Bind::given(checked)).label(name.clone()).id_salt(("print_layout", name.clone())).enabled(on).show(ui);
-                    if let Some(now) = out.events.committed().copied().filter(|now| *now != checked) {
-                        if now {
-                            next_chosen.push(name.clone());
-                        } else {
-                            next_chosen.retain(|x| x != name);
-                        }
-                    }
-                }
-            });
-            d.fields.insert("layouts".into(), json!(layouts.iter().filter(|n| next_chosen.contains(n)).collect::<Vec<_>>()));
-            check(ui, d, "separateJobs", &tr("Print each layout separately"), on);
-        }
-        let spreads = d.b("spreads");
-        if spreads && d.s("sequence") != "all" {
-            d.fields.insert("sequence".into(), json!("all"));
-        }
-        FieldGroup::new(tr("Page Order")).id_salt("print_page_order").show(ui, |ui, _| {
-            field(ui, &tr("Sequence:"), "sequence", |ui| select(ui, d, "sequence", &tr("Sequence:"), &sequences, !spreads));
-        });
-        check(ui, d, "reverseOrder", &tr("Reverse Order"), true);
-        check(ui, d, "spreads", &tr("Spreads"), true);
-        if d.b("spreads") != spreads {
-            if d.b("spreads") {
-                let prev_sequence = d.s("sequence");
-                if prev_sequence != "all" {
-                    d.fields.insert("sequence".into(), json!("all"));
-                    if !prev_sequence.is_empty() {
-                        announce(ui.ctx(), tr("Sequence reset to All for spreads"), Politeness::Polite);
-                    }
-                }
-            }
-            ui.ctx().request_repaint();
-        }
-        GroupBox::new(tr("Setup"), None).id_salt("print_setup").show(ui, |ui, _| {
-            FieldGroup::new(tr("Setup")).id_salt("print_setup_fields").show(ui, |ui, _| {
-                field(ui, &tr("Scaling:"), "scaling", |ui| select(ui, d, "scaling", &tr("Scaling:"), &scalings, true));
-                #[cfg(target_arch = "wasm32")]
-                field(ui, &tr("Two-sided:"), "duplex", |ui| select(ui, d, "duplex", &tr("Two-sided:"), &sides, true));
-            });
-        });
-        // Expand legacy `marks: true` into the individual checkboxes so the UI matches what
-        // confirms and unchecking them cannot resurrect the hidden flag.
-        if d.b("marks") {
-            if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) {
-                for key in ["marksCrop", "marksBleed", "marksPageInfo"] {
-                    d.fields.insert(key.into(), json!(true));
-                }
-            }
-            d.fields.remove("marks");
-        }
-        marks_and_bleeds_group(ui, d, &lang, "print");
-        GroupBox::new(tr("Output"), None).id_salt("print_output").show(ui, |ui, _| {
-            FieldGroup::new(tr("Output")).id_salt("print_output_fields").show(ui, |ui, _| {
-                field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, true));
-                field(ui, &tr("Transparency Flattener:"), "flatten", |ui| {
-                    select(ui, d, "flatten", &tr("Transparency Flattener:"), &flatteners, true);
-                });
-            });
-            check(ui, d, "compressImages", &tr("Compress images"), true);
-        });
-        let status = d.s("status");
-        if !status.is_empty() {
-            Text::new(tr(&status)).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
-        }
-    });
-    None
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // Print Booklet
 
 /// Print Booklet: how pages pair up, the gap between them, and the paper each printer spread goes on.
@@ -563,7 +406,8 @@ fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
         FieldGroup::new(tr("Print Booklet")).id_salt("print_booklet_fields").show(ui, |ui, _| {
             field(ui, &tr("Booklet Type:"), "booklet_type", |ui| select(ui, d, "type", &tr("Booklet Type:"), &kinds, true));
             field(ui, &tr("Space Between Pages:"), "booklet_gap", |ui| {
-                text_chars(ui, d, "spaceBetween", &tr("Space Between Pages:"), true, MARK_CHARS);
+                let gap = super::booklet_has_gap(d);
+                text_chars(ui, d, "spaceBetween", &tr("Space Between Pages:"), gap, MARK_CHARS);
             });
         });
         GroupBox::new(tr("Paper"), None).id_salt("print_booklet_paper").show(ui, |ui, _| {
@@ -668,6 +512,27 @@ mod tests {
         for (w, h) in sizes {
             assert!((w - a4.width).abs() < 0.5 && (h - a4.height).abs() < 0.5, "an A4 portrait sheet: {w} × {h}");
         }
+    }
+
+    /// Saddle-stitched pages meet at the fold: Space Between Pages takes no input for them and stays out of the job, also a
+    /// text that is no measure, and it comes back with the other type.
+    #[test]
+    fn a_saddle_stitched_booklet_has_no_space_between_pages() {
+        let mut app = kit::app(4, false);
+        crate::dialogs::open_print_booklet(&mut app, &json!({"type": "twoUpConsecutive", "spaceBetween": "18 pt"})).unwrap();
+        let mut h = kit::harness(app);
+        let gap = |h: &egui_kittest::Harness<'_, DesignApp>| {
+            let sent = crate::dialogs::print_booklet_params(kit::draft(h)).map(|params| params["spaceBetween"].as_f64().unwrap());
+            (kit::disabled(h, kit::FIELD, "Space Between Pages:", 0), sent)
+        };
+        assert_eq!(gap(&h), (false, Ok(18.0)));
+        kit::pick(&mut h, "Booklet Type:", "2-up Saddle Stitch");
+        kit::steps(&mut h, 2);
+        assert_eq!(gap(&h), (true, Ok(0.0)));
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("spaceBetween".into(), json!("abc"));
+        assert_eq!(gap(&h).1, Ok(0.0));
+        kit::pick(&mut h, "Booklet Type:", "2-up Consecutive");
+        assert!(gap(&h).1.is_err());
     }
 
     /// Print Booklet's Print To picks a printer, with Copies and Two-sided, and the options it gives `file.printBooklet` name
@@ -810,76 +675,6 @@ mod tests {
         assert_eq!(kit::draft(&h).s("coverImage"), "/tmp/designcraft-cover.png", "the picked file is the cover");
         kit::type_and_commit(&mut h, "Cover Image:", 0, "cover.png");
         assert_eq!(kit::draft(&h).s("coverImage"), "cover.png", "the field can be typed over");
-    }
-
-    /// Regression: Print keeps the printer, copies, page range, sequence, scaling, marks, bleed and output flags in the
-    /// draft, forwards them to `file.print`, and shows why a print failed.
-    #[test]
-    fn print_edits_the_draft_and_shows_a_refusal() {
-        let mut app = kit::app(4, false);
-        crate::dialogs::open_print(&mut app);
-        let mut h = kit::harness(app);
-        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
-        kit::type_and_commit(&mut h, "Copies", 0, "2");
-        kit::click(&mut h, CHECK, "Grayscale", 0);
-        kit::pick(&mut h, "Two-sided", "Short edge");
-        kit::click(&mut h, RADIO, "Range:", 0);
-        kit::type_and_commit(&mut h, "Pages:", 0, "1-3");
-        kit::pick(&mut h, "Sequence:", "Odd Pages");
-        kit::click(&mut h, CHECK, "Reverse Order", 0);
-        kit::pick(&mut h, "Scaling:", "Actual Size");
-        kit::click(&mut h, CHECK, "Include document bleed", 0);
-        kit::click(&mut h, CHECK, "Crop Marks", 0);
-        kit::click(&mut h, CHECK, "Page Information", 0);
-        kit::type_and_commit(&mut h, "Weight:", 0, "0.5 pt");
-        kit::type_and_commit(&mut h, "Offset:", 0, "8 pt");
-        kit::pick(&mut h, "Standard:", "PDF/X-4");
-        kit::pick(&mut h, "Transparency Flattener:", "Medium Resolution");
-        kit::click(&mut h, CHECK, "Compress images", 0);
-
-        let d = kit::draft(&h);
-        assert_eq!(
-            (d.s("copies"), d.s("range"), d.s("pages"), d.s("sequence"), d.b("reverseOrder"), d.s("scaling")),
-            ("2".to_owned(), "range".to_owned(), "1-3".to_owned(), "odd".to_owned(), true, "exact".to_owned())
-        );
-        assert_eq!(d.s("duplex"), "shortEdge");
-        assert!(d.b("grayscale"));
-        assert_eq!(
-            (d.b("bleed"), d.b("marksCrop"), d.b("marksBleed"), d.b("marksPageInfo"), d.s("standard"), d.s("flatten"), d.b("compressImages")),
-            (true, true, false, true, "x4".to_owned(), "medium".to_owned(), true)
-        );
-
-        let params = crate::dialogs::print_params(d);
-        assert_eq!(params["sequence"], "odd");
-        assert_eq!(params["reverseOrder"], true);
-        assert_eq!(params["scaling"], "exact");
-        assert_eq!(params["duplex"], "shortEdge");
-        assert_eq!(params["grayscale"], true);
-        assert_eq!(params["marks"], json!({"crop": true, "bleed": false, "pageInfo": true, "weight": 0.5, "offset": 8.0}));
-        assert_eq!(params["bleed"], true);
-        assert_eq!(params["standard"], "x4");
-        assert_eq!(params["flatten"], "medium");
-        assert_eq!(params["compressImages"], true);
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut dry_params = params;
-            dry_params["dryRun"] = json!(true);
-            let res = h.state_mut().session.execute("file.print", &dry_params).unwrap();
-            assert_eq!(res["pages"], 2, "odd pages in 1-3 are pages 1 and 3");
-            assert!(res["bytes"].as_u64().unwrap() > 500);
-            let command: Vec<&str> = res["command"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-            assert!(
-                command.contains(&"fit-to-page=false") || command.contains(&"scaling=exact"),
-                "Actual Size scaling must reach craft-print: {command:?}"
-            );
-            assert!(command.iter().any(|c| c.ends_with("two-sided-short-edge")), "the Two-sided choice must reach craft-print: {command:?}");
-        }
-        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("status".into(), json!("No printer is available"));
-        kit::steps(&mut h, 3);
-        let _ = h.get_by_label("No printer is available");
-        kit::click(&mut h, BUTTON, "Cancel", 0);
-        assert!(h.state().ui.dialog.is_none());
     }
 
     /// A book of `documents` one-page documents open over a document; the save dialog answers `Book.pdf` beside it.
@@ -1270,125 +1065,5 @@ mod tests {
         let h = kit::harness(app);
         assert!(!layout_picker(&h), "the book export offered a layout of the open document");
         assert!(h.query_all_by_label_contains("Page Range").next().is_some(), "the page range stays");
-    }
-
-    /// Regression: legacy `marks: true` still works on untouched automation drafts, and once shown
-    /// in the Print dialog it expands into the individual checkboxes so unchecking them sticks.
-    #[test]
-    fn print_legacy_marks_normalizes_in_ui_and_keeps_untouched_fallback() {
-        let mut app = kit::app(1, false);
-        crate::dialogs::open_print(&mut app);
-        app.ui.dialog.as_mut().unwrap().fields.insert("marks".into(), json!(true));
-        assert_eq!(
-            crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap())["marks"],
-            json!({"crop": true, "bleed": true, "pageInfo": true, "weight": 0.25, "offset": 6.0})
-        );
-
-        let mut h = kit::harness(app);
-        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
-        let d = kit::draft(&h);
-        assert_eq!((d.b("marksCrop"), d.b("marksBleed"), d.b("marksPageInfo"), d.b("marks")), (true, true, true, false));
-
-        kit::click(&mut h, CHECK, "Crop Marks", 0);
-        kit::click(&mut h, CHECK, "Bleed Marks", 0);
-        kit::click(&mut h, CHECK, "Page Information", 0);
-        let marks = crate::dialogs::print_params(kit::draft(&h))["marks"].clone();
-        assert_eq!(marks["crop"], false);
-        assert_eq!(marks["bleed"], false);
-        assert_eq!(marks["pageInfo"], false);
-    }
-
-    /// A draft's boolean or number reaches `file.print` as it is, and null or empty choices take the defaults.
-    #[test]
-    fn print_params_pass_non_string_choices_through() {
-        let mut app = kit::app(1, false);
-        crate::dialogs::open_print(&mut app);
-        let d = app.ui.dialog.as_mut().unwrap();
-        d.fields.insert("flatten".into(), json!(150));
-        d.fields.insert("standard".into(), Value::Null);
-        d.fields.insert("sequence".into(), json!(""));
-        let params = crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap());
-        assert_eq!((&params["flatten"], &params["standard"], &params["sequence"]), (&json!(150), &json!("none"), &json!("all")));
-        app.ui.dialog.as_mut().unwrap().fields.insert("flatten".into(), json!(false));
-        assert_eq!(crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap())["flatten"], json!(false));
-    }
-
-    /// Mark weight or offset text that is no measure keeps the Print dialog open with the reason.
-    #[test]
-    fn print_refuses_a_mark_weight_that_is_not_a_measure() {
-        let mut app = kit::app(1, false);
-        crate::dialogs::open_print(&mut app);
-        let d = app.ui.dialog.as_mut().unwrap();
-        d.fields.insert("marksCrop".into(), json!(true));
-        d.fields.insert("marksWeight".into(), json!("abc"));
-        assert!(crate::dialogs::confirm(&mut app).is_err());
-        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
-        assert!(!d.s("status").is_empty());
-    }
-
-    /// Clicks the control named `label` of `role` and collects all live-region announcements emitted during the click
-    /// and its settle frames.
-    fn click_announcements(h: &mut egui_kittest::Harness<'_, DesignApp>, role: Role, label: &str) -> Vec<String> {
-        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
-        let at = h.get_by_role_and_label(role, label).rect().center();
-        let mut out = Vec::new();
-        kit::event(h, egui::Event::PointerMoved(at));
-        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
-        for pressed in [true, false] {
-            kit::event(h, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
-        }
-        for _ in 0..3 {
-            kit::steps(h, 1);
-            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
-        }
-        out
-    }
-
-    /// Regression (#4097): enabling Spreads disables Sequence, resets it to All with a live-region
-    /// announcement, and reports the printed sheet count rather than the underlying single-page count.
-    #[test]
-    fn print_spreads_disables_sequence_and_reports_sheet_count() {
-        let mut app = kit::app(4, true);
-        crate::dialogs::open_print(&mut app);
-        // Even before the first UI pass, print_params keeps spreads consistent with sequence="all".
-        {
-            let d = app.ui.dialog.as_mut().unwrap();
-            d.fields.insert("spreads".into(), json!(true));
-            d.fields.insert("sequence".into(), json!("odd"));
-            assert_eq!(crate::dialogs::print_params(d)["sequence"], "all");
-            d.fields.insert("spreads".into(), json!(false));
-            d.fields.insert("sequence".into(), json!("all"));
-        }
-
-        let mut h = kit::harness(app);
-        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
-        assert!(!kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0));
-        kit::pick(&mut h, "Sequence:", "Odd Pages");
-        assert_eq!(kit::draft(&h).s("sequence"), "odd");
-
-        let announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
-        assert_eq!(announced, vec!["Sequence reset to All for spreads".to_owned()], "resetting Sequence away from focus must be announced once");
-        kit::steps(&mut h, 1);
-        assert!(craft_ui::runtime::frame::take_output(&h.ctx).announcements.is_empty(), "later renders must not re-announce");
-        assert!(kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0), "Sequence must be disabled while Spreads is on");
-        assert_eq!(kit::draft(&h).s("sequence"), "all");
-        let params = crate::dialogs::print_params(kit::draft(&h));
-        assert_eq!((&params["spreads"], &params["sequence"]), (&json!(true), &json!("all")));
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut dry_params = params;
-            dry_params["dryRun"] = json!(true);
-            let res = h.state_mut().session.execute("file.print", &dry_params).unwrap();
-            assert_eq!(res["pages"], 3, "4 facing pages print as 3 spreads");
-        }
-
-        let uncheck_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
-        assert!(uncheck_announced.is_empty(), "unchecking Spreads must not announce a reset");
-        assert!(!kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0), "Sequence is active again when Spreads is off");
-
-        let noop_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
-        assert!(noop_announced.is_empty(), "enabling Spreads when Sequence is already All must not announce a reset");
     }
 }

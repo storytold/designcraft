@@ -613,6 +613,12 @@ impl Renderer {
         c: &designcraft_compose::PlacedCell,
         g: &designcraft_doc::Graphic,
     ) {
+        if f.doc.is_placeholder(g) {
+            let origin = Affine::translate((c.clip.x0, c.clip.y0));
+            let clip = g.clip_region().map(|(region, even_odd)| (origin * region, even_odd));
+            crate::draw::draw_crossed_frame(ctx, f, xf, &c.clip.to_path(0.1), clip);
+            return;
+        }
         let crop = c.clip_contents && g.auto_fit == designcraft_doc::Fitting::FillProportionally;
         if crop {
             ctx.set_transform(f.view * xf);

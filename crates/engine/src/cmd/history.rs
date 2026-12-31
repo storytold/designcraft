@@ -219,7 +219,9 @@ fn new_document(s: &mut Session, p: &Value) -> Result<Value> {
     state.selection = selection;
     state.fonts = fonts;
     state.saved_doc = Arc::new((*state.doc).clone());
+    let preflight = s.doc()?.preflight.clone();
     let i = s.add_document(state);
+    s.doc_mut()?.preflight.copy_from(&preflight);
     Ok(json!({"documentIndex": i}))
 }
 

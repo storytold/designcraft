@@ -379,7 +379,7 @@ fn board_defs(lang: &str, styles: Option<&[(QuickType, Vec<String>); 5]>, keymap
         // Every keymap command on the board keeps the chords the app's keymap binds it to and says the app runs them:
         // the rail's tools and the palette's rows show them, and the app's keymap dispatches them.
         let mut def = def.clone();
-        def.defaults = keymap.bindings(&def.command);
+        def.defaults = crate::keys::shown_bindings(keymap, &def.command);
         def.label = crate::i18n::tr(lang, &def.label).to_owned();
         if let Some(icon) =
             designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| Some(t.id) == tool).and_then(|t| crate::icons::registered(t.icon))
@@ -457,8 +457,9 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 }
 
 /// UI commands search leaves out: they only run with a parameter search can't supply and have no
-/// dialog to ask for it, or without one they reset a setting. Each stays in the menu, panel or
-/// dialog that gives it the value (the workspace menus, Keyboard Shortcuts, Preferences…).
+/// dialog to ask for it, or without one they reset a setting, or their names would come before the
+/// user's styles. Each stays in the menu, panel or dialog that gives it the value (the workspace
+/// menus, Keyboard Shortcuts, Preferences…).
 const NOT_SEARCHED: &[&str] = &[
     // A style panel's group and file commands: each acts on the kind of the panel it is run from.
     "app.saveStyles",
@@ -468,6 +469,8 @@ const NOT_SEARCHED: &[&str] = &[
     "app.deleteStyleGroup",
     // The one selected character, which the text context menu loads in Find/Change.
     "app.loadGlyphInFind",
+    // The Print dialog on a section: File › Print… (`file.print`) is the entry people search for.
+    "file.printDialog",
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
     // The interface keys Preferences sets; without a value it only reads them.
@@ -475,10 +478,19 @@ const NOT_SEARCHED: &[&str] = &[
     // The Special Characters panel's view and the Paragraph panel's menu rows, which their panel menus run.
     "window.specialCharactersView",
     "window.paragraphMenu",
+    // The Trap Presets panel's commands for the presets selected in it.
+    "window.trapPresetsMenu",
+    "app.trapPresetDelete",
+    // It changes how that panel lists them, which the panel's menu offers.
+    "app.trapPresetsSmallRows",
+    // The Preflight panel's Pages field, which takes the pages.
+    "app.preflightPageRange",
     // A Story Editor table block's view, which its header row and context menu set.
     "app.storyEditorTable",
     // The Presentation background, which B, W and G set while presenting.
     "view.presentationBackground",
+    // The document to open, by its place in the book, which a double-click in the Book panel gives.
+    "app.openBookMemberWithErrors",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",
@@ -527,6 +539,15 @@ const NOT_SEARCHED: &[&str] = &[
     "app.flattener",
     "view.screenMode",
     "view.zoom",
+    // One plate of Separations Preview: an ink's bare name ("Magenta") would come before a style named for the color.
+    // The View menu, the panel and the keys show them; Show All Plates is searched.
+    "view.separationsPlate1",
+    "view.separationsPlate2",
+    "view.separationsPlate3",
+    "view.separationsPlate4",
+    "view.separationsPlate5",
+    "view.separationsPlate6",
+    "view.separationsPlate7",
     // Where to pin the Contextual Task Bar.
     "window.taskBarPin",
     // Shared docking commands DesignCraft doesn't provide, those that need a panel or a name,

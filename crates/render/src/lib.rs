@@ -55,9 +55,9 @@ pub use fx::level_proxy;
 #[cfg(test)]
 use pdf_raster::PDF_RENDERS;
 pub use pdf_raster::{
-    PASSWORD_PROTECTED, PdfRasterError, check_pdf_input_size, crop_pixmap, is_pdf, pdf_crop_box, pdf_crop_box_recorded, pdf_needs_password,
-    pdf_page_box, pdf_page_count, pdf_page_png, pdf_page_png_checked, pdf_page_png_options_checked, pdf_page_size, pdf_page_sizes, pdf_user_box,
-    render_pdf_page, render_pdf_page_checked, shown_box, unreadable_reason,
+    PASSWORD_PROTECTED, PdfRasterError, PrintPages, check_pdf_input_size, crop_pixmap, is_pdf, pdf_crop_box, pdf_crop_box_recorded,
+    pdf_needs_password, pdf_page_box, pdf_page_count, pdf_page_png, pdf_page_png_checked, pdf_page_png_options_checked, pdf_page_size,
+    pdf_page_sizes, pdf_user_box, render_pdf_page, render_pdf_page_checked, shown_box, unreadable_reason,
 };
 pub(crate) use types::Frame;
 pub use types::{

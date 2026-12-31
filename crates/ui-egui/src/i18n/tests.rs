@@ -338,6 +338,14 @@ fn hebrew_counts_of_one_use_the_singular() {
     assert_eq!(count_label("he", "a new noun", 1), "1 a new noun");
 }
 
+#[test]
+fn one_error_and_one_warning_are_singular() {
+    assert_eq!(["errors", "warnings"].map(|noun| count_label("en", noun, 1)), ["1 error", "1 warning"]);
+    assert_eq!(["errors", "warnings"].map(|noun| count_label("en", noun, 0)), ["0 errors", "0 warnings"]);
+    assert_eq!(count_label("fr", "errors", 1), "1 erreur");
+    assert_ne!(count_label("fr", "warnings", 1), "1 warning", "a language without a singular row stays in its own words");
+}
+
 /// Built-in style and workspace names follow the interface language; names people give their
 /// own styles and workspaces are document data and stay as typed.
 #[test]

@@ -28,32 +28,51 @@ use krilla::tagging::{Artifact, ArtifactType, ContentTag, Identifier, Tag, TagGr
 use crate::color_out::ColorOut;
 use crate::{ExportReport, PdfError, PdfOptions, Result, Standard};
 
+mod blank;
 mod booklet;
+mod color_check;
 mod common;
 mod graphics;
 mod grayscale;
+mod guides;
 mod images;
+mod impose;
 mod metadata;
+mod page_images;
 mod paint;
 mod pipeline;
+mod raster_pdf;
+pub mod sheets;
+mod text_marks;
 mod walk;
 
-pub use booklet::{BookletKind, BookletOptions, booklet_pairs, export_booklet, merge_pdfs};
+pub use blank::BlankCheck;
+pub use booklet::{
+    BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, MAX_BOOKLET_PARTS,
+    export_booklet, merge_pdfs, plan_booklet, write_booklet,
+};
+pub use color_check::check_colors;
 use common::TagEntry;
 pub(crate) use common::{norm, q, registration, regular, solid_fill, tf, to_path};
 use graphics::CoverageImage;
 pub use grayscale::{GrayPage, gray_pdf};
+pub use guides::{GuideLine, page_guide_lines};
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
+pub use images::is_monochrome;
 use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, icc_for_pdf17, is_grey, is_grey_icc};
+pub use impose::Face;
 pub(crate) use metadata::civil;
 #[cfg(test)]
 pub(crate) use pipeline::export_pdf_with_cms;
-pub(crate) use pipeline::{MARK_LEN, Sheet, exported_items, mark_start};
+pub(crate) use pipeline::{MARK_LEN, exported_items, mark_start};
 pub use pipeline::{
-    drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
+    Sheet, drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, page_sheets, print_color, sheet_spreads,
+    shown_parent_items,
 };
+pub use raster_pdf::{Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Stamp};
+pub use walk::drawn_graphics;
 #[cfg(test)]
 impl std::hash::Hasher for ConstantImageHasher {
     fn finish(&self) -> u64 {
@@ -87,7 +106,8 @@ pub(crate) struct Exporter<'a> {
     outputs: HashMap<AssetId, Option<Output>>,
     /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
     placed_widths: HashMap<AssetId, f64>,
-    // Immutable export options (including rgb_only) make bytes the complete conversion key.
+    // Immutable export options (including rgb_only) leave the bytes, the size, the colour and the choice of compression as
+    // the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
     #[cfg(test)]
@@ -113,6 +133,8 @@ pub(crate) struct Exporter<'a> {
     svgs: HashMap<AssetId, Option<Arc<craft_pdf::write::svg::Document>>>,
     pub fonts: HashMap<(u32, bool), Option<krilla::text::Font>>,
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
+    /// What the pages use of each font in `fonts`, kept only when fonts may be embedded whole.
+    pub(crate) used_fonts: HashMap<(u32, bool), crate::text::UsedFont>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
     /// Output into sRGB: as `rgb_only`, and spot colours (whatever the Ink Manager says) and
@@ -334,7 +356,8 @@ impl krilla::image::CustomImage for CmykImage {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod unwind_tests {
     use super::*;
     use std::cell::Cell;
