@@ -368,7 +368,7 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
             scan.content(content, res, 0);
         }
         interpolation |= scan.interpolation;
-        depth_limited |= scan.depth_limited;
+        depth_limited |= !scan.unresolved_forms.is_empty();
         if !check_rgb {
             continue;
         }
@@ -429,7 +429,8 @@ pub(crate) const MAX_DEPTH: usize = 16;
 struct RgbScan {
     // Interpolation matters independently of the output intent and DefaultRGB.
     interpolation: bool,
-    depth_limited: bool,
+    /// Forms skipped at the depth limit and not yet scanned by a shorter path on this page.
+    unresolved_forms: HashSet<ObjectIdentifier>,
     /// What was found, in the order found; `known` is the same as a set.
     found: Vec<String>,
     known: HashSet<String>,
@@ -541,7 +542,9 @@ impl RgbScan {
     fn form(&mut self, form: &Stream<'_>, parent: &Resources<'_>, depth: usize) {
         // A form skipped here may still be reachable by a shorter path later.
         if depth >= MAX_DEPTH {
-            self.depth_limited |= !self.seen.contains(&form.obj_id());
+            if !self.seen.contains(&form.obj_id()) {
+                self.unresolved_forms.insert(form.obj_id());
+            }
             return;
         }
         if !self.seen.insert(form.obj_id()) {
@@ -552,6 +555,7 @@ impl RgbScan {
             self.group(&group, &res);
         }
         if let Ok(data) = form.decoded() {
+            self.unresolved_forms.remove(&form.obj_id());
             self.content(&data, &res, depth + 1);
         }
     }
