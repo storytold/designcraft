@@ -282,3 +282,57 @@ fn overset_text_on_a_hidden_spread_is_not_reported() {
         assert_eq!([overset(&export), overset(&print), overset(&book)], [want; 3], "hidden: {hidden}");
     }
 }
+
+/// The `warnings` of Export PDF and of a dry Print of `s`, which must agree.
+fn output_warnings(s: &mut Session) -> Vec<String> {
+    let export = run(s, "file.exportPdf", json!({}));
+    let print = run(s, "file.print", json!({"dryRun": true}));
+    assert_eq!(export["warnings"], print["warnings"]);
+    export["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str().map(str::to_owned)).collect()
+}
+
+#[test]
+fn cut_table_rows_are_warned_about_in_print_and_pdf() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"pages": 1}));
+    let frame = run(&mut s, "frame.create", json!({"rect": [50, 50, 300, 150], "content": "text", "text": ""}));
+    run(&mut s, "text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0}));
+    run(&mut s, "table.insert", json!({"rows": 7, "cols": 2}));
+    run(&mut s, "table.setRowHeight", json!({"rows": [0, 6], "height": 19, "mode": "atLeast"}));
+    let warnings = output_warnings(&mut s);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let end = format!("of 7 do not fit (frame {}): not in the export", frame["id"]);
+    assert!(warnings[0].starts_with("page 1: Overset table: rows ") && warnings[0].ends_with(&end), "{warnings:?}");
+}
+
+/// The slug prints, so overset text in a frame that only the slug area shows is missing from the file.
+#[test]
+fn a_frame_in_the_printed_slug_is_warned_about() {
+    let mut s = two_pages();
+    let text = "This story cannot fit its first line.";
+    let frame = run(&mut s, "frame.create", json!({"spread": 0, "rect": [40, -30, 240, -26], "content": "text", "text": text}))["id"].clone();
+    let about = |r: &Value| r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("do not fit")).count();
+    for (slug, warned) in [(json!(36), 1), (json!(false), 0)] {
+        let export = run(&mut s, "file.exportPdf", json!({"slug": slug}));
+        let print = run(&mut s, "file.print", json!({"dryRun": true, "slug": slug}));
+        assert_eq!((about(&export), about(&print)), (warned, warned), "slug {slug}, frame {frame}: {export}");
+    }
+}
+
+/// A Print Parent Pages job lays the parent spread after the document's pages, and the warning names
+/// the page it has there, once.
+#[test]
+fn print_parent_pages_warns_about_the_parents_text_on_the_laid_page() {
+    let mut s = two_pages();
+    let text = "This story cannot fit its first line.";
+    let frame = run(
+        &mut s,
+        "frame.create",
+        json!({"spread": {"kind": "parent", "index": 0}, "rect": [40, 40, 240, 44], "content": "text", "text": text}),
+    )["id"]
+        .clone();
+    let print = run(&mut s, "file.print", json!({"dryRun": true, "parentPages": true}));
+    let warnings: Vec<_> = print["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("do not fit")).collect();
+    let n = text.chars().count();
+    assert_eq!(warnings, [format!("page 3: {n} character(s) of the story in frame {frame} do not fit it and are not in the export")], "{print}");
+}

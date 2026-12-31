@@ -423,7 +423,7 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
     match v.format {
         ExportFormat::Pdf => {
             let params = pdf_params(v, &f.pages, &d.title);
-            let mut r = super::export::pdf_report(d, &s.cache, &params)?;
+            let mut r = super::export::pdf_report(s, d, &s.cache, &params)?;
             // Text the pages have no room for is not in the file: report it as `file.exportPdf` does (#3939).
             // The sheets this version's PDF has, bleed included, say which pages a parent frame reaches.
             let reach = designcraft_pdf::page_reach(d, &super::export::options(&params, d.page_count())?);

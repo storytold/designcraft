@@ -1,7 +1,7 @@
 //! Embedded raster resolution: the density a placed graphic was saved with, so placing honors
 //! it instead of assuming 72 ppi (#1991: a 600 px photo saved at 600 dpi places one inch wide).
 //! Delegates container resolution probes to `craft-image-codecs` (`file_resolution`, which reads
-//! JPEG Photoshop ResolutionInfo -> XMP -> EXIF -> JFIF, PNG eXIf, WebP EXIF, and classic TIFF;
+//! JPEG Photoshop ResolutionInfo -> XMP -> EXIF -> JFIF, PNG eXIf, WebP EXIF, and TIFF;
 //! plus `exif_resolution`, `png_probe::pixels_per_meter`, and `bmp_probe::pixels_per_meter`) and
 //! PSD `ResolutionInfo` to [`crate::psd`]. JPEG EXIF orientation uses the shared strict APP1
 //! reader (`jpeg_probe::strict_exif_orientation`: `"Exif\0\0"` with complete segment bounds,
@@ -13,18 +13,19 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     if bytes.len() < 8 {
         return None;
     }
-    let dpi = if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        && let Some(dpi) = png_resolution(bytes)
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && let Some((x, y)) = png_resolution(bytes)
     {
-        Some(dpi)
-    } else if bytes.starts_with(b"BM") {
-        bmp_resolution(bytes)
-    } else if crate::is_psd(bytes) {
-        crate::psd::resolution(bytes)
-    } else {
-        craft_image_codecs::resolution_probe::file_resolution(bytes).map(|(x, y)| (f64::from(x), f64::from(y)))
-    }?;
-    Some(if (5..=8).contains(&orientation(bytes)) { (dpi.1, dpi.0) } else { dpi })
+        return Some(if (5..=8).contains(&orientation(bytes)) { (y, x) } else { (x, y) });
+    }
+    if bytes.starts_with(b"BM") {
+        return bmp_resolution(bytes);
+    }
+    if crate::is_psd(bytes) {
+        return crate::psd::resolution(bytes);
+    }
+    // `file_resolution` turns the axes with the image itself.
+    craft_image_codecs::resolution_probe::file_resolution(bytes).map(|(x, y)| (f64::from(x), f64::from(y)))
 }
 
 /// The EXIF/TIFF orientation (1–8) of `bytes`, or 1 when absent or unreadable. Decoding turns

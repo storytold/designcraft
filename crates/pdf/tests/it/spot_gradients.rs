@@ -215,3 +215,34 @@ fn plain_color_stops_keep_their_device_space() {
     assert_eq!(shadings[0].family, "DeviceCMYK");
     assert!(close(&shadings[0].start, &[0.0, 0.3, 0.9, 0.1]));
 }
+
+/// A gradient written in its inks (here for its `[Paper]` stop) has the midpoint between two RGB stops where the same
+/// colour as a stop has it: halfway in RGB and then converted, not halfway between the converted inks.
+#[test]
+fn a_midpoint_between_rgb_stops_converts_as_a_stop_does() {
+    let (red, cyan, middle) = (Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 1.0, 1.0), Color::rgb(0.5, 0.5, 0.5));
+    let output = designcraft_pdf::OutputSettings {
+        conversion: designcraft_pdf::ColorConversion::Destination,
+        destination: designcraft_color::cms::GENERIC_CMYK.into(),
+        ..Default::default()
+    };
+    let opts = PdfOptions { output, ..Default::default() };
+    // The space and the ends of the first span of the gradient's shading.
+    let first_span = |stops: [Color; 2], midpoint: f32| {
+        let d = document(&[(Err(stops[0]), 0.0), (Err(stops[1]), 0.5), (Ok("[Paper]"), 1.0)], midpoint);
+        let pdf = Pdf::new(export_pdf_with_report(&d, &Cache::new(), &opts).unwrap().bytes).unwrap();
+        let patterns = &pdf.pages()[0].resources().patterns;
+        let (name, _) = patterns.entries().next().expect("a shading pattern");
+        let shading = patterns.get::<Dict<'_>>(name.as_ref()).unwrap().get::<Dict<'_>>(b"Shading").unwrap();
+        assert_eq!(shading.get::<Name<'_>>(b"ColorSpace").unwrap().as_ref(), b"DeviceCMYK");
+        let functions = shading.get::<Dict<'_>>(b"Function").unwrap().get::<Array<'_>>(b"Functions").unwrap();
+        let first = functions.iter::<Dict<'_>>().next().unwrap();
+        (endpoint(&first, true), endpoint(&first, false))
+    };
+    let (start, midpoint) = first_span([red, cyan], 0.25);
+    let (stop, _) = first_span([middle, middle], 0.5);
+    let (other, _) = first_span([cyan, cyan], 0.5);
+    let half: Vec<f32> = start.iter().zip(&other).map(|(a, b)| (a + b) / 2.0).collect();
+    assert!(!close(&stop, &half), "the two ways differ for these colours: {stop:?}");
+    assert!(close(&midpoint, &stop), "the midpoint {midpoint:?}, the same colour as a stop {stop:?}");
+}

@@ -852,6 +852,8 @@ impl Snapshot {
             Some(path) => crate::cmd::native_links::for_recovery(&doc, path).map_or(doc, std::sync::Arc::new),
             None => doc,
         };
+        let mut doc = doc;
+        d.preflight.stamp_shared(&mut doc);
         Snapshot {
             dir: dir.to_path_buf(),
             uid: d.uid,

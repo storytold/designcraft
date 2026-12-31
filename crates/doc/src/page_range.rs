@@ -103,12 +103,22 @@ pub fn resolve_page_reference(
 /// back as the sorted pages, each once. A lone page named `all` (any case, spaces around it) is
 /// written `+n`, so it doesn't read back as every page.
 pub fn format_page_range(doc: &Document, pages: &[usize], numbering: PageNumbering) -> String {
+    format_page_ranges(doc, [pages], numbering).pop().unwrap_or_default()
+}
+
+/// [`format_page_range`] for each of `ranges`, naming the document's pages once for all of them.
+pub fn format_page_ranges<'a>(doc: &Document, ranges: impl IntoIterator<Item = &'a [usize]>, numbering: PageNumbering) -> Vec<String> {
     let count = doc.page_count();
-    let text = Names::new(Some(doc), count, numbering).resolver(count).format(pages);
-    match pages.iter().min() {
-        Some(page) if text.trim().eq_ignore_ascii_case("all") => format!("+{}", page + 1),
-        _ => text,
-    }
+    let names = Names::new(Some(doc), count, numbering);
+    let resolver = names.resolver(count);
+    let written = |pages: &[usize]| {
+        let text = resolver.format(pages);
+        match pages.iter().min() {
+            Some(page) if text.trim().eq_ignore_ascii_case("all") => format!("+{}", page + 1),
+            _ => text,
+        }
+    };
+    ranges.into_iter().map(written).collect()
 }
 
 fn rules() -> RangeRules {

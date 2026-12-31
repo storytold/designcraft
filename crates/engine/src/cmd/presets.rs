@@ -33,23 +33,33 @@ pub fn specs() -> Vec<CommandSpec> {
             let found = k.get(s, CMD, name_param(p, CMD, "name")?, source_param(p, CMD, "source")?)?;
             Ok(json!({"name": found.name, "source": found.source, "settings": found.settings}))
         }),
-        cmd!(noundo "preset.save", "Save Preset", [], None,
-        "{kind, name, settings, replace?: bool = true} → {name}: saves a user preset; `replace: false` refuses a name a user preset has. Built-in names are refused",
-        always, |s, p| {
-            const CMD: &str = "preset.save";
-            let k = kind_param(p, CMD)?;
-            let settings = p.get("settings").ok_or_else(|| bad(CMD, "missing `settings`"))?;
-            let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
-            let name = k.save(s, CMD, name_param(p, CMD, "name")?, settings, replace)?;
-            Ok(json!({"name": name}))
-        }),
+        cmd!(
+            "preset.save",
+            "Save Preset",
+            [],
+            None,
+            "{kind, name, settings, replace?: bool = true, into?: user|document = user} → {name, warning?}: saves a user preset, or one kept in the active document (kinds that travel; an undo step); `replace: false` refuses a name a preset there has. Built-in names are refused, except in a document whose kind lets it hold its own (`trap`: `[Default]`), and a preset in the document that this version can't read is not replaced. `warning` says when this version does nothing with presets of the kind",
+            always,
+            |s, p| {
+                const CMD: &str = "preset.save";
+                let k = kind_param(p, CMD)?;
+                let settings = p.get("settings").ok_or_else(|| bad(CMD, "missing `settings`"))?;
+                let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
+                let name = name_param(p, CMD, "name")?;
+                let name = match into_param(p, CMD)? {
+                    Source::Document => k.save_in_document(s, CMD, name, settings, replace)?,
+                    _ => k.save(s, CMD, name, settings, replace)?,
+                };
+                Ok(stored(k, json!({"name": name})))
+            }
+        ),
         cmd!(noundo "preset.duplicate", "Duplicate Preset", [], None,
-        "{kind, name, source?: builtIn|user|document, newName?} → {name}: copies a preset to a user preset named `newName`, or `<name> copy`, `<name> copy 2`…",
+        "{kind, name, source?: builtIn|user|document, newName?} → {name, warning?}: copies a preset to a user preset named `newName`, or `<name> copy`, `<name> copy 2`…. `warning` says when this version does nothing with presets of the kind",
         always, |s, p| {
             const CMD: &str = "preset.duplicate";
             let k = kind_param(p, CMD)?;
             let name = k.duplicate(s, CMD, name_param(p, CMD, "name")?, source_param(p, CMD, "source")?, str_param(p, "newName"))?;
-            Ok(json!({"name": name}))
+            Ok(stored(k, json!({"name": name})))
         }),
         cmd!(
             "preset.rename",
@@ -103,7 +113,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Presets",
             [],
             None,
-            "{kind?, path?|base64?, name? (the file name; its stem names the preset), onConflict?: rename|replace|skip = rename, into?: user|document = user} → {kind, added, replaced, renamed: [{from, to}], skipped, unchanged, errors: [{name, message}]}: a preset file (`kind` defaults to the file's), or the presets of `kind` a DesignCraft document keeps. A name a built-in has is always renamed; a preset with the same name and settings is left (`unchanged`). Importing into the document is an undo step",
+            "{kind?, path?|base64?, name? (the file name; its stem names the preset), onConflict?: rename|replace|skip = rename, into?: user|document = user} → {kind, added, replaced, renamed: [{from, to}], skipped, unchanged, errors: [{name, message}], warning?}: a preset file (`kind` defaults to the file's), or the presets of `kind` a DesignCraft document keeps. A name a built-in has is always renamed. A preset that this version can't read is never replaced: the incoming one takes another name, or is left out with `skip`. A preset with the same name and settings is left (`unchanged`). Importing into the document is an undo step. `warning` says when this version does nothing with presets of the kind",
             always,
             import
         ),
@@ -112,13 +122,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Embed Preset",
             [],
             None,
-            "{kind, name, source?: user|builtIn} → {name}: keeps a copy of a user preset in the active document, replacing one of that name (kinds that travel only)",
+            "{kind, name, source?: user|builtIn} → {name, warning?}: keeps a copy of a user preset in the active document, replacing one of that name unless this version can't read it (kinds that travel only). `warning` says when this version does nothing with presets of the kind",
             has_doc,
             |s, p| {
                 const CMD: &str = "preset.embed";
                 let k = kind_param(p, CMD)?;
                 let name = k.embed(s, CMD, name_param(p, CMD, "name")?, source_param(p, CMD, "source")?)?;
-                Ok(json!({"name": name}))
+                Ok(stored(k, json!({"name": name})))
             }
         ),
         cmd!(
@@ -143,7 +153,7 @@ fn kind_param(p: &Value, cmd: &str) -> Result<&'static dyn KindOps> {
     presets::kind(id).ok_or_else(|| bad(cmd, presets::unknown_kind(id)))
 }
 
-fn name_param<'a>(p: &'a Value, cmd: &str, key: &str) -> Result<&'a str> {
+pub(super) fn name_param<'a>(p: &'a Value, cmd: &str, key: &str) -> Result<&'a str> {
     str_param(p, key).ok_or_else(|| bad(cmd, format!("missing `{key}`")))
 }
 
@@ -154,7 +164,16 @@ fn source_param(p: &Value, cmd: &str, key: &str) -> Result<Option<Source>> {
     }
 }
 
-fn names_param(p: &Value, cmd: &str) -> Result<Vec<String>> {
+/// `into`: the user presets (the default) or the active document's.
+fn into_param(p: &Value, cmd: &str) -> Result<Source> {
+    match source_param(p, cmd, "into")? {
+        None => Ok(Source::User),
+        Some(Source::BuiltIn) => Err(bad(cmd, "`into` is user or document")),
+        Some(into) => Ok(into),
+    }
+}
+
+pub(super) fn names_param(p: &Value, cmd: &str) -> Result<Vec<String>> {
     let names: Vec<String> = p
         .get("names")
         .and_then(Value::as_array)
@@ -166,7 +185,7 @@ fn names_param(p: &Value, cmd: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn to_json(cmd: &str, v: &impl serde::Serialize) -> Result<Value> {
+pub(super) fn to_json(cmd: &str, v: &impl serde::Serialize) -> Result<Value> {
     serde_json::to_value(v).map_err(|e| bad(cmd, e.to_string()))
 }
 
@@ -197,11 +216,11 @@ fn native_name(name: &str) -> bool {
         .is_some_and(|e| matches!(craft_file_formats::from_extension(e), Some(craft_file_formats::Format::DesignCraft)))
 }
 
-/// The file `preset.import` reads: its name (for the preset's name and messages), its bytes, and whether it is a
+/// The file an import reads: its name (for the preset's name and messages), its bytes, and whether it is a
 /// document (by its extension or its content). A document is read whole, within the document size limit, since a JSON
 /// document may name the fields the content check looks for past its first MiB; other files within the preset file
 /// limit.
-fn import_source(p: &Value, cmd: &str) -> Result<(String, Vec<u8>, bool)> {
+pub(super) fn import_source(p: &Value, cmd: &str) -> Result<(String, Vec<u8>, bool)> {
     let named = str_param(p, "name").map(str::to_owned);
     match (str_param(p, "path"), str_param(p, "base64")) {
         (Some(_), Some(_)) => Err(bad(cmd, "give `path` or `base64`, not both")),
@@ -227,6 +246,24 @@ fn import_source(p: &Value, cmd: &str) -> Result<(String, Vec<u8>, bool)> {
     }
 }
 
+/// Refuses a preset file over the size limit, and one without the file name that names its preset.
+pub(super) fn check_preset_file(cmd: &str, file_name: &str, bytes: &[u8]) -> Result<()> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(bad(cmd, format!("`{file_name}` is larger than a preset file may be ({} MB)", MAX_FILE_BYTES >> 20)));
+    }
+    if file_name.trim().is_empty() {
+        return Err(bad(cmd, "give `name`, the file name: its stem names the preset"));
+    }
+    Ok(())
+}
+
+pub(super) fn on_conflict_param(p: &Value, cmd: &str) -> Result<OnConflict> {
+    match p.get("onConflict") {
+        None | Some(Value::Null) => Ok(OnConflict::default()),
+        Some(v) => OnConflict::deserialize(v).map_err(|_| bad(cmd, "`onConflict` is rename, replace or skip")),
+    }
+}
+
 /// The kind a preset file names in its `format`.
 fn file_kind(cmd: &str, file_name: &str, bytes: &[u8]) -> Result<&'static dyn KindOps> {
     #[derive(Deserialize)]
@@ -239,15 +276,8 @@ fn file_kind(cmd: &str, file_name: &str, bytes: &[u8]) -> Result<&'static dyn Ki
 
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "preset.import";
-    let on_conflict = match p.get("onConflict") {
-        None | Some(Value::Null) => OnConflict::default(),
-        Some(v) => OnConflict::deserialize(v).map_err(|_| bad(CMD, "`onConflict` is rename, replace or skip"))?,
-    };
-    let into = match source_param(p, CMD, "into")? {
-        None => Source::User,
-        Some(Source::BuiltIn) => return Err(bad(CMD, "`into` is user or document")),
-        Some(into) => into,
-    };
+    let on_conflict = on_conflict_param(p, CMD)?;
+    let into = into_param(p, CMD)?;
     let (file_name, bytes, document) = import_source(p, CMD)?;
     let given = match str_param(p, "kind") {
         Some(id) => Some(presets::kind(id).ok_or_else(|| bad(CMD, presets::unknown_kind(id)))?),
@@ -260,19 +290,20 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if entries.is_empty() {
             return Err(bad(CMD, format!("`{file_name}` keeps no {}", k.label())));
         }
-        return to_json(CMD, &k.import(s, CMD, Incoming::Entries(entries), on_conflict, into)?);
+        return Ok(stored(k, to_json(CMD, &k.import(s, CMD, Incoming::Entries(entries), on_conflict, into)?)?));
     }
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(bad(CMD, format!("`{file_name}` is larger than a preset file may be ({} MB)", MAX_FILE_BYTES >> 20)));
-    }
-    if file_name.trim().is_empty() {
-        return Err(bad(CMD, "give `name`, the file name: its stem names the preset"));
-    }
+    check_preset_file(CMD, &file_name, &bytes)?;
     let k = match given {
         Some(k) => k,
         None => file_kind(CMD, &file_name, &bytes)?,
     };
-    to_json(CMD, &k.import(s, CMD, Incoming::File { name: &file_name, bytes: &bytes }, on_conflict, into)?)
+    Ok(stored(k, to_json(CMD, &k.import(s, CMD, Incoming::File { name: &file_name, bytes: &bytes }, on_conflict, into)?)?))
+}
+
+/// The result of a command that stored presets of `kind`, with the kind's warning when this build
+/// does nothing with them.
+fn stored(kind: &dyn KindOps, result: Value) -> Value {
+    with_warning(result, kind.no_effect().map(str::to_owned))
 }
 
 /// `result` with `warning`, when there is one, under the key `warning`.

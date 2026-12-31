@@ -13,6 +13,7 @@ pub mod layers;
 pub mod library;
 pub mod notes;
 pub mod pages;
+pub mod preflight;
 pub mod properties;
 pub mod separations;
 pub mod special_characters;
@@ -24,6 +25,7 @@ pub(crate) mod table_counts;
 pub(crate) mod table_read;
 pub mod table_styles;
 pub mod tabs;
+pub mod trap_presets;
 pub mod typography;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -403,11 +405,15 @@ pub fn text_attrs(app: &mut DesignApp) -> Option<Value> {
     if v.is_null() { None } else { Some(serde_json::to_value(v).ok()?) }
 }
 
-/// Count the preflight errors last found for the active document: `None` until its first check
-/// ends, and 0 with no document open.
+/// Count the preflight errors last found for the active document: `None` when it is not checked
+/// while it is edited or until its first check ends, and 0 with no document open.
 pub fn preflight_errors(app: &mut DesignApp, ctx: &egui::Context) -> Option<usize> {
+    if !crate::preflight_worker::live(app) {
+        app.preflight.stop();
+        return None;
+    }
     match crate::preflight_worker::issues(app, ctx) {
-        Some(issues) => Some(issues.iter().filter(|i| i.severity == "error").count()),
+        Some(issues) => Some(issues.iter().filter(|i| i.is_error()).count()),
         None => app.session.active().is_none().then_some(0),
     }
 }

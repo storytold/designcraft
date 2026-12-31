@@ -24,7 +24,7 @@ pub(crate) const WARNING: &str = "linkWarning";
 /// The output check's dialog id.
 pub(crate) const OUTPUT: &str = "linkCheckOutput";
 /// Set on an output dialog confirmed from the output check, so its confirm goes on to the output.
-const CHECKED: &str = "linksChecked";
+pub(crate) const CHECKED: &str = "linksChecked";
 /// Names listed per group before "and {k} more".
 const SHOWN_NAMES: usize = 10;
 
@@ -288,7 +288,7 @@ pub(crate) fn confirm_warning(app: &mut DesignApp, d: Dialog) -> Result<Value, S
 }
 
 /// Makes the document the dialog `d` is about (its `uid`) the active one again, if another is.
-fn activate_checked(app: &mut DesignApp, d: &Dialog) -> Result<(), String> {
+pub(crate) fn activate_checked(app: &mut DesignApp, d: &Dialog) -> Result<(), String> {
     let Some(uid) = d.fields.get("uid").and_then(Value::as_u64) else { return Ok(()) };
     if app.session.active().map(|st| st.uid) != Some(uid) {
         let index = app.session.documents().iter().position(|st| st.uid == uid).ok_or("The document this dialog was opened for has closed")?;
