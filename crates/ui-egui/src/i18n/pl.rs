@@ -151,7 +151,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Summary", "Podsumowanie"),
     ("Restart Numbering", "Zacznij numerowanie od nowa"),
     ("Continue Numbering", "Kontynuuj numerowanie"),
-    ("Keep Options…", "Opcje utrzymywania…"),
+    ("Keep Options…", "Opcje podziału…"),
     ("Space Between Paragraphs Using Same Style", "Odstęp między akapitami o tym samym stylu"),
     ("Ignore", "Ignoruj"),
     ("Do Not Align to Baseline Grid", "Nie wyrównuj do siatki linii bazowych"),
