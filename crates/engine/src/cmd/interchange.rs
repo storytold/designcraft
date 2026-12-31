@@ -786,6 +786,8 @@ pub(crate) fn open_idml(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let Some(path) = str_param(p, "path") else { return Err(bad("file.openIdml", "missing `path` or `base64`")) };
     #[cfg(not(target_arch = "wasm32"))]
+    let stamp = crate::disk_version::FileStamp::of(path);
+    #[cfg(not(target_arch = "wasm32"))]
     let b = crate::io::read_file(path).map_err(EngineError::Other)?;
     #[cfg(target_arch = "wasm32")]
     let b: Vec<u8> = Vec::new();
@@ -796,7 +798,9 @@ pub(crate) fn open_idml(s: &mut Session, p: &Value) -> Result<Value> {
     {
         // Keep the source version even when the save preference leaves the import pathless:
         // an explicit Save As/Copy to that source must not overwrite another writer.
-        s.doc_mut()?.disk_version = Some(disk_version);
+        let st = s.doc_mut()?;
+        st.disk_version = Some(disk_version);
+        st.saved_stamp = stamp;
     }
     Ok(result)
 }

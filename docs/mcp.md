@@ -334,6 +334,14 @@ Table menu items stay disabled while nothing in a table is selected.
 frame, with its page, its rect on that page, the fill and edge strokes as drawn, whether a cell's content doesn't fit,
 and the rows that didn't fit in any frame.
 
+## Booklets
+
+`file.bookletPlan` shows how `file.printBooklet` would impose the pages, without writing a file: the pages on each printer
+spread, their position on the sheet and any `conflicts`. Check it first, for example with
+`{"type": "perfectBound", "signatureSize": 16, "spaceBetween": 24, "creep": -6, "pages": "1-2, 27-28; 3-26"}`, then run
+`file.printBooklet` with the same parameters and a `path` in a write root, or `print: true` for a printer. The plan takes no
+`path`. `designcraft-cli describe file.bookletPlan` lists the parameters.
+
 ## Linked files
 
 Every link action runs headless through `execute`: `links.list`, `links.summary` (the missing and modified links, and

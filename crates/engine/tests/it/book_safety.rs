@@ -186,3 +186,38 @@ fn imported_idml_still_exports_to_book_pdf_without_source_changes() {
     assert!(result["base64"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(std::fs::read(chapter).unwrap(), before);
 }
+
+/// With every kind on, a chapter that differs from the source in one kind only is written; a second run writes none.
+#[test]
+fn a_difference_in_one_kind_is_enough_to_write_a_chapter() {
+    let run = |s: &mut Session, id: &str, params: serde_json::Value| s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
+    // (style size, swatch cyan, trap width); the source is the first.
+    let chapters = [("m", 20, 10, 1.0), ("same", 20, 10, 1.0), ("style", 21, 10, 1.0), ("swatch", 20, 11, 1.0), ("trap", 20, 10, 2.0)];
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(format!("{name}.designcraft"));
+    let mut s = Session::new();
+    for (name, size, cyan, width) in chapters {
+        run(&mut s, "file.new", json!({}));
+        run(&mut s, "style.paragraph.create", json!({"name": "Body Copy", "chars": {"size": size}}));
+        run(&mut s, "swatch.create", json!({"name": "Brand", "color": {"c": cyan, "m": 0, "y": 0, "k": 0}}));
+        run(&mut s, "trap.presetSave", json!({"name": "Coated", "settings": {"widthDefault": width}}));
+        run(&mut s, "file.saveAs", json!({"path": path(name)}));
+        run(&mut s, "file.close", json!({}));
+    }
+    run(&mut s, "book.new", json!({"path": dir.path().join("book.dcbook")}));
+    for (name, ..) in chapters {
+        run(&mut s, "book.add", json!({"path": path(name)}));
+    }
+    run(&mut s, "book.syncOptions", json!({"trapPresets": true}));
+    let bytes = |name: &str| std::fs::read(path(name)).unwrap();
+    let before: Vec<_> = chapters.iter().map(|c| bytes(c.0)).collect();
+    // A first run may put the styles in the source's order, so "same" may be written too.
+    run(&mut s, "book.syncStyles", json!({}));
+    for (i, (name, ..)) in chapters.iter().enumerate().skip(2) {
+        assert_ne!(bytes(name), before[i], "{name} took the source's");
+    }
+    let after: Vec<_> = chapters.iter().map(|c| bytes(c.0)).collect();
+    let r = run(&mut s, "book.syncStyles", json!({}));
+    assert_eq!((&r["synced"], &r["unchanged"]), (&json!(4), &json!(4)), "{r}");
+    assert!(chapters.iter().zip(&after).all(|(c, held)| bytes(c.0) == *held), "a second run rewrites nothing");
+}
