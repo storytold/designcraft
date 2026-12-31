@@ -129,3 +129,18 @@ fn gradient_feather_angle_is_found_and_changed_without_a_vector() {
         assert!(feather.angle != 0.0 && feather.vector.is_none(), "{id}: {feather:?}");
     }
 }
+
+#[test]
+fn a_stroke_swatch_is_independent_of_weight_and_opacity_matches_precisely() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = s.execute("frame.create", &json!({"rect": [10, 10, 50, 50], "content": "unassigned"})).unwrap()["id"].clone();
+    s.execute("find.changeObjects", &json!({"change": {"stroke": "[Black]", "strokeWeight": 0, "opacity": 0.5}})).unwrap();
+
+    assert_eq!(found(&mut s, json!({"stroke": "[Black]"})), vec![id.clone()]);
+    assert_eq!(found(&mut s, json!({"stroke": "[Black]", "strokeWeight": 0})), vec![id.clone()]);
+    assert!(found(&mut s, json!({"stroke": "[Black]", "strokeWeight": 1})).is_empty());
+    assert!(found(&mut s, json!({"stroke": "[Paper]"})).is_empty());
+    assert_eq!(found(&mut s, json!({"opacity": 0.5000005})), vec![id]);
+    assert!(found(&mut s, json!({"opacity": 0.500002})).is_empty());
+}

@@ -544,9 +544,9 @@ impl Criteria {
 
     pub(super) fn matches(&self, it: &Item) -> bool {
         self.fill.as_ref().is_none_or(|f| it.fill.swatch == *f)
-            && self.stroke.as_ref().is_none_or(|c| it.stroke.swatch == *c && it.stroke.weight > 0.0)
+            && self.stroke.as_ref().is_none_or(|c| it.stroke.swatch == *c)
             && self.weight.is_none_or(|w| (it.stroke.weight - w).abs() < 1e-6)
-            && self.opacity.is_none_or(|o| (it.opacity as f64 - o).abs() < 1e-3)
+            && self.opacity.is_none_or(|o| (it.opacity as f64 - o).abs() < 1e-6)
             && self.kind.as_ref().is_none_or(|k| k == Self::kind_of(it))
             && self.layer.is_none_or(|l| l == Some(it.layer))
             && self.label.as_ref().is_none_or(|lb| it.label == *lb)
