@@ -2395,3 +2395,110 @@ fn a_refused_row_says_why_and_takes_the_keyboard() {
     }
     assert!(missed.is_empty(), "{missed:#?}");
 }
+
+/// A number typed out of its row's range never goes out as the nearest one in it: Print and Done, by Enter or by a click, stay
+/// on the row and say its range, once for each such row. A row that was put right, changed or turned off since doesn't count.
+#[test]
+fn a_number_typed_out_of_range_is_refused() {
+    let press = |h: &mut egui_kittest::Harness<'_, DesignApp>, key: egui::Key| {
+        kit::key(h, key, egui::Modifiers::NONE);
+        kit::steps(h, 2);
+    };
+    let focused = |h: &egui_kittest::Harness<'_, DesignApp>, name: &str| {
+        h.query_by(|node| node.is_focused() && node.label().is_some_and(|label| label.contains(name))).is_some()
+    };
+    let submitted = |h: &egui_kittest::Harness<'_, DesignApp>| kit::journal(h, "file.print").len();
+    let rows = [
+        (json!({}), "General", "Copies", 0, "0", "from 1 to 999"),
+        (json!({"copies": 5}), "General", "Copies", 0, "1000", "from 1 to 999"),
+        (json!({"scaling": "exact", "constrain": false}), "Setup", "Width", 0, "5000", "from 1 to 1000"),
+        // Both sides are at the end of their range, which is the same: the one typed in is refused.
+        (json!({"scaling": "exact", "constrain": false, "scaleWidth": 1000, "scaleHeight": 1000}), "Setup", "Height", 0, "5000", "from 1 to 1000"),
+        (json!({"asBitmap": true}), "Advanced", "Resolution", 0, "1", "from 72 to"),
+        (json!({"colorMode": "separations"}), "Output", "Resolution", 0, "1", "from 72 to"),
+    ];
+    for (fields, section, name, nth, typed, range) in rows {
+        for answer in ["Enter", "Print", "Done"] {
+            let case = format!("{name} {typed} in {section}, {answer}");
+            let mut app = kit::app(1, false);
+            app.ui.dialog = Some(super::draft(&mut app, fields.clone()));
+            let mut h = kit::harness(app);
+            go(&mut h, section);
+            type_by_key(&mut h, name, nth, typed);
+            match answer {
+                "Enter" => press(&mut h, egui::Key::Enter),
+                button => kit::click(&mut h, BUTTON, button, 0),
+            }
+            kit::steps(&mut h, 4);
+            assert_eq!(submitted(&h), 0, "{case}: nothing is printed");
+            assert!(stored(h.state_mut()).is_null(), "{case}: nothing is kept");
+            let why = kit::draft(&h).s("status");
+            assert!(why.contains(range), "{case}: {why:?}");
+            assert!(focused(&h, name), "{case}: the row has the keyboard");
+            assert!(says(&h, &format!("Error: {name}")), "{case}: the row is named");
+        }
+    }
+
+    // Done stands for both answers here: Print would hand a job to the system.
+    let refused = |h: &mut egui_kittest::Harness<'_, DesignApp>| {
+        kit::click(h, BUTTON, "Done", 0);
+        kit::steps(h, 2);
+        let open = h.state().ui.dialog.is_some();
+        assert_eq!(open, stored(h.state_mut()).is_null(), "it stays open or keeps the settings");
+        open.then(|| kit::draft(h).s("status"))
+    };
+    let opened = |fields: Value| {
+        let mut app = kit::app(1, false);
+        app.ui.dialog = Some(super::draft(&mut app, fields));
+        kit::harness(app)
+    };
+    let scaled = || json!({"scaling": "exact", "constrain": false});
+
+    // Said once: the next answer takes the number the row shows.
+    let mut h = opened(json!({}));
+    type_by_key(&mut h, "Copies", 0, "0");
+    press(&mut h, egui::Key::Tab);
+    assert!(refused(&mut h).is_some_and(|why| why.contains("copies")));
+    assert_eq!(refused(&mut h), None);
+    assert_eq!(stored(h.state_mut())["copies"], 1);
+
+    // Typed again, with the number the row has already.
+    let mut h = opened(json!({}));
+    type_by_key(&mut h, "Copies", 0, "0");
+    press(&mut h, egui::Key::Tab);
+    type_by_key(&mut h, "Copies", 0, "1");
+    assert_eq!(refused(&mut h), None);
+
+    // Two rows: the first still counts after the second was put right.
+    let mut h = opened(scaled());
+    type_by_key(&mut h, "Copies", 0, "0");
+    go(&mut h, "Setup");
+    type_by_key(&mut h, "Width", 0, "5000");
+    press(&mut h, egui::Key::Tab);
+    type_by_key(&mut h, "Width", 0, "80");
+    assert!(refused(&mut h).is_some_and(|why| why.contains("copies")));
+    assert_eq!(refused(&mut h), None);
+
+    // Left for the row before it, which has the same range.
+    let mut h = opened(scaled());
+    go(&mut h, "Setup");
+    type_by_key(&mut h, "Height", 0, "5000");
+    kit::key(&mut h, egui::Key::Tab, egui::Modifiers::SHIFT);
+    assert!(refused(&mut h).is_some_and(|why| why.contains("scaleHeight")));
+
+    // A row that is off has no say.
+    let mut h = opened(json!({"asBitmap": true}));
+    go(&mut h, "Advanced");
+    type_by_key(&mut h, "Resolution", 0, "1");
+    kit::click(&mut h, CHECK, "Print as Bitmap", 0);
+    assert_eq!(refused(&mut h), None);
+
+    // The value changed without the row.
+    let mut h = opened(json!({"colorMode": "separations"}));
+    go(&mut h, "Output");
+    type_by_key(&mut h, "Resolution", 0, "1");
+    press(&mut h, egui::Key::Tab);
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("plateResolution".into(), json!(1200));
+    kit::steps(&mut h, 2);
+    assert_eq!(refused(&mut h), None);
+}

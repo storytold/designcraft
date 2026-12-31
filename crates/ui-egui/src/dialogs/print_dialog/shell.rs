@@ -4,8 +4,9 @@
 use std::any::TypeId;
 
 use craft_behavior::keyed;
-use craft_ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamRows, SectionList};
+use craft_ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamKind, ParamRows, SectionList};
 use craft_ui::runtime::env::Label;
+use craft_ui::text::RangeAlert;
 use craft_ui_panels::sections::{DialogRole, FooterButton};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::RadioGroup;
@@ -17,6 +18,7 @@ use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::runtime::focus::{self, FocusTarget, Initial};
 use egui::Ui;
 
+use super::Clamped;
 use super::host::PRINT_NOW;
 use crate::dialogs::framework::in_own_window;
 use crate::i18n::tr;
@@ -48,6 +50,8 @@ pub(super) struct Shown<'a> {
     pub(super) refused: Option<(String, Label)>,
     /// Moves the keyboard focus into the refused row.
     pub(super) focus_refused: bool,
+    /// The rows that replaced a number typed out of their range.
+    pub(super) clamped: &'a [Clamped],
 }
 
 /// What the user did in this pass. The edits of the rows are in the fields.
@@ -64,6 +68,10 @@ pub(super) struct Done {
     pub(super) answer: Option<Answer>,
     /// The focus went to the refused row.
     pub(super) focused: bool,
+    /// The row that was left with a number out of its range, which holds the nearest one in it now.
+    pub(super) out_of_range: Option<(String, RangeAlert)>,
+    /// The rows of [`Shown::clamped`] whose control has the keyboard.
+    pub(super) entered: Vec<String>,
     /// The height of the window.
     pub(super) height: Option<f32>,
 }
@@ -95,8 +103,8 @@ pub(super) fn show(ui: &mut Ui, shown: &Shown<'_>, fields: &mut DialogFields, mu
         // Without a size and a way to change it, the window would be as large as the section shown.
         .shaped(move |dialog| in_own_window(dialog, own, true).resizable(true).overlay(|overlay| overlay.size(SIZE).min_size(LEAST)))
         .show(ui, |ui, form, values| {
-            // The body also runs to be measured: only the last run counts.
-            done = Done::default();
+            // The body also runs to be measured: only the last run counts, but a number out of range is told once.
+            done = Done { out_of_range: done.out_of_range.take(), ..Done::default() };
             let mut readable = true;
             Stack::new().fill().show(ui, |ui, _| {
                 FieldGroup::new(text("Print")).show(ui, |ui, _| {
@@ -118,6 +126,16 @@ pub(super) fn show(ui: &mut Ui, shown: &Shown<'_>, fields: &mut DialogFields, mu
                             let refusals: Vec<(String, Label)> = shown.refused.iter().cloned().collect();
                             let mut rows = ParamRows::new(name.clone(), params, Bind::bound(&mut *values)).field_refusals(&refusals).show(ui);
                             readable &= !rows.unparsed;
+                            if let Some(alert) = rows.out_of_range.take()
+                                && let Some(key) = row_out_of_range(ui, rows.response.id, params, values, &alert)
+                            {
+                                done.out_of_range = Some((key, alert));
+                            }
+                            let has_keyboard = |key: &str| {
+                                let mut ids = control_ids(rows.response.id, params, values, key).into_iter();
+                                ids.any(|id| ui.memory(|memory| memory.has_focus(id)))
+                            };
+                            done.entered = shown.clamped.iter().map(|row| row.key.clone()).filter(|key| has_keyboard(key)).collect();
                             done.action = done.action.take().or_else(|| rows.action.take());
                             if shown.focus_refused
                                 && let Some((key, _)) = &shown.refused
@@ -157,6 +175,23 @@ fn printer_row(ui: &mut Ui, shown: &Shown<'_>, done: &mut Done) {
             }
         });
     });
+}
+
+/// The row among `params`, shown under `rows`, that raised `alert`, which doesn't name it: the one of its range, and among
+/// several the one that had the keyboard before this pass, as the next one can have it by now. A row with one open end, or with a
+/// unit that scales its numbers, isn't found: give the match those cases before you add one.
+fn row_out_of_range(ui: &Ui, rows: egui::Id, params: &[Param], values: &DialogFields, alert: &RangeAlert) -> Option<String> {
+    let ends = (Some(*alert.range.start()), Some(*alert.range.end()));
+    let of_range = params.iter().filter(|param| match param.kind {
+        ParamKind::Int { min, max, .. } => (min.map(|n| n as f64), max.map(|n| n as f64)) == ends,
+        ParamKind::Number { min, max, .. } => (min, max) == ends,
+        _ => false,
+    });
+    let found: Vec<&Param> = of_range.collect();
+    let had_keyboard = |key: &str| control_ids(rows, params, values, key).into_iter().any(|id| ui.memory(|memory| memory.had_focus_last_frame(id)));
+    let several = found.len() > 1;
+    let row = found.iter().find(|param| several && had_keyboard(&param.key)).or(found.first());
+    row.map(|param| param.key.clone())
 }
 
 /// Gives the keyboard focus to the control of the row `key` among `params`, shown under `rows`. False when none is there, or

@@ -15,6 +15,7 @@ use crate::DesignApp;
 
 mod advanced;
 mod bitmap;
+mod clamped;
 mod color;
 mod general;
 mod graphics;
@@ -34,6 +35,8 @@ mod summary;
 #[cfg(test)]
 mod tests;
 mod textures;
+
+pub(super) use clamped::Clamped;
 
 /// The dialog's id.
 pub(crate) const ID: &str = "print";
@@ -527,6 +530,9 @@ pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Strin
         return refuse(app, d, None, why);
     }
     host::settle_unshown(app, &mut d);
+    if let Some((spec, why)) = clamped::refusal(app, &mut d) {
+        return refuse(app, d, Some(spec), why);
+    }
     if let Some((spec, why)) = refusal(&d) {
         return refuse(app, d, Some(spec), why);
     }

@@ -150,6 +150,9 @@ pub struct Dialog {
     /// the three marks are read, and the set is complete for those alone.
     #[serde(skip)]
     print_given: std::collections::BTreeSet<String>,
+    /// The rows of the Print dialog that replaced a number typed out of their range, in the order they were left.
+    #[serde(skip)]
+    print_clamped: Vec<print_dialog::Clamped>,
 }
 
 impl Dialog {
@@ -273,6 +276,7 @@ impl Dialog {
             print_queue: Default::default(),
             print_printers: Default::default(),
             print_given: Default::default(),
+            print_clamped: Vec::new(),
         }
     }
     /// A new queue starts with no driver settings and no refusal from the old one.

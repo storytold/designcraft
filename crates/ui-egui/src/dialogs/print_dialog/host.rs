@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use super::preview::{self, Preview};
 use super::shell::{self, Answer};
 use super::{
-    CARRIED, DOCUMENT, ID, PRINT_SECTIONS, PRINTER_CHOSEN, REFUSED, SAVE, SectionSpec, advanced, choose_printer, claim, edited, forget_printer,
-    general, listed, same_document, say, separations, settings, setup, system_printer,
+    CARRIED, DOCUMENT, ID, PRINT_SECTIONS, PRINTER_CHOSEN, REFUSED, SAVE, SectionSpec, advanced, choose_printer, claim, clamped, edited,
+    forget_printer, general, listed, same_document, say, separations, settings, setup, system_printer,
 };
 use crate::DesignApp;
 use crate::dialogs::print_controls::{Printers, Spooler};
@@ -175,6 +175,7 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
         searching: d.print_printers.list.loading(),
         focus_refused: host.focus_refused > 0 && refused.is_some(),
         refused,
+        clamped: &d.print_clamped,
     };
     let mut now = fields.clone();
     let height = host.height;
@@ -221,6 +222,10 @@ fn pass(app: &mut DesignApp, ctx: &egui::Context, enabled: bool, host: &mut Runt
             announce(ctx, said, Politeness::Polite);
         }
         edited(&mut d);
+    }
+    clamped::settle(&mut d, &done.entered);
+    if let Some((key, alert)) = done.out_of_range {
+        clamped::note(&mut d, current.id, key, &alert);
     }
     if let Some(name) = done.printer {
         choose_printer(&mut d, &name);
@@ -279,18 +284,18 @@ fn refused_row(d: &Dialog, sections: &[(String, Vec<Param>)], section: &str) -> 
 }
 
 /// The sections of a draft with their rows, and the values the rows show.
-struct Rows {
+pub(super) struct Rows {
     specs: Vec<&'static SectionSpec>,
     /// The section shown.
     current: &'static SectionSpec,
     /// The name and the rows of each of `specs`.
-    sections: Vec<(String, Vec<Param>)>,
-    fields: DialogFields,
+    pub(super) sections: Vec<(String, Vec<Param>)>,
+    pub(super) fields: DialogFields,
 }
 
 /// Makes the rows of every section and writes to the draft what they show, which is what prints. `None` when no section is
 /// there.
-fn settle_rows(app: &mut DesignApp, d: &mut Dialog) -> Option<Rows> {
+pub(super) fn settle_rows(app: &mut DesignApp, d: &mut Dialog) -> Option<Rows> {
     let specs: Vec<&'static SectionSpec> = PRINT_SECTIONS.iter().filter(|spec| (spec.shown)(app, d)).collect();
     let current = specs.iter().find(|spec| spec.id == d.s("section")).or(specs.first()).copied()?;
     d.fields.insert("section".into(), json!(current.id));
