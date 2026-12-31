@@ -19,6 +19,7 @@ pub mod about;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
 pub mod appearance;
+mod book_preflight;
 pub mod canvas;
 pub mod channel;
 pub mod chrome;
@@ -46,6 +47,9 @@ pub mod package_dialog;
 mod page_history;
 mod panel_docking;
 pub mod panels;
+mod preflight_options_dialog;
+mod preflight_output;
+mod preflight_profile_dialog;
 mod preflight_worker;
 mod prefs;
 mod presets_dialog;
@@ -253,6 +257,8 @@ pub struct DesignApp {
     pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
     /// The preset manager's rows, kept until what they show changes.
     pub(crate) preset_rows: presets_dialog::RowCache,
+    /// File › Print's window, while its draft is the open dialog.
+    pub(crate) print_dialog: dialogs::print_dialog::host::Runtime,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an
@@ -263,6 +269,9 @@ pub struct DesignApp {
     pub(crate) find_missing: Option<Box<dialogs::find_missing::FindMissing>>,
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
+    /// The Layers panel's model and view state.
+    pub(crate) layers_view: panels::layers::LayersView,
+    pub(crate) book_preflight: book_preflight::State,
     pub canvas_rect: Option<egui::Rect>,
     /// The Color Picker eyedropper's screen pick: one at a time, ticked and shown once per pass.
     pub(crate) screen_pick: screen_picker::Picks,

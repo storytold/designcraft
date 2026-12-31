@@ -308,8 +308,17 @@ fn what_an_action_selected_on_a_hidden_spread_goes_with_the_alert() {
         }),
         ("Preflight", |app, _, hidden| {
             let (item, page) = (Some(hidden.0), Some(3));
-            let issue = designcraft_engine::cmd::preflight::Issue { severity: "warning", kind: "overset", message: String::new(), item, page };
-            crate::panels::properties::preflight_go_to(app, &issue);
+            let (category, rule) = ("text", "overset");
+            let issue = designcraft_engine::cmd::preflight::Issue {
+                severity: "warning",
+                category,
+                rule,
+                kind: "overset",
+                message: String::new(),
+                item,
+                page,
+            };
+            crate::panels::preflight::preflight_go_to(app, &issue);
         }),
         ("Go to Row", |app, row, _| {
             app.ui.dialog = Some(row.clone());

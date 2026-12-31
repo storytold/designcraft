@@ -40,6 +40,7 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("preflight", "Preflight", "panel-preflight"),
     ("separations", "Separations Preview", "panel-separations"),
     ("flattener", "Flattener Preview", "panel-flattener"),
+    (panels::trap_presets::PANEL, "Trap Presets", "panel-trap-presets"),
     ("attributes", "Attributes", "panel-attributes"),
     ("conditions", "Conditional Text", "panel-conditions"),
     ("notes", "Notes", "panel-notes"),
@@ -88,19 +89,22 @@ pub fn panel_titles(app: &DesignApp) -> Vec<(String, String)> {
     all_panels().filter_map(|(id, _, _)| panel_title(app, id).map(|title| ((*id).to_owned(), title))).collect()
 }
 
-/// Panels that lay out their own scrolling parts (the Pages and History panels and the style panels: their rows over a
-/// footer; the Special Characters panel: the characters over a footer; the Story Editor, whose text scrolls inside it).
+/// Panels that lay out their own scrolling parts (the Pages, Layers and History panels and the style panels: their rows
+/// over a footer, as the Trap Presets panel; the Special Characters panel: the characters over a footer; the Story Editor, whose text scrolls
+/// inside it).
 pub fn scrolls_itself(id: &str) -> bool {
     matches!(
         id,
         "pages"
             | "history"
+            | "layers"
             | "specialCharacters"
             | "paragraphStyles"
             | "characterStyles"
             | "objectStyles"
             | "tableStyles"
             | "cellStyles"
+            | panels::trap_presets::PANEL
             | crate::story_editor::PANEL
     )
 }
@@ -134,12 +138,13 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         "gradient" => panels::swatches::gradient_panel(app, ui),
         "effects" => panels::properties::effects_panel(app, ui),
         "links" => panels::properties::links_panel(app, ui),
-        "preflight" => panels::properties::preflight_panel(app, ui),
+        "preflight" => panels::preflight::preflight_panel(app, ui),
         "attributes" => panels::properties::attributes_panel(app, ui),
         "conditions" => panels::conditions::show(app, ui),
         "notes" => panels::notes::show(app, ui),
         "separations" => panels::separations::show(app, ui),
         "flattener" => panels::flattener::show(app, ui),
+        panels::trap_presets::PANEL => panels::trap_presets::show(app, ui),
         "library" => panels::library::show(app, ui),
         "hyperlinks" => panels::interactive::hyperlinks(app, ui),
         "bookmarks" => panels::interactive::bookmarks(app, ui),

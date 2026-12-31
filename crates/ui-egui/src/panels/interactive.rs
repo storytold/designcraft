@@ -1114,6 +1114,11 @@ pub fn track_changes(app: &mut DesignApp, ui: &mut egui::Ui) {
     bottom_inset(ui);
 }
 
+/// The time of a frame in these panels' tests: a click, whose press they hold for about four frames, stays shorter than the
+/// 0.8 s after which a press on a check box or a row is a drag, and a closed menu has faded out when they look for its name.
+#[cfg(test)]
+const TEST_FRAME: f32 = 0.1;
+
 #[cfg(test)]
 #[path = "interactive_tests_b.rs"]
 mod framework_tests_b;
@@ -1167,7 +1172,7 @@ mod liquid_panel_tests {
         let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(260.0, 420.0)).build_ui_state(
+        let mut h = Harness::builder().with_step_dt(TEST_FRAME).with_context(ctx).with_size(egui::vec2(260.0, 420.0)).build_ui_state(
             |ui, app: &mut DesignApp| {
                 let key = egui::Id::unique("test_fonts");
                 if ui.data(|d| d.get_temp::<bool>(key)).is_none() {
@@ -1277,7 +1282,7 @@ mod ui223_interactive_actions_tests {
         app.install_framework(&ctx);
         let mut ready = false;
         let mut locale_fonts_ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(500.0, 700.0)).build_ui_state(
+        let mut h = Harness::builder().with_step_dt(TEST_FRAME).with_context(ctx).with_size(egui::vec2(500.0, 700.0)).build_ui_state(
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
@@ -1874,7 +1879,7 @@ mod ui223_object_states_forms_tests {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 720.0)).build_ui_state(
+        let mut h = Harness::builder().with_step_dt(TEST_FRAME).with_context(ctx).with_size(egui::vec2(320.0, 720.0)).build_ui_state(
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
@@ -2746,7 +2751,7 @@ mod ui223_liquid_workflow_tests {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 720.0)).build_ui_state(
+        let mut h = Harness::builder().with_step_dt(TEST_FRAME).with_context(ctx).with_size(egui::vec2(320.0, 720.0)).build_ui_state(
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
@@ -3334,7 +3339,7 @@ mod ui223_track_workflow_tests {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 720.0)).build_ui_state(
+        let mut h = Harness::builder().with_step_dt(TEST_FRAME).with_context(ctx).with_size(egui::vec2(320.0, 720.0)).build_ui_state(
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
@@ -3889,7 +3894,7 @@ mod ui223_tags_xml_workflow_tests {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 1400.0)).build_ui_state(
+        let mut h = Harness::builder().with_step_dt(TEST_FRAME).with_context(ctx).with_size(egui::vec2(320.0, 1400.0)).build_ui_state(
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");

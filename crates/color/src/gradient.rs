@@ -92,12 +92,17 @@ impl Gradient {
 
     /// [`Self::sample`], with [`Self::window_ends`] given when it was worked out once (else a scan).
     fn sample_in(&self, ends: Option<&[f32]>, t: f32) -> (Color, f32) {
+        self.sample_with(ends, t, &|c| *c, &|a, b, v| a.lerp(b, v))
+    }
+
+    /// [`Self::sample_in`] in the caller's colours, see [`Self::expanded_with`].
+    fn sample_with<C>(&self, ends: Option<&[f32]>, t: f32, own: &impl Fn(&Color) -> C, blend: &impl Fn(&Color, &Color, f32) -> C) -> (C, f32) {
         let stops = &self.stops;
         let Some(first) = stops.first() else {
-            return (Color::BLACK, 1.0);
+            return (own(&Color::BLACK), 1.0);
         };
         if t <= first.offset {
-            return (first.color, first.opacity);
+            return (own(&first.color), first.opacity);
         }
         // The first window whose end offset is at or past `t` (none for a NaN `t`).
         let k = match ends {
@@ -110,25 +115,31 @@ impl Gradient {
             // Map through the midpoint: u=mid → 0.5.
             let m = a.midpoint.clamp(0.01, 0.99);
             let v = if u < m { 0.5 * u / m } else { 0.5 + 0.5 * (u - m) / (1.0 - m) };
-            return (a.color.lerp(&b.color, v), a.opacity + (b.opacity - a.opacity) * v);
+            return (blend(&a.color, &b.color, v), a.opacity + (b.opacity - a.opacity) * v);
         }
         match stops.last() {
-            Some(l) => (l.color, l.opacity),
-            None => (Color::BLACK, 1.0),
+            Some(l) => (own(&l.color), l.opacity),
+            None => (own(&Color::BLACK), 1.0),
         }
     }
     /// Stops expanded so that midpoints are represented as explicit stops (for renderers without midpoints).
     pub fn expanded_stops(&self) -> Vec<(f32, Color, f32)> {
+        self.expanded_with(&|c| *c, &|a, b, t| a.lerp(b, t))
+    }
+
+    /// [`Self::expanded_stops`] in the caller's colours: `own` gives a stop's colour, and `blend` the
+    /// colour that part of the way from one stop's colour to the next one's.
+    pub fn expanded_with<C>(&self, own: &impl Fn(&Color) -> C, blend: &impl Fn(&Color, &Color, f32) -> C) -> Vec<(f32, C, f32)> {
         let ends = self.window_ends();
         let mut out = Vec::new();
         for (i, s) in self.stops.iter().enumerate() {
-            out.push((s.offset, s.color, s.opacity));
+            out.push((s.offset, own(&s.color), s.opacity));
             let mid = s.midpoint.clamp(0.01, 0.99);
             if let Some(n) = self.stops.get(i + 1)
                 && (mid - 0.5).abs() > 1e-3
             {
                 let t = s.offset + (n.offset - s.offset) * mid;
-                let (c, o) = self.sample_in(Some(&ends), t);
+                let (c, o) = self.sample_with(Some(&ends), t, own, blend);
                 out.push((t, c, o));
             }
         }

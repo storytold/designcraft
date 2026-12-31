@@ -1,6 +1,6 @@
 use super::export::{
     download_document, export_book_pdf, export_bytes, export_epub, export_idml, export_images, export_pdf, export_pdf_named, export_png,
-    separations_view,
+    overprint_preview, separations_plate, separations_view,
 };
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
@@ -32,7 +32,7 @@ pub(crate) fn with_save_extension(path: &str, ext: &str) -> String {
 /// refused, not dropped.
 fn print_booklet_route(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     const DIALOG: [&str; 5] = ["path", "type", "spaceBetween", "paper", "orientation"];
-    const PRINT: [&str; 9] = ["print", "printer", "copies", "collate", "duplex", "scaling", "grayscale", "driverOptions", "dryRun"];
+    const PRINT: [&str; 10] = ["print", "printer", "copies", "collate", "duplex", "scaling", "colorMode", "grayscale", "driverOptions", "dryRun"];
     let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
     if let Some(k) = keys.iter().find(|k| !DIALOG.contains(k) && !PRINT.contains(k)) {
         return Err(format!("app.printBooklet: unknown option `{k}`"));
@@ -159,7 +159,7 @@ pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Resul
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
 /// endnotes, hyphenation exceptions, broken cell style links, stored output settings, removed words,
-/// Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// embedded presets, Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -173,9 +173,19 @@ pub(super) fn guard_idml_loss(
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
         let flag = |k: &str| lost.get(k).and_then(Value::as_bool).unwrap_or(false);
-        if ["editorialNotes", "endnotes", "hyphenationExceptions", "brokenCellLinks", "outputSettings", "inkSettings", "removedWords"]
-            .into_iter()
-            .any(|k| count(k) > 0)
+        if [
+            "editorialNotes",
+            "endnotes",
+            "hyphenationExceptions",
+            "brokenCellLinks",
+            "outputSettings",
+            "inkSettings",
+            "removedWords",
+            "presets",
+            "trapAssignments",
+        ]
+        .into_iter()
+        .any(|k| count(k) > 0)
             || flag("colorProfiles")
             || flag("composeUsing")
         {
@@ -378,6 +388,9 @@ fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
     if let Some(result) = crate::presets_dialog::command(app, id, p) {
         return Some(result);
     }
+    if let Some(result) = crate::panels::trap_presets::command(app, id, p) {
+        return Some(result);
+    }
     run_ui_part1(app, id, p)
         .or_else(|| run_ui_part2(app, id, p))
         .or_else(|| run_ui_part3(app, id, p))
@@ -555,6 +568,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         // From the menu, the Print Booklet options first; with a path, straight to the file; with
         // `print`, straight to the printer.
         "app.printBooklet" => print_booklet_route(app, p),
+        "file.printDialog" => crate::dialogs::print_dialog::open_command(app, p),
         "app.menus" => {
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
@@ -1167,10 +1181,7 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "color.applyGradient" => crate::toolbar::apply_gradient(app),
         "color.applyNone" => crate::toolbar::apply_none(app),
         "view.frameEdges" => flag(&mut app.ui.frame_edges),
-        "view.overprintPreview" => {
-            app.canvas.shown = None;
-            flag(&mut app.ui.overprint_preview)
-        }
+        "view.overprintPreview" => overprint_preview(app, p),
         "view.fastDisplay" | "view.typicalDisplay" | "view.highQualityDisplay" => {
             use designcraft_render::DisplayQuality as Q;
             app.ui.display_quality = match id {
@@ -1324,7 +1335,29 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.assignProfiles" => crate::dialogs::colormgmt_forms::open_assign_profiles(app),
         "app.imageColorSettings" => crate::dialogs::colormgmt_forms::open_image_color_settings(app),
         "app.inkManager" => crate::ink_manager::open(app),
+        "app.defineProfiles" => {
+            crate::presets_dialog::open(app, crate::preflight_profile_dialog::KIND, p.get("select").and_then(Value::as_str), None)
+        }
+        "app.editPreflightProfile" => crate::preflight_profile_dialog::command(app, p),
+        "app.preflightOptions" => crate::preflight_options_dialog::open(app),
+        "app.preflightBook" => crate::book_preflight::open(app, p),
+        "app.openBookMemberWithErrors" => crate::book_preflight::open_member(app, p),
+        "app.preflightNow" => crate::panels::preflight::check_now(app),
+        "app.preflightRowLimit" => crate::preflight_output::open_row_limit(app),
+        "app.preflightSaveReport" => crate::preflight_output::save_report(app, p),
+        "app.preflightPageRange" => match p.get("text").and_then(Value::as_str) {
+            Some(text) => crate::panels::preflight::set_page_range(app, text).map(|()| Value::Null),
+            None => Err("app.preflightPageRange: missing `text`".into()),
+        },
         "view.separations" => separations_view(app, p),
+        "view.separationsAll"
+        | "view.separationsPlate1"
+        | "view.separationsPlate2"
+        | "view.separationsPlate3"
+        | "view.separationsPlate4"
+        | "view.separationsPlate5"
+        | "view.separationsPlate6"
+        | "view.separationsPlate7" => separations_plate(app, id),
         "view.firstPage" | "view.previousPage" | "view.nextPage" | "view.lastPage" => {
             use crate::canvas::PageStep;
             let step = match id {
@@ -1461,7 +1494,7 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     conflicts.push(key);
                 }
             }
-            Ok(json!({"shortcut": crate::keys::shortcut(&app.keymap, &cmd), "conflicts": conflicts}))
+            Ok(json!({"shortcut": crate::keys::assigned(&app.keymap, &cmd), "conflicts": conflicts}))
         }
         "window.resetShortcuts" => {
             app.keymap.reset_all();
@@ -1593,6 +1626,14 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             flag(&mut app.ui.tag_markers)
         }
         "edit.dynamicSpelling" => flag(&mut app.ui.dynamic_spelling),
+        "app.preflightBeforeOutput" => {
+            let on = !app.session.prefs.preflight.check_before_output;
+            app.run("preflight.options", json!({"checkBeforeOutput": p.get("on").cloned().unwrap_or(json!(on))}))
+        }
+        "app.preflightForAll" => {
+            let on = !app.session.prefs.preflight.enable_for_all;
+            app.run("preflight.options", json!({"enableForAll": p.get("on").cloned().unwrap_or(json!(on))}))
+        }
         "window.split" => {
             let on = p.get("on").and_then(Value::as_bool).unwrap_or(!app.split);
             app.split = on;
