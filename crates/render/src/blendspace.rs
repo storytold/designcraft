@@ -131,10 +131,13 @@ fn same_document(old: &Document, new: &Document) -> bool {
         next_id,
         // Which ids new objects get: nothing drawn depends on it.
         id_floor: _,
+        // How the document is preflighted: nothing drawn depends on it.
+        preflight_state: _,
         // How the cells of a file just read say how they got their styles: it draws nothing.
         cell_style_direct: _,
         font_scope,
         alpha_outlines,
+        laid_parents,
     } = new;
     let same_spreads = |a: &[std::sync::Arc<designcraft_doc::Spread>], b: &[std::sync::Arc<designcraft_doc::Spread>]| {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
@@ -181,6 +184,7 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.modified == *modified
         && old.next_id == *next_id
         && old.font_scope == *font_scope
+        && old.laid_parents == *laid_parents
 }
 
 fn supported(mode: DcBlend) -> bool {

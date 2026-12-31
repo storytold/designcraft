@@ -935,6 +935,7 @@ impl<'r> Importer<'r> {
             color_profiles: Default::default(),
             stroke_styles: std::mem::take(&mut self.stroke_styles),
             presets: Default::default(),
+            preflight_state: Default::default(),
             articles: vec![],
             xml: Default::default(),
             endnote_options: Default::default(),
@@ -961,6 +962,7 @@ impl<'r> Importer<'r> {
             cell_style_direct: true,
             font_scope: 0,
             alpha_outlines: Vec::new(),
+            laid_parents: 0,
         };
         // A link from a frame anchored in text is kept -- it is in the document and goes back out
         // to IDML -- but PDF export finds a link's frame among the spreads' items, where an

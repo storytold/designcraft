@@ -131,12 +131,15 @@ impl DesignApp {
             pdf_export_names: HashMap::new(),
             pdf_export_file_keys: HashMap::new(),
             preset_rows: Default::default(),
+            print_dialog: Default::default(),
             canvas: CanvasCache::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links_worker: crate::links_worker::State::default(),
             link_open: Default::default(),
             find_missing: None,
             preflight: crate::preflight_worker::State::default(),
+            layers_view: Default::default(),
+            book_preflight: Default::default(),
             canvas_rect: None,
             screen_pick: Default::default(),
             split: false,
@@ -352,6 +355,7 @@ impl DesignApp {
         // minimized window) keeps what the last one asked.
         if ctx.current_pass_index() == 0 {
             self.ui.paragraph_menu_asked = false;
+            self.ui.trap_presets_menu_asked = false;
         }
         // The Transform pilot's field rects are this frame's only: a frame that draws no pilot field
         // (bespoke units, no selection, Properties hidden) reports none rather than the last ones.
