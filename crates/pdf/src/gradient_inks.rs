@@ -44,16 +44,18 @@ enum Space {
 
 impl Exporter<'_> {
     /// The inks a stop prints with, following tints and the Ink Manager as solid fills do.
-    /// `None` when they can't go into an ink shading (RGB, `[Registration]`).
-    fn stop_ink(&self, stop: &designcraft_color::GradientStop) -> Option<Ink> {
+    /// `None` when they can't go into an ink shading (RGB, `[Registration]`). `stop_tint`
+    /// scales them.
+    fn stop_ink(&self, stop: &designcraft_color::GradientStop, stop_tint: f32) -> Option<Ink> {
         // Output conversion: an RGB stop prints as the destination's process inks.
         let out = self.color_out();
         let process_inks = |c: Color| process_inks(out.resolve(&c));
-        let Some(mut n) = stop.swatch.as_deref() else { return process_inks(stop.color).map(Ink::Process) };
-        let mut t = 1.0f32;
+        let own = apply_tint(stop.color, stop_tint);
+        let Some(mut n) = stop.swatch.as_deref() else { return process_inks(own).map(Ink::Process) };
+        let mut t = stop_tint;
         for _ in 0..8 {
             // A swatch that's gone leaves the stop's own color.
-            let Some(sw) = self.doc.swatch(n) else { return process_inks(stop.color).map(Ink::Process) };
+            let Some(sw) = self.doc.swatch(n) else { return process_inks(own).map(Ink::Process) };
             match &sw.value {
                 SwatchValue::Paper { .. } => return Some(Ink::Process([0.0; 4])),
                 SwatchValue::Tint { base, tint } => {
@@ -81,13 +83,13 @@ impl Exporter<'_> {
     /// The gradient's stops in its inks, or `None` to write it in device colors (no spot, or
     /// inks that can't share one shading space, which is warned about). `overprint`: the paint
     /// overprints.
-    pub(crate) fn ink_gradient_stops(&mut self, g: &Gradient, swatch: &str, overprint: bool) -> Option<Vec<Stop>> {
+    pub(crate) fn ink_gradient_stops(&mut self, g: &Gradient, swatch: &str, overprint: bool, stop_tint: f32) -> Option<Vec<Stop>> {
         let overprint = overprint && !self.rgb_only;
         // Plain-color stops (all older documents) keep their device colors.
         if !overprint && g.stops.iter().all(|s| s.swatch.is_none()) {
             return None;
         }
-        let inks: Vec<Option<Ink>> = g.stops.iter().map(|s| self.stop_ink(s)).collect();
+        let inks: Vec<Option<Ink>> = g.stops.iter().map(|s| self.stop_ink(s, stop_tint)).collect();
         let has_spot = inks.iter().any(|i| matches!(i, Some(Ink::Spot { .. })));
         let on_paper = g.stops.iter().any(|s| s.swatch.as_deref() == Some(designcraft_color::swatch::PAPER));
         if !(has_spot || overprint || on_paper && self.for_print() && !self.rgb_only) {

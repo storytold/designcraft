@@ -318,12 +318,19 @@ impl Exporter<'_> {
         // Paragraph shading and rules under the text.
         self.as_artifact(s, |me, s| {
             for d in ft.decos.iter().filter(|d| !d.nonprinting) {
-                if let Some(c) = me.swatch_color(&d.color, d.tint) {
+                let fill = designcraft_doc::Fill { swatch: d.color.clone(), tint: d.tint, overprint: d.overprint, ..designcraft_doc::Fill::none() };
+                if let Some(paint) = me.tinted_fill_paint(&fill, d.gradient_box(), Affine::IDENTITY, d.tint) {
                     let op = me.overprints(&d.color, d.tint, d.overprint);
                     let pushed = me.push_overprint(s, op, false);
-                    match &d.path {
-                        Some(p) => me.fill_path(s, p, c),
-                        None => me.fill_rect(s, d.rect, c),
+                    let path = match &d.path {
+                        Some(p) => to_path(p),
+                        None => to_path(&d.rect.to_path(0.1)),
+                    };
+                    if let Some(p) = path {
+                        s.set_stroke(None);
+                        s.set_fill(Some(paint_fill(paint)));
+                        s.draw_path(&p);
+                        s.set_fill(None);
                     }
                     if pushed {
                         s.pop();

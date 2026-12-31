@@ -261,6 +261,9 @@ impl Spread {
             self.map_path(path);
         }
         (d.rect.y0, d.rect.y1) = (self.y(d.rect.y0), self.y(d.rect.y1));
+        if let Some(span) = &mut d.span {
+            (span.y0, span.y1) = (self.y(span.y0), self.y(span.y1));
+        }
     }
 
     /// Every point of `path` through [`Spread::y`].
