@@ -3367,12 +3367,9 @@ fn a_fill_level_gets_its_own_group_and_the_stroke_stays_opaque() {
     assert!(!strokes.is_empty() && strokes.iter().all(|a| *a > 0.999), "the stroke stays opaque: {ops:?}");
 }
 
-/// A one-line document with red-to-blue paragraph shading at `tint`, exported uncompressed.
-fn gradient_shaded_paragraph(tint: f32) -> String {
+/// A one-line document with `gradient` as paragraph shading at `tint`, exported uncompressed.
+fn gradient_shaded_paragraph(gradient: designcraft_color::Gradient, tint: f32) -> String {
     let mut d = Document::new(&NewDocument::default());
-    let mut gradient = designcraft_color::Gradient::default();
-    gradient.stops[0].color = designcraft_color::Color::rgb(1.0, 0.0, 0.0);
-    gradient.stops[1].color = designcraft_color::Color::rgb(0.0, 0.0, 1.0);
     d.swatches.push(designcraft_color::Swatch {
         name: "RedBlue".into(),
         value: designcraft_color::SwatchValue::Gradient { gradient },
@@ -3387,17 +3384,41 @@ fn gradient_shaded_paragraph(tint: f32) -> String {
     uncompressed(&d, PdfOptions::default())
 }
 
+fn red_to_blue() -> designcraft_color::Gradient {
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = designcraft_color::Color::rgb(1.0, 0.0, 0.0);
+    gradient.stops[1].color = designcraft_color::Color::rgb(0.0, 0.0, 1.0);
+    gradient
+}
+
 #[test]
 fn gradient_paragraph_shading_exports_a_shading() {
-    let pdf = gradient_shaded_paragraph(1.0);
+    let pdf = gradient_shaded_paragraph(red_to_blue(), 1.0);
     assert!(pdf.contains("/ShadingType 2") || pdf.contains("/ShadingType2"), "paragraph shading must export a linear gradient");
 }
 
 #[test]
 fn a_tinted_gradient_paragraph_shading_exports_tinted_stops() {
-    let pdf = gradient_shaded_paragraph(0.2);
+    let pdf = gradient_shaded_paragraph(red_to_blue(), 0.2);
     let first = pdf.find("/C0[").and_then(|i| pdf[i + 4..].split(']').next()).expect("the gradient's first stop");
     let stop: Vec<f32> = first.split_ascii_whitespace().filter_map(|v| v.parse().ok()).collect();
     assert_eq!(stop.len(), 3, "{stop:?}");
     assert!(stop.iter().zip([1.0, 0.8, 0.8]).all(|(a, b)| (a - b).abs() < 0.01), "red at 20%: {stop:?}");
+}
+
+#[test]
+fn a_tinted_midpoint_between_two_colour_spaces_blends_from_its_tinted_ends() {
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = designcraft_color::Color::cmyk(0.8, 0.0, 0.0, 0.8);
+    gradient.stops[0].midpoint = 0.3;
+    let mut pretinted = gradient.clone();
+    for s in &mut pretinted.stops {
+        s.color = designcraft_color::swatch::apply_tint(s.color, 0.2);
+    }
+    let colors = |pdf: String| -> Vec<String> {
+        ["/C0[", "/C1["].iter().flat_map(|key| pdf.split(key).skip(1).filter_map(|s| s.split(']').next().map(str::to_string))).collect()
+    };
+    let tinted = colors(gradient_shaded_paragraph(gradient, 0.2));
+    assert!(!tinted.is_empty());
+    assert_eq!(tinted, colors(gradient_shaded_paragraph(pretinted, 1.0)));
 }

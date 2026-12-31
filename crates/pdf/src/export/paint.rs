@@ -88,12 +88,17 @@ impl Exporter<'_> {
 
     /// A gradient's stops in device colors: CMYK, RGB or Gray, as one space.
     fn device_gradient_stops(&mut self, g: &designcraft_color::Gradient, swatch: &str, stop_tint: f32) -> Vec<Stop> {
-        let mut expanded = g.expanded_stops();
+        // Tinted before the midpoints are sampled, as on screen.
+        let mut tinted = g.clone();
+        for s in &mut tinted.stops {
+            s.color = designcraft_color::swatch::apply_tint(s.color, stop_tint);
+        }
+        let mut expanded = tinted.expanded_stops();
         // Output conversion first: RGB stops become the destination's CMYK, so the stops stay in
         // one space.
         let out = self.color_out();
         for (_, c, _) in &mut expanded {
-            *c = out.resolve(&designcraft_color::swatch::apply_tint(*c, stop_tint));
+            *c = out.resolve(c);
         }
         // Gray and CMYK stops blend as inks, so a gray stop beside a CMYK one is the K ink.
         if !self.rgb_only && expanded.iter().any(|(_, c, _)| matches!(c, Color::Cmyk { .. })) {

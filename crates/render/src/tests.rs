@@ -1463,12 +1463,12 @@ fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
     assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }
 
-/// The two ends of red-to-blue paragraph shading at `tint`, as rendered.
-fn gradient_shading_ends(tint: f32) -> ([u8; 4], [u8; 4]) {
+/// The two ends of `from`-to-`to` paragraph shading at `tint`, as rendered.
+fn gradient_shading_ends(from: designcraft_color::Color, to: designcraft_color::Color, tint: f32) -> ([u8; 4], [u8; 4]) {
     let mut d = Document::new(&NewDocument::default());
     let mut gradient = designcraft_color::Gradient::default();
-    gradient.stops[0].color = designcraft_color::Color::rgb(1.0, 0.0, 0.0);
-    gradient.stops[1].color = designcraft_color::Color::rgb(0.0, 0.0, 1.0);
+    gradient.stops[0].color = from;
+    gradient.stops[1].color = to;
     d.swatches.push(designcraft_color::Swatch {
         name: "RedBlue".into(),
         value: designcraft_color::SwatchValue::Gradient { gradient },
@@ -1492,14 +1492,24 @@ fn gradient_shading_ends(tint: f32) -> ([u8; 4], [u8; 4]) {
 
 #[test]
 fn gradient_paragraph_shading_renders_across_its_box() {
-    let (a, b) = gradient_shading_ends(1.0);
+    let (red, blue) = (designcraft_color::Color::rgb(1.0, 0.0, 0.0), designcraft_color::Color::rgb(0.0, 0.0, 1.0));
+    let (a, b) = gradient_shading_ends(red, blue, 1.0);
     assert!(i16::from(a[0]) - i16::from(a[2]) > 80, "red end: {a:?}");
     assert!(i16::from(b[2]) - i16::from(b[0]) > 80, "blue end: {b:?}");
 }
 
 #[test]
 fn a_tinted_gradient_paragraph_shading_renders_pale() {
-    let (a, b) = gradient_shading_ends(0.2);
+    let (red, blue) = (designcraft_color::Color::rgb(1.0, 0.0, 0.0), designcraft_color::Color::rgb(0.0, 0.0, 1.0));
+    let (a, b) = gradient_shading_ends(red, blue, 0.2);
     assert!(a[1] > 150 && i16::from(a[0]) - i16::from(a[2]) > 20, "pale red end: {a:?}");
     assert!(b[1] > 150 && i16::from(b[2]) - i16::from(b[0]) > 20, "pale blue end: {b:?}");
+}
+
+#[test]
+fn a_tinted_gradient_between_two_colour_spaces_blends_from_its_tinted_ends() {
+    let (ink, white) = (designcraft_color::Color::cmyk(0.8, 0.0, 0.0, 0.8), designcraft_color::Color::WHITE);
+    let (a, _) = gradient_shading_ends(ink, white, 0.2);
+    let (expected, _) = gradient_shading_ends(designcraft_color::swatch::apply_tint(ink, 0.2), white, 1.0);
+    assert!(a.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 3), "{a:?} against {expected:?}");
 }

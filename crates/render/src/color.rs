@@ -274,12 +274,13 @@ pub(crate) fn set_tinted_fill_paint(ctx: &mut RenderContext, doc: &Document, fil
     let (swatch, tint) = (fill.swatch.as_str(), fill.tint);
     if let Some(g) = designcraft_color::swatch::resolve_gradient(&doc.swatches, swatch) {
         // Sampled so process colours blend as inks, as InDesign shows them (and as the PDF's CMYK
-        // shading prints).
-        let stops: Vec<peniko::ColorStop> = g
-            .display_stops()
-            .iter()
-            .map(|(o, c, a)| peniko::ColorStop::from((*o, color_of(&designcraft_color::swatch::apply_tint(*c, stop_tint), *a))))
-            .collect();
+        // shading prints). Tinted before sampling, so a span between two colour spaces blends from
+        // its tinted ends.
+        let mut tinted = g.clone();
+        for s in &mut tinted.stops {
+            s.color = designcraft_color::swatch::apply_tint(s.color, stop_tint);
+        }
+        let stops: Vec<peniko::ColorStop> = tinted.display_stops().iter().map(|(o, c, a)| peniko::ColorStop::from((*o, color_of(c, *a)))).collect();
         if stops.is_empty() {
             return false;
         }
