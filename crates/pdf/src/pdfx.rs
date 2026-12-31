@@ -175,7 +175,7 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if property("xmpMM:VersionID").is_none() {
         issues.push("the XMP metadata has no xmpMM:VersionID".into());
     }
-    let (interpolation, rgb) = content_issues(file.as_ref());
+    let (interpolation, content) = content_issues(file.as_ref());
     if interpolation {
         issues.push("an image asks for interpolation".into());
     }
@@ -204,7 +204,7 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if let Some(f) = file.as_ref() {
         issues.extend(box_nesting(f));
     }
-    issues.extend(rgb);
+    issues.extend(content);
     if let Some(f) = file.as_ref() {
         issues.extend(fonts::unembedded_fonts(f));
     }
@@ -354,6 +354,7 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
         return (false, vec!["the file couldn't be read to check its colour spaces".into()]);
     };
     let mut interpolation = false;
+    let mut depth_limited = false;
     let check_rgb = cmyk_output_intent(file);
     let mut found: Vec<(String, Vec<usize>)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
@@ -367,6 +368,7 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
             scan.content(content, res, 0);
         }
         interpolation |= scan.interpolation;
+        depth_limited |= scan.depth_limited;
         if !check_rgb {
             continue;
         }
@@ -380,7 +382,7 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
             }
         }
     }
-    let rgb = found
+    let mut issues: Vec<String> = found
         .into_iter()
         .map(|(what, pages)| {
             let list: Vec<String> = pages.iter().take(10).map(ToString::to_string).collect();
@@ -389,7 +391,10 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
             format!("{what} on page{s} {}{more}: under a CMYK output intent RGB needs an ICC profile", list.join(", "))
         })
         .collect();
-    (interpolation, rgb)
+    if depth_limited {
+        issues.push("PDF/X-4 image interpolation checks are incomplete because nested forms exceeded the scan depth limit".into());
+    }
+    (interpolation, issues)
 }
 
 /// Whether the file's PDF/X output intent has a four-channel (CMYK) destination profile.
@@ -424,6 +429,7 @@ pub(crate) const MAX_DEPTH: usize = 16;
 struct RgbScan {
     // Interpolation matters independently of the output intent and DefaultRGB.
     interpolation: bool,
+    depth_limited: bool,
     /// What was found, in the order found; `known` is the same as a set.
     found: Vec<String>,
     known: HashSet<String>,
@@ -533,7 +539,12 @@ impl RgbScan {
 
     /// A form XObject (placed PDF page, group, soft mask): its group, then its content.
     fn form(&mut self, form: &Stream<'_>, parent: &Resources<'_>, depth: usize) {
-        if depth >= MAX_DEPTH || !self.seen.insert(form.obj_id()) {
+        // A form skipped here may still be reachable by a shorter path later.
+        if depth >= MAX_DEPTH {
+            self.depth_limited |= !self.seen.contains(&form.obj_id());
+            return;
+        }
+        if !self.seen.insert(form.obj_id()) {
             return;
         }
         let res = Resources::from_parent(form.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default(), parent.clone());
