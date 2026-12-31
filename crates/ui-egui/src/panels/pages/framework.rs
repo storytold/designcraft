@@ -517,7 +517,7 @@ fn divider(app: &mut DesignApp, ui: &mut Ui, p: &Plan) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), DIVIDER_H));
     let t = Tokens::get(ui.ctx());
     let (idle, lit) = (t.section_divider, t.text_dim);
-    let out = PageCell::handle("Parents and pages divider")
+    let out = PageCell::handle(crate::i18n::tr(&app.ui.language, "Parents and pages divider"))
         .id_salt("pages_divider")
         .painted(move |painter, rect, look| {
             let line = Rect::from_center_size(rect.center(), vec2(rect.width() + 20.0, 1.5));

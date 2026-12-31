@@ -351,6 +351,7 @@ impl DesignApp {
             self.input_ticks += 1;
         }
         let ctx = ui.ctx().clone();
+        ctx.data_mut(|d| d.insert_temp(crate::framework_transform::language_id(), self.ui.language.clone()));
         // The dock asks for the Paragraph panel menu's rows again in this window's passes; a frame with no pass (a
         // minimized window) keeps what the last one asked.
         if ctx.current_pass_index() == 0 {

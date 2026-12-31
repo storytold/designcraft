@@ -222,9 +222,9 @@ impl<'a> NumField<'a> {
                 .line_segment([pos2(c.x, c.y + b), pos2(c.x + 4.0, c.y + a * 0.6)], Stroke::new(1.0, if enabled { t.icon } else { t.text_disabled }));
             // The two spinner halves are real inputs: name them for screen readers and strict
             // accessibility checks, which would otherwise see unnamed clickable nodes.
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{} {}", if dir > 0.0 { "Increase" } else { "Decrease" }, name))
-            });
+            // Read before `widget_info`: it may build the node with the context locked.
+            let spoken = crate::framework_transform::step_name(ui, dir > 0.0, name);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &spoken));
             if resp.clicked() {
                 let mul = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
                 out = Some(clamp(self.value.unwrap_or(0.0) + dir * step * mul));

@@ -332,7 +332,7 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
     if let Some((k, v)) = changed
         && let Err(e) = app.run("table.setCell", json!({"stroke": {k: v, "edges": edges_param(&edges)}}))
     {
-        app.status(format!("Stroke: {e}"));
+        app.status_error("Stroke", e);
     }
 }
 

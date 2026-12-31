@@ -380,6 +380,17 @@ fn measure_text(
 /// The width of a measure field's step halves.
 pub(crate) const STEP_W: f32 = 14.0;
 
+/// Where [`crate::DesignApp::ui`] leaves the interface language for the step halves, which have no `app`.
+pub(crate) fn language_id() -> egui::Id {
+    egui::Id::unique("designcraft_language")
+}
+
+/// The accessible name of a step half of the field named `label`: "Increase Width".
+pub(crate) fn step_name(ui: &egui::Ui, up: bool, label: &str) -> String {
+    let lang: String = ui.data(|d| d.get_temp(language_id())).unwrap_or_default();
+    crate::i18n::tr(&lang, if up { "Increase {name}" } else { "Decrease {name}" }).replace("{name}", label)
+}
+
 /// The up and down halves at `at` that step the field `id` named `label` by `step`: the change a click asked for this
 /// pass (ten steps with Shift). They are no Tab stops: the field's own Up and Down Arrow step it.
 fn step_halves(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &str, step: f64, enabled: bool) -> Option<f64> {
@@ -387,7 +398,7 @@ fn step_halves(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &str, step: f64
     let mut by = None;
     for (up, half) in [(true, Rect::from_min_max(at.min, egui::pos2(at.max.x, mid))), (false, Rect::from_min_max(egui::pos2(at.min.x, mid), at.max))]
     {
-        let name = format!("{} {label}", if up { "Increase" } else { "Decrease" });
+        let name = step_name(ui, up, label);
         let glyph = StepChevron(up);
         let clicked = IconButton::new(IconSpec::glyph(&glyph))
             .id(id.with(("step", up)))

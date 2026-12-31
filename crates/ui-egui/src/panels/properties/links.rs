@@ -407,7 +407,7 @@ impl DesignApp {
         if self.run("links.unembed", json!({"asset": asset})).is_ok() {
             return;
         }
-        let asked = self.ask_folder("Choose a folder for the linked file", Bound::Document, move |app, dir| {
+        let asked = self.ask_folder(crate::i18n::tr(&self.ui.language, "Choose a folder for the linked file"), Bound::Document, move |app, dir| {
             app.run("links.unembed", json!({"asset": asset, "dir": dir})).inspect_err(|e| app.status_error("Unembed", e))
         });
         if let Err(e) = asked {

@@ -173,7 +173,7 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         if let Some(page) = crate::canvas::current_page(app) {
             let _ = app.run(id, json!({"page": page + 1}));
         } else {
-            app.status("select a document page");
+            app.status(crate::i18n::tr(&app.ui.language, "select a document page"));
         }
         return;
     }

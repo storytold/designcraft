@@ -934,8 +934,12 @@ pub(super) mod framework {
             (true, true) => "Text stroke swatch",
         };
         let id = control_id(ui, ("swatch", stroke, text));
-        let out =
-            IconButton::new(IconSpec::glyph(&chip)).id(id).label(label).tooltip(format!("{name}: {swatch}")).popup(PopupKind::Dialog).show_at(ui, at);
+        let out = IconButton::new(IconSpec::glyph(&chip))
+            .id(id)
+            .label(crate::i18n::tr(&app.ui.language, label))
+            .tooltip(format!("{name}: {swatch}"))
+            .popup(PopupKind::Dialog)
+            .show_at(ui, at);
         // The popover's open state is the chip's: a pick closes it, as a swatch menu does.
         let open_id = id.with("open");
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);

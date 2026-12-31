@@ -140,7 +140,7 @@ impl DesignApp {
                 dialog = dialog.directory(directory);
             }
             for filter in open_filters(purpose) {
-                dialog = dialog.filter(filter.name, filter.extensions);
+                dialog = dialog.filter(crate::i18n::tr(&self.ui.language, filter.name), filter.extensions);
             }
             self.ask_file(dialog, bound, Step::Open(Box::new(then)));
             Ok(Value::Null)
@@ -169,7 +169,7 @@ impl DesignApp {
                 dialog = dialog.directory(directory);
             }
             for filter in open_filters(purpose) {
-                dialog = dialog.filter(filter.name, filter.extensions);
+                dialog = dialog.filter(crate::i18n::tr(&self.ui.language, filter.name), filter.extensions);
             }
             self.ask_file(dialog, bound, Step::OpenMany(Box::new(then)));
             Ok(Value::Null)
@@ -349,7 +349,7 @@ impl DesignApp {
                 dialog = dialog.directory(folder);
             }
             for (name, ext) in formats {
-                dialog = dialog.filter(*name, &[*ext]);
+                dialog = dialog.filter(crate::i18n::tr(&self.ui.language, name), &[*ext]);
             }
             if let Some(ext) = ext.as_ref().filter(|_| formats.is_empty()) {
                 dialog = dialog.filter(ext.to_ascii_uppercase(), &[ext.as_str()]);

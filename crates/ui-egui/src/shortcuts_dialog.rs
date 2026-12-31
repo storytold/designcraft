@@ -39,7 +39,9 @@ pub const CUSTOM_SET: &str = "Custom";
 pub const PURPOSE: &str = "shortcuts";
 
 /// A set saved by InDesign's Show Set, read by `shortcut_import`.
-pub const INDESIGN_FORMAT: Format = Format::new("indesign", "InDesign Shortcut Set (Show Set text)", &["txt"]);
+pub fn indesign_format(lang: &str) -> Format {
+    Format::new("indesign", crate::i18n::tr(lang, "InDesign Shortcut Set (Show Set text)"), &["txt"])
+}
 
 /// What the app asked of the dialog from outside a frame.
 enum Pending {
@@ -63,8 +65,8 @@ pub struct Host {
 }
 
 impl Host {
-    fn new() -> Host {
-        Host { state: DialogState::new(), options: options(), pending: Vec::new(), shown: false, closing: false }
+    fn new(lang: &str) -> Host {
+        Host { state: DialogState::new(), options: options(lang), pending: Vec::new(), shown: false, closing: false }
     }
 
     pub(crate) fn recording(&self) -> bool {
@@ -91,10 +93,10 @@ fn open_size(content: f32) -> egui::Vec2 {
 /// The owner-approved behavior: live editing with Cancel restoring, conflicts asked about, no
 /// double presses, the US keyboard pane, InDesign sets to import, and no rows for the engine
 /// commands only scripts run. The size it opens at follows the window ([`open_size`], set in [`show`]).
-fn options() -> Options {
+fn options(lang: &str) -> Options {
     Options::default().with(|o| {
         o.keyboard = true;
-        o.import_formats = vec![INDESIGN_FORMAT];
+        o.import_formats = vec![indesign_format(lang)];
         o.visible = Some(crate::keys::listed);
     })
 }
@@ -108,7 +110,7 @@ fn dialog<'a>(keymap: &'a mut Keymap, sets: &'a mut Profiles, options: &'a Optio
 pub fn open(app: &mut DesignApp, select: Option<&craft_keymap::CommandRef>) {
     crate::dialogs::cancel(app);
     app.sync_keymap();
-    let mut host = Host::new();
+    let mut host = Host::new(&app.ui.language);
     if let Some(command) = select {
         host.state.select(command);
     }
@@ -124,7 +126,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context) {
     let wanted = app.ui.dialog.as_ref().is_some_and(|d| d.id == DIALOG_ID);
     let mut host = match app.shortcut_dialog.take() {
         Some(host) => host,
-        None if wanted => Box::new(Host::new()),
+        None if wanted => Box::new(Host::new(&app.ui.language)),
         None => return,
     };
     if !wanted && !host.closing {
