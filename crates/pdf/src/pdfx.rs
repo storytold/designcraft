@@ -14,6 +14,7 @@ use craft_pdf::write::WriteError;
 use craft_pdf::write::backend as krilla;
 use craft_pdf::write::print::{self, PrintColor};
 
+use crate::default_cmyk::{MAX_SCAN_STREAMS, StreamKey};
 use crate::transitions::{Xref, find, int_after, object, rfind};
 
 mod fonts;
@@ -355,6 +356,7 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
     };
     let mut interpolation = false;
     let mut depth_limited = false;
+    let mut context_limited = false;
     let check_rgb = cmyk_output_intent(file);
     let mut found: Vec<(String, Vec<usize>)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
@@ -368,7 +370,8 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
             scan.content(content, res, 0);
         }
         interpolation |= scan.interpolation;
-        depth_limited |= !scan.unresolved_forms.is_empty();
+        context_limited |= scan.context_limited;
+        depth_limited |= scan.skipped_inherited || !scan.unresolved_forms.is_empty();
         if !check_rgb {
             continue;
         }
@@ -393,6 +396,9 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
         .collect();
     if depth_limited {
         issues.push("PDF/X-4 image interpolation checks are incomplete because nested forms exceeded the scan depth limit".into());
+    }
+    if context_limited {
+        issues.push("PDF/X-4 colour and image interpolation checks are incomplete because too many form resource contexts were used".into());
     }
     (interpolation, issues)
 }
@@ -426,19 +432,24 @@ pub(crate) const MAX_DEPTH: usize = 16;
 
 /// What one page uses in device RGB, in the order found.
 #[derive(Default)]
-struct RgbScan {
+struct RgbScan<'a> {
     // Interpolation matters independently of the output intent and DefaultRGB.
     interpolation: bool,
     /// Forms skipped at the depth limit and not yet scanned by a shorter path on this page.
     unresolved_forms: HashSet<ObjectIdentifier>,
+    /// A resource-less form needs its caller. A shorter invocation has a different scope.
+    skipped_inherited: bool,
     /// What was found, in the order found; `known` is the same as a set.
     found: Vec<String>,
     known: HashSet<String>,
-    /// Forms, images and patterns already looked at on this page.
+    /// Shared forms can inherit different image names, colour spaces or masks at each call.
+    forms: HashSet<StreamKey<'a>>,
+    active: HashSet<ObjectIdentifier>,
+    context_limited: bool,
     seen: HashSet<ObjectIdentifier>,
 }
 
-impl RgbScan {
+impl<'a> RgbScan<'a> {
     fn add(&mut self, what: String) {
         if self.known.insert(what.clone()) {
             self.found.push(what);
@@ -446,12 +457,12 @@ impl RgbScan {
     }
 
     /// `DefaultRGB` in scope makes DeviceRGB colour-managed.
-    fn managed(res: &Resources<'_>) -> bool {
+    fn managed(res: &Resources<'a>) -> bool {
         res.get_color_space(&Name::new_unescaped(b"DefaultRGB")).is_some()
     }
 
     /// A content stream (a page's or a form's) with its resources.
-    fn content(&mut self, data: &[u8], res: &Resources<'_>, depth: usize) {
+    fn content(&mut self, data: &[u8], res: &Resources<'a>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -508,7 +519,7 @@ impl RgbScan {
     }
 
     /// An inline image (`BI … EI`) in an RGB space, named directly or through the resources.
-    fn inline_image(&mut self, img: &Stream<'_>, res: &Resources<'_>) {
+    fn inline_image(&mut self, img: &Stream<'_>, res: &Resources<'a>) {
         let cs = img.dict().get::<Object<'_>>(b"CS").or_else(|| img.dict().get::<Object<'_>>(b"ColorSpace"));
         let cs = match cs {
             Some(Object::Name(n)) if !matches!(n.as_ref(), b"DeviceRGB" | b"RGB" | b"G" | b"DeviceGray" | b"CMYK" | b"DeviceCMYK") => {
@@ -539,28 +550,44 @@ impl RgbScan {
     }
 
     /// A form XObject (placed PDF page, group, soft mask): its group, then its content.
-    fn form(&mut self, form: &Stream<'_>, parent: &Resources<'_>, depth: usize) {
+    fn form(&mut self, form: &Stream<'a>, parent: &Resources<'a>, depth: usize) {
+        let id = form.obj_id();
+        if self.active.contains(&id) || self.context_limited {
+            return;
+        }
         // A form skipped here may still be reachable by a shorter path later.
         if depth >= MAX_DEPTH {
-            if !self.seen.contains(&form.obj_id()) {
-                self.unresolved_forms.insert(form.obj_id());
+            if form.dict().get::<Dict<'_>>(b"Resources").is_none() {
+                self.skipped_inherited = true;
+            } else if !self.seen.contains(&id) {
+                self.unresolved_forms.insert(id);
             }
             return;
         }
-        if !self.seen.insert(form.obj_id()) {
+        let key = StreamKey::new(id, parent);
+        if self.forms.contains(&key) {
             return;
         }
+        // Bound fan-out even when every path through a shared form has different resources.
+        if self.forms.len() >= MAX_SCAN_STREAMS {
+            self.context_limited = true;
+            return;
+        }
+        self.forms.insert(key);
         let res = Resources::from_parent(form.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default(), parent.clone());
         if let Some(group) = form.dict().get::<Dict<'_>>(b"Group") {
             self.group(&group, &res);
         }
         if let Ok(data) = form.decoded() {
-            self.unresolved_forms.remove(&form.obj_id());
+            self.seen.insert(id);
+            self.unresolved_forms.remove(&id);
+            self.active.insert(id);
             self.content(&data, &res, depth + 1);
+            self.active.remove(&id);
         }
     }
 
-    fn group(&mut self, group: &Dict<'_>, res: &Resources<'_>) {
+    fn group(&mut self, group: &Dict<'_>, res: &Resources<'a>) {
         if !Self::managed(res) && group.get::<Object<'_>>(b"CS").is_some_and(|cs| is_device_rgb(&cs)) {
             self.add("a transparency group blending in RGB".into());
         }
@@ -579,7 +606,7 @@ impl RgbScan {
     }
 
     /// A shading pattern (its shading) or a tiling pattern (its cell, like a form).
-    fn pattern(&mut self, p: Object<'_>, res: &Resources<'_>, managed: bool, depth: usize) {
+    fn pattern(&mut self, p: Object<'a>, res: &Resources<'a>, managed: bool, depth: usize) {
         match p {
             Object::Dict(d) => {
                 if let Some(sh) = d.get::<Object<'_>>(b"Shading") {
