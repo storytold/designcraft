@@ -490,7 +490,7 @@ pub(super) fn color_output(opts: &ColorRequest, cms: &designcraft_color::cms::Cm
     Ok(ColorOutput { to_cmyk, x1a_process, base: krilla::SerializeSettings { pdfx_version, ..settings }, cmyk_icc: Some(icc) })
 }
 
-/// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
+/// `hide_field_text`: leave a form-field frame's text out of the page for its widget (unless `PdfOptions::field_text`), and draw it
 /// instead when the fields can't be added (the export is redone once without this). The redo
 /// also writes buttons as links, without push-button fields or show/hide groups.
 fn export_with_form_fields(

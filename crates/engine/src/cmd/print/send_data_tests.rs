@@ -167,6 +167,9 @@ fn the_text_of_form_fields_is_in_pages_made_into_pictures() {
             assert!(*plain == field, "{kind}, {job}");
         }
         assert!(plain_preview == preview(&s), "{kind}, Separations Preview");
+        // Live pages leave it to the field, which would hide it but keep it for anyone to extract.
+        let live = page(&printed(&mut s, json!({})).0[0]);
+        assert!(live.iter().all(|p| *p == live[0]), "{kind}: the page has the text beside its field");
     }
 }
 

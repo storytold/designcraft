@@ -356,8 +356,9 @@ pub struct PdfOptions {
     /// Write form fields (true by default). Off, a field's frame is drawn as any other frame, for pages that are drawn into
     /// another PDF, which doesn't take their fields.
     pub form_fields: bool,
-    /// Draw the text of a field's frame in the page too, for pages that are made into pictures: a renderer draws no field without
-    /// an appearance of its own, as the text fields and lists here are.
+    /// Draw the text of a field's frame in the page too, as the screen does, for pages that are made into pictures: a renderer
+    /// draws no field without an appearance of its own, as the text fields and lists here are. Never for a PDF that is kept:
+    /// the text would be hidden under the field yet still there to extract.
     pub field_text: bool,
     /// PDF/X-1a: the resolution (pixels per inch) craft-prepress's flattener rasterizes complex
     /// transparent regions at.

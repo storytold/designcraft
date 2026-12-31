@@ -213,7 +213,7 @@ pub struct Print {
 }
 
 /// Exports spread `si` as Export PDF prints it with `print` (one page for the spread, with
-/// the document bleed, without printer's marks) and separates it at `dpi`, clamped to
+/// the document bleed, without printer's marks, with the text of form fields drawn) and separates it at `dpi`, clamped to
 /// [`MIN_DPI`]–[`MAX_DPI`]. A spread larger than [`craft_prepress::MAX_PLATE_PIXELS`] at that
 /// resolution is separated at a lower one; `plates.dpi` says which, and a warning says it was
 /// lowered (#2945). A request outside that range is clamped, and a warning says that too.
