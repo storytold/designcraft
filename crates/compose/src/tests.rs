@@ -19435,3 +19435,12 @@ fn prioritize_adjustment_amount_takes_the_smaller_change() {
     // Push out only opens the first line instead.
     assert!(em_wide_line_lengths(text, 9.6, "KinsokuPushOutOnly")[0] < close_up[0]);
 }
+
+#[test]
+fn prioritize_adjustment_amount_weighs_a_line_before_a_forced_line_break() {
+    // The line a forced line break ends stays justified, so opening it counts: 9 and 9 characters, each opened by 0.6
+    // em, and not 10 and 8, the second opened by 1.6 em.
+    let text = "国国国国、国国国国国国国国国国国国国\u{2028}国国";
+    let lines = em_wide_line_lengths(text, 9.6, "KinsokuPrioritizeAdjustmentAmount");
+    assert_eq!(lines[0], 9, "{lines:?}");
+}

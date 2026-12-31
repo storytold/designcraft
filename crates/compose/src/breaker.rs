@@ -110,9 +110,9 @@ impl Spacing {
     /// The rating of a line `d` points short of its measure (over it, if negative), `r` by the room it has. Under
     /// prioritize adjustment amount the smaller change wins, closing up by half an em before opening by one (InDesign,
     /// observed). Rated against the room the line has, opening would nearly always win: every gap between ideographs can
-    /// open, few gaps can close. A last line that is not justified opens nothing.
-    fn amount_ratio(&self, r: f64, d: f64, feasible: bool, forced: bool) -> f64 {
-        if self.by_amount() && feasible && (d < 0.0 || !forced || self.justify_last) { d / self.em } else { r }
+    /// open, few gaps can close. A last line (`last`) that is not justified opens nothing.
+    fn amount_ratio(&self, r: f64, d: f64, feasible: bool, last: bool) -> f64 {
+        if self.by_amount() && feasible && (d < 0.0 || !last || self.justify_last) { d / self.em } else { r }
     }
     /// Per-tier (word, letter, glyph) stretch and shrink of glyph `g` as a box, `next` being the
     /// glyph after it. As the line is set (`distribute`): a tate-chu-yoko glyph isn't scaled, and
@@ -451,6 +451,12 @@ fn overrun_word_break(a: &Glyph, b: &Glyph, sp: &Spacing) -> bool {
 /// it takes room at the line's end too.
 pub(crate) fn is_break_space(g: &Glyph) -> bool {
     g.is_space() && !g.no_break && g.break_after != Some(false)
+}
+
+/// Is the line that a forced break ends before glyph `next` set as a paragraph's last line? A forced line break within
+/// the paragraph keeps its line justified; the paragraph's end and a column, frame or page break do not.
+fn ends_paragraph(glyphs: &[Glyph], next: usize) -> bool {
+    next >= glyphs.len() || next.checked_sub(1).is_none_or(|i| glyphs[i].ch != designcraft_doc::story::FORCED_LINE_BREAK)
 }
 
 pub fn is_forced(c: char) -> bool {
@@ -1214,7 +1220,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
             let (mut r, feasible) = tiered_ratio(d, y, z, over);
             r = cjk_sums.rate_by_space_left(r, sp.justify, (d, target), item_glyphs[n.pos]..item_glyphs[b], n.pos == 0);
-            r = sp.amount_ratio(r, d, feasible, forced);
+            r = sp.amount_ratio(r, d, feasible, forced && ends_paragraph(glyphs, item_glyphs[b]));
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).
