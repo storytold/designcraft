@@ -660,17 +660,21 @@ fn export_with_form_fields(
         return export_with_form_fields(doc, cache, opts, cms, false);
     }
     if opts.standard == Standard::PdfX4 {
-        // The XMP dates krilla doesn't write, then check the result after DefaultCMYK is attached.
+        // The XMP dates krilla doesn't write, then check the result after the colour resources are final.
         match crate::pdfx::make_pdfx4(&bytes, created) {
             Some(b) => bytes = b,
             None => warnings.push("PDF/X-4: the XMP metadata date couldn't be added".into()),
         }
     }
-    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), cms, opts.standard, &mut warnings)?;
+    // With Preserve Numbers the PDF/X output intent already describes device inks.
+    // Adding DefaultCMYK would turn them into ICCBased colours in every nested form,
+    // inviting a second separation at the RIP. Keep any defaults the source supplied.
+    let preserve_inks = opts.standard == Standard::PdfX4 && ex.to_cmyk.is_some() && opts.output.conversion == crate::ColorConversion::PreserveNumbers;
+    if !preserve_inks {
+        bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), cms, opts.standard, &mut warnings)?;
+    }
     if opts.standard == Standard::PdfX4 {
-        for issue in crate::pdfx::check_pdfx4(&bytes) {
-            warnings.push(format!("PDF/X-4: {issue}"));
-        }
+        warnings.extend(crate::pdfx::check_pdfx4(&bytes).into_iter().map(|issue| format!("PDF/X-4: {issue}")));
     }
     if opts.standard == Standard::PdfX1a {
         bytes = crate::pdfx1a::flatten_x1a(&bytes, opts.flatten_dpi, &page_graphics(doc, &sheets), &mut warnings)?;
