@@ -176,7 +176,7 @@ fn printer_row(ui: &mut Ui, shown: &Shown<'_>, done: &mut Done) {
 }
 
 /// The row among `params`, shown under `rows`, that raised `alert`, which doesn't name it: the one of its range. Among several,
-/// it is one that holds the number kept, and among those the one the keyboard left in this pass or, on Enter, is still in. A
+/// it is one that holds the number kept, and among those the one the keyboard left in this pass or, on Enter or a click elsewhere, is still in. A
 /// row with one open end, or with a unit that scales its numbers, isn't found: give the match those cases before you add one.
 fn row_out_of_range(ui: &Ui, rows: egui::Id, params: &[Param], values: &DialogFields, alert: &RangeAlert) -> Option<String> {
     let ends = (Some(*alert.range.start()), Some(*alert.range.end()));
