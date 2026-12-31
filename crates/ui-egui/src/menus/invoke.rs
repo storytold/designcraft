@@ -219,11 +219,8 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
     if !super::state::presentation_allows(app, id) {
         return;
     }
-    // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change,
-    // a field in a dialog's own window), a dialog or Quick Apply open, an input method composing
-    // or a context menu open, the character would land at the canvas caret behind it. The
-    // window's shortcuts stop for the same cases.
-    if params.is_null() && (ctx.text_edit_focused() || field_window.is_some() || super::keys::keys_taken(app, ctx)) && TEXT_INSERTS.contains(&id) {
+    // A key equivalent, or a pick that raced the greying.
+    if params.is_null() && insert_misses_the_caret(app, ctx, id) {
         return;
     }
     // The canvas text editor is not an egui TextEdit, so its clipboard events must pass through
@@ -245,6 +242,13 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
 /// Menu items that type a character at the canvas insertion point.
 const TEXT_INSERTS: [&str; 5] =
     ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace", "app.insertIndentToHere", "app.insertNonJoiner"];
+
+/// Whether the character of `id` would land at the canvas caret behind what has the keyboard: a field (Story Editor,
+/// Find/Change, one in a dialog's own window), a dialog or Quick Apply, an input method composing or a context menu. The
+/// window's shortcuts stop for the same cases, but the menu bar takes ⇧⌘M before the window.
+pub(super) fn insert_misses_the_caret(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
+    TEXT_INSERTS.contains(&id) && (ctx.text_edit_focused() || super::window_fields::field_window(ctx).is_some() || super::keys::keys_taken(app, ctx))
+}
 
 /// Zoom In/Out from a key: the pointer's position (`at`), so the zoom keeps the point under it
 /// when it is over the canvas. `None` for other commands or with no pointer in the window.

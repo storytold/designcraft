@@ -3333,6 +3333,26 @@ fn indent_to_here_types_from_its_shortcut_and_from_a_key_of_the_users_own() {
     assert!(count(&app) > 1, "the user's key types it");
 }
 
+#[test]
+fn the_zero_width_non_joiner_from_the_menu_bar_moves_the_caret_and_undoes_at_once() {
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let word = "\u{645}\u{6cc}\u{631}\u{648}\u{62f}";
+    let story = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": word})).unwrap()["story"].clone();
+    app.run("text.select", json!({"story": story, "anchor": 4, "focus": 4})).unwrap();
+    let state = |app: &DesignApp| {
+        let caret = app.session.active().unwrap().selection.text.unwrap();
+        (story_text(app, &story), caret.anchor, caret.focus)
+    };
+    assert_eq!(state(&app), (word.to_string(), 4, 4));
+    native_frame(&mut app, &ctx, vec![], Some("app.insertNonJoiner"));
+    let after = 4 + '\u{200c}'.len_utf8();
+    assert_eq!(state(&app), ("\u{645}\u{6cc}\u{200c}\u{631}\u{648}\u{62f}".to_string(), after, after));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(state(&app), (word.to_string(), 4, 4));
+}
+
 /// Persian writes this character, its half-space, inside many words.
 #[test]
 fn the_zero_width_non_joiner_types_from_its_shortcut_inside_a_word() {
@@ -3370,12 +3390,16 @@ fn native_insert_shortcuts_leave_the_document_alone_while_a_field_has_focus() {
     app.session.execute("file.new", &json!({})).unwrap();
     let story = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap()["story"].clone();
     app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
+    let inserts = ["app.insertEmSpace", "app.insertEnSpace", "app.insertCurrentPageNumber", "app.insertNonJoiner"];
+    native_frame(&mut app, &ctx, vec![], None);
+    assert!(inserts.iter().all(|id| native_menu_enabled(&app, &ctx, id)), "the caret is in the story");
     app.ui.palette = Some("x".into());
     for _ in 0..3 {
         native_frame(&mut app, &ctx, vec![], None);
     }
     assert!(ctx.text_edit_focused());
-    for id in ["app.insertEmSpace", "app.insertEnSpace", "app.insertCurrentPageNumber", "app.insertNonJoiner"] {
+    for id in inserts {
+        assert!(!native_menu_enabled(&app, &ctx, id), "{id} is greyed");
         native_frame(&mut app, &ctx, vec![], Some(id));
         native_frame(&mut app, &ctx, vec![], None);
         assert_eq!(story_text(&app, &story), "ab", "{id}");

@@ -1,4 +1,4 @@
-use super::invoke::TEXT_FIELD_COMMANDS;
+use super::invoke::{TEXT_FIELD_COMMANDS, insert_misses_the_caret};
 use super::ui_commands::ui_label;
 use super::{DesignApp, Value};
 
@@ -402,9 +402,10 @@ pub fn menu_item_enabled(app: &DesignApp, id: &str, params: &Value) -> bool {
 }
 
 /// Whether a native menu bar item can be chosen: as in the in-window menus, but the editing
-/// commands a focused text field takes are always available to it.
+/// commands a focused text field takes are always available to it, and the characters typed at the canvas caret wait.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
-    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || (presentation_allows(app, id) && menu_enabled(app, id))
+    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id))
+        || (presentation_allows(app, id) && menu_enabled(app, id) && !insert_misses_the_caret(app, ctx, id))
 }
 
 /// The commands keys and the macOS menu bar run while presenting: screen modes and Presentation's own, zoom and fit,
