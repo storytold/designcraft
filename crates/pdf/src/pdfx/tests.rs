@@ -890,3 +890,42 @@ fn a_page_without_a_trim_box_fails_wherever_it_is_stored() {
     assert!(trim(&tiny_pdf("", "")));
     assert!(!trim(&tiny_pdf("/TrimBox[5 5 95 95]", "")));
 }
+
+#[test]
+fn interpolation_is_an_image_setting_even_with_comments_or_inline_abbreviations() {
+    let flagged = |pdf: &[u8]| check_pdfx4(pdf).iter().any(|issue| issue.contains("interpolation"));
+    let image = tiny_pdf_with(
+        "/Resources<</XObject<</Im 6 0 R>>>>",
+        "/Im Do",
+        "<</Subtype /Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate % comment\n true/Length 1>>\nstream\nx\nendstream",
+    );
+    assert!(flagged(&image));
+    let inline = tiny_pdf("/Resources<<>>", "q BI /W 1 /H 1 /CS /G /BPC 8 /I true /F /AHx ID 80> EI Q");
+    assert!(flagged(&inline));
+    assert!(!flagged(&tiny_pdf("/Resources<<>>", "% /Interpolate true\nq Q")));
+}
+
+#[test]
+fn encryption_is_a_trailer_entry_not_page_text() {
+    let encrypted = |pdf: &[u8]| check_pdfx4(pdf).iter().any(|issue| issue.contains("encrypted"));
+    assert!(!encrypted(&tiny_pdf("/Resources<<>>", "% /Encrypt\nq Q")));
+    let objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Count 0/Kids[]>>", "<<>>"];
+    assert!(!encrypted(&assemble_x4(&objects, "<</Size 4/Root 1 0 R/Encrypt null>>")));
+    assert!(encrypted(&assemble_x4(&objects, "<</Size 4/Root 1 0 R/Encrypt 3 0 R>>")));
+}
+
+#[test]
+fn destination_profile_must_resolve_to_a_stream() {
+    for (profile, missing) in [("null", true), ("99 0 R", true), ("<</N 4>>", true), ("4 0 R", false)] {
+        let pdf = assemble_x4(
+            &[
+                &format!("<</Type/Catalog/Pages 2 0 R/OutputIntents[<</S/GTS_PDFX/DestOutputProfile {profile}>>]>>"),
+                "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>",
+                "<</N 4/Length 3>>\nstream\nicc\nendstream",
+            ],
+            "<</Size 5/Root 1 0 R>>",
+        );
+        assert_eq!(check_pdfx4(&pdf).iter().any(|issue| issue.contains("no destination profile")), missing, "{profile}");
+    }
+}
