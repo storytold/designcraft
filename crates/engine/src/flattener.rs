@@ -101,18 +101,21 @@ fn prints(d: &Document, it: &Item) -> bool {
 }
 
 /// The area of each page's image when spread `si` is flattened whole at `ppi`, in spread
-/// coordinates: the page with the document bleed (top and bottom, and the outside of the leftmost
-/// and rightmost pages, not across the spine) when `bleed` is on, as Export PDF's bleed option;
-/// the page alone when it is off, or when the page is too large to render with its bleed.
+/// coordinates: with `bleed` on (Export PDF's bleed option), the page's width, plus the outside
+/// bleed of the leftmost and rightmost pages (not across the spine), by the height of the spread's
+/// bleed rectangle, so a shorter page reaches as far down as the tallest; the page alone when it
+/// is off, or when that area is too large to render or for the PDF to take.
 /// `None` for a page too large to render at all.
 pub(crate) fn whole_page_areas(d: &Document, si: usize, ppi: f64, bleed: bool) -> Vec<Option<Rect>> {
     let Some(sp) = d.spreads.get(si) else { return Vec::new() };
     let k = ppi / 72.0;
     // The size `Renderer::render_area` would give the area.
-    let fits = |r: Rect| {
+    let fits = |r: Rect, max: u64| {
         let (w, h) = ((r.width() * k).round().max(1.0) as u32, (r.height() * k).round().max(1.0) as u32);
-        w <= designcraft_render::MAX_SIDE && h <= designcraft_render::MAX_SIDE && u64::from(w) * u64::from(h) <= designcraft_render::MAX_PAGE_PIXELS
+        w <= designcraft_render::MAX_SIDE && h <= designcraft_render::MAX_SIDE && u64::from(w) * u64::from(h) <= max
     };
+    // The PDF writer leaves out an image whose RGBA copy passes 1 GiB, so the bleed must not take a page past that.
+    let max_with_bleed = designcraft_render::MAX_PAGE_PIXELS.min((1 << 30) / 4);
     let widths = d.settings.bleed.map(|v| v.max(0.0));
     let outer = sp.outer_page_indices();
     let full = if bleed { sp.bleed_rect(widths) } else { None };
@@ -123,8 +126,7 @@ pub(crate) fn whole_page_areas(d: &Document, si: usize, ppi: f64, bleed: bool) -
             let page = pg.bounds();
             let mut r = page;
             if let (Some(b), Some((left, right))) = (full, outer) {
-                r.y0 -= widths[0];
-                r.y1 += widths[1];
+                (r.y0, r.y1) = (b.y0, b.y1);
                 if pi == left {
                     r.x0 = b.x0;
                 }
@@ -132,7 +134,7 @@ pub(crate) fn whole_page_areas(d: &Document, si: usize, ppi: f64, bleed: bool) -
                     r.x1 = b.x1;
                 }
             }
-            [r, page].into_iter().find(|r| fits(*r))
+            if r != page && fits(r, max_with_bleed) { Some(r) } else { Some(page).filter(|p| fits(*p, designcraft_render::MAX_PAGE_PIXELS)) }
         })
         .collect()
 }
@@ -265,7 +267,17 @@ mod tests {
         // At 6840 ppi the page fits the renderer's pixel limit but not with its bleed: the page alone.
         let alone: Vec<Option<Rect>> = trim.iter().copied().map(Some).collect();
         assert_eq!(super::whole_page_areas(d, si, 6840.0, true), alone);
+        // At 4800 ppi the renderer takes the bleed too, but the PDF would leave such an image out.
+        assert_eq!(super::whole_page_areas(d, si, 4800.0, true), alone);
         // Too large to render even alone.
         assert!(super::whole_page_areas(d, si, 12_000.0, true).iter().all(Option::is_none));
+        // Beside a taller page, a shorter one reaches to the bottom of the spread's bleed.
+        s.execute("layout.pageSize", &json!({"pages": [2], "height": 200})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let sp = &d.spreads[si];
+        assert_ne!(sp.pages[0].height, sp.pages[1].height);
+        let full = sp.bleed_rect(d.settings.bleed).unwrap();
+        let areas = super::preview_spread(d, si, 72.0, true).regions;
+        assert!(areas.len() == sp.pages.len() && areas.iter().all(|r| (r.y0, r.y1) == (full.y0, full.y1)), "{areas:?} {full:?}");
     }
 }
