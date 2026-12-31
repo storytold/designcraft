@@ -2,7 +2,7 @@
 //! (`ui.dialog.set {field, value}`) and confirm them (`ui.dialog.confirm`) like a user would.
 
 use designcraft_doc::SpreadRef;
-use designcraft_doc::page_range::{PageNumbering, format_page_range};
+use designcraft_doc::page_range::{PageNumbering, PageRangeError, format_page_range, resolve_page_range, resolve_page_reference};
 use designcraft_geom::{Unit, format_measure, units::parse_measure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -623,15 +623,17 @@ pub(crate) fn open_apply_parent(app: &mut DesignApp, pages: &[usize]) {
     app.ui.dialog = Some(d);
 }
 
-/// Move Pages…, bound to the active document identity and page order when the dialog opened.
+/// Move Pages…, bound to the active document identity and page order when the dialog opened. It shows the 0-based `pages`
+/// counted from 1, which [`move_pages_params`] reads back.
 pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
     let params = if pages.len() > 1 {
-        json!({"pages": pages})
+        let range = app.session.active().map(|st| format_page_range(&st.doc, &pages, PageNumbering::Absolute)).unwrap_or_default();
+        json!({"pages": range})
     } else {
-        let page = pages.first().copied().unwrap_or(0);
+        let page = pages.first().copied().unwrap_or(0).saturating_add(1);
         json!({"from": page, "to": page})
     };
-    let mut dialog = Dialog::new("cmd:layout.pages.move", params);
+    let mut dialog = Dialog::new(&format!("cmd:{MOVE_PAGES}"), params);
     dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
     app.ui.dialog = Some(dialog);
 }
@@ -664,8 +666,54 @@ fn pass_picked_document(app: &DesignApp, d: &Dialog, p: &mut Map<String, Value>)
 
 /// Whether `key` of command `cid` is a 1-based page range typed as text: "2" is page 2, not a number.
 fn is_page_range_field(cid: &str, key: &str) -> bool {
-    key == "pages" && matches!(cid, MOVE_PAGES_TO_DOCUMENT | "layout.pages.copyFromDocument")
+    key == "pages" && matches!(cid, MOVE_PAGES | MOVE_PAGES_TO_DOCUMENT | "layout.pages.copyFromDocument")
 }
+
+/// Show structured selections from the control channel as the same range the form accepts.
+/// Never turn null or an empty array into empty text: the range reader takes that to mean all pages.
+fn move_pages_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Array(pages) if !pages.is_empty() && pages.iter().all(Value::is_u64) => {
+            Some(pages.iter().map(Value::to_string).collect::<Vec<_>>().join(", "))
+        }
+        Value::Array(_) | Value::Null => None,
+        _ => Some(text_forms::text_of(value)),
+    }
+}
+
+/// The parameters of `layout.pages.move`, whose pages count from 0, for the values `p` of the Move Pages form, which count
+/// from 1 as the Pages panel does: `pages` is a page range and every other field one page.
+fn move_pages_params(app: &DesignApp, mut p: Map<String, Value>) -> Result<Value, String> {
+    let count = app.session.doc().map_err(|e| e.to_string())?.doc.page_count();
+    for (key, value) in &mut p {
+        let refused = |e: PageRangeError| format!("{}: {e}", crate::i18n::tr(&app.ui.language, &humanize(key)));
+        *value = if key == "pages" {
+            let text = move_pages_text(value).ok_or_else(|| refused(PageRangeError::Bad("expected a page range or page numbers".into())))?;
+            json!(resolve_page_range(None, &text, count, PageNumbering::Absolute).map_err(refused)?)
+        } else {
+            let text = text_forms::text_of(value);
+            json!(resolve_page_reference(None, &text, count, PageNumbering::Absolute).map_err(refused)?.start())
+        };
+    }
+    // A group starts at `to`, so its last page has to fit too. The command refuses this as well, counting from 0.
+    if let (Some(pages), Some(to)) = (p.get("pages").and_then(Value::as_array), p.get("to").and_then(Value::as_u64)) {
+        let last = count.saturating_sub(pages.len()).saturating_add(1);
+        let to = to.saturating_add(1);
+        if to > last as u64 {
+            return Err(format!("`to` must be 1..={last}, not {to}"));
+        }
+    }
+    Ok(Value::Object(p))
+}
+
+/// Runs the command `cid` of a form with the form's values `p`.
+fn run_form_command(app: &mut DesignApp, cid: &str, p: Map<String, Value>) -> Result<Value, String> {
+    let params = if cid == MOVE_PAGES { move_pages_params(app, p)? } else { Value::Object(p) };
+    app.run(cid, params)
+}
+
+/// The command Move Pages… runs.
+pub(crate) const MOVE_PAGES: &str = "layout.pages.move";
 
 /// The command Move Pages to Document… runs.
 pub(crate) const MOVE_PAGES_TO_DOCUMENT: &str = "layout.pages.moveToDocument";
@@ -5777,11 +5825,11 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 p.insert("latex".into(), json!(v.trim()));
             }
             let picked_closed = !pass_picked_document(app, &d, &mut p);
-            let move_pages_stale = [MOVE_PAGES_TO_DOCUMENT, "layout.pages.move"].contains(&cid)
+            let move_pages_stale = [MOVE_PAGES_TO_DOCUMENT, MOVE_PAGES].contains(&cid)
                 && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
             let r = match command_form_refusal(app, &d, index_source, &p, picked_closed, move_pages_stale) {
                 Some(refusal) => Err(refusal),
-                None => app.run(cid, Value::Object(p)),
+                None => run_form_command(app, cid, p),
             };
             if let Err(e) = &r {
                 // Keep the dialog open with the error, and say it: the focus stays on OK.
@@ -6790,7 +6838,7 @@ pub fn command_fields(doc: &str) -> Vec<CommandField> {
 
 /// Parameters of a `cmd:` dialog: uses the second `{…}` form when `layout.pages.move` is opened for a page group.
 pub(crate) fn dialog_command_fields(command: &str, d: &Dialog, doc: &str) -> Vec<CommandField> {
-    if command == "layout.pages.move"
+    if command == MOVE_PAGES
         && d.fields.contains_key("pages")
         && let Some((_, first_end)) = brace_span(doc)
         && let Some(rest) = doc.get(first_end.saturating_add(1)..)

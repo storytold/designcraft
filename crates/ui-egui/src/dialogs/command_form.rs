@@ -11,6 +11,7 @@ use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::Stack;
 use craft_ui_widgets::text::TextField;
+use designcraft_doc::page_range::{PageNumbering, resolve_page_range};
 use egui::Ui;
 use serde_json::{Value, json};
 
@@ -26,7 +27,22 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     let lang = app.ui.language.clone();
     let lang = lang.as_str();
     let command = d.id.strip_prefix("cmd:").unwrap_or_default().to_owned();
-    let fields = dialog_command_fields(&command, d, designcraft_engine::find_command(&command).map_or("", |c| c.params));
+    let mut fields = dialog_command_fields(&command, d, designcraft_engine::find_command(&command).map_or("", |c| c.params));
+    if command == super::MOVE_PAGES {
+        // The documentation counts the command's pages from 0, the form from 1.
+        let count = app.session.active().map_or(0, |st| st.doc.page_count());
+        // A group lands at `to` with all its pages, so its last place is the one where the last page still fits.
+        let group = d
+            .fields
+            .get("pages")
+            .and_then(super::move_pages_text)
+            .and_then(|text| resolve_page_range(None, &text, count, PageNumbering::Absolute).ok())
+            .map_or(0, |p| p.len());
+        for f in &mut fields {
+            let last = if f.key == "to" && (1..=count).contains(&group) { count - group + 1 } else { count };
+            f.hint = format!("1–{last}");
+        }
+    }
     let none = Value::Null;
     let a = Attrs::new("", &none);
     // The document's layouts, for a parameter that names one: it is picked from them, not typed.
@@ -134,7 +150,12 @@ fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandFiel
             d.fields.insert(f.key.clone(), json!(value));
         }
     } else {
-        let current = text_of(d.fields.get(&f.key).unwrap_or(&Value::Null));
+        let value = d.fields.get(&f.key).unwrap_or(&Value::Null);
+        let current = if command == super::MOVE_PAGES && f.key == "pages" {
+            super::move_pages_text(value).unwrap_or_else(|| text_of(value))
+        } else {
+            text_of(value)
+        };
         let mut field =
             TextField::new(label.to_owned(), Bind::given(current.clone())).id_salt(("command_form_text", f.key.clone())).limit(None::<usize>);
         if !f.hint.is_empty() {
@@ -151,6 +172,7 @@ mod tests {
     use super::super::table_layout_kit as kit;
     use super::*;
     use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     /// Guards the generic command form: every documented parameter has a control, what is typed and checked stays in the
     /// draft until OK, and OK runs the command with the parameters the native form gave it. `facingPages` has no documented
@@ -217,7 +239,8 @@ mod tests {
         let orig: Vec<_> = (0..4).map(|i| app.session.active().unwrap().doc.page(i).unwrap().id).collect();
         app.ui.dialog = Some(Dialog::new("cmd:layout.pages.move", json!({"pages": [1, 3]})));
         let mut h = kit::harness(app);
-        kit::type_into(&mut h, "Before", 0, "0");
+        kit::type_into(&mut h, "Pages *", 0, "2, 4");
+        kit::type_into(&mut h, "Before", 0, "1");
         kit::click(&mut h, &[Role::Button], "OK", 0);
         assert!(h.state().ui.dialog.is_none());
         let doc = &h.state().session.active().unwrap().doc;
@@ -227,5 +250,62 @@ mod tests {
         let doc = &h.state().session.active().unwrap().doc;
         let ids: Vec<_> = (0..4).map(|i| doc.page(i).unwrap().id).collect();
         assert_eq!(ids, orig);
+    }
+
+    /// #348: Move Pages… counts pages from 1 as the Pages panel does. In a 19-page document "19" is the last page, not an
+    /// error, and "1" is the first place. A position that is no page of the document is refused by name and moves nothing.
+    #[test]
+    fn move_pages_form_counts_pages_from_one() {
+        let order =
+            |h: &egui_kittest::Harness<'_, DesignApp>| -> Vec<_> { h.state().session.active().unwrap().doc.pages().map(|(_, _, p)| p.id).collect() };
+        let mut app = kit::app(19, true);
+        kit::open(&mut app, "layout.pages.move");
+        let mut h = kit::harness(app);
+        let hints: Vec<_> = h.query_all_by_role(Role::TextInput).filter_map(|n| n.accesskit_node().placeholder().map(str::to_owned)).collect();
+        assert_eq!(hints, ["1–19", "1–19"]);
+        let before = order(&h);
+        for (from, to, field, page) in [("0", "1", "From", "0"), ("20", "1", "From", "20"), ("19", "20", "To", "20"), ("last", "1", "From", "last")] {
+            kit::type_into(&mut h, "From *", 0, from);
+            kit::type_into(&mut h, "To *", 0, to);
+            kit::click(&mut h, &[Role::Button], "OK", 0);
+            let status = kit::draft(&h).s("status");
+            assert!(status.starts_with(field) && status.contains(page), "{from} to {to}: {status}");
+            assert_eq!((order(&h), kit::undo_steps(&h)), (before.clone(), 0), "{from} to {to}: nothing moved");
+        }
+        kit::type_into(&mut h, "From *", 0, "19");
+        kit::type_into(&mut h, "To *", 0, "1");
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+        let mut moved = before;
+        moved.rotate_right(1);
+        assert_eq!(order(&h), moved);
+        assert_eq!(kit::journal(&h, "layout.pages.move").last().unwrap().1, json!({"from": 18, "to": 0}), "the command still counts from 0");
+    }
+
+    /// In the group form the hint of To is the last place where the whole group fits, as OK checks.
+    #[test]
+    fn move_pages_group_form_hints_the_last_place_of_to() {
+        let mut app = kit::app(5, false);
+        app.ui.dialog = Some(Dialog::new("cmd:layout.pages.move", json!({"pages": "1-2"})));
+        let h = kit::harness(app);
+        let hints: Vec<_> = h.query_all_by_role(Role::TextInput).filter_map(|n| n.accesskit_node().placeholder().map(str::to_owned)).collect();
+        assert_eq!(hints.iter().filter(|s| *s == "1–4").count(), 1, "{hints:?}");
+        assert!(hints.iter().all(|s| s == "1–4" || s == "1–5"), "{hints:?}");
+    }
+
+    /// The places of a group count from 1 too: after the last page, and "to" up to the place where its last page still fits.
+    #[test]
+    fn move_pages_group_form_counts_places_from_one() {
+        let run = |field: &str, place: &str| {
+            let mut app = kit::app(5, false);
+            app.ui.dialog = Some(Dialog::new("cmd:layout.pages.move", json!({"pages": "1-2", field: place})));
+            let r = super::super::confirm(&mut app);
+            r.map(|_| app.session.journal.last().unwrap().1.clone())
+        };
+        assert_eq!(run("after", "5"), Ok(json!({"pages": [0, 1], "after": 4})));
+        assert_eq!(run("before", "5"), Ok(json!({"pages": [0, 1], "before": 4})));
+        assert_eq!(run("to", "4"), Ok(json!({"pages": [0, 1], "to": 3})));
+        assert_eq!(run("to", "5"), Err("`to` must be 1..=4, not 5".to_owned()));
+        assert!(run("after", "0").is_err() && run("before", "6").is_err());
     }
 }

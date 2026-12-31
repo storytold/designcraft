@@ -1683,7 +1683,7 @@ mod framework_path {
         click(&mut h, "Move Pages…");
         let d = h.state().ui.dialog.as_ref().expect("single Move Pages dialog");
         assert_eq!(d.id, "cmd:layout.pages.move");
-        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(2)), Some(&json!(2)), None));
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(3)), Some(&json!(3)), None));
         h.state_mut().ui.dialog = None;
         steps(&mut h, 2);
 
@@ -1692,8 +1692,8 @@ mod framework_path {
         click(&mut h, "Move Pages…");
         let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
         assert_eq!(d.id, "cmd:layout.pages.move");
-        assert_eq!((d.fields.get("pages"), d.fields.get("from")), (Some(&json!([1, 3])), None));
-        d.fields.insert("before".into(), json!("0"));
+        assert_eq!((d.fields.get("pages"), d.fields.get("from")), (Some(&json!("2, 4")), None));
+        d.fields.insert("before".into(), json!("1"));
         crate::dialogs::confirm(h.state_mut()).unwrap();
         steps(&mut h, 3);
         assert_eq!(ids(&h), [orig[1], orig[3], orig[0], orig[2]]);
@@ -1708,7 +1708,7 @@ mod framework_path {
         click_at(&mut h, empty_below, PointerButton::Secondary);
         click(&mut h, "Move Pages…");
         let d = h.state().ui.dialog.as_ref().expect("single selected Move Pages dialog from empty menu");
-        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(3)), Some(&json!(3)), None));
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(4)), Some(&json!(4)), None));
         h.state_mut().ui.dialog = None;
         steps(&mut h, 2);
 
@@ -1718,7 +1718,7 @@ mod framework_path {
         click_at(&mut h, empty_below, PointerButton::Secondary);
         click(&mut h, "Move Pages…");
         let d = h.state().ui.dialog.as_ref().expect("fallback cur Move Pages dialog from empty menu");
-        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(0)), Some(&json!(0)), None));
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(1)), Some(&json!(1)), None));
     }
 
     /// Move Pages to Document… opens on the page and the other open document, and OK moves the page there.
@@ -1762,7 +1762,7 @@ mod framework_path {
         right_click(&mut h, "Page 2");
         click(&mut h, "Move Pages…");
         let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
-        d.fields.insert("before".into(), json!("0"));
+        d.fields.insert("before".into(), json!("1"));
 
         h.state_mut().run("file.new", json!({"pages": 4, "facingPages": false})).unwrap();
         assert_eq!(h.state().session.documents().len(), 2);
@@ -1779,7 +1779,7 @@ mod framework_path {
         right_click(&mut h, "Page 2");
         click(&mut h, "Move Pages…");
         let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
-        d.fields.insert("before".into(), json!("0"));
+        d.fields.insert("before".into(), json!("1"));
 
         h.state_mut().run("layout.pages.move", json!({"from": 0, "to": 3})).unwrap();
         let before = doc_snaps(&h);

@@ -828,6 +828,38 @@ mod automation_contract_tests {
     use super::*;
 
     #[test]
+    fn move_pages_control_accepts_one_based_arrays_and_ranges() {
+        for pages in [json!([2, 4]), json!("2, 4")] {
+            let (app, response) = confirm_move_pages(pages);
+            assert_eq!(response["ok"], true, "{response}");
+            assert!(app.ui.dialog.is_none());
+            assert_eq!(app.session.journal.last().unwrap().1, json!({"pages": [1, 3], "before": 0}));
+        }
+    }
+
+    #[test]
+    fn move_pages_control_refuses_missing_or_invalid_pages() {
+        for pages in [json!(null), json!([]), json!([0]), json!([5]), json!([2, null]), json!([2, "4"])] {
+            let (app, response) = confirm_move_pages(pages.clone());
+            assert_eq!(response["ok"], false, "{pages}: {response}");
+            assert!(app.ui.dialog.is_some());
+            assert!(app.session.doc().unwrap().history.undo.is_empty());
+        }
+    }
+
+    fn confirm_move_pages(pages: Value) -> (DesignApp, Value) {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", &json!({"pages": 4, "facingPages": false})).unwrap();
+        let ctx = crate::test_window::context();
+        let open = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "cmd:layout.pages.move", "fields": {"before": 1}}));
+        assert_eq!(open["ok"], true, "{open}");
+        let set = call(&mut app, &ctx, "ui.dialog.set", json!({"field": "pages", "value": pages}));
+        assert_eq!(set["ok"], true, "{set}");
+        let response = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        (app, response)
+    }
+
+    #[test]
     fn replacing_a_style_preview_dialog_restores_the_document_and_undo_recording() {
         let mut app = app();
         let ctx = crate::test_window::context();
