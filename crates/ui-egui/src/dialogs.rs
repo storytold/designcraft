@@ -5699,6 +5699,20 @@ fn confirm_footnote_options(app: &mut DesignApp, d: Dialog) -> Result<Value, Str
     app.run("footnote.options", p)
 }
 
+fn confirm_path_options(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
+    // Seeded here too: an automation caller can confirm before the first draw.
+    seed_path_options(app, &mut d);
+    let r = check_parent_dialog_document(app, &d, "Type on a Path Options")
+        .and_then(|()| path_options_params(&d))
+        .and_then(|p| app.run("type.pathOptions", p));
+    if let Err(e) = &r {
+        d.fields.insert("status".into(), json!(e));
+        d.announce_status = true;
+        app.ui.dialog = Some(d);
+    }
+    r
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -5790,18 +5804,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        PATH_OPTIONS => {
-            // Seeded here too: an automation caller can confirm before the first draw.
-            let mut d = d;
-            seed_path_options(app, &mut d);
-            let r = path_options_params(&d).and_then(|p| app.run("type.pathOptions", p));
-            if let Err(e) = &r {
-                d.fields.insert("status".into(), json!(e));
-                d.announce_status = true;
-                app.ui.dialog = Some(d);
-            }
-            r
-        }
+        PATH_OPTIONS => confirm_path_options(app, d),
         STEP_AND_REPEAT => {
             // The preview goes from its document; the copies are made once, as one undo step. The
             // dialog keeps that document, so a refused value does not move the preview elsewhere.
@@ -7305,6 +7308,8 @@ fn seed_path_options(app: &DesignApp, d: &mut Dialog) {
         return;
     }
     let Some(st) = app.session.active() else { return };
+    // Item ids repeat between documents, so OK stays with this one.
+    d.document.get_or_insert((st.uid, st.identity_epoch));
     let selected = || st.selection.items.first().copied().or_else(|| st.selection.text.and_then(|t| st.doc.story(t.story)?.frames.first().copied()));
     let id = d.s("id").trim().parse().ok().map(designcraft_doc::ItemId).or_else(selected);
     let path = id.and_then(|id| st.doc.item(id)).and_then(|it| it.text_frame()).and_then(|tf| tf.options.path.clone());

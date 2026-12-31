@@ -557,6 +557,19 @@ fn type_on_a_path_options_applies_the_values_it_is_opened_with() {
     }
 }
 
+/// Another document's item can have the same id: with one active, OK changes nothing and the dialog says why.
+#[test]
+fn type_on_a_path_options_stays_with_its_document() {
+    let mut app = kit::app(1, false);
+    let id = app.run("line.create", json!({"a": [100, 300], "b": [500, 300]})).unwrap()["id"].as_u64().unwrap();
+    app.run("type.onPath", json!({"id": id, "text": "Sixteen letters!"})).unwrap();
+    app.ui.dialog = Some(Dialog::new(PATH_OPTIONS, json!({"id": id, "start": 20})));
+    let mut h = kit::harness(app);
+    h.state_mut().run("file.new", json!({})).unwrap();
+    assert!(confirm(h.state_mut()).unwrap_err().contains("no longer active"));
+    assert!(kit::draft(&h).s("status").contains("no longer active"), "the dialog stays open");
+}
+
 /// OK changes the item the form was filled from, whatever is selected by then. A distance the dialog is opened with counts
 /// also when it reads like the item's rounded one, and Flip given as text shows in its check box.
 #[test]
