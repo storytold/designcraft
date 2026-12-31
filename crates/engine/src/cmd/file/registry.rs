@@ -52,7 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, allowLoss?} — a `.idml` path is written as IDML (images embedded; refused when IDML can't keep some of the document, see file.idmlLosses, unless allowLoss); any other path without the .designcraft extension gets it → {path: the file written, bytes, warnings}; own-file writes refuse with onDiskChanged if disk contents changed, or diskVersionUnavailable when verification is unavailable. Save As to a different path keeps the edits", has_doc, file_save),
         cmd!(noundo "file.saveACopy", "Save a Copy…", ["File"], None, "{path, embedLinks?: copy every linked file in (fails when one is missing or changed), allowLoss?} — writes the document without changing which file it is or its unsaved state; a `.idml` path is written as IDML (refused when IDML can't keep some of the document, unless allowLoss), any other without the .designcraft extension gets it → {path: the file written, bytes, warnings}; own-file writes refuse with onDiskChanged if disk contents changed, or diskVersionUnavailable when verification is unavailable. Save As to a different path keeps the edits", has_doc, file_save_a_copy),
         cmd!(query "file.idmlLosses", "IDML Losses", [], None,
-        "{} → {editorialNotes, endnotes, hyphenationExceptions, brokenCellLinks, colorProfiles: bool, outputSettings, inkSettings, removedWords, composeUsing: bool}: what saving the document as IDML would lose (editorial notes, hyphenation exceptions, the document's colour profiles and intents, the print and density settings of inks without a spot swatch, and the document's removed words aren't written; endnotes become plain text in the endnote frame; brokenCellLinks counts the table cells whose broken style link isn't written, so they follow their table style again; output settings stored with the document aren't written, outputSettings counting the kinds stored; `composeUsing` is true when Compose Using isn't both lists, which IDML doesn't keep). A `.idml` save refuses while any count is non-zero or a flag is true, unless allowLoss",
+        "{} → {editorialNotes, endnotes, hyphenationExceptions, brokenCellLinks, colorProfiles: bool, outputSettings, inkSettings, removedWords, composeUsing: bool, presets, trapAssignments}: what saving the document as IDML would lose (editorial notes, hyphenation exceptions, the document's colour profiles and intents, the print and density settings of inks without a spot swatch, the document's removed words, the presets embedded in it and its pages' trap preset assignments aren't written; endnotes become plain text in the endnote frame; brokenCellLinks counts the table cells whose broken style link isn't written, so they follow their table style again; output settings stored with the document aren't written, outputSettings counting the kinds stored; `composeUsing` is true when Compose Using isn't both lists, which IDML doesn't keep). A `.idml` save refuses while any count is non-zero or a flag is true, unless allowLoss",
         has_doc, |s, _| {
             let lost = designcraft_idml::unwritten(&s.doc()?.doc);
             Ok(json!({
@@ -65,6 +65,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 "inkSettings": lost.ink_settings,
                 "removedWords": lost.removed_words,
                 "composeUsing": lost.compose_using,
+                "presets": lost.presets,
+                "trapAssignments": lost.trap_assignments,
             }))
         }),
         cmd!(noundo "file.revert", "Revert", ["File"], None, "{} — back to the last saved version (not undoable)", can_revert, file_revert),
@@ -101,6 +103,9 @@ pub fn specs() -> Vec<CommandSpec> {
             let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
             let proxied = crate::cmd::native_links::with_proxies(doc, || false);
             let doc = proxied.as_ref().unwrap_or(doc);
+            let mut stamped = doc.clone();
+            st.preflight.stamp(&mut stamped);
+            let doc = &stamped;
             let bytes = to_bytes(doc)?;
             let warnings = crate::cmd::native_links::web_save_warnings(doc);
             Ok(json!({"base64": base64_encode(&bytes), "bytes": bytes.len(), "warnings": warnings}))

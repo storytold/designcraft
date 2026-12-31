@@ -1485,12 +1485,15 @@ impl DockPanels<String> for PanelContent<'_> {
     }
 
     /// The panels' own rows in their menu, ahead of the dock's: the Special Characters panel's List and Grid, and the
-    /// Paragraph panel's menu. The Paragraph rows are those read at the start of the frame, whose states the board has;
-    /// when the last pass did not ask for them, they are read here, and the next frame puts their states on the board.
+    /// Separations Preview, Preflight, Paragraph and Trap Presets panels' menus. The Paragraph rows are those read at the start of
+    /// the frame, whose states the board has; when the last pass did not ask for them, they are read here, and the next
+    /// frame puts their states on the board. The Trap Presets rows are always the same ones; only their states change.
     fn panel_rows(&mut self, panel: &String) -> Vec<craft_ui_widgets::menu::PanelRow> {
-        use crate::panels::properties::paragraph_menu;
+        use crate::panels::{properties::paragraph_menu, trap_presets};
         match panel.as_str() {
+            "separations" => crate::panels::separations::menu_rows(self.app),
             "specialCharacters" => crate::panels::special_characters::menu_rows(),
+            "preflight" => crate::panels::preflight::menu_rows(),
             "paragraph" => {
                 self.app.ui.paragraph_menu_asked = true;
                 let menu = match &self.app.ui.paragraph_menu {
@@ -1502,6 +1505,13 @@ impl DockPanels<String> for PanelContent<'_> {
                     }
                 };
                 paragraph_menu::panel_menu_rows(&menu)
+            }
+            trap_presets::PANEL => {
+                self.app.ui.trap_presets_menu_asked = true;
+                let menu = trap_presets::menu(self.app);
+                let rows = trap_presets::menu_rows(&menu);
+                self.app.ui.trap_presets_menu.get_or_insert(menu);
+                rows
             }
             _ => Vec::new(),
         }

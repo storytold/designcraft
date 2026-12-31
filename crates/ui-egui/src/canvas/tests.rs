@@ -1,3 +1,4 @@
+use designcraft_doc::{MAX_BASELINES, baseline_grid_lines};
 use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 

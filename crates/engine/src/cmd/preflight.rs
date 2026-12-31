@@ -3,25 +3,57 @@
 //! text frames, white or [Paper] set to overprint, hyphenation asked for in a language with no
 //! patterns, ruby and kenten that some exports leave out; and, when asked for, total ink over a limit.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+use std::path::Path;
+
 use designcraft_compose::{Cache, ComposedStory};
-use designcraft_doc::{Content, Document, Intent, Item, SpreadRef};
+use designcraft_doc::{ChangeMark, CharFormat, CharProps, Content, Document, Graphic, Intent, Item, ItemId, ParaFormat, ParaProps, SpreadRef, Story};
 use designcraft_fonts::FaceRef;
 use designcraft_geom::Affine;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, LinkListChecks, bad, cmd, has_doc};
+use super::{CommandSpec, LinkListChecks, always, bad, cmd, has_doc};
+use crate::preflight_profile::{PreflightProfile, Rule, Severity, UNPLACED_STORY};
 use crate::{Result, Session};
 
+use objects::Object;
+use overset::{Overset, Shown};
+
+mod drawn;
+mod gate;
 mod hyphenation;
+pub mod info;
 mod ink_limit;
+mod objects;
+mod overset;
+pub mod pages;
+mod registration;
+pub mod report;
+mod rules;
+mod save_report;
+mod scope;
+mod state;
 mod white_overprint;
 
-#[derive(Clone, Debug, Serialize)]
+pub use gate::Gate;
+pub(crate) use gate::gate;
+pub use objects::holders;
+pub use scope::{Layers, Scope};
+pub use state::{DEFAULT_ROW_LIMIT, DocPreflight, OnOpen, PreflightPrefs, ROW_LIMITS, Resolved, embedded, readable, resolved, working_name};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use state::{Kept, Profiles, in_window, profile_json, scope_params};
+pub(crate) use state::{embed_working, moved, row_limit_param};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
     /// `error` or `warning`.
     pub severity: &'static str,
+    /// The category and id of the profile rule that reports it (`preflight.rules`).
+    pub category: &'static str,
+    pub rule: &'static str,
     pub kind: &'static str,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -30,9 +62,90 @@ pub struct Issue {
     pub page: Option<usize>,
 }
 
+impl Issue {
+    /// An issue of `rule`, of one of its kinds, with the rule's default severity: the profile of
+    /// the check sets the severity when the check ends.
+    pub(crate) fn new(rule: Rule, kind: &'static str, message: String, item: Option<ItemId>, page: Option<usize>) -> Self {
+        let def = rule.def();
+        let severity = severity_of(kind, def.severity);
+        Issue { severity, category: def.category.id(), rule: def.id, kind, message, item: item.map(|i| i.0), page }
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error.id()
+    }
+}
+
+/// The severity of an issue of `kind` whose rule has severity `rule`.
+fn severity_of(kind: &str, rule: Severity) -> &'static str {
+    if kind == UNPLACED_STORY { Severity::Warning.id() } else { rule.id() }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(query "preflight.run", "Preflight Document", ["Window", "Output", "Preflight"], None,
-        "{minPpi?: 150, inkLimit?: percent (total ink; each spread is separated at 72 dpi as ink.separations does)} → issues [{severity, kind, message, item?, page?}]", has_doc, run)]
+    let mut v = vec![
+        cmd!(query "preflight.run", "Preflight Document", ["Window", "Output", "Preflight"], None,
+        "{profile?: name (default: the document's), layers?: all|visible|visibleAndPrintable, includeNonPrinting?: bool, pasteboard?: bool (default: the Preflight Options), pages?: \"1-8, 3\" (list only the issues of objects that touch these pages, and those that belong to no page; the whole document is checked. `errors` and `warnings` count the ones listed), pageNumbering?: absolute|section (how `pages` names pages, as in file.exportPdf), rowLimit?: whole number (list at most this many issues of each kind; the counts stay), minPpi?: number (reports images below it, whatever the profile says), inkLimit?: percent (reports total ink over it, whatever the profile says; each spread is separated at 72 dpi as ink.separations does)} → {errors, warnings, profile: {name, source: builtIn|user|document, missing? (the name chosen for the document, when no profile has it), unreadable? (the document's own profile, when this version can't read it)}, outOfRange? (with `pages`: how many issues are on other pages), capped?: [{kind, total, shown}] (with `rowLimit`: the kinds with issues left out), issues: [{severity, category, rule, kind, message, item?, page?}]}. `minPpi` and `inkLimit` apply as given, also beyond the range a profile takes. An object on a parent page is reported once, without a page; one anchored in text is on the page of the frame that shows it. It runs whether or not live preflight is on", has_doc, run),
+        cmd!(query "preflight.info", "Preflight Info", [], None,
+            "{kind?: an issue's kind} → {kind, label, why, fix: [string], fromStyle: bool}, or the list of them for every kind without `kind`: what the issue means, why it is reported and how to fix it. `fromStyle`: its cause is usually a style or swatch, and `fix` ends with where to change it (the book's style source too, for a document of the open book)",
+            always, info_query),
+    ];
+    v.push(save_report::spec());
+    v.extend(state::specs());
+    v
+}
+
+/// The errors and the warnings among `issues`.
+pub fn counts(issues: &[Issue]) -> (usize, usize) {
+    let errors = issues.iter().filter(|i| i.is_error()).count();
+    (errors, issues.len() - errors)
+}
+
+/// "1 error, 2 warnings", as results and reports word the counts.
+pub(crate) fn counts_text(errors: usize, warnings: usize) -> String {
+    format!("{}, {}", counted(errors, "error"), counted(warnings, "warning"))
+}
+
+/// "1 error", "2 errors": `n` of `noun`, given in the singular.
+pub(crate) fn counted(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Where the issues of a document are, as a list of issues says it.
+pub struct Places<'a> {
+    doc: &'a Document,
+    /// The spread of each object, looked up once for all issues; empty when every issue has a page.
+    spreads: HashMap<ItemId, SpreadRef>,
+}
+
+impl<'a> Places<'a> {
+    pub fn new(doc: &'a Document, issues: &[Issue]) -> Self {
+        let mut spreads = HashMap::new();
+        if issues.iter().any(|i| i.page.is_none() && i.item.is_some()) {
+            for at in doc.spread_refs() {
+                for item in doc.spread(at).into_iter().flat_map(|s| &s.items) {
+                    item.walk(&mut |it| {
+                        spreads.entry(it.id).or_insert(at);
+                    });
+                }
+            }
+        }
+        Places { doc, spreads }
+    }
+
+    /// The page of `issue` (`page_name` names pages), or the parent page of an object there ("parent A-Parent").
+    /// `None` for an issue that has no place.
+    pub fn name(&self, issue: &Issue, page_name: impl Fn(usize) -> String) -> Option<String> {
+        if let Some(page) = issue.page {
+            return Some(page_name(page));
+        }
+        let SpreadRef::Parent(at) = *self.spreads.get(&ItemId(issue.item?))? else { return None };
+        self.doc.parents.get(at)?.parent.as_ref().map(|p| format!("parent {}", p.label()))
+    }
+}
+
+/// Whether the active document belongs to the open book.
+pub fn in_open_book(s: &Session) -> bool {
+    super::book::lists_active(s)
 }
 
 fn page_of(d: &Document, sr: SpreadRef, it: &Item, parent: Affine) -> Option<usize> {
@@ -67,12 +180,7 @@ const MISSING_GLYPHS_LISTED: usize = 20;
 
 /// Inspect rendered characters, including zero-length glyphs generated by a source marker.
 /// Nested notes and cells report the owning page frame, not their synthetic frame zero.
-fn missing_glyphs(
-    cs: &ComposedStory,
-    owner: Option<designcraft_doc::ItemId>,
-    depth: usize,
-    out: &mut Vec<(FaceRef, Vec<char>, designcraft_doc::ItemId)>,
-) {
+fn missing_glyphs(cs: &ComposedStory, owner: Option<ItemId>, depth: usize, out: &mut Vec<(FaceRef, Vec<char>, ItemId)>) {
     if depth > 16 {
         return;
     }
@@ -110,7 +218,7 @@ fn listed_chars(chars: &[char]) -> String {
 /// The document pages that draw `item`, an item on a parent page or in a group there: the pages
 /// based on its parent page that show parent items and don't override it. `None` for an item that
 /// is not on a parent page.
-fn parent_item_pages(d: &Document, item: designcraft_doc::ItemId) -> Option<Vec<usize>> {
+fn parent_item_pages(d: &Document, item: ItemId) -> Option<Vec<usize>> {
     let parent = parent_page_of(d, item)?;
     let drawn = |page: &usize| {
         d.page_loc(*page).is_some_and(|(si, pi)| {
@@ -136,9 +244,9 @@ pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<Strin
 
 /// [`missing_glyph_warnings`] for a document that need not be open.
 pub(crate) fn missing_glyph_warnings_in(d: &Document, cache: &Cache, pages: Option<&[usize]>) -> Vec<String> {
-    type Found = Vec<(FaceRef, Vec<char>, designcraft_doc::ItemId, Vec<usize>)>;
+    type Found = Vec<(FaceRef, Vec<char>, ItemId, Vec<usize>)>;
     // One report per frame, font and characters, with every page it is on.
-    fn add(found: &mut Found, face: FaceRef, chars: Vec<char>, item: designcraft_doc::ItemId, on: &[usize]) {
+    fn add(found: &mut Found, face: FaceRef, chars: Vec<char>, item: ItemId, on: &[usize]) {
         if on.is_empty() {
             return;
         }
@@ -205,10 +313,10 @@ pub(crate) fn missing_glyph_warnings_in(d: &Document, cache: &Cache, pages: Opti
 
 /// Locate an embedded frame at the outer page frame that actually renders it: the frame, the page
 /// its centre is on, and every page it reaches (see [`pages_of`]).
-type Located = (designcraft_doc::ItemId, Option<usize>, Vec<usize>);
+type Located = (ItemId, Option<usize>, Vec<usize>);
 
-fn overset_location(d: &Document, cache: &Cache, target: designcraft_doc::ItemId) -> Option<Located> {
-    let at = |id: designcraft_doc::ItemId, loc: &designcraft_doc::ItemLoc| {
+fn overset_location(d: &Document, cache: &Cache, target: ItemId) -> Option<Located> {
+    let at = |id: ItemId, loc: &designcraft_doc::ItemLoc| {
         let it = d.item(id);
         let xf = d.parent_xf(loc);
         (id, it.and_then(|it| page_of(d, loc.spread, it, xf)), it.map(|it| pages_of(d, loc.spread, it, xf)).unwrap_or_default())
@@ -216,7 +324,7 @@ fn overset_location(d: &Document, cache: &Cache, target: designcraft_doc::ItemId
     if let Some(loc) = d.find(target) {
         return Some(at(target, &loc));
     }
-    fn contains(root: &designcraft_compose::FrameText, target: designcraft_doc::ItemId) -> bool {
+    fn contains(root: &designcraft_compose::FrameText, target: ItemId) -> bool {
         let mut frames = vec![root];
         while let Some(frame) = frames.pop() {
             for object in &frame.objects {
@@ -249,6 +357,11 @@ fn overset_location(d: &Document, cache: &Cache, target: designcraft_doc::ItemId
     None
 }
 
+/// The page of `item`: for one in text, that of the frame that shows it.
+fn shown_page(d: &Document, cache: &Cache, item: ItemId) -> Option<usize> {
+    overset_location(d, cache, item)?.1
+}
+
 /// Text that is in the document but not in a page-based export (PDF, PowerPoint): the overset
 /// part of a story, and a story with no frame at all. The export used to write the file and
 /// report nothing, so whole sentences left an imported document without a hint anywhere (#1465).
@@ -273,7 +386,7 @@ fn page_list(pages: &[usize]) -> String {
 }
 
 /// The parent spread and the page of it a frame sits on, or `None` for a frame on a document page.
-fn parent_page_of(d: &Document, target: designcraft_doc::ItemId) -> Option<(usize, usize)> {
+fn parent_page_of(d: &Document, target: ItemId) -> Option<(usize, usize)> {
     let loc = d.find(target)?;
     let SpreadRef::Parent(pi) = loc.spread else { return None };
     let bounds = d.parent_xf(&loc).transform_rect_bbox(d.item(target)?.bounds());
@@ -285,11 +398,6 @@ fn pages_showing(d: &Document, (pi, pp): (usize, usize)) -> Vec<usize> {
     (0..d.page_count())
         .filter(|p| d.page_loc(*p).is_some_and(|(si, pgi)| d.shown_parent_pages(SpreadRef::Doc(si), pgi).contains(&(pi, pp))))
         .collect()
-}
-
-/// Characters of `story` that `cs` had no room for.
-fn overset_chars(story: &designcraft_doc::Story, cs: &ComposedStory) -> usize {
-    story.text.get(cs.overset_at.unwrap_or(0)..).unwrap_or("").chars().count()
 }
 
 pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
@@ -306,34 +414,21 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
         // overset on another, and a parent page no exported page uses puts nothing in the file
         // to be missing. Composing it once with no page reported neither (noted in review).
         if let Some(parent) = last.and_then(|f| parent_page_of(d, f)) {
-            let mut by_count: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+            let mut by_loss: BTreeMap<Overset, Vec<usize>> = BTreeMap::new();
             for page in pages_showing(d, parent) {
                 if pages.is_some_and(|sel| !sel.contains(&page)) {
                     continue;
                 }
-                let cs = cache.get(d, story.id, Some(page));
-                let n = overset_chars(story, &cs);
-                if cs.is_overset() && n > 0 {
-                    by_count.entry(n).or_default().push(page);
+                if let Some(lost) = Overset::of(d, story, &cache.get(d, story.id, Some(page))).filter(Overset::loses_text) {
+                    by_loss.entry(lost).or_default().push(page);
                 }
             }
-            let item = last.map_or(0, |f| f.0);
-            out.extend(
-                by_count.into_iter().map(|(n, ps)| {
-                    format!("{}: {n} character(s) of the story in frame {item} do not fit it and are not in the export", page_list(&ps))
-                }),
-            );
+            out.extend(by_loss.into_iter().map(|(lost, ps)| lost.warning(Some(&page_list(&ps)), last)));
             continue;
         }
-        let cs = cache.get(d, story.id, None);
-        if !cs.is_overset() {
-            continue;
-        }
-        let n = overset_chars(story, &cs);
-        if n == 0 {
-            continue;
-        }
+        let Some(lost) = Overset::of(d, story, &cache.get(d, story.id, None)).filter(Overset::loses_text) else { continue };
         if story.frames.is_empty() {
+            let n = story.text.chars().count();
             out.push(format!("a story with no text frame: {n} character(s) of it are not in the export"));
             continue;
         }
@@ -360,47 +455,505 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
             }
         };
         let item = location.as_ref().map(|(item, _, _)| *item).or(last);
-        out.push(match (page, item) {
-            (Some(page), Some(item)) => {
-                format!("page {}: {n} character(s) of the story in frame {} do not fit it and are not in the export", page + 1, item.0)
-            }
-            (None, Some(item)) => format!("the story in frame {}: {n} character(s) do not fit and are not in the export", item.0),
-            _ => format!("{n} character(s) of a story do not fit their frame and are not in the export"),
-        });
+        out.push(lost.warning(page.map(|p| format!("page {}", p + 1)).as_deref(), item));
     }
     out
 }
 
-/// The active document's issues. Linked files are looked at as `links.list` looks at them, with
-/// what it remembers of them.
-pub fn check(s: &mut Session, min_ppi: f64) -> Vec<Issue> {
+/// The active document's issues under `profile` in `scope`. Linked files are looked at as
+/// `links.list` looks at them, with what it remembers of them.
+fn check(s: &mut Session, profile: &PreflightProfile, scope: Scope) -> Vec<Issue> {
     let mut links = std::mem::take(&mut s.link_checks);
     let issues = match s.active() {
-        Some(st) => check_document(&st.doc, &s.cache, st.path.as_deref().map(std::path::Path::new), min_ppi, &mut links),
+        Some(st) => check_document_with(&st.doc, &s.cache, st.path.as_deref().map(Path::new), profile, scope, &mut links),
         None => vec![],
     };
     s.link_checks = links;
     issues
 }
 
-/// [`check`] of document `d` saved at `document` (relative links resolve against it), with the
-/// compositions in `cache`. It needs no session, so it can run on another thread. `links` is what
-/// the caller remembers of linked files between checks: a file is read only when its size is the
-/// recorded one and its time is new.
+/// The active document's issues under its profile and the scope of the Preflight Options, the rules
+/// that run only in an explicit check included.
+pub fn check_active(s: &mut Session) -> Result<Vec<Issue>> {
+    s.doc()?;
+    let profile = resolved(s).profile;
+    let scope = s.prefs.preflight.scope();
+    full_check(s, &profile, scope)
+}
+
+/// [`check`], with the rules that run only in an explicit check (`RuleDef::live`) when `profile`
+/// has them on.
+fn full_check(s: &mut Session, profile: &PreflightProfile, scope: Scope) -> Result<Vec<Issue>> {
+    let mut issues = check(s, profile, scope);
+    let st = s.doc()?;
+    issues.extend(explicit_rules(&st.doc, &s.cache, profile)?);
+    Ok(issues)
+}
+
+/// [`check_document_with`], with the rules that run only in an explicit check too.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn full_check_with(
+    d: &Document,
+    cache: &Cache,
+    document: Option<&Path>,
+    profile: &PreflightProfile,
+    scope: Scope,
+    links: &mut LinkListChecks,
+) -> Result<Vec<Issue>> {
+    let mut issues = check_document_with(d, cache, document, profile, scope, links);
+    issues.extend(explicit_rules(d, cache, profile)?);
+    Ok(issues)
+}
+
+/// The issues of the rules that run only in an explicit check, those that `profile` has on.
+fn explicit_rules(d: &Document, cache: &Cache, profile: &PreflightProfile) -> Result<Vec<Issue>> {
+    if !profile.on(Rule::InkLimit) {
+        return Ok(Vec::new());
+    }
+    let mut over = ink_limit::check(d, cache, profile.number(Rule::InkLimit, "percent") as f32)?;
+    settle(profile, &mut over);
+    Ok(over)
+}
+
+/// The issues of document `d`, saved at `document` (relative links resolve against it), under
+/// `profile`, for the objects in `scope`. A rule that is off is not worked out. Rules that run
+/// only in an explicit check (`RuleDef::live`) are left to `preflight.run`.
+///
+/// It uses the compositions in `cache` and no session, so it can run on another thread. `links` is
+/// what the caller remembers of linked files between checks: a file is read only when its size is
+/// the recorded one and its time is new.
+pub fn check_document_with(
+    d: &Document,
+    cache: &Cache,
+    document: Option<&Path>,
+    profile: &PreflightProfile,
+    scope: Scope,
+    links: &mut LinkListChecks,
+) -> Vec<Issue> {
+    let mut out = Vec::new();
+    let mut text = TextFound::default();
+    composed_stories(d, cache, profile, &mut text, &mut out);
+    let shown = Shown::new(d, cache);
+    if [Rule::Typography, Rule::Hyphenation, Rule::WhiteOverprint, Rule::MissingFonts].into_iter().any(|r| profile.on(r)) {
+        story_text(d, cache, &shown, (profile, scope), &mut text);
+    }
+    if profile.on(Rule::Typography) {
+        out.extend(ruby_kenten_issue(text.has_ruby, text.has_kenten));
+    }
+    if profile.on(Rule::MissingFonts) {
+        missing_fonts(d, std::mem::take(&mut text.fonts), &mut out);
+    }
+    for message in std::mem::take(&mut text.unsupported_typography) {
+        out.push(Issue::new(Rule::Typography, "unsupportedTypography", message, None, None));
+    }
+    let stays = |issues: &mut Vec<Issue>| {
+        scope::retain(d, cache, scope, issues);
+        pages::retain_shown_parent_items(d, cache, scope, issues);
+    };
+    hyphenation::report(d, cache, std::mem::take(&mut text.unhyphenated), &stays, &mut out);
+    if profile.on(Rule::WhiteOverprint) {
+        white_overprints(d, cache, text.white, &mut out);
+    }
+    for (face, chars, item) in text.missing_glyphs {
+        let message = format!("Missing glyphs in {} {}: {}", face.family, face.style, listed_chars(&chars));
+        let page = shown_page(d, cache, item);
+        out.push(Issue::new(Rule::MissingGlyphs, "missingGlyphs", message, Some(item), page));
+    }
+    page_items(d, cache, document, profile, links, &mut out);
+    if profile.on(Rule::RgbSwatches) && d.settings.intent == Intent::Print {
+        rgb_swatches(d, &mut out);
+    }
+    // The graphics of table cells are no items: one warning stands for them all.
+    if profile.on(Rule::LayerOverrides) && d.cell_graphics().into_iter().any(has_layer_changes) {
+        out.push(Issue::new(Rule::LayerOverrides, "unsupportedGraphicLayers", designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into(), None, None));
+    }
+    rules::check(d, cache, &shown, profile, &stays, &mut out);
+    if profile.on(Rule::Registration) {
+        registration::check(d, cache, profile, &mut out);
+    }
+    settle(profile, &mut out);
+    stays(&mut out);
+    out
+}
+
+/// Gives the issues the severities `profile` sets and drops those of rules that are off.
+fn settle(profile: &PreflightProfile, issues: &mut Vec<Issue>) {
+    issues.retain_mut(|i| {
+        let Some(rule) = Rule::from_ids(i.category, i.rule) else { return true };
+        i.severity = severity_of(i.kind, profile.severity(rule));
+        profile.on(rule)
+    });
+}
+
+/// What the walks over the document's text find.
+#[derive(Default)]
+struct TextFound {
+    missing_glyphs: Vec<(FaceRef, Vec<char>, ItemId)>,
+    unsupported_typography: BTreeSet<String>,
+    unhyphenated: hyphenation::Found,
+    /// Ruby and kenten set to overprint in white, by the frame that shows them (`None`: a note's,
+    /// a cell's or an unplaced story, which has no frame of its own).
+    white: BTreeMap<Option<ItemId>, Vec<&'static str>>,
+    /// Ruby and kenten in any text: the reflowable EPUB, HTML, RTF and text exports write neither, and PowerPoint may lose or alter them.
+    has_ruby: bool,
+    has_kenten: bool,
+    fonts: super::fonts::FontTally,
+}
+
+/// Overset text and missing glyphs, from the composed stories.
+fn composed_stories(d: &Document, cache: &Cache, profile: &PreflightProfile, found: &mut TextFound, out: &mut Vec<Issue>) {
+    let (overset, glyphs) = (profile.on(Rule::Overset), profile.on(Rule::MissingGlyphs));
+    if !overset && !glyphs {
+        return;
+    }
+    for story in d.stories.values() {
+        let cs = cache.get(d, story.id, None);
+        if glyphs {
+            missing_glyphs(&cs, None, 0, &mut found.missing_glyphs);
+        }
+        if let Some(lost) = Overset::of(d, story, &cs).filter(|_| overset) {
+            let last = story.frames.last().copied();
+            let location = last.and_then(|f| overset_location(d, cache, f));
+            let (kind, message) = if story.frames.is_empty() {
+                (UNPLACED_STORY, format!("Unplaced story {}: {} characters have no text frame", story.id, story.text.chars().count()))
+            } else {
+                ("overset", lost.message())
+            };
+            let item = location.as_ref().map(|(item, _, _)| *item).or(last);
+            out.push(Issue::new(Rule::Overset, kind, message, item, location.and_then(|(_, page, _)| page)));
+        }
+    }
+}
+
+/// Paragraph and character settings of the text that shows, nested note and cell text included:
+/// its fonts, typography that is not applied, ruby and kenten, languages without hyphenation and
+/// white overprint.
+fn story_text(d: &Document, cache: &Cache, shown: &Shown, (profile, scope): (&PreflightProfile, Scope), found: &mut TextFound) {
+    super::fonts::for_each_story(d, &mut |story| {
+        let Some(end) = shown.end(story) else { return };
+        let ranges = story.para_ranges();
+        let deleted = story.deleted_paras(&ranges);
+        let mut walk = StoryWalk {
+            d,
+            cache,
+            texts: shown,
+            profile,
+            story,
+            text: hyphenation::StoryText::new(d, story),
+            runs: story.runs().collect(),
+            end,
+            shown: None,
+            certain: scope == Scope::ALL && !story.frames.is_empty() && !shown.on_parent(story),
+        };
+        for (pi, pf) in story.paras.iter().enumerate() {
+            let Some(range) = ranges.get(pi) else { continue };
+            // Overset from its start on.
+            if range.start >= end && end < story.text.len() {
+                break;
+            }
+            if deleted.get(pi) != Some(&true) {
+                walk.paragraph(pf, range, found);
+            }
+        }
+    });
+}
+
+/// [`story_text`] in one story.
+struct StoryWalk<'a> {
+    d: &'a Document,
+    cache: &'a Cache,
+    texts: &'a Shown,
+    profile: &'a PreflightProfile,
+    story: &'a Story,
+    text: hyphenation::StoryText<'a>,
+    runs: Vec<(Range<usize>, &'a CharFormat)>,
+    /// Where the text that is looked at ends ([`Shown::end`]).
+    end: usize,
+    /// The byte ranges its frames show, asked for at the first finding that names a frame.
+    shown: Option<Vec<(ItemId, Range<usize>)>>,
+    /// No later step drops an issue about its frames.
+    certain: bool,
+}
+
+impl StoryWalk<'_> {
+    fn paragraph(&mut self, pf: &ParaFormat, range: &Range<usize>, found: &mut TextFound) {
+        let d = self.d;
+        let (para, base) = d.styles.resolve_para(pf);
+        let has_rtl = |at: Range<usize>| self.story.text.get(at).is_some_and(|text| text.chars().any(designcraft_fonts::is_rtl));
+        let typography = self.profile.on(Rule::Typography);
+        let rtl = typography && has_rtl(range.clone());
+        let hyphenate = self.profile.on(Rule::Hyphenation) && para.hyphenate;
+        let mut hyphenated = hyphenate.then(|| hyphenation::Paragraph::new(range, &para, &base));
+        // The runs this paragraph touches, found from the story's run list rather than by walking it again.
+        let first_run = self.runs.partition_point(|(run, _)| run.end <= range.start);
+        let last_run = first_run + self.runs.get(first_run..).unwrap_or_default().partition_point(|(run, _)| run.start < range.end);
+        // An empty paragraph shows, in the font of its mark.
+        let mut any_shown = range.is_empty();
+        if range.is_empty()
+            && let Some((run, f)) = self.runs.get(first_run)
+            && run.contains(&range.start)
+            && !d.hides_run(&base, f)
+        {
+            super::fonts::tally_run(d, &d.styles.resolve_char(&base, f), "", &mut found.fonts);
+        }
+        for k in first_run..last_run {
+            let Some((run, f)) = self.runs.get(k) else { break };
+            let at = run.start.max(range.start)..run.end.min(range.end).min(self.end);
+            let props = d.styles.resolve_char(&base, f);
+            if at.is_empty() || props.change == ChangeMark::Deleted || d.conditions_hide(&props.conditions) {
+                continue;
+            }
+            any_shown = true;
+            let text = self.story.text.get(at.clone()).unwrap_or_default();
+            super::fonts::tally_run(d, &props, text, &mut found.fonts);
+            found.has_ruby |= !props.ruby.is_empty();
+            found.has_kenten |= props.kenten;
+            if rtl && text.chars().any(designcraft_fonts::is_rtl) {
+                arabic_run_typography(&props, &mut found.unsupported_typography);
+            }
+            if let Some(p) = &mut hyphenated {
+                let (cache, texts, story, shown) = (self.cache, self.texts, self.story, &mut self.shown);
+                let mut frames = |at| {
+                    if story.frames.is_empty() {
+                        return texts.hosts(d, cache, story);
+                    }
+                    let shown = shown.get_or_insert_with(|| texts.frames(d, cache, story));
+                    white_overprint::frames_showing(story, shown, at)
+                };
+                p.check(&mut found.unhyphenated, self.certain, &self.text, &props, at.clone(), &mut frames);
+            }
+            let white = if self.profile.on(Rule::WhiteOverprint) { white_overprint::adornments(d, &props) } else { Vec::new() };
+            if !white.is_empty() {
+                let shown = self.shown.get_or_insert_with(|| self.texts.frames(d, self.cache, self.story));
+                for frame in white_overprint::frames_showing(self.story, shown, at) {
+                    let parts = found.white.entry(frame).or_default();
+                    let new: Vec<_> = white.iter().filter(|part| !parts.contains(part)).copied().collect();
+                    parts.extend(new);
+                }
+            }
+        }
+        if typography && any_shown {
+            paragraph_typography(d, &para, rtl, &mut found.unsupported_typography);
+        }
+    }
+}
+
+/// Paragraph settings that are kept but not applied.
+fn paragraph_typography(d: &Document, para: &ParaProps, has_rtl: bool, found: &mut BTreeSet<String>) {
+    if has_rtl {
+        if !matches!(para.arabic_justification.as_str(), "" | "DefaultJustification") {
+            found.insert(format!(
+                "Arabic justification policy `{}` is preserved; vendor-specific Naskh/Arabic algorithms are not implemented",
+                para.arabic_justification
+            ));
+        }
+        if para.paragraph_kashida_width.is_some() && para.arabic_justification != "DefaultJustification" {
+            found.insert("Paragraph Kashida width preset is preserved; automatic elongation uses the engine's bounded allocation".into());
+        }
+    }
+    match designcraft_doc::mojikumi::Rules::resolve(&d.styles, &para.mojikumi) {
+        Err(reason) => {
+            found.insert(format!("Mojikumi `{}` is not applied: {reason}", para.mojikumi));
+        }
+        Ok(Some(rules)) if rules.assumed_base() => {
+            found.insert(format!("Mojikumi `{}` names no base set; its rules apply on the default half-em set", para.mojikumi));
+        }
+        Ok(_) => {}
+    }
+    if !matches!(
+        para.kinsoku_type.as_str(),
+        "" | "KinsokuPushInFirst" | "KinsokuPushOutFirst" | "KinsokuPushOutOnly" | "KinsokuPrioritizeAdjustmentAmount"
+    ) {
+        found.insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
+    }
+}
+
+/// Arabic character settings of a run that are kept but not applied.
+fn arabic_run_typography(props: &CharProps, found: &mut BTreeSet<String>) {
+    use designcraft_doc::arabic::DiacriticPosition as P;
+    if !matches!(props.diacritic_position, P::Default | P::OpenType) {
+        found.insert(format!("Diacritic preset `{:?}` is preserved; font OpenType anchors and explicit offsets are used", props.diacritic_position));
+    }
+    if !matches!(props.positional_form.as_str(), "" | "None" | "Calculate" | "Initial" | "Medial" | "Final" | "Isolated") {
+        found.insert(format!("Unknown positional form `{}` is preserved but not applied", props.positional_form));
+    }
+}
+
+/// The fonts of the text that shows (`used`) that are not installed. The text is counted as Find
+/// Font counts it, so unused entries of a composite font are not missing.
+fn missing_fonts(d: &Document, used: super::fonts::FontTally, out: &mut Vec<Issue>) {
+    let mut missing: Vec<String> = Vec::new();
+    for font in super::fonts::describe_fonts(d, used) {
+        if font.style_missing {
+            let message = format!("Missing font style: {} {} (using {} {})", font.family, font.style, font.resolved_family, font.resolved_style);
+            out.push(Issue::new(Rule::MissingFonts, "missingFontStyle", message, None, None));
+        }
+        if font.missing && !missing.contains(&font.family) {
+            missing.push(font.family);
+        }
+    }
+    out.extend(missing.into_iter().map(|f| Issue::new(Rule::MissingFonts, "missingFont", format!("Missing font: {f}"), None, None)));
+}
+
+/// White overprint of ruby and kenten (`text`, by frame), then of page items.
+fn white_overprints(d: &Document, cache: &Cache, text: BTreeMap<Option<ItemId>, Vec<&'static str>>, out: &mut Vec<Issue>) {
+    let (items, printed_frames) = white_overprint::printed(cache, d);
+    for (item, parts) in text {
+        // A frame PDF export leaves out (hidden, nonprinting, on a hidden or nonprintable layer,
+        // on a parent page no page shows) prints none of its text.
+        let page = match item {
+            Some(id) => match printed_frames.get(&id) {
+                Some(page) => *page,
+                None => continue,
+            },
+            None => None,
+        };
+        out.extend(white_overprint::issue(&parts, item, page));
+    }
+    out.extend(items);
+}
+
+/// The items of the spreads, then of the parent spreads, in drawing order, groups and frames
+/// before what they hold: each with its spread and the transform of what it is in.
+fn walk_items(d: &Document, f: &mut dyn FnMut(SpreadRef, &Item, Affine)) {
+    let document = d.spreads.iter().enumerate().map(|(i, sp)| (SpreadRef::Doc(i), sp));
+    for (at, sp) in document.chain(d.parents.iter().enumerate().map(|(i, sp)| (SpreadRef::Parent(i), sp))) {
+        // Carry the ancestor transform in the same order as rendering, retaining pre-order.
+        let mut pending: Vec<_> = sp.items.iter().rev().map(|it| (it.as_ref(), Affine::IDENTITY)).collect();
+        while let Some((it, parent)) = pending.pop() {
+            let xf = parent * it.xf;
+            pending.extend(it.children().iter().rev().map(|child| (child.as_ref(), xf)));
+            f(at, it, parent);
+        }
+    }
+}
+
+/// The rules about objects, in the order [`objects::walk_objects`] comes by them: strokes, placed
+/// graphics (a table cell's too) and empty text frames.
+fn page_items(d: &Document, cache: &Cache, document: Option<&Path>, profile: &PreflightProfile, links: &mut LinkListChecks, out: &mut Vec<Issue>) {
+    objects::walk_objects(d, cache, &mut |placed| {
+        let page = placed.page;
+        let it = match placed.object {
+            Object::Item(it) => it,
+            Object::Cell { frame, graphic } => {
+                placed_graphic(d, &PlacedGraphic { graphic, item: frame, xf: placed.parent, page }, document, profile, links, out);
+                return;
+            }
+        };
+        let xf = placed.parent * it.xf;
+        if profile.on(Rule::StrokeWeight) && drawn::paints_itself(it) {
+            out.extend(rules::thin_stroke(it, xf, page, profile));
+        }
+        match &it.content {
+            Content::Graphic(graphic) => {
+                if has_layer_changes(graphic) {
+                    let message = designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into();
+                    out.push(Issue::new(Rule::LayerOverrides, "unsupportedGraphicLayers", message, Some(it.id), page));
+                }
+                placed_graphic(d, &PlacedGraphic { graphic, item: it.id, xf, page }, document, profile, links, out);
+            }
+            // An empty frame of a parent page waits for the text of the pages.
+            Content::Text(tf) if matches!(placed.spread, SpreadRef::Doc(_)) && d.story(tf.story).is_some_and(|s| s.is_empty()) => {
+                out.push(Issue::new(Rule::EmptyFrames, "emptyText", "Empty text frame".into(), Some(it.id), page));
+            }
+            _ => {}
+        }
+    });
+}
+
+fn has_layer_changes(g: &Graphic) -> bool {
+    g.layer_options.as_deref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+}
+
+/// A graphic on a page.
+struct PlacedGraphic<'a> {
+    graphic: &'a Graphic,
+    /// The item to show for it: its frame, or the text frame with the table it is in.
+    item: ItemId,
+    /// From the space `graphic` is placed in to the spread's.
+    xf: Affine,
+    page: Option<usize>,
+}
+
+/// The file and the resolution of a placed graphic.
+fn placed_graphic(
+    d: &Document,
+    g: &PlacedGraphic,
+    document: Option<&Path>,
+    profile: &PreflightProfile,
+    links: &mut LinkListChecks,
+    out: &mut Vec<Issue>,
+) {
+    if profile.on(Rule::ModifiedLinks) {
+        out.extend(modified_link(d, g, document, links));
+    }
+    if profile.on(Rule::MissingLinks) {
+        out.extend(missing_link(d, g, document));
+    }
+    resolution(d, g, profile, out);
+}
+
 /// A linked file that is not the one placed: exports use the file as it is now.
-fn modified_link(d: &Document, it: &Item, page: Option<usize>, document: Option<&std::path::Path>, links: &mut LinkListChecks) -> Option<Issue> {
-    let Content::Graphic(g) = &it.content else { return None };
-    let a = d.assets.get(&g.asset)?;
+fn modified_link(d: &Document, g: &PlacedGraphic, document: Option<&Path>, links: &mut LinkListChecks) -> Option<Issue> {
+    let a = d.assets.get(&g.graphic.asset)?;
     if !a.data.is_linked() || !super::links::link_modified(a, document, links) {
         return None;
     }
-    Some(Issue {
-        severity: "warning",
-        kind: "modifiedLink",
-        message: format!("Modified link: {} (exports use the file as it is now)", a.link.as_deref().unwrap_or(&a.name)),
-        item: Some(it.id.0),
-        page,
-    })
+    let message = format!("Modified link: {} (exports use the file as it is now)", a.link.as_deref().unwrap_or(&a.name));
+    Some(Issue::new(Rule::ModifiedLinks, "modifiedLink", message, Some(g.item), g.page))
+}
+
+/// A placed graphic whose asset or linked file is not there.
+fn missing_link(d: &Document, g: &PlacedGraphic, document: Option<&Path>) -> Option<Issue> {
+    let message = match d.assets.get(&g.graphic.asset) {
+        None => "Missing graphic".into(),
+        Some(a) if link_gone(a, document) => {
+            let name = a.link.as_deref().unwrap_or(&a.name);
+            match a.link.as_deref().and_then(|l| super::links::refused(l, document)) {
+                Some(why) => format!("Missing link: {name} ({why})"),
+                None => format!("Missing link: {name}"),
+            }
+        }
+        Some(_) => return None,
+    };
+    Some(Issue::new(Rule::MissingLinks, "missingLink", message, Some(g.item), g.page))
+}
+
+/// An auto-embedded graphic outputs its copy whether or not its file is there.
+fn link_gone(a: &designcraft_doc::Asset, document: Option<&Path>) -> bool {
+    a.data.is_empty() || (!a.auto_embedded && super::links::link_missing(a, document))
+}
+
+/// The effective resolution of a placed image in a print document.
+fn resolution(d: &Document, g: &PlacedGraphic, profile: &PreflightProfile, out: &mut Vec<Issue>) {
+    let Some(a) = d.assets.get(&g.graphic.asset).filter(|_| d.settings.intent == Intent::Print) else { return };
+    // Placed PDF and SVG pages export as vectors; `pixels` is only the preview's.
+    let vector = a.mime == "application/pdf" || a.mime == "image/svg+xml";
+    let Some((pw, ph)) = a.pixels.filter(|_| !vector) else { return };
+    // Measure each image axis in points, not its rotated bounding box or
+    // cropped frame. Either axis can fall below the minimum resolution.
+    let [xx, yx, xy, yy, _, _] = (g.xf * g.graphic.xf).as_coeffs();
+    let ppi = |pixels: u32, points: f64| f64::from(pixels) / (points / 72.0).max(1e-6);
+    let size = g.graphic.size;
+    let ppi = ppi(pw, xx.hypot(yx) * size.0).min(ppi(ph, xy.hypot(yy) * size.1));
+    let (lowest, highest) = (profile.number(Rule::LowResolution, "minPpi"), profile.number(Rule::HighResolution, "maxPpi"));
+    // Each on its own: a limit given for one check can lie beyond the profile's other one.
+    if ppi < lowest {
+        let message = format!("{}: effective {ppi:.0} ppi (< {lowest:.0})", a.name);
+        out.push(Issue::new(Rule::LowResolution, "lowResolution", message, Some(g.item), g.page));
+    }
+    if ppi > highest {
+        let message = format!("{}: effective {ppi:.0} ppi (> {highest:.0})", a.name);
+        out.push(Issue::new(Rule::HighResolution, "highResolution", message, Some(g.item), g.page));
+    }
+}
+
+fn rgb_swatches(d: &Document, out: &mut Vec<Issue>) {
+    for sw in &d.swatches {
+        if let designcraft_color::SwatchValue::Color { color: designcraft_color::Color::Rgb { .. }, .. } = sw.value {
+            out.push(Issue::new(Rule::RgbSwatches, "rgbColor", format!("RGB swatch in a print document: {}", sw.name), None, None));
+        }
+    }
 }
 
 /// The warning that the exports without ruby or kenten leave out the ones the document uses.
@@ -411,299 +964,88 @@ fn ruby_kenten_issue(ruby: bool, kenten: bool) -> Option<Issue> {
         (false, true) => ("Kenten is", "it"),
         (false, false) => return None,
     };
-    Some(Issue {
-        severity: "warning",
-        kind: "rubyKentenExport",
-        message: format!(
-            "{what} left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter {it}; PDF export draws {it}"
-        ),
-        item: None,
-        page: None,
-    })
+    let message =
+        format!("{what} left out of EPUB (reflowable), HTML, RTF and text exports; PowerPoint export may lose or alter {it}; PDF export draws {it}");
+    Some(Issue::new(Rule::Typography, "rubyKentenExport", message, None, None))
 }
 
-pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::Path>, min_ppi: f64, links: &mut LinkListChecks) -> Vec<Issue> {
-    let mut out = Vec::new();
-    // Stories: overset and fonts.
-    let mut missing_fonts: Vec<String> = Vec::new();
-    let mut unsupported_typography = std::collections::BTreeSet::new();
-    let mut missing: Vec<(FaceRef, Vec<char>, designcraft_doc::ItemId)> = Vec::new();
-    // Ruby and kenten set to overprint in white, by the frame that shows them (`None`: a note's,
-    // a cell's or an unplaced story, which has no frame of its own).
-    let mut white_text: std::collections::BTreeMap<Option<designcraft_doc::ItemId>, Vec<&'static str>> = std::collections::BTreeMap::new();
-    // Ruby and kenten in any text: the reflowable EPUB, HTML, RTF and text exports write neither, and PowerPoint may lose or alter them.
-    let (mut has_ruby, mut has_kenten) = (false, false);
-    for story in d.stories.values() {
-        let cs = cache.get(d, story.id, None);
-        missing_glyphs(&cs, None, 0, &mut missing);
-        if cs.is_overset() {
-            let last = story.frames.last().copied();
-            let location = last.and_then(|f| overset_location(d, cache, f));
-            let n = story.text.get(cs.overset_at.unwrap_or(0)..).unwrap_or("").chars().count();
-            let unplaced = story.frames.is_empty();
-            out.push(Issue {
-                severity: if unplaced { "warning" } else { "error" },
-                kind: if unplaced { "unplacedStory" } else { "overset" },
-                message: if unplaced {
-                    format!("Unplaced story {}: {n} characters have no text frame", story.id)
-                } else {
-                    format!("Overset text: {n} characters")
-                },
-                item: location.as_ref().map(|(item, _, _)| item.0).or(last.map(|i| i.0)),
-                page: location.as_ref().and_then(|(_, page, _)| *page),
-            });
+/// The profile, the scope and the page range that `p`, the parameters of command `cmd`, asks for.
+fn request(s: &Session, cmd: &str, p: &Value) -> Result<(Resolved, Scope, Option<Vec<usize>>)> {
+    let used = match state::name_param(cmd, p, "profile")? {
+        Some(name) => state::named(s, cmd, name)?,
+        None => resolved(s),
+    };
+    let scope = state::scope_params(cmd, p, s.prefs.preflight.scope())?;
+    let pages = match p.get("pages") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            pages::read_range(&s.doc()?.doc, text, super::export::numbering(cmd, p)?).map_err(|why| bad(cmd, format!("`pages`: {why}")))?
         }
-    }
-    let mut unhyphenated = hyphenation::Found::new();
-    // Footnotes and cells composition leaves out, filled when their story is walked, which is
-    // before them.
-    let mut unshown = std::collections::HashSet::new();
-    // Nested note and cell text uses paragraph rules too.
-    super::fonts::for_each_story(d, &mut |story| {
-        let ranges = story.para_ranges();
-        let runs: Vec<_> = story.runs().collect();
-        let story_text = hyphenation::StoryText::new(d, story);
-        unshown.extend(story_text.unshown_notes().map(std::ptr::from_ref));
-        let set = !unshown.contains(&std::ptr::from_ref(story));
-        // What a left-out story holds (cells, notes) is left out with it.
-        if !set {
-            let held = story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text));
-            unshown.extend(held.chain(story.notes.iter().chain(&story.endnotes).map(|n| &n.text)).map(std::ptr::from_ref));
-        }
-        // Composition skips paragraphs that tracked changes delete, with their tables.
-        let deleted = story.deleted_paras(&ranges);
-        let skipped = deleted.iter().enumerate().filter(|(_, gone)| **gone).filter_map(|(pi, _)| story.para_table(pi));
-        unshown.extend(skipped.flat_map(|t| t.cells.iter().map(|c| std::ptr::from_ref(&c.text))));
-        // The byte ranges its frames show, asked for at the first warning that names a frame.
-        let mut shown = None;
-        for (pi, pf) in story.paras.iter().enumerate() {
-            let (para, base) = d.styles.resolve_para(pf);
-            let Some(range) = ranges.get(pi) else { continue };
-            let has_rtl = story.text.get(range.clone()).is_some_and(|text| text.chars().any(designcraft_fonts::is_rtl));
-            if has_rtl {
-                if !matches!(para.arabic_justification.as_str(), "" | "DefaultJustification") {
-                    unsupported_typography.insert(format!(
-                        "Arabic justification policy `{}` is preserved; vendor-specific Naskh/Arabic algorithms are not implemented",
-                        para.arabic_justification
-                    ));
-                }
-                if para.paragraph_kashida_width.is_some() && para.arabic_justification != "DefaultJustification" {
-                    unsupported_typography
-                        .insert("Paragraph Kashida width preset is preserved; automatic elongation uses the engine's bounded allocation".into());
-                }
-            }
-            match designcraft_doc::mojikumi::Rules::resolve(&d.styles, &para.mojikumi) {
-                Err(reason) => {
-                    unsupported_typography.insert(format!("Mojikumi `{}` is not applied: {reason}", para.mojikumi));
-                }
-                Ok(Some(rules)) if rules.assumed_base() => {
-                    unsupported_typography
-                        .insert(format!("Mojikumi `{}` names no base set; its rules apply on the default half-em set", para.mojikumi));
-                }
-                Ok(_) => {}
-            }
-            if !matches!(
-                para.kinsoku_type.as_str(),
-                "" | "KinsokuPushInFirst" | "KinsokuPushOutFirst" | "KinsokuPushOutOnly" | "KinsokuPrioritizeAdjustmentAmount"
-            ) {
-                unsupported_typography
-                    .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
-            }
-            let mut hyphenated = (set && para.hyphenate).then(|| hyphenation::Paragraph::new(range, &para, &base));
-            // The runs this paragraph touches, found from the story's run list rather than by walking it again.
-            let first_run = runs.partition_point(|(run, _)| run.end <= range.start);
-            for (run, f) in runs.get(first_run..).unwrap_or_default().iter().take_while(|(run, _)| run.start < range.end) {
-                let props = d.styles.resolve_char(&base, f);
-                has_ruby |= !props.ruby.is_empty();
-                has_kenten |= props.kenten;
-                if let Some(p) = &mut hyphenated {
-                    p.check(&mut unhyphenated, &story_text, &props, run.start.max(range.start)..run.end.min(range.end), &mut |at| {
-                        let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
-                        white_overprint::frames_showing(story, shown, at)
-                    });
-                }
-                let white = white_overprint::adornments(d, &props);
-                if !white.is_empty() {
-                    let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
-                    for frame in white_overprint::frames_showing(story, shown, run.start.max(range.start)..run.end.min(range.end)) {
-                        let parts = white_text.entry(frame).or_default();
-                        for part in &white {
-                            if !parts.contains(part) {
-                                parts.push(part);
-                            }
-                        }
-                    }
-                }
-                if has_rtl
-                    && story.text.get(run.start.max(range.start)..run.end.min(range.end)).is_some_and(|t| t.chars().any(designcraft_fonts::is_rtl))
-                {
-                    use designcraft_doc::arabic::DiacriticPosition as P;
-                    if !matches!(props.diacritic_position, P::Default | P::OpenType) {
-                        unsupported_typography.insert(format!(
-                            "Diacritic preset `{:?}` is preserved; font OpenType anchors and explicit offsets are used",
-                            props.diacritic_position
-                        ));
-                    }
-                    if !matches!(props.positional_form.as_str(), "" | "None" | "Calculate" | "Initial" | "Medial" | "Final" | "Isolated") {
-                        unsupported_typography.insert(format!("Unknown positional form `{}` is preserved but not applied", props.positional_form));
-                    }
-                }
-            }
-        }
-    });
-    out.extend(ruby_kenten_issue(has_ruby, has_kenten));
-    // Use the same effective character-to-font mapping as Find Font, including
-    // anonymous note/cell stories. Unused composite entries are not missing text.
-    for font in super::fonts::used_fonts(d) {
-        if font.style_missing {
-            out.push(Issue {
-                severity: "error",
-                kind: "missingFontStyle",
-                message: format!("Missing font style: {} {} (using {} {})", font.family, font.style, font.resolved_family, font.resolved_style),
-                item: None,
-                page: None,
-            });
-        }
-
-        if font.missing && !missing_fonts.contains(&font.family) {
-            missing_fonts.push(font.family);
-        }
-    }
-    for f in missing_fonts {
-        out.push(Issue { severity: "error", kind: "missingFont", message: format!("Missing font: {f}"), item: None, page: None });
-    }
-    for message in unsupported_typography {
-        out.push(Issue { severity: "warning", kind: "unsupportedTypography", message, item: None, page: None });
-    }
-    hyphenation::report(d, unhyphenated, &mut out);
-    let (white_items, printed_frames) = white_overprint::printed(cache, d);
-    for (item, parts) in white_text {
-        // A frame PDF export leaves out (hidden, nonprinting, on a hidden or nonprintable layer,
-        // on a parent page no page shows) prints none of its text.
-        let page = match item {
-            Some(id) => match printed_frames.get(&id) {
-                Some(page) => *page,
-                None => continue,
-            },
-            None => None,
-        };
-        out.extend(white_overprint::issue(&parts, item.map(|i| i.0), page));
-    }
-    out.extend(white_items);
-    for (face, chars, item) in missing {
-        out.push(Issue {
-            severity: "error",
-            kind: "missingGlyphs",
-            message: format!("Missing glyphs in {} {}: {}", face.family, face.style, listed_chars(&chars)),
-            item: Some(item.0),
-            page: d.find(item).zip(d.item(item)).and_then(|(loc, it)| page_of(d, loc.spread, it, d.parent_xf(&loc))),
-        });
-    }
-    // Carry the ancestor transform in the same order as rendering, retaining pre-order.
-    for (si, sp) in d.spreads.iter().enumerate() {
-        let mut pending: Vec<_> = sp.items.iter().rev().map(|it| (it.as_ref(), Affine::IDENTITY)).collect();
-        while let Some((it, parent)) = pending.pop() {
-            let xf = parent * it.xf;
-            pending.extend(it.children().iter().rev().map(|child| (child.as_ref(), xf)));
-            let page = page_of(d, SpreadRef::Doc(si), it, parent);
-            if let Content::Graphic(g) = &it.content
-                && g.layer_options.as_deref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
-            {
-                out.push(Issue {
-                    severity: "warning",
-                    kind: "unsupportedGraphicLayers",
-                    message: designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into(),
-                    item: Some(it.id.0),
-                    page,
-                });
-            }
-            out.extend(modified_link(d, it, page, document, links));
-            match &it.content {
-                Content::Graphic(g) => match d.assets.get(&g.asset) {
-                    None => out.push(Issue { severity: "error", kind: "missingLink", message: "Missing graphic".into(), item: Some(it.id.0), page }),
-                    // An auto-embedded graphic outputs its copy whether or not its file is there.
-                    Some(a) if a.data.is_empty() || (!a.auto_embedded && super::links::link_missing(a, document)) => out.push(Issue {
-                        severity: "error",
-                        kind: "missingLink",
-                        message: match a.link.as_deref().and_then(|l| super::links::refused(l, document)) {
-                            Some(why) => format!("Missing link: {} ({why})", a.link.as_deref().unwrap_or(&a.name)),
-                            None => format!("Missing link: {}", a.link.as_deref().unwrap_or(&a.name)),
-                        },
-                        item: Some(it.id.0),
-                        page,
-                    }),
-                    Some(a) => {
-                        // Placed PDF and SVG pages export as vectors; `pixels` is only the preview's.
-                        let vector = a.mime == "application/pdf" || a.mime == "image/svg+xml";
-                        if let Some((pw, ph)) = a.pixels.filter(|_| !vector) {
-                            // Measure each image axis in points, not its rotated bounding box or
-                            // cropped frame. Either axis can fall below the minimum resolution.
-                            let [xx, yx, xy, yy, _, _] = (xf * g.xf).as_coeffs();
-                            let placed_w = xx.hypot(yx) * g.size.0;
-                            let placed_h = xy.hypot(yy) * g.size.1;
-                            let ppi_x = pw as f64 / (placed_w / 72.0).max(1e-6);
-                            let ppi_y = ph as f64 / (placed_h / 72.0).max(1e-6);
-                            let ppi = ppi_x.min(ppi_y);
-                            if d.settings.intent == Intent::Print && ppi < min_ppi {
-                                out.push(Issue {
-                                    severity: "warning",
-                                    kind: "lowResolution",
-                                    message: format!("{}: effective {ppi:.0} ppi (< {min_ppi:.0})", a.name),
-                                    item: Some(it.id.0),
-                                    page,
-                                });
-                            }
-                        }
-                    }
-                },
-                Content::Text(tf) if d.story(tf.story).is_some_and(|s| s.is_empty()) => {
-                    out.push(Issue { severity: "warning", kind: "emptyText", message: "Empty text frame".into(), item: Some(it.id.0), page });
-                }
-                _ => {}
-            }
-        }
-    }
-    // RGB swatches in use in a print document.
-    if d.settings.intent == Intent::Print {
-        for sw in &d.swatches {
-            if let designcraft_color::SwatchValue::Color { color: designcraft_color::Color::Rgb { .. }, .. } = sw.value {
-                out.push(Issue {
-                    severity: "warning",
-                    kind: "rgbColor",
-                    message: format!("RGB swatch in a print document: {}", sw.name),
-                    item: None,
-                    page: None,
-                });
-            }
-        }
-    }
-    // Nested graphic cells and anchored/parent items may not have a page frame
-    // in the walk above. Keep the warning visible after a native save/reopen.
-    if d.has_unwalked_graphic_layer_visibility_overrides() {
-        out.push(Issue {
-            severity: "warning",
-            kind: "unsupportedGraphicLayers",
-            message: designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into(),
-            item: None,
-            page: None,
-        });
-    }
-    out
+        Some(_) => return Err(bad(cmd, "`pages` is a page range, such as \"1-8, 3\"")),
+    };
+    Ok((used, scope, pages))
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let min = p.get("minPpi").and_then(Value::as_f64).unwrap_or(150.0);
-    let limit = match p.get("inkLimit") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_f64().filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| bad("preflight.run", "`inkLimit`: a percentage"))? as f32),
+    const CMD: &str = "preflight.run";
+    let (mut used, scope, pages) = request(s, CMD, p)?;
+    let limit = |key: &str, what: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().filter(|v| v.is_finite() && *v >= 0.0).map(Some).ok_or_else(|| bad(CMD, format!("`{key}`: {what}"))),
     };
-    let mut issues = check(s, min);
-    if let Some(limit) = limit {
-        let st = s.doc()?;
-        issues.extend(ink_limit::check(&st.doc, &s.cache, limit)?);
+    for (rule, id, given) in [
+        (Rule::LowResolution, "minPpi", limit("minPpi", "a resolution in ppi, 0 or more")?),
+        (Rule::InkLimit, "percent", limit("inkLimit", "a percentage, 0 or more")?),
+    ] {
+        if let Some(given) = given {
+            used.profile.set_on(rule, true);
+            used.profile.override_number(rule, id, given);
+        }
     }
-    let errors = issues.iter().filter(|i| i.severity == "error").count();
-    Ok(json!({"errors": errors, "warnings": issues.len() - errors, "issues": issues}))
+    let row_limit = match p.get("rowLimit") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or_else(|| bad(CMD, "`rowLimit`: a whole number, 0 or more"))?),
+    };
+    let mut issues = full_check(s, &used.profile, scope)?;
+    let found = issues.len();
+    if let Some(pages) = &pages {
+        issues = on_pages(&s.doc()?.doc, &s.cache, issues, pages);
+    }
+    let (errors, warnings) = counts(&issues);
+    let mut out = json!({"errors": errors, "warnings": warnings, "profile": state::profile_json(&used)});
+    if pages.is_some() {
+        out["outOfRange"] = json!(found - issues.len());
+    }
+    if let Some(limit) = row_limit {
+        let (kept, capped) = pages::limited(issues, usize::try_from(limit).unwrap_or(usize::MAX));
+        issues = kept;
+        out["capped"] = json!(capped);
+    }
+    out["issues"] = json!(issues);
+    Ok(out)
+}
+
+/// The `issues` of `d` that a list limited to `pages` has ([`pages::listed`]).
+fn on_pages(d: &Document, cache: &Cache, issues: Vec<Issue>, pages: &[usize]) -> Vec<Issue> {
+    let listed = pages::listed(d, cache, &issues, pages);
+    issues.into_iter().zip(listed).filter(|(_, listed)| *listed).map(|(issue, _)| issue).collect()
+}
+
+/// `preflight.info`.
+fn info_query(s: &mut Session, p: &Value) -> Result<Value> {
+    let in_book = in_open_book(s);
+    match p.get("kind") {
+        None | Some(Value::Null) => Ok(info::INFO.iter().map(|i| i.json(in_book)).collect::<Vec<_>>().into()),
+        Some(v) => {
+            let found = v.as_str().and_then(info::info_of);
+            found.map(|i| i.json(in_book)).ok_or_else(|| bad("preflight.info", format!("no issue kind {v}")))
+        }
+    }
+}
+
+#[cfg(test)]
+fn basic(s: &mut Session) -> Vec<Issue> {
+    check(s, &PreflightProfile::default(), Scope::ALL)
 }
 
 #[cfg(test)]
@@ -768,10 +1110,10 @@ mod arabic_tests {
         let r = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": text})).unwrap();
         s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
         s.execute("type.char", &json!({"attrs": {"diacriticPosition": "openType", "diacriticXOffset": 150}})).unwrap();
-        assert!(!check(&mut s, 150.0).iter().any(|i| i.kind == "unsupportedTypography"));
+        assert!(!basic(&mut s).iter().any(|i| i.kind == "unsupportedTypography"));
         s.execute("type.para", &json!({"attrs": {"arabicJustification": "NaskhJustification", "paragraphKashidaWidth": 2}})).unwrap();
         s.execute("type.char", &json!({"attrs": {"diacriticPosition": "tight"}})).unwrap();
-        let issues = check(&mut s, 150.0);
+        let issues = basic(&mut s);
         let typography: Vec<_> = issues.iter().filter(|i| i.kind == "unsupportedTypography").collect();
         assert_eq!(typography.len(), 3, "{typography:?}");
         assert!(typography.iter().all(|i| i.severity == "warning"));
@@ -862,7 +1204,7 @@ mod mojikumi_nested_tests {
         pf.para.mojikumi = Some("MojikumiTable/Unrecognized".into());
         cell.insert_note(0, "Note", pf);
         d.story_mut(sid).unwrap().insert_table(0, table);
-        let issues = check(&mut s, 150.0);
+        let issues = basic(&mut s);
         assert_eq!(issues.iter().filter(|i| i.kind == "unsupportedTypography" && i.message.contains("Unrecognized")).count(), 1);
     }
 }
@@ -898,7 +1240,7 @@ mod ruby_kenten_export_tests {
     use super::*;
 
     fn kinds(s: &mut Session) -> Vec<String> {
-        check(s, 150.0).into_iter().filter(|i| i.kind == "rubyKentenExport").map(|i| i.message).collect()
+        basic(s).into_iter().filter(|i| i.kind == "rubyKentenExport").map(|i| i.message).collect()
     }
 
     fn doc_with(text: &str, attrs: Value) -> Session {

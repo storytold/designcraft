@@ -392,7 +392,7 @@ fn objects_with_soft_effects_keep_their_text_wrap_in_pdf() {
     let sid = d.item(designcraft_doc::ItemId(t)).and_then(|it| it.text_frame()).unwrap().story;
     let before = designcraft_compose::frame_specs(d, sid)[0].exclusions.clone();
     assert_eq!(before.len(), 2);
-    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default(), None);
     assert_eq!(n, 2);
     let fx = fx.unwrap();
     assert_eq!(designcraft_compose::frame_specs(&fx, sid)[0].exclusions, before);
@@ -422,7 +422,7 @@ fn an_oversized_shadowed_picture_is_an_image_shadowed_by_its_transparency() {
 
     let d = &s.doc().unwrap().doc;
     let frame = d.item(designcraft_doc::ItemId(f)).unwrap().bounds();
-    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default(), None);
     assert_eq!(n, 1, "the shadowed picture is an image");
     let fx = fx.unwrap();
     let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
@@ -451,7 +451,7 @@ fn a_long_shadowed_strip_is_an_image_the_renderer_draws_whole() {
     s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 2, "size": 2})).unwrap();
 
     let d = &s.doc().unwrap().doc;
-    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default(), None);
     assert_eq!(n, 1, "the shadowed strip is an image");
     let fx = fx.unwrap();
     let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
@@ -476,7 +476,7 @@ fn a_group_whose_child_has_a_fill_shadow_is_an_effects_image() {
     let d = &s.doc().unwrap().doc;
     let group = d.item(g).unwrap();
     assert!(!group.effects.any() && group.levels.is_default(), "only the child has an effect");
-    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default(), None);
     assert_eq!(n, 1, "the group is one effects image");
     let fx = fx.unwrap();
     assert!(fx.item(g).is_none(), "the image replaces the group");
@@ -500,7 +500,7 @@ fn a_group_holding_a_threaded_frame_is_not_an_effects_image() {
     s.execute("object.effects", &json!({"ids": [r], "level": "fill", "effects": {"dropShadow": {"on": true}}})).unwrap();
     s.execute("object.group", &json!({"ids": [f1, r]})).unwrap();
 
-    let (_, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
+    let (_, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default(), None);
     assert_eq!(n, 0);
 }
 
@@ -565,7 +565,7 @@ fn a_scaled_down_childs_shadow_fits_in_the_effects_image() {
 
     let d = &s.doc().unwrap().doc;
     let child = d.item(designcraft_doc::ItemId(a)).unwrap().bounds();
-    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default(), None);
     assert_eq!(n, 1, "the group is one effects image");
     let image = fx.unwrap().spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap().bounds();
     let shadow = child.inflate(30.0, 30.0);
@@ -594,7 +594,7 @@ fn a_hidden_object_in_a_group_does_not_widen_its_effects_image() {
 
     let d = &s.doc().unwrap().doc;
     let hidden = d.item(designcraft_doc::ItemId(b)).unwrap().bounds();
-    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default(), None);
     assert_eq!(n, 1, "the group is one effects image");
     let image = fx.unwrap().spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap().bounds();
     assert!(image.y1 < hidden.y0, "the image stops above the hidden object: {image:?} {hidden:?}");
@@ -614,7 +614,7 @@ fn a_group_holding_a_button_is_not_an_effects_image() {
     s.execute("button.set", &json!({"ids": [b], "action": "nextPage"})).unwrap();
     let g = designcraft_doc::ItemId(s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap());
 
-    let (fx, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
+    let (fx, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default(), None);
     assert_eq!(n, 0);
     assert!(fx.is_none_or(|fx| fx.item(g).is_some()), "the group is still there");
     assert_eq!(super::flatten::interactive_effects_kept(&s.doc().unwrap().doc, &Default::default()), 1, "the export says the effects are left out");
@@ -680,7 +680,7 @@ fn a_blended_object_keeps_its_blend_mode_as_an_effects_image() {
     let d = &s.doc().unwrap().doc;
     let blend = d.item(designcraft_doc::ItemId(f)).unwrap().blend;
     assert_ne!(blend, designcraft_color::BlendMode::Normal);
-    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default(), None);
     assert_eq!(n, 1, "the feathered object is an image");
     let fx = fx.unwrap();
     let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
@@ -973,7 +973,7 @@ fn rasterized_links_clear_interactivity_on_frames() {
     let item = d.item_mut(id).unwrap();
     item.media = Some(Default::default());
     let story = item.text_frame().unwrap().story;
-    let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
+    let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default(), None);
     assert_eq!(n, 1);
     let copy = copy.unwrap();
     let stand_in = copy.item(id).unwrap();
@@ -1009,7 +1009,7 @@ fn rasterized_links_clear_interactivity_in_nested_groups() {
         designcraft_doc::ButtonAction::GoToFirstPage { zoom: Default::default() },
     ));
     let story = d.item(id).unwrap().text_frame().unwrap().story;
-    let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
+    let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default(), None);
     assert_eq!(n, 1);
     let copy = copy.unwrap();
     assert_link_stand_in_is_inert(copy.item(designcraft_doc::ItemId(group)).unwrap());
@@ -1067,7 +1067,7 @@ fn stand_ins_carry_no_layer_choice_of_their_placed_graphic() {
         let designcraft_doc::Content::Graphic(g) = &mut item.content else { panic!("a placed graphic") };
         g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions { layers: vec![layer("A", "true", "false")], ..Default::default() }));
         let d = &s.doc().unwrap().doc;
-        let (copy, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+        let (copy, n) = super::rasterize_effects(d, &s.cache, &Default::default(), None);
         assert_eq!(n, 1);
         let copy = copy.unwrap();
         let stand_in = copy.item(id).unwrap();
@@ -1081,7 +1081,7 @@ fn rasterized_links_keep_exactly_one_wrapping_stand_in() {
     let (mut s, id) = linked_effect_frame();
     s.execute("object.textWrap", &json!({"ids": [id.0], "mode": "boundingBox", "offset": 3})).unwrap();
     let before = s.doc().unwrap().doc.item(id).unwrap().wrap.clone();
-    let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default());
+    let (copy, n) = super::rasterize_effects(&s.doc().unwrap().doc, &s.cache, &Default::default(), None);
     assert_eq!(n, 1);
     let copy = copy.unwrap();
     assert_eq!(copy.spreads[0].items.len(), 2);

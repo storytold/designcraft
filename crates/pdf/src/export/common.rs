@@ -109,7 +109,13 @@ pub(crate) fn solid_fill(c: krilla::color::Color, opacity: f32) -> Fill {
 impl Exporter<'_> {
     /// How this export writes colours (Output conversion, PDF/A's RGB).
     pub(crate) fn color_out(&self) -> ColorOut<'_> {
-        ColorOut { rgb_only: self.rgb_only, srgb: self.srgb, to_cmyk: self.to_cmyk.as_deref(), cms: &self.cms }
+        ColorOut {
+            rgb_only: self.rgb_only,
+            srgb: self.srgb,
+            to_srgb: self.srgb && self.opts.output.conversion == crate::ColorConversion::Destination && !self.cms.rgb_is_srgb(),
+            to_cmyk: self.to_cmyk.as_deref(),
+            cms: &self.cms,
+        }
     }
 
     /// A print document, or a PDF/X file (whose output intent is CMYK).
@@ -149,6 +155,11 @@ impl Exporter<'_> {
     /// with the swatch's values as the alternate space; process colours stay in their device space.
     pub(crate) fn swatch_color(&self, name: &str, tint: f32) -> Option<krilla::color::Color> {
         use krilla::color::separation::{Color as SepColor, SeparationColorant, SeparationSpace};
+        // Text As Black is black in the output's own terms, whatever the Output destination.
+        if self.opts.text_black_swatch.as_deref() == Some(name) {
+            let out = ColorOut { to_cmyk: None, to_srgb: false, ..self.color_out() };
+            return self.doc.resolve_color(name, tint).map(|c| device(&c, out));
+        }
         let mut n = name;
         let mut t = tint;
         for _ in 0..8 {
