@@ -109,7 +109,9 @@ working (tsume removes the side bearings before mojikumi runs).
   ideographic space set as one included): its shrink is not in the line's shrink. The squeeze is
   not free under push out first or only (InDesign 20.4.1 ends the line before the character there,
   even where the line could close up to take it in), nor in a paragraph without CJK text, whose
-  breaks the kinsoku type leaves alone. It is not yet limited to punctuation (whether InDesign
+  breaks the kinsoku type leaves alone. Nor is it free in justified text under prioritize
+  adjustment amount, where the Paragraph Composers rate a line by how far it is closed up or
+  opened, in ems, so a line closes up when that is the smaller change (observed, InDesign 2027). It is not yet limited to punctuation (whether InDesign
   does so is unverified).
 - Justification in `layout_line` distributes by the same tiers; the last line follows the
   paragraph's last-line alignment; CJK lines justify by default (JLREQ).

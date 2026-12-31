@@ -17655,7 +17655,7 @@ fn a_line_still_too_wide_after_the_free_squeeze_breaks() {
 fn push_out_first_gets_no_free_squeeze() {
     // InDesign (20.4.1) ends the line before the character under "push out first" even where the
     // line's punctuation could close up to take it in: squeezing within the table is free only
-    // for push in first (the default) and prioritize adjustment amount.
+    // for push in first (the default) and, in text that is not justified, prioritize adjustment amount.
     let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, Some("KinsokuPushOutFirst"));
     assert!(gap > 1.0);
     assert!(lines_at(&mut d, sid, fid, natural - 0.99 * gap) > 1);
@@ -19399,4 +19399,39 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
     assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
     assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
     assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
+}
+
+/// The characters on each line of em-wide Japanese text (half-em line-end punctuation, justified) in a measure of `ems`.
+fn em_wide_line_lengths(text: &str, ems: f64, kinsoku_type: &str) -> Vec<usize> {
+    let family = "DC Test Adjustment Amount";
+    let chars: Vec<char> = "国、。".chars().collect();
+    designcraft_fonts::FontDb::global()
+        .add_font(designcraft_fonts::testing::font_mapping(family, &chars.iter().map(|&c| (c, '\u{2014}')).collect::<Vec<_>>()).unwrap());
+    let face = designcraft_fonts::FontDb::global().face(family, "Regular");
+    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 10.0;
+    let para = ParaAttrs {
+        mojikumi: Some("LineEndAllOneHalfEmEnum".into()),
+        align: Some(Align::LeftJustified),
+        kinsoku_type: Some(kinsoku_type.into()),
+        ..Default::default()
+    };
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, ems * em + 0.001, 400.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some(family.into());
+        f.over.size = Some(10.0);
+    });
+    all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.glyphs.len()).collect()
+}
+
+#[test]
+fn prioritize_adjustment_amount_takes_the_smaller_change() {
+    // The comma can close up by half an em, every gap between ideographs can open a little. InDesign (observed) closes
+    // the line up when that changes it less than opening it would, and opens it when that is less.
+    let text = "国国国国、国国国国国国国国国国国国国国";
+    let kind = "KinsokuPrioritizeAdjustmentAmount";
+    let (close_up, open) = (em_wide_line_lengths(text, 9.6, kind), em_wide_line_lengths(text, 10.4, kind));
+    assert_eq!(close_up[0], 10, "0.4 em to close up, 0.6 em to open: {close_up:?}");
+    assert_eq!(open[0], 10, "0.6 em to close up, 0.4 em to open: {open:?}");
+    // Push out only opens the first line instead.
+    assert!(em_wide_line_lengths(text, 9.6, "KinsokuPushOutOnly")[0] < close_up[0]);
 }
