@@ -287,6 +287,7 @@ fn find_missing_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Re
     let mut fresh = Vec::new();
     let mut relinked = Vec::new();
     let mut failed = Vec::new();
+    let mut warnings = Vec::new();
     for (aid, path) in hits {
         if fresh.iter().any(|(f, _, _)| *f == aid) {
             continue;
@@ -294,8 +295,13 @@ fn find_missing_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Re
         let Some(a) = d.assets.get(&aid) else { continue };
         match relinked_file(a, &path, document, false) {
             // A file whose bytes or size changed since the search is another graphic.
-            Ok((asset, _)) if !same_recorded_file(a, &asset) => {}
-            Ok((asset, natural)) => {
+            Ok((asset, _, _)) if !same_recorded_file(a, &asset) => {}
+            Ok((asset, natural, warning)) => {
+                if let Some(w) = warning
+                    && !warnings.contains(&w)
+                {
+                    warnings.push(w);
+                }
                 relinked.push(json!({"asset": aid.0, "name": a.name, "path": path.to_string_lossy()}));
                 fresh.push((aid, asset, natural));
             }
@@ -307,12 +313,15 @@ fn find_missing_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Re
         .filter(|m| !fresh.iter().any(|(f, _, _)| *f == m.asset) && !failed.iter().any(|(f, _)| *f == m.asset))
         .filter_map(|m| d.assets.get(&m.asset).map(|a| a.name.as_str()))
         .collect();
-    let result = json!({
+    let mut result = json!({
         "relinked": relinked,
         "notFound": not_found,
         "failed": failed.into_iter().map(|(_, f)| f).collect::<Vec<_>>(),
         "truncated": truncated,
     });
+    if !warnings.is_empty() {
+        result["warnings"] = json!(warnings);
+    }
     if !fresh.is_empty() {
         s.edit(|d, _| put_relinked(d, fresh, preserve, CMD))?;
         images.clear();

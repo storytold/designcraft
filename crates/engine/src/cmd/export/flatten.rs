@@ -21,11 +21,12 @@ pub(super) fn flatten(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     ppi: f64,
-) -> (designcraft_doc::Document, usize, Vec<Covered>) {
+) -> (designcraft_doc::Document, usize, Vec<Covered>, Vec<(usize, designcraft_doc::AssetId)>) {
     use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape, SpreadRef};
     let mut out = d.clone();
     let mut n = 0;
     let mut covered = Vec::new();
+    let mut omitted_svgs = Vec::new();
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let k = ppi / 72.0;
@@ -80,6 +81,11 @@ pub(super) fn flatten(
             let mut images = Vec::new();
             for (pi, pg) in sp.pages.iter().enumerate() {
                 if let Some(img) = rr.render_page(d, cache, first + pi, k, false, &opts) {
+                    for &aid in rr.omitted_svg_assets() {
+                        if !omitted_svgs.contains(&(si, aid)) {
+                            omitted_svgs.push((si, aid));
+                        }
+                    }
                     images.push((pg.bounds(), img));
                 }
             }
@@ -112,6 +118,11 @@ pub(super) fn flatten(
                 view,
                 &opts,
             );
+            for &aid in rr.omitted_svg_assets() {
+                if !omitted_svgs.contains(&(si, aid)) {
+                    omitted_svgs.push((si, aid));
+                }
+            }
             covered.push(Covered { spread: si, items: idx + 1, reach });
             let new = image_item(&mut out, reach, img, it.layer);
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
@@ -127,7 +138,7 @@ pub(super) fn flatten(
             n += 1;
         }
     }
-    (out, n, covered)
+    (out, n, covered, omitted_svgs)
 }
 
 /// A region of a spread that [`flatten`] rendered into an image: the first `items` of the spread's
@@ -175,12 +186,23 @@ fn level_effects(it: &designcraft_doc::Item) -> bool {
 /// writer, without these effects. With `placed`, the compression of placed images, an object that
 /// shows placed rasters and nothing that needs sharp edges ([`Contents`]) is an image at their
 /// target resolution when that is lower.
+#[cfg(test)]
 pub(super) fn rasterize_effects(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
     placed: Option<&designcraft_pdf::CompressionSettings>,
 ) -> (Option<designcraft_doc::Document>, usize) {
+    let (doc, n, _) = rasterize_effects_with_omitted(d, cache, skip, placed);
+    (doc, n)
+}
+
+pub(super) fn rasterize_effects_with_omitted(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
+    placed: Option<&designcraft_pdf::CompressionSettings>,
+) -> (Option<designcraft_doc::Document>, usize, Vec<(usize, designcraft_doc::AssetId)>) {
     const PPI: f64 = 300.0;
     let ppi = |it: &designcraft_doc::Item| placed.and_then(|c| Contents::of(d, cache, c, it).placed_ppi()).map_or(PPI, |ppi| ppi.min(PPI));
     rasterize_where_with_links(d, cache, ppi, true, true, |it| effects_image(d, skip, it))
@@ -513,6 +535,7 @@ pub(super) fn shadow_coverage(with: u8, without: u8) -> u8 {
 /// A copy of `d` where the spread-level objects `pred` picks are images of their appearance at
 /// `ppi` (transparent around them). With `keep_wrap`, each object also stays behind as a
 /// nonprinting [`wrap_stand_in`], so text wraps around it as before.
+#[cfg(test)]
 pub(super) fn rasterize_where(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
@@ -520,7 +543,37 @@ pub(super) fn rasterize_where(
     keep_wrap: bool,
     pred: impl Fn(&designcraft_doc::Item) -> bool,
 ) -> (Option<designcraft_doc::Document>, usize) {
+    let (doc, n, _) = rasterize_where_with_omitted(d, cache, ppi, keep_wrap, pred);
+    (doc, n)
+}
+
+pub(super) fn rasterize_where_with_omitted(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    ppi: f64,
+    keep_wrap: bool,
+    pred: impl Fn(&designcraft_doc::Item) -> bool,
+) -> (Option<designcraft_doc::Document>, usize, Vec<(usize, designcraft_doc::AssetId)>) {
     rasterize_where_with_links(d, cache, |_| ppi, keep_wrap, false, pred)
+}
+
+/// Append unique omitted-SVG warnings for the `(spread, asset)` pairs whose spread is in `spreads`.
+pub(super) fn push_omitted_svg_warnings(
+    d: &designcraft_doc::Document,
+    omitted: &[(usize, designcraft_doc::AssetId)],
+    spreads: &[usize],
+    warnings: &mut Vec<String>,
+) {
+    for &(si, aid) in omitted {
+        if !spreads.contains(&si) {
+            continue;
+        }
+        let Some(asset) = d.assets.get(&aid) else { continue };
+        let w = format!("{}: {}", asset.name, designcraft_images::OMITTED_SVG_IMAGES_WARNING);
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+    }
 }
 
 /// The most pixels in one object's image.
@@ -533,17 +586,18 @@ fn rasterize_where_with_links(
     keep_wrap: bool,
     keep_links: bool,
     pred: impl Fn(&designcraft_doc::Item) -> bool,
-) -> (Option<designcraft_doc::Document>, usize) {
+) -> (Option<designcraft_doc::Document>, usize, Vec<(usize, designcraft_doc::AssetId)>) {
     use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape, SpreadRef};
     let todo: Vec<(usize, ItemId)> =
         d.spreads.iter().enumerate().flat_map(|(si, sp)| sp.items.iter().filter(|it| !it.hidden && pred(it)).map(move |it| (si, it.id))).collect();
     if todo.is_empty() {
-        return (None, 0);
+        return (None, 0, Vec::new());
     }
     let mut out = d.clone();
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let mut n = 0;
+    let mut omitted_svgs = Vec::new();
     for (si, id) in todo {
         let Some(it) = d.item(id) else { continue };
         let k = ppi(it) / 72.0;
@@ -581,6 +635,11 @@ fn rasterize_where_with_links(
         let opts = designcraft_render::RenderOptions { paper: false, background: None, printing_only: true, ..Default::default() };
         let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(si), xf: designcraft_geom::Affine::IDENTITY }];
         let mut img = rr.render(&solo, cache, &placed, (w, h), view, &opts);
+        for &aid in rr.omitted_svg_assets() {
+            if !omitted_svgs.contains(&(si, aid)) {
+                omitted_svgs.push((si, aid));
+            }
+        }
         if backdrop {
             // What the spread draws up to the object, without it and with it (its blend mode
             // included).
@@ -651,7 +710,7 @@ fn rasterize_where_with_links(
             n += 1;
         }
     }
-    (Some(out), n)
+    (Some(out), n, omitted_svgs)
 }
 
 /// The items spread `si` draws after its item `id`, in the renderer's order (layers back to

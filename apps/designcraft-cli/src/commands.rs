@@ -446,14 +446,21 @@ fn export(s: &mut Session, out: &Path, page: Option<usize>, scale: f64, inputs: 
     let img = r
         .render_page(&st.doc, &s.cache, page, scale, true, &designcraft_render::RenderOptions { printing_only: true, ..Default::default() })
         .ok_or(CliError::Usage("no such page"))?;
+    let svg_warnings = r.omitted_svg_warnings(&st.doc);
     // Only the extension decides: a non-Unicode name can still end in `.jpg`.
     let jpeg = out.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
     let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
     designcraft_engine::atomic::write_atomic(out, &bytes).map_err(|source| CliError::File { path: out.into(), source })?;
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     errln!(io, "wrote {} ({}×{}, {ms:.1} ms, {} glyphs)", out.display(), img.width, img.height, r.stats.glyphs);
+    for w in &svg_warnings {
+        errln!(io, "warning: {w}");
+    }
     // A path that isn't Unicode is shown with its bad bytes replaced, in this report only: the file is written.
-    wrote(io, json!({"wrote": out.to_string_lossy(), "width": img.width, "height": img.height, "ms": ms, "glyphs": r.stats.glyphs}))
+    wrote(
+        io,
+        json!({"wrote": out.to_string_lossy(), "width": img.width, "height": img.height, "ms": ms, "glyphs": r.stats.glyphs, "warnings": svg_warnings}),
+    )
 }
 
 /// `describe ID`: one command's documentation.

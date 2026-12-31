@@ -580,11 +580,17 @@ impl<'a> Exporter<'a> {
             return Some((name, None));
         }
         if mime == "image/svg+xml" {
-            let png = designcraft_images::render_svg(data, 2048).and_then(|(px, w, h)| encode_png(unpremultiply(px), w, h));
-            let Some(png) = png else {
+            let Some((px, w, h, usage)) = designcraft_images::render_svg_with_usage(data, 2048) else {
                 self.warn(format!("`{}` could not be read; left out", a.name));
                 return None;
             };
+            let Some(png) = encode_png(unpremultiply(px), w, h) else {
+                self.warn(format!("`{}` could not be read; left out", a.name));
+                return None;
+            };
+            if designcraft_images::omitted_svg_images(&usage) > 0 {
+                self.warn(format!("{}: {}", a.name, designcraft_images::OMITTED_SVG_IMAGES_WARNING));
+            }
             let name = format!("image{n}.png");
             let svg = format!("image{}.svg", n + 1);
             self.media.push(Media { name: name.clone(), bytes: png });

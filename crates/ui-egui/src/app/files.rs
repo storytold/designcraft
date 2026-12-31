@@ -916,7 +916,8 @@ impl DesignApp {
         if warnings.is_empty() {
             return;
         }
-        self.status(format!("{file}: {}", warnings.join("; ")));
+        let status = if file.is_empty() { warnings.join("; ") } else { format!("{file}: {}", warnings.join("; ")) };
+        self.status(status);
         // Find Font, offered for the document's missing fonts, stays up: the status line keeps
         // the warnings.
         if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
@@ -979,6 +980,7 @@ impl DesignApp {
                     } else {
                         self.status(crate::i18n::tr(&self.ui.language, "Relinked {count}").replace("{count}", &n.to_string()));
                     }
+                    self.show_warnings("Import Warnings", "", &v);
                 }
                 Err(e) => self.status(e),
             }

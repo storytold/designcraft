@@ -141,6 +141,45 @@ fn nested_svg_data_budget_is_fresh_per_parse() {
 }
 
 #[test]
+fn svg_tree_and_render_report_omitted_nested_svgs() {
+    let pct = |s: &str| s.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+    let child_ok = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="blue"/></svg>"#;
+    let clean = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><image width="10" height="10" href="data:image/svg+xml,{}"/></svg>"#,
+        pct(child_ok)
+    );
+    let (_, usage) = svg_tree_with_usage(clean.as_bytes()).unwrap();
+    assert_eq!((usage.invalid_svg_images, usage.svg_limit_images, omitted_svg_images(&usage)), (0, 0, 0));
+    let (_, _, _, render_usage) = render_svg_with_usage(clean.as_bytes(), 16).unwrap();
+    assert_eq!(omitted_svg_images(&render_usage), 0);
+
+    // Three nested SVGs of ~40,000 nodes each share one 100,000-node limit: the third is omitted.
+    let chunk = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">{}</svg>"#, "<g/>".repeat(40_000));
+    let chunk_enc = pct(&chunk);
+    let over_limit = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"><image x="0" width="10" height="10" href="data:image/svg+xml,{chunk_enc}"/><image x="10" width="10" height="10" href="data:image/svg+xml,{chunk_enc}"/><image x="20" width="10" height="10" href="data:image/svg+xml,{chunk_enc}"/></svg>"#
+    );
+    let ((nw, nh), size_usage) = svg_natural_size_with_usage(over_limit.as_bytes()).unwrap();
+    assert_eq!((nw, nh), (30.0 * PT_PER_PX, 10.0 * PT_PER_PX));
+    assert!(size_usage.svg_limit_images >= 1 && omitted_svg_images(&size_usage) >= 1, "{size_usage:?}");
+    let (_, _, _, render_usage) = render_svg_with_usage(over_limit.as_bytes(), 30).unwrap();
+    assert!(render_usage.svg_limit_images >= 1 && omitted_svg_images(&render_usage) >= 1, "{render_usage:?}");
+
+    // A damaged nested SVG increments invalid_svg_images while keeping the parent readable.
+    let broken = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><image width="10" height="10" href="data:image/svg+xml,{}"/></svg>"#,
+        pct("<svg xmlns='http://www.w3.org/2000/svg'><unclosed")
+    );
+    let (_, broken_usage) = svg_tree_with_usage(broken.as_bytes()).unwrap();
+    assert_eq!(broken_usage.invalid_svg_images, 1, "{broken_usage:?}");
+    assert_eq!(omitted_svg_images(&broken_usage), 1, "{broken_usage:?}");
+
+    // Parsing a clean SVG afterwards starts with a fresh zero usage count.
+    let (_, fresh_usage) = svg_tree_with_usage(clean.as_bytes()).unwrap();
+    assert_eq!(omitted_svg_images(&fresh_usage), 0, "{fresh_usage:?}");
+}
+
+#[test]
 fn svg_sniff_size_and_render() {
     let b = SVG.as_bytes();
     assert!(is_svg(b));

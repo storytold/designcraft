@@ -438,7 +438,8 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
             let mut r = designcraft_render::Renderer::new();
             let opts = designcraft_render::RenderOptions { printing_only: true, rich_black: s.prefs.rich_black_output, ..Default::default() };
             let img = r.render_page(d, &s.cache, abs, scale, false, &opts).ok_or_else(|| bad(ID, "the page couldn't be rendered"))?;
-            Ok((if v.format == ExportFormat::Png { img.to_png() } else { img.to_jpeg(v.quality) }, vec![]))
+            let warnings = r.omitted_svg_warnings(d);
+            Ok((if v.format == ExportFormat::Png { img.to_png() } else { img.to_jpeg(v.quality) }, warnings))
         }
     }
 }
@@ -736,5 +737,42 @@ mod tests {
         let by_spread =
             facing.execute(ID, &json!({"job": {"layouts": ["Layout 1"], "versions": [{"name": "PDF", "format": "pdf", "spreads": true}]}})).unwrap();
         assert_eq!(by_spread["warnings"], json!([format!("PDF/Book - Layout 1.pdf: {spread_pdf_warning}")]));
+    }
+
+    #[test]
+    fn batch_png_jpeg_and_pdf_exports_warn_when_placed_svg_omits_nested_svgs() {
+        let clean = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="green"/></svg>"#;
+        let broken = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml;base64,{}"/></svg>"#,
+            crate::cmd::base64_encode(b"<svg xmlns='http://www.w3.org/2000/svg'><unclosed")
+        );
+        let versions = json!({"job": {"versions": [
+            {"name": "PDF", "format": "pdf"},
+            {"name": "PNG", "format": "png", "ppi": 72},
+            {"name": "JPEG", "format": "jpeg", "ppi": 72},
+        ]}});
+
+        let mut clean_session = Session::new();
+        clean_session.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 100, "height": 100, "title": "Doc"})).unwrap();
+        clean_session
+            .execute("file.place", &json!({"base64": crate::cmd::base64_encode(clean.as_bytes()), "name": "ok.svg", "x": 10, "y": 10}))
+            .unwrap();
+        let clean_out = clean_session.execute(ID, &versions).unwrap();
+        assert_eq!(clean_out["warnings"], json!([]), "{clean_out}");
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 100, "height": 100, "title": "Doc"})).unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(broken.as_bytes()), "name": "diagram.svg", "x": 10, "y": 10})).unwrap();
+        let out = s.execute(ID, &versions).unwrap();
+        let msg = format!("diagram.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING);
+        assert_eq!(
+            out["warnings"],
+            json!([
+                format!("PDF/Doc - Layout 1.pdf: {msg}"),
+                format!("PNG/Doc - Layout 1 - 1.png: {msg}"),
+                format!("JPEG/Doc - Layout 1 - 1.jpg: {msg}"),
+            ]),
+            "{out}"
+        );
     }
 }

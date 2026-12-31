@@ -282,10 +282,11 @@ impl Headless {
             .renderer
             .render_page(&st.doc, &self.session.cache, page, scale, false, &RenderOptions { printing_only: true, ..Default::default() })
             .ok_or_else(|| format!("no page {page}"))?;
+        let warnings = self.renderer.omitted_svg_warnings(&st.doc);
         let jpeg = craft_file_formats::detect(path, &[]) == Some(craft_file_formats::Format::Jpeg);
         let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
         designcraft_engine::io::write_file(path, &bytes)?;
-        Ok(json!({"path": path, "width": img.width, "height": img.height}))
+        Ok(json!({"path": path, "width": img.width, "height": img.height, "warnings": warnings}))
     }
 }
 

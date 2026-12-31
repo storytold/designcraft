@@ -194,6 +194,9 @@ pub struct Renderer {
     cmyk_ran: bool,
     /// Whether the last render drew an image still decoding in the background (a stand-in).
     images_pending: bool,
+    /// Placed SVG assets drawn in the last render that left out damaged or over-limit embedded SVG
+    /// images, in draw order without duplicates.
+    omitted_svgs: Vec<designcraft_doc::AssetId>,
     /// Drop shadow and outer glow images kept between renders.
     kept: fx::KeptEffects,
     /// Drawing a group's silhouette for its drop shadow or outer glow: objects without effects.

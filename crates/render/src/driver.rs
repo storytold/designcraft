@@ -18,6 +18,7 @@ impl Renderer {
             cmyk_view: None,
             cmyk_ran: false,
             images_pending: false,
+            omitted_svgs: Vec::new(),
             kept: Default::default(),
             bare: false,
             casting_depth: 0,
@@ -51,6 +52,33 @@ impl Renderer {
     /// ([`RenderOptions::defer_images`]): render again when [`images::generation`] advances.
     pub fn images_pending(&self) -> bool {
         self.images_pending
+    }
+
+    /// Placed SVG assets drawn in the last render that left out damaged or over-limit embedded SVG
+    /// images, in draw order without duplicates.
+    pub fn omitted_svg_assets(&self) -> &[designcraft_doc::AssetId] {
+        &self.omitted_svgs
+    }
+
+    /// Warning lines for placed SVG assets drawn in the last render that left out embedded SVG
+    /// images, in draw order without duplicates.
+    pub fn omitted_svg_warnings(&self, doc: &Document) -> Vec<String> {
+        let mut out = Vec::new();
+        for id in &self.omitted_svgs {
+            if let Some(asset) = doc.assets.get(id) {
+                let w = format!("{}: {}", asset.name, designcraft_images::OMITTED_SVG_IMAGES_WARNING);
+                if !out.contains(&w) {
+                    out.push(w);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn record_omitted_svg(&mut self, id: designcraft_doc::AssetId) {
+        if !self.omitted_svgs.contains(&id) {
+            self.omitted_svgs.push(id);
+        }
     }
 
     /// Number of text frames whose glyph paths are cached.
@@ -89,9 +117,11 @@ impl Renderer {
         }
         // A kept view had every image drawn.
         self.images_pending = false;
+        self.omitted_svgs.clear();
         if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, inputs)) {
             let image = hit.image();
             self.stats = hit.stats();
+            self.omitted_svgs.extend_from_slice(hit.omitted_svgs());
             self.stats.micros = now().saturating_sub(start);
             return image;
         }
@@ -105,7 +135,7 @@ impl Renderer {
         let deferred = images::take_deferred();
         self.images_pending = deferred;
         if self.cmyk_ran && !deferred && image.pixels.len() <= blendspace::CachedView::MAX_BYTES {
-            self.cmyk_view = Some(blendspace::CachedView::new(doc, spreads, view, opts, &image, self.stats, inputs));
+            self.cmyk_view = Some(blendspace::CachedView::new(doc, spreads, view, opts, &image, self.stats, self.omitted_svgs.clone(), inputs));
         }
         self.stats.micros = now().saturating_sub(start);
         image

@@ -4561,6 +4561,89 @@ fn powerpoint_export_keeps_the_warnings_for_the_caller() {
 }
 
 #[test]
+fn document_window_place_and_exports_show_omitted_nested_svg_warnings() {
+    let b64 = |bytes: &[u8]| designcraft_engine::cmd::base64_encode(bytes);
+    let clean = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="blue"/></svg>"#;
+    let broken = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml;base64,{}"/></svg>"#,
+        b64(b"<svg xmlns='http://www.w3.org/2000/svg'><unclosed")
+    );
+    let expected = "bad.svg: left out SVG images inside the placed SVG that are damaged or, together, too large";
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+
+    // Placing a clean SVG produces no alert.
+    app.open_file("file.place", json!({"base64": b64(clean.as_bytes()), "name": "clean.svg", "x": 10, "y": 10})).unwrap();
+    assert!(app.ui.dialog.is_none(), "clean SVG must not open an alert");
+
+    // Placing an SVG with a damaged nested SVG opens Import Warnings in the document window.
+    app.open_file("file.place", json!({"base64": b64(broken.as_bytes()), "name": "bad.svg", "x": 40, "y": 40, "width": 60})).unwrap();
+    let alert = app.ui.dialog.as_ref().expect("placing an SVG with omitted nested SVGs must show Import Warnings");
+    assert_eq!((alert.id.as_str(), alert.s("title").as_str()), ("alert", "Import Warnings"));
+    assert!(alert.s("message").contains(expected), "{}", alert.s("message"));
+    assert!(app.ui.status.contains(expected), "{}", app.ui.status);
+
+    // Multi-file place.load with empty file name must not prefix status with ": ".
+    app.ui.dialog = None;
+    app.status("");
+    app.open_named_file("place.load", json!({"files": [{"base64": b64(broken.as_bytes()), "name": "bad.svg"}]}), String::new()).unwrap();
+    assert!(!app.ui.status.starts_with(':'), "status must not have a leading colon: {}", app.ui.status);
+    assert!(app.ui.status.contains(expected), "{}", app.ui.status);
+
+    // Export Page as PNG (app.exportPng) and Export PowerPoint (app.exportPptx) show Export Warnings.
+    for (cmd, file) in [("app.exportPng", "page.png"), ("app.exportPptx", "deck.pptx")] {
+        app.ui.dialog = None;
+        app.status("");
+        let r = run_ui(&mut app, cmd, &json!({"path": format!("/tmp/{file}")})).unwrap().unwrap();
+        let alert = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("{cmd} must show Export Warnings: {r}"));
+        assert_eq!((alert.id.as_str(), alert.s("title").as_str(), alert.s("file").as_str()), ("alert", "Export Warnings", file));
+        assert!(alert.s("message").contains(expected), "{cmd}: {}", alert.s("message"));
+        assert!(app.ui.status.starts_with(file) && app.ui.status.contains(expected), "{cmd}: {}", app.ui.status);
+    }
+
+    // Export Images (PNG and JPEG) shows Export Warnings too.
+    let dir = tempfile::tempdir().unwrap();
+    for (format, file) in [("png", "out.png"), ("jpeg", "out.jpg")] {
+        app.ui.dialog = None;
+        app.status("");
+        let path = dir.path().join(file).to_string_lossy().into_owned();
+        let r = run_ui(&mut app, "app.exportImages", &json!({"path": path, "format": format, "ppi": 72})).unwrap().unwrap();
+        let alert = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("app.exportImages ({format}) must show Export Warnings: {r}"));
+        assert_eq!((alert.id.as_str(), alert.s("title").as_str(), alert.s("file").as_str()), ("alert", "Export Warnings", file));
+        assert!(alert.s("message").contains(expected), "{format}: {}", alert.s("message"));
+    }
+
+    // Relinking an affected SVG surfaces Import Warnings without duplicating its file name.
+    let relink_path = dir.path().join("bad.svg");
+    std::fs::write(&relink_path, &broken).unwrap();
+    let aid = app.session.active().unwrap().doc.assets.values().find(|a| a.name == "bad.svg").unwrap().id;
+    let relinked = app.run("links.relink", json!({"asset": aid.0, "path": relink_path.to_string_lossy()})).unwrap();
+    app.ui.dialog = None;
+    app.status("");
+    crate::dialogs::relink_forms::relink_status(&mut app, &relinked);
+    let alert = app.ui.dialog.as_ref().expect("relink_status must show Import Warnings");
+    assert_eq!((alert.id.as_str(), alert.s("title").as_str()), ("alert", "Import Warnings"));
+    assert_eq!(alert.s("message"), expected);
+    assert_eq!(app.ui.status, expected, "status must not double-prefix the file name");
+
+    // Find Missing Links (relink_found) surfaces Import Warnings for relinked SVGs too.
+    let moved_dir = dir.path().join("moved");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved_path = moved_dir.join("bad.svg");
+    std::fs::rename(&relink_path, &moved_path).unwrap();
+    app.ui.dialog = None;
+    app.status("");
+    let search = designcraft_engine::cmd::MissingSearch { found: vec![(aid, moved_path)], not_found: Vec::new(), truncated: false };
+    app.relink_found(&search, &egui::Context::default(), &None);
+    let alert = app.ui.dialog.as_ref().expect("relink_found must show Import Warnings");
+    assert_eq!((alert.id.as_str(), alert.s("title").as_str()), ("alert", "Import Warnings"));
+    assert_eq!(alert.s("message"), expected);
+    assert_eq!(app.ui.status, expected);
+}
+
+#[test]
 fn file_menu_ends_with_quit_but_the_macos_menu_bar_leaves_it_to_the_app_menu() {
     let file = |tree: Vec<(&'static str, Vec<Item>)>| {
         let mut out = Vec::new();
