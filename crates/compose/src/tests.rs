@@ -10685,6 +10685,40 @@ fn a_justified_cjk_paragraph_fills_its_lines_from_the_first() {
 }
 
 #[test]
+fn simplified_chinese_justification_keeps_the_digit_gap_and_spreads_ideographs() {
+    // A synthetic font makes the source glyph bodies the same across layouts.
+    let text = "汉字1文字";
+    let family = "DC Test Chinese Digit Spacing";
+    let mapping: Vec<_> = text.chars().map(|c| (c, 'X')).collect();
+    FontDb::global().add_font(designcraft_fonts::testing::font_mapping(family, &mapping).unwrap());
+    let (mut d, sid, fid) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, 200.0, 100.0),
+        ParaAttrs { align: Some(Align::Left), mojikumi: Some("SimpChineseDefault".into()), ..Default::default() },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.into()));
+    let natural = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&natural)[0];
+    let steps = |line: &Line| line.glyphs.windows(2).map(|w| w[1].x - w[0].x).collect::<Vec<_>>();
+    let natural_steps = steps(line);
+    assert_eq!(natural_steps.len(), 4);
+    let measure = line.end_x + 2.0;
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, measure, 100.0));
+    d.story_mut(sid).unwrap().paras[0].para.align = Some(Align::FullyJustified);
+    let composed = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&composed);
+    assert_eq!(lines.len(), 1);
+    let justified_steps = steps(lines[0]);
+    assert!((lines[0].end_x - measure).abs() < 0.001);
+    for i in [1, 2] {
+        assert!((justified_steps[i] - natural_steps[i]).abs() < 0.001, "{natural_steps:?} vs {justified_steps:?}");
+    }
+    for i in [0, 3] {
+        assert!(justified_steps[i] > natural_steps[i], "{natural_steps:?} vs {justified_steps:?}");
+    }
+}
+
+#[test]
 fn mojikumi_fixed_pairs_are_not_stretched_by_single_word_justification() {
     use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
     let (mut d, sid, _) = doc_with(
