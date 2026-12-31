@@ -54,6 +54,7 @@ type Key = (StoryId, ShownOn, bool);
 /// it.
 type Resolved = HashMap<(StoryId, bool, usize), Arc<ComposedStory>>;
 
+#[derive(Clone)]
 struct Entry {
     sig: Vec<usize>,
     _keep: (Arc<Story>, Arc<Styles>, Vec<Arc<Item>>, Vec<Arc<Story>>),
@@ -145,6 +146,9 @@ pub struct Cache {
     /// were read from. Reading them walks the text of every table cell and note, which a cache hit
     /// must not pay for.
     var_uses: Mutex<HashMap<StoryId, VarUses>>,
+    /// Applied to the compositions [`Cache::get_on`] gives out, not to the ones kept here
+    /// ([`Cache::restyled`]).
+    restyle: Option<crate::restyle::Restyle>,
 }
 
 /// A [`Cache::var_uses`] entry: the story it was read from, that story's revision, and the uses.
@@ -314,6 +318,19 @@ impl Cache {
         Cache { base: Some(base), ..Self::default() }
     }
 
+    /// A cache holding what this one holds, whose compositions have `change` applied to every run
+    /// style: the story's text, its footnotes and its table cells. Lines and glyph positions stay,
+    /// so `change` should only touch what paints the text.
+    pub fn restyled(&self, change: impl Fn(&mut crate::RunStyle) + Send + Sync + 'static) -> Self {
+        let map = self.map.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Cache {
+            map: Mutex::new(map),
+            base: self.base.clone(),
+            restyle: Some(crate::restyle::Restyle::new(self.restyle.as_ref(), change)),
+            ..Self::default()
+        }
+    }
+
     /// The cache given to [`Cache::over`].
     pub fn base(&self) -> Option<&Arc<Cache>> {
         self.base.as_ref()
@@ -361,7 +378,11 @@ impl Cache {
 
     /// [`Cache::get`] for any [`ShownOn`].
     pub fn get_on(&self, doc: &Document, sid: StoryId, on: ShownOn) -> Arc<ComposedStory> {
-        self.get_with(doc, sid, on, true, 0, &mut Resolved::new())
+        let cs = self.get_with(doc, sid, on, true, 0, &mut Resolved::new());
+        match &self.restyle {
+            Some(r) => r.apply(&cs),
+            None => cs,
+        }
     }
 
     /// [`Cache::get_with`] for a host or a wrap neighbour (shown in its own frames), once per
@@ -750,7 +771,11 @@ struct Signature {
 fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
     match on {
         ShownOn::Own => (None, None),
-        ShownOn::Page(p) => (Some(doc.page_name(p)), Some(p)),
+        // A parent page laid out for print reads as the parent page does.
+        ShownOn::Page(p) => match doc.laid_parent(p) {
+            Some(parent) => (Some(parent.prefix.clone()), None),
+            None => (Some(doc.page_name(p)), Some(p)),
+        },
         ShownOn::Parent(pi) => (doc.parents.get(pi).and_then(|sp| sp.parent.as_ref()).map(|i| i.prefix.clone()), None),
     }
 }

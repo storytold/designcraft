@@ -39,7 +39,8 @@
 //!   Numbers keeps CMYK numbers. A CMYK destination is the blending space and, in PDF/X only, the output intent. Grey
 //!   stays grey; placed PDF and SVG content and images that can't be decoded keep their own
 //!   colours, with a warning; PDF/A is left RGB, with a warning for a CMYK destination.
-//!   An sRGB destination (with either conversion) writes RGB only, in PDF/A too: CMYK colours and
+//!   An sRGB destination (with either conversion) writes RGB only, in PDF/A too: RGB colours in
+//!   another working space convert into sRGB, or keep their numbers with Preserve Numbers, CMYK colours and
 //!   rasters as RGB, spot colours and `[Registration]` as process colours, blending in RGB and no
 //!   CMYK profile, except what placed PDF and SVG content brings; PDF/X leaves it out with a warning.
 //! - **Text as real text:** the composed glyph runs are emitted with embedded, subsetted fonts and a
@@ -68,14 +69,22 @@ mod forms;
 mod optional_content;
 mod pdfx;
 mod pdfx1a;
+mod scope;
 mod svg_options;
+mod text_black;
 mod transitions;
+pub use craft_pages::imposition::Binding;
 pub use export::{
-    BookletKind, BookletOptions, GrayPage, booklet_pairs, drawn_children, export_booklet, export_pdf, export_pdf_with_report, gray_pdf,
-    item_exported, layer_exported, merge_pdfs, print_color, sheet_spreads, shown_parent_items,
+    BlankCheck, BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, Face, GrayPage,
+    GuideLine, MAX_BOOKLET_PARTS, Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Sheet as PageSheet, Stamp, check_colors, drawn_children,
+    drawn_graphics, export_booklet, export_pdf, export_pdf_with_report, gray_pdf, is_monochrome, item_exported, layer_exported, merge_pdfs,
+    page_guide_lines, page_sheets, plan_booklet, print_color, sheet_spreads, sheets, shown_parent_items, write_booklet,
 };
+pub use marks::{MarkShapes, ink_name, ink_name_room, mark_shapes, mark_warnings, print_margins};
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
+pub use scope::{ExportScope, LayerSet, PrintedGuides};
+pub use text_black::text_as_black;
 pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions, first_page_ref};
 
 /// PDF standard to target.
@@ -106,6 +115,16 @@ impl Standard {
         }
     }
 
+    /// Its name in the export settings, the first that [`Self::parse`] reads.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::PdfX4 => "x4",
+            Self::PdfX1a => "x1a",
+            Self::PdfA2b => "a2b",
+        }
+    }
+
     /// PDF/X: a CMYK output intent, trim boxes, no interpolation.
     pub fn is_pdfx(self) -> bool {
         matches!(self, Self::PdfX4 | Self::PdfX1a)
@@ -122,25 +141,66 @@ impl Standard {
     }
 }
 
-/// Printer's marks (Export PDF › Marks and Bleeds).
+/// Printer's marks (Export PDF and Print › Marks and Bleed).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marks {
     pub crop: bool,
     pub bleed: bool,
+    /// A circle with a cross in the middle of each side.
+    pub registration: bool,
+    /// Patches of the process inks along the top.
+    pub color_bars: bool,
     /// Document title, page name, date — in the slug area under the page.
     pub page_info: bool,
-    /// Line weight in points (0.25 default).
+    pub style: MarkStyle,
+    /// Line weight in points (0.25 default); drawn at [`Marks::MIN_WEIGHT`] to [`Marks::MAX_WEIGHT`].
     pub weight: f64,
     /// Distance of the marks from the trim edge in points (6 default). Marks never start inside
     /// the bleed.
     pub offset: f64,
 }
 
+/// How crop marks are drawn. The other marks are the same in every style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkStyle {
+    /// One stroke on each trim line at each corner.
+    #[default]
+    Default,
+    /// Double corner marks: each crop stroke again 3 mm further out, and a stroke across the middle of
+    /// each side.
+    Japanese,
+}
+
+/// The slug area an export includes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Slug {
+    #[default]
+    Off,
+    /// The document's (`DocSettings::slug`).
+    Document,
+    /// The export's own (top, bottom, inside, outside), in points.
+    Own([f64; 4]),
+}
+
 impl Marks {
-    pub const NONE: Marks = Marks { crop: false, bleed: false, page_info: false, weight: 0.25, offset: 6.0 };
-    pub const ALL: Marks = Marks { crop: true, bleed: true, page_info: true, weight: 0.25, offset: 6.0 };
+    pub const NONE: Marks = Marks {
+        crop: false,
+        bleed: false,
+        registration: false,
+        color_bars: false,
+        page_info: false,
+        style: MarkStyle::Default,
+        weight: 0.25,
+        offset: 6.0,
+    };
+    /// Crop marks, bleed marks and page information, which `marks: true` stands for.
+    pub const ALL: Marks = Marks { crop: true, bleed: true, page_info: true, ..Marks::NONE };
+    pub const MIN_WEIGHT: f64 = 0.05;
+    /// A third of a crop mark's length, so that a registration circle stays in its band.
+    pub const MAX_WEIGHT: f64 = 6.0;
+
     pub fn any(&self) -> bool {
-        self.crop || self.bleed || self.page_info
+        self.crop || self.bleed || self.registration || self.color_bars || self.page_info
     }
 }
 
@@ -213,7 +273,8 @@ pub fn check_output(o: &OutputSettings) -> Result<()> {
 }
 
 /// Whether Output converts into sRGB: the destination [`designcraft_color::cms::SRGB`] with
-/// either conversion (an RGB destination has no CMYK numbers to preserve).
+/// either conversion. Preserve Numbers keeps the numbers of RGB colours, Convert to Destination
+/// converts those of another RGB working space; CMYK becomes RGB either way.
 pub fn srgb_destination(o: &OutputSettings) -> bool {
     o.conversion != ColorConversion::None && o.destination.trim() == designcraft_color::cms::SRGB
 }
@@ -231,8 +292,14 @@ pub struct PdfOptions {
     pub pages: Option<Vec<usize>>,
     /// One PDF page per spread (spreads containing any chosen page) instead of per page.
     pub spreads: bool,
-    /// Include the document bleed (`DocSettings::bleed`) around each page.
+    /// Include the bleed around each page: the document bleed (`DocSettings::bleed`), or
+    /// `bleed_override`.
     pub bleed: bool,
+    /// Bleed amounts (top, bottom, inside, outside) in points used instead of the document's
+    /// (Marks and Bleeds › Use Document Bleed Settings off). Only with `bleed`.
+    pub bleed_override: Option<[f64; 4]>,
+    /// Include Slug Area: what lies in the slug prints, and each page's media box takes it in.
+    pub slug: Slug,
     pub marks: Marks,
     pub standard: Standard,
     /// Write colour and greyscale images whose class's codec is `auto` as JPEG quality 90 when
@@ -244,9 +311,35 @@ pub struct PdfOptions {
     /// codecs this writer produces). Its `compress_text` is not read here: [`Self::compress`]
     /// carries it.
     pub compression: CompressionSettings,
+    /// Compression of placed images when it differs from [`Self::compression`], which the
+    /// pictures an exporter made itself ([`designcraft_doc::AssetRole::Rendered`]) keep to:
+    /// Print's Send Data.
+    pub placed_compression: Option<CompressionSettings>,
+    /// Draw every placed graphic as its crossed frame
+    /// ([`designcraft_doc::Document::with_placeholder_graphics`]).
+    pub placeholder_graphics: bool,
+    /// Embed a font with all its glyphs when more than this share of them (percent) is used;
+    /// otherwise, and for the fonts [`ExportReport::subset_fallbacks`] names, only those used.
+    pub font_subset_percent: f64,
     /// Output: colour conversion to a CMYK destination or to sRGB, craft-pdf's settings model
     /// ([`check_output`] lists what this export honours).
     pub output: OutputSettings,
+    /// The layers and objects to draw.
+    pub scope: ExportScope,
+    /// The guides to draw over each page, under the marks.
+    pub guides: PrintedGuides,
+    /// Text As Black: the black that text is drawn in instead of its own colour (see
+    /// [`text_as_black`] for the text this leaves alone), written as it is, without the Output
+    /// conversion. `None` keeps the text's colours.
+    pub text_black: Option<designcraft_color::Color>,
+    /// Soft drop shadows are drawn in the inks of their own colour, not as RGB images of the objects:
+    /// for a PDF that plates are made from. PDF/X-1a always does.
+    pub ink_shadows: bool,
+    /// The width, in points, to keep free at the end of the page information's line for the name of a plate's ink
+    /// ([`ink_name_room`]). The export doesn't write the name: one page of it becomes several plates.
+    pub ink_name_room: f64,
+    /// The swatch [`text_as_black`] drew the text of its copy in; no other code sets it.
+    pub text_black_swatch: Option<String>,
     /// Flate-compress content streams.
     pub compress: bool,
     /// Title for the metadata; `None` = the document title.
@@ -260,12 +353,31 @@ pub struct PdfOptions {
     pub tagged: bool,
     /// Interactive PDF: placed video and sound are embedded and play in Screen annotations.
     pub media: bool,
+    /// Write form fields (true by default). Off, a field's frame is drawn as any other frame, for pages that are drawn into
+    /// another PDF, which doesn't take their fields.
+    pub form_fields: bool,
+    /// Draw the text of a field's frame in the page too, as the screen does, for pages that are made into pictures: a renderer
+    /// draws no field without an appearance of its own, as the text fields and lists here are. Never for a PDF that is kept:
+    /// the text would be hidden under the field yet still there to extract.
+    pub field_text: bool,
     /// PDF/X-1a: the resolution (pixels per inch) craft-prepress's flattener rasterizes complex
     /// transparent regions at.
     pub flatten_dpi: f32,
     /// Soft drop shadows drawn as their shadow color through a coverage mask, by item id (spread
     /// items only). Items without one draw the simple offset silhouette.
     pub shadows: std::sync::Arc<std::collections::HashMap<designcraft_doc::ItemId, ShadowMask>>,
+}
+
+impl PdfOptions {
+    /// The compression an image of an asset with `role` takes.
+    pub(crate) fn compression_of(&self, role: designcraft_doc::AssetRole) -> &CompressionSettings {
+        self.placed_compression.as_ref().filter(|_| self.compresses_as_placed(role)).unwrap_or(&self.compression)
+    }
+
+    /// Whether [`Self::placed_compression`] is what an image of an asset with `role` takes.
+    pub(crate) fn compresses_as_placed(&self, role: designcraft_doc::AssetRole) -> bool {
+        self.placed_compression.is_some() && role != designcraft_doc::AssetRole::Rendered
+    }
 }
 
 /// A soft drop shadow's coverage over `rect` (spread coordinates): `width` × `height` greys,
@@ -278,23 +390,62 @@ pub struct ShadowMask {
     pub coverage: std::sync::Arc<Vec<u8>>,
 }
 
+impl PdfOptions {
+    /// The bleed around each page (top, bottom, inside, outside): `bleed_override`, else the
+    /// document's; none without `bleed`. Negative or non-finite amounts count as 0.
+    pub fn bleed_amounts(&self, doc: &designcraft_doc::Document) -> [f64; 4] {
+        if !self.bleed {
+            return [0.0; 4];
+        }
+        self.bleed_override.unwrap_or(doc.settings.bleed).map(non_negative)
+    }
+
+    /// The slug area (top, bottom, inside, outside) each page includes; `None` when it is left out.
+    /// Negative or non-finite amounts count as 0.
+    pub fn slug_amounts(&self, doc: &designcraft_doc::Document) -> Option<[f64; 4]> {
+        match self.slug {
+            Slug::Off => None,
+            Slug::Document => Some(doc.settings.slug.map(non_negative)),
+            Slug::Own(amounts) => Some(amounts.map(non_negative)),
+        }
+    }
+}
+
+/// An amount in points as a box edge can take it: negative or non-finite is 0.
+fn non_negative(v: f64) -> f64 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
 impl Default for PdfOptions {
     fn default() -> Self {
         Self {
             pages: None,
             spreads: false,
             bleed: false,
+            bleed_override: None,
+            slug: Slug::Off,
             marks: Marks::NONE,
             standard: Standard::None,
             compress_images: false,
             compression: CompressionSettings::default(),
+            placed_compression: None,
+            placeholder_graphics: false,
+            font_subset_percent: 100.0,
             output: OutputSettings::default(),
+            scope: ExportScope::default(),
+            guides: PrintedGuides::default(),
+            text_black: None,
+            ink_shadows: false,
+            ink_name_room: 0.0,
+            text_black_swatch: None,
             compress: true,
             title: None,
             author: None,
             created: None,
             tagged: false,
             media: false,
+            form_fields: true,
+            field_text: false,
             flatten_dpi: 300.0,
             shadows: Default::default(),
         }
@@ -307,9 +458,14 @@ pub struct ExportReport {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub warnings: Vec<String>,
+    /// Those of [`Self::warnings`] that only say what a setting of the export did.
+    pub of_settings: Vec<String>,
+    /// The fonts [`PdfOptions::font_subset_percent`] asked to embed whole that kept their subset:
+    /// their licence, a collection, a variable font or colour glyphs don't allow it.
+    pub subset_fallbacks: Vec<String>,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq)]
 pub enum PdfError {
     #[error("nothing to export (no pages selected)")]
     NoPages,
@@ -320,6 +476,9 @@ pub enum PdfError {
     /// A setting this writer can't honour.
     #[error("{0}")]
     Unsupported(String),
+    /// A page side past the longest a PDF page has, 14,400 pt.
+    #[error("the page with its bleed, slug and marks is larger than 200 in")]
+    PageTooLarge,
 }
 
 pub type Result<T> = std::result::Result<T, PdfError>;
@@ -334,6 +493,8 @@ impl From<craft_pdf::write::WriteError> for PdfError {
 mod print_tests;
 #[cfg(test)]
 mod rtl_tests;
+#[cfg(test)]
+mod send_data_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
