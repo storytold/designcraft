@@ -138,6 +138,7 @@ impl DesignApp {
             link_open: Default::default(),
             find_missing: None,
             preflight: crate::preflight_worker::State::default(),
+            layers_view: Default::default(),
             canvas_rect: None,
             screen_pick: Default::default(),
             split: false,

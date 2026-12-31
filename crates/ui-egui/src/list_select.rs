@@ -466,6 +466,11 @@ impl NameSelect {
             *selection = before;
             events.clear();
         }
+        self.caption(ui);
+    }
+
+    /// The caption that shows while the list is armed, for a panel that places it itself.
+    pub fn caption(&self, ui: &mut egui::Ui) {
         if self.armed {
             Text::new(crate::i18n::tr(&self.lang, TYPE_A_NAME).to_owned())
                 .role(TypeRole::Caption)
