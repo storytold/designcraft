@@ -67,7 +67,7 @@ fn tables_may_be_cut(blocks: &[Arc<Block>]) -> bool {
 }
 
 /// The story markers dropped from the text of `blocks`, tables' cells included.
-fn drop_markers_in_blocks(blocks: &mut [Arc<Block>]) {
+pub(crate) fn drop_markers_in_blocks(blocks: &mut [Arc<Block>]) {
     for block in blocks {
         match Arc::make_mut(block) {
             Block::Para(p) => {

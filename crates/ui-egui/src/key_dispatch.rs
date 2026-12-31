@@ -337,6 +337,32 @@ fn is_plain_clipboard(key: Key, held: Mods) -> bool {
     }
 }
 
+impl Dispatcher {
+    /// Takes the key presses `take` claims out of `input`, each with the text it typed, and returns what `take` made of
+    /// them in press order. Only a claimed press goes: egui's `consume_key` would also take a press of the same key with
+    /// Shift or Alt held.
+    pub(crate) fn take_presses<T>(&self, input: &mut InputState, typing: bool, mut take: impl FnMut(&Event) -> Option<T>) -> Vec<T> {
+        let text_of = text_of_press(&input.events, self.text_first && !typing);
+        let mut drop = vec![false; input.events.len()];
+        let mut taken = Vec::new();
+        for (i, event) in input.events.iter().enumerate() {
+            if let Some(t) = take(event) {
+                taken.push(t);
+                drop[i] = true;
+                if let Some(j) = text_of[i] {
+                    drop[j] = true;
+                }
+            }
+        }
+        let mut i = 0;
+        input.events.retain(|_| {
+            i += 1;
+            !drop[i - 1]
+        });
+        taken
+    }
+}
+
 /// The press a clipboard event stands for, with the modifiers held, and the event's kind. Off macOS egui-winit also sends
 /// Cut for Shift+Delete and Paste for Shift+Insert.
 fn clipboard_chord(event: &Event, held: Mods) -> (Key, Mods, Clip) {
@@ -372,6 +398,27 @@ mod tests {
         let hits = d.dispatch_filtered(&mut input, &km, &Active::NONE, |_| true);
         assert_eq!(hits.len(), 1);
         assert_eq!(input.events, [Event::Text("q".into()), press(EguiKey::Q)]);
+    }
+
+    /// A taken press goes with the text it typed, and a press of the same key with Shift held in the same pass stays.
+    #[test]
+    fn a_taken_press_takes_its_text_and_only_that_press() {
+        let press = |key, modifiers| Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers };
+        let b = press(EguiKey::B, Modifiers::NONE);
+        let shift_b = press(EguiKey::B, Modifiers::SHIFT);
+        for text_first in [false, true] {
+            let mut input = InputState::default();
+            input.events = if text_first {
+                vec![Event::Text("b".into()), b.clone(), Event::Text("B".into()), shift_b.clone()]
+            } else {
+                vec![b.clone(), Event::Text("b".into()), shift_b.clone(), Event::Text("B".into())]
+            };
+            let d = Dispatcher { text_first, ..Dispatcher::new() };
+            let taken = d.take_presses(&mut input, false, |e| (*e == b).then_some(()));
+            assert_eq!(taken.len(), 1);
+            let left = if text_first { vec![Event::Text("B".into()), shift_b.clone()] } else { vec![shift_b.clone(), Event::Text("B".into())] };
+            assert_eq!(input.events, left, "text first: {text_first}");
+        }
     }
 
     /// The platform's report of a Latin layout wins over what typing showed, and a frame without a report keeps it.

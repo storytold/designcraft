@@ -1,6 +1,6 @@
 //! Edit → Spelling, over the shared proofing engine (`craft-proof`): each text run is checked in
-//! its own language, with that language's dictionary, plus the document's user dictionary.
-//! All findings address the original story bytes, including across formatting runs.
+//! its own language, with that language's dictionary, after the word lists ([`WordLists`]) have
+//! had their say. All findings address the original story bytes, including across formatting runs.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -9,10 +9,11 @@ use std::ops::Range;
 /// marks can be dropped.
 pub use craft_proof::dictionary_generation;
 use craft_proof::{IssueKind, ProofLang};
-use designcraft_doc::StoryId;
+use designcraft_doc::{Document, StoryId, UserDictionaries};
+pub use designcraft_doc::{key_chain, language_key};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, cmd, has_doc, str_param};
+use super::{CommandSpec, always, bad, cmd, has_doc, str_param};
 use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -28,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Ignore All",
             [],
             None,
-            "{word} — ignore the word everywhere until the app closes (not saved in the document)",
+            "{word} — ignore the word everywhere until the app closes (not saved in the document), unless a word list of the document removes it",
             has_doc,
             |_, p| {
                 let word = str_param(p, "word").map(str::trim).filter(|w| !w.is_empty()).ok_or_else(|| bad("spelling.ignoreWord", "missing word"))?;
@@ -41,57 +42,128 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Hyphenation Exception",
             ["Edit", "Spelling", "User Dictionary"],
             None,
-            "{word: \"ex~am~ple\" (breaks only at ~) or a word with no ~ (never hyphenated)}",
+            "{word: \"ex~am~ple\" (breaks only at ~; ~~ a second choice, ~~~ a poor one; \\~ a literal tilde) or a word with no ~ (never hyphenated: stored as ~word)}",
             has_doc,
             |s, p| {
-                let w = str_param(p, "word")
-                    .map(str::trim)
-                    .filter(|w| !w.replace('~', "").is_empty())
-                    .ok_or_else(|| bad("hyphenation.addException", "missing word"))?
-                    .to_string();
-                let plain = w.replace('~', "").to_lowercase();
+                let command = "hyphenation.addException";
+                let entry = str_param(p, "word").map(str::trim).unwrap_or("");
+                let plain = list_word(command, &exception_word(entry))?;
+                // A leading `~` means never hyphenate for every reader of the list, a word without one only here.
+                let entry =
+                    if designcraft_doc::parse_hyphenation_exception(entry, false).1.is_some() { entry.to_owned() } else { format!("~{entry}") };
                 s.edit(|d, _| {
-                    d.hyphenation_exceptions.retain(|e| e.replace('~', "").to_lowercase() != plain);
-                    d.hyphenation_exceptions.push(w.clone());
+                    d.hyphenation_exceptions.retain(|e| fold(&exception_word(e)) != fold(&plain));
+                    d.hyphenation_exceptions.push(entry.clone());
+                    // An exception is an added word: it leaves the removed list.
+                    d.removed_words.retain(|w| fold(w) != fold(&plain));
                     Ok(Value::Null)
                 })
             }
         ),
         cmd!("hyphenation.removeException", "Remove Hyphenation Exception", [], None, "{word} (with or without ~)", has_doc, |s, p| {
-            let plain = str_param(p, "word").unwrap_or("").replace('~', "").to_lowercase();
+            let plain = fold(&exception_word(str_param(p, "word").unwrap_or("")));
             s.edit(|d, _| {
-                d.hyphenation_exceptions.retain(|e| e.replace('~', "").to_lowercase() != plain);
+                d.hyphenation_exceptions.retain(|e| fold(&exception_word(e)) != plain);
                 Ok(Value::Null)
             })
         }),
-        cmd!(query "hyphenation.list", "Hyphenation Exceptions", [], None, "{} → [word]", has_doc, |s, _| Ok(serde_json::to_value(&s.doc()?.doc.hyphenation_exceptions).unwrap_or_default())),
-        cmd!("spelling.setWords", "User Dictionary", [], None, "{words: [word]} — replace the document's user dictionary", has_doc, |s, p| {
-            let mut words: Vec<String> = p
-                .get("words")
-                .and_then(Value::as_array)
-                .ok_or_else(|| bad("spelling.setWords", "`words` required"))?
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|w| w.trim().to_lowercase())
-                .filter(|w| !w.is_empty())
-                .collect();
-            words.sort();
-            words.dedup();
-            s.edit(|d, _| {
-                d.user_words = words.clone();
-                Ok(json!({"words": words.len()}))
-            })
+        cmd!(query "hyphenation.list", "Hyphenation Exceptions", [], None, "{} → [word] as stored", has_doc, |s, _| Ok(serde_json::to_value(&s.doc()?.doc.hyphenation_exceptions).unwrap_or_default())),
+        cmd!(
+            "spelling.setWords",
+            "User Dictionary",
+            [],
+            None,
+            "{words: [word], list?: \"added\"|\"removed\" = \"added\"} — replace one of the document's word lists; its words leave the other list. A new word must be a single word of at most 64 letters; an entry already in the list is kept as stored. Removed words are misspelled even when a dictionary knows them",
+            has_doc,
+            |s, p| {
+                let command = "spelling.setWords";
+                let list = word_list(command, p)?;
+                // Older documents can hold entries that aren't single words: one already in the
+                // list stays as stored, and only new words must be single words.
+                let stored: HashSet<String> = {
+                    let d = &s.doc()?.doc;
+                    let current = match list {
+                        Listed::Added => &d.user_words,
+                        Listed::Removed => &d.removed_words,
+                    };
+                    current.iter().cloned().collect()
+                };
+                let mut words = p
+                    .get("words")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| bad(command, "`words` required"))?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|w| !w.trim().is_empty())
+                    .map(|w| match stored.get(w).or_else(|| stored.get(w.trim())) {
+                        Some(kept) => Ok(kept.clone()),
+                        None => list_word(command, w),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                words.sort();
+                words.dedup();
+                s.edit(|d, _| {
+                    let (this, other) = match list {
+                        Listed::Added => (&mut d.user_words, &mut d.removed_words),
+                        Listed::Removed => (&mut d.removed_words, &mut d.user_words),
+                    };
+                    this.clone_from(&words);
+                    let folded: HashSet<String> = words.iter().map(|w| fold(w)).collect();
+                    other.retain(|w| !folded.contains(&fold(w)));
+                    if list == Listed::Removed {
+                        // An exception is an added word, so a removed word takes its exception away.
+                        d.hyphenation_exceptions.retain(|e| !folded.contains(&fold(&exception_word(e))));
+                    }
+                    Ok(json!({"words": words.len()}))
+                })
+            }
+        ),
+        cmd!(query "spelling.words", "User Dictionary Words", [], None, "{list?: \"added\"|\"removed\" = \"added\"} → [word]", has_doc, |s, p| {
+            let list = word_list("spelling.words", p)?;
+            let d = &s.doc()?.doc;
+            let words = match list {
+                Listed::Added => &d.user_words,
+                Listed::Removed => &d.removed_words,
+            };
+            Ok(json!(words))
         }),
-        cmd!(query "spelling.words", "User Dictionary Words", [], None, "{} → [word]", has_doc, |s, _| Ok(json!(s.doc()?.doc.user_words))),
-        cmd!("spelling.addWord", "Add to Dictionary", ["Edit", "Spelling"], None, "{word}", has_doc, |s, p| {
-            let w = str_param(p, "word").ok_or_else(|| bad("spelling.addWord", "missing word"))?.to_lowercase();
-            s.edit(|d, _| {
-                if !d.user_words.contains(&w) {
-                    d.user_words.push(w.clone());
-                }
-                Ok(Value::Null)
-            })
-        }),
+        cmd!(
+            "spelling.addWord",
+            "Add to Dictionary",
+            ["Edit", "Spelling"],
+            None,
+            "{word} — add to the document's words (and out of its removed words)",
+            has_doc,
+            |s, p| {
+                let w = list_word("spelling.addWord", str_param(p, "word").unwrap_or(""))?;
+                s.edit(|d, _| {
+                    let folded = fold(&w);
+                    d.removed_words.retain(|r| fold(r) != folded);
+                    if !d.user_words.contains(&w) {
+                        d.user_words.push(w.clone());
+                    }
+                    Ok(Value::Null)
+                })
+            }
+        ),
+        cmd!(
+            "dictionary.mergeIntoDocument",
+            "Merge User Dictionary",
+            [],
+            None,
+            "{} → {added, removed, exceptions}: copy every user dictionary's added words, removed words and hyphenation exceptions into the document's lists; the document's own entry for a word wins",
+            has_doc,
+            |s, _| {
+                s.edit(|d, _| {
+                    let user = d.dictionaries.clone();
+                    let counts = merge_user_dictionaries(d, &user);
+                    Ok(json!({"added": counts.added, "removed": counts.removed, "exceptions": counts.exceptions}))
+                })
+            }
+        ),
+        cmd!(query "dictionary.hyphenate", "Hyphenate", [], None,
+            "{word, language?} → {word, source: \"patterns\"|\"dictionary\"|\"heuristic\"|\"none\"}: `word` with ~ at each break composition would use without hyphenation exceptions or paragraph limits (a literal ~ as \\~), and where the breaks came from; `none` and no ~ for a word that isn't hyphenated. `language`: a language name or key (`fr-ca`); default the document's default language, else English",
+            always, hyphenate),
         cmd!(
             "spelling.change",
             "Change",
@@ -224,26 +296,284 @@ fn language_spans(
     language_spans_with(doc, story, paragraphs, proof_language)
 }
 
-/// The document's user dictionary as `spelling.addWord` stores a word: lowercase, whatever the
-/// script, with either apostrophe.
+/// A word as the word lists compare it: lower-case and composed (NFC) as a list stores it,
+/// whatever the script, with either apostrophe.
 fn fold(word: &str) -> String {
-    word.to_lowercase().replace('’', "'")
+    craft_proof::custom_word(word).unwrap_or_else(|| word.to_lowercase()).replace('’', "'")
 }
 
-fn user_dictionary(user: &[String]) -> HashSet<String> {
-    user.iter().map(|w| fold(w)).collect()
+/// `word` trimmed and lower-cased as a word list stores it, or the error for a word that isn't one.
+fn list_word(command: &str, word: &str) -> Result<String> {
+    let word = word.trim();
+    if word.is_empty() {
+        return Err(bad(command, "missing word"));
+    }
+    craft_proof::custom_word(word).ok_or_else(|| bad(command, format!("{word} isn't a single word of at most 64 letters")))
+}
+
+/// Whether `word`, trimmed, is a word a document word list can hold (the rule `spelling.setWords` applies).
+pub fn is_list_word(word: &str) -> bool {
+    craft_proof::custom_word(word.trim()).is_some()
+}
+
+/// The document word list a command's `list` names: `added` (the default) or `removed`.
+fn word_list(command: &str, p: &Value) -> Result<Listed> {
+    match str_param(p, "list") {
+        None | Some("added") => Ok(Listed::Added),
+        Some("removed") => Ok(Listed::Removed),
+        Some(other) => Err(bad(command, format!("list must be \"added\" or \"removed\", not \"{other}\""))),
+    }
+}
+
+/// The word of a hyphenation exception: its unescaped `~` marks dropped, `\~` read as a literal `~`.
+pub fn exception_word(entry: &str) -> String {
+    let mut word = String::with_capacity(entry.len());
+    let mut chars = entry.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'~') => {
+                word.push('~');
+                chars.next();
+            }
+            '~' => {}
+            c => word.push(c),
+        }
+    }
+    word
+}
+
+/// The key chain ([`key_chain`]) of a run in `language` (a document language name); only `*` for
+/// a language without a key.
+fn language_chain(language: &str) -> Vec<String> {
+    language_key(language).map_or_else(|| vec!["*".to_owned()], |key| key_chain(&key))
+}
+
+/// What a word list says about a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listed {
+    /// Spelled correctly, whatever the dictionary says.
+    Added,
+    /// Misspelled even when the dictionary knows it, and never suggested.
+    Removed,
+}
+
+/// One word list of the spelling decision, for one language key.
+#[derive(Clone, Debug, Default)]
+pub struct WordSource {
+    /// The language key ([`language_key`]) the list applies to; `*` for every language.
+    pub key: String,
+    /// Words accepted, folded ([`fold`]).
+    pub added: HashSet<String>,
+    /// Words flagged, folded. The removed list wins over the added one, which only matters for
+    /// words added through a hyphenation exception: the commands keep the two lists apart.
+    pub removed: HashSet<String>,
+}
+
+impl WordSource {
+    /// A list for `key` from stored words, folded.
+    pub fn new<'a>(key: &str, added: impl IntoIterator<Item = &'a str>, removed: impl IntoIterator<Item = &'a str>) -> Self {
+        WordSource { key: key.to_owned(), added: added.into_iter().map(fold).collect(), removed: removed.into_iter().map(fold).collect() }
+    }
+
+    fn listed(&self, folded: &str) -> Option<Listed> {
+        if self.removed.contains(folded) {
+            Some(Listed::Removed)
+        } else if self.added.contains(folded) {
+            Some(Listed::Added)
+        } else {
+            None
+        }
+    }
+}
+
+/// The word lists that decide a word's spelling before craft-proof does, in decision order: the
+/// first list that applies to the run's language and lists the word as added or removed decides;
+/// when none does, craft-proof decides (its session-wide ignored words included).
+///
+/// The document comes first. Lists of more specific keys go before less specific ones (`fr-ca`,
+/// then `fr`, then `*`), so for every run they are met in its [`key_chain`] order. A list of ignored
+/// words is a source with only added words.
+#[derive(Clone, Debug, Default)]
+pub struct WordLists {
+    pub sources: Vec<WordSource>,
+}
+
+impl WordLists {
+    /// The lists that decide spelling in `doc`, in order: the document's own (its added words and the words of its
+    /// hyphenation exceptions, and its removed words, for every language), then its user
+    /// dictionaries ([`Document::dictionaries`]: added words, exception words and removed words,
+    /// more specific keys first, list order within a key), then the ignored words per key.
+    pub fn for_document(doc: &Document) -> Self {
+        let exceptions: Vec<String> = doc.hyphenation_exceptions.iter().map(|e| exception_word(e)).collect();
+        let added = doc.user_words.iter().map(String::as_str).chain(exceptions.iter().map(String::as_str));
+        let mut sources = vec![WordSource::new("*", added, doc.removed_words.iter().map(String::as_str))];
+        let user = &doc.dictionaries;
+        let mut dictionaries: Vec<_> = user.dictionaries.iter().collect();
+        dictionaries.sort_by_key(|d| key_rank(&d.language));
+        for d in dictionaries {
+            let exceptions: Vec<String> = d.exceptions.iter().map(|e| exception_word(e)).collect();
+            let added = d.added.iter().map(String::as_str).chain(exceptions.iter().map(String::as_str));
+            sources.push(WordSource::new(&d.language, added, d.removed.iter().map(String::as_str)));
+        }
+        let mut ignored: Vec<_> = user.ignored.iter().collect();
+        ignored.sort_by_key(|(key, _)| key_rank(key));
+        for (key, words) in ignored {
+            sources.push(WordSource::new(key, words.iter().map(String::as_str), []));
+        }
+        WordLists { sources }
+    }
+
+    /// What the lists decide for `word` in a run whose key chain is `chain`; None leaves it to
+    /// craft-proof.
+    pub fn decide(&self, word: &str, chain: &[String]) -> Option<Listed> {
+        let folded = fold(word);
+        self.sources.iter().filter(|source| source.key == "*" || chain.contains(&source.key)).find_map(|source| source.listed(&folded))
+    }
+
+    fn any_removed(&self) -> bool {
+        self.sources.iter().any(|source| !source.removed.is_empty())
+    }
+
+    /// `suggestions` without the words the lists remove.
+    fn without_removed(&self, mut suggestions: Vec<String>, chain: &[String]) -> Vec<String> {
+        suggestions.retain(|word| self.decide(word, chain) != Some(Listed::Removed));
+        suggestions
+    }
+}
+
+/// Sorts language keys most specific first (`zh-hant-tw`, `fr-ca`, `fr`, then `*`), so every
+/// run meets the lists in its [`key_chain`] order.
+fn key_rank(key: &str) -> std::cmp::Reverse<usize> {
+    std::cmp::Reverse(if key == "*" { 0 } else { 1 + key.matches('-').count() })
+}
+
+/// What [`merge_user_dictionaries`] copied into the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MergeCounts {
+    pub added: usize,
+    pub removed: usize,
+    pub exceptions: usize,
+}
+
+/// Merge User Dictionary into Document: every user dictionary's added words, removed words and
+/// exceptions, for all keys, are copied into the document's lists. Priority goes to the document,
+/// then the dictionaries: `*` first, then the keys in alphabetical order, each key's in list
+/// order. A word the document or an earlier dictionary decides, in any list, keeps that decision.
+/// Within one dictionary its removed words come first, then its added words and plain (no-tilde)
+/// exception entries, then its exceptions with breaks. Adds no undo step:
+/// `dictionary.mergeIntoDocument` wraps it in one, and a save runs it inside its own.
+pub fn merge_user_dictionaries(doc: &mut Document, user: &UserDictionaries) -> MergeCounts {
+    let mut counts = MergeCounts::default();
+    let mut dictionaries: Vec<_> = user.dictionaries.iter().collect();
+    dictionaries.sort_by(|a, b| (a.language != "*", &a.language).cmp(&(b.language != "*", &b.language)));
+    // The words the document and the dictionaries merged so far decide, folded; an exception's
+    // word, plain or with breaks, counts.
+    let mut decided: HashSet<String> = doc
+        .user_words
+        .iter()
+        .chain(&doc.removed_words)
+        .map(|w| fold(w))
+        .chain(doc.hyphenation_exceptions.iter().map(|e| fold(&exception_word(e))))
+        .collect();
+    for d in dictionaries {
+        let (mut removed, mut added, mut excepted) = (HashSet::new(), HashSet::new(), HashSet::new());
+        for w in &d.removed {
+            let word = fold(w.trim());
+            if word.is_empty() || decided.contains(&word) || !removed.insert(word.clone()) {
+                continue;
+            }
+            doc.removed_words.push(word);
+            counts.removed += 1;
+        }
+        let has_breaks = |entry: &str| designcraft_doc::parse_hyphenation_exception(entry, false).1.is_some();
+        // A plain exception entry is an added word that hyphenates by the usual rules.
+        let plain = d.exceptions.iter().filter(|e| !has_breaks(e)).map(|e| fold(&exception_word(e)));
+        for word in d.added.iter().map(|w| fold(w.trim())).chain(plain) {
+            if word.is_empty() || decided.contains(&word) || removed.contains(&word) || !added.insert(word.clone()) {
+                continue;
+            }
+            doc.user_words.push(word);
+            counts.added += 1;
+        }
+        for entry in d.exceptions.iter().filter(|e| has_breaks(e)) {
+            let word = fold(&exception_word(entry));
+            // A word is never in both lists: this dictionary's removed words win too.
+            if word.is_empty() || decided.contains(&word) || removed.contains(&word) || !excepted.insert(word) {
+                continue;
+            }
+            doc.hyphenation_exceptions.push(entry.trim().to_owned());
+            counts.exceptions += 1;
+        }
+        decided.extend(removed.into_iter().chain(added).chain(excepted));
+    }
+    counts
+}
+
+/// The words whose document exception and user-dictionary exception break differently, for a
+/// language the document's text uses or for All Languages: what the word-list choice on open
+/// asks about. 0 unless Compose Using is `both` (under the others only one list composes).
+pub fn word_list_conflicts(doc: &Document) -> usize {
+    if !doc.settings.compose_using.is_both() || doc.hyphenation_exceptions.is_empty() || !doc.dictionaries.has_exceptions() {
+        return 0;
+    }
+    let mut keys = vec!["*".to_owned()];
+    for (sid, story) in &doc.stories {
+        if generated(doc, *sid) {
+            continue;
+        }
+        for (_, key) in language_spans_with(doc, story, story.para_ranges().into_iter().enumerate(), language_key) {
+            if let Some(key) = key.filter(|k| !keys.contains(k)) {
+                keys.push(key);
+            }
+        }
+    }
+    let user: Vec<_> = keys.iter().map(|key| doc.dictionaries.exceptions_for(key)).collect();
+    doc.hyphenation_exception_map().iter().filter(|(word, breaks)| user.iter().any(|map| map.get(*word).is_some_and(|b| b != *breaks))).count()
+}
+
+/// Each run's key chain ([`language_chain`]), at story offsets, in story order.
+type Chains = [(Range<usize>, Vec<String>)];
+
+/// The key chain of the run holding story offset `at`; empty outside every run.
+fn chain_at(chains: &Chains, at: usize) -> &[String] {
+    let i = chains.partition_point(|(r, _)| r.end <= at);
+    match chains.get(i) {
+        Some((r, chain)) if r.start <= at => chain.as_slice(),
+        _ => &[],
+    }
+}
+
+/// Is a hyphenated compound ("designcraft-based") known part by part? The checker takes it as one
+/// word.
+fn compound_known(lists: &WordLists, word: &str, chain: &[String], lang: ProofLang) -> bool {
+    word.contains(['-', '‐'])
+        && word.split(['-', '‐']).all(|part| {
+            !part.is_empty()
+                && match lists.decide(part, chain) {
+                    Some(Listed::Added) => true,
+                    Some(Listed::Removed) => false,
+                    None => craft_proof::is_correct_in(part, lang),
+                }
+        })
+}
+
+/// craft-proof's spelling message in `lang`, or None when `lang` checks no spelling (no
+/// dictionary): read off a check of a word no dictionary has.
+fn spelling_message(lang: ProofLang) -> Option<String> {
+    craft_proof::check_spelling_in("qzxvqzxvqzxv", lang).into_iter().next().map(|issue| issue.message)
 }
 
 /// A paragraph's misspellings from the shared proofing, at story offsets, each word in its own
-/// run's language. `spans` are the paragraph's own, at story offsets. The user dictionary
-/// (folded, [`user_dictionary`]) counts, also for each part of a hyphenated compound.
+/// run's language. `spans` and `chains` are the paragraph's own, at story offsets. The word lists
+/// decide first ([`WordLists::decide`]), also for each part of a hyphenated compound.
 fn paragraph_issues(
     story: &designcraft_doc::Story,
-    user: &HashSet<String>,
+    lists: &WordLists,
     suggestions: bool,
     cache: &mut SuggestionCache,
     paragraph: Range<usize>,
     spans: &[(Range<usize>, ProofLang)],
+    chains: &Chains,
 ) -> Vec<ProofIssue> {
     let Some(text) = story.text.get(paragraph.clone()) else { return Vec::new() };
     let local: Vec<_> = spans
@@ -251,42 +581,70 @@ fn paragraph_issues(
         .filter(|(r, _)| r.start < paragraph.end && r.end > paragraph.start)
         .map(|(r, l)| (r.start.max(paragraph.start) - paragraph.start..r.end.min(paragraph.end) - paragraph.start, *l))
         .collect();
-    let known = |word: &str| user.contains(&fold(word));
-    // "designcraft-based": the checker takes the compound as one word; each part may be known.
-    let compound_known = |word: &str, lang: ProofLang| {
-        word.contains(['-', '‐']) && word.split(['-', '‐']).all(|part| !part.is_empty() && (known(part) || craft_proof::is_correct_in(part, lang)))
-    };
+    let chain_of = |at: usize| chain_at(chains, paragraph.start + at);
+    let flag_removed = lists.any_removed();
+    let mut out = Vec::new();
     // One check per stretch of one language: craft-proof decides whether a whole text reads as
     // Vietnamese, and a Vietnamese-tagged run must not turn the English beside it unchecked.
-    language_stretches(&local, text.len())
-        .into_iter()
-        .filter_map(|(stretch, lang)| Some((stretch.start, text.get(stretch)?, lang)))
-        .flat_map(|(offset, part, lang)| {
+    for (stretch, lang) in language_stretches(&local, text.len()) {
+        let Some(part) = text.get(stretch.clone()) else { continue };
+        let offset = stretch.start;
+        let mut issues: Vec<craft_proof::Issue> =
             craft_proof::check_text_with(part, &[(0..part.len(), lang)], &craft_proof::Options::default(), false, false)
                 .into_iter()
-                .map(move |issue| craft_proof::Issue { start: offset + issue.start, end: offset + issue.end, ..issue })
-        })
-        .filter(|issue| issue.kind == IssueKind::Spelling)
-        .filter_map(|issue| {
-            let word = text
-                .get(issue.start..issue.end)
-                .filter(|word| !known(word) && !compound_known(word, issue.lang) && !(issue.lang.is_english() && accented_english_known(word)))?;
+                .filter(|issue| issue.kind == IssueKind::Spelling)
+                .map(|issue| craft_proof::Issue { start: offset + issue.start, end: offset + issue.end, ..issue })
+                .collect();
+        // Removed words the dictionary knows, in a language that checks spelling at all.
+        if flag_removed && let Some(message) = spelling_message(lang) {
+            for (a, b) in craft_proof::words(part) {
+                let (start, end) = (offset + a, offset + b);
+                let removed = text.get(start..end).is_some_and(|word| lists.decide(word, chain_of(start)) == Some(Listed::Removed));
+                if removed && !issues.iter().any(|issue| issue.start <= start && end <= issue.end) {
+                    issues.push(craft_proof::Issue {
+                        start,
+                        end,
+                        kind: IssueKind::Spelling,
+                        message: message.clone(),
+                        suggestions: Vec::new(),
+                        lang,
+                    });
+                }
+            }
+        }
+        for issue in issues {
+            let Some(word) = text.get(issue.start..issue.end) else { continue };
+            let chain = chain_of(issue.start);
+            let accepted = match lists.decide(word, chain) {
+                Some(Listed::Added) => true,
+                Some(Listed::Removed) => false,
+                None => compound_known(lists, word, chain, issue.lang) || (issue.lang.is_english() && accented_english_known(word)),
+            };
+            if accepted {
+                continue;
+            }
             let language = issue.lang.tag().into_owned();
             let suggestions = if suggestions {
-                cache.entry((word.to_owned(), language.clone())).or_insert_with(|| craft_proof::suggest_in(word, MAX_SUGGESTIONS, issue.lang)).clone()
+                let found = cache
+                    .entry((word.to_owned(), language.clone()))
+                    .or_insert_with(|| craft_proof::suggest_in(word, MAX_SUGGESTIONS, issue.lang))
+                    .clone();
+                lists.without_removed(found, chain)
             } else {
                 Vec::new()
             };
-            Some(ProofIssue {
+            out.push(ProofIssue {
                 range: paragraph.start + issue.start..paragraph.start + issue.end,
                 message: issue.message,
                 language,
                 tag: None,
                 lang: issue.lang,
                 suggestions,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    out.sort_by_key(|issue| (issue.range.start, issue.range.end));
+    out
 }
 
 /// Suggestions found within one check, per word and language: a word flagged many times is
@@ -341,12 +699,12 @@ fn language_stretches(spans: &[(Range<usize>, ProofLang)], len: usize) -> Vec<(R
 /// Most suggestions offered for one word.
 const MAX_SUGGESTIONS: usize = 6;
 
-/// A story's misspellings, paragraph by paragraph. Pass false for `suggestions` for marks
-/// only, which skips the edit-distance search.
-pub fn proof_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::Story, user: &[String], suggestions: bool) -> Vec<ProofIssue> {
+/// A story's misspellings, paragraph by paragraph, as `lists` and the dictionaries decide. Pass
+/// false for `suggestions` for marks only, which skips the edit-distance search.
+pub fn proof_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::Story, lists: &WordLists, suggestions: bool) -> Vec<ProofIssue> {
     let paragraphs = story.para_ranges();
     let spans = language_spans(doc, story, paragraphs.iter().cloned().enumerate());
-    let user = user_dictionary(user);
+    let chains = language_spans_with(doc, story, paragraphs.iter().cloned().enumerate(), language_chain);
     let mut cache = SuggestionCache::new();
     // Spans run in story order: each paragraph gets its own slice.
     let mut out: Vec<_> = paragraphs
@@ -354,7 +712,7 @@ pub fn proof_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::St
         .flat_map(|paragraph| {
             let from = spans.partition_point(|(r, _)| r.end <= paragraph.start);
             let to = from + spans.get(from..).unwrap_or_default().partition_point(|(r, _)| r.start < paragraph.end);
-            paragraph_issues(story, &user, suggestions, &mut cache, paragraph, spans.get(from..to).unwrap_or_default())
+            paragraph_issues(story, lists, suggestions, &mut cache, paragraph, spans.get(from..to).unwrap_or_default(), &chains)
         })
         .collect();
     tag_issues(&mut out, &language_spans_with(doc, story, story.para_ranges().into_iter().enumerate(), designcraft_doc::language_tag));
@@ -362,10 +720,10 @@ pub fn proof_issues(doc: &designcraft_doc::Document, story: &designcraft_doc::St
     out
 }
 
-/// Misspelled words of a story, as byte ranges; the user dictionary counts. Text in a language
-/// without a dictionary has none: `spelling.status` tells unchecked text from correct text.
-pub fn misspellings(doc: &designcraft_doc::Document, story: &designcraft_doc::Story, user: &[String]) -> Vec<Range<usize>> {
-    proof_issues(doc, story, user, false).into_iter().map(|issue| issue.range).collect()
+/// Misspelled words of a story, as byte ranges; the word lists count. Text in a language without
+/// a dictionary has none: `spelling.status` tells unchecked text from correct text.
+pub fn misspellings(doc: &designcraft_doc::Document, story: &designcraft_doc::Story, lists: &WordLists) -> Vec<Range<usize>> {
+    proof_issues(doc, story, lists, false).into_iter().map(|issue| issue.range).collect()
 }
 
 fn issue_value(sid: StoryId, text: &str, issue: ProofIssue) -> Option<Value> {
@@ -413,12 +771,15 @@ fn issue_at(s: &mut Session, p: &Value) -> Result<Value> {
         .or_else(|| story.paras.get(pi).map(|format| doc.styles.resolve_para(format).1.language))
         .unwrap_or_default();
     let spans = language_spans(doc, story, std::iter::once((pi, paragraph.clone())));
+    let chains = language_spans_with(doc, story, std::iter::once((pi, paragraph.clone())), language_chain);
+    let lists = WordLists::for_document(doc);
     // Suggestions for the word at `at` only.
-    let mut issues = paragraph_issues(story, &user_dictionary(&doc.user_words), false, &mut SuggestionCache::new(), paragraph.clone(), &spans);
+    let mut issues = paragraph_issues(story, &lists, false, &mut SuggestionCache::new(), paragraph.clone(), &spans, &chains);
     let tags = language_spans_with(doc, story, std::iter::once((pi, paragraph)), designcraft_doc::language_tag);
     tag_issues(&mut issues, &tags);
     let issue = issues.into_iter().find(|i| i.range.contains(&at) || i.range.end == at).and_then(|mut issue| {
-        issue.suggestions = craft_proof::suggest_in(story.text.get(issue.range.clone())?, MAX_SUGGESTIONS, issue.lang);
+        let found = craft_proof::suggest_in(story.text.get(issue.range.clone())?, MAX_SUGGESTIONS, issue.lang);
+        issue.suggestions = lists.without_removed(found, chain_at(&chains, issue.range.start));
         issue_value(sid, &story.text, issue)
     });
     Ok(json!({
@@ -466,6 +827,41 @@ pub fn use_settings_dictionaries(settings: Option<std::path::PathBuf>) {
     let _ = settings;
 }
 
+/// `dictionary.hyphenate`: the breaks composition finds in a word on its own, without hyphenation
+/// exceptions or paragraph limits.
+fn hyphenate(s: &mut Session, p: &Value) -> Result<Value> {
+    use designcraft_compose::hyphen::{Lang, Source, word_breaks_in};
+    let word = exception_word(str_param(p, "word").unwrap_or(""));
+    if word.is_empty() {
+        return Err(bad("dictionary.hyphenate", "missing word"));
+    }
+    let language = match str_param(p, "language").map(str::trim).filter(|l| !l.is_empty() && *l != "*") {
+        Some(language) => language.to_owned(),
+        None => {
+            s.doc().map_or_else(|_| "English: USA".to_owned(), |st| st.doc.styles.resolve_para(&designcraft_doc::ParaFormat::default()).1.language)
+        }
+    };
+    let (breaks, source) = Lang::for_language(&language).map_or((Vec::new(), Source::None), |lang| word_breaks_in(&word, lang));
+    let source = match source {
+        _ if breaks.is_empty() => "none",
+        Source::Patterns => "patterns",
+        Source::Dictionary => "dictionary",
+        Source::Heuristic => "heuristic",
+        Source::None => "none",
+    };
+    let mut marked = String::with_capacity(word.len() + breaks.len());
+    for (i, c) in word.chars().enumerate() {
+        if breaks.contains(&i) {
+            marked.push('~');
+        }
+        if c == '~' {
+            marked.push('\\');
+        }
+        marked.push(c);
+    }
+    Ok(json!({"word": marked, "source": source}))
+}
+
 fn check(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let d = &st.doc;
@@ -475,10 +871,11 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
         None => d.stories.keys().copied().collect(),
     };
     let stories = stories.into_iter().filter(|sid| !generated(d, *sid));
+    let lists = WordLists::for_document(d);
     let mut out = Vec::new();
     for sid in stories {
         let Some(story) = d.story(sid) else { continue };
-        out.extend(proof_issues(d, story, &d.user_words, want_sugg).into_iter().filter_map(|issue| issue_value(sid, &story.text, issue)));
+        out.extend(proof_issues(d, story, &lists, want_sugg).into_iter().filter_map(|issue| issue_value(sid, &story.text, issue)));
     }
     Ok(Value::Array(out))
 }
@@ -526,7 +923,8 @@ mod tests {
         assert_eq!(s.execute("spelling.words", &serde_json::json!({})).unwrap(), serde_json::json!(["quux", "zorbo"]));
         let mut story = designcraft_doc::Story::new(designcraft_doc::StoryId(1));
         story.insert(0, "zorbo qwzx");
-        let bad = misspellings(&s.doc().unwrap().doc, &story, &s.doc().unwrap().doc.user_words);
+        let doc = &s.doc().unwrap().doc;
+        let bad = misspellings(doc, &story, &WordLists::for_document(doc));
         assert_eq!(bad, vec![6..10]);
     }
 

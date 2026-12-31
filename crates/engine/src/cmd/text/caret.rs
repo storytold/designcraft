@@ -1,3 +1,4 @@
+use designcraft_doc::is_story_marker;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use super::{
@@ -76,32 +77,116 @@ fn hit_byte(s: &Session, frame: ItemId, pt: Point) -> Option<(StoryId, usize, Op
     hit_byte_with(s, frame, pt, compose::hit)
 }
 
+/// A spread point in a text frame, in the frame's composition: the story, its composition, the
+/// frame's index there and the point in frame inner space.
+struct FramePoint {
+    story: StoryId,
+    cs: std::sync::Arc<compose::ComposedStory>,
+    fi: usize,
+    inner: Point,
+}
+
+fn frame_point(s: &Session, frame: ItemId, pt: Point) -> Option<FramePoint> {
+    let st = s.active()?;
+    let loc = st.doc.find(frame)?;
+    let it = st.doc.item_at(&loc)?;
+    let story = it.text_frame()?.story;
+    let xf = st.doc.parent_xf(&loc) * st.doc.text_xf(it);
+    let inner = xf.inverse() * pt;
+    let cs = s.cache.get(&st.doc, story, None);
+    let fi = cs.frames.iter().position(|f| f.frame == frame)?;
+    // Map path-text hits along the curve before choosing the character unit.
+    let inner = cs.frames.get(fi).and_then(|ft| compose::PathTextMap::new(it, ft)).map_or(inner, |m| m.to_line(inner));
+    Some(FramePoint { story, cs, fi, inner })
+}
+
 /// [`hit_byte`] with the hit test: [`compose::hit`] (caret position) or [`compose::hit_char`]
-/// (the character under the point).
+/// (the character under the point). `None` on a repeated header or footer cell, which is locked
+/// ([`miss`] says so).
 pub(super) fn hit_byte_with(
     s: &Session,
     frame: ItemId,
     pt: Point,
     hit: fn(&compose::ComposedStory, usize, Point) -> Option<usize>,
 ) -> Option<(StoryId, usize, Option<CellAddr>)> {
-    let st = s.active()?;
-    let loc = st.doc.find(frame)?;
-    let it = st.doc.item_at(&loc)?;
-    let sid = it.text_frame()?.story;
-    let xf = st.doc.parent_xf(&loc) * st.doc.text_xf(it);
-    let inner = xf.inverse() * pt;
-    let cs = s.cache.get(&st.doc, sid, None);
-    let fi = cs.frames.iter().position(|f| f.frame == frame)?;
-    // Map path-text hits along the curve before choosing the character unit.
-    let inner = cs.frames.get(fi).and_then(|ft| compose::PathTextMap::new(it, ft)).map_or(inner, |m| m.to_line(inner));
-    if let Some((table, row, col, b)) = compose::hit_cell_with(&cs, fi, inner, hit) {
-        return Some((sid, b, Some(CellAddr { table, row, col })));
+    hit_in(&frame_point(s, frame, pt)?, hit)
+}
+
+fn hit_in(fp: &FramePoint, hit: fn(&compose::ComposedStory, usize, Point) -> Option<usize>) -> Option<(StoryId, usize, Option<CellAddr>)> {
+    let (cs, fi, inner) = (&fp.cs, fp.fi, fp.inner);
+    if let Some((table, row, col, b)) = compose::hit_cell_with(cs, fi, inner, hit) {
+        return Some((fp.story, b, Some(CellAddr { table, row, col })));
     }
-    if let Some((id, b)) = compose::hit_note_with(&cs, fi, inner, hit) {
-        return Some((sid, b, Some(CellAddr::footnote(id))));
+    if compose::table::hit_repeated_cell(cs, fi, inner).is_some() {
+        return None;
     }
-    let b = hit(&cs, fi, inner).unwrap_or(0);
-    Some((sid, b, None))
+    if let Some((id, b)) = compose::hit_note_with(cs, fi, inner, hit) {
+        return Some((fp.story, b, Some(CellAddr::footnote(id))));
+    }
+    let b = hit(cs, fi, inner).unwrap_or(0);
+    Some((fp.story, b, None))
+}
+
+/// [`hit_byte`] for a drag that extends the selection: on a repeated header or footer row, the
+/// point moves into the nearest row of the same fragment that is not repeated.
+fn hit_byte_extending(s: &Session, frame: ItemId, pt: Point) -> Option<(StoryId, usize, Option<CellAddr>)> {
+    let mut fp = frame_point(s, frame, pt)?;
+    if let Some(p) = compose::table::off_repeated_row(&fp.cs, fp.fi, fp.inner) {
+        fp.inner = p;
+    }
+    hit_in(&fp, compose::hit)
+}
+
+const REPEATED_HEADER: &str = "This header row repeats the one at the start of the table. Edit it there.";
+const REPEATED_FOOTER: &str = "This footer row repeats the one at the end of the table. Edit it there.";
+
+/// Why a press of `cmd` at spread point `pt` in `frame` found nothing to act on: the status text
+/// for a repeated (locked) header or footer cell, else "not a text frame".
+pub(super) fn miss(s: &Session, frame: ItemId, pt: Point, cmd: &str) -> crate::EngineError {
+    match repeated_row_text(s, frame, pt) {
+        Some(text) => crate::EngineError::Other(text.into()),
+        None => bad(cmd, "not a text frame"),
+    }
+}
+
+/// The status text for the repeated header or footer cell at spread point `pt` in `frame`.
+fn repeated_row_text(s: &Session, frame: ItemId, pt: Point) -> Option<&'static str> {
+    let fp = frame_point(s, frame, pt)?;
+    let (table, row, _) = compose::table::hit_repeated_cell(&fp.cs, fp.fi, fp.inner)?;
+    let kind = s.active()?.doc.story(fp.story)?.tables.get(&table)?.rows.get(row)?.kind;
+    Some(if kind == designcraft_doc::RowKind::Footer { REPEATED_FOOTER } else { REPEATED_HEADER })
+}
+
+impl Session {
+    /// The lock text (English, to translate) when canvas point `p` is over a repeated header or
+    /// footer cell of the frontmost text frame there, at `zoom`. The canvas shows it as the Type
+    /// tool's tooltip with the not-allowed cursor.
+    pub fn repeated_row_at(&self, p: Point, zoom: f64) -> Option<&'static str> {
+        let st = self.active()?;
+        let (sr, sp) = self.layout().spread_at(p)?;
+        let tol = 4.0 / zoom.max(1e-6);
+        let id = st.doc.hit_stack(sr, sp, tol).next()?;
+        let it = st.doc.item(id)?;
+        let frame = if it.is_text_frame() { id } else { designcraft_doc::hit_descendant(it, sp, tol, &|c| c.is_text_frame())? };
+        repeated_row_text(self, frame, sp)
+    }
+
+    /// The status text (English, to translate) when the text cursor is in a header row Skip
+    /// First hides, or a footer row Skip Last hides: such a row has no placed cell, so no caret
+    /// shows.
+    pub fn hidden_row_note(&self) -> Option<(StoryId, CellAddr, &'static str)> {
+        let st = self.active()?;
+        let t = st.selection.text?;
+        let c = t.cell.filter(|c| c.footnote_id().is_none())?;
+        let table = st.doc.story(t.story)?.find_table(c.table)?;
+        let text = match table.rows.get(c.row)?.kind {
+            designcraft_doc::RowKind::Header if table.options.skip_first_header => "This row is hidden by Skip First",
+            designcraft_doc::RowKind::Footer if table.options.skip_last_footer => "This row is hidden by Skip Last",
+            _ => return None,
+        };
+        let cs = self.cache.get(&st.doc, t.story, None);
+        compose::find_cell(&cs, c.table, c.row, c.col).is_none().then_some((t.story, c, text))
+    }
 }
 
 /// Select the word, line, paragraph or story at `point` in `frame` (multiple clicks).
@@ -109,7 +194,15 @@ pub(super) fn select_at(s: &mut Session, p: &Value, unit: &str) -> Result<Value>
     const ID: &str = "text.selectAt";
     let frame = id_param(p, "frame").ok_or_else(|| bad(ID, "missing frame"))?;
     let pt = point_param(p, "point").ok_or_else(|| bad(ID, "missing point"))?;
-    let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| bad(ID, "not a text frame"))?;
+    let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| miss(s, frame, pt, ID))?;
+    if let Some(c) = cell
+        && crate::cmd::table::is_graphic_cell(&s.doc()?.doc, sid, cell)
+    {
+        s.text_drag = false;
+        s.typing_format = None;
+        s.text_unit = None;
+        return select_graphic_cell(s, sid, frame, c);
+    }
     let (a, e) = unit_at(s, sid, cell, b, unit, ID)?;
     s.text_drag = false;
     s.typing_format = None;
@@ -207,7 +300,9 @@ pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
     if needs_convert {
         s.execute("object.content", &json!({"ids": [frame.0], "type": "text"}))?;
     }
-    let (sid, b, cell) = hit_byte(s, frame, pt).ok_or_else(|| bad("text.placeCaret", "not a text frame"))?;
+    // A drag that reaches a repeated header or footer row stops at the nearest row it can select.
+    let hit = if extend { hit_byte_extending(s, frame, pt) } else { hit_byte(s, frame, pt) };
+    let (sid, b, cell) = hit.ok_or_else(|| miss(s, frame, pt, "text.placeCaret"))?;
     // A drag after several clicks: whole units from the one first selected, in either direction.
     if extend
         && let Some(unit) = str_param(p, "unit")
@@ -248,6 +343,11 @@ pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
         st.bump_revision();
         return Ok(json!({"story": sid.0, "cells": range}));
     }
+    if let Some(c) = cell
+        && crate::cmd::table::is_graphic_cell(&st.doc, sid, cell)
+    {
+        return select_graphic_cell(s, sid, frame, c);
+    }
     let t = match (extend, st.selection.text) {
         (true, Some(t)) if t.story == sid && t.cell == cell => TextSel { focus: b, frame: Some(frame), ..t },
         _ => TextSel { story: sid, anchor: b, focus: b, frame: Some(frame), cell },
@@ -255,6 +355,22 @@ pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
     st.selection = Selection::text(t);
     st.bump_revision();
     Ok(json!({"story": sid.0, "pos": b, "cell": cell}))
+}
+
+/// A click in graphic cell `c` (which has no text to put a caret in) selects the cell, with the
+/// caret at the start of its empty text.
+fn select_graphic_cell(s: &mut Session, sid: StoryId, frame: ItemId, c: CellAddr) -> Result<Value> {
+    let st = s.doc_mut()?;
+    let (row, col) = st.doc.story(sid).and_then(|x| x.find_table(c.table)).map_or((c.row, c.col), |t| t.owner(c.row, c.col));
+    let cell = CellAddr { row, col, ..c };
+    let range = designcraft_doc::CellRange::cell(row, col);
+    st.selection = Selection {
+        cells: Some(designcraft_doc::TableSel { story: sid, table: c.table, range }),
+        text: Some(TextSel { story: sid, anchor: 0, focus: 0, frame: Some(frame), cell: Some(cell) }),
+        ..Default::default()
+    };
+    st.bump_revision();
+    Ok(json!({"story": sid.0, "pos": 0, "cell": cell, "cells": range, "graphicCell": true}))
 }
 
 pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
@@ -272,32 +388,46 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(t) = s.doc()?.selection.text else { return ok() };
     let Some((sid, b, cell)) = hit_byte(s, frame, pt) else { return ok() };
     let r = t.range();
-    if sid != t.story || cell != t.cell || (r.contains(&b) && !copy) {
+    if sid != t.story || cell != t.cell || ((r.start..=r.end).contains(&b) && !copy) {
         return ok();
     }
     s.edit(|d, sel| {
-        let (piece_len, at, r) = {
+        // A copy is a slice of the story put back into it, made fit as any inserted slice is.
+        let mut piece = None;
+        let mut tables_as_text = 0;
+        if copy {
+            let mut p = d.text_story(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?.extract(r.clone());
+            tables_as_text = crate::cmd::edit::slice_for_story(d, sid, &mut p);
+            piece = Some(p);
+        }
+        let (piece_len, at, before, report) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-            let piece = st.extract(r.clone());
-            let mut at = b;
-            if !copy {
-                st.delete(r.clone());
-                if at > r.start {
-                    at -= r.len().min(at - r.start);
-                }
-            }
-            let end = st.insert_story(at, &piece);
-            sel.text = Some(TextSel { story: sid, anchor: at, focus: end, frame: Some(frame), cell });
-            (piece.text.len(), at, r)
+            let before = crate::cmd::edit::anchored_table_ids(st);
+            let (piece_len, moved, report) = if let Some(piece) = piece {
+                let end = st.insert_story(b, &piece);
+                (piece.text.len(), b..end, None)
+            } else {
+                // A move keeps the markers' payloads: anchors keep their ids, objects their captions.
+                // Its tables are inserted again under ids free only in the receiving text.
+                let piece_len = st.slice(r.clone()).len();
+                let report = st.move_text_reporting(r.clone(), b);
+                (piece_len, report.range.clone(), Some(report))
+            };
+            sel.text = Some(TextSel { story: sid, anchor: moved.start, focus: moved.end, frame: Some(frame), cell });
+            (piece_len, moved.start, before, report)
         };
         if cell.is_none() {
-            if copy {
-                d.adjust_text_ranges(sid, at..at, piece_len);
-            } else {
-                d.move_text_ranges(sid, r, at);
+            match &report {
+                None => d.adjust_text_ranges(sid, at..at, piece_len),
+                Some(m) => d.moved_text_ranges(sid, r, m),
             }
         }
-        Ok(json!({"moved": piece_len, "at": at}))
+        // Copied and moved tables get ids free in the whole story's tree, not only in the
+        // receiving text.
+        crate::cmd::edit::fresh_pasted_tables(d, sid, cell, &before)?;
+        let mut result = json!({"moved": piece_len, "at": at});
+        crate::cmd::edit::report_tables_as_text(&mut result, tables_as_text);
+        Ok(result)
     })
 }
 
@@ -341,11 +471,6 @@ pub fn prev_code_point(s: &str, i: usize) -> usize {
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '’'
-}
-
-/// The private-use characters a story keeps its page breaks, anchors and other markers in.
-fn is_story_marker(c: char) -> bool {
-    ('\u{E000}'..='\u{E1FF}').contains(&c)
 }
 
 /// A leading prepend character (Arabic number signs and the like), which joins the cluster after it.
@@ -397,7 +522,7 @@ pub fn prev_word(s: &str, i: usize) -> usize {
 pub(super) fn select_around(s: &mut Session, p: &Value, id: &str, bounds: fn(&str, usize) -> (usize, usize)) -> Result<Value> {
     let frame = id_param(p, "frame").ok_or_else(|| bad(id, "missing frame"))?;
     let pt = point_param(p, "point").unwrap_or(Point::ZERO);
-    let (sid, b, cell) = hit_byte(s, frame, pt).ok_or_else(|| bad(id, "not a text frame"))?;
+    let (sid, b, cell) = hit_byte(s, frame, pt).ok_or_else(|| miss(s, frame, pt, id))?;
     let st = s.doc_mut()?;
     let text = st.doc.text_story(sid, cell).map(|x| x.text.clone()).unwrap_or_default();
     let (anchor, focus) = bounds(&text, floor_char_boundary(&text, b));
@@ -462,6 +587,19 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     // In a cell, lines come from the cell's own composition.
     let cs = text_composition(s.cache.get(&st.doc, t.story, None), t.cell);
     let pos = t.focus.min(text.len());
+    // Cell grid directions are visual, so a table move takes the arrow as pressed, before the
+    // vertical-text remap below. Footnote text addressed as a cell is no table cell.
+    let arrow = t.cell.filter(|c| c.footnote_id().is_none()).and_then(|_| crate::cmd::table::Arrow::parse(&dir));
+    // A graphic cell's text is hidden: its caret is at both ends, so an arrow leaves the cell.
+    let in_graphic_cell = arrow.is_some() && crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell);
+    if extend
+        && let Some(arrow) = arrow
+        && st.selection.cells.is_some()
+    {
+        // Shift+arrow with cells selected grows or shrinks the cell range; the text stays.
+        s.typing_format = None;
+        return crate::cmd::table::extend_cells(s, arrow);
+    }
     // End put the caret at a soft line break and nothing has changed since: the caret stays on the
     // line End was pressed on, not the next line it is drawn on.
     let held = last_end.is_some_and(|(sel, rev)| sel == t && rev == st.revision);
@@ -484,7 +622,11 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
             // Lines with right-to-left text move as drawn; at a line's edge, or by words, a
             // right-to-left line's "left" is forward in the text.
             let left = dir == "left";
-            let visual = if word { None } else { compose::visual_step(&cs, pos, left) };
+            // A table's line has no glyphs, so visual order cannot step over its anchor: beside
+            // one, step in text order, which passes the anchor as one character.
+            let beside_table = text.get(pos..).is_some_and(|r| r.starts_with(designcraft_doc::TABLE_ANCHOR))
+                || text.get(..pos).is_some_and(|r| r.ends_with(designcraft_doc::TABLE_ANCHOR));
+            let visual = if word || beside_table { None } else { compose::visual_step(&cs, pos, left) };
             match visual {
                 Some(p) => p,
                 None => {
@@ -511,7 +653,16 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
         "storyEnd" => text.len(),
         other => return Err(bad("text.move", format!("unknown dir `{other}`"))),
     };
+    let new = if in_graphic_cell { pos } else { new };
     s.typing_format = None;
+    if let Some(arrow) = arrow
+        && new == pos
+        && (extend || t.is_caret())
+    {
+        // The caret could not move further in its cell: an arrow leaves the cell, a Shift+arrow
+        // starts a cell selection.
+        return if extend { crate::cmd::table::extend_cells(s, arrow) } else { leave_cell_result(s, arrow, new) };
+    }
     let stm = s.doc_mut()?;
     stm.selection.text = Some(if extend { TextSel { focus: new, ..t } } else { TextSel { anchor: new, focus: new, ..t } });
     // Moving the caret leaves the selected cells, so typing inserts at the caret.
@@ -521,6 +672,16 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     let caret = stm.selection.text.filter(|_| at_break);
     s.line_end_caret = caret.map(|c| (c, rev));
     Ok(json!({"pos": new}))
+}
+
+/// `{"pos"}` with the fields of [`crate::cmd::table::leave_cell`]'s result: the cell entered, or
+/// `"left": "before"` when the caret left the table.
+fn leave_cell_result(s: &mut Session, arrow: crate::cmd::table::Arrow, pos: usize) -> Result<Value> {
+    let mut out = json!({"pos": pos});
+    if let (Some(o), Value::Object(extra)) = (out.as_object_mut(), crate::cmd::table::leave_cell(s, arrow)?) {
+        o.extend(extra);
+    }
+    Ok(out)
 }
 
 /// The line the caret at `pos` is on. At a soft wrap, where one line ends and the next starts at

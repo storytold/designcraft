@@ -678,6 +678,79 @@ fn preferences_form_with_no_document_sets_the_units_of_new_documents() {
     assert!(!kit::draft(&h).b("defaults"));
 }
 
+/// Preferences with no document open edits what new documents start with beyond the units: OK saves a Grids value and a
+/// guide colour without making a document, and the next new document has them.
+#[test]
+fn preferences_form_with_no_document_sets_the_grids_and_guide_colours_of_new_documents() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("app.preferences", json!({"section": "grids"})).unwrap();
+    let factory = designcraft_doc::DocSettings::default();
+    let subdivisions = factory.grid.subdivisions + 2;
+    let margin = [10u8, 120, 30];
+    assert_ne!(margin, factory.margin_color);
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    assert!(kit::shows(&h, "Document Grid"), "Grids opens with no document");
+    let d = h.state_mut().ui.dialog.as_mut().unwrap();
+    d.fields.insert("grid.subdivisions".into(), json!(subdivisions));
+    d.fields.insert("marginColor".into(), json!(margin));
+    kit::steps(&mut h, 2);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert!(h.state().session.active().is_none(), "no document made, so no undo step");
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!((st.grid.subdivisions, st.margin_color), (subdivisions, margin), "the new document starts with them");
+}
+
+/// With no document open and inch rulers for new documents, a bare number typed into a Grids measure is read in
+/// inches, the unit the page shows its measures in.
+#[test]
+fn preferences_with_no_document_read_a_bare_measure_in_the_default_unit() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("prefs.set", json!({"defaultUnits": {"horizontalUnits": "inches"}})).unwrap();
+    app.run("app.preferences", json!({"section": "grids"})).unwrap();
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("grid.horizontal".into(), json!("2"));
+    kit::steps(&mut h, 2);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!(st.grid.horizontal, 2.0 * 72.0, "2 in, not 2 pc");
+}
+
+/// A no-document Preferences draft that names only some fields (as `ui.dialog.open` makes one) saves those and keeps
+/// the other saved new-document defaults: a Subdivisions change keeps a saved grid colour, and a Start change alone is
+/// taken without the Relative To it doesn't name.
+#[test]
+fn preferences_with_no_document_save_only_the_fields_a_draft_names() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    let factory = designcraft_doc::DocSettings::default();
+    let color = [10u8, 120, 30];
+    assert_ne!(color, factory.grid.color);
+    app.run("prefs.set", json!({"documentDefaults": {"grid": {"color": color}}})).unwrap();
+    let subdivisions = factory.grid.subdivisions + 2;
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    for (draft, what) in [
+        (json!({"defaults": true, "section": "grids", "grid.subdivisions": subdivisions}), "subdivisions"),
+        (json!({"defaults": true, "section": "grids", "bg.start": "4p0"}), "start"),
+    ] {
+        h.state_mut().ui.dialog = Some(Dialog::new("preferences", draft));
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none(), "accepted: {what}");
+    }
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!(st.grid.subdivisions, subdivisions, "the named field is saved");
+    assert_eq!(st.grid.color, color, "the saved colour the draft doesn't name stays");
+    assert_ne!(st.baseline_grid.start, factory.baseline_grid.start, "Start is saved");
+    assert_eq!(st.baseline_grid.relative_to, factory.baseline_grid.relative_to);
+}
+
 /// Successor of `file_handling_shows_the_recent_items_count_as_a_whole_number`: File Handling shows the number of recent items
 /// as 20, without a decimal.
 #[test]

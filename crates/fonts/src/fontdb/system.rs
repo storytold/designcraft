@@ -210,6 +210,20 @@ pub(super) fn file_face_names(path: &std::path::Path) -> Vec<ScannedFace> {
         .collect()
 }
 
+/// Whether a font file lies inside an application bundle (Microsoft Office's `DFonts`): fonts an
+/// application ships for itself are not installed, so they come after installed ones.
+#[cfg(not(target_arch = "wasm32"))]
+fn bundled_in_app(path: &std::path::Path) -> bool {
+    path.components().any(|c| c.as_os_str().to_str().is_some_and(|s| s.to_ascii_lowercase().ends_with(".app")))
+}
+
+/// The order font files are tried in when several hold the same family and style, or cover the
+/// same character: installed fonts first, then fonts bundled in applications, each by path.
+#[cfg(not(target_arch = "wasm32"))]
+fn by_precedence(a: &std::path::Path, b: &std::path::Path) -> std::cmp::Ordering {
+    bundled_in_app(a).cmp(&bundled_in_app(b)).then_with(|| a.cmp(b))
+}
+
 /// The font folders [`FontDb::global`] scans: craft-font-catalog's `font_dirs` for the platform
 /// (on Linux and the BSDs also the Flatpak host folders, `~/.local/share/fonts`,
 /// `$XDG_DATA_DIRS/*/fonts` and fontconfig's `<dir>` entries), the suite's font store, and on
@@ -222,7 +236,7 @@ pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
     return Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process());
+        let mut dirs = font_dirs_in(&craft_font_catalog::FontEnv::from_process(), std::env::var_os("HOST_XDG_DATA_HOME").map(Into::into));
         // Microsoft Office bundles its fonts (Calibri, Cambria, …) inside each app on macOS; read
         // them in place from the first installed one (they share the same set).
         if cfg!(target_os = "macos") {
@@ -236,11 +250,22 @@ pub fn system_font_dirs() -> Vec<std::path::PathBuf> {
     }
 }
 
-/// The font folders and the font store of the system `env` describes.
+/// The font folders and the font store of the system `env` describes. In a Flatpak also the
+/// host's font store: the sandbox's `XDG_DATA_HOME` is the app's own, and the host's store is
+/// mounted at its host path (under `host_data_home`, the sandbox's `HOST_XDG_DATA_HOME`, else
+/// `~/.local/share`). A `CRAFT_FONT_STORE` replaces both.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv) -> Vec<std::path::PathBuf> {
+pub(super) fn font_dirs_in(env: &craft_font_catalog::FontEnv, host_data_home: Option<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
     let mut dirs = craft_font_catalog::font_dirs(env);
     dirs.extend(craft_font_catalog::font_store_dir(env));
+    if env.flatpak && env.os == craft_font_catalog::Os::Unix && env.font_store.is_none() {
+        let data = host_data_home.filter(|p| p.is_absolute()).or_else(|| env.home.as_ref().map(|h| h.join(".local/share")));
+        if let Some(store) = data.map(|d| d.join("craft-fonts"))
+            && !dirs.contains(&store)
+        {
+            dirs.push(store);
+        }
+    }
     dirs
 }
 
@@ -463,7 +488,7 @@ impl FontDb {
         let paths: Vec<std::path::PathBuf> = {
             let cat = self.read_catalog();
             let mut p: Vec<_> = cat.iter().filter(|c| in_catalog_family(c, family)).map(|c| c.path.clone()).collect();
-            p.sort();
+            p.sort_by(|a, b| by_precedence(a, b));
             p.dedup();
             p
         };
@@ -514,7 +539,7 @@ impl FontDb {
                     || c.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(family) && norm(&w.1) == ns)
             };
             let mut p: Vec<_> = cat.iter().filter(|c| named(c)).map(|c| c.path.clone()).collect();
-            p.sort();
+            p.sort_by(|a, b| by_precedence(a, b));
             p.dedup();
             p
         };
@@ -675,7 +700,7 @@ impl FontDb {
             }
         }
         let mut paths: Vec<std::path::PathBuf> = self.catalog.read().unwrap_or_else(PoisonError::into_inner).iter().map(|e| e.path.clone()).collect();
-        paths.sort();
+        paths.sort_by(|a, b| by_precedence(a, b));
         paths.dedup();
         #[cfg(all(test, target_os = "linux"))]
         {

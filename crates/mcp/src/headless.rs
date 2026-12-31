@@ -275,7 +275,8 @@ impl Headless {
     fn export(&mut self, p: &Value) -> Result<Value, String> {
         let path = s(p, "path").ok_or("missing `path`")?;
         let st = self.session.active().ok_or("no document open")?;
-        let page = page_index(p, st.doc.page_count())?;
+        let asked = p.get("page").map(|_| page_index(p, st.doc.page_count())).transpose()?;
+        let page = designcraft_engine::cmd::image_page("app.export", &st.doc, asked).map_err(|e| e.to_string())?;
         let scale = p.get("scale").and_then(Value::as_f64).unwrap_or(2.0).clamp(0.05, 16.0);
         let img = self
             .renderer
