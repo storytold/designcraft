@@ -322,7 +322,7 @@ impl Report {
         if cache.get(&d, story, None).is_overset() {
             return Err(too_long("it does not fit its pages".into()));
         }
-        Ok(crate::cmd::export::pdf_report(&d, &cache, &json!({"title": self.title}))?.bytes)
+        Ok(crate::cmd::export::pdf_of_own(&d, &cache, &json!({"title": self.title}))?.bytes)
     }
 
     pub fn bytes(&self, format: Format) -> Result<Vec<u8>> {

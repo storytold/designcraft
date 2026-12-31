@@ -482,13 +482,30 @@ pub(crate) fn pdf_report_with(
     let (mut opts, _) = visible_options(doc, p)?;
     adjust(&mut opts);
     let flatten_with = flatten_settings(s, "file.exportPdf", p)?;
+    pdf_flattened_with(doc, cache, p, &opts, flatten_with.as_ref())
+}
+
+/// The PDF of `doc`, one the app made itself, as Export PDF writes it for `p`, which names no flattener preset.
+pub(crate) fn pdf_of_own(doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<designcraft_pdf::ExportReport> {
+    let (opts, _) = visible_options(doc, p)?;
+    pdf_flattened_with(doc, cache, p, &opts, None)
+}
+
+/// The PDF of `doc` with the options `opts` read from `p`, flattened with `flatten_with`, and `p`'s view options.
+fn pdf_flattened_with(
+    doc: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    p: &Value,
+    opts: &PdfOptions,
+    flatten_with: Option<&FlattenerSettings>,
+) -> Result<designcraft_pdf::ExportReport> {
     let (cat, dest) = view_options("file.exportPdf", p)?;
-    let mut r = print_pdf(doc, cache, &opts, flatten_with.as_ref())?;
+    let mut r = print_pdf(doc, cache, opts, flatten_with)?;
     if let Some(unapplied) = crate::flattener::unapplied(p.get("flatten")) {
         r.of_settings.push(unapplied.into());
         r.warnings.push(unapplied.into());
     }
-    let spreads = designcraft_pdf::sheet_spreads(doc, &opts);
+    let spreads = designcraft_pdf::sheet_spreads(doc, opts);
     let mut cat = cat;
     if let Some(dest) = dest
         && let Some(first) = designcraft_pdf::first_page_ref(&r.bytes)

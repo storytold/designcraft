@@ -152,8 +152,8 @@ pub(super) fn print_within(
     let (mut total_pages, mut total_sheets, mut total_bytes) = (0usize, 0usize, 0usize);
     let mut paper = Value::Null;
     let (mut titles, mut warnings) = (Vec::new(), Warnings::default());
-    for w in preflight {
-        warnings.found(w);
+    if let Some(warning) = preflight {
+        warnings.found(warning);
     }
     warnings.of_settings(colors.warnings());
     warnings.of_settings(selection::plate_warnings(p, &opts)?);
