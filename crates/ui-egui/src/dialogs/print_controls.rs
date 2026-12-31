@@ -484,7 +484,7 @@ fn own_options(options: Vec<craft_print::PrinterOption>) -> Vec<craft_print::Pri
 #[cfg(windows)]
 #[derive(Clone, Default)]
 pub(super) struct DriverDraft {
-    requested: bool,
+    pub(super) requested: bool,
     pub(super) settings: Option<craft_print::DriverSettings>,
     pub(super) error: Option<String>,
     /// The papers of the queue of this name.
