@@ -25,7 +25,7 @@ use craft_layers::ui::tree::LayerTree as _;
 use craft_ui_panels::sections::{FooterAction, FooterBar};
 use craft_ui_widgets::contract::{DragScope, Entry, Props as _, Show as _, Tracked};
 use craft_ui_widgets::display::{Shade, Text};
-use craft_ui_widgets::list::{ThumbSize, TreeLeaves};
+use craft_ui_widgets::list::{ThumbSize, ToggleCell, TreeLeaves};
 use craft_ui_widgets::menu::MenuRow;
 use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec, PaintShape, StrokeWidth};
 use craft_ui_widgets::runtime::{drag::drop_modifiers, env::Label};
@@ -222,9 +222,15 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
                 // click does.
                 let eye_tip = if at.info.visible { &hide } else { &show };
                 let lock_tip = if at.info.locks.all { &unlock } else { &lock };
+                // The panel's filled lock tells a full lock from a partial one, which DesignCraft doesn't have.
+                let lock_face = ToggleCell::lock(LayerColumn::Lock.key(), true).face;
+                let lock_cell = |mut cell: ToggleCell| {
+                    cell.face = lock_face;
+                    cell.empty_off().tooltip(lock_tip.clone())
+                };
                 let row = row
                     .change_toggle(LayerColumn::Visibility.key(), |cell| cell.tooltip(eye_tip.clone()))
-                    .change_toggle(LayerColumn::Lock.key(), |cell| cell.empty_off().tooltip(lock_tip.clone()));
+                    .change_toggle(LayerColumn::Lock.key(), lock_cell);
                 let row = if layer {
                     row.strong(true).lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| color_chip(cx, slot, color))
                 } else {
