@@ -31,10 +31,13 @@ impl<'a> Ex<'a> {
             root.push(crate::xml::from_craft(lang));
         }
         let mut sets = std::collections::BTreeMap::new();
-        let mut paras: Vec<_> = d.styles.paragraph.iter().map(|p| &p.para).collect();
+        let mut paras: Vec<&designcraft_doc::ParaAttrs> = Vec::new();
         for s in d.stories.values() {
             s.for_each_text(&mut |t| paras.extend(t.paras.iter().map(|p| &p.para)));
         }
+        // The last set of a name is the one written: styles and story text go after cells and footnotes.
+        paras.extend(d.styles.paragraph.iter().map(|p| &p.para));
+        paras.extend(d.stories.values().flat_map(|s| s.paras.iter().map(|p| &p.para)));
         for a in paras {
             if let Some(Some(k)) = &a.kinsoku
                 && !k.name.is_empty()
