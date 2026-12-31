@@ -32,8 +32,12 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         // The documentation counts the command's pages from 0, the form from 1.
         let count = app.session.active().map_or(0, |st| st.doc.page_count());
         // A group lands at `to` with all its pages, so its last place is the one where the last page still fits.
-        let group =
-            d.fields.get("pages").and_then(|v| resolve_page_range(None, &text_of(v), count, PageNumbering::Absolute).ok()).map_or(0, |p| p.len());
+        let group = d
+            .fields
+            .get("pages")
+            .and_then(super::move_pages_text)
+            .and_then(|text| resolve_page_range(None, &text, count, PageNumbering::Absolute).ok())
+            .map_or(0, |p| p.len());
         for f in &mut fields {
             let last = if f.key == "to" && (1..=count).contains(&group) { count - group + 1 } else { count };
             f.hint = format!("1–{last}");
@@ -146,7 +150,12 @@ fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandFiel
             d.fields.insert(f.key.clone(), json!(value));
         }
     } else {
-        let current = text_of(d.fields.get(&f.key).unwrap_or(&Value::Null));
+        let value = d.fields.get(&f.key).unwrap_or(&Value::Null);
+        let current = if command == super::MOVE_PAGES && f.key == "pages" {
+            super::move_pages_text(value).unwrap_or_else(|| text_of(value))
+        } else {
+            text_of(value)
+        };
         let mut field =
             TextField::new(label.to_owned(), Bind::given(current.clone())).id_salt(("command_form_text", f.key.clone())).limit(None::<usize>);
         if !f.hint.is_empty() {
@@ -228,8 +237,9 @@ mod tests {
 
         let mut app = kit::app(4, false);
         let orig: Vec<_> = (0..4).map(|i| app.session.active().unwrap().doc.page(i).unwrap().id).collect();
-        app.ui.dialog = Some(Dialog::new("cmd:layout.pages.move", json!({"pages": "2, 4"})));
+        app.ui.dialog = Some(Dialog::new("cmd:layout.pages.move", json!({"pages": [1, 3]})));
         let mut h = kit::harness(app);
+        kit::type_into(&mut h, "Pages *", 0, "2, 4");
         kit::type_into(&mut h, "Before", 0, "1");
         kit::click(&mut h, &[Role::Button], "OK", 0);
         assert!(h.state().ui.dialog.is_none());

@@ -637,16 +637,29 @@ fn is_page_range_field(cid: &str, key: &str) -> bool {
     key == "pages" && matches!(cid, MOVE_PAGES | MOVE_PAGES_TO_DOCUMENT | "layout.pages.copyFromDocument")
 }
 
+/// Show structured selections from the control channel as the same range the form accepts.
+/// Never turn null or an empty array into empty text: the range reader takes that to mean all pages.
+fn move_pages_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Array(pages) if !pages.is_empty() && pages.iter().all(Value::is_u64) => {
+            Some(pages.iter().map(Value::to_string).collect::<Vec<_>>().join(", "))
+        }
+        Value::Array(_) | Value::Null => None,
+        _ => Some(text_forms::text_of(value)),
+    }
+}
+
 /// The parameters of `layout.pages.move`, whose pages count from 0, for the values `p` of the Move Pages form, which count
 /// from 1 as the Pages panel does: `pages` is a page range and every other field one page.
 fn move_pages_params(app: &DesignApp, mut p: Map<String, Value>) -> Result<Value, String> {
     let count = app.session.doc().map_err(|e| e.to_string())?.doc.page_count();
     for (key, value) in &mut p {
-        let text = text_forms::text_of(value);
         let refused = |e: PageRangeError| format!("{}: {e}", crate::i18n::tr(&app.ui.language, &humanize(key)));
         *value = if key == "pages" {
+            let text = move_pages_text(value).ok_or_else(|| refused(PageRangeError::Bad("expected a page range or page numbers".into())))?;
             json!(resolve_page_range(None, &text, count, PageNumbering::Absolute).map_err(refused)?)
         } else {
+            let text = text_forms::text_of(value);
             json!(resolve_page_reference(None, &text, count, PageNumbering::Absolute).map_err(refused)?.start())
         };
     }
