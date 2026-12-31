@@ -95,6 +95,14 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Which guides the canvas draws ([`UiState::shown_guides`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShownGuides {
+    /// Ruler guides, margins and columns.
+    pub rulers: bool,
+    pub baseline_grid: bool,
+}
+
 /// The set of controls the Control panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlBarMode {
@@ -327,10 +335,30 @@ pub struct PdfExportSettings {
     #[serde(default)]
     pub flatten_chosen: bool,
     pub spreads: bool,
+    /// Marks and Bleeds › Use Document Bleed Settings; off, the export takes `bleed_top`… as its
+    /// own bleed.
     pub bleed: bool,
+    /// The export's own bleed (top, bottom, inside, outside) with its unit, as the dialog last
+    /// used it; empty for none.
+    pub bleed_top: String,
+    pub bleed_bottom: String,
+    pub bleed_inside: String,
+    pub bleed_outside: String,
+    /// Marks and Bleeds › Include Slug Area.
+    pub slug: bool,
+    /// The export's own slug area with its unit; empty for the document's.
+    pub slug_top: String,
+    pub slug_bottom: String,
+    pub slug_inside: String,
+    pub slug_outside: String,
     pub marks_crop: bool,
     pub marks_bleed: bool,
+    pub marks_registration: bool,
+    pub marks_color_bars: bool,
     pub marks_page_info: bool,
+    /// `default` or `japanese`.
+    pub marks_type: String,
+    /// The weight and the offset with their unit; a bare number is in points.
     pub marks_weight: String,
     pub marks_offset: String,
     /// File › Export PDF › Advanced › Tagged PDF.
@@ -364,11 +392,23 @@ impl Default for PdfExportSettings {
             flatten_chosen: false,
             spreads: false,
             bleed: true,
+            bleed_top: String::new(),
+            bleed_bottom: String::new(),
+            bleed_inside: String::new(),
+            bleed_outside: String::new(),
+            slug: false,
+            slug_top: String::new(),
+            slug_bottom: String::new(),
+            slug_inside: String::new(),
+            slug_outside: String::new(),
             marks_crop: false,
             marks_bleed: false,
+            marks_registration: false,
+            marks_color_bars: false,
             marks_page_info: false,
-            marks_weight: "0.25".into(),
-            marks_offset: "6".into(),
+            marks_type: "default".into(),
+            marks_weight: "0.25 pt".into(),
+            marks_offset: "6 pt".into(),
             tagged: true,
         }
     }
@@ -503,6 +543,10 @@ pub struct UiState {
     pub hidden_panels: u8,
     /// "Don't show again" in the warning before deleting pages that contain objects.
     pub skip_delete_pages_warning: bool,
+    /// The printer the Print dialog last sent a job to; empty for none yet, or the system's default queue.
+    pub print_printer: String,
+    /// The section of the Print dialog shown last, by its id; empty for the first.
+    pub print_section: String,
     /// The Pages panel's parents part as its divider was last dragged, and the height the two
     /// parts shared then (None: a few rows).
     pub pages_parents_height: Option<[f32; 2]>,
@@ -511,13 +555,22 @@ pub struct UiState {
     /// document it belongs to (a selection never carries over to another document or session).
     #[serde(skip)]
     pub pages_selected_parent: Option<(u64, designcraft_doc::SpreadId)>,
+    /// The document (its uid) whose parents were being edited when it was last active, to notice that they are left.
+    #[serde(skip)]
+    pub pages_parents_edited: Option<u64>,
     /// Pages selected in the Pages panel for one document (session-only; never carries over to
     /// another document or session).
     #[serde(skip)]
     pub pages_selection: Option<PagesSelection>,
+    /// The part of the Pages panel whose menu's Select by Name was picked, until the panel's next pass arms it.
+    #[serde(skip)]
+    pub(crate) pages_select_by_name: Option<panels::pages::NamedList>,
     /// The rows selected in the list panels (styles, swatches, layers), per document (session-only).
     #[serde(skip)]
     pub lists: crate::list_select::ListSelections,
+    /// The Preflight panel's closed categories, selected issue and page range (session-only).
+    #[serde(skip)]
+    pub(crate) preflight_list: crate::panels::preflight::PanelState,
     /// Which style groups the style panels show open, by kind and group path; a group not here is open (session-only).
     #[serde(skip)]
     pub style_groups_open: std::collections::HashMap<(designcraft_doc::StyleKind, String), bool>,
@@ -543,6 +596,20 @@ pub struct UiState {
     /// first pass starts).
     #[serde(skip)]
     pub paragraph_menu_asked: bool,
+    /// The Trap Presets panel shows the names alone, in lower rows.
+    pub trap_presets_small_rows: bool,
+    /// The trap preset the panel scrolls to in its next pass.
+    #[serde(skip)]
+    pub trap_presets_reveal: Option<String>,
+    /// The Trap Presets panel menu with its states for the framework's board, read as `paragraph_menu` is.
+    #[serde(skip)]
+    pub trap_presets_menu: Option<Vec<Vec<panels::trap_presets::MenuEntry>>>,
+    /// The dock asked for the Trap Presets panel's menu rows in the last frame that drew the window.
+    #[serde(skip)]
+    pub trap_presets_menu_asked: bool,
+    /// The file Load Trap Presets reads once its question about taken names is answered: `trap.presetLoad`'s parameters.
+    #[serde(skip)]
+    pub trap_load: Option<std::sync::Arc<serde_json::Value>>,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -591,6 +658,11 @@ pub struct UiState {
     /// View › Separations Preview: the plate shown and the ink limit; `None` is off.
     #[serde(skip)]
     pub separations: Option<separations::Separations>,
+    /// The percentages the preview's Ink Limit and Rich Black were last used at.
+    #[serde(skip)]
+    pub separations_kept: separations::Kept,
+    /// Separations Preview: a plate shown alone is a black film; off, it shows in its ink's color.
+    pub separations_single_black: bool,
     /// View › Display Performance.
     pub display_quality: designcraft_render::DisplayQuality,
     /// Preferences › Interface › UI scaling (1 = 100%).
@@ -844,10 +916,15 @@ impl Default for UiState {
             flattener_preset: String::new(),
             hidden_panels: 0,
             skip_delete_pages_warning: false,
+            print_printer: String::new(),
+            print_section: String::new(),
             pages_parents_height: None,
             pages_selected_parent: None,
+            pages_parents_edited: None,
             pages_selection: None,
+            pages_select_by_name: None,
             lists: Default::default(),
+            preflight_list: Default::default(),
             style_groups_open: Default::default(),
             style_current_shown: Default::default(),
             style_announcement: None,
@@ -855,6 +932,11 @@ impl Default for UiState {
             special_characters_grid: false,
             paragraph_menu: None,
             paragraph_menu_asked: false,
+            trap_presets_small_rows: false,
+            trap_presets_reveal: None,
+            trap_presets_menu: None,
+            trap_presets_menu_asked: false,
+            trap_load: None,
             color_settings: None,
             color_profiles: Vec::new(),
             last_relink_folder: None,
@@ -868,6 +950,8 @@ impl Default for UiState {
             export_batch: None,
             style_preview: false,
             separations: None,
+            separations_kept: Default::default(),
+            separations_single_black: true,
             display_quality: designcraft_render::DisplayQuality::High,
             ui_scale: 1.0,
             rich_black: true,
@@ -952,6 +1036,13 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// The guides the canvas draws, which are also those Print Visible Guides prints: none outside the Normal screen mode,
+    /// and the baseline grid only along with the others.
+    pub(crate) fn shown_guides(&self) -> ShownGuides {
+        let rulers = self.guides && self.screen_mode == ScreenMode::Normal;
+        ShownGuides { rulers, baseline_grid: rulers && self.baseline_grid }
+    }
+
     /// Copies the live view switches into the snap engine's view.
     pub fn snap_view(&self) -> SnapView {
         SnapView {
@@ -1036,6 +1127,17 @@ impl Default for View {
     }
 }
 
+/// The page a press on the canvas or a jump made the target in one view: the page Add Page, Paste
+/// and the page box refer to, while [`crate::canvas::current_page`] still holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageTarget {
+    pub page: designcraft_doc::PageId,
+    /// The spread that was in the middle of the view when the page was targeted.
+    pub centre: designcraft_doc::SpreadId,
+    /// Picked in the Pages panel and not on the canvas, so scrolling away doesn't give it up.
+    pub kept: bool,
+}
+
 /// What the canvas texture currently shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
@@ -1045,6 +1147,8 @@ pub struct Shown {
     pub editing_parents: bool,
     /// Pasteboard layout revision: changes when a spread's pasteboard enlarges or shrinks.
     pub pasteboard_revision: u64,
+    /// The hidden spreads that have no place on the canvas, as a hash: the others move up.
+    pub left_out: u64,
     /// Canvas point at the texture's top-left, zoom, and texture size in screen points.
     pub origin: Point,
     pub zoom: f64,

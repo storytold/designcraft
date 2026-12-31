@@ -176,7 +176,8 @@ impl Color {
         Color::rgb(1.0 - r, 1.0 - g, 1.0 - b)
     }
     /// The colour `t` of the way to `other`. Process inks blend as inks (CMYK with CMYK or grey,
-    /// grey with grey), as InDesign blends a gradient's stops; anything else blends in RGB.
+    /// grey with grey), as InDesign blends a gradient's stops, and RGB with RGB in its own numbers, so the
+    /// result is in the same RGB space; RGB with an ink blends in display RGB.
     pub fn lerp(&self, other: &Color, t: f32) -> Color {
         let l = |a: f32, b: f32| a + (b - a) * t;
         match (*self, *other) {
@@ -184,6 +185,7 @@ impl Color {
             (Color::Gray { k }, Color::Gray { k: k2 }) => return Color::gray(l(k, k2)),
             (Color::Gray { k }, Color::Cmyk { .. }) => return Color::cmyk(0.0, 0.0, 0.0, k).lerp(other, t),
             (Color::Cmyk { .. }, Color::Gray { k }) => return self.lerp(&Color::cmyk(0.0, 0.0, 0.0, k), t),
+            (Color::Rgb { r, g, b }, Color::Rgb { r: r2, g: g2, b: b2 }) => return Color::rgb(l(r, r2), l(g, g2), l(b, b2)),
             _ => {}
         }
         let a = self.to_rgb();

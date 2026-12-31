@@ -2003,6 +2003,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Adjust page elements to document changes", "Anpassa sidelement efter dokumentändringar"),
     ("Apply the changes; objects follow the new page size and margins", "Använd ändringarna; objekten följer den nya sidstorleken och marginalerna"),
     ("Preflight Panel…", "Panelen Förhandskontroll…"),
+    ("Enable Preflight for All Documents", "Aktivera förhandskontroll för alla dokument"),
     ("Recent", "Senaste"),
     ("Saved", "Sparat"),
     ("[Default]", "[Standard]"),

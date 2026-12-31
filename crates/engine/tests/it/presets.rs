@@ -502,6 +502,11 @@ fn hostile_preset_files_change_nothing() {
         ("deep.json", deep.into_bytes(), None),
         ("big.json", big, None),
         ("bad\u{7}name.json", good.clone(), None),
+        (
+            "deep-profile.json",
+            format!(r#"{{"format":"preflight","version":1,"links":{}{}}}"#, "[".repeat(10_000), "]".repeat(10_000)).into_bytes(),
+            None,
+        ),
     ];
     let before = every_preset(&mut s);
     for (name, bytes, kind) in cases {
@@ -512,4 +517,35 @@ fn hostile_preset_files_change_nothing() {
         assert!(s.execute("preset.import", &p).is_err(), "{name}");
         assert_eq!(every_preset(&mut s), before, "{name}");
     }
+}
+
+/// A preset command that leaves the document alone also leaves alone what is waiting in it: here an
+/// overset primary story, for which Smart Text Reflow adds pages with the next edit.
+#[test]
+fn preset_commands_without_an_edit_leave_the_open_document_alone() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"pages": 1, "primaryTextFrame": true}));
+    let story = s.doc().unwrap().doc.settings.primary_story.expect("primary story").0;
+    run(&mut s, "trap.presetSave", json!({"name": "Mine"}));
+    run(&mut s, "prefs.set", json!({"smartTextReflow": false}));
+    run(&mut s, "text.select", json!({"story": story, "anchor": 0, "focus": 0}));
+    run(&mut s, "text.insert", json!({"text": "Words keep coming and the page fills up quickly with them. ".repeat(250)}));
+    run(&mut s, "prefs.set", json!({"smartTextReflow": true}));
+    let (_, letter) = first_builtin(&mut s, "document");
+    let doc = s.doc().unwrap().doc.clone();
+    let file = designcraft_engine::cmd::base64_encode(br#"{"format":"trap","version":1}"#);
+    for (id, params) in [
+        ("preset.save", json!({"kind": "document", "name": "One", "settings": letter})),
+        ("preset.rename", json!({"kind": "document", "name": "One", "newName": "Two"})),
+        ("preset.delete", json!({"kind": "document", "names": ["Two"]})),
+        ("preset.import", json!({"base64": file, "name": "User.json"})),
+        ("trap.presetSave", json!({"name": "Mine", "settings": {}})),
+        ("trap.presetLoad", json!({"base64": file, "name": "New.json", "dryRun": true})),
+        ("trap.presetReset", json!({})),
+    ] {
+        run(&mut s, id, params);
+        assert!(Arc::ptr_eq(&doc, &s.doc().unwrap().doc), "{id}");
+    }
+    run(&mut s, "trap.presetSave", json!({"name": "Edited"}));
+    assert!(s.doc().unwrap().doc.page_count() > doc.page_count(), "the text was waiting for an edit");
 }

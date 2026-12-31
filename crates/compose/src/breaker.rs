@@ -418,6 +418,57 @@ fn cjk_break(a: &Glyph, b: &Glyph, sp: &Spacing) -> bool {
     cjk_pair(a, b, sp.korean_char_breaks) && kinsoku_allows(a.ch, b.ch)
 }
 
+/// Whether `g` ends the word-like token a dash is judged in: a space of any kind, a tab or a
+/// forced break.
+fn ends_token(g: &Glyph) -> bool {
+    g.is_space() || matches!(g.ch, '\u{A0}' | '\u{202F}' | '\t') || is_forced(g.ch)
+}
+
+/// How many source characters the cluster of `g` covers: a ligature (`ff`, `fi`) is one glyph for
+/// two or more. A glyph keeps only its first character and its cluster's byte length, so a cluster
+/// of other multi-byte characters counts a little high, which only allows a break.
+fn source_chars(g: &Glyph) -> usize {
+    1 + g.len.saturating_sub(g.ch.len_utf8())
+}
+
+/// Whether the hyphen-minus, en dash or slash at `glyphs[i]` is not a place to break after,
+/// because it is a sign or a join inside a short token (`(-4)`, `x-4`, `ab-cd`, `4–5%`, `3/4`) and
+/// not a dash between words (observed in InDesign 2026): a hyphen-minus breaks only after three or
+/// more characters of its word, and not when a single letter follows it; an en dash only after
+/// something and before at least two letters or digits; a slash only before at least two letters
+/// or digits, and never between two digits. Characters are counted in the source text, so a
+/// ligature counts as the characters it covers. A break the glyph asks for outright
+/// (`break_after`, from the kinsoku set) stands.
+fn dash_blocks_break(glyphs: &[Glyph], i: usize) -> bool {
+    let Some(g) = glyphs.get(i) else { return false };
+    if !matches!(g.ch, '-' | '\u{2013}' | '/') || g.break_after == Some(true) {
+        return false;
+    }
+    // Only whether three characters precede it matters, so the scan stops there. A no-break space
+    // or a tab ends the token too (their own break permissions are unchanged).
+    let mut before = 0;
+    for p in glyphs[..i].iter().rev() {
+        if before >= 3 || ends_token(p) {
+            break;
+        }
+        before += source_chars(p);
+    }
+    let mut after = glyphs[i + 1..].iter().take_while(|n| !ends_token(n));
+    let first_glyph = after.next();
+    let first = first_glyph.map(|n| n.ch);
+    // The rest of a ligature is more letters.
+    let second_is_word =
+        first_glyph.is_some_and(|n| n.ch.is_alphabetic() && source_chars(n) > 1) || after.next().is_some_and(|n| n.ch.is_alphanumeric());
+    if g.ch == '-' {
+        before < 3 || first.is_some_and(char::is_alphabetic) && !second_is_word
+    } else if g.ch == '/' {
+        !(first.is_some_and(char::is_alphanumeric) && second_is_word)
+            || glyphs[..i].last().is_some_and(|p| p.ch.is_numeric()) && first.is_some_and(char::is_numeric)
+    } else {
+        before == 0 || !(first.is_some_and(char::is_alphanumeric) && second_is_word)
+    }
+}
+
 /// Is the boundary between `a` and `b` a word boundary for the ragged overrun allowance? A CJK
 /// character is a word of its own (the text may break between any two), as is a place the
 /// paragraph marks with an explicit `break_after`. A hyphenation point, or a break at an explicit
@@ -687,7 +738,16 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[boo
         let next_is_space = glyphs.get(i + 1).is_none_or(|n| n.is_space());
         if i + 1 < n && !next_is_space && !g.no_break && g.break_after != Some(false) {
             let track = track_hang(last_visible, sp, false);
-            if matches!(g.ch, '-' | '\u{2010}') {
+            if dash_blocks_break(glyphs, i) {
+                // Not a natural break opportunity; a token wider than the measure still breaks here
+                // when it has to.
+                if emergency_after.get(i) == Some(&true) {
+                    let mut p = Item::penalty(0.0, EMERGENCY_PENALTY, false);
+                    p.emergency = true;
+                    p.hang = right_hang(g, track, sp);
+                    push_inword(&mut it, &mut ig, p, i + 1, sp);
+                }
+            } else if matches!(g.ch, '-' | '\u{2010}') {
                 let mut p = Item::penalty(0.0, 50.0, true);
                 p.hang = right_hang(g, track, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
@@ -750,6 +810,8 @@ struct Node {
     ty: [f64; 3],
     tz: [f64; 3],
     to: f64,
+    /// What the first box of the line starting here can close up of the gap before it.
+    start_shrink: f64,
     demerits: f64,
     prev: Option<usize>,
     hyphens: u32,
@@ -1097,6 +1159,42 @@ impl CjkLineSums {
     }
 }
 
+/// The mojikumi shrink up to each glyph, of the glyphs the line counts as boxes. A word space is glue and a space
+/// hanging at the paragraph end is no item at all: the shrink of a gap on one isn't in the line's shrink, so it
+/// isn't free either.
+fn mojikumi_shrink_sums(glyphs: &[Glyph], items: &[Item], item_glyphs: &[usize]) -> Vec<f64> {
+    let mut own = vec![0.0; glyphs.len()];
+    for (it, &i) in items.iter().zip(item_glyphs) {
+        if it.kind == Kind::Box
+            && let Some(g) = glyphs.get(i).filter(|g| !g.locked_advance)
+        {
+            own[i] = g.moji.shrink;
+        }
+    }
+    let mut sums = vec![0.0; glyphs.len() + 1];
+    for (i, shrink) in own.iter().enumerate() {
+        sums[i + 1] = sums[i] + shrink;
+    }
+    sums
+}
+
+/// An overfull line (`dz` = what it overruns by, the shrink it has) takes the mojikumi squeeze between glyphs `span`
+/// (plus `edge`, what the line's two edges close up) at no cost, as in InDesign: a line that fits by squeezing within
+/// the table isn't a tight line. Not under push out first or only: InDesign ends the line before the character even
+/// where the line could close up to take it in. Not in a paragraph without CJK text either, whose breaks the kinsoku
+/// type leaves alone. Returns the new overrun and shrink. A line left overrunning by a rounding error fits exactly.
+fn free_squeeze_of_line(sp: &Spacing, dz: (f64, f64), sqp: &[f64], span: (usize, usize), edge: f64, fit_eps: f64) -> (f64, f64) {
+    let (d, z0) = dz;
+    if d >= 0.0 || !sp.kinsoku_cjk || sp.kinsoku_priority >= 2 {
+        return (d, z0);
+    }
+    let last = sqp.len().saturating_sub(1);
+    let (from, to) = (span.0.min(last), span.1.min(last));
+    let free = (sqp[to] - sqp[from] + edge).clamp(0.0, z0).min(-d);
+    let d = d + free;
+    (if d < 0.0 && d > -fit_eps { 0.0 } else { d }, z0 - free)
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
@@ -1104,6 +1202,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let sums = GlyphSums::new(glyphs);
     let cjk_sums = CjkLineSums::new(glyphs, sp.justify);
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
+    let sqp = mojikumi_shrink_sums(glyphs, items, item_glyphs);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
     let first_elastic = first_box.map_or([0.0; 2], |b| b.start_elastic);
@@ -1115,6 +1214,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         ty: [-first_elastic[0], 0.0, 0.0],
         tz: [-first_elastic[1], 0.0, 0.0],
         to: 0.0,
+        start_shrink: first_elastic[1],
         demerits: 0.0,
         prev: None,
         hyphens: 0,
@@ -1156,6 +1256,14 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // trailing word on a ragged line) fits exactly.
             let d = target - l;
             let d = if d < 0.0 && d > -fit_eps { 0.0 } else { d };
+            // All the spacing the mojikumi table allows to be closed up (between characters, at the
+            // line start and at the line end) is taken first, at no cost: as in InDesign, a line
+            // that fits by squeezing within the table isn't a tight line. Not under push out first
+            // or only: InDesign ends the line before the character even where the line could close
+            // up to take it in.
+            let (d, z0) =
+                free_squeeze_of_line(sp, (d, z[0]), &sqp, (item_glyphs[n.pos], item_glyphs[b]), it.edge_elastic[1] + n.start_shrink, fit_eps);
+            z[0] = z0;
             // Word spaces take the stretch past every tier; a line without one opens its CJK
             // characters (every box after the break at `n.pos` is on this line). A no-break
             // space is a word space set as a box: its line rates as it did.
@@ -1218,6 +1326,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         }
         // Totals after the break: skip glue and penalties up to the next box.
         let (mut tw, mut ty, mut tz, mut to) = (sw[b], sy[b], sz[b], so[b]);
+        let mut start_shrink = 0.0;
         let mut i = b;
         while i < m {
             let x = items[i];
@@ -1226,6 +1335,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                     tw += x.hang;
                     ty[0] -= x.start_elastic[0];
                     tz[0] -= x.start_elastic[1];
+                    start_shrink = x.start_elastic[1];
                     break;
                 }
                 Kind::Glue => {
@@ -1256,6 +1366,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                     ty,
                     tz,
                     to,
+                    start_shrink,
                     demerits: d,
                     prev: Some(a),
                     hyphens: if flagged { prev.hyphens + 1 } else { 0 },
@@ -1454,7 +1565,8 @@ pub fn greedy(
             }
             x += adv;
             shrink += sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>();
-            if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
+            // A dash that is a sign or a join in a short token is not a break opportunity.
+            if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) && !dash_blocks_break(glyphs, i) {
                 if g.ch == SOFT_HYPHEN {
                     if may_hyphenate(hyphens) {
                         // Line layout draws the hyphen after `line.last()`, this soft hyphen, in its

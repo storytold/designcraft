@@ -178,6 +178,7 @@ pub fn import_idml_linked(
     })?;
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
+    warnings.extend(document.show_spreads_if_all_hidden());
     // A file can repeat a table's id inside its own cells; commands find tables by id.
     document.repair_table_ids();
     // Region cells were read as [None], with their region's look; they take the name of that
@@ -934,6 +935,7 @@ impl<'r> Importer<'r> {
             color_profiles: Default::default(),
             stroke_styles: std::mem::take(&mut self.stroke_styles),
             presets: Default::default(),
+            preflight_state: Default::default(),
             articles: vec![],
             xml: Default::default(),
             endnote_options: Default::default(),
@@ -960,6 +962,7 @@ impl<'r> Importer<'r> {
             cell_style_direct: true,
             font_scope: 0,
             alpha_outlines: Vec::new(),
+            laid_parents: 0,
         };
         // A link from a frame anchored in text is kept -- it is in the document and goes back out
         // to IDML -- but PDF export finds a link's frame among the spreads' items, where an

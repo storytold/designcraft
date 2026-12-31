@@ -41,6 +41,7 @@ pub(super) fn flatten(
                     name: format!("flattened-{}.png", aid.0),
                     mime: "image/png".into(),
                     data: designcraft_doc::AssetData::embedded(img.to_png()),
+                    role: designcraft_doc::AssetRole::Rendered,
                     pixels: Some((w, h)),
                     ..Default::default()
                 }),
@@ -171,13 +172,115 @@ fn level_effects(it: &designcraft_doc::Item) -> bool {
 /// composite over what's behind). Objects in `skip` stay as they are, and so do objects holding a
 /// frame of a threaded story or a printed button or form field (an image has no widget, so the
 /// PDF writer draws such an object, without these effects). Parent items are drawn by the PDF
-/// writer, without these effects.
+/// writer, without these effects. With `placed`, the compression of placed images, an object that
+/// shows placed rasters and nothing that needs sharp edges ([`Contents`]) is an image at their
+/// target resolution when that is lower.
 pub(super) fn rasterize_effects(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
+    placed: Option<&designcraft_pdf::CompressionSettings>,
 ) -> (Option<designcraft_doc::Document>, usize) {
-    rasterize_where_with_links(d, cache, 300.0, true, true, |it| effects_image(d, skip, it))
+    const PPI: f64 = 300.0;
+    let ppi = |it: &designcraft_doc::Item| placed.and_then(|c| Contents::of(d, cache, c, it).placed_ppi()).map_or(PPI, |ppi| ppi.min(PPI));
+    rasterize_where_with_links(d, cache, ppi, true, true, |it| effects_image(d, skip, it))
+}
+
+/// What an object shows, at any depth, as far as it decides the resolution of an image of it.
+struct Contents<'a> {
+    d: &'a designcraft_doc::Document,
+    cache: &'a designcraft_compose::Cache,
+    placed: &'a designcraft_pdf::CompressionSettings,
+    /// The highest target resolution of the placed rasters found.
+    raster: Option<f64>,
+    /// Text that shows, a placed PDF or SVG, or a picture the export made of one.
+    sharp: bool,
+}
+
+impl<'a> Contents<'a> {
+    fn of(
+        d: &'a designcraft_doc::Document,
+        cache: &'a designcraft_compose::Cache,
+        placed: &'a designcraft_pdf::CompressionSettings,
+        it: &designcraft_doc::Item,
+    ) -> Self {
+        let mut found = Self { d, cache, placed, raster: None, sharp: false };
+        found.item(it, 0);
+        found
+    }
+
+    /// The resolution its placed rasters go out at, when it shows some and nothing sharp.
+    fn placed_ppi(&self) -> Option<f64> {
+        self.raster.filter(|_| !self.sharp)
+    }
+
+    fn item(&mut self, it: &designcraft_doc::Item, depth: usize) {
+        if self.sharp || it.hidden || it.nonprinting {
+            return;
+        }
+        if depth > MAX_STAND_IN_DEPTH {
+            // Too deep to tell.
+            self.sharp = true;
+            return;
+        }
+        if let Some(g) = it.drawn_graphic(&self.d.assets) {
+            self.graphic(&g);
+        }
+        for child in printed_children(it) {
+            self.item(child, depth + 1);
+        }
+        if let Some(text) = it.text_frame() {
+            let story = self.cache.get(self.d, text.story, None);
+            if let Some(frame) = story.frame(it.id) {
+                self.text(&story, frame, depth + 1);
+            }
+        }
+    }
+
+    fn text(&mut self, story: &designcraft_compose::ComposedStory, frame: &designcraft_compose::FrameText, depth: usize) {
+        use designcraft_color::swatch::NONE;
+        let painted = |g: &designcraft_compose::PlacedGlyph| {
+            let style = story.styles.get(g.style as usize);
+            // A tab that is drawn is a leader's glyph.
+            let blank = g.rendered_char.is_whitespace() && g.rendered_char != '\t' || g.rendered_char == designcraft_doc::OBJECT_MARK;
+            g.visible && !blank && style.is_none_or(|st| st.fill != NONE || st.stroke != NONE && st.stroke_weight > 0.0)
+        };
+        if self.sharp || depth > MAX_STAND_IN_DEPTH || frame.lines.iter().flat_map(|line| &line.glyphs).any(painted) {
+            self.sharp = true;
+            return;
+        }
+        for object in &frame.objects {
+            self.item(&object.object.item, depth + 1);
+        }
+        for note in &frame.notes {
+            if let Some(text) = note.text.frames.first() {
+                self.text(&note.text, text, depth + 1);
+            }
+        }
+        for cell in frame.tables.iter().flat_map(|t| &t.cells) {
+            match (&cell.graphic, cell.text.frames.first()) {
+                (Some(g), _) => self.graphic(g),
+                (None, Some(text)) => self.text(&cell.text, text, depth + 1),
+                (None, None) => {}
+            }
+        }
+    }
+
+    fn graphic(&mut self, g: &designcraft_doc::Graphic) {
+        let Some(asset) = self.d.assets.get(&g.asset) else { return };
+        let raster = asset.role == designcraft_doc::AssetRole::File
+            && !matches!(asset.mime.as_str(), "application/pdf" | "image/svg+xml")
+            && designcraft_doc::media_kind(&asset.mime).is_none();
+        if !raster {
+            self.sharp = true;
+            return;
+        }
+        let tones = self.placed.color.ppi.max(self.placed.gray.ppi);
+        let art = self.placed.mono.ppi;
+        // Telling black-and-white art may decode the file, so only where it makes a difference.
+        let ppi = if art > tones && asset.data.load().is_ok_and(|b| designcraft_pdf::is_monochrome(&b)) { art } else { tones };
+        self.raster = Some(self.raster.map_or(ppi, |have| have.max(ppi)));
+    }
 }
 
 fn effects_image(
@@ -279,7 +382,9 @@ pub(super) fn undecodable_in_effects(
         .filter(|it| !it.hidden && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported) && effects_image(d, skip, it))
     {
         walk_printed(it, &mut |x| {
+            // A placeholder's frame is drawn, whatever its file.
             if let Some(a) = x.graphic().and_then(|g| d.assets.get(&g.asset))
+                && a.role != designcraft_doc::AssetRole::Placeholder
                 && a.data.load().is_ok_and(|b| !drawn_by_renderer(a, &b))
             {
                 names.insert(a.name.clone());
@@ -415,7 +520,7 @@ pub(super) fn rasterize_where(
     keep_wrap: bool,
     pred: impl Fn(&designcraft_doc::Item) -> bool,
 ) -> (Option<designcraft_doc::Document>, usize) {
-    rasterize_where_with_links(d, cache, ppi, keep_wrap, false, pred)
+    rasterize_where_with_links(d, cache, |_| ppi, keep_wrap, false, pred)
 }
 
 /// The most pixels in one object's image.
@@ -424,7 +529,7 @@ const MAX_EFFECT_PIXELS: f64 = 60_000_000.0;
 fn rasterize_where_with_links(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
-    ppi: f64,
+    ppi: impl Fn(&designcraft_doc::Item) -> f64,
     keep_wrap: bool,
     keep_links: bool,
     pred: impl Fn(&designcraft_doc::Item) -> bool,
@@ -438,10 +543,10 @@ fn rasterize_where_with_links(
     let mut out = d.clone();
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
-    let k = ppi / 72.0;
     let mut n = 0;
     for (si, id) in todo {
         let Some(it) = d.item(id) else { continue };
+        let k = ppi(it) / 72.0;
         let reach = effects_reach(it);
         // Just this object on its spread, no paper, at Normal blending: the image takes the
         // object's blend mode, so it blends with what's behind it as the object did.
@@ -496,6 +601,7 @@ fn rasterize_where_with_links(
                 name: format!("effects-{}.png", id.0),
                 mime: "image/png".into(),
                 data: designcraft_doc::AssetData::embedded(img.to_png()),
+                role: designcraft_doc::AssetRole::Rendered,
                 pixels: Some((w, h)),
                 ..Default::default()
             }),
@@ -713,6 +819,7 @@ pub(super) fn rasterize_layered(d: &designcraft_doc::Document) -> Result<(Option
                 name: format!("{}.png", a.name),
                 mime: "image/png".into(),
                 data: designcraft_doc::AssetData::embedded(png),
+                role: designcraft_doc::AssetRole::Rendered,
                 pixels: px,
                 ..Default::default()
             }),

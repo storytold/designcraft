@@ -115,8 +115,9 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         if d.endnote_story.is_none() {
             let last = d.page_count().saturating_sub(1);
             let parent = d.page_loc(last).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
-            d.insert_pages(Some(last), 1, parent)?;
-            let (si, pi) = d.page_loc(last + 1).ok_or_else(|| bad(ID, "page insert failed"))?;
+            let new = d.insert_pages(Some(last), 1, parent)?;
+            let at = d.page_positions(&new).first().and_then(|page| d.page_loc(*page));
+            let (si, pi) = at.ok_or_else(|| bad(ID, "page insert failed"))?;
             let r = d.spreads[si].pages[pi].margin_rect();
             let layer = d.default_layer();
             let (fid, esid) = d.add_text_frame(SpreadRef::Doc(si), r, layer, "", ParaFormat::default())?;
