@@ -74,6 +74,10 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         start = end;
     }
     for &(start, end) in &clusters {
+        // A list separator has no mojikumi pair to restore a trimmed punctuation blank.
+        // Keep the blank on both sides of the label-to-body boundary.
+        let starts_list_body = start > 0 && glyphs[start - 1].list_label && !glyphs[start].list_label;
+        let ends_list_label = glyphs[start].list_label && glyphs.get(end).is_some_and(|g| !g.list_label);
         let cluster = &mut glyphs[start..end];
         if !cluster.iter().any(eligible) {
             continue;
@@ -87,8 +91,8 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         // Tracking must not make a proportional or half-width glyph appear to
         // contain a removable half-em body. Shaping features already affect body.
         if body >= unit * 0.8 {
-            let before = if cluster[0].moji.explicit_before { 0.0 } else { rules::leading(class) * unit };
-            let after = if cluster[0].moji.explicit_after { 0.0 } else { rules::trailing(class) * unit };
+            let before = if starts_list_body || cluster[0].moji.explicit_before { 0.0 } else { rules::leading(class) * unit };
+            let after = if ends_list_label || cluster[0].moji.explicit_after { 0.0 } else { rules::trailing(class) * unit };
             let trim = before + after;
             if let Some(owner) = cluster.iter().position(|g| g.adv >= trim) {
                 cluster[0].moji.blank_before = before / unit.max(1e-9);

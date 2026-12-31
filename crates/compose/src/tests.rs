@@ -11733,6 +11733,33 @@ fn mojikumi_list_prefix_does_not_change_the_first_ideograph_pair() {
     }
 }
 
+/// The separator, not mojikumi trim, places text next to a list label.
+#[test]
+fn mojikumi_preserves_punctuation_blanks_at_list_boundaries() {
+    use designcraft_doc::ListType;
+    let family = "Mojikumi List Punctuation";
+    let font = designcraft_fonts::testing::font_mapping(family, &[('（', '‰'), ('）', '‰'), ('通', '‰'), ('过', '‰'), ('•', '•')]).unwrap();
+    FontDb::global().add_font(font);
+    let mut shifts = Vec::new();
+    for (label, separator, text) in [("•", "\t", "（通过"), ("）", " ", "通过")] {
+        let para = ParaAttrs {
+            list_type: Some(ListType::Bullets),
+            bullet_char: Some(label.into()),
+            bullet_font: Some(family.into()),
+            list_separator: Some(separator.into()),
+            ..Default::default()
+        };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 100.0), para);
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.into()));
+        let first_body_x = |cs: &ComposedStory| all_lines(cs)[0].glyphs.iter().find(|g| g.len > 0 && !g.list_label).unwrap().x;
+        let natural = first_body_x(&compose_story(&d, sid, &ComposeOptions::default()));
+        d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("SimpChineseDefault".into());
+        let spaced = first_body_x(&compose_story(&d, sid, &ComposeOptions::default()));
+        shifts.push((label, separator, natural, spaced));
+    }
+    assert!(shifts.iter().all(|(_, _, natural, spaced)| (natural - spaced).abs() < 0.001), "{shifts:?}");
+}
+
 #[test]
 fn mojikumi_justification_after_a_tab_keeps_the_text_before_it() {
     // Justification (mojikumi included) adjusts only the text after a line's last tab.
