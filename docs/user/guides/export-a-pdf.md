@@ -15,7 +15,7 @@ Shortcuts on this page use Ctrl. On macOS, use Cmd instead of Ctrl.
 2. In the **Export PDF** dialog, pick a **Preset:** (see the table below).
 3. Under **General**, leave **Page Range:** as `all`, or type the pages you want, for example `1-3,5`. **Spreads** is a checkbox in the same section.
 4. Under **Compression**, set each of **Color Images**, **Grayscale Images** and **Monochrome Images**: **Downsampling:**, **Resolution (ppi):** and **For images above (ppi):**. Color and grayscale images also have **Compression:** and **Image Quality:**. Set **Downsampling:** to **No downsampling** to keep an image class at its full resolution.
-5. Under **Marks and Bleeds**, tick **Include document bleed**, **Crop Marks**, **Bleed Marks** or **Page Information** as your printer asks. **Weight:** and **Offset:** set the marks.
+5. Under **Marks and Bleeds**, tick the marks your printer asks for, or **All Printer's Marks** for all five. **Type:**, **Weight:** and **Offset:** set how they look and how far from the page they start. **Use Document Bleed Settings** exports the document's bleed; untick it to type a bleed for this export alone. **Include Slug Area** also exports what lies in the slug.
 6. Under **Advanced**, pick a **Standard:** (**None**, **PDF/X-1a:2003**, **PDF/X-4** or **PDF/A-2b**) and decide on **Tagged PDF**.
 7. Click **OK**, then choose where to save. The file name starts as your document's title with `.pdf`. The save dialog opens in your document's folder, or, if the document has never been saved, in the folder you last saved or exported to.
 

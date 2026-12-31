@@ -98,17 +98,19 @@ pub(super) struct Spec {
     unit: Option<String>,
     /// Emptying the field is an edit (an attribute that may be unset).
     clearable: bool,
+    /// The most decimals the field shows; `None` for the framework's own.
+    decimals: Option<usize>,
 }
 
 impl Spec {
     /// Whole numbers from `least` to `most`.
     pub(super) fn whole(least: f64, most: f64) -> Self {
-        Spec { range: (least, most), scale: 1.0, whole: true, unit: None, clearable: false }
+        Spec { range: (least, most), scale: 1.0, whole: true, unit: None, clearable: false, decimals: None }
     }
 
     /// Numbers from `least` to `most`.
     pub(super) fn real(least: f64, most: f64) -> Self {
-        Spec { range: (least, most), scale: 1.0, whole: false, unit: None, clearable: false }
+        Spec { range: (least, most), scale: 1.0, whole: false, unit: None, clearable: false, decimals: None }
     }
 
     /// Shown `scale` times the stored value.
@@ -128,6 +130,12 @@ impl Spec {
         self
     }
 
+    /// Showing at most `decimals` decimals.
+    pub(super) fn decimals(mut self, decimals: usize) -> Self {
+        self.decimals = Some(decimals);
+        self
+    }
+
     /// With `unit` after the number.
     pub(super) fn unit(mut self, unit: impl Into<String>) -> Self {
         self.unit = Some(unit.into());
@@ -143,6 +151,12 @@ pub(super) fn field(ui: &mut Ui, label: &str, salt: &str, mut body: impl FnMut(&
 /// A number field over `shown` (in stored units): the value stored after an edit that committed, kept inside the range.
 /// The outer `Option` is the edit; the inner one is kept for callers that match `Some(Some(value))`.
 pub(super) fn number_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f64>, spec: &Spec, enabled: bool) -> Option<Option<f64>> {
+    number_edit_held(ui, salt, label, shown, spec, enabled).0
+}
+
+/// [`number_edit`], and whether a number typed outside the range was held to it in this pass, also when that left the
+/// value as it was.
+pub(super) fn number_edit_held(ui: &mut Ui, salt: &str, label: &str, shown: Option<f64>, spec: &Spec, enabled: bool) -> (Option<Option<f64>>, bool) {
     let scaled = shown.map(|v| v * spec.scale);
     let mut field = NumberField::new(label.to_owned(), Bind::given(scaled))
         .id_salt(("text_form_number", salt.to_owned()))
@@ -159,8 +173,13 @@ pub(super) fn number_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f6
         Some(unit) => field = field.unit(unit.to_owned()),
         None => {}
     }
-    let landed = field.show(ui).edit.events.landed().copied()?;
-    match landed {
+    if let Some(decimals) = spec.decimals {
+        field = field.max_decimals(decimals);
+    }
+    let out = field.show(ui);
+    let held = out.out_of_range.is_some();
+    let Some(landed) = out.edit.events.landed().copied() else { return (None, held) };
+    let edit = match landed {
         Some(value) if value.is_finite() => {
             let value = value.clamp(spec.range.0, spec.range.1);
             // Adding 0.0 turns a rounded -0 into 0.
@@ -169,7 +188,8 @@ pub(super) fn number_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f6
         }
         None if spec.clearable && scaled.is_some() => Some(None),
         _ => None,
-    }
+    };
+    (edit, held)
 }
 
 /// A number attribute: an edit is stored as the attribute's own number (an integer for a whole count).
@@ -188,19 +208,37 @@ pub(super) fn number(ui: &mut Ui, d: &mut Dialog, a: &Attrs, key: &str, label: &
 /// A measure field over `shown` (points), in `unit`: the points stored after an edit that committed, kept inside
 /// `range`. A text that is no measure leaves the value as it was.
 pub(super) fn measure_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f64>, unit: Unit, range: (f64, f64), enabled: bool) -> Option<f64> {
+    measure_edit_held(ui, salt, (label, None), shown, unit, range, enabled).0
+}
+
+/// [`measure_edit`], and whether a length typed outside the range was held to it in this pass, also when that left the
+/// value as it was. A length that reads the same as the limit in `unit` is the limit, rounded as the field shows it.
+/// `help` describes the text field: the help of a `Field` around this row describes the group, not the field in it.
+pub(super) fn measure_edit_held(
+    ui: &mut Ui,
+    salt: &str,
+    (label, help): (&str, Option<&str>),
+    shown: Option<f64>,
+    unit: Unit,
+    range: (f64, f64),
+    enabled: bool,
+) -> (Option<f64>, bool) {
     let text = shown.map(|v| format_measure(v, unit)).unwrap_or_default();
     // The step halves before the field, as the number fields beside it have.
     let (mut stepped, mut ended) = (None, None);
     Row::new().id_salt(("text_form_measure_row", salt.to_owned())).show(ui, |ui, _| {
         let id = ui.make_persistent_id(("text_form_measure_steps", salt.to_owned()));
         stepped = crate::framework_transform::measure_steps(ui, id, label, unit, enabled);
-        let out = TextField::new(label.to_owned(), Bind::given(text.clone()))
+        let mut field = TextField::new(label.to_owned(), Bind::given(text.clone()))
             .id_salt(("text_form_measure", salt.to_owned()))
             // As wide as the number fields it stands among.
             .width_chars(8)
             .limit(None::<usize>)
-            .enabled(enabled)
-            .show(ui);
+            .enabled(enabled);
+        if let Some(help) = help {
+            field = field.description(help.to_owned());
+        }
+        let out = field.show(ui);
         ended = match out.events.ended() {
             Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => Some(after.clone()),
             _ => None,
@@ -208,11 +246,11 @@ pub(super) fn measure_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f
     });
     if let Some(by) = stepped {
         let value = (shown.unwrap_or(0.0) + by).clamp(range.0, range.1);
-        return shown.is_none_or(|before| (before - value).abs() > 1e-9).then_some(value);
+        return (shown.is_none_or(|before| (before - value).abs() > 1e-9).then_some(value), false);
     }
-    let after = ended?;
-    let value = parse_measure(&after, unit).ok().filter(|v| v.is_finite())?.clamp(range.0, range.1);
-    shown.is_none_or(|before| (before - value).abs() > 1e-9).then_some(value)
+    let Some(typed) = ended.and_then(|after| parse_measure(&after, unit).ok()).filter(|v| v.is_finite()) else { return (None, false) };
+    let value = typed.clamp(range.0, range.1);
+    (shown.is_none_or(|before| (before - value).abs() > 1e-9).then_some(value), format_measure(value, unit) != format_measure(typed, unit))
 }
 
 /// A measure attribute, in points.

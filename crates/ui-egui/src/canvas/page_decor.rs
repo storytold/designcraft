@@ -50,18 +50,6 @@ pub(super) fn dashed(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, 
     painter.extend(egui::Shape::dashed_line(&[a + dir * start_dist, a + dir * end_dist], stroke, dash, gap));
 }
 
-/// The most baseline grid lines drawn on a page: one per point of the tallest page (216 in).
-pub(super) const MAX_BASELINES: usize = 216 * 72;
-
-/// Baseline grid lines inside a page, measured from its top: `start + n * increment` for n >= 0 (the bottom
-/// edge is not a line), `start` from [`BaselineGrid::origin`](designcraft_doc::BaselineGrid::origin). Lines
-/// above the page are skipped without walking them, however far up the start is.
-pub(super) fn baseline_grid_lines(start: f64, increment: f64, height: f64) -> impl Iterator<Item = f64> {
-    let step = increment.max(1.0);
-    let first = if start < 0.0 { start.rem_euclid(step) } else { start };
-    (0..MAX_BASELINES).map(move |n| first + n as f64 * step).take_while(move |y| *y < height)
-}
-
 /// What a screen mode shows of a spread, in screen coordinates: the trim, or out to the bleed or
 /// the slug box. Slug shows every printing element, so the bleed as well — and a slug narrower
 /// than the bleed does not pull the edge back in.
@@ -90,6 +78,7 @@ pub(super) fn draw_guides(
         app.session.active().map(|st| st.selection.guides.iter().copied().collect()).unwrap_or_default();
     // Only what reaches into the view is painted: a spread or a page out of view adds no shapes.
     let clip = painter.clip_rect();
+    let shown = app.ui.shown_guides();
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
         let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
@@ -98,18 +87,18 @@ pub(super) fn draw_guides(
         }
         let painter = painter.with_clip_rect(slot_clip);
         let shows = |r: DRect| in_view(xf, slot_clip, slot.xf.transform_rect_bbox(r), GUIDE_MARGIN);
-        if app.ui.guides {
+        if shown.rulers {
             draw_bleed_and_slug(&painter, xf, doc, slot, sp, slot_clip);
         }
         let pasteboard = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
         for (pi, p) in sp.pages.iter().enumerate() {
             let pr = p.bounds();
             draw_parent_overlay(&painter, xf, doc, slot, pi, p, pr);
-            if !app.ui.guides {
+            if !shown.rulers {
                 continue;
             }
             if shows(pr.union(p.margin_rect())) {
-                draw_page_grids(&painter, xf, doc, slot, p, pr, app.ui.baseline_grid);
+                draw_page_grids(&painter, xf, doc, slot, p, pr, shown.baseline_grid);
             }
             let cx = GuideCtx { painter: &painter, xf, doc, slot, pasteboard, clip: slot_clip };
             draw_page_guides(&cx, (pi, p, pr), moving, &selection);
@@ -171,7 +160,7 @@ fn draw_page_grids(painter: &egui::Painter, xf: &Xf, doc: &Document, slot: &Spre
     // Baseline grid.
     if baseline && xf.zoom >= s.baseline_grid.view_threshold {
         let g = &s.baseline_grid;
-        for y in baseline_grid_lines(g.origin(p), g.increment, p.height) {
+        for y in g.lines(p) {
             painter.line_segment(
                 [pt(Point::new(pr.x0, pr.y0 + y)), pt(Point::new(pr.x1, pr.y0 + y))],
                 Stroke::new(hair(painter), c32(g.color).gamma_multiply(0.8)),
@@ -250,7 +239,7 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
         let color = g.layer.and_then(|l| doc.layer(l)).map_or(super::marks::SELECTION, |l| c32(l.color));
         Stroke::new(2.0, color)
     } else {
-        Stroke::new(hair(painter), Color32::from_rgb(74, 227, 255))
+        Stroke::new(hair(painter), c32(designcraft_doc::RULER_GUIDE_COLOR))
     };
     if g.liquid {
         // Liquid guides are dashed (clipped to the visible rect inside `dashed`).

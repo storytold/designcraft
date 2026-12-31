@@ -174,6 +174,10 @@ fn comparable(doc: &Document) -> Document {
     d.font_scope = 0;
     // User dictionaries and ignored words belong to the session, not the package.
     d.dictionaries = Default::default();
+    // So is how it is preflighted, which a save writes into the document; `laid_parents` counts
+    // parent overrides laid. IDML carries neither.
+    d.preflight_state = Default::default();
+    d.laid_parents = 0;
     d.alpha_outlines = Vec::new();
     for asset in d.assets.values_mut() {
         let linked = asset.data.linked_source().and_then(same_bytes);
@@ -256,6 +260,8 @@ fn differences(a: &Document, b: &Document) -> String {
         id_floor: _,
         cell_style_direct,
         font_scope: _,
+        preflight_state: _,
+        laid_parents: _,
     } = a;
     let mut out: Vec<String> = [
         (*title != b.title, "title"),

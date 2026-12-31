@@ -968,6 +968,28 @@ fn one_page_pdf(content: &str) -> Vec<u8> {
     out
 }
 
+/// A print page drawn in tiles is the page drawn at once: every tile holds a mark of its own shade and size, and lines
+/// cross the seams, at sizes the tiles don't divide.
+#[test]
+fn a_print_page_in_tiles_is_the_page_drawn_at_once() {
+    let mut content = String::from("0 0 1 RG 3 w 0 0 m 612 792 l S 1 0 0 RG 0 400 m 612 380 l S\n");
+    for (i, (x, y)) in (0..8).flat_map(|row| (0..7).map(move |column| (column, row))).enumerate() {
+        let shade = i as f64 / 56.0;
+        content += &format!("{shade} {} 0.5 rg {} {} {} {} re f\n", 1.0 - shade, x * 90 + 7, y * 100 + 9, 20 + i, 15 + 2 * (i % 11));
+    }
+    let pages = crate::PrintPages::open(&one_page_pdf(&content)).unwrap();
+    for size in [(612, 792), (901, 777)] {
+        let whole = pages.render_tiles(0, size, 4096).unwrap();
+        for tile in [100, 256] {
+            let tiled = pages.render_tiles(0, size, tile).unwrap();
+            assert_eq!(tiled.len(), whole.len());
+            // Edge pixels may round differently.
+            let off = tiled.iter().zip(&whole).filter(|(a, b)| a.abs_diff(**b) > 24).count();
+            assert_eq!(off, 0, "{size:?} in tiles of {tile}");
+        }
+    }
+}
+
 /// A Bounding Box crop is the exact extent of what the page draws, strokes included, found
 /// without rasterizing the page: PDF export of a document that places a complex illustration
 /// cropped that way spent seconds rendering it just to measure it.

@@ -2,7 +2,7 @@
 //! story with "TOC Title" / "TOC Level n" styles (right tab with dot leader) or the entry styles
 //! chosen per style. Update Table of Contents regenerates the same story after edits.
 
-use designcraft_compose::{ComposeOptions, caret, compose_story};
+use designcraft_compose::{CaretScan, ComposeOptions, caret_ascending, compose_story};
 use designcraft_doc::{
     Align, Document, NO_CHAR_STYLE, ParaAttrs, ParaFormat, ParagraphStyle, SpreadRef, StoryId, TabAlign, TabStop, Toc, TocEntry, TocPageNumber,
     TocScope, TocStyle,
@@ -370,6 +370,8 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
             continue;
         }
         let cs = compose_story(d, *sid, &ComposeOptions::default());
+        // Paragraphs come in story order, so each caret search resumes where the last one ended.
+        let mut scan = CaretScan::default();
         for (pi, r) in st.para_ranges().into_iter().enumerate() {
             let Some((ei, e)) = entries.iter().enumerate().find(|(_, e)| e.style == st.paras[pi].style) else { continue };
             let text: String = st.text[r.clone()]
@@ -382,7 +384,7 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
                 continue;
             }
             // Overset paragraphs have no page and are left out (as InDesign does).
-            let Some((fi, x, baseline, ..)) = caret(&cs, r.start) else { continue };
+            let Some((fi, x, baseline, ..)) = caret_ascending(&cs, r.start, &mut scan) else { continue };
             let Some(ft) = cs.frames.get(fi) else { continue };
             if r.start >= ft.range.end && r.start != ft.range.start {
                 continue;

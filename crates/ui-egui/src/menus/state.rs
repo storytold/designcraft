@@ -30,7 +30,10 @@ fn ui_command_available(app: &DesignApp, id: &str) -> Option<bool> {
     if id == "app.exportBookPdf" {
         return Some(app.session.book.is_some());
     }
-    if id == "app.inkManager" {
+    if matches!(id, "app.preflightBook" | "app.openBookMemberWithErrors") {
+        return Some(app.session.book.as_ref().is_some_and(|b| !b.documents.is_empty()));
+    }
+    if id == "app.inkManager" || id.starts_with("view.separations") {
         return Some(app.session.active().is_some());
     }
     if matches!(id, "links.editOriginal" | "links.reveal") {
@@ -138,9 +141,14 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             super::shown_types(&app.ui).contains(&kind)
         }
         "view.frameEdges" => app.ui.frame_edges,
+        "app.trapPresetsSmallRows" => app.ui.trap_presets_small_rows,
         "view.showHiddenSpreads" => crate::canvas::shows_hidden_spreads(app),
         "view.overprintPreview" => app.ui.overprint_preview,
+        _ if id == "view.separationsAll" || id.starts_with(crate::separations::PLATE_COMMAND) => crate::separations::plate_command_checked(app, id),
         "view.separations" => {
+            if let Some(view) = params.get("view").and_then(Value::as_str) {
+                return Some(crate::separations::View::of(&app.ui).name() == view);
+            }
             let sep = app.ui.separations.as_ref();
             if let Some(ink) = params.get("toggle").and_then(Value::as_str) {
                 return Some(sep.is_some_and(|x| x.shows(ink, crate::separations::cached_sheet(app).as_deref())));
@@ -230,6 +238,8 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             _ => return None,
         },
         "edit.dynamicSpelling" => app.ui.dynamic_spelling,
+        "app.preflightForAll" => app.session.prefs.preflight.enable_for_all,
+        "app.preflightBeforeOutput" => app.session.prefs.preflight.check_before_output,
         "app.language" => app.ui.language == params.get("lang").and_then(Value::as_str).unwrap_or(""),
         "app.flattener" => app.ui.pdf_export.resolved_flatten(&app.ui.flattener) == params.get("preset").and_then(Value::as_str).unwrap_or(""),
         "window.taskBar" => app.ui.task_bar,

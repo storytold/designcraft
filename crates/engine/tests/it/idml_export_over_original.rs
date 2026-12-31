@@ -97,6 +97,16 @@ fn an_unchanged_document_exports_the_package_it_was_opened_from() {
 }
 
 #[test]
+fn the_preflight_switch_written_by_a_save_is_no_edit() {
+    let mut o = Opened::new("preflight-switch");
+    o.session.execute("preflight.setOn", &json!({"on": false})).unwrap();
+    o.session.execute("file.saveAs", &json!({"path": o.dir.join("saved.designcraft")})).unwrap();
+    let (out, result) = o.export(json!({}));
+    assert!(out == o.package, "{result}");
+    assert_eq!(result["original"], json!({"kept": true, "patchedStories": 0}), "{result}");
+}
+
+#[test]
 fn typed_text_changes_only_its_story_part() {
     let mut o = Opened::new("typed");
     o.type_into_a_story();

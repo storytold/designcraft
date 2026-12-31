@@ -2678,7 +2678,12 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
         "placed PDF selected",
         "text selected",
         "placed image selected",
+        "book open",
     ];
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("book.dcbook");
+    scratch.execute("file.saveAs", &json!({"path": dir.path().join("chapter.designcraft")})).unwrap();
+    std::fs::write(&book, json!({"documents": ["chapter.designcraft"]}).to_string()).unwrap();
     // A two-page document, a saved workspace and non-default preferences, a host with window
     // controls, and file dialogs that are dismissed.
     let setup = |context: usize| {
@@ -2724,6 +2729,10 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
                 app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": f})).unwrap();
                 app.run("selection.set", json!({"ids": [f]})).unwrap();
             }
+            // Preflight Book needs a book with a document.
+            7 => {
+                app.run("book.open", json!({"path": book})).unwrap();
+            }
             _ => {}
         }
         app.ui.dialog = None;
@@ -2758,6 +2767,8 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
         "app.tablePanel",
         "app.tableStylesPanel",
         "app.cellStylesPanel",
+        "app.trapPresets",
+        "app.preflightNow",
         "window.collapseToIcons",
     ];
     let arrangement = ["docking", "dockingHidden", "floating"];
@@ -3213,13 +3224,13 @@ fn a_paragraph_style_shortcut_applies_the_style_at_the_caret() {
     app.run("file.new", json!({})).unwrap();
     let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
     let story = frame["story"].clone();
-    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Alt+Shift+7"})).unwrap();
+    app.run("style.paragraph.create", json!({"name": "Caption", "shortcut": "Cmd+Alt+Shift+9"})).unwrap();
     app.run("text.select", json!({"story": story, "anchor": 1, "focus": 1})).unwrap();
     let style = |app: &mut crate::DesignApp| app.run("type.selectionAttrs", json!({})).unwrap()["paragraphStyle"].clone();
     assert_ne!(style(&mut app), "Caption");
     // The first frame installs the fonts and reads no keys.
     native_frame(&mut app, &ctx, Vec::new(), None);
-    press(&mut app, &ctx, Key::Num7, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+    press(&mut app, &ctx, Key::Num9, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
     assert_eq!(style(&mut app), "Caption", "the shortcut applied the style");
     assert_eq!(story_text(&app, &story), "ab", "the press typed nothing");
 }

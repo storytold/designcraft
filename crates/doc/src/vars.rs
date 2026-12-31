@@ -315,7 +315,8 @@ impl Document {
         let body = match &v.kind {
             VarKind::Custom { text } => text.clone(),
             VarKind::LastPageNumber { section } => {
-                let n = self.page_count();
+                // The document's own pages, also while parent pages are laid out after them to print.
+                let n = self.laid_parent_pages().start;
                 if n == 0 {
                     return Some(String::new());
                 }
