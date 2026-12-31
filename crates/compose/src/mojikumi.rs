@@ -64,7 +64,10 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         // marked glyphs as one group.
         let tcy = glyphs[start].tcy.is_some();
         let mut end = start + 1;
-        while end < glyphs.len() && (glyphs[end].byte == byte || (tcy && glyphs[end].tcy.is_some())) {
+        // A generated list prefix shares the paragraph-start byte with the first real glyph.
+        // It is not part of that text cluster and must not supply its spacing class.
+        let list_label = glyphs[start].list_label;
+        while end < glyphs.len() && glyphs[end].list_label == list_label && (glyphs[end].byte == byte || (tcy && glyphs[end].tcy.is_some())) {
             end += 1;
         }
         clusters.push((start, end));
@@ -109,6 +112,8 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         let mut gap = Aki::default();
         if let Some(&(next, _)) = clusters.get(index + 1)
             && glyphs[next].moji.active
+            // The list separator determines the gap to the text, not a mojikumi pair.
+            && glyphs[next].list_label == glyphs[start].list_label
             && !glyphs[end - 1].moji.explicit_after
             && !glyphs[next].moji.explicit_before
         {
