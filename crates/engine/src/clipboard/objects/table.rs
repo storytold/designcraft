@@ -26,7 +26,7 @@ use designcraft_geom::{Affine, BezPath, PathData, Point, Rect};
 use designcraft_render::{EdgeLine, EdgeMark};
 
 use super::read::Reader;
-use super::text::{range, read_styles, story_in, story_out, text_nodes, within};
+use super::text::{range, read_styles, story_in, story_out, text_parts, within};
 use super::write::{Writer, subpaths};
 use crate::cmd::table::{MAX_TRACK, MIN_TRACK, composed_row_heights};
 
@@ -37,7 +37,7 @@ use crate::cmd::table::{MAX_TRACK, MIN_TRACK, composed_row_heights};
 /// Rows are as tall as `w.cache` lays them out in `host` (their stored height where it lays out
 /// none), fills and edges as the renderer resolves them. Lost, and flagged: diagonal lines,
 /// images in cells, cell text rotation, a first baseline other than the ascent, tables inside
-/// cells, striped, wavy and hashed edge types (written solid), the gap colour of dashed and dotted
+/// cells, Justify cells with two or more lines (written Top), striped, wavy and hashed edge types (written solid), the gap colour of dashed and dotted
 /// edges, and a top or left edge of a merged cell whose neighbours there take different strokes
 /// (written with the first one). Footer rows are written as body rows and flagged too, since a
 /// table split across frames repeats them. Not flagged, as they change nothing drawn: table and
@@ -49,7 +49,9 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
     let rtl = table.options.direction == TextDirection::RightToLeft;
     // Logical and drawn columns map to each other the same way.
     let flip = |c: usize| if rtl { nc - 1 - c } else { c };
-    let heights = composed_row_heights(&w.cache.get(w.doc, host, None), table);
+    let composed = w.cache.get(w.doc, host, None);
+    let heights = composed_row_heights(&composed, table);
+    let spread = spread_cells(&composed, table);
     let mut lost = false;
     let columns: Vec<f64> = (0..nc).map(|pc| table.columns[flip(pc)].width).collect();
     let rows = table
@@ -89,10 +91,11 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
                 || cell.rotation != 0.0
                 || !matches!(cell.first_baseline, FirstBaseline::Ascent | FirstBaseline::EmboxHeight)
                 || cell.first_baseline_min != 0.0
-                || !cell.text.tables.is_empty();
+                || !cell.text.tables.is_empty()
+                || (cell.vj == VerticalJustification::Justify && spread.contains(&(r, c)));
             let mut format = co::CellFormat::default();
             if let Some((swatch, tint)) = table.drawn_fill(r, c) {
-                let fill = Fill { swatch: swatch.to_string(), tint, ..Fill::none() };
+                let fill = Fill { swatch: swatch.to_string(), tint, gradient_angle: cell.gradient_angle.filter(|_| cell.has_fill()), ..Fill::none() };
                 format.fills.extend(w.fill_paint(&fill, table_box));
             }
             let mut side = |s: usize, lost: &mut bool| {
@@ -116,7 +119,8 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
             format.vertical_align = match cell.vj {
                 VerticalJustification::Center => co::VerticalAlign::Centre,
                 VerticalJustification::Bottom => co::VerticalAlign::Bottom,
-                // DesignCraft sets a justified cell's text from the top.
+                // craft-objects has no Justify: its text is set from the top. A cell whose lines
+                // DesignCraft spreads is flagged lost (see `spread_cells`).
                 VerticalJustification::Top | VerticalJustification::Justify => co::VerticalAlign::Top,
             };
             let story = (cell.graphic.is_none() && !cell.text.text.is_empty()).then(|| {
@@ -152,6 +156,18 @@ pub(super) fn table_out(w: &mut Writer, host: StoryId, table: &Table) -> (co::Ta
     (out, lost)
 }
 
+/// Cells of `table` laid out in `cs` with two or more lines: under Justify, their lines spread
+/// over the cell's depth, which a top-set copy loses.
+fn spread_cells(cs: &designcraft_compose::ComposedStory, table: &Table) -> std::collections::HashSet<(usize, usize)> {
+    cs.frames
+        .iter()
+        .flat_map(|ft| designcraft_compose::placed_table_frags(ft, table.id))
+        .flat_map(|(f, ..)| &f.cells)
+        .filter(|c| c.text.frames.first().is_some_and(|f| f.lines.len() >= 2))
+        .map(|c| (c.row, c.col))
+        .collect()
+}
+
 /// Table fragment `frag` of a composed frame as nodes of the format's 1.0 kinds, as the renderer
 /// draws it: the cell fills, then each cell's diagonals, graphic or text, then the edges and the
 /// border. `xf` maps the frame's text space into the nodes' space. A text node's outline fallback
@@ -162,7 +178,7 @@ pub(super) fn drawn(w: &mut Writer, frag: &TableFrag, xf: Affine) -> Vec<co::Nod
     let table_box = xf.transform_rect_bbox(frag.rect);
     for c in &frag.cells {
         let Some((swatch, tint)) = &c.fill else { continue };
-        let fill = Fill { swatch: swatch.clone(), tint: *tint, ..Fill::none() };
+        let fill = Fill { swatch: swatch.clone(), tint: *tint, gradient_angle: c.fill_angle, ..Fill::none() };
         if let Some(paint) = w.fill_paint(&fill, table_box) {
             nodes.push(w.path(rect_subpaths(c.rect, xf), vec![paint], Vec::new()));
         }
@@ -174,7 +190,20 @@ pub(super) fn drawn(w: &mut Writer, frag: &TableFrag, xf: Affine) -> Vec<co::Nod
         if let Some(g) = &c.graphic {
             nodes.extend(cell_graphic(w, g, c.clip, xf));
         } else if let Some(cft) = c.text.frames.first() {
-            nodes.extend(text_nodes(w, &c.text, cft, xf * Affine::translate(c.origin.to_vec2())));
+            let (tables, glyphs) = text_parts(w, &c.text, cft, xf * c.text_xf());
+            // Clip Contents to Cell: the text is cut at the cell's edges, as on screen. Nested tables are cut there
+            // either way, as the renderer cuts them.
+            if c.clip_contents {
+                let all: Vec<co::Node> = tables.into_iter().chain(glyphs).collect();
+                if !all.is_empty() {
+                    nodes.push(clipped_to(w, c.rect, xf, all));
+                }
+            } else {
+                if !tables.is_empty() {
+                    nodes.push(clipped_to(w, c.rect, xf, tables));
+                }
+                nodes.extend(glyphs);
+            }
         }
         if c.diagonals_in_front {
             diagonals(w, c, xf, &mut nodes);
@@ -202,11 +231,18 @@ fn diagonals(w: &mut Writer, c: &PlacedCell, xf: Affine, nodes: &mut Vec<co::Nod
     if c.diagonals.is_empty() {
         return;
     }
-    let mut children = vec![w.path(rect_subpaths(c.rect, xf), Vec::new(), Vec::new())];
+    let mut lines = Vec::new();
     for s in &c.diagonals {
-        edge(w, s, (s.a, s.b), xf, &mut children);
+        edge(w, s, (s.a, s.b), xf, &mut lines);
     }
-    nodes.push(w.node(co::NodeKind::Group(co::Group { children, clip: co::ClipMode::Outline, ..Default::default() })));
+    nodes.push(clipped_to(w, c.rect, xf, lines));
+}
+
+/// `children` in a group clipped to `rect`.
+fn clipped_to(w: &mut Writer, rect: Rect, xf: Affine, children: Vec<co::Node>) -> co::Node {
+    let mut all = vec![w.path(rect_subpaths(rect, xf), Vec::new(), Vec::new())];
+    all.extend(children);
+    w.node(co::NodeKind::Group(co::Group { children: all, clip: co::ClipMode::Outline, ..Default::default() }))
 }
 
 /// A cell's graphic at the top left of its inset box `clip`, clipped to it.
@@ -366,14 +402,22 @@ pub(super) fn table_in(r: &mut Reader, t: &co::Table, id: u64) -> Option<Table> 
         if f.fills.len() > 1 {
             r.drop(Feature::MultipleFills);
         }
-        if let Some((fill, opacity)) = f.fills.iter().rev().find_map(|p| r.paint(p, table_box)) {
+        if let Some((mut fill, opacity)) = f.fills.iter().rev().find_map(|p| r.paint(p, table_box)) {
             if opacity < 1.0 {
                 r.drop(Feature::Opacity);
+            }
+            // A cell keeps only an angle: the inverse of `Fill::linear_axis`, whose axis runs
+            // along (cos a, -sin a). `drawn_gradient` then checks the vector is the one it draws.
+            if let Some([x0, y0, x1, y1]) = fill.gradient_vector
+                && !radial(r, &fill.swatch)
+            {
+                let angle = (-(y1 - y0)).atan2(x1 - x0).to_degrees();
+                fill.gradient_angle = Some(angle).filter(|a| a.abs() > 1e-9);
             }
             if !drawn_gradient(r, &fill, table_box) {
                 r.drop(Feature::Gradient);
             }
-            (cell.fill, cell.fill_tint) = (fill.swatch, fill.tint);
+            (cell.fill, cell.fill_tint, cell.gradient_angle) = (fill.swatch, fill.tint, fill.gradient_angle);
         }
         // The edges craft-objects draws along a side: the neighbours' where there are some, as
         // the cell below or to the right wins; none where they differ.
@@ -477,7 +521,7 @@ fn border_in(r: &mut Reader, s: Option<&co::Stroke>, bounds: Rect) -> CellStroke
 }
 
 /// Whether DesignCraft draws `fill` (read with its gradient geometry) as the paint gave it: a
-/// table's cells share one gradient across the table's box, along the swatch's own axis.
+/// table's cells share one gradient across the table's box, along the cell's angle.
 fn drawn_gradient(r: &Reader, fill: &Fill, table_box: Rect) -> bool {
     if fill.gradient_vector.is_none() {
         return true;
@@ -485,17 +529,20 @@ fn drawn_gradient(r: &Reader, fill: &Fill, table_box: Rect) -> bool {
     let drawn = Fill { gradient_vector: None, ..fill.clone() };
     let tolerance = 1e-3 * (1.0 + table_box.width().max(table_box.height()));
     let near = |a: Point, b: Point| (a - b).hypot() <= tolerance;
-    let radial = r
-        .doc
-        .swatches
-        .iter()
-        .find(|s| s.name == fill.swatch)
-        .is_some_and(|s| matches!(&s.value, SwatchValue::Gradient { gradient } if gradient.kind == GradientKind::Radial));
-    if radial {
+    if radial(r, &fill.swatch) {
         let ((c, rx, _), (dc, drx, _)) = (fill.radial_ellipse(table_box), drawn.radial_ellipse(table_box));
         near(c, dc) && (rx - drx).abs() <= tolerance
     } else {
         let ((a, b), (da, db)) = (fill.linear_axis(table_box), drawn.linear_axis(table_box));
         near(a, da) && near(b, db)
     }
+}
+
+/// Whether the document swatch `name` is a radial gradient.
+fn radial(r: &Reader, name: &str) -> bool {
+    r.doc
+        .swatches
+        .iter()
+        .find(|s| s.name == name)
+        .is_some_and(|s| matches!(&s.value, SwatchValue::Gradient { gradient } if gradient.kind == GradientKind::Radial))
 }

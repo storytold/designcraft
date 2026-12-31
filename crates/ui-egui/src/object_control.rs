@@ -107,9 +107,17 @@ pub(crate) mod framework {
         kit::number_field(ui, Some(rect), id(key), n).flatten()
     }
 
-    /// The swatch chip of the fill or the stroke at `rect`: a select of the document's swatches whose face is the
-    /// chip alone, the stroke's drawn as a ring as the native chip is. The swatch picked this pass.
-    fn chip(app: &DesignApp, ui: &mut Ui, rect: Rect, stroke: bool, current: Option<&str>, label: &str) -> Option<String> {
+    /// The swatch chip of the fill or the stroke at `rect`, with the id `control`: a select of the document's swatches
+    /// whose face is the chip alone, the stroke's drawn as a ring as the native chip is. The swatch picked this pass.
+    pub(crate) fn chip(
+        app: &DesignApp,
+        ui: &mut Ui,
+        rect: Rect,
+        control: egui::Id,
+        stroke: bool,
+        current: Option<&str>,
+        label: &str,
+    ) -> Option<String> {
         use craft_ui_widgets::contract::Entry;
         use craft_ui_widgets::pickers::Select;
         use craft_ui_widgets::primitives::ContentPainterCx;
@@ -119,7 +127,7 @@ pub(crate) mod framework {
         let shown = held.clone().map_or(craft_behavior::Mixed::Mixed, craft_behavior::Mixed::Same);
         let inner = crate::theme::Tokens::get(ui.ctx()).panel;
         let picked = Select::new(label.to_owned(), Bind::given(shown), &entries)
-            .id(id(if stroke { "stroke" } else { "fill" }))
+            .id(control)
             .tooltip(label.to_owned())
             .picture(|name: &String, cx: &ContentPainterCx<'_>, at: Rect| {
                 let chip = Rect::from_center_size(at.center(), vec2(18.0, 18.0));
@@ -295,7 +303,9 @@ pub(crate) mod framework {
                 // The chips open with nothing selected too, as they always have.
                 let current = info.as_ref().map(|i| if stroke { i.stroke.clone() } else { i.fill.clone() });
                 let label = tr(if stroke { "Stroke" } else { "Fill" });
-                let picked = cell(ui, rect, 0.0, row, 30.0, true, |ui, at| chip(app, ui, at, stroke, current.as_deref(), &label));
+                let picked = cell(ui, rect, 0.0, row, 30.0, true, |ui, at| {
+                    chip(app, ui, at, id(if stroke { "stroke" } else { "fill" }), stroke, current.as_deref(), &label)
+                });
                 if let Some(name) = picked {
                     let _ = app.run(if stroke { "object.stroke" } else { "object.fill" }, json!({"swatch": name}));
                 }

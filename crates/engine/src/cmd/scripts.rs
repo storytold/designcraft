@@ -34,6 +34,7 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
         && st.uid == *uid
     {
         if report.failed.is_some() {
+            st.doc.keep_ids_taken();
             st.doc = Arc::clone(doc);
             st.selection = selection.clone();
             st.history = history.clone();

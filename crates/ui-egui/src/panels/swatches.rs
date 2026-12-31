@@ -10,15 +10,52 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::show(app, ui);
 }
 
-/// Temp-data key of the swatch last clicked (Delete Swatch removes it).
-const PICKED: &str = "swatches_picked";
+/// A row of the swatch list: a swatch (top level, or in the colour group `group`) or a colour group's folder.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RowKey {
+    Swatch { group: Option<String>, name: String },
+    Group(String),
+}
 
-/// The Tint field: `percent` of the colour in front of the proxy, for the text or each selected
-/// object, which keep their own swatches.
+impl RowKey {
+    pub fn swatch(&self) -> Option<&str> {
+        match self {
+            RowKey::Swatch { name, .. } => Some(name),
+            RowKey::Group(_) => None,
+        }
+    }
+
+    /// The row's depth in the tree: a colour group's swatches stand under its folder.
+    fn depth(&self) -> usize {
+        match self {
+            RowKey::Swatch { group: Some(_), .. } => 1,
+            RowKey::Swatch { group: None, .. } | RowKey::Group(_) => 0,
+        }
+    }
+}
+
+/// The swatches the list has selected in the active document, in pick order.
+#[cfg(test)]
+fn selected_swatches(app: &DesignApp) -> Vec<String> {
+    let doc = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    app.ui.lists.swatches.keys_of(doc).iter().filter_map(RowKey::swatch).map(str::to_owned).collect()
+}
+
+/// The swatch picked last in the active document.
+#[cfg(test)]
+fn picked_swatch(app: &DesignApp) -> Option<String> {
+    selected_swatches(app).pop()
+}
+
+/// The Tint field: `percent` of the colour in front of the proxy, for the text, the selected cells
+/// (their fill or the chosen edges) or each selected object, which keep their own swatches.
 fn set_tint(app: &mut DesignApp, percent: f64) -> Result<serde_json::Value, String> {
     let v = percent.clamp(0.0, 100.0) / 100.0;
     let stroke = app.ui.stroke_front;
-    if super::colors_affect_text(app) {
+    if super::colors_affect_cells(app) {
+        let p = if stroke { json!({"stroke": {"tint": v, "edges": super::chosen_cell_stroke_edges(app)?}}) } else { json!({ "tint": v }) };
+        app.run("table.setCell", p)
+    } else if super::colors_affect_text(app) {
         app.run("type.char", json!({"attrs": {if stroke { "strokeTint" } else { "fillTint" }: v}}))
     } else {
         app.run(if stroke { "object.stroke" } else { "object.fill" }, json!({"tint": v}))
@@ -465,22 +502,23 @@ pub fn gradient_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// `Select`s. The ramp of the Gradient panel, its thumbnail and the channel track faces are app-defined components.
 mod framework {
     use super::{
-        ColorMode, GRAD_SEL, GradientDrag, PICKED, RampDrag, RampSel, RowMarks, RowMode, SwatchDrag, cmyk_ramp, color_json, color32, live_drag,
+        ColorMode, GRAD_SEL, GradientDrag, RampDrag, RampSel, RowKey, RowMarks, RowMode, SwatchDrag, cmyk_ramp, color_json, color32, live_drag,
         paint_color_type, paint_mode, paint_not_editable, picker_fields, ramp_release, row_marks, set_stop, set_stop_color, set_tint, stops_json,
         thumbnail,
     };
     use crate::i18n::tr;
+    use crate::list_select::{ListSelection, NameSelect, SELECT_BY_NAME, applies, multi};
     use crate::theme::Tokens;
     use crate::{DesignApp, icons};
-    use craft_behavior::{Axis, DisplayOrder, EditEvent, ItemSource, Metrics, NumberCodec, PartKey, PointerButton, PressPhase, Selection, Sense};
+    use craft_behavior::{Axis, DisplayOrder, EditEvent, ItemSource, Metrics, NumberCodec, PartKey, PointerButton, PressPhase, Sense};
     use craft_color_ui::ui::{ColorPopover, ColorRamp, ColorWheel, PickedColor, RampKind, RampPick, WheelInner};
     use craft_theme::{ColorModel, HsbModel, ModelValues, Srgba};
     use craft_ui_widgets::buttons::{Button, IconButton, ToggleButton};
     use craft_ui_widgets::choice::Segmented;
     use craft_ui_widgets::contract::{
         ActivateOn, Bind, CollectionEvent, Common, Component, Cx, DropKind, DropOperation, DropPlace, Entry, Input, LeastHeight, ListDrag, MeasureCx,
-        NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, SelectMode, Show as _, ShowCollection as _,
-        ShowContainer as _, Sizing, Trigger,
+        NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowCollection as _,
+        ShowContainer as _, Sizing, TooltipSpec, Trigger,
     };
     use craft_ui_widgets::display::{Divider, Elide, Icon, Shade, Text};
     use craft_ui_widgets::layout_components::Row;
@@ -724,30 +762,6 @@ mod framework {
     // Swatches panel
     // ---------------------------------------------------------------------------------------------------------------
 
-    /// A row of the swatch list: a swatch (top level, or in the colour group `group`) or a colour group's folder.
-    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-    enum RowKey {
-        Swatch { group: Option<String>, name: String },
-        Group(String),
-    }
-
-    impl RowKey {
-        fn swatch(&self) -> Option<&str> {
-            match self {
-                RowKey::Swatch { name, .. } => Some(name),
-                RowKey::Group(_) => None,
-            }
-        }
-
-        /// The row's depth in the tree: a colour group's swatches stand under its folder.
-        fn depth(&self) -> usize {
-            match self {
-                RowKey::Swatch { group: Some(_), .. } => 1,
-                RowKey::Swatch { group: None, .. } | RowKey::Group(_) => 0,
-            }
-        }
-    }
-
     /// What a row shows.
     enum RowKind {
         Swatch { chip: (Option<Color32>, Option<(Color32, Color32)>), marks: RowMarks, note: String },
@@ -871,6 +885,8 @@ mod framework {
         Run(&'static str, Value),
         ApplyStroke(String),
         ColorTheme,
+        /// Select by Name: the list arms itself before the actions run.
+        SelectByName,
     }
 
     fn run_actions(app: &mut DesignApp, actions: Vec<Action>) {
@@ -883,8 +899,51 @@ mod framework {
                     let _ = crate::panels::apply_swatch(app, true, &name, None);
                 }
                 Action::ColorTheme => crate::menus::activate(app, "swatch.addColorTheme", &Value::Null),
+                Action::SelectByName => {}
             }
         }
+    }
+
+    /// Whether the row `key` still stands in `doc`'s list: a swatch at the top level or in its colour group, or a colour
+    /// group's folder. A folded group's swatches still stand in it.
+    fn listed(doc: &designcraft_doc::Document, key: &RowKey) -> bool {
+        match key {
+            RowKey::Group(group) => doc.color_groups.iter().any(|g| g.name == *group),
+            RowKey::Swatch { group: Some(group), name } => {
+                doc.swatch(name).is_some() && doc.color_groups.iter().any(|g| g.name == *group && g.swatches.contains(name))
+            }
+            RowKey::Swatch { group: None, name } => {
+                doc.swatch(name).is_some_and(|w| !w.hidden) && !doc.color_groups.iter().any(|g| g.swatches.contains(name))
+            }
+        }
+    }
+
+    /// The swatch names of `keys`, each once, in their order; group rows are left out.
+    fn swatch_names<'k>(keys: impl IntoIterator<Item = &'k RowKey>) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for name in keys.into_iter().filter_map(RowKey::swatch) {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
+    /// The label of a delete of `count` swatches: "Delete Swatch" for one, "Delete {n} Swatches" for several.
+    fn delete_label(lang: &str, count: usize) -> String {
+        if count > 1 { tr(lang, "Delete {n} Swatches").replace("{n}", &count.to_string()) } else { tr(lang, "Delete Swatch").to_owned() }
+    }
+
+    /// Why Delete Swatch refuses the selection `keys`: it holds both swatch rows and colour group rows.
+    fn mixed(lang: &str, keys: &[RowKey]) -> Option<String> {
+        let groups = keys.iter().any(|k| matches!(k, RowKey::Group(_)));
+        let swatches = keys.iter().any(|k| matches!(k, RowKey::Swatch { .. }));
+        (groups && swatches).then(|| tr(lang, "Select swatches or color groups, not both").to_owned())
+    }
+
+    /// Why `names` can't be deleted: one of them is a special swatch.
+    fn undeletable(lang: &str, doc: &designcraft_doc::Document, names: &[String]) -> Option<String> {
+        names.iter().any(|n| doc.swatch(n).is_some_and(|w| w.locked)).then(|| tr(lang, "Special swatches can't be deleted").to_owned())
     }
 
     /// The Swatches panel: the proxy, Formatting Affects and Tint row, the swatch list and the footer.
@@ -897,30 +956,30 @@ mod framework {
         header(app, ui, &doc, target.as_ref());
         let fill_cur = target.map(|(fill, _, stroke, _)| if app.ui.stroke_front { stroke } else { fill });
         let rows = rows(ui, &lang, &doc);
-        let picked: Option<String> = ui.data(|d| d.get_temp(egui::Id::unique(PICKED)));
-        // The row picked, else the swatch the selection has in front: that row shows as the current one.
-        let mut selection =
-            picked.as_deref().or(fill_cur.as_deref()).and_then(|name| rows.of_swatch(name)).map_or_else(Selection::default, Selection::single);
-        let before = selection.clone();
         let renamable = |key: &RowKey| key.swatch().and_then(|name| doc.swatch(name)).is_some_and(|sw| !sw.locked);
         let list_id = ui.scope_id().with(("swatches-list", identity));
-        let out = List::<RowKey>::new(tr(&lang, "Swatches").to_owned())
-            .id(list_id)
-            .select(SelectMode::Single)
+        let mut names = NameSelect::load(ui.ctx(), list_id, &lang);
+        // The list's area in the last pass: an Alt+Cmd press there arms select-by-name before the list sees it.
+        let area_id = list_id.with("area");
+        let area = ui.data(|d| d.get_temp::<Rect>(area_id)).unwrap_or(Rect::NOTHING);
+        let held = names.before(ui, area, list_id);
+        let before = app.ui.lists.swatches.of(identity).bound().clone();
+        let picked_any = !before.items.is_empty();
+        let mut out = multi(List::<RowKey>::new(tr(&lang, "Swatches").to_owned()).id(list_id), &names)
             .activate(ActivateOn::Click)
             .tree(true)
             .natural_height(true)
             .sizing(Sizing::FillWidth)
             .rename(true)
-            // A row shown as current only (nothing picked yet) is no pick: its first click applies it, and a slow click on a
-            // swatch the user has picked renames it.
-            .slow_click_rename(picked.is_some())
+            // With nothing picked the row in front shows as current only: its first click applies it, and a slow click on
+            // a swatch the user has picked renames it.
+            .slow_click_rename(picked_any)
             .can_rename(renamable)
             .current(fill_cur.as_deref().and_then(|name| rows.of_swatch(name)))
             .drag_payload(|drag: &ListDrag<RowKey>| drag.grabbed.swatch().map(|name| SwatchDrag(name.to_owned())))
             .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Onto, |_, _| true))
             .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Between, |_, _| true))
-            .selection(Bind::bound(&mut selection))
+            .selection(Bind::bound(app.ui.lists.swatches.of(identity).bound()))
             .show_items(ui, &rows, &mut |_, icx| {
                 let Some(data) = rows.0.get(icx.at) else { return ListRow::spacer() };
                 let name = match &data.key {
@@ -940,13 +999,23 @@ mod framework {
                     RowKind::Group { open } => row.group(*open).icon(IconSpec::glyph(&FOLDER)),
                 }
             });
+        ui.data_mut(|d| d.insert_temp(area_id, out.response.rect));
+        {
+            let picked = app.ui.lists.swatches.of(identity);
+            names.after(ui, held, before, picked.bound(), &mut out.events);
+            picked.settle(|key| listed(&doc, key));
+        }
+        // Shift and Cmd clicks only select; a plain click or Enter applies.
+        let applying = applies(ui.ctx());
+        let several = app.ui.lists.swatches.of(identity).len() > 1;
         let menu_id = list_id.with("row-menu");
         let mut actions = Vec::new();
         // The renames the pass committed.
         let mut renames = Vec::new();
         for event in &out.events {
             match event {
-                CollectionEvent::Activate(RowKey::Group(name)) => {
+                // Shift and Cmd clicks, single or double, only select.
+                CollectionEvent::Activate(RowKey::Group(name)) if applying => {
                     // A double click's first click folded the group: it stays as it was.
                     if out.activation_clicks >= 2 {
                         actions.push(Action::Run("app.colorGroupOptionsDialog", json!({"name": name})));
@@ -955,12 +1024,14 @@ mod framework {
                         ui.data_mut(|d| d.insert_temp(open_id(name), !open));
                     }
                 }
-                CollectionEvent::Activate(RowKey::Swatch { name, .. }) => {
+                CollectionEvent::Activate(RowKey::Swatch { name, .. }) if applying => {
                     if out.activation_clicks >= 2 {
                         // Double-click: Swatch Options (the first click has applied the swatch).
                         actions.push(Action::Run("app.swatchOptionsDialog", json!({"name": name})));
+                    } else if out.activation_clicks == 0 && several {
+                        // Enter with several rows selected: which one to apply is unclear.
+                        app.status(crate::list_select::select_one_to_apply(ui.ctx(), &lang));
                     } else {
-                        ui.data_mut(|d| d.insert_temp(egui::Id::unique(PICKED), name.clone()));
                         let stroke = app.ui.stroke_front;
                         let _ = crate::panels::apply_swatch(app, stroke, name, None);
                     }
@@ -1009,55 +1080,58 @@ mod framework {
                     RowKey::Swatch { group: Some(group), .. } => ui.data(|d| d.get_temp::<bool>(open_id(group))).unwrap_or(true),
                     _ => true,
                 };
-                if let Some(name) =
-                    key.swatch().filter(|name| shown && ui.is_enabled() && doc.swatch(name).is_some_and(|sw| !sw.locked && !sw.hidden))
-                {
-                    rename(app, ui, Some(name), &to);
+                if shown && ui.is_enabled() && key.swatch().is_some_and(|name| doc.swatch(name).is_some_and(|sw| !sw.locked && !sw.hidden)) {
+                    rename(app, identity, &key, &to);
                 }
             }
         }
-        // A pick by the keys (the arrows move the pick) is the swatch Delete Swatch removes; a pick that ended on a
-        // folder leaves the swatch picked before.
-        if selection != before
-            && let Some(name) = selection.items.first().and_then(RowKey::swatch)
-        {
-            ui.data_mut(|d| d.insert_temp(egui::Id::unique(PICKED), name.to_owned()));
-        }
-        if let Some(key) = ui.data(|d| d.get_temp::<RowKey>(menu_id)) {
-            let shown = Menu::context(tr(&lang, "Swatches").to_owned(), &out.response)
-                .id(menu_id.with("menu"))
-                .show(ui, |ui, _| row_menu(ui, &lang, &doc, &key));
-            actions.extend(shown.inner.flatten());
-            if shown.output.closed.is_some() {
-                ui.data_mut(|d| d.remove::<RowKey>(menu_id));
+        // A row's menu, or the menu of the list's empty part (Select by Name only).
+        let key = ui.data(|d| d.get_temp::<RowKey>(menu_id));
+        let picked = &app.ui.lists.swatches;
+        let shown = Menu::context(tr(&lang, "Swatches").to_owned(), &out.response).id(menu_id.with("menu")).show(ui, |ui, _| {
+            let mut chosen = key.as_ref().and_then(|key| row_menu(ui, &lang, &doc, picked, key));
+            if key.is_some() {
+                Divider::horizontal().show(ui);
             }
+            if MenuItem::new(tr(&lang, SELECT_BY_NAME).to_owned()).id_salt(SELECT_BY_NAME).show(ui).ran {
+                chosen = Some(Action::SelectByName);
+            }
+            chosen
+        });
+        actions.extend(shown.inner.flatten());
+        if shown.output.closed.is_some() {
+            ui.data_mut(|d| d.remove::<RowKey>(menu_id));
         }
+        if actions.iter().any(|a| matches!(a, Action::SelectByName)) {
+            names.arm(ui.ctx(), list_id);
+        }
+        names.keep(ui.ctx());
         run_actions(app, actions);
         ui.add_space(6.0);
         footer(app, ui, &doc, identity, fill_cur.as_deref());
     }
 
-    /// A rename in place committed `to` for the swatch `from`: blank or unchanged text renames nothing; a refusal (a
+    /// A rename in place committed `to` for the swatch row `from`: blank or unchanged text renames nothing; a refusal (a
     /// name in use) goes to the status bar.
-    fn rename(app: &mut DesignApp, ui: &Ui, from: Option<&str>, to: &str) {
-        let Some(from) = from else { return };
+    fn rename(app: &mut DesignApp, identity: (u64, u64), from: &RowKey, to: &str) {
+        let RowKey::Swatch { group, name } = from else { return };
         let to = to.trim();
-        if to.is_empty() || to == from {
+        if to.is_empty() || to == name.as_str() {
             return;
         }
-        match app.run("swatch.options", json!({"name": from, "to": to})) {
-            // Still picked under its new name, unless the click that ended the rename picked another swatch.
-            Ok(_) => ui.data_mut(|d| {
-                if d.get_temp::<String>(egui::Id::unique(PICKED)).is_none_or(|p| p == from) {
-                    d.insert_temp(egui::Id::unique(PICKED), to.to_owned());
-                }
-            }),
+        match app.run("swatch.options", json!({"name": name, "to": to})) {
+            // A selected row stays selected under its new name.
+            Ok(r) => {
+                let to = r.get("name").and_then(serde_json::Value::as_str).unwrap_or(to).to_owned();
+                app.ui.lists.swatches.of(identity).rename(from, RowKey::Swatch { group: group.clone(), name: to });
+            }
             Err(e) => app.status_error("Swatch Options", e),
         }
     }
 
-    /// A row's menu: a swatch's (options, apply to the stroke, its colour group, delete) or a colour group's.
-    fn row_menu(ui: &mut Ui, lang: &str, doc: &designcraft_doc::Document, key: &RowKey) -> Option<Action> {
+    /// A row's menu: a swatch's (options, apply to the stroke, its colour group, delete) or a colour group's. Move to
+    /// Color Group and Delete Swatch take every selected swatch when the row is selected, else the row's.
+    fn row_menu(ui: &mut Ui, lang: &str, doc: &designcraft_doc::Document, picked: &ListSelection<RowKey>, key: &RowKey) -> Option<Action> {
         let item = |ui: &mut Ui, label: &str| MenuItem::new(tr(lang, label).to_owned()).id_salt(label.to_owned()).show(ui).ran;
         match key {
             RowKey::Group(name) => {
@@ -1070,33 +1144,45 @@ mod framework {
                 None
             }
             RowKey::Swatch { name, .. } => {
-                let mut picked = None;
+                let mut picked_action = None;
                 if item(ui, "Swatch Options…") {
-                    picked = Some(Action::Run("app.swatchOptionsDialog", json!({"name": name})));
+                    picked_action = Some(Action::Run("app.swatchOptionsDialog", json!({"name": name})));
                 }
                 if item(ui, "Apply to Stroke") {
-                    picked = Some(Action::ApplyStroke(name.clone()));
+                    picked_action = Some(Action::ApplyStroke(name.clone()));
                 }
-                if doc.swatch(name).is_some_and(|sw| !sw.locked) {
+                let selected = swatch_names(&picked.targets(key, |k| Some(k.clone())));
+                // Special swatches stay where they are; Delete refuses them, as the footer does.
+                let mut targets = selected.clone();
+                targets.retain(|name| doc.swatch(name).is_some_and(|sw| !sw.locked));
+                if !targets.is_empty() {
                     let _ = Menu::submenu_row(ui, tr(lang, "Move to Color Group").to_owned(), |ui, _| {
                         if MenuItem::new(tr(lang, "(Top Level)").to_owned()).id_salt("top-level").show(ui).ran {
-                            picked = Some(Action::Run("swatch.moveToGroup", json!({"swatches": [name], "group": null})));
+                            picked_action = Some(Action::Run("swatch.moveToGroup", json!({"swatches": targets, "group": null})));
                         }
                         for g in &doc.color_groups {
                             if MenuItem::new(g.name.clone()).id_salt(("group", g.name.clone())).show(ui).ran {
-                                picked = Some(Action::Run("swatch.moveToGroup", json!({"swatches": [name], "group": g.name})));
+                                picked_action = Some(Action::Run("swatch.moveToGroup", json!({"swatches": targets, "group": g.name})));
                             }
                         }
                     });
+                }
+                if doc.swatch(name).is_some_and(|sw| !sw.locked) {
                     if item(ui, "New Color Group with Swatch") {
-                        picked = Some(Action::Run("swatch.newColorGroup", json!({"swatches": [name]})));
+                        picked_action = Some(Action::Run("swatch.newColorGroup", json!({"swatches": [name]})));
                     }
                     Divider::horizontal().show(ui);
-                    if item(ui, "Delete Swatch") {
-                        picked = Some(Action::Run("swatch.delete", json!({"name": name})));
+                    let delete = MenuItem::new(delete_label(lang, selected.len())).id_salt("Delete Swatch");
+                    let refusal = if picked.contains(key) { mixed(lang, picked.keys()) } else { None };
+                    let delete = match refusal.or_else(|| undeletable(lang, doc, &selected)) {
+                        Some(reason) => delete.disabled_reason(reason),
+                        None => delete,
+                    };
+                    if delete.show(ui).ran {
+                        picked_action = Some(Action::Run("swatch.delete", json!({"names": selected})));
                     }
                 }
-                picked
+                picked_action
             }
         }
     }
@@ -1109,7 +1195,9 @@ mod framework {
         let text = crate::panels::colors_affect_text(app) || app.ui.formatting_affects_text;
         let stroke_front = app.ui.stroke_front;
         // With nothing selected InDesign's field reads 100.
-        let tint = target.map_or(Some(100.0), |(_, ft, _, st)| Some((f64::from(if stroke_front { *st } else { *ft }) * 100.0).round()));
+        // A tint that differs between the selected cells (NaN) leaves the field empty.
+        let tint = target
+            .map_or(Some(100.0), |(_, ft, _, st)| Some((f64::from(if stroke_front { *st } else { *ft }) * 100.0).round()).filter(|t| t.is_finite()));
         let (fill, fill_gradient) = crate::widgets::swatch_colors(doc, fill_sw, 1.0);
         let (stroke, stroke_gradient) = crate::widgets::swatch_colors(doc, stroke_sw, 1.0);
         let proxy = Proxy { fill, fill_gradient, stroke, stroke_gradient, stroke_front };
@@ -1157,51 +1245,54 @@ mod framework {
         }
     }
 
-    /// InDesign's bottom row: the panel menu, New Color Group, New Swatch and Delete Swatch (the one last picked).
+    /// InDesign's bottom row: the panel menu, New Color Group, New Swatch and Delete Swatch (every swatch selected).
     fn footer(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, identity: (u64, u64), fill_cur: Option<&str>) {
         let lang = app.ui.language.clone();
-        let picked: Option<String> = ui.data(|d| d.get_temp(egui::Id::unique(PICKED))).filter(|n: &String| doc.swatch(n).is_some_and(|w| !w.locked));
+        let selected: Vec<String> = swatch_names(app.ui.lists.swatches.of(identity).keys()).into_iter().filter(|n| doc.swatch(n).is_some()).collect();
+        let reason = mixed(&lang, app.ui.lists.swatches.of(identity).keys()).or_else(|| undeletable(&lang, doc, &selected));
         let front = if app.ui.stroke_front { "stroke" } else { "fill" };
-        let button = |ui: &mut Ui, action: FooterAction, target: Option<&str>, label: &str, enabled: bool| {
-            IconButton::new(IconSpec::glyph(&action))
-                .id_salt(("swatches-footer", identity, action.key(), target.map(str::to_owned)))
-                .label(tr(&lang, label).to_owned())
-                .tooltip(tr(&lang, label).to_owned())
-                .enabled(enabled)
-                .show(ui)
-                .clicked()
+        let button = |ui: &mut Ui, action: FooterAction, targets: &[String], label: String, enabled: bool, reason: Option<String>| {
+            let tip = TooltipSpec::new(label.clone()).disabled_text(reason.clone().unwrap_or_else(|| label.clone()));
+            let button = IconButton::new(IconSpec::glyph(&action))
+                .id_salt(("swatches-footer", identity, action.key(), targets.to_vec()))
+                .label(label)
+                .tooltip(tip)
+                .enabled(enabled);
+            let button = match reason {
+                Some(reason) => button.description(reason),
+                None => button,
+            };
+            button.show(ui).clicked()
         };
         let mut actions = Vec::new();
         let mut deleted = false;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(ui, FooterAction::Delete, picked.as_deref(), "Delete Swatch", picked.is_some()) {
-                    deleted = true;
+                let can_delete = !selected.is_empty() && reason.is_none();
+                if button(ui, FooterAction::Delete, &selected, delete_label(&lang, selected.len()), can_delete, reason.clone()) {
+                    deleted = can_delete;
                 }
                 // The selection's fill or stroke (whichever is in front) becomes a swatch; with nothing selected, a
                 // new colour.
-                if button(ui, FooterAction::New, Some(front), "New Swatch", true) {
+                if button(ui, FooterAction::New, &[front.to_owned()], tr(&lang, "New Swatch").to_owned(), true, None) {
                     actions.push(Action::Run("swatch.new", json!({"target": front})));
                 }
-                if button(ui, FooterAction::Group, None, "New Color Group", true) {
+                if button(ui, FooterAction::Group, &[], tr(&lang, "New Color Group").to_owned(), true, None) {
                     actions.push(Action::Run("swatch.newColorGroup", json!({})));
                 }
                 let current = fill_cur.filter(|n| doc.swatch(n).is_some_and(|w| !w.hidden)).map(str::to_owned);
-                actions.extend(panel_menu(ui, &mut app.session, &lang, identity, current));
+                actions.extend(panel_menu(ui, &lang, identity, current));
             });
         });
-        if deleted
-            && let Some(name) = &picked
-            && app.run("swatch.delete", json!({"name": name})).is_ok()
-        {
-            ui.data_mut(|d| d.remove::<String>(egui::Id::unique(PICKED)));
+        if deleted && app.run("swatch.delete", json!({"names": selected})).is_ok() {
+            app.ui.lists.swatches.of(identity).clear();
         }
         run_actions(app, actions);
     }
 
     /// The panel menu: Swatch Options of the swatch in front, Color Theme, the Ink Manager, New Color Group and the
     /// swatch files.
-    fn panel_menu(ui: &mut Ui, session: &mut designcraft_engine::Session, lang: &str, identity: (u64, u64), current: Option<String>) -> Vec<Action> {
+    fn panel_menu(ui: &mut Ui, lang: &str, identity: (u64, u64), current: Option<String>) -> Vec<Action> {
         let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
             .id_salt(("swatches-menu-opener", identity))
             .label(tr(lang, "Swatches").to_owned())
@@ -1220,25 +1311,9 @@ mod framework {
                 if item(ui, "Color Theme…", true) {
                     picked.push(Action::ColorTheme);
                 }
-                let _ = Menu::submenu_row(ui, tr(lang, "Ink Manager").to_owned(), |ui, _| {
-                    let Ok(l) = session.execute("ink.list", &json!({})) else { return };
-                    let all = l["allToProcess"].as_bool().unwrap_or(false);
-                    if MenuItem::new(tr(lang, "All Spots to Process").to_owned()).id_salt("all-to-process").check(all).show(ui).ran {
-                        picked.push(Action::Run("ink.options", json!({"allToProcess": !all})));
-                    }
-                    Divider::horizontal().show(ui);
-                    let inks = l["inks"].as_array().cloned().unwrap_or_default();
-                    if inks.is_empty() {
-                        let _ = MenuItem::new(tr(lang, "No spot inks").to_owned()).id_salt("no-inks").enabled(false).show(ui);
-                    }
-                    for ink in inks {
-                        let name = ink["name"].as_str().unwrap_or("").to_string();
-                        let process = ink["process"].as_bool().unwrap_or(false);
-                        if MenuItem::new(format!("{name} → process")).id_salt(("ink", name.clone())).check(process).enabled(!all).show(ui).ran {
-                            picked.push(Action::Run("ink.options", json!({"ink": name, "toProcess": !process})));
-                        }
-                    }
-                });
+                if item(ui, "Ink Manager…", true) {
+                    picked.push(Action::Run("app.inkManager", json!({})));
+                }
                 if item(ui, "New Color Group", true) {
                     picked.push(Action::Run("swatch.newColorGroup", json!({})));
                 }
@@ -1479,7 +1554,15 @@ mod framework {
                 let n = if k { &stroke_sw } else { &fill };
                 let mut fields = picker_fields(doc.resolve_color(n, 1.0), k);
                 fields["text"] = json!(text);
-                app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                if crate::panels::colors_affect_cells(app) {
+                    fields["cells"] = json!(true);
+                    fields["edges"] = crate::panels::cell_stroke_edges(app);
+                }
+                // A stroke with no edge chosen in the Stroke panel has nothing to edit.
+                let no_edge = k && crate::panels::colors_affect_cells(app) && crate::panels::chosen_cell_stroke_edges(app).is_err();
+                if !no_edge {
+                    app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                }
             }
         }
         if let Some(m) = chosen {
@@ -1492,6 +1575,13 @@ mod framework {
         let target = if stroke { "stroke" } else { "fill" };
         // A gradient: the stop selected in the Gradient panel, as InDesign's Color panel shows it.
         if !text && let Some(g) = designcraft_color::swatch::resolve_gradient(&doc.swatches, &name).cloned() {
+            // Cells have no gradient strokes: a gradient swatch on a cell stroke has no stops to edit here, and its
+            // stop edits must not reach the cells' fill.
+            if stroke && crate::panels::colors_affect_cells(app) {
+                let msg = tr(&lang, "Cell strokes can't be gradients: choose a color swatch for the stroke.");
+                Text::new(msg.to_owned()).shade(Shade::Muted).show(ui);
+                return;
+            }
             gradient_stop(app, ui, &g, target, mode);
             return;
         }
@@ -1509,7 +1599,8 @@ mod framework {
             let shown = Row::new().id_salt("color-tint").show(ui, |ui, _| {
                 Text::new("T").show(ui);
                 // The slider applies on release; the field applies a typed value, clamped, on a commit.
-                let slid = Slider::new(Bind::given(cur.round()), 0.0..=100.0)
+                // A tint that differs between the selected cells (NaN): the field is empty, the slider at full.
+                let slid = Slider::new(Bind::given(if cur.is_finite() { cur.round() } else { 100.0 }), 0.0..=100.0)
                     .step(1.0)
                     .label(tr(&lang, "Tint").to_owned())
                     .id_salt("color_tint_slider")
@@ -1517,7 +1608,7 @@ mod framework {
                     .events
                     .committed()
                     .copied();
-                let typed = NumberField::new(tr(&lang, "Tint").to_owned(), Bind::given(Some(cur)))
+                let typed = NumberField::new(tr(&lang, "Tint").to_owned(), Bind::given(Some(cur).filter(|t| t.is_finite())))
                     .id_salt("color_tint")
                     .unit_kind(UnitKind::Percent)
                     .range(0.0..=100.0)
@@ -1535,7 +1626,7 @@ mod framework {
             }
         }
         if let Some((color, _)) = channels(ui, "color", mode, c) {
-            let _ = app.run("object.color", json!({"color": color, "target": target, "text": text}));
+            apply_color(app, color, target);
         }
         spectrum_or_wheel(app, ui, target, Some(c));
         let unnamed = sw.as_ref().is_some_and(|w| w.hidden);
@@ -1585,8 +1676,21 @@ mod framework {
         ui.data_mut(|d| d.insert_temp(kept_id, [next.values[0], next.values[1], next.values[2]]));
         let picked = HsbModel.to_srgb(&next.values);
         let [r, g, b] = [picked.r, picked.g, picked.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0);
-        let text = crate::panels::colors_affect_text(app);
-        let _ = app.run("object.color", json!({"color": {"model": "rgb", "r": r, "g": g, "b": b}, "target": target, "text": text}));
+        apply_color(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target);
+    }
+
+    /// `object.color` with an unnamed colour on `target` (fill or stroke) of what colour edits apply to: the text,
+    /// the selected cells (their fill or the edges chosen in the Stroke panel) or the selected objects.
+    fn apply_color(app: &mut DesignApp, color: serde_json::Value, target: &str) {
+        let mut p = json!({"color": color, "target": target, "text": crate::panels::colors_affect_text(app)});
+        if crate::panels::colors_affect_cells(app) {
+            p["cells"] = json!(true);
+            if target == "stroke" {
+                let Ok(edges) = crate::panels::chosen_cell_stroke_edges(app) else { return };
+                p["edges"] = edges;
+            }
+        }
+        let _ = app.run("object.color", p);
     }
 
     /// `c` in 8-bit RGB, the precision a colour is applied with.
@@ -1598,8 +1702,7 @@ mod framework {
     fn spectrum(app: &mut DesignApp, ui: &mut Ui, target: &str) {
         let lang = app.ui.language.clone();
         if let Some([r, g, b]) = spectrum_pick(ui, &lang, "color") {
-            let text = crate::panels::colors_affect_text(app);
-            let _ = app.run("object.color", json!({"color": {"model": "rgb", "r": r, "g": g, "b": b}, "target": target, "text": text}));
+            apply_color(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target);
         }
     }
 
@@ -1632,7 +1735,13 @@ mod framework {
         if let Some(c) = new {
             let mut stops = stops_json(g);
             set_stop_color(&mut stops, i, color_json(&c));
-            let _ = app.run("object.gradient", json!({"stops": stops, "target": target}));
+            // `color_panel` shows no stops for a cell stroke, so a cell gradient here is the fill's.
+            let params = if crate::panels::colors_affect_cells(app) {
+                json!({"stops": stops, "target": "fill", "cells": true})
+            } else {
+                json!({"stops": stops, "target": target})
+            };
+            let _ = app.run("object.gradient", params);
         }
     }
 
@@ -2016,13 +2125,30 @@ mod framework {
     /// the ramp shows the default White → Black, and using it gives the fill a gradient.
     pub(super) fn gradient_panel(app: &mut DesignApp, ui: &mut Ui) {
         let lang = app.ui.language.clone();
+        let cells = crate::panels::colors_affect_cells(app);
         let Some(st) = app.session.active() else { return };
         let identity = (st.uid, st.identity_epoch);
-        let item = st.selection.items.first().and_then(|i| st.doc.item(*i));
-        let has_item = item.is_some();
-        // The fill's gradient, or the stroke's when the toolbox's Stroke box is in front.
         let stroke_front = app.ui.stroke_front;
-        let fill = item.map(|it| if stroke_front { it.stroke.as_fill() } else { it.fill.clone() }).unwrap_or_default();
+        // Cells (Formatting Affects Container): the first selected cell's fill. Cells have no gradient strokes, so
+        // with the Stroke box in front the panel shows the fill and is disabled.
+        let cell = st.selection.cells.filter(|_| cells).and_then(|c| {
+            let t = st.doc.story(c.story)?.find_table(c.table)?;
+            let &(r, col) = t.selected_owners(c.range).first()?;
+            t.cell(r, col)
+        });
+        let item = st.selection.items.first().and_then(|i| st.doc.item(*i)).filter(|_| !cells);
+        let cell_stroke = cells && stroke_front;
+        let has_item = if cells { cell.is_some() && !cell_stroke } else { item.is_some() };
+        // The fill's gradient, or the stroke's when the toolbox's Stroke box is in front.
+        let fill = match cell {
+            Some(c) => {
+                designcraft_doc::Fill { swatch: c.fill.clone(), tint: c.fill_tint, gradient_angle: c.gradient_angle, ..designcraft_doc::Fill::none() }
+            }
+            None => item.map(|it| if stroke_front { it.stroke.as_fill() } else { it.fill.clone() }).unwrap_or_default(),
+        };
+        // Each control's accessible name says why it is disabled for a cell stroke.
+        let unavailable = tr(&lang, "unavailable for cells").to_owned();
+        let name = |label: &str| if cell_stroke { format!("{label}, {unavailable}") } else { label.to_owned() };
         let cur = designcraft_color::swatch::resolve_gradient(&st.doc.swatches, &fill.swatch).cloned();
         let is_gradient = cur.is_some();
         let g = cur.unwrap_or_default();
@@ -2041,7 +2167,7 @@ mod framework {
         // nothing selected, their labels dim with their controls, as the native panel's.
         let shown = Row::new().id_salt("gradient-panel-top").fill_width().enabled(has_item).show(ui, |ui, _| {
             let mut send: Option<Value> = None;
-            let thumb = GradientThumb::new(tr(&lang, "Gradient").to_owned(), g.clone(), is_gradient.then(|| fill.swatch.clone()))
+            let thumb = GradientThumb::new(name(tr(&lang, "Gradient")), g.clone(), is_gradient.then(|| fill.swatch.clone()))
                 .id_salt(("gradient-thumb", identity))
                 .enabled(has_item)
                 .show(ui);
@@ -2061,7 +2187,7 @@ mod framework {
                     } else {
                         "linear"
                     };
-                    if let Some(kind) = Select::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned(), Bind::given(kind), &entries)
+                    if let Some(kind) = Select::new(name(crate::i18n::tr_context(&lang, "Type", "kind")), Bind::given(kind), &entries)
                         .id_salt("grad_type")
                         .enabled(has_item)
                         .show(ui)
@@ -2080,7 +2206,7 @@ mod framework {
                     };
                     let units = Env::of(ui).units();
                     let codec = NumberCodec::new(units.reader(Some(UnitKind::Percent)), 3);
-                    let typed = NumberField::new(tr(&lang, "Location").to_owned(), Bind::given(loc.filter(|_| is_gradient)))
+                    let typed = NumberField::new(name(tr(&lang, "Location")), Bind::given(loc.filter(|_| is_gradient)))
                         .id_salt("grad_loc")
                         .unit_kind(UnitKind::Percent)
                         .codec(codec)
@@ -2102,7 +2228,7 @@ mod framework {
                     Text::new(tr(&lang, "Angle:").to_owned()).show(ui);
                     let angle =
                         fill.gradient_vector.map(|[x0, y0, x1, y1]| (-(y1 - y0)).atan2(x1 - x0).to_degrees()).or(fill.gradient_angle).unwrap_or(0.0);
-                    let angled = NumberField::new(tr(&lang, "Angle").to_owned(), Bind::given(is_gradient.then_some(angle)))
+                    let angled = NumberField::new(name(tr(&lang, "Angle")), Bind::given(is_gradient.then_some(angle)))
                         .id_salt("grad_angle")
                         .unit_kind(UnitKind::Degrees)
                         .enabled(has_item && is_gradient && !radial)
@@ -2121,7 +2247,7 @@ mod framework {
                     let tip = tr(&lang, "Reverse the gradient").to_owned();
                     if IconButton::new(IconSpec::svg(crate::icons::id("swap")))
                         .id_salt("grad_reverse")
-                        .label(tip.clone())
+                        .label(name(&tip))
                         .tooltip(tip)
                         .enabled(has_item)
                         .show(ui)
@@ -2138,7 +2264,7 @@ mod framework {
             send = Some(v);
         }
         ui.add_space(6.0);
-        let ramp = GradientRampEditor::new(tr(&lang, "Gradient ramp").to_owned(), g.clone(), sel)
+        let ramp = GradientRampEditor::new(name(tr(&lang, "Gradient ramp")), g.clone(), sel)
             .id_salt(("gradient-ramp", identity))
             .enabled(has_item)
             .sizing(Sizing::FillWidth)
@@ -2218,7 +2344,10 @@ mod framework {
         });
         if let Some(mut p) = send.filter(|_| has_item) {
             if let Some(o) = p.as_object_mut() {
-                o.insert("target".to_string(), json!(if stroke_front { "stroke" } else { "fill" }));
+                o.insert("target".to_string(), json!(if stroke_front && !cells { "stroke" } else { "fill" }));
+                if cells {
+                    o.insert("cells".to_string(), json!(true));
+                }
             }
             let _ = app.run("object.gradient", p);
         }
@@ -2415,6 +2544,30 @@ mod color_panel_tests {
         let designcraft_color::Color::Cmyk { c, m, y, k } = fill(h.state(), id) else { panic!("not CMYK") };
         assert!(c == 0.0 && (m - 0.01).abs() < 1e-6 && (y - 1.0).abs() < 1e-6 && k == 0.0, "{c} {m} {y} {k}");
     }
+
+    /// A gradient swatch on a cell stroke shows no stops: cells have no gradient strokes, and a stop edit would go to
+    /// the cells' fill.
+    #[test]
+    fn a_gradient_cell_stroke_offers_no_stop_to_edit() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": [0, 0], "cols": [0, 1]})).unwrap();
+        let stops = json!([{"location": 0, "color": "#ff0000"}, {"location": 100, "color": "#0000ff"}]);
+        let g = app.run("object.gradient", json!({"stops": stops, "target": "fill", "cells": true})).unwrap()["swatch"].clone();
+        app.run("table.setCell", json!({"fill": "C=0 M=100 Y=0 K=0", "stroke": {"color": g}})).unwrap();
+        app.ui.stroke_front = true;
+        let spin_buttons = |h: &egui_kittest::Harness<'_, DesignApp>| h.query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton).count();
+        let mut h =
+            crate::test_window::builder().with_size(vec2(320.0, 560.0)).build_ui_state(|ui, app: &mut DesignApp| super::color_panel(app, ui), app);
+        h.run_steps(3);
+        assert_eq!(spin_buttons(&h), 0, "no stop channels for the stroke");
+        assert!(h.query_by_label_contains("Cell strokes can't be gradients").is_some());
+        h.state_mut().ui.stroke_front = false;
+        h.run_steps(3);
+        assert!(spin_buttons(&h) > 0, "the fill's channels show");
+    }
 }
 
 #[cfg(test)]
@@ -2564,7 +2717,7 @@ mod swatches_header_tests {
         assert!(!field(&h));
         // A click on another swatch while the rename waits: that one is picked, and nothing
         // renames.
-        let picked = |h: &Harness<'_, DesignApp>| h.ctx.data(|d| d.get_temp::<String>(egui::Id::unique(super::PICKED)));
+        let picked = |h: &Harness<'_, DesignApp>| picked_swatch(h.state());
         let (lemon, paper) = (name_at(&h, "Lemon Yellow Sun"), name_at(&h, "[Paper]"));
         h.run_steps(20);
         click(&mut h, lemon);
@@ -2586,6 +2739,41 @@ mod swatches_header_tests {
         h.run_steps(5);
         assert!(has(&h, "Lemon") && !field(&h));
         assert_eq!(picked(&h).as_deref(), Some("[Paper]"), "the swatch clicked stays picked");
+    }
+
+    #[test]
+    fn container_mode_sends_a_swatch_to_the_selected_cells() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        for c in 0..2 {
+            app.run("table.setCell", json!({"row": 0, "col": c, "text": "ab"})).unwrap();
+        }
+        app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": [0, 0], "cols": [0, 1]})).unwrap();
+        let cell_fills = |app: &DesignApp| {
+            let st = app.session.doc().unwrap();
+            let t = &st.doc.story(designcraft_doc::StoryId(made["story"].as_u64().unwrap())).unwrap().tables[&made["table"].as_u64().unwrap()];
+            [(0, 0), (0, 1), (1, 0)].map(|(r, c)| t.cell(r, c).unwrap().fill.clone())
+        };
+        let text_fill = |app: &mut DesignApp| crate::panels::text_attrs(app).unwrap()["chars"]["fill"].clone();
+        let (magenta, cyan) = ("C=0 M=100 Y=0 K=0", "C=100 M=0 Y=0 K=0");
+        let text_before = text_fill(&mut app);
+        let mut h = harness(app);
+        h.run_steps(3);
+        // Formatting affects container: the swatch fills the selected cells, not their text or the others.
+        h.get_by(|n| n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, magenta))).click();
+        h.run_steps(2);
+        let [a, b, other] = cell_fills(h.state());
+        assert!(a == magenta && b == magenta && other != magenta, "selected cells filled: {a} {b}, other {other}");
+        assert_eq!(text_fill(h.state_mut()), text_before, "the text keeps its colour");
+        // Formatting affects text: the next swatch colours the cells' text and leaves their fill.
+        h.get_by_label("Formatting affects text (J)").click();
+        h.run_steps(2);
+        h.get_by(|n| n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, cyan))).click();
+        h.run_steps(2);
+        assert_eq!(cell_fills(h.state())[..2], [magenta, magenta], "the fill is unchanged");
+        assert_eq!(text_fill(h.state_mut()), json!(cyan));
     }
 
     #[test]
@@ -2637,7 +2825,10 @@ mod row_mark_tests {
             locked: false,
             ..cyan.clone()
         };
-        assert_eq!(row_label("it", &spot.name, row_marks(&spot)), "Pantone, Tinta piatta, RGB");
+        assert_eq!(
+            row_label("it", &spot.name, row_marks(&spot)),
+            format!("Pantone, {}, {}", crate::i18n::tr("it", "Spot"), crate::i18n::tr("it", "RGB"))
+        );
     }
 
     /// The Swatches panel's right-hand columns, as InDesign's: [None], [Registration] and [Black]
@@ -2770,7 +2961,7 @@ mod footer_action_tests {
     }
 
     fn picked(h: &Harness<'_, State>) -> Option<String> {
-        h.ctx.data(|d| d.get_temp(egui::Id::unique(PICKED)))
+        picked_swatch(&h.state().app)
     }
 
     fn tab_to(h: &mut Harness<'_, State>, label: &str) {
@@ -2877,7 +3068,7 @@ mod footer_action_tests {
         assert!(!toolbar(&h, "Delete Swatch").facts.as_ref().unwrap().disabled);
         tab_to(&mut h, "Delete Swatch");
         key(&mut h, Key::Space);
-        assert_eq!(calls(&h, journal, "swatch.delete"), [json!({"name": "Port Stroke"})]);
+        assert_eq!(calls(&h, journal, "swatch.delete"), [json!({"names": ["Port Stroke"]})]);
         assert!(h.state().app.session.active().unwrap().doc.swatch("Port Stroke").is_none());
         assert!(h.state().app.session.active().unwrap().doc.swatch("Port Fill").is_some());
         assert!(picked(&h).is_none());
@@ -2923,7 +3114,7 @@ mod footer_action_tests {
         click_toolbar(&mut h, "Delete Swatch");
         assert!(calls(&h, journal, "swatch.delete").is_empty());
         assert_eq!(undo_len(&h), undo);
-        assert_eq!(picked(&h).as_deref(), Some("Port Fill"), "a gated absent pick is not a successful footer deletion");
+        assert!(picked(&h).is_none(), "a swatch deleted elsewhere leaves the selection");
     }
 
     #[test]
@@ -2956,17 +3147,17 @@ mod footer_action_tests {
             assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &next));
             assert_eq!(undo_len(&h), undo);
         }
-        // The original global picked-name policy is retained: a fresh action in document two can
-        // delete its same-named swatch, but must never mutate document one's swatch.
+        // The pick belongs to document one: document two's same-named swatch is not selected, so Delete Swatch there
+        // deletes nothing in either document.
         let original = h.state().app.session.documents()[0].doc.clone();
-        let before = h.state().app.session.active().unwrap().doc.swatches.clone();
+        let next = h.state().app.session.active().unwrap().doc.clone();
         let journal = h.state().app.session.journal.len();
+        assert!(picked(&h).is_none());
+        assert!(toolbar(&h, "Delete Swatch").facts.as_ref().unwrap().disabled);
         click_toolbar(&mut h, "Delete Swatch");
-        assert_eq!(calls(&h, journal, "swatch.delete"), [json!({"name": "Port Fill"})]);
-        assert!(h.state().app.session.active().unwrap().doc.swatch("Port Fill").is_none());
+        assert!(calls(&h, journal, "swatch.delete").is_empty());
+        assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &next));
         assert!(Arc::ptr_eq(&h.state().app.session.documents()[0].doc, &original));
-        undo_once(&mut h);
-        assert_eq!(h.state().app.session.active().unwrap().doc.swatches, before);
     }
 
     #[test]
@@ -2987,7 +3178,7 @@ mod footer_action_tests {
         steps(&mut h, 2);
         assert!(calls(&h, journal, "swatch.delete").is_empty());
         assert_eq!(undo_len(&h), undo);
-        assert_eq!(picked(&h).as_deref(), Some("Port Fill"));
+        assert!(picked(&h).is_none(), "a row renamed elsewhere leaves the selection");
         assert!(h.state().app.session.active().unwrap().doc.swatch("Renamed Fill").is_some());
         assert!(h.state().app.session.active().unwrap().doc.swatch("Port Stroke").is_some());
     }
@@ -3353,7 +3544,7 @@ mod ui223_swatches_rename_apply_tests {
         let mut expected = renamed(&before.doc, "Brand", "New Brand");
         expected.item_mut(ItemId(ids[0])).unwrap().fill.swatch = "Other".into();
         assert_eq!(h.state().app.session.active().unwrap().doc.as_ref(), &expected);
-        assert_eq!(h.ctx.data(|data| data.get_temp::<String>(egui::Id::unique(PICKED))).as_deref(), Some("Other"));
+        assert_eq!(picked_swatch(&h.state().app).as_deref(), Some("Other"));
         let after = snapshot(&h);
         idle(&mut h, 5);
         unchanged(&h, &after);
@@ -3926,6 +4117,83 @@ mod framework_panel_tests {
         steps(&mut h, 3);
         assert!(h.state().app.ui.dialog.is_some(), "Color Group Options");
         assert!(row(&h, "Port Fill").is_none(), "the double click's first click folded it");
+    }
+
+    /// A click at `pos` with `mods` held from before the press until after the release.
+    fn click_holding(h: &mut Harness<'_, State>, pos: egui::Pos2, mods: Modifiers) {
+        event(h, Event::ModifiersChanged(mods));
+        event(h, Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            event(h, Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: mods });
+        }
+        event(h, Event::ModifiersChanged(Modifiers::NONE));
+        steps(h, 2);
+    }
+
+    /// A plain click applies its swatch; Cmd- and Shift-clicks only select, so the object's fill stays. The footer's
+    /// Delete then removes every selected swatch in one `swatch.delete` and one undo step, which Undo restores. With a
+    /// colour group row also picked, Delete is disabled.
+    #[test]
+    fn installed_modified_clicks_only_select_and_delete_takes_every_selected_swatch_in_one_undo() {
+        let mut app = app_with_frame();
+        app.run("swatch.create", json!({"name": "Port Two", "color": "#c03060"})).unwrap();
+        app.run("swatch.create", json!({"name": "Port Three", "color": "#3060c0"})).unwrap();
+        let mut h = harness(app, vec![show as Panel]);
+        // The chip: a click there never starts the name's slow-click rename.
+        let chip = |h: &Harness<'_, State>, name: &str| {
+            let rect = row(h, name).expect("the swatch's row");
+            egui::pos2(rect.left() + 10.0, rect.center().y)
+        };
+        let fill_swatch = |h: &Harness<'_, State>| {
+            let st = h.state().app.session.active().unwrap();
+            st.doc.item(st.selection.items[0]).unwrap().fill.swatch.clone()
+        };
+        let at = chip(&h, "Port Fill");
+        click_at(&mut h, at);
+        assert_eq!(fill_swatch(&h), "Port Fill", "a plain click applies");
+        wait(&mut h);
+        let at = chip(&h, "Port Two");
+        click_holding(&mut h, at, Modifiers::COMMAND);
+        wait(&mut h);
+        let at = chip(&h, "Port Three");
+        click_holding(&mut h, at, Modifiers::SHIFT);
+        assert_eq!(fill_swatch(&h), "Port Fill", "modified clicks only select");
+        let selected = selected_swatches(&h.state().app);
+        assert!(["Port Two", "Port Three"].iter().all(|name| selected.iter().any(|s| s == name)), "both picked: {selected:?}");
+
+        let before = h.state().app.session.active().unwrap().doc.swatches.clone();
+        let journal = h.state().app.session.journal.len();
+        let undo = undo_len(&h);
+        let delete = h.get_by(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Delete"))).rect().center();
+        click_at(&mut h, delete);
+        let doc = &h.state().app.session.active().unwrap().doc;
+        assert!(selected.iter().all(|name| doc.swatch(name).is_none()), "every selected swatch goes");
+        assert!(before.iter().filter(|w| !selected.contains(&w.name)).all(|w| doc.swatch(&w.name).is_some()), "the others stay");
+        assert_eq!(calls(&h, journal, "swatch.delete").len(), 1, "one command");
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+        h.state_mut().app.run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 2);
+        assert_eq!(h.state().app.session.active().unwrap().doc.swatches, before);
+
+        // A colour group row picked with a swatch row: Delete refuses, says why, and deletes nothing.
+        use egui_kittest::kittest::NodeT as _;
+        h.state_mut().app.run("swatch.newColorGroup", json!({"name": "Kit"})).unwrap();
+        steps(&mut h, 2);
+        wait(&mut h);
+        let at = chip(&h, "Port Two");
+        click_holding(&mut h, at, Modifiers::COMMAND);
+        wait(&mut h);
+        let at = row(&h, "Kit").expect("the group's row").center();
+        click_holding(&mut h, at, Modifiers::COMMAND);
+        let delete = h.get_by(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Delete")));
+        assert!(delete.accesskit_node().is_disabled(), "a mixed selection disables Delete");
+        let reason = "Select swatches or color groups, not both";
+        assert!(delete.accesskit_node().description().is_some_and(|d| d.contains(reason)), "and says why");
+        let groups = h.state().app.session.active().unwrap().doc.color_groups.len();
+        let at = delete.rect().center();
+        click_at(&mut h, at);
+        let doc = &h.state().app.session.active().unwrap().doc;
+        assert!(doc.swatch("Port Two").is_some() && doc.color_groups.len() == groups, "nothing goes");
     }
 
     /// The Gradient panel's Type is a framework Select: Radial makes the selection's gradient radial.

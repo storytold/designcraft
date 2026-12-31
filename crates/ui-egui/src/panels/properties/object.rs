@@ -496,7 +496,7 @@ pub(super) mod framework {
     use craft_behavior::{Anchor9, Mixed, Selection};
     use craft_theme::variant::Tone;
     use craft_ui_widgets::buttons::{Button, ButtonOutput, IconButton, Link};
-    use craft_ui_widgets::choice::{Checkbox, Segmented};
+    use craft_ui_widgets::choice::Segmented;
     use craft_ui_widgets::contract::{
         Bind, Entry, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, TooltipSpec, Trigger,
     };
@@ -1207,12 +1207,7 @@ pub(super) mod framework {
         if shown {
             ui.add_space(4.0);
             let b = block(ui, FIELD_H);
-            let invert = Checkbox::new(Bind::given(i.wrap_invert))
-                .id(control_id(ui, "wrap-invert"))
-                .label(crate::i18n::tr(&lang, "Invert").to_owned())
-                .enabled(i.wrap != "none")
-                .show_at(ui, b);
-            if let Some(&inv) = invert.events.committed().filter(|inv| **inv != i.wrap_invert) {
+            if let Some(inv) = check(ui, Some(b), control_id(ui, "wrap-invert"), crate::i18n::tr(&lang, "Invert"), i.wrap_invert, i.wrap != "none") {
                 // Each object keeps its own mode.
                 let _ = app.run("object.textWrap", json!({"mode": null, "invert": inv}));
             }

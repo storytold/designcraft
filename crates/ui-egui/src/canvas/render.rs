@@ -153,6 +153,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
     let doc_key = (st.uid, std::sync::Arc::as_ptr(&st.doc) as u64, st.revision, preview);
     let editing_parents = st.editing_parents;
     let pasteboard_revision = st.pasteboard_revision;
+    let left_out = left_out(&st.doc, layout);
     // Collect finished background renders.
     #[cfg(not(target_arch = "wasm32"))]
     if let (Some(w), Some((tok, shown))) = (app.canvas.worker.as_ref(), app.canvas.pending)
@@ -182,6 +183,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
         doc: doc_key,
         editing_parents,
         pasteboard_revision,
+        left_out,
         origin: Point::new(origin.x - ow as f64 / xf.zoom, origin.y - oh as f64 / xf.zoom),
         zoom: xf.zoom,
         size: (rect.width() + 2.0 * ow, rect.height() + 2.0 * oh),
@@ -195,6 +197,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
         s.doc == doc_key
             && s.editing_parents == editing_parents
             && s.pasteboard_revision == pasteboard_revision
+            && s.left_out == left_out
             && (s.images == images || !s.images_pending)
             && s.links == links
             && (s.zoom - xf.zoom).abs() < 1e-9
@@ -211,7 +214,10 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
         return;
     }
     let doc_changed = app.canvas.shown.is_none_or(|s| s.doc != doc_key);
-    let mode_changed = app.canvas.shown.is_some_and(|s| s.editing_parents != editing_parents || s.pasteboard_revision != pasteboard_revision);
+    let mode_changed = app
+        .canvas
+        .shown
+        .is_some_and(|s| s.editing_parents != editing_parents || s.pasteboard_revision != pasteboard_revision || s.left_out != left_out);
     let zoom_same = app.canvas.shown.is_some_and(|s| (s.zoom - xf.zoom).abs() < 1e-9);
     let job = |app: &DesignApp| {
         let st = app.session.active()?;
@@ -258,6 +264,7 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
             p.doc == doc_key
                 && p.editing_parents == editing_parents
                 && p.pasteboard_revision == pasteboard_revision
+                && p.left_out == left_out
                 && p.images == images
                 && (p.zoom - xf.zoom).abs() < 1e-9
                 && {
@@ -277,6 +284,21 @@ pub(super) fn render_texture(app: &mut DesignApp, ctx: &egui::Context, rect: Rec
         }
         app.canvas.pending = Some((token, target));
     }
+}
+
+/// Which hidden spreads `layout` leaves out of `doc`, as a hash; 0 for none.
+fn left_out(doc: &designcraft_doc::Document, layout: &CanvasLayout) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    if !doc.spreads.iter().any(|sp| sp.hidden) {
+        return 0;
+    }
+    let mut hasher = std::hash::DefaultHasher::new();
+    for (si, sp) in doc.spreads.iter().enumerate() {
+        if sp.hidden && layout.slot(designcraft_doc::SpreadRef::Doc(si)).is_none() {
+            (si, sp.id).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 /// Repaint only the damaged regions of the current texture after an edit (typing, nudging).
@@ -300,7 +322,8 @@ fn patch_texture(app: &mut DesignApp, layout: &CanvasLayout, ppp: f64, doc_key: 
     let k = sh.zoom * ppp;
     let mut px: Option<(i64, i64, i64, i64)> = None;
     for (r, rect) in &regions {
-        let c = layout.xf(*r).transform_rect_bbox(*rect);
+        // An edit on a hidden spread shows nowhere.
+        let Some(c) = layout.slot(*r).map(|s| s.xf.transform_rect_bbox(*rect)) else { continue };
         let x0 = ((c.x0 - sh.origin.x) * k).floor() as i64 - 1;
         let y0 = ((c.y0 - sh.origin.y) * k).floor() as i64 - 1;
         let x1 = ((c.x1 - sh.origin.x) * k).ceil() as i64 + 1;

@@ -623,7 +623,7 @@ fn package_accepts_a_relative_destination() {
 fn a_package_in_a_relative_folder_has_its_images_in_the_pdf() {
     let source = tempfile::tempdir().unwrap();
     let image = source.path().join("photo.png");
-    std::fs::write(&image, super::super::paste_image::pasted_png(4, 4, vec![128; 64]).unwrap()).unwrap();
+    std::fs::write(&image, crate::tests::past_auto_embed(&super::super::paste_image::pasted_png(4, 4, vec![128; 64]).unwrap())).unwrap();
     // Under the working directory, so that the path given is relative.
     let out = tempfile::Builder::new().prefix(".dc-package-relative-pdf-").tempdir_in(".").unwrap();
     let dir = Path::new(out.path().file_name().unwrap());
@@ -722,7 +722,7 @@ fn make_junction(target: &Path, link: &Path) -> bool {
 fn a_package_reached_through_a_link_and_dot_dot_links_to_the_copies_it_wrote() {
     let tmp = tempfile::tempdir().unwrap();
     let image = tmp.path().join("photo.png");
-    std::fs::write(&image, super::super::paste_image::pasted_png(4, 4, vec![128; 64]).unwrap()).unwrap();
+    std::fs::write(&image, crate::tests::past_auto_embed(&super::super::paste_image::pasted_png(4, 4, vec![128; 64]).unwrap())).unwrap();
     std::fs::create_dir_all(tmp.path().join("real/sub")).unwrap();
     std::os::unix::fs::symlink(tmp.path().join("real/sub"), tmp.path().join("link")).unwrap();
     let dir = tmp.path().join("link/../out");

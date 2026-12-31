@@ -460,11 +460,23 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 /// dialog to ask for it, or without one they reset a setting. Each stays in the menu, panel or
 /// dialog that gives it the value (the workspace menus, Keyboard Shortcuts, Preferences…).
 const NOT_SEARCHED: &[&str] = &[
+    // A style panel's group and file commands: each acts on the kind of the panel it is run from.
+    "app.saveStyles",
+    "app.newStyleGroup",
+    "app.newGroupFromStyles",
+    "app.copyToGroup",
+    "app.deleteStyleGroup",
+    // The one selected character, which the text context menu loads in Find/Change.
+    "app.loadGlyphInFind",
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
+    // The interface keys Preferences sets; without a value it only reads them.
+    "window.preferences",
     // The Special Characters panel's view and the Paragraph panel's menu rows, which their panel menus run.
     "window.specialCharactersView",
     "window.paragraphMenu",
+    // A Story Editor table block's view, which its header row and context menu set.
+    "app.storyEditorTable",
     // The Presentation background, which B, W and G set while presenting.
     "view.presentationBackground",
     // The workspace to switch to or delete.
@@ -478,6 +490,9 @@ const NOT_SEARCHED: &[&str] = &[
     "window.hideMenuItem",
     // Quick Apply's own list of kinds, which Edit › Quick Apply Options and Preferences set.
     "window.quickApplyTypes",
+    // The preset manager's file steps, which need its kind (and the preset to export); the manager offers them.
+    "app.importPresets",
+    "app.exportPresets",
     // Without a value `window.uiScale` resets the interface to 100%; `window.brightness` needs one and refuses without.
     "window.uiScale",
     "window.brightness",

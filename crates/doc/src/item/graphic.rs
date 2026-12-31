@@ -1,7 +1,9 @@
 use super::content::Content;
 use super::paint::Fill;
 use super::text_frame::TextWrap;
+use super::transparency::Transparency;
 use super::{Affine, Arc, AssetId, Deserialize, Item, ItemId, PathData, Rect, Serialize};
+use designcraft_color::cms::Intent;
 
 /// Frame fitting options (Object → Fitting → Frame Fitting Options).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +74,7 @@ impl GraphicLayerOptions {
 #[serde(rename_all = "camelCase")]
 pub struct Graphic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer_options: Option<GraphicLayerOptions>,
+    pub layer_options: Option<Box<GraphicLayerOptions>>,
     pub asset: AssetId,
     /// Natural size of the graphic in points (pixels at its resolution, or PDF page size).
     pub size: (f64, f64),
@@ -96,6 +98,47 @@ pub struct Graphic {
     /// it, colour images ignore it. `None` (the default, like InDesign's Black) leaves it as is.
     #[serde(default, skip_serializing_if = "Fill::is_none")]
     pub fill: Fill,
+    /// The graphic level: the placed graphic's own opacity, blend mode and effects, drawn inside
+    /// its frame's clip. It travels with the graphic when it is copied or pasted into a frame.
+    /// Boxed: its effects would make `Content::Graphic` far larger than the other variants.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub transparency: Box<Transparency>,
+    /// Object › Image Color Settings: the source profile and intent of a placed raster image.
+    /// `None`: the file's embedded profile when it has a usable one, else the document default,
+    /// with the document's image intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ImageColor>,
+}
+
+// A nested IDML import builds items on the stack at each level, so a larger Graphic (the largest
+// Content variant) overflows the importer's hostile-nesting test.
+const _: () = assert!(std::mem::size_of::<Graphic>() <= 344);
+
+/// A placed raster image's own colour settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageColor {
+    pub profile: ImageProfile,
+    /// `None`: the document's image intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Intent>,
+}
+
+/// The source profile a placed raster image is read with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "camelCase")]
+pub enum ImageProfile {
+    /// The document's profile for the image's colour model (grey: the profile-free ramp).
+    #[default]
+    DocumentDefault,
+    /// The profile embedded in the file.
+    Embedded,
+    /// A profile by name (of the image's colour model).
+    Named(String),
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 fn center_ref() -> u8 {
@@ -319,18 +362,6 @@ pub fn media_mime(name: &str) -> Option<&'static str> {
         "aac" => "audio/aac",
         _ => return None,
     })
-}
-
-/// A button's On Release action.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum ButtonAction {
-    GoToPage { page: usize },
-    GoToFirstPage,
-    GoToLastPage,
-    GoToNextPage,
-    GoToPreviousPage,
-    GoToUrl { url: String },
 }
 
 impl Graphic {

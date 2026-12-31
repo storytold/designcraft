@@ -235,7 +235,7 @@ fn connect(port: &str) -> Result<designcraft_mcp::Remote, CliError> {
 
 fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
     let mut s = Session::new();
-    let mut page = 0usize;
+    let mut page = None;
     let mut scale = 1.0f64;
     let mut opened = false;
     // Documents opened with `--in` or with `--cmd file.open` / `file.openIdml`: an image is never written over one of them.
@@ -283,7 +283,7 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
                 {
                     errln!(io, "wrote {path} ({bytes} bytes)");
                     let mut line = json!({"wrote": path, "bytes": bytes});
-                    for key in ["pages", "sheets", "slides"] {
+                    for key in ["pages", "sheets", "slides", "skippedHidden"] {
                         if let Some(v) = r.get(key) {
                             line[key] = v.clone();
                         }
@@ -328,18 +328,19 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
                     wrote(io, line)?;
                 }
             }
-            RunStep::Page(n) => page = *n,
+            RunStep::Page(n) => page = Some(*n),
             RunStep::Scale(x) => scale = *x,
             // The export adds its path to them.
             RunStep::PdfOptions(o) => pdf_opts = o.clone(),
             RunStep::Export(t) => handle_export(&mut s, &t.path, t.kind, (page, scale), &pdf_opts, &inputs, io)?,
             RunStep::AllPages(dir) => {
                 let dir = unicode(dir)?;
-                let n = s.doc().map_err(CliError::engine)?.doc.page_count();
+                let (pages, skipped) = s.doc().map_err(CliError::engine)?.doc.visible_pages(None);
                 std::fs::create_dir_all(dir).map_err(|source| CliError::File { path: dir.into(), source })?;
-                for p in 0..n {
-                    export(&mut s, Path::new(&format!("{dir}/page-{:03}.png", p + 1)), p, scale, &inputs, io)?;
+                for p in pages {
+                    export(&mut s, Path::new(&format!("{dir}/page-{:03}.png", p + 1)), Some(p), scale, &inputs, io)?;
                 }
+                say_skipped(io, u64::try_from(skipped).ok());
             }
         }
     }
@@ -350,7 +351,7 @@ fn handle_export(
     s: &mut Session,
     path: &Path,
     kind: Export,
-    (page, scale): (usize, f64),
+    (page, scale): (Option<usize>, f64),
     pdf_opts: &Value,
     inputs: &[PathBuf],
     io: &mut Io,
@@ -371,7 +372,7 @@ fn handle_export(
             for w in r["warnings"].as_array().into_iter().flatten() {
                 errln!(io, "warning: {}", w.as_str().unwrap_or_default());
             }
-            wrote(io, json!({"wrote": out, "pages": r["pages"], "bytes": r["bytes"], "warnings": warnings(&r)}))?;
+            wrote_result(io, json!({"wrote": out, "pages": r["pages"], "bytes": r["bytes"], "warnings": warnings(&r)}), &r)?;
         }
         Export::Document => {
             s.execute("file.saveAs", &json!({"path": out})).map_err(CliError::engine)?;
@@ -384,7 +385,7 @@ fn handle_export(
             for w in r["warnings"].as_array().into_iter().flatten() {
                 errln!(io, "warning: {}", w.as_str().unwrap_or_default());
             }
-            wrote(io, json!({"wrote": out, "slides": r["slides"], "bytes": r["bytes"], "warnings": warnings(&r)}))?;
+            wrote_result(io, json!({"wrote": out, "slides": r["slides"], "bytes": r["bytes"], "warnings": warnings(&r)}), &r)?;
         }
         Export::Command(cmd) => {
             let r = s.execute(cmd, &json!({"path": out})).map_err(CliError::engine)?;
@@ -394,7 +395,7 @@ fn handle_export(
             }
             // EPUB and HTML exports report what they left out: the line carries it as the PDF
             // and deck lines do.
-            wrote(io, json!({"wrote": out, "bytes": r["bytes"], "warnings": warnings(&r)}))?;
+            wrote_result(io, json!({"wrote": out, "bytes": r["bytes"], "warnings": warnings(&r)}), &r)?;
         }
     }
     Ok(())
@@ -415,15 +416,31 @@ fn wrote(io: &mut Io, result: Value) -> Result<(), CliError> {
     Ok(())
 }
 
+/// [`wrote`] with the `skippedHidden` of the export's result `r`, which stderr says too.
+fn wrote_result(io: &mut Io, mut line: Value, r: &Value) -> Result<(), CliError> {
+    if let Some(n) = r.get("skippedHidden") {
+        line["skippedHidden"] = n.clone();
+        say_skipped(io, n.as_u64());
+    }
+    wrote(io, line)
+}
+
+fn say_skipped(io: &mut Io, pages: Option<u64>) {
+    if let Some(n) = pages.filter(|n| *n > 0) {
+        errln!(io, "{n} pages on hidden spreads were left out");
+    }
+}
+
 /// A page as PNG, or as JPEG for `.jpg` and `.jpeg`. It is written through a link, so an `out` that names a document
 /// this run opened (`--in` or `--cmd file.open`) is refused (RFC-0018: nothing destructive by default), as `thumbnail` does.
-fn export(s: &mut Session, out: &Path, page: usize, scale: f64, inputs: &[PathBuf], io: &mut Io) -> Result<(), CliError> {
+fn export(s: &mut Session, out: &Path, page: Option<usize>, scale: f64, inputs: &[PathBuf], io: &mut Io) -> Result<(), CliError> {
     // The session's path covers opens that did not go through `--in`, including `--cmd file.open`.
     let session_path = s.doc().ok().and_then(|d| d.path.as_deref()).map(PathBuf::from);
     if let Some(input) = inputs.iter().map(PathBuf::as_path).chain(session_path.as_deref()).find(|input| names_the_same_file(input, out)) {
         return Err(CliError::WouldReplace { out: out.to_owned(), input: input.to_path_buf() });
     }
     let st = s.doc().map_err(CliError::engine)?;
+    let page = designcraft_engine::cmd::image_page("--export", &st.doc, page).map_err(CliError::engine)?;
     let mut r = designcraft_render::Renderer::new();
     let t = std::time::Instant::now();
     let img = r

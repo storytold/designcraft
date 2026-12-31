@@ -1,5 +1,5 @@
 use super::rulers::ruler_pieces_of;
-use super::view::current_slot;
+use super::view::middle_slot;
 use super::{DRect, DesignApp, Document, GuideSel, Overlay, Point, Pos2, Rect, SpreadRef, SpreadSlot, Xf, json, pos2};
 
 pub(super) const GUIDE_DRAG: &str = "canvas_guide_drag";
@@ -58,7 +58,7 @@ pub(super) fn guide_measure(app: &DesignApp, xf: &Xf, g: &GuideDrag) -> Option<(
     // the pointer, as the rulers measure that spread, not the one in the middle of the view.
     let (c, slot) = match guide_spot(app, xf, g) {
         Some(spot) => (layout.to_canvas(spot.spread, spot.sp), layout.slot(spot.spread)?),
-        None => (xf.to_canvas(p), current_slot(app, &layout).and_then(|i| layout.slots.get(i))?),
+        None => (xf.to_canvas(p), middle_slot(app, &layout).and_then(|i| layout.slots.get(i))?),
     };
     // An existing guide moves only on its own spread (`guide_drag`): over another, dropping it
     // leaves it where it was, so there is no place to show.

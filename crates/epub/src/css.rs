@@ -236,7 +236,7 @@ pub(crate) fn export_mapping<'a>(st: &'a Styles, name: &str, character: bool, cl
     let tag = et.map(|e| e.tag.as_str()).filter(|t| is_tag(t, character)).unwrap_or(if character { "span" } else { "p" });
     let class = et.map(|e| e.class.clone()).filter(|c| !c.is_empty()).or_else(|| classes.get(name).cloned()).unwrap_or_else(|| slug(name));
     // Match the characters xml_attr actually emits, before escaping either output context.
-    let class = class.chars().filter(|c| valid_xml_char(*c) && !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+    let class = class.chars().filter(|c| valid_xml_char(*c) && !designcraft_doc::is_story_marker(*c)).collect();
     (tag, class)
 }
 

@@ -36,10 +36,16 @@ fn view_command_of(tool: &str) -> Option<&'static str> {
     }
 }
 
+/// D and Shift+X act on text when colour edits do ([`crate::panels::colors_affect_text`]) or a
+/// text selection is kept, also the one that started a drag across cells: they have no cell route.
+fn color_keys_affect_text(app: &DesignApp) -> bool {
+    crate::panels::colors_affect_text(app) || app.session.active().is_some_and(|st| st.selection.text.is_some())
+}
+
 /// Default Fill and Stroke (D): text gets a black fill and no stroke, objects no fill and a black
-/// stroke. Colour keys act on what the proxy shows (see `panels::colors_affect_text`).
+/// stroke (see [`color_keys_affect_text`]).
 pub(crate) fn default_fill_stroke(app: &mut DesignApp) -> Result<Value, String> {
-    if crate::panels::colors_affect_text(app) {
+    if color_keys_affect_text(app) {
         let attrs = json!({"fill": "[Black]", "fillTint": 1.0, "stroke": "[None]", "strokeTint": 1.0});
         return app.run("type.char", json!({ "attrs": attrs }));
     }
@@ -49,7 +55,7 @@ pub(crate) fn default_fill_stroke(app: &mut DesignApp) -> Result<Value, String> 
 /// Swap Fill and Stroke (Shift+X): the text's fill and stroke, or each selected object's, trade
 /// places, tints included.
 pub(crate) fn swap_fill_stroke(app: &mut DesignApp) -> Result<Value, String> {
-    if crate::panels::colors_affect_text(app) { app.run("type.swapFillStroke", json!({})) } else { app.run("object.swapFillStroke", json!({})) }
+    if color_keys_affect_text(app) { app.run("type.swapFillStroke", json!({})) } else { app.run("object.swapFillStroke", json!({})) }
 }
 
 /// Fill/Stroke toggle (X): brings the other of fill and stroke to the front of the proxy.
@@ -423,7 +429,15 @@ mod framework {
                     let current = if stroke { &stroke_sw } else { &fill_sw };
                     let mut fields = crate::panels::swatches::picker_fields(doc.as_ref().and_then(|d| d.resolve_color(current, 1.0)), stroke);
                     fields["text"] = json!(crate::panels::colors_affect_text(app));
-                    app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                    if crate::panels::colors_affect_cells(app) {
+                        fields["cells"] = json!(true);
+                        fields["edges"] = crate::panels::cell_stroke_edges(app);
+                    }
+                    // A stroke with no edge chosen in the Stroke panel has nothing to edit.
+                    let no_edge = stroke && crate::panels::colors_affect_cells(app) && crate::panels::chosen_cell_stroke_edges(app).is_err();
+                    if !no_edge {
+                        app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                    }
                 }
             });
             // Formatting affects container / text: side by side in two columns; in one, the two buttons don't fit the
