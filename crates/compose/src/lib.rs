@@ -2529,6 +2529,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             // Classified before the drop cap is split off: `split_drop_cap` takes those glyphs out
             // of the vector, and the drop cap's character still votes (#1688).
             let korean = hyphen::korean_paragraph(gl.iter().map(|g| (g.byte, g.ch, g.list_label || g.generated_text.is_some())));
+            mojikumi::mark_cjk_quotes(&mut gl);
             let dc = split_drop_cap(db, &mut gl, drop_end, pp.drop_cap_lines, base_leading, base_cap, drop_grid, drop_align, drop_tabs);
             if cell_tab {
                 prepend_cell_tab(db, &mut gl, prange.start, base_chars, shape::TypeEnv { adv: Default::default(), ..env }, &mut *table);
@@ -4024,6 +4025,8 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     }
     // Classified before the drop cap is split off (see the same call in the measuring loop above).
     let korean = hyphen::korean_paragraph(sp.glyphs.iter().map(|g| (g.byte, g.ch, g.list_label || g.generated_text.is_some())));
+    // Paired before the drop cap is split off, so a pair it takes a mark from still counts.
+    mojikumi::mark_cjk_quotes(&mut sp.glyphs);
     let drop_cap = split_drop_cap(
         db,
         &mut sp.glyphs,

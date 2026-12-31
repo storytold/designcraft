@@ -19401,38 +19401,81 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
     assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
 }
 
+/// The advances, in ems, of `text`'s first line (the last left out) in a font that draws ideographs wide and the curly
+/// quotation marks narrow, or as `quote`, with the OpenType `features` on the bytes from `from`.
+fn cjk_quote_advances(text: &str, quote: char, size: f64, features: &str, from: usize, attrs: ParaAttrs) -> Vec<f64> {
+    let family = format!("DC Test CJK Quotes {}", u32::from(quote));
+    let mut glyphs = vec![('国', '\u{2014}'), ('あ', '\u{2014}'), ('A', 'A'), ('B', 'B')];
+    glyphs.extend(['“', '”', '‘', '’'].map(|c| (c, if quote == '”' { c } else { quote })));
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(&family, &glyphs).unwrap());
+    let para = ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), ..attrs };
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), para);
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), |f| {
+        f.over.font_family = Some(family.clone());
+        f.over.size = Some(size);
+        f.over.kerning = Some(designcraft_doc::Kerning::None);
+    });
+    if !features.is_empty() {
+        story.format_chars(from..text.len(), |f| f.over.otf_features = Some(vec![features.into()]));
+    }
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    all_lines(&cs)[0].glyphs.windows(2).map(|g| (g[1].x - g[0].x) / size).collect()
+}
+
 #[test]
 fn quotation_marks_around_cjk_text_take_a_full_width_marks_room() {
-    let family = "DC Test CJK Quotes";
-    // The marks are drawn narrow, as in a CJK font with proportional ones.
-    let glyphs = [('国', '\u{2014}'), ('あ', '\u{2014}'), ('“', '“'), ('”', '”'), ('’', '’'), ('A', 'A'), ('B', 'B')];
-    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(family, &glyphs).unwrap());
-    // Each character's advance, in ems, the last left out.
-    let advances = |text: &str, features: &[&str]| {
-        let para = ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), ..Default::default() };
-        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), para);
-        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
-            f.over.font_family = Some(family.into());
-            f.over.size = Some(10.0);
-            f.over.kerning = Some(designcraft_doc::Kerning::None);
-            f.over.otf_features = Some(features.iter().map(|f| f.to_string()).collect());
-        });
-        let cs = compose_story(&d, sid, &ComposeOptions::default());
-        all_lines(&cs)[0].glyphs.windows(2).map(|g| (g[1].x - g[0].x) / 10.0).collect::<Vec<f64>>()
-    };
+    let advances = |text: &str| cjk_quote_advances(text, '”', 10.0, "", 0, ParaAttrs::default());
     // A mark's place starts at its glyph, centred in its half em.
     let near = |a: f64, b: f64| (a - b).abs() < 0.05;
     // 国“国”国: with the marks full-width, half an em outside each. The mark's own place is in its half em.
-    let set = advances("国“国”国国", &[]);
-    let plain = advances("国国国国国国", &[])[0];
+    let set = advances("国“国”国国");
+    let plain = advances("国国国国国国")[0];
     assert!(near(set.iter().sum::<f64>(), 3.0 * plain + 2.0), "{set:?}");
     // At the line start the outer half em goes, as a bracket's does.
-    let start = advances("“国”国国", &[]);
+    let start = advances("“国”国国");
     assert!(near(start.iter().sum::<f64>(), 2.0 * plain + 1.5), "{start:?}");
-    // Around Latin text, as an apostrophe, and with proportional forms asked for, the marks keep their width.
-    let narrow = advances("A“B”A", &[]);
+    // Around Latin text and as an apostrophe the marks keep their width.
+    let narrow = advances("A“B”A");
     assert!(narrow[1] < 0.5, "{narrow:?}");
-    let apostrophe = advances("国A’B国", &[]);
+    let apostrophe = advances("国A’B国");
     assert!(apostrophe[2] < 0.5, "{apostrophe:?}");
-    assert!(advances("国“国”国国", &["palt"]).iter().sum::<f64>() < set.iter().sum::<f64>() - 0.5);
+    // An apostrophe inside a pair doesn't close it: only the last mark takes the room, as with no apostrophe.
+    let inside = advances("‘国A’B’国国");
+    assert!(inside[3] < 0.5, "{inside:?}");
+    assert!(inside[5] > 0.7, "{inside:?}");
+}
+
+#[test]
+fn quotation_marks_with_narrow_forms_asked_for_keep_their_width() {
+    let text = "国“国”国国";
+    let sum = |features: &str, from: usize| cjk_quote_advances(text, '”', 10.0, features, from, ParaAttrs::default()).iter().sum::<f64>();
+    let full = sum("", 0);
+    for on in ["palt", "+palt"] {
+        assert!(sum(on, 0) < full - 0.5, "{on}");
+        // On the marks but not on the character before them.
+        assert!(sum(on, '国'.len_utf8()) < full - 0.5, "{on} after the first character");
+    }
+    assert!((sum("-palt", 0) - full).abs() < 1e-6, "switched off");
+    // On text after the marks it leaves them alone.
+    assert!((sum("palt", text.len() - '国'.len_utf8()) - full).abs() < 1e-6);
+}
+
+#[test]
+fn quotation_marks_wider_than_half_an_em_take_no_more_than_a_full_width_marks_room() {
+    // Drawn as an A, more than half an em wide.
+    let text = "国“国”国国";
+    let sum = |quote: char| cjk_quote_advances(text, quote, 10.0, "", 0, ParaAttrs::default()).iter().sum::<f64>();
+    let (narrow, wide) = (sum('”'), sum('A'));
+    assert!((narrow - wide).abs() < 0.01, "{narrow} and {wide}");
+}
+
+#[test]
+fn a_drop_cap_that_takes_the_opening_quotation_mark_leaves_the_closing_one_its_room() {
+    let attrs = || ParaAttrs { drop_cap_lines: Some(2), drop_cap_chars: Some(1), ..Default::default() };
+    let advances = |text: &str| cjk_quote_advances(text, '”', 10.0, "", 0, attrs());
+    // 国”国国 after the drop cap; with no opening mark, the closing one has no partner.
+    let (paired, alone) = (advances("“国”国国"), advances("国国”国国"));
+    let tail = |v: &[f64]| v[v.len() - 2..].iter().sum::<f64>();
+    assert!(tail(&paired) > tail(&alone) + 0.4, "{paired:?} and {alone:?}");
 }

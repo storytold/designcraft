@@ -24,9 +24,11 @@ pub struct Metrics {
     pub end_aki: Aki,
     pub start_aki: Aki,
     pub at_start: bool,
-    /// A curly quotation mark that takes a full-width quote's room in CJK text ([`cjk_quotes`]): one set upright on a
-    /// horizontal line in a CJK font, its width left alone by proportional forms.
+    /// A curly quotation mark that may take a full-width one's room: one on a horizontal line in a CJK font, without
+    /// proportional or half-width forms.
     pub quote: bool,
+    /// Such a mark around CJK text ([`mark_cjk_quotes`]), which takes that room.
+    pub cjk_quote: bool,
     pub explicit_before: bool,
     pub explicit_after: bool,
 }
@@ -52,42 +54,57 @@ fn em(g: &Glyph) -> f64 {
 fn spaced_as(g: &Glyph) -> i16 {
     if g.tcy.is_some() { IDEOGRAPH } else { rules::class(g.rendered_char) }
 }
-/// Which of `clusters` are the quotation marks around CJK text: a pair “…” or ‘…’ with a CJK character between them. A
-/// pair around Latin text and an apostrophe are not.
-fn cjk_quotes(glyphs: &[Glyph], clusters: &[(usize, usize)]) -> Vec<bool> {
-    let mut out = vec![false; clusters.len()];
-    // The open marks, with the CJK characters before each.
-    let mut open: Vec<(usize, char, usize)> = Vec::new();
+/// Finds the quotation marks around CJK text among a paragraph's `glyphs` ([`Metrics::cjk_quote`]): a pair “…” or ‘…’ with
+/// a CJK character between them. A pair around Latin text and an apostrophe are not. Run on the whole paragraph, before a
+/// drop cap takes the opening mark away.
+pub fn mark_cjk_quotes(glyphs: &mut [Glyph]) {
+    if !glyphs.iter().any(|g| g.moji.quote) {
+        return;
+    }
+    // The open double and single marks, each with the CJK characters before it.
+    let mut open: [Vec<(usize, usize)>; 2] = Default::default();
     let mut cjk = 0;
-    for (i, &(start, _)) in clusters.iter().enumerate() {
-        let c = glyphs[start].rendered_char;
-        match c {
-            '“' => open.push((i, '”', cjk)),
-            '‘' => open.push((i, '’', cjk)),
-            '”' | '’' => {
-                if let Some(at) = open.iter().rposition(|o| o.1 == c) {
-                    let (first, _, before) = open[at];
-                    open.truncate(at);
-                    if cjk > before {
-                        out[first] = glyphs[clusters[first].0].moji.quote;
-                        out[i] = glyphs[start].moji.quote;
-                    }
-                }
+    for i in 0..glyphs.len() {
+        // A cluster's first glyph stands for it.
+        if i > 0 && glyphs[i - 1].byte == glyphs[i].byte {
+            continue;
+        }
+        let kind = match glyphs[i].rendered_char {
+            '“' | '”' => 0,
+            '‘' | '’' => 1,
+            c => {
+                cjk += usize::from(crate::breaker::is_cjk(c));
+                continue;
             }
-            c if crate::breaker::is_cjk(c) => cjk += 1,
-            _ => {}
+        };
+        if matches!(glyphs[i].rendered_char, '“' | '‘') {
+            open[kind].push((i, cjk));
+        } else if !is_apostrophe(glyphs, i)
+            && let Some((first, before)) = open[kind].pop()
+        {
+            // Marks of the other kind left open inside the pair have no partner.
+            let other = &mut open[1 - kind];
+            while other.last().is_some_and(|o| o.0 > first) {
+                other.pop();
+            }
+            if cjk > before {
+                glyphs[first].moji.cjk_quote = glyphs[first].moji.quote;
+                glyphs[i].moji.cjk_quote = glyphs[i].moji.quote;
+            }
         }
     }
-    out
 }
 
-/// Sets a CJK font's proportional quotation mark `g` around CJK text ([`cjk_quotes`]) in half an em, with the other half em
+/// Is glyph `i` an apostrophe inside a word, a ’ between two letters that are not CJK?
+fn is_apostrophe(glyphs: &[Glyph], i: usize) -> bool {
+    let letter = |g: Option<&Glyph>| g.is_some_and(|g| g.rendered_char.is_alphabetic() && !crate::breaker::is_cjk(g.rendered_char));
+    glyphs[i].rendered_char == '’' && letter(i.checked_sub(1).and_then(|j| glyphs.get(j))) && letter(glyphs.get(i + 1))
+}
+
+/// Sets a CJK font's proportional quotation mark `g` around CJK text ([`mark_cjk_quotes`]) in half an em, with the other half em
 /// of a full-width one outside it (InDesign, observed): the blank the table then closes up or drops at a line's edge.
 fn set_quote(g: &mut Glyph, unit: f64, class: i16) {
     let room = unit * 0.5 - g.moji.body;
-    if room < 0.0 {
-        return;
-    }
     g.adv += room;
     g.dx += room / 2.0;
     g.moji.blank_before = if g.moji.explicit_before { 0.0 } else { rules::leading(class) };
@@ -115,8 +132,7 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         clusters.push((start, end));
         start = end;
     }
-    let quotes = cjk_quotes(glyphs, &clusters);
-    for (&(start, end), &quote) in clusters.iter().zip(&quotes) {
+    for &(start, end) in &clusters {
         let cluster = &mut glyphs[start..end];
         if !cluster.iter().any(eligible) {
             continue;
@@ -142,7 +158,8 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
                 }
             }
         }
-        if quote && end - start == 1 {
+        // A mark drawn full-width was trimmed above.
+        if cluster[0].moji.cjk_quote && end - start == 1 && body < unit * 0.8 {
             set_quote(&mut cluster[0], unit, class);
         }
         let head = &mut cluster[0];
