@@ -63,6 +63,16 @@ fn ranges(st: &Story, mark: ChangeMark) -> Vec<std::ops::Range<usize>> {
     v
 }
 
+/// Remove the text of a change being resolved. An accepted deletion with new text right after it was
+/// a replacement, so the new text takes the format of the paragraph it replaces.
+fn remove_change(st: &mut Story, r: std::ops::Range<usize>, accept: bool) {
+    if accept && st.format_after(r.end).over.change == Some(ChangeMark::Inserted) {
+        st.delete_before_insert(r);
+    } else {
+        st.delete(r);
+    }
+}
+
 /// Accept (or reject) every change in `sid`.
 fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) -> usize {
     let (remove, keep) = if accept { (ChangeMark::Deleted, ChangeMark::Inserted) } else { (ChangeMark::Inserted, ChangeMark::Deleted) };
@@ -77,7 +87,7 @@ fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) ->
     let removed = join_touching(removed);
     if let Some(st) = d.story_mut(sid) {
         for r in &removed {
-            st.delete(r.clone());
+            remove_change(st, r.clone(), accept);
         }
         let len = st.len();
         st.format_chars(0..len, |f| {
@@ -110,7 +120,7 @@ fn one(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
         let delete = (mark == ChangeMark::Deleted) == accept;
         if let Some(st) = d.story_mut(sid) {
             if delete {
-                st.delete(r.clone());
+                remove_change(st, r.clone(), accept);
             } else {
                 st.format_chars(r.clone(), |f| f.over.change = None);
             }
@@ -357,6 +367,31 @@ mod tests {
         let story = s.doc().unwrap().doc.story(sid).unwrap();
         assert_eq!(story.text, "New Body");
         assert_eq!(story.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["P0"]);
+    }
+
+    /// Accepting a tracked replacement of a paragraph keeps its style, as replacing it untracked does.
+    #[test]
+    fn accepting_a_tracked_replacement_keeps_the_replaced_paragraphs_style() {
+        for command in ["changes.accept", "changes.acceptAll"] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Note\nBody"})).unwrap();
+            let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+            s.edit(|d, _| {
+                for (i, p) in d.story_mut(sid).unwrap().paras.iter_mut().enumerate() {
+                    p.style = format!("P{i}");
+                }
+                Ok(())
+            })
+            .unwrap();
+            s.execute("changes.track", &json!({"on": true})).unwrap();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 5})).unwrap();
+            s.execute("text.insert", &json!({"text": "New "})).unwrap();
+            s.execute(command, &json!({"story": sid.0, "start": 0})).unwrap();
+            let story = s.doc().unwrap().doc.story(sid).unwrap();
+            assert_eq!(story.text, "New Body", "{command}");
+            assert_eq!(story.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["P0"], "{command}");
+        }
     }
 
     /// A body-story change leaves the independent footnote insertion point alone.
