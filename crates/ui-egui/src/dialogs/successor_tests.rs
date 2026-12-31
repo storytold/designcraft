@@ -553,3 +553,30 @@ fn type_on_a_path_options_applies_the_values_it_is_opened_with() {
         assert_eq!((set.start, set.end, set.flip), (20.0, None, true), "drawn: {draw}");
     }
 }
+
+/// OK changes the item the form was filled from, whatever is selected by then. A distance the dialog is opened with counts
+/// also when it reads like the item's rounded one, and Flip given as text shows in its check box.
+#[test]
+fn type_on_a_path_options_stays_with_its_item_and_its_given_values() {
+    let mut app = kit::app(1, false);
+    let mut line = |y: u32| {
+        let id = app.run("line.create", json!({"a": [100, y], "b": [500, y]})).unwrap()["id"].as_u64().unwrap();
+        app.run("type.onPath", json!({"id": id, "text": "Sixteen letters!"})).unwrap();
+        app.run("type.pathOptions", json!({"id": id, "start": 12.3456})).unwrap();
+        id
+    };
+    let (id, other) = (line(300), line(500));
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    app.ui.dialog = Some(Dialog::new(PATH_OPTIONS, json!({"start": "12.35", "flip": "true"})));
+    let mut h = kit::harness(app);
+    assert!(kit::draft(&h).b("flip"), "the box is checked");
+    h.state_mut().run("selection.set", json!({"ids": [other]})).unwrap();
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    let path = |id| {
+        let state = h.state().session.doc().unwrap();
+        let path = state.doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.path.clone().unwrap();
+        (path.start, path.flip)
+    };
+    assert_eq!((path(id), path(other)), ((12.35, true), (12.3456, false)));
+}

@@ -6462,7 +6462,8 @@ fn path_distance_text(v: f64) -> String {
 
 /// The Type on a Path Options dialog's fields from the type on a path (the given `id`, else the selected one), once:
 /// Start and End (points along the path, End empty for the path's end), Flip and Align. Values the dialog was opened with
-/// stay. `_start`/`_end` keep the item's text, to tell an edit from a value left alone.
+/// stay. `_start`/`_end` keep the item's text, to tell an edit from a value left alone; a value the dialog was opened with
+/// has none. The item's `id` stays with the draft, whatever is selected by the time of OK.
 fn seed_path_options(app: &DesignApp, d: &mut Dialog) {
     if d.fields.contains_key("_seeded") {
         return;
@@ -6471,12 +6472,19 @@ fn seed_path_options(app: &DesignApp, d: &mut Dialog) {
     let selected = || st.selection.items.first().copied().or_else(|| st.selection.text.and_then(|t| st.doc.story(t.story)?.frames.first().copied()));
     let id = d.s("id").trim().parse().ok().map(designcraft_doc::ItemId).or_else(selected);
     let path = id.and_then(|id| st.doc.item(id)).and_then(|it| it.text_frame()).and_then(|tf| tf.options.path.clone());
-    let Some(pt) = path else { return };
+    let (Some(id), Some(pt)) = (id, path) else { return };
+    d.fields.insert("id".into(), json!(id.0));
     let start = path_distance_text(pt.start);
     let end = pt.end.map(path_distance_text).unwrap_or_default();
     let align = serde_json::to_value(pt.align).unwrap_or(json!("baseline"));
-    d.fields.insert("_start".into(), json!(start));
-    d.fields.insert("_end".into(), json!(end));
+    for (key, shown, value) in [("start", "_start", &start), ("end", "_end", &end)] {
+        if !d.fields.contains_key(key) {
+            d.fields.insert(shown.into(), json!(value));
+        }
+    }
+    if let Ok(flip) = d.s("flip").trim().parse::<bool>() {
+        d.fields.insert("flip".into(), json!(flip));
+    }
     for (key, value) in [("start", json!(start)), ("end", json!(end)), ("flip", json!(pt.flip)), ("align", align)] {
         d.fields.entry(key.to_string()).or_insert(value);
     }
