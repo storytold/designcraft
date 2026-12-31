@@ -109,6 +109,342 @@ fn justified_lines_fill_the_measure() {
     assert!(last.end_x < last.x1 - 1.0, "last line is ragged");
 }
 
+/// A vowelled Arabic word (beh with fatha, lam with kasra) and the byte of each mark.
+const VOWELLED: &str = "\u{0628}\u{064E}\u{0644}\u{0650}";
+const VOWELLED_MARKS: [usize; 2] = [2, 6];
+
+/// `text` composed in a `width` wide frame with `para`, its marks at `marks` (bytes) in a colour
+/// of their own when `colour` (so the runs are shaped with a cluster per character), and the
+/// style changes `format` makes. `None` when no installed font has every character (the test
+/// can't say anything then).
+fn with_coloured_marks(
+    text: &str,
+    marks: &[usize],
+    colour: bool,
+    width: f64,
+    para: ParaAttrs,
+    format: impl Fn(&mut designcraft_doc::CharFormat),
+) -> Option<ComposedStory> {
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 400.0), para);
+    d.settings.glyph_fallback = true;
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), format);
+    if colour {
+        for &m in marks {
+            let len = text[m..].chars().next().unwrap().len_utf8();
+            story.format_chars(m..m + len, |f| f.over.fill = Some("C=100 M=0 Y=0 K=0".into()));
+        }
+    }
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let missing = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).any(|g| g.visible && g.gid == 0);
+    (!missing).then_some(cs)
+}
+
+/// The glyphs of mark `m` (a story byte) and of its base letter on line `l`: in the letter's
+/// cluster (in the font's glyph order) or in a cluster of its own.
+fn mark_and_base(l: &Line, m: usize) -> (&PlacedGlyph, &PlacedGlyph) {
+    let cluster = l.glyphs.iter().find(|g| g.len > 0 && g.byte <= m && m < g.byte + g.len).map(|g| g.byte).unwrap();
+    let is_mark = |g: &PlacedGlyph| g.face.get().glyph_is_mark(g.gid);
+    let mark = l.glyphs.iter().find(|g| (g.byte == cluster || g.byte == m) && is_mark(g)).unwrap();
+    let base = l.glyphs.iter().filter(|g| g.visible && g.byte <= m && !is_mark(g)).max_by_key(|g| g.byte).unwrap();
+    (mark, base)
+}
+
+/// Whether mark `m` (a story byte) is drawn on its base letter: the middle of its ink lies within
+/// the letter's advance.
+fn mark_on_its_base(l: &Line, m: usize) -> Result<(), String> {
+    let (mark, base) = mark_and_base(l, m);
+    let outline = designcraft_fonts::FontDb::global().outline(mark.face.get(), mark.gid);
+    let ink = designcraft_geom::Shape::bounding_box(&*outline);
+    let centre = mark.x + (ink.x0 + ink.x1) / 2.0 * mark.sx;
+    let (a, b) = (base.x.min(base.x + base.adv), base.x.max(base.x + base.adv));
+    if centre > a && centre < b { Ok(()) } else { Err(format!("mark {m} at {centre}, its letter at {a}..{b}")) }
+}
+
+/// A combining mark in a colour of its own still sits on its base letter (the runs shape as one)
+/// and keeps its colour: colour-coded texts put single vowel marks in their own colour. Both a
+/// Latin accent and Arabic vowel marks.
+#[test]
+fn a_mark_in_its_own_colour_stays_on_its_base() {
+    let latin = "Ax\u{301}y";
+    for (text, marks) in [(latin, vec![latin.find('\u{301}').unwrap()]), (VOWELLED, VOWELLED_MARKS.to_vec())] {
+        let place = |colour: bool| with_coloured_marks(text, &marks, colour, 300.0, ParaAttrs::default(), |_| {});
+        let (Some(plain), Some(coloured)) = (place(false), place(true)) else {
+            eprintln!("skipped {text:?}: no installed font has its letters and marks");
+            continue;
+        };
+        let (pl, cl) = (all_lines(&plain)[0], all_lines(&coloured)[0]);
+        assert_eq!(pl.glyphs.len(), cl.glyphs.len(), "{text:?}");
+        for &m in &marks {
+            mark_on_its_base(cl, m).unwrap();
+            let (mark, base) = mark_and_base(cl, m);
+            assert_eq!(coloured.styles[mark.style as usize].fill, "C=100 M=0 Y=0 K=0", "{text:?}: the mark keeps its colour");
+            assert_ne!(coloured.styles[base.style as usize].fill, "C=100 M=0 Y=0 K=0", "{text:?}: its letter keeps its own");
+            // Where it is without the colour, relative to its letter (the shaper may round the
+            // offsets of a mark in a cluster of its own a little differently).
+            let offset = |(mark, base): (&PlacedGlyph, &PlacedGlyph)| (mark.x - base.x, mark.y - base.y);
+            let ((x, y), (cx, cy)) = (offset(mark_and_base(pl, m)), offset((mark, base)));
+            assert!((x - cx).abs() < 0.05 && (y - cy).abs() < 0.05, "{text:?}: the mark moved on its letter: {x},{y} → {cx},{cy}");
+        }
+    }
+}
+
+/// Tracking goes after a letter with its marks, in either direction: a mark in its own colour (a
+/// cluster of its own) gets no tracking between itself and its letter, and the next letter is
+/// where it is without the colour. Right to left the shaper sets a mark before its letter, which
+/// is laid out after it: tracking on the mark there moved the letter off it.
+#[test]
+fn tracking_never_separates_a_mark_from_its_letter() {
+    let latin = "Ax\u{301}y";
+    for (text, marks) in [(latin, vec![latin.find('\u{301}').unwrap()]), (VOWELLED, VOWELLED_MARKS.to_vec())] {
+        let place = |colour: bool| with_coloured_marks(text, &marks, colour, 300.0, ParaAttrs::default(), |f| f.over.tracking = Some(300.0));
+        let (Some(plain), Some(coloured)) = (place(false), place(true)) else {
+            eprintln!("skipped {text:?}: no installed font has its letters and marks");
+            continue;
+        };
+        // The letters (not the marks) are where they are without the colour.
+        let xs = |cs: &ComposedStory| {
+            all_lines(cs)[0].glyphs.iter().filter(|g| !g.face.get().glyph_is_mark(g.gid)).map(|g| (g.gid, g.x, g.adv)).collect::<Vec<_>>()
+        };
+        let (p, c) = (xs(&plain), xs(&coloured));
+        assert_eq!(p.len(), c.len(), "{text:?}");
+        for (a, b) in p.iter().zip(&c) {
+            assert!(a.0 == b.0 && (a.1 - b.1).abs() < 0.05 && (a.2 - b.2).abs() < 0.05, "{text:?}: {a:?} → {b:?}");
+        }
+        for &m in &marks {
+            mark_on_its_base(all_lines(&coloured)[0], m).unwrap();
+        }
+    }
+}
+
+const VOWELLED_TEXT: &str = "\u{0628}\u{064E}\u{0644}\u{0650} \u{0628}\u{064E}\u{0644}\u{0650} \u{0628}\u{064E}\u{0644}\u{0650} \u{0628}\u{064E}\u{0644}\u{0650} \u{0628}\u{064E}\u{0644}\u{0650} \u{0628}\u{064E}\u{0644}\u{0650} \u{0628}\u{064E}\u{0644}\u{0650} \u{0628}\u{064E}\u{0644}\u{0650}";
+
+fn vowelled_text_marks() -> Vec<usize> {
+    VOWELLED_TEXT.char_indices().filter(|(_, c)| matches!(c, '\u{064E}' | '\u{0650}')).map(|(i, _)| i).collect()
+}
+
+/// With every character in a cluster of its own (vowel marks in their own colour), lines still
+/// break where they do without the colour, never between a letter and its mark, and justified
+/// letter spacing keeps each mark on its letter.
+#[test]
+fn line_breaks_and_justification_keep_marks_on_their_letters() {
+    let marks = vowelled_text_marks();
+    let para = ParaAttrs {
+        align: Some(Align::RightJustified),
+        direction: Some(designcraft_doc::TextDirection::RightToLeft),
+        kashidas: Some(false),
+        word_space_max: Some(1.0),
+        letter_space_max: Some(0.5),
+        ..Default::default()
+    };
+    let place = |colour: bool| with_coloured_marks(VOWELLED_TEXT, &marks, colour, 32.0, para.clone(), |_| {});
+    let (Some(plain), Some(coloured)) = (place(false), place(true)) else {
+        eprintln!("skipped: no installed font has these Arabic letters and marks");
+        return;
+    };
+    let ranges = |cs: &ComposedStory| all_lines(cs).iter().map(|l| l.range.clone()).collect::<Vec<_>>();
+    assert!(ranges(&plain).len() > 2, "it wraps: {:?}", ranges(&plain));
+    assert_eq!(ranges(&coloured), ranges(&plain));
+    for l in all_lines(&coloured) {
+        assert!(!marks.contains(&l.range.start), "a line starts with a mark: {:?}", l.range);
+        for &m in marks.iter().filter(|m| l.range.contains(m)) {
+            mark_on_its_base(l, m).unwrap();
+        }
+    }
+}
+
+/// A joiner (ZWJ, ZWNJ) in a colour of its own stays with the letter before it, as a mark does:
+/// no caret position before it. There was one.
+#[test]
+fn caret_positions_keep_a_joiner_with_its_letter() {
+    for joiner in ['\u{200D}', '\u{200C}'] {
+        let text: String = ['\u{0628}', joiner, '\u{0628}'].into_iter().collect();
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+        let place = |colour: bool| with_coloured_marks(&text, &[2], colour, 300.0, para.clone(), |_| {});
+        let (Some(plain), Some(coloured)) = (place(false), place(true)) else {
+            eprintln!("skipped: no installed font has these Arabic letters");
+            return;
+        };
+        let stops = |cs: &ComposedStory| crate::caret_stops(all_lines(cs)[0]).into_iter().map(|(p, _)| p).collect::<Vec<_>>();
+        assert!(!stops(&coloured).contains(&2), "{joiner:?}: {:?}", stops(&coloured));
+        assert_eq!(stops(&coloured), stops(&plain), "{joiner:?}");
+    }
+}
+
+/// Arabic Extended-B letters count as Arabic for a ligature across a style change, like the
+/// other Arabic blocks; they were left out.
+#[test]
+fn arabic_extended_b_counts_as_arabic_across_a_style_change() {
+    let text = "\u{0886}\u{0627}\u{0644}\u{0886}";
+    assert!(crate::shape::between_arabic_characters(text, 3) && crate::shape::between_arabic_characters(text, 7));
+    assert!(!crate::shape::between_arabic_characters("\u{0886}a", 3));
+}
+
+/// With every character in a cluster of its own, the caret never stops between a letter and its
+/// mark (clicking, or stepping as drawn), and still stops between the letters.
+#[test]
+fn caret_positions_keep_a_mark_with_its_letter() {
+    let marks = VOWELLED_MARKS.to_vec();
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+    let place = |colour: bool| with_coloured_marks(VOWELLED, &marks, colour, 300.0, para.clone(), |_| {});
+    let (Some(plain), Some(coloured)) = (place(false), place(true)) else {
+        eprintln!("skipped: no installed font has these Arabic letters and marks");
+        return;
+    };
+    let steps = |cs: &ComposedStory| {
+        let mut at = 0;
+        let mut seen = vec![at];
+        while let Some(next) = crate::visual_step(cs, at, true) {
+            if seen.contains(&next) {
+                break;
+            }
+            seen.push(next);
+            at = next;
+        }
+        seen
+    };
+    let mut stops = steps(&coloured);
+    stops.sort_unstable();
+    assert_eq!(stops, [0, 4, 8], "between the letters, never before a mark");
+    let hits: Vec<usize> = (0..120).filter_map(|i| crate::hit(&coloured, 0, Point::new(f64::from(i) * 0.5, 10.0))).collect();
+    assert!(hits.iter().all(|h| !marks.contains(h)), "{hits:?}");
+    assert!(plain.frames[0].lines[0].glyphs.iter().all(|g| g.gid != 0));
+}
+
+/// A generated label (a text variable) that starts with a combining mark is not a mark of the
+/// source: the caret still stops before its marker.
+#[test]
+fn caret_stops_before_a_label_that_starts_with_a_mark() {
+    use designcraft_doc::vars::{TextVariable, VarKind, var_char};
+    let marker = var_char(Document::new(&NewDocument::default()).text_variables.len()).unwrap();
+    let text = format!("ab{marker}c");
+    let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    d.text_variables.push(TextVariable::new("Mark first", VarKind::Custom { text: "\u{301}x".into() }));
+    assert_eq!(designcraft_doc::vars::var_index(marker), Some(d.text_variables.len() - 1));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = all_lines(&cs)[0];
+    let at = text.find(marker).unwrap();
+    assert!(l.glyphs.iter().any(|g| g.byte == at && g.generated_text.is_some()), "the label is laid out");
+    let stops: Vec<usize> = crate::caret_stops(l).into_iter().map(|(p, _)| p).collect();
+    assert!(stops.contains(&at), "{stops:?}");
+}
+
+/// Tracking and manual kerning stay off a letter whose mark is shaped apart: a ligature broken by
+/// a change of colour ("fi") shapes the group piece by piece, and a mark in a colour of its own is
+/// then a piece after its letter's. The letter took the spacing, and the mark took it again.
+#[test]
+fn tracking_skips_a_letter_whose_mark_is_shaped_apart() {
+    let text = "fix\u{301}y";
+    let mark = text.find('\u{301}').unwrap();
+    let place = |colour: bool| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.kerning = Some(designcraft_doc::Kerning::Manual(300.0)));
+        story.format_chars(1..2, |f| f.over.fill = Some("Cyan".into()));
+        if colour {
+            story.format_chars(mark..mark + 2, |f| f.over.fill = Some("C=100 M=0 Y=0 K=0".into()));
+        }
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let (plain, coloured) = (place(false), place(true));
+    // The letters (not the mark) are where they are with the mark in its letter's piece. The
+    // broken ligature proves the group was shaped piece by piece (tracking would turn ligatures
+    // off: manual kerning adds the same spacing).
+    assert!(all_lines(&plain)[0].glyphs.iter().any(|g| g.byte == 0 && g.len == 1), "f and i shaped apart");
+    let letters = |cs: &ComposedStory| {
+        all_lines(cs)[0].glyphs.iter().filter(|g| !g.face.get().glyph_is_mark(g.gid)).map(|g| (g.gid, g.x, g.adv)).collect::<Vec<_>>()
+    };
+    let (p, c) = (letters(&plain), letters(&coloured));
+    assert_eq!(p.len(), c.len());
+    for (a, b) in p.iter().zip(&c) {
+        assert!(a.0 == b.0 && (a.1 - b.1).abs() < 0.05 && (a.2 - b.2).abs() < 0.05, "{a:?} → {b:?}");
+    }
+}
+
+/// Pieces that differ only in a feature switch (here Ligatures off) are shaped as one, the switch
+/// over its own piece: the kerning across them stays.
+#[test]
+fn a_feature_switch_keeps_kerning() {
+    let (mut d, sid, _) = doc_with("AVAV", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    let xs = |d: &Document| all_lines(&compose_story(d, sid, &ComposeOptions::default()))[0].glyphs.iter().map(|g| (g.x, g.adv)).collect::<Vec<_>>();
+    let kerned = xs(&d);
+    d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.kerning = Some(designcraft_doc::Kerning::None));
+    assert_ne!(xs(&d), kerned, "the bundled font kerns A and V");
+    d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.kerning = Some(designcraft_doc::Kerning::Metrics));
+    assert_eq!(xs(&d), kerned);
+    d.story_mut(sid).unwrap().format_chars(1..2, |f| f.over.ligatures = Some(false));
+    assert_eq!(xs(&d), kerned);
+}
+
+/// Arabic letters join across a feature switch: a letter in the middle of a word with Ligatures
+/// off, or with an OpenType feature of its own, is shaped with its neighbours, so every letter
+/// keeps the form and the place it has without the switch. Lam-alif, a required ligature, still
+/// forms when only the alif has Ligatures off.
+#[test]
+fn a_feature_switch_keeps_arabic_joining() {
+    type Switch = fn(&mut designcraft_doc::CharFormat);
+    let set = |text: &str, range: std::ops::Range<usize>, switch: Option<Switch>| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 200.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        if let Some(switch) = switch {
+            d.story_mut(sid).unwrap().format_chars(range, switch);
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().map(|g| (g.byte, g.len, g.gid, g.x, g.adv)).collect::<Vec<_>>()
+    };
+    let ligatures_off: Switch = |f| f.over.ligatures = Some(false);
+    // Stylistic set 20: a switch no bundled or system Arabic font is expected to act on.
+    let own_feature: Switch = |f| f.over.otf_features = Some(vec!["ss20".into()]);
+    // Three joining letters: initial, medial and final forms (a font may draw two of them alike).
+    let word = "\u{0628}\u{0628}\u{0628}";
+    let plain = set(word, 0..0, None);
+    if plain.iter().any(|g| g.2 == 0) {
+        eprintln!("skipped: no installed font has the Arabic letters");
+        return;
+    }
+    let forms: std::collections::HashSet<u32> = plain.iter().map(|g| g.2).collect();
+    assert!(forms.len() > 1, "the letter takes joined forms: {plain:?}");
+    assert_eq!(set(word, 2..4, Some(ligatures_off)), plain, "Ligatures off on the middle letter");
+    assert_eq!(set(word, 2..4, Some(own_feature)), plain, "an OpenType feature on the middle letter");
+    assert_eq!(set(word, 0..2, Some(ligatures_off)), plain, "Ligatures off on the first letter");
+    // Lam-alif between two letters that join it.
+    let word = "\u{0628}\u{0644}\u{0627}";
+    let plain = set(word, 0..0, None);
+    if plain.len() != 2 || plain.iter().any(|g| g.2 == 0) {
+        eprintln!("skipped: no installed font forms the lam-alif ligature");
+        return;
+    }
+    assert_eq!(set(word, 4..6, Some(ligatures_off)), plain, "Ligatures off on the alif keeps lam-alif");
+    assert_eq!(set(word, 4..6, Some(own_feature)), plain, "an OpenType feature on the alif keeps lam-alif");
+}
+
+/// Lam-alif stays one ligature when its letters differ only in colour, as in InDesign: it takes
+/// the lam's colour. (Outside Arabic a change of style still ends a ligature, see
+/// `colour_change_keeps_kerning_and_ligatures_keep_colour`.)
+#[test]
+fn lam_alif_survives_a_colour_change() {
+    let text = "\u{0644}\u{0627}";
+    let set = |colour: bool| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        if colour {
+            d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.fill = Some("Cyan".into()));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let glyphs = &cs.frames[0].lines[0].glyphs;
+        let fills: Vec<String> = glyphs.iter().map(|g| cs.styles[g.style as usize].fill.clone()).collect();
+        (glyphs.iter().map(|g| (g.gid, g.byte, g.len)).collect::<Vec<_>>(), fills)
+    };
+    let (plain, _) = set(false);
+    if plain.len() != 1 || plain[0].0 == 0 {
+        eprintln!("skipped: no installed font forms the lam-alif ligature");
+        return;
+    }
+    let (coloured, fills) = set(true);
+    assert_eq!(coloured, plain, "one lam-alif");
+    assert_ne!(fills[0], "Cyan", "in the lam's colour");
+}
+
 #[test]
 fn small_frame_oversets() {
     let (d, sid, _) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 40.0), ParaAttrs::default());
@@ -164,6 +500,20 @@ fn caret_and_hit_roundtrip() {
         let (fi, x, b, _, _) = caret(&cs, pos).unwrap();
         let back = hit(&cs, fi, Point::new(x + 0.1, b - 2.0)).unwrap();
         assert!((back as i64 - pos as i64).abs() <= 1, "{pos} -> {back}");
+    }
+}
+
+#[test]
+fn ascending_carets_equal_the_plain_ones_over_every_position() {
+    // A tall narrow frame: many lines, so the scan really moves on.
+    let (d, sid, _) = doc_with(&[LOREM; 3].join("\n"), Rect::new(0.0, 0.0, 120.0, 4000.0), ParaAttrs::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs.line_count() > 20);
+    let mut scan = CaretScan::default();
+    let end = cs.frames.iter().flat_map(|f| f.lines.iter()).map(|l| l.range.end).max().unwrap_or(0);
+    // Every position, then some repeats (equal positions are ascending too).
+    for pos in (0..=end).flat_map(|p| [p, p]) {
+        assert_eq!(caret_ascending(&cs, pos, &mut scan), caret(&cs, pos), "pos {pos}");
     }
 }
 
@@ -3282,6 +3632,8 @@ fn a_table_in_the_next_column_keeps_the_space_after_of_the_paragraph_above() {
     st.insert_table(end, second);
     // Paragraphs: the heading, the two tables, and the empty one after them.
     st.paras[2].para.start_paragraph = Some(StartParagraph::NextColumn);
+    // The tables are set in the columns: their paragraphs do not take the heading's span along.
+    st.paras[1..].iter_mut().for_each(|p| p.para.span_columns = None);
     d.check().unwrap();
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let ft = &cs.frames[0];
@@ -5989,6 +6341,74 @@ fn warichu_hit_caret_and_selection_follow_each_row() {
     assert!(!z_style.warichu && (rule_baseline(z_style, l, z) - l.baseline).abs() < 1e-9);
 }
 
+/// A click on a warichu row never puts the caret between a letter and a mark in a colour of its
+/// own (a cluster of its own), as on a line without stacked rows.
+#[test]
+fn a_click_in_a_warichu_row_keeps_a_mark_with_its_letter() {
+    let text = "A\u{301}BCDEFGHZ";
+    let note = text.len() - 1;
+    let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 500.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..note, |f| {
+        f.over.warichu = Some(true);
+        f.over.warichu_alignment = Some(designcraft_doc::cjk::WarichuAlignment::Left);
+    });
+    story.format_chars(1..3, |f| f.over.fill = Some("C=100 M=0 Y=0 K=0".into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = &cs.frames[0].lines[0];
+    assert!(crate::line_has_stacked_rows(l), "the note is set in two rows");
+    let mark = l.glyphs.iter().find(|g| g.byte == 1 && g.len > 0).expect("the mark is a cluster of its own");
+    let row: Vec<&PlacedGlyph> = l.glyphs.iter().filter(|g| g.len > 0 && (g.y - mark.y).abs() < 0.01).collect();
+    let x0 = row.iter().map(|g| g.x).fold(f64::INFINITY, f64::min);
+    let x1 = row.iter().map(|g| g.x + g.adv).fold(f64::NEG_INFINITY, f64::max);
+    let y = l.baseline + mark.y;
+    let hits: Vec<usize> = (0..=200).filter_map(|i| hit(&cs, 0, Point::new(x0 + (x1 - x0) * f64::from(i) / 200.0, y))).collect();
+    assert!(hits.contains(&0) && hits.contains(&3), "{hits:?}");
+    assert!(!hits.contains(&1), "{hits:?}");
+}
+
+/// The same when the mark is shifted off its row: a click on the right half of the letter at the
+/// row's end goes past the mark, not between it and the letter.
+#[test]
+fn a_click_at_a_warichu_row_end_goes_past_a_shifted_mark() {
+    // A note in two rows, with the mark (when given) shifted up off the row of the letter before it.
+    let set = |text: &str, mark: Option<usize>| {
+        let note = text.len() - 1;
+        let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 500.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..note, |f| {
+            f.over.warichu = Some(true);
+            f.over.warichu_alignment = Some(designcraft_doc::cjk::WarichuAlignment::Left);
+        });
+        if let Some(at) = mark {
+            story.format_chars(at..at + "\u{301}".len(), |f| {
+                f.over.fill = Some("C=100 M=0 Y=0 K=0".into());
+                f.over.baseline_shift = Some(4.0);
+            });
+        }
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    // Where the first row ends: the mark goes right after it, on the letter closing the row.
+    let letters = "ABCDEFGHIJKL";
+    let plain = set(&format!("{letters}Z"), None);
+    let first_row = plain.frames[0].lines[0].glyphs.iter().filter(|g| g.len > 0 && g.y == plain.frames[0].lines[0].glyphs[0].y).count();
+    let (head, tail) = letters.split_at(first_row);
+    let cs = set(&format!("{head}\u{301}{tail}Z"), Some(first_row));
+    let l = &cs.frames[0].lines[0];
+    let glyph = |byte: usize| l.glyphs.iter().find(|g| g.byte == byte && g.len > 0).expect("a glyph of its own");
+    let (base, mark) = (glyph(first_row - 1), glyph(first_row));
+    let glyphs = crate::line_glyphs(l);
+    assert!(crate::on_stacked_row(&glyphs, base), "the letter is on a stacked row");
+    assert!((base.y - mark.y).abs() > crate::ROW_Y, "the mark is off its letter's row");
+    assert!(glyphs.iter().filter(|g| (g.y - base.y).abs() <= crate::ROW_Y).all(|g| g.byte <= base.byte), "the letter closes its row");
+    let at = hit(&cs, 0, Point::new(base.x + base.adv * 0.75, l.baseline + base.y)).unwrap();
+    assert_eq!(at, first_row + "\u{301}".len(), "past the mark, not between it and its letter");
+}
+
 #[test]
 fn tate_chu_yoko_sets_digits_across_one_em() {
     let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
@@ -7806,6 +8226,24 @@ fn drop_cap_caret_and_hit_testing() {
     assert!(x >= dc.x + dc.adv - 1e-6 && (bl - lines[0].baseline).abs() < 1e-6);
 }
 
+/// A click in a drop cap never puts the caret between its letter and a mark in a colour of its
+/// own (a cluster of its own), as on the line.
+#[test]
+fn a_click_in_a_drop_cap_keeps_a_mark_with_its_letter() {
+    let text = format!("A\u{301}{LOREM}");
+    let (mut d, sid, _) = drop_doc(&text, drop_cap(3, 1));
+    d.story_mut(sid).unwrap().format_chars(1..3, |f| f.over.fill = Some("C=100 M=0 Y=0 K=0".into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = all_lines(&cs)[0];
+    let dc = l.drop_cap.unwrap();
+    assert!(dc.end >= 3, "the mark is in the drop cap: {dc:?}");
+    assert!(l.glyphs.iter().any(|g| g.byte == 1 && g.len > 0), "the mark is a cluster of its own");
+    let y = (dc.rect.y0 + dc.rect.y1) / 2.0;
+    let hits: Vec<usize> = (0..=40).filter_map(|i| hit(&cs, 0, Point::new(dc.rect.x0 + dc.rect.width() * f64::from(i) / 40.0, y))).collect();
+    assert!(hits.contains(&0) && hits.contains(&3), "{hits:?}");
+    assert!(!hits.contains(&1), "{hits:?}");
+}
+
 #[test]
 fn drop_cap_on_a_baseline_grid_reaches_down_by_grid_steps() {
     // Lines on a 15 pt baseline grid (not the 12 pt leading): the drop cap reaches down two grid
@@ -8000,6 +8438,232 @@ fn paragraph_rules_have_a_type_a_gap_colour_and_keep_in_frame() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let rule = cs.frame(fid).unwrap().decos[0].rect;
     assert!((rule.y0 - 50.0).abs() < 1e-6, "kept at the frame's top, in the inset: {rule:?}");
+}
+
+/// Vertical justification moves a paragraph's rules with its lines: the rule above with the first
+/// line and the rule below with the last, each by its own line's move.
+#[test]
+fn paragraph_rules_follow_vertical_justification() {
+    use designcraft_doc::{Rule, StrokeType, VerticalJustification};
+    let rule = |offset: f64, kind: StrokeType| Some(Rule { on: true, weight: 2.0, offset, kind, ..Default::default() });
+    for columns in [1, 2] {
+        for vj in [VerticalJustification::Top, VerticalJustification::Center, VerticalJustification::Bottom, VerticalJustification::Justify] {
+            let (mut d, sid, fid) = doc_with(&format!("Title\n{LOREM}\nEnd"), Rect::new(0.0, 0.0, 400.0, 300.0), ParaAttrs::default());
+            let options = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+            options.vertical_justification = vj;
+            options.columns = columns;
+            for p in &mut d.story_mut(sid).unwrap().paras {
+                p.para.rule_above = rule(14.0, StrokeType::Solid);
+                p.para.rule_below = rule(5.0, StrokeType::Wavy);
+            }
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let ft = cs.frame(fid).unwrap();
+            assert_eq!(ft.decos.len(), 6, "{vj:?}");
+            for deco in &ft.decos {
+                let of: Vec<&Line> = ft.lines.iter().filter(|l| deco.paras.as_ref().unwrap().contains(&l.para)).collect();
+                let (from_line, offset) = match deco.role {
+                    DecoRole::RuleAbove => (of[0].baseline - deco.rect.y1, 14.0),
+                    _ => (deco.rect.y0 - of[of.len() - 1].baseline, 5.0),
+                };
+                assert!((from_line - offset).abs() < 1e-6, "{vj:?}, {columns} columns, {:?}: {from_line}", deco.role);
+                if let Some(path) = &deco.path {
+                    let drawn = designcraft_geom::Shape::bounding_box(path);
+                    assert!(drawn.y0 >= deco.rect.y0 - 1.0 && drawn.y1 <= deco.rect.y1 + 1.0, "{vj:?}: {drawn:?} in {:?}", deco.rect);
+                }
+            }
+            let moved = ft.lines[ft.lines.len() - 1].baseline;
+            assert!(vj == VerticalJustification::Top || moved > 100.0, "{vj:?} moves the lines: {moved}");
+        }
+    }
+}
+
+/// A paragraph that runs out of room keeps the rule above its first line, which is there. The rule
+/// below goes with its last line, which isn't.
+#[test]
+fn an_overset_paragraph_keeps_its_rule_above() {
+    use designcraft_doc::Rule;
+    let rule = |offset: f64| Some(Rule { on: true, weight: 2.0, offset, ..Default::default() });
+    let long = [LOREM; 6].join(" ");
+    let composed = |text: &str, height: f64, columns: u32| {
+        let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = columns;
+        for p in &mut d.story_mut(sid).unwrap().paras {
+            p.para.rule_above = rule(14.0);
+            p.para.rule_below = rule(5.0);
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.is_overset(), cs.frame(fid).unwrap().clone())
+    };
+    let above = |ft: &FrameText| ft.decos.iter().filter(|d| d.role == DecoRole::RuleAbove).map(|d| (d.paras.clone(), d.rect)).collect::<Vec<_>>();
+    // The same rule as in a frame with room for all of it, in one column and over two.
+    for columns in [1, 2] {
+        let (overset, all) = composed(&long, 2000.0, columns);
+        assert!(!overset);
+        let (overset, cut) = composed(&long, 60.0, columns);
+        assert!(overset && cut.lines.len() > columns as usize);
+        assert_eq!(above(&all).len(), 1);
+        assert_eq!(above(&cut), above(&all), "{columns} columns");
+        assert_eq!(cut.decos.len(), 1, "no rule below: {:?}", cut.decos);
+    }
+    // After a paragraph that fits; one with no line in the frame has no rule.
+    let (_, cut) = composed(&format!("Title\n{long}\nEnd"), 60.0, 1);
+    assert_eq!(above(&cut).iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), [Some(0..1), Some(1..2)]);
+    let (overset, cut) = composed(&format!("{long}\nEnd"), 4.0, 1);
+    assert!(overset && cut.lines.is_empty() && cut.decos.is_empty(), "{:?}", cut.decos);
+
+    // In threaded frames the rule is in the one with the first line, also when that one is not the
+    // first with room.
+    for (start, rules) in [(None, [1, 0, 0]), (Some(StartParagraph::NextFrame), [0, 1, 0])] {
+        let (mut d, sid, first) = doc_with(&format!("Title\n{long}"), Rect::new(0.0, 0.0, 300.0, 60.0), ParaAttrs::default());
+        let mut frames = vec![first];
+        for x in [400.0, 800.0] {
+            let (rect, layer) = (Rect::new(x, 0.0, x + 300.0, 60.0), d.default_layer());
+            let (next, _) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "", ParaFormat::default()).unwrap();
+            d.thread(*frames.last().unwrap(), next).unwrap();
+            frames.push(next);
+        }
+        let para = &mut d.story_mut(sid).unwrap().paras[1].para;
+        (para.rule_above, para.start_paragraph) = (rule(14.0), start);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(cs.is_overset() && frames.iter().all(|f| !cs.frame(*f).unwrap().lines.is_empty()));
+        let found: Vec<usize> = frames.iter().map(|f| above(cs.frame(*f).unwrap()).len()).collect();
+        assert_eq!(found, rules, "{start:?}");
+    }
+}
+
+/// Keep In Frame leaves a rule above at its offset from the first line, and the text moves down for
+/// it, as InDesign's (#5064).
+#[test]
+fn a_rule_kept_in_the_frame_keeps_its_offset_and_moves_the_text_down() {
+    use designcraft_doc::Rule;
+    let frame = Rect::new(0.0, 50.0, 100.0, 400.0);
+    let text = "Several words that take more than one line of a narrow frame\nand a second paragraph";
+    // The first baseline of each paragraph, the second line's, and the rules.
+    let set = |offset: f64, keep: bool, change: &dyn Fn(&mut Document, ItemId)| {
+        let r = Rule { on: true, weight: 2.0, offset, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(text, frame, ParaAttrs { rule_above: Some(r), ..Default::default() });
+        change(&mut d, fid);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let f = cs.frame(fid).unwrap();
+        let firsts: Vec<f64> = f.lines.iter().filter(|l| l.first_in_para).map(|l| l.baseline).collect();
+        (firsts, f.lines[1].baseline, f.decos.iter().map(|d| d.rect).collect::<Vec<_>>())
+    };
+    let plain = |_: &mut Document, _: ItemId| {};
+    let (free, free_second, _) = set(40.0, false, &plain);
+    let (kept, kept_second, rules) = set(40.0, true, &plain);
+    assert!((rules[0].y0 - frame.y0).abs() < 1e-6, "the rule at the frame's top: {rules:?}");
+    assert!((kept[0] - rules[0].y1 - 40.0).abs() < 1e-6, "the text its offset below: {kept:?}");
+    // The rest of the text follows, with the leading it had.
+    assert!((kept_second - kept[0] - (free_second - free[0])).abs() < 1e-6);
+    assert!((kept[1] - kept[0] - (free[1] - free[0])).abs() < 1e-6);
+    // A rule that is in the frame anyway moves nothing.
+    assert_eq!(set(1.0, true, &plain).0, free);
+    // The room a top inset leaves counts.
+    let inset = |d: &mut Document, f: ItemId| {
+        if let Some(tf) = d.item_mut(f).and_then(|it| it.text_frame_mut()) {
+            tf.options.inset = [15.0, 0.0, 0.0, 0.0];
+        }
+    };
+    assert_eq!(set(40.0, true, &inset).0[0], kept[0]);
+    // On a baseline grid, the first line goes on the next grid line that leaves the room.
+    let align = |d: &mut Document| {
+        let sid = d.stories.keys().next().copied().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.text.len(), |p| p.para.grid_align = Some(designcraft_doc::GridAlign::AllLines));
+        sid
+    };
+    let grid = |d: &mut Document, _: ItemId| {
+        d.settings.baseline_grid.increment = 12.0;
+        align(d);
+    };
+    let (on_grid, _, rules) = set(40.0, true, &grid);
+    assert!(on_grid[0] >= kept[0] - 1e-6 && on_grid[0] < kept[0] + 12.0, "{on_grid:?}");
+    assert!((on_grid[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{rules:?}");
+    // So does that of a frame grid, whose first line has a place of its own.
+    let rows = |d: &mut Document, _: ItemId| {
+        let sid = align(d);
+        d.story_mut(sid).unwrap().frame_grid = Some(designcraft_doc::FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+    };
+    let (on_row, _, rules) = set(40.0, true, &rows);
+    assert!((on_row[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{on_row:?} {rules:?}");
+    // Gyoudori set starts the line on the first free row, but not above the room for the rule.
+    let gyoudori = |d: &mut Document, f: ItemId| {
+        rows(d, f);
+        let sid = d.stories.keys().next().copied().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.text.len(), |p| p.para.grid_gyoudori = Some(1));
+    };
+    let (on_row, _, rules) = set(40.0, true, &gyoudori);
+    assert!((on_row[0] - rules[0].y1 - 40.0).abs() < 1e-6 && rules[0].y0 >= frame.y0 - 1e-6, "{on_row:?} {rules:?}");
+    // Text on a path has no frame to keep a rule in: it stays where it is.
+    let along = |keep: bool| {
+        let r = Rule { on: true, weight: 2.0, offset: 40.0, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) = doc_with("Words", frame, ParaAttrs { rule_above: Some(r), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.shape = designcraft_doc::Shape::Path;
+        it.path = designcraft_geom::shapes::line(Point::ZERO, Point::new(100.0, 0.0));
+        it.text_frame_mut().unwrap().options.path =
+            Some(designcraft_doc::PathType { start: 0.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.frame(fid).unwrap().lines.iter().map(|l| l.baseline).collect::<Vec<_>>(), cs.is_overset())
+    };
+    assert_eq!(along(true), along(false));
+    assert!(!along(true).0.is_empty() && !along(true).1);
+}
+
+/// The paragraph's lines at the top of the next column have no rule to make room for, and a rule
+/// that needs more room than the frame has leaves no text in it.
+#[test]
+fn a_rule_kept_in_the_frame_moves_only_the_paragraphs_first_line() {
+    use designcraft_doc::Rule;
+    let set = |offset: f64| {
+        let r = Rule { on: true, weight: 2.0, offset, keep_in_frame: true, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 120.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.columns = 2;
+        compose_story(&d, sid, &ComposeOptions::default()).frame(fid).unwrap().clone()
+    };
+    let tops = |f: &FrameText| {
+        let lines = |right: bool| f.lines.iter().filter(move |l| (l.x0 > 90.0) == right).map(|l| l.baseline).fold(f64::INFINITY, f64::min);
+        (lines(false), lines(true))
+    };
+    let (free, kept) = (tops(&set(0.0)), tops(&set(40.0)));
+    assert!(kept.0 > free.0 + 20.0 && free.1.is_finite(), "{free:?} {kept:?}");
+    assert_eq!(kept.1, free.1, "the second column starts where it did");
+    assert!(set(500.0).lines.is_empty());
+}
+
+/// A vertical frame's room for a kept rule is up to the frame's right edge: the right inset counts.
+#[test]
+fn a_rule_kept_in_a_vertical_frame_counts_the_right_inset() {
+    use designcraft_doc::Rule;
+    let first = |keep: bool, inset: f64| {
+        let r = Rule { on: true, weight: 2.0, offset: 18.0, keep_in_frame: keep, ..Default::default() };
+        let (mut d, sid, fid) =
+            doc_with("Vertical words", Rect::new(0.0, 0.0, 200.0, 200.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        d.story_mut(sid).unwrap().vertical = true;
+        d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.inset = [0.0, 0.0, 0.0, inset];
+        compose_story(&d, sid, &ComposeOptions::default()).frame(fid).unwrap().lines[0].baseline
+    };
+    // The inset leaves the rule room: nothing moves. Without it the text moves down.
+    assert_eq!(first(true, 30.0), first(false, 30.0));
+    assert!(first(true, 0.0) > first(false, 0.0) + 1.0);
+}
+
+/// Beside a wrap object, the text a kept rule moved down breaks like text that starts there.
+#[test]
+fn text_moved_down_by_a_kept_rule_breaks_like_text_that_starts_there() {
+    use designcraft_doc::Rule;
+    let lines = |ruled: bool| {
+        let r = Rule { on: ruled, weight: 2.0, offset: 20.0, keep_in_frame: true, ..Default::default() };
+        let (mut d, sid, fid) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 400.0), ParaAttrs { rule_above: Some(r), ..Default::default() });
+        if !ruled {
+            d.item_mut(fid).and_then(|it| it.text_frame_mut()).unwrap().options.first_baseline_min = 22.0;
+        }
+        add_wrap_objects(&mut d, &[(Rect::new(110.0, 0.0, 200.0, 80.0), [2.0; 4], WrapMode::BoundingBox)]);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frame(fid).unwrap().lines.iter().map(|l| (l.baseline, l.end_x)).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(true), lines(false));
 }
 
 /// A rule in Text Color takes the colour of the paragraph's text: the first character's for the
@@ -15426,6 +16090,105 @@ fn cross_reference_text_breaks_at_its_spaces() {
     }
 }
 
+/// Where a line may end after a dash. InDesign 2026 (observed with each text alone after a short
+/// word, hyphenation off, the widths swept so that every possible first line shows): a hyphen
+/// breaks only after three or more characters of its word and not before a single letter, so
+/// `(-4)`, `x-4` and `ab-cd` stay whole and `well-known` and `1,000-2,000` break; an en dash
+/// needs something before it and two letters or digits after it; a slash needs two after it and
+/// is no break between digits (`3/4`).
+#[test]
+fn a_dash_ends_a_line_only_between_the_parts_of_a_word() {
+    // Only measures at least as wide as the whole token are swept, where no emergency break is
+    // needed, so a line ending in a dash is a natural break.
+    let breaks_after_dash = |text: &str, composer: designcraft_doc::attrs::Composer| {
+        let para = ParaAttrs { align: Some(Align::Left), hyphenate: Some(false), composer: Some(composer), ..Default::default() };
+        let text = format!("aaa {text} bbb");
+        let token = 4..text.len() - 4;
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 2000.0, 900.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let inside = |g: &&PlacedGlyph| token.contains(&g.byte);
+        let line = &all_lines(&cs)[0];
+        let start = line.glyphs.iter().filter(inside).map(|g| g.x).fold(f64::MAX, f64::min);
+        let end = line.glyphs.iter().filter(inside).map(|g| g.x + g.adv).fold(0.0, f64::max);
+        let mut width = (end - start).max(6.0);
+        while width < 400.0 {
+            let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, width, 900.0), para.clone());
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let lines = all_lines(&cs);
+            if let Some(first) = lines.first().filter(|_| lines.len() > 1) {
+                let line = text[first.range.clone()].trim_end();
+                if line.len() > 4 && line.ends_with(['-', '\u{2013}', '/']) {
+                    return true;
+                }
+            }
+            width += 0.5;
+        }
+        false
+    };
+    use designcraft_doc::attrs::Composer;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        for whole in [
+            "(-4)",
+            "(+4)",
+            "-4",
+            "x-4",
+            "12-34",
+            "5-10",
+            "a-b",
+            "ab-cd",
+            "ab-cdef",
+            "abc-d",
+            "abcd-e",
+            "(-b)",
+            "--4",
+            "x\u{2013}4",
+            "(\u{2013}4)",
+            "3/4",
+            "a/b",
+            "1234/5678",
+            "abcd\u{A0}-4",
+            "\u{661}\u{662}/\u{663}\u{664}",
+        ] {
+            assert!(!breaks_after_dash(whole, composer), "{whole:?} stays whole ({composer:?})");
+        }
+        for broken in [
+            "well-known",
+            "(well-known)",
+            "abc-def",
+            "abcd-ef",
+            "1,000-2,000",
+            "abc-1234",
+            "1234-5678",
+            "ab--cdef",
+            "well\u{2013}known",
+            "ab\u{2013}cdef",
+            "abc/def",
+            "ab/cdef",
+            // Ligatures (ff, fi) are one glyph for two characters.
+            "off-ice",
+            "staff-room",
+            "abc/fi",
+        ] {
+            assert!(breaks_after_dash(broken, composer), "{broken:?} may break after its dash ({composer:?})");
+        }
+    }
+}
+
+/// A token of dashes or slashes wider than the measure still breaks (no break is natural in it, so
+/// the emergency break applies) instead of being set as one overfull line.
+#[test]
+fn an_overlong_run_of_slashes_still_breaks_to_fit() {
+    use designcraft_doc::attrs::Composer;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let para = ParaAttrs { align: Some(Align::Left), hyphenate: Some(false), composer: Some(composer), ..Default::default() };
+        let (d, sid, _) = doc_with(&"/".repeat(80), Rect::new(0.0, 0.0, 100.0, 900.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert!(lines.len() > 1, "{composer:?}: one overfull line");
+        assert!(lines.iter().all(|l| l.glyphs.iter().all(|g| g.x + g.adv <= l.x1 + 0.5)), "{composer:?}: nothing set past the edge");
+    }
+}
+
 #[test]
 fn an_inline_graphic_as_tall_as_its_frame_lets_the_text_descend_below_it() {
     // A full-frame cover image inline at the start of a book (#2369): the graphic fills the frame
@@ -16805,6 +17568,128 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
 }
 
+#[test]
+fn spacing_the_mojikumi_table_closes_up_costs_nothing_when_a_line_fits_by_squeezing() {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    // Every gap between two ideographs is half an em that may close up. A measure that holds the
+    // text only with the gaps most of the way closed is still one line: squeezing within the table
+    // is free, so the composer doesn't give the line up for two looser ones.
+    let text = "漢漢漢漢漢";
+    let (mut d, sid, fid) =
+        doc_with(text, Rect::new(0.0, 0.0, 600.0, 100.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..Default::default() });
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: 12,
+            side_class: 12,
+            after: true,
+            minimum: 0.0,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    let width = |d: &Document| compose_story(d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.adv).sum::<f64>();
+    let natural = width(&d);
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = None;
+    let gaps = natural - width(&d);
+    assert!(gaps > 1.0, "the four gaps are in the advances: {gaps}");
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/Gaps".into());
+    // The measure leaves room for a hundredth of the gaps.
+    let measure = natural - 0.99 * gaps;
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, measure, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1, "{:?}", all_lines(&cs).iter().map(|l| l.end_x).collect::<Vec<_>>());
+    // Squeezed to the last drop and a hair beyond (a rounding error): still one line.
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, natural - gaps - 0.01, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1, "a line that overruns by a rounding error once squeezed fits");
+}
+
+/// A document of ideographs under a mojikumi table whose only change is one half-em gap
+/// (between `target_class` and `side_class`), with the squeeze free to close it. Returns the story, the
+/// frame, the natural width of the text with the table, and how much of it the table added.
+fn gap_table_doc(target_class: i16, side_class: i16, kinsoku: Option<&str>) -> (Document, StoryId, ItemId, f64, f64) {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let (mut d, sid, fid) = doc_with(
+        "漢漢漢漢漢",
+        Rect::new(0.0, 0.0, 600.0, 100.0),
+        ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), kinsoku_type: kinsoku.map(Into::into), ..Default::default() },
+    );
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class,
+            side_class,
+            after: true,
+            minimum: 0.0,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    let width = |d: &Document| compose_story(d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.adv).sum::<f64>();
+    let natural = width(&d);
+    let para = &mut d.story_mut(sid).unwrap().paras[0].para;
+    let table = para.mojikumi.take();
+    let bare = width(&d);
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = table;
+    (d, sid, fid, natural, natural - bare)
+}
+
+fn lines_at(d: &mut Document, sid: StoryId, fid: ItemId, measure: f64) -> usize {
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, measure, 100.0));
+    all_lines(&compose_story(d, sid, &ComposeOptions::default())).len()
+}
+
+#[test]
+fn the_free_squeeze_includes_the_gap_at_the_start_of_the_line() {
+    // A half-em gap opens the paragraph and may close up. A measure that holds the text only with
+    // that gap closed is one line, not two.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(23, 12, None);
+    assert!(gap > 1.0, "the start gap is in the advances: {gap}");
+    assert_eq!(lines_at(&mut d, sid, fid, natural - 0.99 * gap), 1);
+}
+
+#[test]
+fn the_free_squeeze_includes_the_gap_at_the_end_of_the_line() {
+    // A half-em gap closes the line, and may close up.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 22, None);
+    assert!(gap > 1.0, "the end gap is in the advances: {gap}");
+    assert_eq!(lines_at(&mut d, sid, fid, natural - 0.99 * gap), 1);
+}
+
+#[test]
+fn a_line_still_too_wide_after_the_free_squeeze_breaks() {
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, None);
+    // A whole character's width beyond what squeezing can give back.
+    let em = (natural - gap) / 5.0;
+    assert!(lines_at(&mut d, sid, fid, natural - gap - em) > 1);
+}
+
+#[test]
+fn push_out_first_gets_no_free_squeeze() {
+    // InDesign (20.4.1) ends the line before the character under "push out first" even where the
+    // line's punctuation could close up to take it in: squeezing within the table is free only
+    // for push in first (the default) and prioritize adjustment amount.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, Some("KinsokuPushOutFirst"));
+    assert!(gap > 1.0);
+    assert!(lines_at(&mut d, sid, fid, natural - 0.99 * gap) > 1);
+}
+
+#[test]
+fn push_out_only_gets_no_free_squeeze() {
+    // Under "push out only" the gaps aren't squeezed at all, so the same measure that holds the
+    // text squeezed doesn't hold it here.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, Some("KinsokuPushOutOnly"));
+    assert!(gap > 1.0);
+    assert!(lines_at(&mut d, sid, fid, natural - 0.99 * gap) > 1);
+}
+
 /// Colouring combining marks (a GREP style on each haraka, say) only paints: every glyph keeps the
 /// place it has in one style, with tracking, kashida justification and a mojikumi gap, while each
 /// mark takes its own colour.
@@ -18182,4 +19067,356 @@ fn a_tracked_deleted_paragraph_does_not_pull_the_heading_forward() {
     st.paras[i - 2].para.keep_with_next = Some(1);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset());
+}
+
+/// The glyphs on each line of `text` in a frame `measure` wide, under a mojikumi table whose only change is a half-em
+/// gap after `pair.0` before `pair.1` that may close up to `minimum` of an em.
+fn lines_under_a_gap(text: &str, pair: (i16, i16), minimum: f64, attrs: ParaAttrs, measure: f64) -> Vec<usize> {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 800.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..attrs });
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: pair.0,
+            side_class: pair.1,
+            after: true,
+            minimum,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.glyphs.len()).collect()
+}
+
+#[test]
+fn a_paragraph_without_cjk_text_breaks_the_same_under_every_kinsoku_type() {
+    // The gap between two Latin letters may close up. The kinsoku type is a setting for CJK text: whatever it is, a
+    // Latin paragraph breaks at the same places, at every measure.
+    for align in [Align::Left, Align::LeftJustified] {
+        for step in 0..40 {
+            let measure = 30.0 + 5.0 * f64::from(step);
+            let lines = |kinsoku: Option<&str>| {
+                let attrs = ParaAttrs { kinsoku_type: kinsoku.map(Into::into), align: Some(align), ..Default::default() };
+                lines_under_a_gap("AA AA AA AA AA AA", (18, 18), 0.0, attrs, measure)
+            };
+            let push_in_first = lines(None);
+            for kinsoku in ["KinsokuPushOutFirst", "KinsokuPushOutOnly", "KinsokuPrioritizeAdjustmentAmount"] {
+                assert_eq!(lines(Some(kinsoku)), push_in_first, "{kinsoku}, {align:?}, measure {measure}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gap_on_a_word_space_gives_no_free_squeeze() {
+    // The ideographic space is a word space here, and the gap after it may close up. A word space is glue, not a
+    // character of the line: the shrink of its gap isn't in the line's shrink, so it must not make the word spaces'
+    // own compression free. The paragraph breaks as it does where that gap can't close up at all.
+    let text = "漢 漢漢漢 漢漢\u{3000}漢漢漢漢 漢 漢漢\u{3000}漢漢漢 漢 漢漢漢漢\u{3000}漢漢 漢 漢漢漢 漢漢\u{3000}漢 漢漢漢漢";
+    for step in 0..300 {
+        let measure = 60.0 + 0.5 * f64::from(step);
+        let lines = |minimum: f64| {
+            let attrs = ParaAttrs { align: Some(Align::LeftJustified), treat_ideographic_space_as_space: Some(true), ..Default::default() };
+            lines_under_a_gap(text, (10, 12), minimum, attrs, measure)
+        };
+        assert_eq!(lines(0.0), lines(0.5), "measure {measure}");
+    }
+}
+
+#[test]
+fn a_table_in_a_spanning_paragraph_spans_the_columns() {
+    // A heading table set across a two-column frame (as InDesign documents anchor section bars),
+    // with text before it (`intro`) or not.
+    for intro in [false, true] {
+        let body = [LOREM; 4].join("\n");
+        let text = if intro { format!("Intro\n{body}") } else { body };
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        let st = d.story_mut(sid).unwrap();
+        let at = if intro { "Intro\n".len() } else { 0 };
+        st.insert_table(at, filled(2, 1, 0, 380.0));
+        let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+        st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let tf = &ft.tables[0];
+        // The table keeps its width, wider than one column.
+        assert!((tf.rect.width() - 380.0).abs() < 1e-6, "{}", tf.rect.width());
+        assert!((tf.rect.x0 - ft.columns[0].x0).abs() < 1e-6);
+        // The text after it starts below it, in both columns.
+        let after: Vec<&Line> = ft.lines.iter().filter(|l| l.para > tp).collect();
+        assert!(after.iter().all(|l| line_box(l).0 >= tf.rect.y1 - 0.5), "intro {intro}");
+        assert!((0..2).all(|c| after.iter().any(|l| l.column == c)), "intro {intro}");
+        if intro {
+            let first = ft.lines.iter().find(|l| l.para == 0).unwrap();
+            assert!(tf.rect.y0 >= first.baseline, "the table goes below the text above it");
+        }
+    }
+}
+
+#[test]
+fn a_spanning_table_balances_the_columns_above_it_as_spanning_text_does() {
+    // Two paragraphs of text, then a spanning paragraph: a table or a line of text.
+    let deepest = |table: bool| {
+        let text = format!("{LOREM}\n{LOREM}\n");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        let st = d.story_mut(sid).unwrap();
+        let at = st.len();
+        if table {
+            st.insert_table(at, filled(1, 1, 0, 380.0));
+        } else {
+            st.insert(at, "Heading");
+        }
+        let tp = if table { (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap() } else { st.paras.len() - 1 };
+        st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        let counts: Vec<usize> = (0..2).map(|c| ft.lines.iter().filter(|l| l.para < tp && l.column == c).count()).collect();
+        (counts, ft.tables.first().map(|t| t.rect.y0))
+    };
+    let (text, _) = deepest(false);
+    let (table, y0) = deepest(true);
+    assert!(text.iter().all(|&n| n > 0), "{text:?}");
+    assert_eq!(table, text, "the columns above a spanning table are balanced");
+    assert!(y0.is_some());
+}
+
+#[test]
+fn a_spanning_table_spaces_and_column_starts_as_spanning_text() {
+    // Intro text, then a table across two columns with space before/after, then text.
+    let body = [LOREM; 4].join(
+        "
+",
+    );
+    let (mut d, sid, fid) = doc_with(
+        &format!(
+            "Intro
+{body}"
+        ),
+        Rect::new(0.0, 0.0, 400.0, 450.0),
+        ParaAttrs::default(),
+    );
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.space_after = Some(3.0);
+    let mut t = filled(1, 1, 0, 380.0);
+    t.options.space_before = 0.0;
+    t.options.space_after = 0.0;
+    st.insert_table(
+        "Intro
+"
+        .len(),
+        t,
+    );
+    let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+    let p = &mut st.paras[tp].para;
+    p.span_columns = Some(SpanColumns::Span(0));
+    p.span_space_before = Some(6.0);
+    p.space_after = Some(4.0);
+    p.span_space_after = Some(10.0);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let intro = ft.lines.iter().find(|l| l.para == 0).unwrap();
+    let tf = &ft.tables[0];
+    // Space before the span adds to the intro's space after (from its baseline, as for any table).
+    assert!((tf.rect.y0 - (intro.baseline + 3.0 + 6.0)).abs() < 1e-6, "{} after {}", tf.rect.y0, intro.baseline);
+    // The larger of the space before and the span space before, as for spanning text.
+    let below = |d: &Document| {
+        let cs = compose_story(d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        ft.tables[0].rect.y0 - ft.lines.iter().find(|l| l.para == 0).map(|l| l.baseline).unwrap()
+    };
+    d.story_mut(sid).unwrap().paras[tp].para.space_before = Some(8.0);
+    assert!((below(&d) - (3.0 + 8.0)).abs() < 1e-6, "{}", below(&d));
+    d.story_mut(sid).unwrap().paras[tp].para.space_before = None;
+    // Both columns below start the larger space after (10 pt) under the table, on one baseline.
+    let firsts: Vec<f64> = (0..2).map(|c| ft.lines.iter().find(|l| l.para > tp && l.column == c).unwrap().baseline).collect();
+    assert!((firsts[0] - firsts[1]).abs() < 1e-6, "{firsts:?}");
+    let gap = |b: f64| b - tf.rect.y1;
+    let alone = {
+        let st = d.story_mut(sid).unwrap();
+        st.paras[tp].para.span_space_after = Some(0.0);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        ft.lines.iter().find(|l| l.para > tp && l.column == 0).unwrap().baseline - ft.tables[0].rect.y1
+    };
+    assert!((gap(firsts[0]) - alone - 6.0).abs() < 1e-6, "span space after replaces the 4 pt space after: {} vs {alone}", gap(firsts[0]));
+
+    // Start in Next Column moves a spanning table on to the next frame, as for spanning text.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 400.0, 300.0), lid, "Intro", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 400.0, 400.0, 700.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    for f in [f1, f2] {
+        d.item_mut(f).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, filled(1, 1, 0, 380.0));
+    let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+    st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[tp].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs.frames[0].tables.is_empty() && cs.frames[1].tables.len() == 1);
+}
+
+#[test]
+fn a_spanning_table_right_below_another_keeps_its_space_before() {
+    let (mut d, sid, fid) = doc_with(LOREM, Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let st = d.story_mut(sid).unwrap();
+    let table = |id: u64| {
+        let mut t = filled(1, 1, 0, 380.0);
+        t.options.space_before = 0.0;
+        t.options.space_after = 0.0;
+        t.id = id;
+        t
+    };
+    st.insert_table(0, table(77));
+    let after = st.para_ranges()[(0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap()].end + 1;
+    st.insert_table(after, table(78));
+    let tables: Vec<usize> = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).collect();
+    for &p in &tables {
+        st.paras[p].para.span_columns = Some(SpanColumns::Span(0));
+    }
+    st.paras[tables[1]].para.space_before = Some(8.0);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let (a, b) = (&ft.tables[0], &ft.tables[1]);
+    assert!((b.rect.y0 - a.rect.y1 - 8.0).abs() < 1e-6, "{} below {}", b.rect.y0, a.rect.y1);
+}
+
+#[test]
+fn a_spanning_table_clears_a_table_in_a_column_above() {
+    // A line in the first column, and in the second a table ending between that line's baseline
+    // and the bottom of its descenders. The spanning table below them must not overlap it.
+    let (mut d, sid, fid) = doc_with("Intro", Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let intro = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].clone();
+    let st = d.story_mut(sid).unwrap();
+    for (id, width) in [(77, 150.0), (78, 380.0)] {
+        let mut t = filled(1, 1, 0, width);
+        t.id = id;
+        t.options.space_before = 0.0;
+        t.options.space_after = 0.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.rows[0].height = intro.baseline + intro.descent / 2.0;
+        let end = st.len();
+        st.insert_table(end, t);
+    }
+    let tables: Vec<usize> = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).collect();
+    st.paras[tables[0]].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+    st.paras[tables[1]].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let (above, spanning) = (&ft.tables[0], &ft.tables[1]);
+    assert_eq!(above.column, 1);
+    assert!(spanning.rect.y0 >= above.rect.y1 - 1e-6, "{} overlaps a table ending at {}", spanning.rect.y0, above.rect.y1);
+}
+
+#[test]
+fn a_table_after_split_columns_starts_below_every_baseline() {
+    // A large line in the first sub-column, two small ones in the second. At some leadings the
+    // last small line's baseline is the lower one while the large line's descenders reach lower.
+    for leading in 10..=30 {
+        let (mut d, sid, _) = doc_with("Big\na\nb", Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..3, |f| f.over.size = Some(30.0));
+        st.format_chars(6..7, |f| f.over.leading = Some(designcraft_doc::Leading::Points(f64::from(leading))));
+        for p in &mut st.paras {
+            p.para.span_columns = Some(SpanColumns::Split(2));
+        }
+        st.paras[1].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+        let end = st.len();
+        st.insert_table(end, filled(1, 1, 0, 300.0));
+        let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+        st.paras[tp].para.span_columns = None;
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        let top = ft.tables[0].rect.y0;
+        for l in ft.lines.iter().filter(|l| l.para < tp) {
+            assert!(top >= l.baseline - 1e-6, "leading {leading}: the table at {top} overlaps para {} at {}", l.para, l.baseline);
+        }
+    }
+}
+
+/// Two threaded two-column frames (300 x 100 and 300 x 200) holding `table`, set across the columns.
+fn spanning_table_in_two_frames(table: designcraft_doc::Table) -> ComposedStory {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 610.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    for f in [f1, f2] {
+        d.item_mut(f).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.insert_table(0, table);
+    let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+    st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    compose_story(&d, sid, &ComposeOptions::default())
+}
+
+#[test]
+fn a_row_starting_in_the_next_column_of_a_spanning_table_starts_in_the_next_frame() {
+    use designcraft_doc::{RowHeightMode, StartParagraph};
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 0, 0, 100.0);
+    for row in &mut t.rows {
+        row.height = 30.0;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.rows[1].start = StartParagraph::NextColumn;
+    let cs = spanning_table_in_two_frames(t);
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frames: Vec<usize> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |_| fi)).collect();
+    assert_eq!(frames, [0, 1], "the second row goes to the second frame, not the second column of the first");
+}
+
+#[test]
+fn a_spanning_table_that_goes_on_in_the_next_frame_shows_its_footer_in_each_fragment() {
+    use designcraft_doc::{Break, RowHeightMode};
+    // Three body rows and a footer row, 30 pt each: the first frame (100 pt) holds two body rows and
+    // the footer, the third row goes on in the second frame.
+    let mut t = designcraft_doc::Table::new(77, 3, 1, 0, 1, 100.0);
+    for row in &mut t.rows {
+        row.height = 30.0;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.footer_break = Break::OncePerFrame;
+    let cs = spanning_table_in_two_frames(t);
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the table goes on in the second frame");
+    assert!(frags.iter().all(|f| f.1.cell(3, 0).is_some()), "every fragment ends with the footer");
+}
+
+#[test]
+fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_below_it() {
+    let frames = [Rect::new(0.0, 0.0, 400.0, 140.0), Rect::new(0.0, 200.0, 400.0, 340.0)];
+    let (mut d, sid, ids, i) = kept_table_story(&frames, 11, true, 2, 200.0);
+    for id in &ids {
+        d.item_mut(*id).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    d.story_mut(sid).unwrap().paras[i].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert!(cs.frames[0].lines.iter().any(|l| l.para == i - 1 && l.column == 1), "the heading ends in the second column");
+    assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
+    assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
+    assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
 }

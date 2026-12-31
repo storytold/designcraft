@@ -206,43 +206,32 @@ fn status_bar_error_count_opens_the_preflight_panel() {
 }
 
 /// The course's chapter 25: while a parent is shown, the status bar's page box names it
-/// ("A-Parent"), as InDesign's. Its menu lists the pages, then the parents: a parent shows
+/// ("A-Parent"), as InDesign's. Its list has the pages, then the parents: a parent shows
 /// that parent, a page leaves the parents for that page.
 #[test]
 fn the_page_box_names_the_parent_in_view_and_lists_the_parents() {
-    use egui::accesskit::Role;
-    fn page_box<'a>(h: &'a egui_kittest::Harness<'static, test_window::Window>) -> egui_kittest::Node<'a> {
-        h.query_all_by(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some("Page"))
-            .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
-            .expect("the status bar's page box")
-    }
-    let mut app = app();
-    app.run("file.new", serde_json::json!({"pages": 4, "facingPages": true})).unwrap();
-    app.run("layout.parents.new", serde_json::json!({"prefix": "B", "name": "Cover"})).unwrap();
-    app.ui.dock_tab = "properties".into();
-    let mut h = test_window::open(app, vec2(1200.0, 700.0));
-    // The status bar's page box is the lowest select named Page (the Properties panel has one too).
-    let shown = |h: &egui_kittest::Harness<'static, test_window::Window>| page_box(h).value().unwrap_or_default();
-    assert_eq!(shown(&h), "1");
+    let mut h = page_box_window();
+    let list_button = |h: &egui_kittest::Harness<'static, test_window::Window>| h.get_by_label("Pages and parents").rect().center();
+    assert_eq!(page_box(&h, "Page").value().as_deref(), Some("1"));
     h.state_mut().app.run("layout.parents.edit", serde_json::json!({"on": true})).unwrap();
     h.run_steps(6);
-    assert_eq!(shown(&h), "A-Parent");
-    // The menu: a parent.
-    let at = page_box(&h).rect().center();
+    assert_eq!(page_box(&h, "Page").value().as_deref(), Some("A-Parent"));
+    // The list: a parent.
+    let at = list_button(&h);
     click_in(&mut h, at);
     h.run_steps(3);
     for name in ["1", "2", "3", "4", "A-Parent"] {
-        // The canvas or a panel may show the name too: the menu lists it.
+        // The canvas or a panel may show the name too: the list has it.
         assert!(h.query_all_by_label(name).next().is_some(), "{name} is listed");
     }
-    // The menu, drawn last, holds the last match.
+    // The list, drawn last, holds the last match.
     let at = h.get_all_by_label("B-Cover").last().unwrap().rect().center();
     click_in(&mut h, at);
     h.run_steps(6);
-    assert_eq!(shown(&h), "B-Cover");
+    assert_eq!(page_box(&h, "Page").value().as_deref(), Some("B-Cover"));
     assert_eq!(crate::canvas::current_parent_page(&h.state().app).map(|(i, _)| i), Some(1));
     // A page: the parents are left.
-    let at = page_box(&h).rect().center();
+    let at = list_button(&h);
     click_in(&mut h, at);
     h.run_steps(3);
     let at = h.get_all_by_label("3").last().unwrap().rect().center();
@@ -250,14 +239,95 @@ fn the_page_box_names_the_parent_in_view_and_lists_the_parents() {
     h.run_steps(6);
     assert!(!h.state().app.session.active().unwrap().editing_parents);
     assert_eq!(crate::canvas::current_page(&h.state().app), Some(2));
-    assert_eq!(shown(&h), "3");
+    assert_eq!(page_box(&h, "Page").value().as_deref(), Some("3"));
     // Its accessible name is in the interface's language.
     h.state_mut().app.ui.language = "de".into();
     h.run_steps(3);
-    assert!(
-        h.query_all_by(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some(crate::i18n::tr("de", "Page"))).next().is_some(),
-        "the page box is in German"
-    );
+    page_box(&h, crate::i18n::tr("de", "Page"));
+}
+
+/// The status bar's page box, the lowest text field of that name.
+fn page_box<'a>(h: &'a egui_kittest::Harness<'static, test_window::Window>, name: &'a str) -> egui_kittest::Node<'a> {
+    h.query_all_by(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some(name))
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("the status bar's page box")
+}
+
+/// Four pages and the parents A-Parent and B-Cover.
+fn page_box_window() -> egui_kittest::Harness<'static, test_window::Window> {
+    let mut app = app();
+    app.run("file.new", serde_json::json!({"pages": 4, "facingPages": true})).unwrap();
+    app.run("layout.parents.new", serde_json::json!({"prefix": "B", "name": "Cover"})).unwrap();
+    app.ui.dock_tab = "properties".into();
+    test_window::open(app, vec2(1200.0, 700.0))
+}
+
+/// A page or the first letters of a parent typed in the page box go there with Enter. A name nothing has says so and,
+/// like Escape and a click elsewhere, leaves the view and puts the name back.
+#[test]
+fn the_page_box_goes_to_what_is_typed() {
+    let mut h = page_box_window();
+    let mut type_in = |text: &str, then: Option<egui::Key>| {
+        let at = page_box(&h, "Page").rect().center();
+        click_in(&mut h, at);
+        h.run_steps(2);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        assert_eq!(page_box(&h, "Page").value().as_deref(), Some(text), "it replaces the name");
+        match then {
+            Some(key) => h.key_press(key),
+            None => {
+                let away = status_bar_rect(&h).right_center() - vec2(20.0, 0.0);
+                click_in(&mut h, away);
+            }
+        }
+        h.run_steps(6);
+        let app = &h.state().app;
+        let at = crate::canvas::current_parent_page(app).map_or_else(|| crate::canvas::current_page(app), |(i, _)| Some(100 + i));
+        (at, page_box(&h, "Page").value().unwrap_or_default(), app.ui.status.clone())
+    };
+    let went = |(at, shown, _): (Option<usize>, String, String)| (at, shown);
+    use egui::Key::{Enter, Escape};
+    assert_eq!(went(type_in("3", Some(Enter))), (Some(2), "3".into()));
+    let (at, shown, status) = type_in("x", Some(Enter));
+    assert_eq!((at, shown.as_str()), (Some(2), "3"));
+    assert!(status.contains("\"x\""), "{status}");
+    assert_eq!(went(type_in("4", Some(Escape))), (Some(2), "3".into()));
+    assert_eq!(went(type_in("4", None)), (Some(2), "3".into()));
+    assert_eq!(went(type_in("b", Some(Enter))), (Some(101), "B-Cover".into()));
+    assert_eq!(went(type_in("1", Some(Enter))), (Some(0), "1".into()));
+}
+
+/// The arrows beside the page box point the way the pages lie: the next page is on the right with left-to-right binding
+/// and on the left with right-to-left binding.
+#[test]
+fn the_page_buttons_swap_sides_with_right_to_left_binding() {
+    use egui::accesskit::Role;
+    for (binding, next_on_left) in [("leftToRight", false), ("rightToLeft", true)] {
+        let mut app = app();
+        app.run("file.new", serde_json::json!({"pages": 3, "facingPages": true, "binding": binding})).unwrap();
+        let mut h = test_window::open(app, vec2(1200.0, 700.0));
+        let bar = status_bar_rect(&h);
+        let button = |h: &egui_kittest::Harness<'static, test_window::Window>, name: &str| {
+            let node = h
+                .query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(name))
+                .find(|n| bar.contains(n.rect().center()))
+                .unwrap_or_else(|| panic!("the status bar has {name}"));
+            (node.rect().center(), node.accesskit_node().is_disabled())
+        };
+        let ((next, next_off), (previous, previous_off)) = (button(&h, "Next Page"), button(&h, "Previous Page"));
+        assert_eq!(next.x < previous.x, next_on_left, "{binding}");
+        assert!(previous_off && !next_off, "{binding}: there is no page before the first");
+        for page in [1, 2] {
+            click_in(&mut h, next);
+            h.run_steps(3);
+            assert_eq!(crate::canvas::current_page(&h.state().app), Some(page), "{binding}");
+        }
+        assert!(button(&h, "Next Page").1, "{binding}: there is no page after the last");
+        click_in(&mut h, previous);
+        h.run_steps(3);
+        assert_eq!(crate::canvas::current_page(&h.state().app), Some(1), "{binding}");
+    }
 }
 
 /// As in InDesign, double-clicking the preflight count (or its light) shows the panel.
@@ -318,8 +388,8 @@ fn status_bar_zoom_field_edits_by_typing_and_picks_from_presets() {
     let (spin_rect, value, _) = status_zoom_nodes(&h, "Zoom");
     assert_eq!(value, "100%");
     assert!(bar.min.x <= spin_rect.min.x && spin_rect.max.x <= bar.max.x && spin_rect.width() > 40.0, "{spin_rect:?} inside {bar:?}");
-    let first_spread = h.get_by_label("First Spread").rect();
-    assert!(spin_rect.max.x <= first_spread.min.x + 1.0, "zoom field {spin_rect:?} must not overlap {first_spread:?}");
+    let first_page = h.get_by_label("First Spread").rect();
+    assert!(spin_rect.max.x <= first_page.min.x + 1.0, "zoom field {spin_rect:?} must not overlap {first_page:?}");
 
     let type_zoom = |h: &mut egui_kittest::Harness<'static, test_window::Window>, text: &str, commit: Key| {
         let canvas = h.state().app.canvas_rect.expect("canvas rect");

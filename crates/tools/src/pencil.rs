@@ -100,7 +100,7 @@ impl Tool for PathDragTool {
                 let id = cx.selection.items.first().copied().or_else(|| cx.hit(ev.pos).map(|h| h.1));
                 let Some(id) = id else { return vec![] };
                 let Some(loc) = cx.doc.find(id) else { return vec![] };
-                let xf = cx.layout.xf(loc.spread);
+                let Some(xf) = cx.layout.slot(loc.spread).map(|s| s.xf) else { return vec![] };
                 self.drag = Some((id.0, xf, vec![xf.inverse() * ev.pos]));
                 vec![]
             }

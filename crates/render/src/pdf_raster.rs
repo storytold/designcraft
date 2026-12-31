@@ -282,7 +282,7 @@ fn recorded_crop(media: Rect, to_page: Affine, (w, h): (f64, f64), b: [f64; 4], 
     let r = to_page.transform_rect_bbox(user);
     let [l, t, right, bottom] = measured;
     let holds = r.x0 <= l * w + SLACK && r.y0 <= t * h + SLACK && r.x1 >= right * w - SLACK && r.y1 >= bottom * h - SLACK;
-    (on_page && holds && r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then(|| [r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h])
+    (on_page && holds && r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then_some([r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h])
 }
 
 /// `frac`, a box as fractions of PDF page `page` as rendered ([`pdf_crop_box`]), in the page's
