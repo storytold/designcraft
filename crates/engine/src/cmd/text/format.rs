@@ -793,6 +793,31 @@ pub(crate) fn drop_typing_char_style(s: &mut Session, name: &str) {
     }
 }
 
+/// A condition renamed (or with `None`, deleted) while it waits at the caret: the next typing takes
+/// it as text that already had it does.
+pub(crate) fn rename_typing_condition(s: &mut Session, from: &str, to: Option<&str>) {
+    let Some(st) = s.active() else { return };
+    let Some(mut pending) = s.typing_format.clone().filter(|p| p.doc == st.uid) else { return };
+    let Some(list) = pending.attrs.conditions.as_mut().filter(|v| v.iter().any(|x| x == from)) else { return };
+    match to {
+        Some(to) => list.iter_mut().filter(|x| *x == from).for_each(|x| *x = to.to_string()),
+        None => list.retain(|x| x != from),
+    }
+    if list.is_empty() {
+        let inherits = st.doc.text_story(pending.at.story, pending.at.cell).is_some_and(|story| {
+            let at = pending.at.range().start;
+            let style = pending.style.as_deref().unwrap_or(&story.insert_format_at(at).style);
+            story.paras.get(story.para_at(at)).is_some_and(|p| crate::cmd::conditions::inherits_condition(&st.doc.styles, p, style, from))
+        });
+        // Without a condition to keep off, typing takes none, not the one of the text before the caret.
+        if !inherits {
+            pending.attrs.conditions = None;
+            pending.cleared.push("conditions".to_string());
+        }
+    }
+    s.typing_format = Some(pending);
+}
+
 /// A swatch promoted to a named color keeps any not-yet-inserted text pointing at it.
 pub(crate) fn rename_typing_swatch(s: &mut Session, from: &str, to: &str) {
     let Some(uid) = s.active().map(|st| st.uid) else { return };

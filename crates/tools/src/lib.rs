@@ -313,10 +313,11 @@ impl ToolContext<'_> {
             .map(|s| (page, s.item.id))
     }
 
-    /// Spread-space → canvas transform of the spread holding item `id`.
+    /// Spread-space → canvas transform of the spread holding item `id`; `None` when the canvas
+    /// doesn't lay that spread out (a hidden one).
     pub fn item_canvas_xf(&self, id: ItemId) -> Option<Affine> {
         let loc = self.doc.find(id)?;
-        Some(self.layout.xf(loc.spread) * self.doc.parent_xf(&loc))
+        Some(self.layout.slot(loc.spread)?.xf * self.doc.parent_xf(&loc))
     }
 
     pub fn item(&self, id: ItemId) -> Option<&Item> {
@@ -369,8 +370,7 @@ impl ToolContext<'_> {
             if let Some(sp) = self.doc.spread(r) {
                 let mut here = std::collections::HashMap::new();
                 walk(&sp.items, &mut want, &mut here);
-                if !here.is_empty() {
-                    let canvas = self.layout.xf(r);
+                if let Some(canvas) = self.layout.slot(r).map(|s| s.xf).filter(|_| !here.is_empty()) {
                     found.extend(here.into_iter().map(|(id, (it, xf))| (id, (it, canvas * xf))));
                 }
             }

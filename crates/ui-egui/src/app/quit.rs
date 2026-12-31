@@ -210,7 +210,7 @@ impl DesignApp {
             return Ok(Value::Null);
         }
         if let Err(e) = self.run("book.save", json!({})) {
-            let e = if e.contains("changed on disk") {
+            let e = if e.contains(designcraft_engine::cmd::book::CHANGED_ON_DISK) {
                 crate::i18n::tr(
                     &self.ui.language,
                     "The book file changed on disk since it was opened. Quit is cancelled: use Save Book in the Book panel to replace it.",

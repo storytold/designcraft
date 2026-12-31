@@ -200,7 +200,7 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.exportBatch", "Export Layouts and Versions…", ["File"], None,
-            "{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: \"{document} - {layout}\" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`; also `preset.*` with kind `exportJob`), dir?: folder to write into, dryRun?: bool (list the files only), date?: \"YYYY-MM-DD\" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}",
+            "{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: \"{document} - {layout}\" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`; also `preset.*` with kind `exportJob`), dir?: folder to write into, dryRun?: bool (list the files only), date?: \"YYYY-MM-DD\" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings, skippedHidden? (how many pages on hidden spreads were left out)}",
             has_doc, export_batch),
         cmd!(query "file.exportPresets", "Export Presets", [], None,
             "{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]} (also `preset.*` with kind `exportJob`)", super::always, |s, _| {
@@ -272,6 +272,28 @@ pub(crate) fn layout_pages(cmd: &str, d: &designcraft_doc::Document, names: &[St
     Ok(layouts.into_iter().filter(|l| names.contains(&l.name)).map(|l| (l.name, (l.start..l.end).collect())).collect())
 }
 
+/// The pages of `layouts` that are not on hidden spreads, without the layouts that leaves empty, and
+/// how many pages were left out. Refused when that leaves no page of any layout.
+pub(super) fn shown_layouts(
+    cmd: &str,
+    d: &designcraft_doc::Document,
+    layouts: Vec<(String, Vec<usize>)>,
+) -> Result<(Vec<(String, Vec<usize>)>, usize)> {
+    let mut skipped = 0;
+    let mut shown = Vec::with_capacity(layouts.len());
+    for (name, pages) in layouts {
+        let (kept, left_out) = d.visible_pages(Some(&pages));
+        skipped += left_out;
+        if left_out == 0 || !kept.is_empty() {
+            shown.push((name, kept));
+        }
+    }
+    if skipped > 0 && shown.iter().all(|(_, pages)| pages.is_empty()) {
+        return Err(bad(cmd, super::export::ONLY_HIDDEN));
+    }
+    Ok((shown, skipped))
+}
+
 /// `s` as a file or folder name: no path separators, reserved or control characters, no leading
 /// dots, no Windows device name (`CON`, `NUL`… get a leading `_`), at most [`MAX_NAME`]
 /// characters; "Untitled" when nothing is left.
@@ -326,10 +348,10 @@ struct Planned {
 }
 
 /// The files `job` writes, in order: for each version, a PDF per layout (or one for all), or an
-/// image per page.
-fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<Vec<Planned>> {
+/// image per page; and how many pages on hidden spreads they leave out.
+fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<(Vec<Planned>, usize)> {
     let d = &s.doc()?.doc;
-    let groups = layout_pages(ID, d, &job.layouts)?;
+    let (groups, skipped) = shown_layouts(ID, d, layout_pages(ID, d, &job.layouts)?)?;
     if groups.iter().all(|(_, p)| p.is_empty()) {
         return Err(bad(ID, "the chosen layouts have no pages"));
     }
@@ -378,7 +400,7 @@ fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<Vec<Planned>> {
             return Err(bad(ID, format!("the export would write more than {MAX_FILES} files")));
         }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 /// The `file.exportPdf` parameters of a PDF version for `pages` (absolute, 0-based).
@@ -400,7 +422,7 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
     let d = &s.doc()?.doc;
     match v.format {
         ExportFormat::Pdf => {
-            let mut r = super::export::pdf_report(d, &s.cache, &pdf_params(v, &f.pages, &d.title))?;
+            let mut r = super::export::pdf_report(s, d, &s.cache, &pdf_params(v, &f.pages, &d.title))?;
             // Text the pages have no room for is not in the file: report it as `file.exportPdf` does (#3939).
             let warn_pages = if v.spreads { super::export::with_their_spreads(d, &f.pages) } else { f.pages.clone() };
             r.warnings.extend(super::preflight::overset_warnings(s, Some(&warn_pages)));
@@ -454,7 +476,7 @@ fn export_batch(s: &mut Session, p: &Value) -> Result<Value> {
         None => today(),
     };
     let dir = str_param(p, "dir").map(str::to_string);
-    let planned = plan(s, &job, &date)?;
+    let (planned, skipped) = plan(s, &job, &date)?;
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let mut files = Vec::with_capacity(planned.len());
     let mut warnings: Vec<String> = Vec::new();
@@ -489,7 +511,7 @@ fn export_batch(s: &mut Session, p: &Value) -> Result<Value> {
         }
         files.push(entry);
     }
-    Ok(json!({"files": files, "warnings": warnings}))
+    Ok(super::export::with_skipped(json!({"files": files, "warnings": warnings}), skipped))
 }
 
 #[cfg(test)]

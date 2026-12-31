@@ -254,7 +254,7 @@ pub(crate) fn annotations(
             HyperlinkSource::Item { .. } => None,
         };
         for r in source_rects(doc, cache, &h.source, sh.spread) {
-            let r = r.intersect(sh.bleed);
+            let r = r.intersect(sh.shown());
             if r.width() <= 0.0 || r.height() <= 0.0 {
                 continue;
             }
@@ -294,7 +294,7 @@ pub(crate) fn annotations(
         let Some(b) = it.button.as_ref().filter(|_| !buttons_as_fields && it.form_field.is_none()) else { continue };
         let reported = reported.get_or_insert_with(|| crate::forms::actions::reported(doc));
         let Some((action, page)) = crate::forms::actions::link_action(doc, sheets, idx, it.id, b, reported) else { continue };
-        let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.bleed);
+        let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.shown());
         let rect = krilla::geom::Rect::from_ltrb(
             (r.x0 - sh.media.x0) as f32,
             (r.y0 - sh.media.y0) as f32,
@@ -317,7 +317,7 @@ pub(crate) fn annotations(
                 let Some(i) = index.page_index(x.target).and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
                 let src = HyperlinkSource::Text { story: st.id, start: pos, end: pos + designcraft_doc::XREF_MARK.len_utf8() };
                 for r in source_rects(doc, cache, &src, sh.spread) {
-                    let r = r.intersect(sh.bleed);
+                    let r = r.intersect(sh.shown());
                     let rect = krilla::geom::Rect::from_ltrb(
                         (r.x0 - sh.media.x0) as f32,
                         (r.y0 - sh.media.y0) as f32,

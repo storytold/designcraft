@@ -22,6 +22,7 @@ pub mod datamerge;
 mod edit;
 pub mod endnotes;
 pub mod file_info;
+pub mod flattener_settings;
 pub mod flex;
 pub mod framegrid;
 pub mod generated;
@@ -35,9 +36,14 @@ pub mod notes;
 pub mod numbering;
 pub mod otf;
 pub mod output;
+mod owners;
 pub mod page;
+pub mod page_label;
+mod page_moves;
 pub mod page_range;
+pub mod preflight;
 pub mod presets;
+mod printed_parents;
 pub mod ruby;
 pub mod selection;
 mod slice;
@@ -49,6 +55,7 @@ mod swatch_refs;
 pub mod table;
 pub mod time;
 pub mod vars;
+mod visibility;
 pub mod xref;
 
 use std::collections::BTreeMap;
@@ -56,7 +63,7 @@ use std::sync::Arc;
 
 pub use anchored::{AnchorPosition, AnchoredObject, OBJECT_MARK};
 pub use asset_data::{AssetData, LinkedSource, SourceKey, Unavailable, WeakAssetData};
-pub use assets::{AssetIndex, find_same_asset, insert_asset, remap_story_assets, story_asset_refs};
+pub use assets::{AssetIndex, PLACEHOLDER_WEIGHT, crossbar, find_same_asset, insert_asset, remap_story_assets, story_asset_refs};
 pub use attrs::*;
 pub use datamerge::{
     DataField, DataFieldKind, DataMerge, DataSource, Delimiter, DelimiterOrigin, Fingerprint, MergeOptions, Placeholder, PlaceholderAnchor,
@@ -67,6 +74,7 @@ pub use designcraft_geom as geom;
 pub use edit::{Gap, ItemLoc, ItemPath, SpreadRef, hit_descendant, item_hit as edit_hit, item_pick as edit_pick};
 pub use endnotes::{ENDNOTE_REF, EditorialNote, EndnoteOptions, NOTE_MARK};
 pub use file_info::FileInfo;
+pub use flattener_settings::FlattenerSettings;
 pub use flex::{FlexAlign, FlexDirection, FlexJustify, FlexLayout, FlexSize};
 pub use framegrid::FrameGrid;
 pub use ids::*;
@@ -81,7 +89,9 @@ pub use notes::{
     NoteMark,
 };
 pub use output::{DocOutput, OutputKind, OutputParams, PdfExportOutput, PrintOutput};
+pub use owners::PageOwners;
 pub use page::*;
+pub use page_label::{LabelSource, PageLabel};
 pub use selection::*;
 pub use stories::StoryMap;
 pub use story::*;
@@ -203,7 +213,24 @@ impl Default for BaselineGrid {
     }
 }
 
+/// The most baseline grid lines drawn on a page: one per point of the tallest page (216 in).
+pub const MAX_BASELINES: usize = 216 * 72;
+
+/// Baseline grid lines inside a page, measured from its top: `start + n * increment` for n >= 0 (the bottom
+/// edge is not a line), `start` from [`BaselineGrid::origin`]. Lines above the page are skipped without
+/// walking them, however far up the start is.
+pub fn baseline_grid_lines(start: f64, increment: f64, height: f64) -> impl Iterator<Item = f64> {
+    let step = increment.max(1.0);
+    let first = if start < 0.0 { start.rem_euclid(step) } else { start };
+    (0..MAX_BASELINES).map(move |n| first + n as f64 * step).take_while(move |y| *y < height)
+}
+
 impl BaselineGrid {
+    /// The grid's lines on `page`, measured down from the page top.
+    pub fn lines(&self, page: &page::Page) -> impl Iterator<Item = f64> + use<> {
+        baseline_grid_lines(self.origin(page), self.increment, page.height)
+    }
+
     /// The first grid line on `page`, measured down from the page top: `start` from the top of
     /// the page or from its top margin. The other lines follow every `increment` below it.
     pub fn origin(&self, page: &page::Page) -> f64 {
@@ -784,6 +811,10 @@ pub struct DocSettings {
     /// be dragged. On in new documents, as in InDesign.
     #[serde(skip_serializing_if = "is_true")]
     pub column_guides_locked: bool,
+    /// Pages panel › Allow Document Pages to Shuffle: whether the spreads this document gets from
+    /// now on shuffle. Each spread's own flag decides how it behaves.
+    #[serde(skip_serializing_if = "is_true")]
+    pub shuffle_pages: bool,
     /// The fill and stroke new shapes are drawn with: what the Tools panel's proxy shows and sets
     /// with nothing selected (InDesign's document defaults).
     pub new_object: NewObjectColors,
@@ -975,6 +1006,7 @@ impl Default for DocSettings {
             zero_point: [0.0, 0.0],
             zero_point_locked: false,
             column_guides_locked: true,
+            shuffle_pages: true,
             new_object: NewObjectColors::default(),
             epub_split: EpubSplit::Off,
             output: DocOutput::default(),
@@ -1038,6 +1070,21 @@ pub const LAYER_COLORS: &[(&str, [u8; 3])] = &[
     ("Gold", [255, 153, 0]),
 ];
 
+/// What an output's working copy of a document makes of an asset. [`AssetRole::File`] in every
+/// document that isn't such a copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AssetRole {
+    /// A placed file, drawn as it is.
+    #[default]
+    File,
+    /// A placed file whose graphics are drawn as crossed frames
+    /// ([`Document::with_placeholder_graphics`]).
+    Placeholder,
+    /// A picture the output itself made of the page's objects (flattened transparency, soft
+    /// effects), at the resolution chosen for that.
+    Rendered,
+}
+
 /// An embedded file (placed image / PDF). Bytes are stored next to the JSON in the native format.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1075,6 +1122,9 @@ pub struct Asset {
     pub proxy: Option<Proxy>,
     #[serde(skip)]
     pub data: AssetData,
+    /// Set only in an output's working copy of the document.
+    #[serde(skip)]
+    pub role: AssetRole,
     /// Pixel size for raster images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixels: Option<(u32, u32)>,
@@ -1415,6 +1465,10 @@ pub struct Document {
     /// Named presets kept with the document, by preset kind (kinds that travel).
     #[serde(default, skip_serializing_if = "presets::DocPresets::is_empty")]
     pub presets: presets::DocPresets,
+    /// The preflight switch and profile chosen for the document, as last saved. An open document's
+    /// live choice is the session's (`designcraft_engine::cmd::preflight::DocPreflight`).
+    #[serde(default, skip_serializing_if = "preflight::PreflightState::is_empty", deserialize_with = "preflight::readable")]
+    pub preflight_state: preflight::PreflightState,
     /// Ink Manager: spot inks printed as process, and spot inks aliased to others.
     #[serde(default, skip_serializing_if = "InkManager::is_default")]
     pub inks: InkManager,
@@ -1437,6 +1491,10 @@ pub struct Document {
     /// threshold, at most one for each. Not saved.
     #[serde(skip)]
     pub alpha_outlines: Vec<Arc<AlphaOutline>>,
+    /// How many of the last `spreads` are parent spreads laid out to print ([`Self::with_parent_pages`]). Not saved, so no
+    /// file can have any.
+    #[serde(skip)]
+    pub laid_parents: usize,
     /// Hyperlinks (Window → Interactive → Hyperlinks).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hyperlinks: Vec<Hyperlink>,
@@ -1928,13 +1986,17 @@ impl Document {
         nums
     }
 
-    /// The displayed page name ("1", "iv", "A-3"…) for an absolute page index, per sections.
     /// The chapter number in its style (`3`, `III`, `c`, `03`).
     pub fn chapter_label(&self) -> String {
         self.settings.chapter_style.format(self.settings.chapter_number.max(1))
     }
 
+    /// The displayed page name ("1", "iv", "A-3"…) for an absolute page index, per sections. A parent page laid out for
+    /// print ([`Self::with_parent_pages`]) has its parent's name ("A-Parent").
     pub fn page_name(&self, abs: usize) -> String {
+        if let Some(parent) = self.laid_parent(abs) {
+            return parent.label();
+        }
         let Some(sec) = self.section_of(abs) else { return (abs + 1).to_string() };
         let num = sec.style.format(self.page_number(abs));
         if sec.include_prefix { format!("{}{}", sec.prefix, num) } else { num }

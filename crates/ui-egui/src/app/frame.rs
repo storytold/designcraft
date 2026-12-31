@@ -1,6 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::json;
-use super::{DesignApp, canvas, chrome, new_document, now_ms, theme, updates_ui};
+use super::{DesignApp, canvas, chrome, json, new_document, now_ms, theme, updates_ui};
 
 impl DesignApp {
     /// Install the UI fonts on the first frame, and again when the language or the system fonts change.
@@ -28,6 +26,7 @@ impl DesignApp {
         // A linked image loaded in the background (to draw it): text wraps around its outline.
         self.session.refresh_outlines_after_image_loads();
         self.drain_control(ctx);
+        canvas::hidden::settle_pass(self);
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_copy();
@@ -53,12 +52,15 @@ impl DesignApp {
             self.show_queued_open_dialog();
             self.poll_link_checks(ctx);
             self.poll_link_open(ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::book_preflight::poll(self);
         }
         if self.host_order_pending() {
             ctx.request_repaint();
         }
         let live: Vec<crate::list_select::DocKey> = self.session.documents().iter().map(|st| (st.uid, st.identity_epoch)).collect();
         self.ui.lists.retain_docs(&live);
+        self.layers_view.retain_docs(&live);
         self.collect_screenshots(ctx);
         // Ending a stale preview is state cleanup after a control/menu action, not a frame effect:
         // it stays here so a hidden tick still closes a preview whose dialog has gone.
@@ -218,8 +220,15 @@ impl DesignApp {
         // tabs and shows the document itself.
         if !presenting && self.home_visible() {
             chrome::start_screen(self, ui);
+            // Only the second window, if there is one, shows the document then.
+            if self.second_window && self.focus_pane == 0 {
+                self.focus_pane = 1;
+                self.home_took_focus = true;
+                self.switch_pane(1);
+            }
             return;
         }
+        let from_home = !presenting && std::mem::take(&mut self.home_took_focus);
         let split_layout = (self.split && !presenting).then(|| split_panes(ui.available_rect_before_wrap())).flatten();
         if let Some((first, divider, second)) = split_layout {
             // Two panes with a divider; each has its own view (zoom, scroll) and render cache.
@@ -234,26 +243,48 @@ impl DesignApp {
             }
             for (k, half) in [first, second].into_iter().enumerate() {
                 self.switch_pane(k as u8);
-                // A new pane starts at the other pane's view.
-                if k == 1 && self.view().is_none() {
-                    self.switch_pane(0);
-                    let v = self.view().copied();
-                    self.switch_pane(1);
-                    if let (Some(mut v), Some(m)) = (v, self.view_mut()) {
-                        v.fitted = false;
-                        *m = v;
-                    }
-                }
+                self.start_second_view();
                 ui.scope_builder(egui::UiBuilder::new().max_rect(half), |ui| canvas::show(self, ui));
             }
             self.switch_pane(self.focus_pane);
         } else {
-            self.switch_pane(0);
+            // Presentation shows the pane the commands act on, though that is otherwise the split's second one or in a
+            // window of its own.
+            self.switch_pane(if presenting { self.focus_pane } else { 0 });
+            self.start_second_view();
             // With a second window, the main one takes the focus back when clicked.
-            if !self.second_window || (ui.input(|i| i.pointer.any_pressed()) && ui.ui_contains_pointer()) {
+            let clicked = || ui.input(|i| i.pointer.any_pressed()) && ui.ui_contains_pointer();
+            if !presenting && (from_home || !self.second_window || clicked()) {
                 self.focus_pane = 0;
             }
             canvas::show(self, ui);
+            // The panels drawn after it act on the pane the commands do.
+            self.switch_pane(self.focus_pane);
+        }
+    }
+
+    /// What New Window's own window shows: the second pane.
+    pub(crate) fn second_window_area(&mut self, ui: &mut egui::Ui) {
+        self.switch_pane(1);
+        self.start_second_view();
+        if ui.input(|i| i.pointer.any_pressed()) {
+            self.focus_pane = 1;
+        }
+        canvas::show(self, ui);
+    }
+
+    /// The New Window's close button: as Window › New Window turned off.
+    pub(crate) fn close_second_window(&mut self) {
+        let _ = self.run("window.newWindow", json!({"on": false}));
+    }
+
+    /// The second pane, when it is the current one and hasn't shown the document, starts at the first one's view.
+    pub(super) fn start_second_view(&mut self) {
+        if self.pane == 1
+            && self.view().is_none()
+            && let Some((key, v)) = self.view_key().zip(canvas::hidden::second_pane_view(self))
+        {
+            self.views.insert(key, v);
         }
     }
 }

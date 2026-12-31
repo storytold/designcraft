@@ -1867,7 +1867,9 @@ fn png_phys_exif_fallback_orientation_swap_and_shared_chunk_limit() {
     let phys_wins = png_with_chunks(4, 4, &[png_chunk(b"pHYs", &phys_data(5906, 5906, 1)), png_chunk(b"eXIf", &exif_300)]);
     assert_eq!(raster_resolution(&phys_wins), Some((5906.0 * 0.0254, 5906.0 * 0.0254)));
 
-    // Orientation 6 swaps pHYs axes.
+    // Orientation 6 swaps the axes, whether the density is in eXIf or in pHYs.
+    let turned_exif = png_with_chunks(4, 4, &[png_chunk(b"eXIf", &tiff_bytes_with_orientation((300, 1), (150, 1), 2, 6))]);
+    assert_eq!(raster_resolution(&turned_exif), Some((150.0, 300.0)));
     let rotated = png_with_chunks(
         4,
         4,

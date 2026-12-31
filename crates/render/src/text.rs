@@ -470,7 +470,9 @@ impl Renderer {
             }
             if greek_px > 0.0 && l.ascent * scale < greek_px {
                 if let Some(a) = l.glyphs.first() {
-                    let r = kurbo::Rect::new(a.x, l.baseline - l.ascent * 0.5, l.end_x, l.baseline);
+                    // Glyphs are in reading order, not necessarily left to right.
+                    let x0 = l.glyphs.iter().map(|g| g.x).fold(a.x, f64::min);
+                    let r = kurbo::Rect::new(x0, l.baseline - l.ascent * 0.5, l.end_x, l.baseline);
                     if r.width() > 0.0 {
                         greek.extend(r.path_elements(0.1));
                     }
@@ -611,6 +613,12 @@ impl Renderer {
         c: &designcraft_compose::PlacedCell,
         g: &designcraft_doc::Graphic,
     ) {
+        if f.doc.is_placeholder(g) {
+            let origin = Affine::translate((c.clip.x0, c.clip.y0));
+            let clip = g.clip_region().map(|(region, even_odd)| (origin * region, even_odd));
+            crate::draw::draw_crossed_frame(ctx, f, xf, &c.clip.to_path(0.1), clip);
+            return;
+        }
         let crop = c.clip_contents && g.auto_fit == designcraft_doc::Fitting::FillProportionally;
         if crop {
             ctx.set_transform(f.view * xf);

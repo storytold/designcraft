@@ -815,7 +815,7 @@ fn move_pages_reorders_contiguous_and_disjoint_pages_with_items_and_sections() {
 }
 
 #[test]
-fn move_pages_validates_bounds_and_fixed_spreads_before_mutation() {
+fn move_pages_validates_bounds_and_moves_pages_out_of_fixed_spreads() {
     let mut d = Document::new(&NewDocument { pages: 4, facing_pages: true, ..Default::default() });
     let before = d.spreads.clone();
     assert!(matches!(d.move_pages(&[0, 9], 1), Err(DocError::NoPage(9))));
@@ -827,8 +827,13 @@ fn move_pages_validates_bounds_and_fixed_spreads_before_mutation() {
     assert!(d.move_pages(&[0, 1], 0).is_ok());
     assert!(d.move_pages(&[0, 1], 2).is_ok());
     assert_eq!(d.spreads, fixed);
-    assert!(matches!(d.move_pages(&[0, 1], 4), Err(DocError::Invalid(_))));
+    assert!(matches!(d.move_pages(&[0], 2), Err(DocError::Invalid(_))));
     assert_eq!(d.spreads, fixed);
+    let ids = |d: &Document| (0..4).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>();
+    let was = ids(&d);
+    d.move_pages(&[0, 1], 4).unwrap();
+    assert_eq!(ids(&d), [was[2], was[3], was[0], was[1]]);
+    assert_eq!(d.spreads.iter().find(|sp| sp.id == fixed[1].id).map(|sp| (sp.pages.len(), sp.allow_shuffle)), Some((2, false)));
 }
 
 #[test]
@@ -905,6 +910,28 @@ fn guide_offsets(d: &Document) -> std::collections::BTreeMap<PageId, Vec<(bool, 
             (p.id, p.guides.iter().map(of).collect())
         })
         .collect()
+}
+
+#[test]
+fn inserting_before_a_page_keeps_its_pasteboard_spread_guide() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let page = &mut Arc::make_mut(&mut d.spreads[0]).pages[0];
+    let owner = page.id;
+    let offset = -30.0;
+    page.guides.push(Guide {
+        orientation: Orientation::Vertical,
+        position: page.x + offset,
+        spread: true,
+        locked: false,
+        layer: None,
+        liquid: false,
+    });
+
+    // The temporary layout puts the guide over the new first page. The two pages
+    // then end up in different spreads.
+    d.insert_pages(None, 1, None).unwrap();
+    let guides: Vec<_> = d.spreads.iter().flat_map(|sp| &sp.pages).flat_map(|p| p.guides.iter().map(|g| (p.id, g.position - p.x))).collect();
+    assert_eq!(guides, [(owner, offset)]);
 }
 
 #[test]
