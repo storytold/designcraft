@@ -956,8 +956,10 @@ impl Tool for TypeTool {
         // In a vertical frame the lines run along the other axis: Alt+Up/Down kern and track, and
         // Alt+Left/Right step the leading (the next line lies to the left, so Left widens it). The
         // direction is that of the composed frame holding the caret, as for the plain arrows: type on
-        // a path, table cells and footnotes are set horizontally even in a vertical story.
-        let vertical = cx.selection.text.filter(|t| t.cell.is_none()).is_some_and(|t| {
+        // a path, table cells and footnotes are set horizontally even in a vertical story. Looked up only for the keys
+        // that need it.
+        let turns = mods.alt && !mods.shift && matches!(key, ToolKey::Left | ToolKey::Right | ToolKey::Up | ToolKey::Down);
+        let vertical = cx.selection.text.filter(|t| turns && t.cell.is_none()).is_some_and(|t| {
             let cs = cx.cache.get(cx.doc, t.story, None);
             compose::caret(&cs, t.focus).and_then(|(fi, ..)| cs.frames.get(fi)).is_some_and(|f| f.vertical)
         });
