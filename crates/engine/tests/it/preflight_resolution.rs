@@ -95,7 +95,7 @@ fn warning_on_page(s: &mut Session, id: ItemId, params: Value, ppi: u32, thresho
     assert_eq!(
         resolutions(s, params),
         vec![json!({
-            "severity": "warning", "kind": "lowResolution", "item": id.0, "page": page,
+            "severity": "warning", "category": "images", "rule": "lowResolution", "kind": "lowResolution", "item": id.0, "page": page,
             "message": format!("photo.png: effective {ppi} ppi (< {threshold})")
         })]
     );

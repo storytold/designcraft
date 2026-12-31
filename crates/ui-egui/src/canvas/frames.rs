@@ -590,7 +590,12 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         painter.rect_stroke(r, 0.0, Stroke::new(1.0, color), StrokeKind::Middle);
         painter.rect_filled(Rect::from_center_size(r.center(), vec2(3.5, 3.5)), 0.0, color);
         if !pl.turned {
+            // In a nested table, only the handles on the object's visible part (they can be grabbed).
+            let shown = xf.rect(pl.hit_rect).expand(1e-3);
             for h in designcraft_tools::select::handles(DRect::new(r.min.x as f64, r.min.y as f64, r.max.x as f64, r.max.y as f64)) {
+                if !shown.contains(pos2(h.x as f32, h.y as f32)) {
+                    continue;
+                }
                 let hr = Rect::from_center_size(pos2(h.x as f32, h.y as f32), vec2(6.5, 6.5));
                 painter.rect_filled(hr, 0.0, super::marks::HANDLE_FILL);
                 painter.rect_stroke(hr, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
@@ -1053,7 +1058,7 @@ fn for_each_placed_wrapping_anchored(
             let fxf = doc.parent_xf(&loc) * doc.text_xf(frame);
             for o in &ft.objects {
                 if item_has_visible_wrap(doc, &o.object.item, 0) {
-                    let owner = WrapOwner::Anchored(designcraft_doc::AnchoredSel { story: *sid, index: o.index });
+                    let owner = WrapOwner::Anchored(designcraft_doc::AnchoredSel { story: *sid, index: o.index, cell: None });
                     f(owner, &o.object.item, fxf * Affine::translate(o.origin.to_vec2()));
                 }
             }

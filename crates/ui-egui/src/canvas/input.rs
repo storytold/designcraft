@@ -1,6 +1,7 @@
 use super::caret;
 use super::column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_drag};
 use super::guides::guide_drag;
+use super::hidden;
 use super::ime::{finish_pending_ime_delete, ime_event, japanese_input_source, typed_text};
 use super::marks::{MEASURE_BG, MEASURE_TEXT};
 use super::rulers::zero_point_drag;
@@ -392,6 +393,23 @@ fn restart_caret_blink(ctx: &egui::Context, e: &egui::Event) {
     }
 }
 
+/// A new primary press over the canvas targets the page it is on and selects it in the Pages panel,
+/// before the tool sees it, so an object is still where it is pressed. The Hand and Zoom tools only
+/// move the view.
+fn target_press(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect: Rect, xf: &Xf) {
+    let tool = app.session.tool_id();
+    if !ui.input(|i| i.pointer.primary_pressed()) || !resp.hovered() || matches!(tool, "hand" | "zoom") {
+        return;
+    }
+    let at = ui.input(|i| i.pointer.press_origin()).or_else(|| recent_primary_press(ui));
+    let Some(at) = at.filter(|p| if xf.rot == 0 { rect.contains(*p) } else { resp.rect.contains(*p) }) else { return };
+    let p = xf.to_canvas(at);
+    let picked = if matches!(tool, "selection" | "directSelection" | "freeTransform") { pick_at(app, p, xf.zoom).map(|(id, _)| id) } else { None };
+    if super::view::target_pressed_page(app, p, picked) {
+        crate::panels::pages::select_current(app);
+    }
+}
+
 /// Give an open menu priority, then handle wheel/zoom/pan, spring Zoom, guide drags and primary pointer routing.
 pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) {
     // A selection change made by a menu command or a forwarded key is announced here, ahead of
@@ -423,6 +441,9 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     }
     if ruler_drags(app, ui, resp, rect, &xf, space, menu_open) {
         return;
+    }
+    if !space && !menu_open {
+        target_press(app, ui, resp, rect, &xf);
     }
     if super::table_cursor::handle(app, ui, resp, rect, &xf) {
         return;
@@ -527,7 +548,9 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         let up = e.kind == PointerKind::Up;
         let size_before = if up { selected_table_size(&app.session) } else { None };
         app.session.committed_table_gesture = None;
-        let result = app.session.pointer(&e, vi);
+        // A press starts to act on the selection; the rest of the gesture goes on with it.
+        let result =
+            if e.kind == PointerKind::Down { hidden::action(app, "", |app| app.session.pointer(&e, vi)) } else { app.session.pointer(&e, vi) };
         let committed = app.session.committed_table_gesture.take().filter(|_| up);
         let gesture = committed.or_else(|| if up { duplicated_tracks(size_before, selected_table_size(&app.session)) } else { None });
         if let Err(err) = result {
@@ -758,7 +781,7 @@ fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: TableSelect
 
 /// A key for the active tool (caret movement, nudging, Backspace); Escape it leaves alone
 /// deselects.
-fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi: designcraft_engine::ViewInfo) {
+pub(super) fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi: designcraft_engine::ViewInfo) {
     let k = match key {
         egui::Key::ArrowLeft => ToolKey::Left,
         egui::Key::ArrowRight => ToolKey::Right,
@@ -776,13 +799,15 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
         _ => return,
     };
     let m = Mods { shift: modifiers.shift, alt: modifiers.alt, cmd: modifiers.command, ctrl: modifiers.ctrl, space: false };
-    // An Escape the tool did not take deselects, as everywhere else, only with no gesture in progress.
-    let busy = app.session.tool_busy();
-    let handled = app.session.tool_key(k, m, vi).unwrap_or(false);
-    if !handled && k == ToolKey::Escape && !busy {
-        let _ = app.run("edit.deselectAll", json!({}));
-    }
-    app.after_engine();
+    hidden::action(app, "", |app| {
+        // An Escape the tool did not take deselects, as everywhere else, only with no gesture in progress.
+        let busy = app.session.tool_busy();
+        let handled = app.session.tool_key(k, m, vi).unwrap_or(false);
+        if !handled && k == ToolKey::Escape && !busy {
+            let _ = app.run("edit.deselectAll", json!({}));
+        }
+        app.after_engine();
+    });
 }
 
 /// The keys a floating panel's own OS window left over once the shortcuts took theirs: the
@@ -835,7 +860,7 @@ pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modi
 /// A dialog or Quick Apply has the keyboard. The canvas keeps egui's focus behind a modal, and it
 /// runs before the modal draws, so it must not also act on the Esc or Return that closes it.
 pub(super) fn modal_open(app: &DesignApp) -> bool {
-    app.ui.dialog.is_some() || app.ui.palette.is_some()
+    app.ui.dialog.is_some() || app.ui.palette.is_some() || app.hidden_spreads.alert_open()
 }
 
 /// Does the current pane take the keyboard? Both panes (split, or the second window) see the same

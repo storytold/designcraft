@@ -230,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             ["File"],
             None,
-            "{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link and PDF export warnings, and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
+            "{dir: folder to create, preflight?: off (default)|warn|block (check the document first with its preflight profile: warn adds a warning that counts the errors and warnings, block writes nothing when there are errors), idml?: true, pdf?: false|true|{…options of file.exportPdf, pageNumbering?, preset? and useDocumentSettings? included (the document's sections and stored PDF export settings)}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link, IDML and PDF export warnings (the IDML copy's include settings it can't hold, such as those of inks without a swatch), and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
             has_doc,
             package
         ),
@@ -260,7 +260,7 @@ fn portable_names_equal(a: &str, b: &str) -> bool {
 }
 
 /// A portable single path component made from document metadata.
-fn safe_component(name: &str, fallback: &str) -> String {
+pub(super) fn safe_component(name: &str, fallback: &str) -> String {
     let leaf = name.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("");
     let mut safe = String::new();
     for ch in leaf.trim().chars() {
@@ -344,6 +344,10 @@ fn write_links(
             continue;
         }
         let Some(a) = d.assets.get(&id) else { continue };
+        // A document profile's ICC bytes stay embedded in the packaged document.
+        if a.is_icc_profile() {
+            continue;
+        }
         // A missing link has no bytes: an empty file under its name would read as present, so it
         // keeps its old (missing) path instead.
         // Bytes that can't be had are left like a missing link.
@@ -489,20 +493,35 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some(json!({})),
         Some(o @ Value::Object(_)) => {
-            super::export::check_pdf_options("file.exportPdf", o, st.doc.page_count())?;
-            Some(o.clone())
+            // `pageNumbering`, `preset` and `useDocumentSettings` resolve here; the packaged copy has the document's
+            // sections and stored settings.
+            let o = super::export::effective_params_with(
+                super::export::Stored::Document(s, &st.doc),
+                "file.package",
+                designcraft_doc::OutputKind::PdfExport,
+                o,
+            )?;
+            super::export::check_pdf_options(s, "file.exportPdf", &o, st.doc.page_count())?;
+            Some(o)
         }
         Some(v) => return Err(bad("file.package", format!("`pdf` is true, false or PDF export options, not {v}"))),
     };
+    if pdf.as_ref().is_some_and(|o| o.get("preflight").is_some_and(|v| !v.is_null())) {
+        return Err(bad("file.package", "`preflight` goes beside `pdf`, not in it: it is about the whole package"));
+    }
+    let preflight = super::preflight::gate(s, "file.package", p)?;
+    let st = s.doc()?;
     let root = OutputRoot::new(dir.clone())?;
     let display_title = st.doc.title.clone();
     let title = safe_component(&display_title, "Untitled");
     let fonts = s.execute("font.list", &json!({}))?;
     let links = s.execute("links.list", &json!({}))?;
     let pre = s.execute("preflight.run", &json!({})).unwrap_or(Value::Null);
-    let d = s.doc()?.doc.clone();
+    let mut d = s.doc()?.doc.clone();
+    s.doc()?.preflight.stamp_shared(&mut d);
     let links_dir = root.child(LINKS_FOLDER)?;
     let (packed, mut files, mut warnings) = write_links(&d, &root, &links_dir, None, Some(LINKS_FOLDER))?;
+    warnings.extend(preflight);
     let doc_path = package_output_path(&dir, &title, "designcraft")?;
     root.write(&doc_path, &super::to_bytes(&packed)?)?;
     files.insert(0, doc_path);
@@ -539,11 +558,13 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("idml").and_then(Value::as_bool).unwrap_or(true) {
         let path = package_output_path(&dir, &title, "idml")?;
         // The images are in Links/ beside it: link them there, without embedded copies.
-        let opts = designcraft_idml::ExportOptions { embed_images: false };
+        let opts = designcraft_idml::ExportOptions { embed_images: false, ink_densities: super::interchange::idml_ink_densities(&packed) };
         // Bounding Box crops get the box they are drawn with, as Export IDML writes them.
         let (boxed, unread) = super::interchange::with_recorded_boxes(&packed);
-        root.write(&path, &designcraft_idml::export_idml_with(&boxed, &opts))?;
+        let (bytes, idml_warnings) = designcraft_idml::export_idml_report(&boxed, &opts);
+        root.write(&path, &bytes)?;
         warnings.extend(unread);
+        warnings.extend(idml_warnings);
         files.push(path);
         if super::interchange::has_applicable_pdf_layer_overrides(&packed) {
             idml_layer_note = "\nPlaced PDF layers\nThe IDML copy links the placed PDFs, so it shows their file defaults. The DesignCraft document keeps each placement's Object Layer Options choice.\n";
@@ -551,7 +572,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(params) = pdf {
         let path = package_output_path(&dir, &title, "pdf")?;
-        let pdf = super::export::pdf_report(&packed, &s.cache, &params)?;
+        let pdf = super::export::pdf_report(s, &packed, &s.cache, &params)?;
         root.write(&path, &pdf.bytes)?;
         warnings.extend(pdf.warnings);
         files.push(path);

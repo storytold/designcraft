@@ -29,7 +29,18 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let footer_id = ui.scope_id().with("history-footer-height");
     let estimate = 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 1.0;
     let footer_h = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(estimate);
-    let list_h = ui.available_height() - footer_h - ui.spacing().item_spacing.y;
+    let spacing = ui.spacing().item_spacing.y;
+    let room = ui.available_height();
+    if ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx()) || !room.is_finite() {
+        // The dock measures the panel: a flyout in endless room, to be as tall as its content (every row and the footer as
+        // drawn), a floating group in the room it may take, which the list fills. Nothing is laid out here: in endless
+        // room the whole list fits, which would set its scroll position back to the start, and the footer's rows are
+        // shorter in a measuring pass than on screen.
+        let content = states.len() as f32 * (ROW_H + spacing) + footer_h;
+        ui.allocate_space(vec2(ui.available_width(), if room.is_finite() { room } else { content }));
+        return;
+    }
+    let list_h = room - footer_h - spacing;
     if list_h >= ROW_H {
         body(app, ui, states, current, list_h, footer_id, footer_h);
     } else {

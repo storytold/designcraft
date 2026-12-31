@@ -304,6 +304,19 @@ fn pdf_export_names_of_documents_saved_by_download_stay_apart() {
     assert!(last().ends_with("flyer.pdf"), "the second document names its own export, not the first's: {}", last());
 }
 
+/// The status line says what this export left out, not what an earlier one did.
+#[test]
+fn an_export_that_leaves_nothing_out_clears_the_note_about_hidden_pages() {
+    let services = crate::Services { write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))), ..Default::default() };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("layout.spreadVisibility", json!({"pages": [4], "hidden": true})).unwrap();
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/All.pdf"})).unwrap();
+    assert!(app.ui.status.contains("hidden spreads"), "{}", app.ui.status);
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/First.pdf", "pages": "1"})).unwrap();
+    assert!(!app.ui.status.contains("hidden spreads"), "{}", app.ui.status);
+}
+
 /// Proposing an export name never resolves the document's file (#2712): the identity is cached
 /// where the I/O ran, at the save, and the proposal reads it back. The name survives even when the
 /// document's own path spelling stops resolving afterwards — a proposal that resolved the path would
@@ -1073,8 +1086,8 @@ fn pdf_export_settings_defaults() {
     assert!(!settings.marks_crop);
     assert!(!settings.marks_bleed);
     assert!(!settings.marks_page_info);
-    assert_eq!(settings.marks_weight, "0.25");
-    assert_eq!(settings.marks_offset, "6");
+    assert_eq!(settings.marks_weight, "0.25 pt");
+    assert_eq!(settings.marks_offset, "6 pt");
     assert!(settings.tagged);
 }
 
@@ -3052,13 +3065,44 @@ fn the_eyedropper_samples_an_image_still_decoding() {
     assert_eq!(canvas::color_at(&mut app, &ctx, at), Some([255, 0, 0]));
 }
 
+/// `png` (a PNG file's bytes) made larger than the auto-embed limit for small bitmaps (48 KiB) by
+/// a private ancillary chunk of noise before `IEND`, which decoders skip: placed or relinked from
+/// disk, it links instead of being kept in the document. Its pixels stay as they were, so two
+/// files of one length stay of one length.
+pub(crate) fn past_auto_embed(png: &[u8]) -> Vec<u8> {
+    const PAD: u32 = 64 * 1024;
+    let iend = png.len().checked_sub(12).filter(|&at| png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[at + 4..at + 8] == b"IEND");
+    let at = iend.expect("a PNG ending in IEND");
+    let crc32 = |bytes: &[u8]| {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    // Ancillary, private, safe to copy; xorshift bytes, which don't compress.
+    let mut body = b"dcPd".to_vec();
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    body.extend((0..PAD).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()[0]
+    }));
+    let crc = crc32(&body);
+    [&png[..at], &PAD.to_be_bytes()[..], &body[..], &crc.to_be_bytes()[..], &png[at..]].concat()
+}
+
 /// A save asked for while the open-time checks of linked files run waits for them (the status
 /// line counts them), then writes; Esc writes at once.
 #[test]
 fn a_save_waits_for_the_checks_of_linked_files() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();
@@ -3103,7 +3147,7 @@ fn a_save_waits_for_the_checks_of_linked_files() {
 fn link_checks_wait_for_an_ime_composition() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();

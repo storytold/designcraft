@@ -54,6 +54,7 @@ type Key = (StoryId, ShownOn, bool);
 /// it.
 type Resolved = HashMap<(StoryId, bool, usize), Arc<ComposedStory>>;
 
+#[derive(Clone)]
 struct Entry {
     sig: Vec<usize>,
     _keep: (Arc<Story>, Arc<Styles>, Vec<Arc<Item>>, Vec<Arc<Story>>),
@@ -145,6 +146,9 @@ pub struct Cache {
     /// were read from. Reading them walks the text of every table cell and note, which a cache hit
     /// must not pay for.
     var_uses: Mutex<HashMap<StoryId, VarUses>>,
+    /// Applied to the compositions [`Cache::get_on`] gives out, not to the ones kept here
+    /// ([`Cache::restyled`]).
+    restyle: Option<crate::restyle::Restyle>,
 }
 
 /// A [`Cache::var_uses`] entry: the story it was read from, that story's revision, and the uses.
@@ -209,6 +213,10 @@ fn doc_signature(doc: &Document) -> u64 {
     let g = &doc.settings.baseline_grid;
     (doc.font_scope, g.relative_to == designcraft_doc::GridRelative::TopMargin, g.start.to_bits(), g.increment.to_bits()).hash(&mut h);
     outlines_hash(doc).hash(&mut h);
+    // Hyphenation moves text between lines and pages: the document's exceptions and the lists
+    // Compose Using adds.
+    doc.hyphenation_exceptions.hash(&mut h);
+    hyphenation_word_lists(doc).hash(&mut h);
     h.finish()
 }
 
@@ -232,6 +240,26 @@ struct StartsEntry {
     spreads: Vec<Arc<designcraft_doc::Spread>>,
     styles: Arc<Styles>,
     starts: Arc<NumberStarts>,
+}
+
+/// The compose-signature input for the word lists hyphenation reads besides the document's own
+/// exceptions: which lists compose (Compose Using) and, when the user dictionaries take part,
+/// their exception entries (not their added, removed or ignored words, which hyphenation ignores).
+/// Changing either recomposes the story.
+fn hyphenation_word_lists(doc: &Document) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let using = doc.settings.compose_using;
+    using.hash(&mut h);
+    if using != designcraft_doc::ComposeUsing::Document {
+        for d in &doc.dictionaries.dictionaries {
+            if !d.exceptions.is_empty() {
+                d.language.hash(&mut h);
+                d.exceptions.hash(&mut h);
+            }
+        }
+    }
+    h.finish() as usize
 }
 
 /// Where each list that continues across stories and that `sid` numbers starts in it, hashed.
@@ -290,6 +318,19 @@ impl Cache {
         Cache { base: Some(base), ..Self::default() }
     }
 
+    /// A cache holding what this one holds, whose compositions have `change` applied to every run
+    /// style: the story's text, its footnotes and its table cells. Lines and glyph positions stay,
+    /// so `change` should only touch what paints the text.
+    pub fn restyled(&self, change: impl Fn(&mut crate::RunStyle) + Send + Sync + 'static) -> Self {
+        let map = self.map.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Cache {
+            map: Mutex::new(map),
+            base: self.base.clone(),
+            restyle: Some(crate::restyle::Restyle::new(self.restyle.as_ref(), change)),
+            ..Self::default()
+        }
+    }
+
     /// The cache given to [`Cache::over`].
     pub fn base(&self) -> Option<&Arc<Cache>> {
         self.base.as_ref()
@@ -337,7 +378,11 @@ impl Cache {
 
     /// [`Cache::get`] for any [`ShownOn`].
     pub fn get_on(&self, doc: &Document, sid: StoryId, on: ShownOn) -> Arc<ComposedStory> {
-        self.get_with(doc, sid, on, true, 0, &mut Resolved::new())
+        let cs = self.get_with(doc, sid, on, true, 0, &mut Resolved::new());
+        match &self.restyle {
+            Some(r) => r.apply(&cs),
+            None => cs,
+        }
     }
 
     /// [`Cache::get_with`] for a host or a wrap neighbour (shown in its own frames), once per
@@ -727,7 +772,11 @@ struct Signature {
 fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
     match on {
         ShownOn::Own => (None, None),
-        ShownOn::Page(p) => (Some(doc.page_name(p)), Some(p)),
+        // A parent page laid out for print reads as the parent page does.
+        ShownOn::Page(p) => match doc.laid_parent(p) {
+            Some(parent) => (Some(parent.prefix.clone()), None),
+            None => (Some(doc.page_name(p)), Some(p)),
+        },
         ShownOn::Parent(pi) => (doc.parents.get(pi).and_then(|sp| sp.parent.as_ref()).map(|i| i.prefix.clone()), None),
     }
 }
@@ -829,6 +878,7 @@ fn composition_signature(
         doc.hyphenation_exceptions.hash(&mut h);
         sig.push(h.finish() as usize);
     }
+    sig.push(hyphenation_word_lists(doc));
     // Hidden conditions take their text out of the layout.
     for (i, c) in doc.conditions.iter().enumerate() {
         if !c.visible {

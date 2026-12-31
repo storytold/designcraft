@@ -64,14 +64,15 @@ pub fn open(app: &mut DesignApp) -> Result<(), String> {
             json!({"name": l["name"].as_str().unwrap_or(""), "page": page, "status": l["status"].as_str().unwrap_or("ok")})
         })
         .collect();
-    // Spot inks print on their own plates unless the Ink Manager makes them process.
+    // Spot inks, of swatches and of placed graphics (`other`), print on their own plates unless
+    // the Ink Manager makes them process.
     let inks = app.session.execute("ink.list", &json!({})).unwrap_or_default();
     let all_process = inks["allToProcess"].as_bool().unwrap_or(false);
     let spot: Vec<Value> = inks["inks"]
         .as_array()
         .map(|a| {
             a.iter()
-                .filter(|i| !all_process && !i["process"].as_bool().unwrap_or(false))
+                .filter(|i| !all_process && i["kind"] != "process" && !i["process"].as_bool().unwrap_or(false))
                 .filter_map(|i| i["name"].as_str())
                 .map(|n| json!(n))
                 .collect()
@@ -233,12 +234,17 @@ fn pdf_param(d: &Dialog) -> Value {
 /// Package…: the Printing Instructions first when asked for, else the folder.
 pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     same_document(app, d)?;
-    let (idml, pdf) = (d.b("idml"), pdf_param(d));
+    // Errors are said before the instructions and the folder are asked for.
+    let d = match crate::preflight_output::hold(app, d.clone()) {
+        Ok(d) => d,
+        Err(held) => return held,
+    };
+    let (idml, pdf) = (d.b("idml"), pdf_param(&d));
     if d.b("instructions") {
         app.ui.dialog = Some(Dialog::new(INSTRUCTIONS, json!({"idml": idml, "pdf": pdf, "doc": d.fields.get("doc")})));
         return Ok(Value::Null);
     }
-    package_to_folder(app, idml, pdf, None, d.clone())
+    package_to_folder(app, idml, pdf, None, d)
 }
 
 /// The instructions as they go into the package's Instructions.txt: the contact lines, then the

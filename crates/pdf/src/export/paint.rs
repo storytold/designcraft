@@ -76,13 +76,31 @@ impl Exporter<'_> {
 
     /// A gradient's stops in device colors: CMYK, RGB or Gray, as one space.
     fn device_gradient_stops(&mut self, g: &designcraft_color::Gradient, swatch: &str) -> Vec<Stop> {
-        let mut expanded = g.expanded_stops();
         // Output conversion first: RGB stops become the destination's CMYK, so the stops stay in
-        // one space.
+        // one space. A midpoint is halfway in the stops' own numbers, converted as a stop is. RGB
+        // and ink share no numbers: between them it is halfway between the two as the file holds
+        // them, inks as display RGB where the gradient is written in RGB.
         let out = self.color_out();
-        for (_, c, _) in &mut expanded {
-            *c = out.resolve(c);
-        }
+        let is_rgb = |c: &Color| matches!(c, Color::Rgb { .. });
+        let in_rgb = |c: &Color| {
+            if is_rgb(c) {
+                return *c;
+            }
+            let [r, g, b] = out.cms.display_rgb(c);
+            Color::rgb(r, g, b)
+        };
+        let written = |c: &Color| {
+            let c = out.resolve(c);
+            if out.rgb_only { in_rgb(&c) } else { c }
+        };
+        let halfway = |a: &Color, b: &Color, t: f32| {
+            if is_rgb(a) == is_rgb(b) {
+                return out.resolve(&a.lerp(b, t));
+            }
+            let (a, b) = (written(a), written(b));
+            if is_rgb(&a) == is_rgb(&b) { a.lerp(&b, t) } else { in_rgb(&a).lerp(&in_rgb(&b), t) }
+        };
+        let mut expanded = g.expanded_with(&|c| out.resolve(c), &halfway);
         // Gray and CMYK stops blend as inks, so a gray stop beside a CMYK one is the K ink.
         if !self.rgb_only && expanded.iter().any(|(_, c, _)| matches!(c, Color::Cmyk { .. })) {
             for (_, c, _) in &mut expanded {
@@ -117,14 +135,13 @@ impl Exporter<'_> {
             let o = o.clamp(last, 1.0);
             last = o;
             let color = if mixed && !matches!(c, Color::Rgb { .. }) {
-                let [r, g, b] = c.to_rgb();
+                let [r, g, b] = self.cms.display_rgb(&c);
                 rgb::Color::new(q(r), q(g), q(b)).into()
             } else {
-                // Preserve RGB values, including already-interpolated display RGB, and
-                // leave every homogeneous gradient on its existing device-space path. The stops
-                // are already in the Output destination: converting them again would read
+                // A homogeneous gradient is written in its own device space. The stops are
+                // already in the Output destination: converting them again would read
                 // destination CMYK as working CMYK.
-                device(&c, ColorOut { to_cmyk: None, ..self.color_out() })
+                device(&c, ColorOut { to_cmyk: None, to_srgb: false, ..self.color_out() })
             };
             stops.push(Stop { offset: norm(o), color, opacity: norm(a) });
         }
@@ -152,12 +169,19 @@ impl Exporter<'_> {
             designcraft_doc::Cap::Projecting => krilla::paint::LineCap::Square,
         };
         let kind = self.doc.stroke_kind(&st.kind);
+        // Arrowheads: the path is shortened under them; they're drawn after it.
+        let arrows = designcraft_doc::arrow::apply(bp, st, closed);
+        let line = arrows.as_ref().map_or(bp, |a| &a.0);
+        let trimmed = arrows.as_ref().and_then(|a| to_path(&a.0));
+        let path = trimmed.as_ref().unwrap_or(path);
+        let heads = arrows.as_ref().map_or(&[][..], |a| a.1.as_slice());
+        let aligned = closed && st.align != StrokeAlign::Center;
         // Stripes, wavy and hash strokes: a filled outline (gap colour under it).
-        if let Some(o) = kind.outline(bp, st.weight, 0.05)
-            && let Some(op) = to_path(&o)
-        {
+        if let Some(o) = kind.outline(line, st.weight, 0.05) {
             s.set_stroke(None);
-            if let Some(g) = self.swatch_color(&st.gap_swatch, st.gap_tint)
+            // As on screen, an inside- or outside-aligned stroke has no gap colour.
+            if !aligned
+                && let Some(g) = self.swatch_color(&st.gap_swatch, st.gap_tint)
                 && st.gap_swatch != designcraft_color::swatch::NONE
             {
                 let pushed = self.push_overprint(s, gap_op, gap_op);
@@ -169,13 +193,16 @@ impl Exporter<'_> {
                     s.pop();
                 }
             }
-            let pushed = self.push_overprint(s, stroke_op, stroke_op);
-            s.set_fill(Some(Fill { paint: paint.clone(), opacity: NormalizedF32::ONE, rule: FillRule::NonZero }));
-            s.draw_path(&op);
-            s.set_fill(None);
-            if pushed {
-                s.pop();
+            if let Some(op) = to_path(&o) {
+                let pushed = self.push_overprint(s, stroke_op, stroke_op);
+                s.set_fill(Some(Fill { paint: paint.clone(), opacity: NormalizedF32::ONE, rule: FillRule::NonZero }));
+                s.draw_path(&op);
+                s.set_fill(None);
+                if pushed {
+                    s.pop();
+                }
             }
+            self.arrow_heads(s, heads, &paint, stroke_op);
             return;
         }
         // Viewers expand dashes too: a degenerate pattern draws solid, as on screen.
@@ -194,10 +221,6 @@ impl Exporter<'_> {
             }
             _ => None,
         };
-        let arrows = designcraft_doc::arrow::apply(bp, st, closed);
-        let trimmed = arrows.as_ref().and_then(|a| to_path(&a.0));
-        let path = trimmed.as_ref().unwrap_or(path);
-        let aligned = closed && st.align != StrokeAlign::Center;
         let width = if aligned { st.weight * 2.0 } else { st.weight };
         let mut pushes = 0;
         match st.align {
@@ -252,8 +275,16 @@ impl Exporter<'_> {
         for _ in 0..pushes {
             s.pop();
         }
-        let pushed = self.push_overprint(s, stroke_op, stroke_op);
-        for h in arrows.iter().flat_map(|a| &a.1) {
+        self.arrow_heads(s, heads, &paint, stroke_op);
+    }
+
+    /// The arrowheads of a stroke, in its paint.
+    fn arrow_heads(&mut self, s: &mut Surface, heads: &[designcraft_doc::arrow::ArrowShape], paint: &krilla::paint::Paint, overprint: bool) {
+        if heads.is_empty() {
+            return;
+        }
+        let pushed = self.push_overprint(s, overprint, overprint);
+        for h in heads {
             let Some(p) = to_path(&h.path) else { continue };
             match h.outline {
                 Some(w) => {

@@ -461,7 +461,8 @@ mod ink_tests {
         s.execute("ink.options", &json!({"allToProcess": true})).unwrap();
         assert!(!pdf(&mut s).contains("Pantone"), "all spots to process");
         let l = s.execute("ink.list", &json!({})).unwrap();
-        assert_eq!(l["inks"][0]["alias"], "Pantone B");
+        let a = l["inks"].as_array().unwrap().iter().find(|i| i["name"] == "Pantone A").unwrap();
+        assert_eq!(a["alias"], "Pantone B");
         let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
         assert!(designcraft_pdf::inks::spot_output(&back, &designcraft_pdf::inks::ink_set(&back), "Pantone A").1, "IDML ConvertToProcess");
         assert!(back.inks.aliases.iter().any(|(a, b)| a == "Pantone A" && b == "Pantone B"), "IDML AliasInkName");
@@ -502,6 +503,7 @@ mod swatch_options_tests {
         s.edit(|d, _| {
             // A greyscale image coloured with the swatch, framed and in a table cell (#2306).
             let graphic = designcraft_doc::Graphic {
+                transparency: Default::default(),
                 layer_options: None,
                 asset: designcraft_doc::AssetId(1),
                 size: (40.0, 30.0),
@@ -512,6 +514,7 @@ mod swatch_options_tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: designcraft_doc::Fill::swatch("Brand"),
+                color: None,
             };
             d.item_mut(ItemId(image)).unwrap().content = designcraft_doc::Content::Graphic(graphic.clone());
             let story = d.story_mut(StoryId(sid)).unwrap();
@@ -882,6 +885,34 @@ mod radial_gradient_tests {
         // A box keeps its ellipse.
         let (_, rx, ry) = f.radial_ellipse(designcraft_geom::Rect::new(0.0, 0.0, 100.0, 200.0));
         assert_eq!((rx, ry), (50.0, 100.0));
+    }
+
+    /// A gradient painted on a box of another shape keeps its own ellipse (a pasted SVG gradient).
+    #[test]
+    fn a_radial_aspect_takes_the_boxs_place_in_the_ellipse() {
+        let mut f = designcraft_doc::Fill::swatch("g");
+        let box_ = designcraft_geom::Rect::new(0.0, 0.0, 200.0, 100.0);
+        f.gradient_vector = Some([100.0, 50.0, 130.0, 50.0]);
+        assert_eq!(f.radial_ellipse(box_), (designcraft_geom::Point::new(100.0, 50.0), 30.0, 15.0));
+        f.radial_aspect = Some(1.0);
+        assert_eq!(f.radial_ellipse(box_), (designcraft_geom::Point::new(100.0, 50.0), 30.0, 30.0));
+        // The vector's length is the horizontal radius, measured with the box made square.
+        f.gradient_vector = Some([100.0, 50.0, 130.0, 65.0]);
+        f.radial_aspect = Some(0.5);
+        let (_, rx, ry) = f.radial_ellipse(box_);
+        assert!((rx - 30.0_f64.hypot(30.0)).abs() < 1e-9 && (ry - rx * 0.5).abs() < 1e-9, "{rx} {ry}");
+        // A document's nonsense aspect falls back to the box's, not to an endless radius.
+        f.gradient_vector = Some([100.0, 50.0, 130.0, 50.0]);
+        for bad in [0.0, -1.0, 1e-12, 1e308, f64::MAX, f64::INFINITY, f64::NAN] {
+            f.radial_aspect = Some(bad);
+            assert_eq!(f.radial_ellipse(box_), (designcraft_geom::Point::new(100.0, 50.0), 30.0, 15.0), "{bad}");
+        }
+        // The range's own ends are usable: they keep their proportions rather than the box's.
+        for edge in [*designcraft_doc::Fill::RADIAL_ASPECT_RANGE.start(), *designcraft_doc::Fill::RADIAL_ASPECT_RANGE.end()] {
+            f.radial_aspect = Some(edge);
+            let (_, rx, ry) = f.radial_ellipse(box_);
+            assert!((rx - 30.0).abs() < 1e-9 && (ry - 30.0 * edge).abs() <= 1e-9 * (30.0 * edge), "{edge}: {rx} {ry}");
+        }
     }
 }
 

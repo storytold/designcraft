@@ -9,7 +9,8 @@ use designcraft_doc::Document;
 
 use super::Issue;
 use crate::Result;
-use crate::separations::{Print, separate};
+use crate::preflight_profile::Rule;
+use crate::separations::{Print, over_limit, separate};
 
 /// The issue's `kind`.
 pub(super) const KIND: &str = "inkLimit";
@@ -18,7 +19,7 @@ pub(super) const KIND: &str = "inkLimit";
 /// average under the limit at it.
 pub(super) const DPI: f32 = 72.0;
 
-/// One warning per area over `limit` percent on every spread of `d`, largest first within a
+/// One warning per area over `limit` percent ([`over_limit`], as Separations Preview marks it) on every spread of `d`, largest first within a
 /// spread, with the highest total in it and its place on the spread in points.
 pub(super) fn check(d: &Document, cache: &Cache, limit: f32) -> Result<Vec<Issue>> {
     let mut out = Vec::new();
@@ -26,7 +27,7 @@ pub(super) fn check(d: &Document, cache: &Cache, limit: f32) -> Result<Vec<Issue
         let Some(sp) = d.spreads.get(si) else { continue };
         let sheet = separate(d, cache, si, DPI, &Print::default())?;
         let plates = &sheet.plates;
-        let above = plates.above(limit, &[]);
+        let above = over_limit(plates, limit);
         if above.count == 0 {
             continue;
         }
@@ -45,16 +46,9 @@ pub(super) fn check(d: &Document, cache: &Cache, limit: f32) -> Result<Vec<Issue
             let at = sheet.to_spread(r.x, r.y);
             let (w, h) = (f64::from(r.width) * k, f64::from(r.height) * k);
             let page = d.first_page_of_spread(si) + sp.page_at_x(at.x + w / 2.0).unwrap_or(0);
-            out.push(Issue {
-                severity: "warning",
-                kind: KIND,
-                message: format!(
-                    "Total ink {max:.0}% is over the {limit:.0}% limit: {w:.0} × {h:.0} pt at {:.0}, {:.0} pt on the spread",
-                    at.x, at.y
-                ),
-                item: None,
-                page: Some(page),
-            });
+            let message =
+                format!("Total ink {max:.0}% is over the {limit:.0}% limit: {w:.0} × {h:.0} pt at {:.0}, {:.0} pt on the spread", at.x, at.y);
+            out.push(Issue::new(Rule::InkLimit, KIND, message, None, Some(page)));
         }
     }
     Ok(out)
@@ -98,6 +92,13 @@ mod tests {
 
         let r = s.execute("preflight.run", &json!({"inkLimit": 400})).unwrap();
         assert!(ink_issues(&r).is_empty(), "400% is not over a 400% limit: {r}");
+
+        // 50% is held as 128 of 255, a little more than was entered: still not over the 300% it adds up to.
+        s.execute("swatch.create", &json!({"name": "Exact", "color": {"c": 100, "m": 100, "y": 50, "k": 50}})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"swatch": "Exact", "ids": [id]})).unwrap();
+        let r = s.execute("preflight.run", &json!({"inkLimit": 300})).unwrap();
+        assert_eq!(ink_issues(&r).len(), 1, "the rich black square alone: {r}");
     }
 
     #[test]

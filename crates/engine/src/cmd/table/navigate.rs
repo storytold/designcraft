@@ -108,10 +108,23 @@ fn shown(s: &Session, story: StoryId, table: u64, rows: &RangeInclusive<usize>, 
     let st = s.doc().ok()?;
     let cs = s.cache.get(&st.doc, story, None);
     let has = |list: &[(usize, f64, f64)]| list.iter().any(|(r, ..)| rows.contains(r));
-    let frags = || cs.frames.iter().flat_map(|ft| super::compose::placed_table_frags(ft, table).into_iter().map(move |(f, ..)| (ft.frame, f)));
-    let (frame, frag) =
-        frags().find(|(fid, f)| Some(*fid) == prefer && (has(&f.rows) || has(&f.repeated_rows))).or_else(|| frags().find(|(_, f)| has(&f.rows)))?;
-    Some((frame, frag.rows.iter().map(|r| r.0).collect()))
+    // A nested table's rows count only where its container cells show them, as for Go to Row.
+    let frags = || {
+        cs.frames.iter().flat_map(|ft| {
+            super::compose::placed_table_frags(ft, table).into_iter().map(move |(f, place, clip)| {
+                let shown = |list: &[(usize, f64, f64)]| -> Vec<(usize, f64, f64)> {
+                    let band = |&&(_, top, bottom): &&(usize, f64, f64)| {
+                        super::selection::shown_in_clip(place, clip, designcraft_geom::Rect::new(f.rect.x0, top, f.rect.x1, bottom))
+                    };
+                    list.iter().filter(band).copied().collect()
+                };
+                (ft.frame, shown(&f.rows), shown(&f.repeated_rows))
+            })
+        })
+    };
+    let (frame, rows, _) =
+        frags().find(|(fid, own, repeated)| Some(*fid) == prefer && (has(own) || has(repeated))).or_else(|| frags().find(|(_, own, _)| has(own)))?;
+    Some((frame, rows.iter().map(|r| r.0).collect()))
 }
 
 /// `table.selectCell` (spec section 5).

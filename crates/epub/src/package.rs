@@ -57,15 +57,17 @@ fn metadata(doc: &Document, opts: &EpubOptions, title: &str, language: &str) -> 
     }
 }
 
-/// A pre-paginated (fixed-layout) EPUB: one XHTML page per document page.
+/// A pre-paginated (fixed-layout) EPUB: one XHTML page per document page. `pages` are those not on
+/// hidden spreads, in order; each keeps its number in the document.
 pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions) -> Result<Vec<u8>, EpubError> {
     let title = capped_title(opts.title.clone().unwrap_or_else(|| doc.metadata_title().to_string()));
     let lang = language_tag(&opts.language);
     let mut resources = Vec::with_capacity(pages.len().saturating_mul(2));
     let mut spine = Vec::with_capacity(pages.len());
     let mut navigation = Vec::with_capacity(pages.len());
+    let (shown, _) = doc.visible_pages(None);
     for (index, page) in pages.iter().enumerate() {
-        let number = index + 1;
+        let number = shown.get(index).copied().unwrap_or(index) + 1;
         let width = page.width.round().max(1.0) as u32;
         let height = page.height.round().max(1.0) as u32;
         let xhtml = format!(
@@ -81,7 +83,7 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
         ));
         let image =
             craft_epub::Resource::new(format!("pimg{number}"), format!("pages/p{number}.png"), "image/png", Cow::Borrowed(page.png.as_slice()));
-        resources.push(if number == 1 { image.with_properties("cover-image").stored() } else { image.stored() });
+        resources.push(if index == 0 { image.with_properties("cover-image").stored() } else { image.stored() });
         spine.push(format!("page{number}"));
         navigation.push(craft_epub::NavItem { href: format!("page{number}.xhtml"), label: number.to_string(), level: 0 });
     }
