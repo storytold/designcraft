@@ -1236,7 +1236,8 @@ mod delete_nothing_tests {
 
     use crate::Session;
 
-    /// Backspace at the start of a story and Delete at its end have nothing to delete: no undo step, and redo stays.
+    /// Backspace at the start of a story and Delete at its end have nothing to delete: no undo step, and redo, the
+    /// revision and the format chosen for the next typing stay.
     #[test]
     fn deleting_nothing_keeps_the_document_and_redo() {
         let mut s = Session::new();
@@ -1251,12 +1252,16 @@ mod delete_nothing_tests {
             for (at, forward) in [(0, false), (2, true)] {
                 for word in [false, true] {
                     s.execute("text.select", &json!({"story": story, "anchor": at, "focus": at})).unwrap();
+                    s.execute("type.char", &json!({"attrs": {"size": 30}})).unwrap();
+                    assert!(s.typing_format.is_some());
+                    let typing = format!("{:?}", s.typing_format);
                     let st = s.doc().unwrap();
-                    let (doc, undo, caret) = (st.doc.clone(), st.history.undo.len(), st.selection.text);
+                    let (doc, undo, caret, revision) = (st.doc.clone(), st.history.undo.len(), st.selection.text, st.revision);
                     s.execute("text.delete", &json!({"forward": forward, "word": word})).unwrap();
                     let st = s.doc().unwrap();
                     assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "at {at}, tracking {tracking}, word {word}");
                     assert_eq!((st.history.undo.len(), st.history.redo.len(), st.selection.text), (undo, 1, caret));
+                    assert_eq!((st.revision, format!("{:?}", s.typing_format)), (revision, typing));
                 }
             }
         }
