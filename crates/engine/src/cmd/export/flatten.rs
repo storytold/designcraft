@@ -434,6 +434,25 @@ fn shadow_only(it: &designcraft_doc::Item) -> bool {
         && !it.has_nested_items()
 }
 
+/// A text frame can look like a leaf while its composed story draws other objects.
+/// Follow only anchors placed in this frame, including groups and nested text frames.
+fn anchored_effects(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, it: &designcraft_doc::Item, depth: usize) -> bool {
+    if depth >= MAX_STAND_IN_DEPTH {
+        return true;
+    }
+    if printed_children(it).any(|child| raster_effects(child) || anchored_effects(d, cache, child, depth + 1)) {
+        return true;
+    }
+    let Some(text) = it.text_frame() else { return false };
+    let story = cache.get(d, text.story, None);
+    story.frame(it.id).is_some_and(|frame| {
+        designcraft_pdf::drawn_anchors(frame).any(|anchor| raster_effects(anchor) || anchored_effects(d, cache, anchor, depth + 1))
+    })
+}
+
+/// Returns masks and the count of frames where preserving a text thread or widget
+/// prevents rasterizing an unsupported anchored effect.
+///
 /// The coverage of each spread object's soft drop shadow at `ppi`, so the print PDF draws
 /// the shadow in its own swatch's inks through a mask (flattened per ink for PDF/X-1a)
 /// instead of an RGB image of the object. Objects whose only soft effect is the drop shadow.
@@ -445,8 +464,9 @@ pub(super) fn shadow_masks(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     ppi: f64,
-) -> std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask> {
+) -> (std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>, usize) {
     use designcraft_doc::SpreadRef;
+    let mut omitted = 0;
     let mut out = std::collections::HashMap::new();
     let todo: Vec<(usize, designcraft_doc::ItemId)> = d
         .spreads
@@ -455,13 +475,23 @@ pub(super) fn shadow_masks(
         .flat_map(|(si, sp)| sp.items.iter().filter(|it| !it.hidden && shadow_only(it)).map(move |it| (si, it.id)))
         .collect();
     if todo.is_empty() {
-        return out;
+        return (out, omitted);
     }
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let k = ppi.clamp(36.0, 1200.0) / 72.0;
     for (si, id) in todo {
         let Some(it) = d.item(id) else { continue };
+        if anchored_effects(d, cache, it, 0) {
+            // A whole-frame image would break a text thread or discard a widget.
+            // Keep the frame and its native shadow, but disclose the lost effect.
+            if !threaded(d, it) && !interactive_within(it) {
+                continue;
+            }
+            if !it.nonprinting && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported) {
+                omitted += 1;
+            }
+        }
         let reach = effects_reach(it);
         let (w, h) = ((reach.width() * k).ceil().max(1.0), (reach.height() * k).ceil().max(1.0));
         if !(w.is_finite() && h.is_finite()) || w * h > 60_000_000.0 {
@@ -495,7 +525,7 @@ pub(super) fn shadow_masks(
         let coverage: Vec<u8> = with.iter().zip(&without).map(|(a, b)| shadow_coverage(*a, *b)).collect();
         out.insert(id, designcraft_pdf::ShadowMask { rect: reach, width: w, height: h, coverage: std::sync::Arc::new(coverage) });
     }
-    out
+    (out, omitted)
 }
 
 /// The shadow's alpha `s` at a pixel where the object alone has alpha `without` and the object

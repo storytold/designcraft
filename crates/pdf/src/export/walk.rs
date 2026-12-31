@@ -870,6 +870,14 @@ pub fn drawn_graphics(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Resul
     Ok(n)
 }
 
+/// Items anchored in the composed frame, including its notes and cells. Use the same
+/// clipping and visibility rules as the PDF writer when planning effect images.
+pub fn drawn_anchors(frame: &designcraft_compose::FrameText) -> impl Iterator<Item = &Item> {
+    anchored_objects(frame, Affine::IDENTITY)
+        .into_iter()
+        .filter_map(|(it, _, _, clips)| (item_exported(it) && !hidden_by_cells(&clips)).then_some(it))
+}
+
 /// Whether the cells that clip an anchored object (`clips`, from [`anchored_objects`]) hide it
 /// entirely, as they hide a nested table's object outside its container cell: the export leaves
 /// it out.

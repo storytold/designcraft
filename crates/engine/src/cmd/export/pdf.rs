@@ -380,7 +380,7 @@ pub(crate) fn print_pdf(
     // A CMYK conversion after rasterizing the entire object in RGB cannot recover
     // black-only fills, spot plates or overprint. Rasterize just the shadow coverage.
     let cmyk_destination = opts.output.conversion != designcraft_pdf::ColorConversion::None && !designcraft_pdf::rgb_output(&opts);
-    let shadows = if opts.standard.is_pdfx() || cmyk_destination || opts.ink_shadows {
+    let (shadows, omitted_anchors) = if opts.standard.is_pdfx() || cmyk_destination || opts.ink_shadows {
         shadow_masks(base2, cache, f64::from(opts.flatten_dpi))
     } else {
         Default::default()
@@ -427,6 +427,11 @@ pub(crate) fn print_pdf(
         let inks = "RGB rasterization can change CMYK values, including black-only artwork. Spot inks in rasterized areas print as process colours and overprint is lost.";
         r.of_settings.push(inks.into());
         r.warnings.push(inks.into());
+    }
+    if omitted_anchors > 0 {
+        r.warnings.push(format!(
+            "{omitted_anchors} shadowed text frame(s) kept live to preserve text threads or widgets. Some anchored effects could not be exported."
+        ));
     }
     if interactive_fx > 0 {
         r.warnings.push(format!("{interactive_fx} object(s) with buttons or form fields exported without their soft effects"));
