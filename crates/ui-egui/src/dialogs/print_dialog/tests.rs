@@ -2408,14 +2408,15 @@ fn a_number_typed_out_of_range_is_refused() {
         h.query_by(|node| node.is_focused() && node.label().is_some_and(|label| label.contains(name))).is_some()
     };
     let submitted = |h: &egui_kittest::Harness<'_, DesignApp>| kit::journal(h, "file.print").len();
+    // The first Width and Height of Setup are the paper's.
     let rows = [
         (json!({}), "General", "Copies", 0, "0", "from 1 to 999"),
         (json!({"copies": 5}), "General", "Copies", 0, "1000", "from 1 to 999"),
-        (json!({"scaling": "exact", "constrain": false}), "Setup", "Width", 0, "5000", "from 1 to 1000"),
+        (json!({"scaling": "exact", "constrain": false}), "Setup", "Width", 1, "5000", "from 1 to 1000"),
         // Both sides are at the end of their range, which is the same: the one typed in is refused.
-        (json!({"scaling": "exact", "constrain": false, "scaleWidth": 1000, "scaleHeight": 1000}), "Setup", "Height", 0, "5000", "from 1 to 1000"),
-        (json!({"asBitmap": true}), "Advanced", "Resolution", 0, "1", "from 72 to"),
-        (json!({"colorMode": "separations"}), "Output", "Resolution", 0, "1", "from 72 to"),
+        (json!({"scaling": "exact", "constrain": false, "scaleWidth": 1000, "scaleHeight": 1000}), "Setup", "Height", 1, "5000", "from 1 to 1000"),
+        (json!({"asBitmap": true}), "Advanced", "Resolution", 0, "1", "from 72 to 1200"),
+        (json!({"colorMode": "separations"}), "Output", "Resolution", 0, "1", "from 150 to 2400"),
     ];
     for (fields, section, name, nth, typed, range) in rows {
         for answer in ["Enter", "Print", "Done"] {
@@ -2473,16 +2474,16 @@ fn a_number_typed_out_of_range_is_refused() {
     let mut h = opened(scaled());
     type_by_key(&mut h, "Copies", 0, "0");
     go(&mut h, "Setup");
-    type_by_key(&mut h, "Width", 0, "5000");
+    type_by_key(&mut h, "Width", 1, "5000");
     press(&mut h, egui::Key::Tab);
-    type_by_key(&mut h, "Width", 0, "80");
+    type_by_key(&mut h, "Width", 1, "80");
     assert!(refused(&mut h).is_some_and(|why| why.contains("copies")));
     assert_eq!(refused(&mut h), None);
 
     // Left for the row before it, which has the same range.
     let mut h = opened(scaled());
     go(&mut h, "Setup");
-    type_by_key(&mut h, "Height", 0, "5000");
+    type_by_key(&mut h, "Height", 1, "5000");
     kit::key(&mut h, egui::Key::Tab, egui::Modifiers::SHIFT);
     assert!(refused(&mut h).is_some_and(|why| why.contains("scaleHeight")));
 
