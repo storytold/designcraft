@@ -245,8 +245,8 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 }
 
 /// The largest linked file a throwaway import ([`import_idml_confined`]) reads. It keeps every graphic
-/// embedded, and a Book panel repaint imports each chapter this way, so the bound is lower than
-/// [`designcraft_doc::asset_data::MAX_LINKED_BYTES`], which only a document that links its files may use (#4038).
+/// embedded, and the Book panel imports each new or changed chapter this way, so the bound is lower than
+/// [`designcraft_doc::asset_data::MAX_LINKED_BYTES`], which documents that link their files and the Book PDF export use (#4038).
 const MAX_THROWAWAY_LINK_BYTES: u64 = 256 * 1024 * 1024;
 
 /// [`designcraft_idml::import_idml`] with the linked images read through [`crate::io`] from
@@ -1417,7 +1417,7 @@ mod tests {
         assert_eq!(confined_asset.storage, designcraft_doc::Storage::Embedded);
         assert_eq!(confined_asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()));
 
-        // A file over the throwaway limit stays unembedded: a Book repaint imports every chapter this way (#4038).
+        // A file over the throwaway limit stays unembedded: the Book panel imports each new or changed chapter this way (#4038).
         // The smaller file of the same name beside the package is not read in its place.
         std::fs::write(dir.join("big.png"), &png).unwrap();
         let big = dir.join("Links").join("big.png");
