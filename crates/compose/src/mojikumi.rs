@@ -24,6 +24,9 @@ pub struct Metrics {
     pub end_aki: Aki,
     pub start_aki: Aki,
     pub at_start: bool,
+    /// A curly quotation mark that takes a full-width quote's room in CJK text ([`cjk_quotes`]): one set upright on a
+    /// horizontal line in a CJK font, its width left alone by proportional forms.
+    pub quote: bool,
     pub explicit_before: bool,
     pub explicit_after: bool,
 }
@@ -49,6 +52,48 @@ fn em(g: &Glyph) -> f64 {
 fn spaced_as(g: &Glyph) -> i16 {
     if g.tcy.is_some() { IDEOGRAPH } else { rules::class(g.rendered_char) }
 }
+/// Which of `clusters` are the quotation marks around CJK text: a pair “…” or ‘…’ with a CJK character between them. A
+/// pair around Latin text and an apostrophe are not.
+fn cjk_quotes(glyphs: &[Glyph], clusters: &[(usize, usize)]) -> Vec<bool> {
+    let mut out = vec![false; clusters.len()];
+    // The open marks, with the CJK characters before each.
+    let mut open: Vec<(usize, char, usize)> = Vec::new();
+    let mut cjk = 0;
+    for (i, &(start, _)) in clusters.iter().enumerate() {
+        let c = glyphs[start].rendered_char;
+        match c {
+            '“' => open.push((i, '”', cjk)),
+            '‘' => open.push((i, '’', cjk)),
+            '”' | '’' => {
+                if let Some(at) = open.iter().rposition(|o| o.1 == c) {
+                    let (first, _, before) = open[at];
+                    open.truncate(at);
+                    if cjk > before {
+                        out[first] = glyphs[clusters[first].0].moji.quote;
+                        out[i] = glyphs[start].moji.quote;
+                    }
+                }
+            }
+            c if crate::breaker::is_cjk(c) => cjk += 1,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Sets a CJK font's proportional quotation mark `g` around CJK text ([`cjk_quotes`]) in half an em, with the other half em
+/// of a full-width one outside it (InDesign, observed): the blank the table then closes up or drops at a line's edge.
+fn set_quote(g: &mut Glyph, unit: f64, class: i16) {
+    let room = unit * 0.5 - g.moji.body;
+    if room < 0.0 {
+        return;
+    }
+    g.adv += room;
+    g.dx += room / 2.0;
+    g.moji.blank_before = if g.moji.explicit_before { 0.0 } else { rules::leading(class) };
+    g.moji.blank_after = if g.moji.explicit_after { 0.0 } else { rules::trailing(class) };
+}
+
 /// The class of an ideograph ([`rules::class`]).
 const IDEOGRAPH: i16 = 12;
 
@@ -70,7 +115,8 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         clusters.push((start, end));
         start = end;
     }
-    for &(start, end) in &clusters {
+    let quotes = cjk_quotes(glyphs, &clusters);
+    for (&(start, end), &quote) in clusters.iter().zip(&quotes) {
         let cluster = &mut glyphs[start..end];
         if !cluster.iter().any(eligible) {
             continue;
@@ -95,6 +141,9 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
                     g.dx += if i > owner { trim - before } else { -before };
                 }
             }
+        }
+        if quote && end - start == 1 {
+            set_quote(&mut cluster[0], unit, class);
         }
         let head = &mut cluster[0];
         head.moji.start_aki = table.pair_with_bodies(if start == 0 { 23 } else { 22 }, class, 0.0, head.moji.blank_before);
