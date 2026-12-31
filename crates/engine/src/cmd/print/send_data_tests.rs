@@ -141,6 +141,35 @@ fn graphics_print_as_frames_also_under_effects_and_the_flattener() {
     assert_eq!(result["graphics"]["replaced"], 0);
 }
 
+/// Pages made into pictures show the text of form fields, as on the screen: a renderer draws no text field or list itself.
+#[test]
+fn the_text_of_form_fields_is_in_pages_made_into_pictures() {
+    for kind in ["textField", "comboBox", "listBox"] {
+        let mut s = session(1);
+        let frame = json!({"rect": [10, 10, 160, 50], "content": "text", "text": "Filled in"});
+        let id = s.execute("frame.create", &frame).unwrap()["id"].clone();
+        let jobs = [
+            json!({"asBitmap": true}),
+            json!({"grayscale": true}),
+            json!({"colorMode": "separations"}),
+            json!({"colorMode": "cmyk", "simulateOverprint": true}),
+        ];
+        let pages = |s: &mut Session| jobs.clone().map(|job| printed(s, job).0.iter().map(|pdf| page(pdf)).collect::<Vec<_>>());
+        let preview = |s: &Session| {
+            let doc = &s.active().unwrap().doc;
+            crate::separations::separate(doc, &s.cache, 0, 72.0, &Default::default()).unwrap().plates.planes
+        };
+        let (plain, plain_preview) = (pages(&mut s), preview(&s));
+        let empty = plain.iter().flatten().any(|page| page.iter().all(|p| *p == page[0]));
+        assert!(!empty, "the text shows without a field");
+        s.execute("form.set", &json!({"ids": [id], "kind": kind, "options": ["Filled in"]})).unwrap();
+        for ((job, plain), field) in jobs.iter().zip(&plain).zip(pages(&mut s)) {
+            assert!(*plain == field, "{kind}, {job}");
+        }
+        assert!(plain_preview == preview(&s), "{kind}, Separations Preview");
+    }
+}
+
 #[test]
 fn bitmap_pages_are_one_picture_at_the_resolution_asked_for() {
     let mut s = session(1);

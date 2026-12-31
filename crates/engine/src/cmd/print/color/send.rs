@@ -42,6 +42,7 @@ impl ColorPlan {
         crate::cmd::export::pdf_report_with(s, &doc, &s.cache, p, |opts| {
             opts.text_black = self.text_black(opts);
             opts.form_fields = !on_sheets;
+            opts.field_text = self.sent.pictures.is_some();
             opts.ink_shadows = self.from_plates;
             opts.ink_name_room = ink_name_room;
             if self.mode == ColorMode::Separations {

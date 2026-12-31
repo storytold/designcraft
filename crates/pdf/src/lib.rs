@@ -356,6 +356,9 @@ pub struct PdfOptions {
     /// Write form fields (true by default). Off, a field's frame is drawn as any other frame, for pages that are drawn into
     /// another PDF, which doesn't take their fields.
     pub form_fields: bool,
+    /// Draw the text of a field's frame in the page too, for pages that are made into pictures: a renderer draws no field without
+    /// an appearance of its own, as the text fields and lists here are.
+    pub field_text: bool,
     /// PDF/X-1a: the resolution (pixels per inch) craft-prepress's flattener rasterizes complex
     /// transparent regions at.
     pub flatten_dpi: f32,
@@ -441,6 +444,7 @@ impl Default for PdfOptions {
             tagged: false,
             media: false,
             form_fields: true,
+            field_text: false,
             flatten_dpi: 300.0,
             shadows: Default::default(),
         }

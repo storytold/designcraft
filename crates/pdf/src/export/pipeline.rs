@@ -526,7 +526,7 @@ fn export_with_form_fields(
         cache,
         composed: HashMap::new(),
         opts,
-        field_items: if hide_field_text && opts.form_fields && form_fields_exported(opts.standard) {
+        field_items: if hide_field_text && opts.form_fields && !opts.field_text && form_fields_exported(opts.standard) {
             crate::forms::field_items(doc, &sheets)
         } else {
             Default::default()
