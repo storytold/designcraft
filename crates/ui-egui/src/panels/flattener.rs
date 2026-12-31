@@ -29,23 +29,24 @@ pub(crate) fn ppi(app: &DesignApp) -> f64 {
     preset_ppi(preset(app)).unwrap_or(150.0)
 }
 
-/// The flattener preview of document spread `si` at `ppi`, worked out once for each version of
+/// The flattener preview of document spread `si` at `ppi` (`bleed`: Export PDF's bleed option), worked out once for each version of
 /// the document and kept in `ctx` (the canvas and the panel ask for it every frame).
 pub(crate) fn spread_preview(
     ctx: &egui::Context,
     doc: &std::sync::Arc<designcraft_doc::Document>,
     si: usize,
     ppi: f64,
+    bleed: bool,
 ) -> std::sync::Arc<designcraft_engine::flattener::SpreadPreview> {
     type Kept = (std::sync::Weak<designcraft_doc::Document>, std::sync::Arc<designcraft_engine::flattener::SpreadPreview>);
-    let id = egui::Id::unique(("flattener_preview", si, ppi.to_bits()));
+    let id = egui::Id::unique(("flattener_preview", si, ppi.to_bits(), bleed));
     // The weak reference keeps the document's allocation, so another document can't take its address.
     if let Some((kept, p)) = ctx.data(|d| d.get_temp::<Kept>(id))
         && kept.upgrade().is_some_and(|d| std::sync::Arc::ptr_eq(&d, doc))
     {
         return p;
     }
-    let p = std::sync::Arc::new(designcraft_engine::flattener::preview_spread(doc, si, ppi));
+    let p = std::sync::Arc::new(designcraft_engine::flattener::preview_spread(doc, si, ppi, bleed));
     ctx.data_mut(|d| d.insert_temp::<Kept>(id, (std::sync::Arc::downgrade(doc), p.clone())));
     p
 }
@@ -108,7 +109,7 @@ fn summary(app: &DesignApp, ctx: &egui::Context, lang: &str) -> Option<String> {
     let Some(designcraft_doc::SpreadRef::Doc(si)) = crate::canvas::current_spread(app) else { return None };
     let doc = &app.session.active()?.doc;
     let ppi = ppi(app);
-    let p = spread_preview(ctx, doc, si, ppi);
+    let p = spread_preview(ctx, doc, si, ppi, app.ui.pdf_export.bleed);
     let ppi = format!("{ppi:.0}");
     Some(if p.whole {
         tr(lang, "Each page of this spread becomes one image at {ppi} ppi: parent items on it involve transparency.").replace("{ppi}", &ppi)

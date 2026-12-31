@@ -1245,7 +1245,7 @@ How to read an entry:
 **Flattener Preview**
 
 ```text
-{flatten?: high|medium|low|ppi (as file.exportPdf; default medium), page?: 1-based page position (default: every spread)} — what Export PDF's transparency flattener rasterises → {ppi, spreads: [{spread, whole (every page an image, for transparent parent items), regions: [{x, y, width, height}] (pt, spread), transparent: [ids], affected: [ids] (drawn into the regions)}]}; parent items are listed by their ids on the parent; an object on a layer that doesn't print makes no region (export's image of it doesn't print), though export's warning counts it
+{flatten?: high|medium|low|ppi (as file.exportPdf; default medium), page?: 1-based page position (default: every spread), bleed?: bool (as file.exportPdf: pages flattened whole include the document bleed; default false)} — what Export PDF's transparency flattener rasterises → {ppi, spreads: [{spread, whole (every page an image, for transparent parent items), regions: [{x, y, width, height}] (pt, spread), transparent: [ids], affected: [ids] (drawn into the regions)}]}; parent items are listed by their ids on the parent; an object on a layer that doesn't print makes no region (export's image of it doesn't print), though export's warning counts it
 ```
 
 ### `file.idmlLosses`
