@@ -23,7 +23,7 @@ the test sensitive to the affected behavior without comparing the entire generat
 [Bleed regression](https://github.com/storytold/designcraft/pull/4873) ·
 [PDF inspection regression](https://github.com/storytold/designcraft/pull/4690)
 
-## Ghent PDF Output Suite 5.0
+## Ghent, Altona and ICC reference files
 
 Download the assembled test pages from [Ghent Workgroup](https://gwg.org/resources/ghent-pdf-output-suite/).
 Keep the archive and its extracted files outside the repository under the publisher's
@@ -35,46 +35,63 @@ Keep the archive and its extracted files outside the repository under the publis
 | [Altona 2.0 Technical Page 2 PDF](https://eci.org/lib/exe/eci_altona-test-suite-v2_technical2_x4.pdf) | `57233105f699c6110bbeeeca769587ccfc8e543f1e58b791c812607bfefe294f` |
 | [ICC CxF/X-4 sample PDF](https://archive.color.org/resources/ChunkyBar_CMS_CxF.PDF) | `1cce449f7fbfff4cb5b9b251b9088034ccb753814700bf5edaeeda10c66e2ada` |
 
-Use the six-page `Ghent_PDF-Output-Test-V50_ALL_X4.pdf` from the archive as input. The following
-shell example uses `qpdf` to extract the source's output intent profile (object 674 in the
-pinned version) and `jq` for JSON quoting. It writes one PDF and one JSON report per page.
+Use Bash with `designcraft-cli`, `qpdf`, `jq` and `base64` on the path. Set `suite` below to
+`ghent`, `altona` or `cxf`. Use the filenames below for the pinned files. Each run extracts
+the source profile and writes one PDF and one JSON report per page in a fresh directory.
 Use a release build for timing comparisons and record the build, machine and PDF settings.
 
 ```bash
-set -eu
-input=$(realpath Ghent_PDF-Output-Test-V50_ALL_X4.pdf)
+set -euo pipefail
+suite=ghent
+case "$suite" in
+  ghent)
+    input=Ghent_PDF-Output-Test-V50_ALL_X4.pdf
+    pages=6 expected=26 object=674 width=595.276 height=790.866
+    destination='ISO Coated v2 300% (ECI)' ;;
+  altona)
+    input=eci_altona-test-suite-v2_technical2_x4.pdf
+    pages=1 expected=6 object=4 width=841.889 height=1190.55
+    destination='ISO Coated v2 300% (ECI)' ;;
+  cxf)
+    input=ChunkyBar_CMS_CxF.PDF
+    pages=1 expected=7 object=5 width=1190.55 height=841.89
+    destination='ISO Coated v2 (ECI)' ;;
+  *) echo "Unknown suite $suite" >&2; exit 2 ;;
+esac
+input=$(realpath "$input")
 output=$(mktemp -d)
-qpdf --json --json-object=674 --json-stream-data=inline --decode-level=generalized "$input" \
-  | jq -r '.qpdf[1]["obj:674 0 R"].stream.data' | base64 -d > "$output/ghent.icc"
-profile=$(jq -nc --arg path "$output/ghent.icc" '{path:$path}')
-for page in 1 2 3 4 5 6; do
-  placement=$(jq -nc --arg path "$input" --argjson page "$page" \
-    '{path:$path, pdfPage:$page, pdfCrop:"media", x:0, y:0, width:595.276}')
-  export=$(jq -nc --arg path "$output/ghent-$page.pdf" \
-    '{path:$path, standard:"x4", created:1782864000,
-      output:{conversion:"preserveNumbers", destination:"ISO Coated v2 300% (ECI)"}}')
-  designcraft-cli run \
-    --cmd 'file.new={"width":595.276,"height":790.866,"facingPages":false,"margins":0}' \
-    --cmd "color.loadProfile=$profile" \
-    --cmd "file.place=$placement" \
-    --cmd "file.exportPdf=$export" > "$output/ghent-$page.jsonl"
-done
 printf '%s\n' "$output"
+qpdf --json --json-object="$object" --json-stream-data=inline --decode-level=generalized "$input" \
+  | jq -er --arg key "obj:$object 0 R" '.qpdf[1][$key].stream.data' | base64 -d > "$output/source.icc"
+profile=$(jq -nc --arg path "$output/source.icc" '{path:$path}')
+setup=$(jq -nc --argjson w "$width" --argjson h "$height" \
+  '{width:$w,height:$h,facingPages:false,margins:0}')
+for ((page=1; page<=pages; page++)); do
+  placement=$(jq -nc --arg path "$input" --argjson page "$page" --argjson w "$width" \
+    '{path:$path,pdfPage:$page,pdfCrop:"media",x:0,y:0,width:$w}')
+  export=$(jq -nc --arg path "$output/$suite-$page.pdf" --arg dest "$destination" \
+    '{path:$path,standard:"x4",created:1782864000,
+      output:{conversion:"preserveNumbers",destination:$dest}}')
+  designcraft-cli run --cmd "file.new=$setup" --cmd "color.loadProfile=$profile" \
+    --cmd "file.place=$placement" --cmd "file.exportPdf=$export" > "$output/$suite-$page.jsonl"
+done
 ```
 
 Apply the built-in `designcraft-cli validate-pdf --standard x4` check to each output and
 retain the reports from an independent PDF/X preflight tool. For rendering, use the same
-output condition, overprint settings and RIP for the source and exports. Score the patches
-individually using the supplied ReadMes and `ALL_REFERENCE.pdf`. Record pass, fail or
-unmeasured by patch ID. An export that opens or passes syntax checks still needs this pass.
+output condition, overprint settings and RIP for the source and exports. Score the Ghent
+patches individually using the supplied ReadMes and `ALL_REFERENCE.pdf`. Record pass, fail
+or unmeasured by patch ID. An export that opens or passes syntax checks still needs this pass.
 
 ### Plate comparisons
 
 Run this in the same shell after the export loop. Ghostscript writes a TIFF per ink.
 ImageMagick compares decoded samples so TIFF metadata differences do not count.
-The pinned suite produces 24 process plates and two additional spots on page 4.
+The script reports all pixel differences at both resolutions before returning failure.
+A missing plate or a tool error stops the run immediately.
 
 ```bash
+different=0
 for dpi in 72 300; do
   plates="$output/plates-$dpi"
   mkdir -p "$plates"
@@ -82,19 +99,24 @@ for dpi in 72 300; do
     gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=tiffsep -r"$dpi" -sOutputFile="$1" "$2"
   }
   render_inks "$plates/source-%d.tif" "$input"
-  for page in 1 2 3 4 5 6; do
-    render_inks "$plates/export-$page.tif" "$output/ghent-$page.pdf"
+  for ((page=1; page<=pages; page++)); do
+    render_inks "$plates/export-$page.tif" "$output/$suite-$page.pdf"
   done
   sources=("$plates"/source-*'('*.tif)
   exports=("$plates"/export-*'('*.tif)
-  test "${#sources[@]}" -eq 26
-  test "${#exports[@]}" -eq 26
+  test "${#sources[@]}" -eq "$expected"
+  test "${#exports[@]}" -eq "$expected"
   for source in "${sources[@]}"; do
     printf '%s ' "$source"
-    compare -metric AE "$source" "$plates/export-${source##*/source-}" null:
+    compare -metric AE "$source" "$plates/export-${source##*/source-}" null: || {
+      status=$?
+      if ((status != 1)); then exit "$status"; fi
+      different=1
+    }
     printf '\n'
   done
 done
+test "$different" -eq 0
 ```
 
 ### Smoke run and diagnosis
@@ -126,9 +148,7 @@ one-page placement sizes and the profile object to extract from each pinned PDF.
 | Altona Technical Page 2 | 841.889 × 1190.55 | 4 | 4 | 2 |
 | ICC CxF/X-4 | 1190.55 × 841.89 | 5 | 4 | 3 |
 
-Repeat the procedure for each single-page reference with its own ICC file and the
-destination name returned by `color.loadProfile`. Altona uses the same profile name
-as Ghent but the bytes differ. The ICC sample uses `ISO Coated v2 (ECI)`.
+Altona uses the same profile name as Ghent but the bytes differ.
 These are source-to-export comparisons with one RIP. They do not establish conformity
 or verify how that RIP interpreted the original patches.
 

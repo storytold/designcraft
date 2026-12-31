@@ -929,3 +929,26 @@ fn destination_profile_must_resolve_to_a_stream() {
         assert_eq!(check_pdfx4(&pdf).iter().any(|issue| issue.contains("no destination profile")), missing, "{profile}");
     }
 }
+
+#[test]
+fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() {
+    // A generated chain of forms, with one interpolated grey image at the bottom.
+    for depth in [super::MAX_DEPTH, super::MAX_DEPTH + 1] {
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</X 5 0 R>>>>/Contents 4 0 R>>".into(),
+            "<</Length 5>>\nstream\n/X Do\nendstream".into(),
+        ];
+        for i in 0..depth {
+            objects.push(format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</X {} 0 R>>>>/Length 5>>\nstream\n/X Do\nendstream", i + 6));
+        }
+        objects.push(
+            "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into(),
+        );
+        let pdf = assemble_x4(&objects.iter().map(String::as_str).collect::<Vec<_>>(), &format!("<</Size {}/Root 1 0 R>>", objects.len() + 1));
+        let issues = check_pdfx4(&pdf);
+        assert_eq!(issues.iter().any(|i| i.contains("asks for interpolation")), depth == super::MAX_DEPTH, "{issues:?}");
+        assert_eq!(issues.iter().any(|i| i.contains("interpolation") && i.contains("incomplete")), depth > super::MAX_DEPTH, "{issues:?}");
+    }
+}
