@@ -1698,8 +1698,20 @@ mod tests {
 
     #[test]
     fn balanced_loose_lines_beat_one_extreme_gappy_line_in_final_pass() {
-        let zero =
-            Node { pos: 0, line: 0, fitness: 1, tw: 0.0, ty: [0.0; 3], tz: [0.0; 3], to: 0.0, start_shrink: 0.0, demerits: 0.0, prev: None, hyphens: 0, flagged: false };
+        let zero = Node {
+            pos: 0,
+            line: 0,
+            fitness: 1,
+            tw: 0.0,
+            ty: [0.0; 3],
+            tz: [0.0; 3],
+            to: 0.0,
+            start_shrink: 0.0,
+            demerits: 0.0,
+            prev: None,
+            hyphens: 0,
+            flagged: false,
+        };
         let d_13 = break_demerits(zero, 13.0, 0.0, false, 1, false).1;
         let d_40 = break_demerits(zero, 40.0, 0.0, false, 1, false).1;
         let d_3 = break_demerits(zero, 3.0, 0.0, false, 1, false).1;
