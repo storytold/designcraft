@@ -933,12 +933,22 @@ fn destination_profile_must_resolve_to_a_stream() {
 #[test]
 fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() {
     // A generated chain of forms, with one interpolated grey image at the bottom.
-    for depth in [super::MAX_DEPTH, super::MAX_DEPTH + 1] {
+    let limit = super::MAX_DEPTH;
+    // At one past the limit the last form is skipped unless the page also draws
+    // it directly. Both paint orders must give the same preflight result.
+    for (depth, content, found, complete) in [
+        (limit, "/X Do", true, true),
+        (limit + 1, "/X Do", false, false),
+        (limit + 1, "/X Do /Leaf Do", true, true),
+        (limit + 1, "/Leaf Do /X Do", true, true),
+        // Drawing the leaf directly cannot resolve a skipped parent.
+        (limit + 2, "/X Do /Leaf Do", true, false),
+    ] {
         let mut objects = vec![
             "<</Type/Catalog/Pages 2 0 R>>".to_string(),
             "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</X 5 0 R>>>>/Contents 4 0 R>>".into(),
-            "<</Length 5>>\nstream\n/X Do\nendstream".into(),
+            format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</X 5 0 R/Leaf {} 0 R>>>>/Contents 4 0 R>>", depth + 4),
+            format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
         ];
         for i in 0..depth {
             objects.push(format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</X {} 0 R>>>>/Length 5>>\nstream\n/X Do\nendstream", i + 6));
@@ -948,7 +958,7 @@ fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() 
         );
         let pdf = assemble_x4(&objects.iter().map(String::as_str).collect::<Vec<_>>(), &format!("<</Size {}/Root 1 0 R>>", objects.len() + 1));
         let issues = check_pdfx4(&pdf);
-        assert_eq!(issues.iter().any(|i| i.contains("asks for interpolation")), depth == super::MAX_DEPTH, "{issues:?}");
-        assert_eq!(issues.iter().any(|i| i.contains("interpolation") && i.contains("incomplete")), depth > super::MAX_DEPTH, "{issues:?}");
+        assert_eq!(issues.iter().any(|i| i.contains("asks for interpolation")), found, "{content}: {issues:?}");
+        assert_eq!(issues.iter().any(|i| i.contains("interpolation") && i.contains("incomplete")), !complete, "{content}: {issues:?}");
     }
 }
