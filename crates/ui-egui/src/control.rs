@@ -203,6 +203,10 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
             })
             .collect::<Vec<_>>(),
         "currentPage": crate::canvas::current_page(app),
+        // The document page a press or a jump targeted, while it holds.
+        "targetPage": crate::canvas::targeted_page(app),
+        // View › Show Hidden Spreads of the current view.
+        "showHiddenSpreads": crate::canvas::shows_hidden_spreads(app),
         "separations": crate::separations::inspect(app),
         "dialog": app.ui.dialog.as_ref().map(|d| serde_json::to_value(d).unwrap_or_default()),
         "activeDocument": app.session.active_index(),
@@ -342,7 +346,9 @@ pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) ->
     }
     app.install_clipboard_guard(ctx);
     let was = std::mem::replace(&mut app.in_control, true);
+    let selections = crate::canvas::hidden::Before::of(app);
     let out = handle_request(app, ctx, req);
+    crate::canvas::hidden::note_automated(app, &selections);
     app.in_control = was;
     out
 }
@@ -462,6 +468,15 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
     app.control_synthetic.extend(events);
     ctx.request_repaint();
     ok(Value::Null)
+}
+
+/// `ui.set {page}`: show page `abs`, refused on a hidden spread.
+fn set_page(app: &mut DesignApp, abs: usize) -> Result<Value, String> {
+    if let Some(refused) = crate::canvas::hidden::refusal(app, abs) {
+        return Err(refused);
+    }
+    crate::canvas::go_to_page(app, abs);
+    Ok(Value::Null)
 }
 
 fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
@@ -618,8 +633,9 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             if let Some(z) = p.get("zoom").and_then(Value::as_f64) {
                 r = both(r, app.run("view.zoom", json!({"zoom": z})));
             }
-            if let Some(pg) = p.get("page").and_then(Value::as_u64) {
-                crate::canvas::go_to_page(app, (pg as usize).saturating_sub(1));
+            if let Some(page) = p.get("page").filter(|v| !v.is_null()) {
+                let count = app.session.active().map_or(0, |d| d.doc.page_count());
+                r = both(r, page_position(page, count).and_then(|abs| set_page(app, abs)));
             }
             if let Some(f) = s("fit") {
                 r = both(r, app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({})));
@@ -777,6 +793,13 @@ pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Opti
         },
         None => json!({"ok": false, "error": "no writer configured"}),
     }
+}
+
+/// The absolute index of the page at 1-based position `page` of `count`: a whole number, however JSON writes it.
+pub(crate) fn page_position(page: &Value, count: usize) -> Result<usize, String> {
+    let whole = page.as_u64().or_else(|| page.as_f64().filter(|n| n.fract() == 0.0 && (0.0..=count as f64).contains(n)).map(|n| n as u64));
+    let position = whole.and_then(|n| usize::try_from(n).ok()).filter(|n| (1..=count).contains(n));
+    position.map(|n| n - 1).ok_or_else(|| format!("no page {page} (the document has {count} pages, counted from 1)"))
 }
 
 /// Parse explicit page indices without treating invalid values as omission.

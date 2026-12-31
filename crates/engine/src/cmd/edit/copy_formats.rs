@@ -200,7 +200,7 @@ fn cropped(clip: &Document) -> Option<Document> {
     let to_page = Affine::translate(-bounds.origin().to_vec2());
     let items: Vec<Arc<designcraft_doc::Item>> =
         first.items.iter().map(|it| Arc::new(designcraft_doc::Item { xf: to_page * it.xf, ..(**it).clone() })).collect();
-    let spread = designcraft_doc::Spread { pages: vec![page], items: items.into(), parent: None, ..(**first).clone() };
+    let spread = designcraft_doc::Spread { pages: vec![page], items: items.into(), parent: None, hidden: false, ..(**first).clone() };
     let mut d = clip.clone();
     d.spreads = vec![Arc::new(spread)];
     // A page destination counts pages of the document the copy came from, and the cropped page is the only page here:
