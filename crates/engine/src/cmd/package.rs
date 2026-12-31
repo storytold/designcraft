@@ -230,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             ["File"],
             None,
-            "{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf, pageNumbering?, preset? and useDocumentSettings? included (the document's sections and stored PDF export settings)}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link, IDML and PDF export warnings (the IDML copy's include settings it can't hold, such as those of inks without a swatch), and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
+            "{dir: folder to create, preflight?: off (default)|warn|block (check the document first with its preflight profile: warn adds a warning that counts the errors and warnings, block writes nothing when there are errors), idml?: true, pdf?: false|true|{…options of file.exportPdf, pageNumbering?, preset? and useDocumentSettings? included (the document's sections and stored PDF export settings)}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link, IDML and PDF export warnings (the IDML copy's include settings it can't hold, such as those of inks without a swatch), and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
             has_doc,
             package
         ),
@@ -260,7 +260,7 @@ fn portable_names_equal(a: &str, b: &str) -> bool {
 }
 
 /// A portable single path component made from document metadata.
-fn safe_component(name: &str, fallback: &str) -> String {
+pub(super) fn safe_component(name: &str, fallback: &str) -> String {
     let leaf = name.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("");
     let mut safe = String::new();
     for ch in leaf.trim().chars() {
@@ -506,15 +506,22 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(v) => return Err(bad("file.package", format!("`pdf` is true, false or PDF export options, not {v}"))),
     };
+    if pdf.as_ref().is_some_and(|o| o.get("preflight").is_some_and(|v| !v.is_null())) {
+        return Err(bad("file.package", "`preflight` goes beside `pdf`, not in it: it is about the whole package"));
+    }
+    let preflight = super::preflight::gate(s, "file.package", p)?;
+    let st = s.doc()?;
     let root = OutputRoot::new(dir.clone())?;
     let display_title = st.doc.title.clone();
     let title = safe_component(&display_title, "Untitled");
     let fonts = s.execute("font.list", &json!({}))?;
     let links = s.execute("links.list", &json!({}))?;
     let pre = s.execute("preflight.run", &json!({})).unwrap_or(Value::Null);
-    let d = s.doc()?.doc.clone();
+    let mut d = s.doc()?.doc.clone();
+    s.doc()?.preflight.stamp_shared(&mut d);
     let links_dir = root.child(LINKS_FOLDER)?;
     let (packed, mut files, mut warnings) = write_links(&d, &root, &links_dir, None, Some(LINKS_FOLDER))?;
+    warnings.extend(preflight);
     let doc_path = package_output_path(&dir, &title, "designcraft")?;
     root.write(&doc_path, &super::to_bytes(&packed)?)?;
     files.insert(0, doc_path);

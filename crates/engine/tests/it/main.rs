@@ -1,6 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod book_export;
 #[cfg(not(target_arch = "wasm32"))]
+mod book_preflight;
+#[cfg(not(target_arch = "wasm32"))]
 mod book_safety;
 mod booklet;
 #[cfg(target_arch = "wasm32")]
@@ -46,6 +48,8 @@ mod paste_levels;
 mod pdf_backend;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdf_flatten_print_regressions;
+mod preflight_panel;
+mod preflight_profiles;
 mod preflight_resolution;
 mod presets;
 mod primary_frame_columns;
@@ -58,6 +62,7 @@ mod save_readability;
 mod save_state_atomicity;
 #[cfg(not(target_arch = "wasm32"))]
 mod scripting_guide;
+mod separation_marks;
 mod spread_shuffle;
 mod story_marks;
 mod stroke_tint_range;
@@ -78,6 +83,8 @@ mod text_insert_memory;
 mod text_move_markers;
 mod text_thread_regressions;
 mod thread_color_safety;
+mod trapping;
+mod trapping_assign;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod save_conflict;

@@ -15,6 +15,7 @@ use craft_ui_widgets::list::List;
 use craft_ui_widgets::runtime::focus::{self, FocusTarget};
 use craft_ui_widgets::style::TypeRole;
 use designcraft_doc::{LayerId, StyleKind};
+use designcraft_engine::trapping;
 use serde_json::{Value, json};
 
 use crate::panels::styles::StyleRow;
@@ -202,6 +203,7 @@ pub struct ListSelections {
     pub object_styles: ListSelection<StyleRow>,
     pub cell_styles: ListSelection<StyleRow>,
     pub table_styles: ListSelection<StyleRow>,
+    pub trap_presets: ListSelection<String>,
     pub swatches: ListSelection<RowKey>,
     /// Layer rows only. What they were picked over, per document, is in `layer_picks`.
     pub layers: ListSelection<LayerId>,
@@ -241,17 +243,18 @@ impl ListSelections {
         for list in [&mut self.paragraph_styles, &mut self.character_styles, &mut self.object_styles, &mut self.cell_styles, &mut self.table_styles] {
             list.retain_docs(live);
         }
+        self.trap_presets.retain_docs(live);
         self.swatches.retain_docs(live);
         self.layers.retain_docs(live);
         self.layer_picks.retain(|doc, _| live.contains(doc));
     }
 
-    /// `ui.inspect`'s `listSelections`: the rows of `doc` in pick order (style and swatch names, layer ids) that the
+    /// `ui.inspect`'s `listSelections`: the rows of `doc` in pick order (style, trap preset and swatch names, layer ids) that the
     /// document still has, also while their panel is hidden. Layer rows count only while their pick holds
     /// ([`LayerPick::holds`]), as the Layers list shows them.
     pub fn report(&self, doc: Option<&designcraft_engine::DocState>) -> Value {
         let Some(st) = doc else {
-            return json!({"paragraphStyles": [], "characterStyles": [], "objectStyles": [], "cellStyles": [], "tableStyles": [], "swatches": [], "layers": []});
+            return json!({"paragraphStyles": [], "characterStyles": [], "objectStyles": [], "cellStyles": [], "tableStyles": [], "trapPresets": [], "swatches": [], "layers": []});
         };
         let (key, d) = ((st.uid, st.identity_epoch), &*st.doc);
         let over: Vec<u64> = st.selection.items.iter().map(|i| i.0).collect();
@@ -266,6 +269,7 @@ impl ListSelections {
             "objectStyles": styles(&self.object_styles, StyleKind::Object),
             "cellStyles": styles(&self.cell_styles, StyleKind::Cell),
             "tableStyles": styles(&self.table_styles, StyleKind::Table),
+            "trapPresets": self.trap_presets.keys_of(Some(key)).iter().filter(|name| trapping::is_builtin(name) || trapping::entry(d, name).is_some()).collect::<Vec<_>>(),
             "swatches": self.swatches.keys_of(Some(key)).iter().filter_map(RowKey::swatch).filter(|name| d.swatch(name).is_some()).collect::<Vec<_>>(),
             "layers": self.layers.keys_of(Some(key)).iter().filter(|id| picks_hold && d.layer(**id).is_some()).map(|id| id.0).collect::<Vec<_>>(),
         })

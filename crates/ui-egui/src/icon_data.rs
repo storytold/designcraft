@@ -192,6 +192,7 @@ icon_set![
     "panel-track",
     "panel-transform",
     "panel-transitions",
+    "panel-trap-presets",
     "panel-typography",
     "panel-wrap",
     "para-border",

@@ -1,5 +1,6 @@
 //! Pages to and from another open document: the pages (size, margins, columns, guides) with their
-//! objects and what those need there: stories, graphics, swatches, styles, layers and parents.
+//! objects and what those need there: stories, graphics, swatches, styles, layers, parents and trap
+//! presets.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Move Pages to Document…",
             ["Layout", "Pages"],
             None,
-            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
+            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers, parents and trap presets those use that the other document lacks (one of the same name there is used as it is; a page without a trap preset assigned follows the `[Default]` there; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
             has_other_document,
             move_to_document
         ),
@@ -214,9 +215,11 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
         (pg.margins, pg.local_margins, pg.columns, pg.liquid) = (from.margins, from.local_margins, columns, from.liquid);
         (pg.show_parent_items, pg.show_parent_overlay, pg.transition, pg.view_rotation) =
             (from.show_parent_items, from.show_parent_overlay, from.transition, from.view_rotation);
+        pg.trap_preset = from.trap_preset.clone();
         pg.color_label.clone_from(&from.color_label);
         pg.overridden = from.overridden.iter().filter_map(|i| parent_items.get(i).copied()).collect();
     }
+    crate::trapping::adopt_presets(d, src, &pages);
     // A page that follows its parent's margins and columns takes the ones of the parent it has here.
     d.sync_parent_margins();
     // Guides and objects once every copy has its final place on its spread.

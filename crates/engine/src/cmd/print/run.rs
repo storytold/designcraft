@@ -108,6 +108,7 @@ pub(super) fn print_within(
     // After the staged settings are taken, so a refused `preset` consumes them too.
     let base = separation::base(s, p);
     let p = &selection::params(s, p)?;
+    let preflight = crate::cmd::preflight::gate(s, "file.print", p)?;
     let colors = color::ColorPlan::parse("file.print", p)?;
     let p = &colors.apply(p);
     let sheet_keys = SheetKeys::parse("file.print", p)?;
@@ -151,6 +152,9 @@ pub(super) fn print_within(
     let (mut total_pages, mut total_sheets, mut total_bytes) = (0usize, 0usize, 0usize);
     let mut paper = Value::Null;
     let (mut titles, mut warnings) = (Vec::new(), Warnings::default());
+    for w in preflight {
+        warnings.found(w);
+    }
     warnings.of_settings(colors.warnings());
     warnings.of_settings(selection::plate_warnings(p, &opts)?);
     warnings.of_settings(separation.placed_spots_stay(&ink_doc));

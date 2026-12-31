@@ -411,12 +411,12 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     crate::io::write_file(path, bytes).map_err(EngineError::Other)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn write_file(path: &str, _bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_file(path: &str, _bytes: &[u8]) -> Result<()> {
     Err(EngineError::Other(format!("{path}: no file system on the web; omit `path` to get the bytes")))
 }
 

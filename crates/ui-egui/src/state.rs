@@ -568,6 +568,9 @@ pub struct UiState {
     /// The rows selected in the list panels (styles, swatches, layers), per document (session-only).
     #[serde(skip)]
     pub lists: crate::list_select::ListSelections,
+    /// The Preflight panel's closed categories, selected issue and page range (session-only).
+    #[serde(skip)]
+    pub(crate) preflight_list: crate::panels::preflight::PanelState,
     /// Which style groups the style panels show open, by kind and group path; a group not here is open (session-only).
     #[serde(skip)]
     pub style_groups_open: std::collections::HashMap<(designcraft_doc::StyleKind, String), bool>,
@@ -593,6 +596,20 @@ pub struct UiState {
     /// first pass starts).
     #[serde(skip)]
     pub paragraph_menu_asked: bool,
+    /// The Trap Presets panel shows the names alone, in lower rows.
+    pub trap_presets_small_rows: bool,
+    /// The trap preset the panel scrolls to in its next pass.
+    #[serde(skip)]
+    pub trap_presets_reveal: Option<String>,
+    /// The Trap Presets panel menu with its states for the framework's board, read as `paragraph_menu` is.
+    #[serde(skip)]
+    pub trap_presets_menu: Option<Vec<Vec<panels::trap_presets::MenuEntry>>>,
+    /// The dock asked for the Trap Presets panel's menu rows in the last frame that drew the window.
+    #[serde(skip)]
+    pub trap_presets_menu_asked: bool,
+    /// The file Load Trap Presets reads once its question about taken names is answered: `trap.presetLoad`'s parameters.
+    #[serde(skip)]
+    pub trap_load: Option<std::sync::Arc<serde_json::Value>>,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -641,6 +658,11 @@ pub struct UiState {
     /// View › Separations Preview: the plate shown and the ink limit; `None` is off.
     #[serde(skip)]
     pub separations: Option<separations::Separations>,
+    /// The percentages the preview's Ink Limit and Rich Black were last used at.
+    #[serde(skip)]
+    pub separations_kept: separations::Kept,
+    /// Separations Preview: a plate shown alone is a black film; off, it shows in its ink's color.
+    pub separations_single_black: bool,
     /// View › Display Performance.
     pub display_quality: designcraft_render::DisplayQuality,
     /// Preferences › Interface › UI scaling (1 = 100%).
@@ -902,6 +924,7 @@ impl Default for UiState {
             pages_selection: None,
             pages_select_by_name: None,
             lists: Default::default(),
+            preflight_list: Default::default(),
             style_groups_open: Default::default(),
             style_current_shown: Default::default(),
             style_announcement: None,
@@ -909,6 +932,11 @@ impl Default for UiState {
             special_characters_grid: false,
             paragraph_menu: None,
             paragraph_menu_asked: false,
+            trap_presets_small_rows: false,
+            trap_presets_reveal: None,
+            trap_presets_menu: None,
+            trap_presets_menu_asked: false,
+            trap_load: None,
             color_settings: None,
             color_profiles: Vec::new(),
             last_relink_folder: None,
@@ -922,6 +950,8 @@ impl Default for UiState {
             export_batch: None,
             style_preview: false,
             separations: None,
+            separations_kept: Default::default(),
+            separations_single_black: true,
             display_quality: designcraft_render::DisplayQuality::High,
             ui_scale: 1.0,
             rich_black: true,

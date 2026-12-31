@@ -296,9 +296,16 @@ fn book_panel_refresh_is_offered_only_for_a_book_with_an_entire_book_table() {
 
 /// Clicks Export PDF… and confirms the dialog, with the save dialog answered by `destination` (None cancels it).
 fn click_book_export(h: &mut Harness<'_, DesignApp>, destination: Option<String>) {
+    export_book_pages(h, "all", destination);
+}
+
+/// [`click_book_export`] with `pages` in the dialog's page range.
+fn export_book_pages(h: &mut Harness<'_, DesignApp>, pages: &str, destination: Option<String>) {
     h.state_mut().answer_dialogs(crate::app::file_dialogs::testing::answer_with(destination));
     kit::click(h, &[Role::Button], "Export PDF…", 0);
-    assert_eq!(h.state().ui.dialog.as_ref().expect("the Export PDF dialog opens").id, "pdfExport");
+    let d = h.state_mut().ui.dialog.as_mut().expect("the Export PDF dialog opens");
+    assert_eq!(d.id, "pdfExport");
+    d.fields.insert("pages".into(), json!(pages));
     crate::dialogs::confirm(h.state_mut()).unwrap();
     h.state_mut().settle_dialogs();
     kit::steps(h, 3);
@@ -434,4 +441,163 @@ fn close_book_leaves_focus_on_open() {
     kit::steps(&mut h, 3);
     assert!(h.state().session.book.is_none(), "the book closed");
     assert!(h.get_by_role_and_label(Role::Button, "Open…").is_focused(), "Open… holds the focus");
+}
+
+/// A book of two documents of one page: `clean`, and `faulty` with one error.
+fn book_with_an_error(dir: &Path) -> DesignApp {
+    let mut app = new_app();
+    save_empty(&mut app, dir, "clean.designcraft");
+    app.run("file.new", json!({})).unwrap();
+    app.run("frame.create", json!({"rect": [72, 72, 200, 100], "content": "text", "text": "more words than fit ".repeat(20)})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.join("faulty.designcraft")})).unwrap();
+    app.run("file.close", json!({})).unwrap();
+    app.run("book.new", json!({"path": dir.join("book.dcbook")})).unwrap();
+    app.run("book.add", json!({"paths": [dir.join("clean.designcraft"), dir.join("faulty.designcraft")]})).unwrap();
+    app
+}
+
+/// The errors the alert before output tells of, while it is open.
+fn asked_about(h: &Harness<'_, DesignApp>) -> Option<u64> {
+    h.state().ui.dialog.as_ref().filter(|d| d.id == crate::preflight_output::ALERT)?.fields["errors"].as_u64()
+}
+
+/// Export PDF… tells of the errors the book's preflight found in the files it exports, before it asks for a file, and only
+/// while they are what was checked. Show Preflight, the default, writes nothing and shows the Book panel.
+#[test]
+fn book_export_asks_about_the_errors_found_in_what_it_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(book_with_an_error(dir.path()), panel);
+    let export = |h: &mut Harness<'_, DesignApp>, pages: &str, name: &str| {
+        let pdf = dir.path().join(name);
+        export_book_pages(h, pages, Some(pdf.to_string_lossy().into_owned()));
+        let asked = asked_about(h);
+        assert_eq!(pdf.exists(), asked.is_none(), "{name}: {}", h.state().ui.status);
+        asked
+    };
+    assert_eq!(export(&mut h, "all", "never checked.pdf"), None);
+
+    h.state_mut().run("book.preflight", json!({})).unwrap();
+    assert_eq!(export(&mut h, "all", "not asked for.pdf"), None, "it asks only when turned on");
+    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
+    assert_eq!(export(&mut h, "1", "clean page.pdf"), None);
+    let _ = h.state_mut().run("window.panel.close", json!({"panel": "book"}));
+    assert_eq!(export(&mut h, "all", "held.pdf"), Some(1));
+    crate::dialogs::confirm(h.state_mut()).unwrap();
+    h.state_mut().settle_dialogs();
+    assert!(h.state().ui.dialog.is_none() && !dir.path().join("held.pdf").exists());
+    assert!(h.state().ui.docking.as_ref().is_some_and(|l| l.contains(&"book".into())));
+
+    // An edit that isn't saved is not in the file the export reads; a saved one is.
+    h.state_mut().run("book.openDocument", json!({"index": 1})).unwrap();
+    h.state_mut().run("frame.create", json!({"rect": [72, 300, 200, 400], "content": "text", "text": "Fits"})).unwrap();
+    assert_eq!(export(&mut h, "all", "unsaved.pdf"), Some(1));
+    h.state_mut().ui.dialog = None;
+    h.state_mut().link_open.held_output = None;
+    h.state_mut().run("file.save", json!({})).unwrap();
+    assert_eq!(export(&mut h, "all", "changed since.pdf"), None);
+}
+
+/// Continue in the alert goes on to the file and the export; the next export asks again.
+#[test]
+fn continue_exports_a_book_with_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(book_with_an_error(dir.path()), panel);
+    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
+    h.state_mut().run("book.preflight", json!({})).unwrap();
+    let pdf = dir.path().join("book.pdf");
+    let path = pdf.to_string_lossy().into_owned();
+    click_book_export(&mut h, Some(path.clone()));
+    assert_eq!(asked_about(&h), Some(1));
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("action".into(), json!("continue"));
+    crate::dialogs::confirm(h.state_mut()).unwrap();
+    h.state_mut().settle_dialogs();
+    assert!(h.state().ui.dialog.is_none() && pdf.exists(), "{}", h.state().ui.status);
+    click_book_export(&mut h, Some(path));
+    assert_eq!(asked_about(&h), Some(1));
+}
+
+/// Continue exports nothing when another book is open by then: the alert was not about it.
+#[test]
+fn continue_does_not_export_another_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(book_with_an_error(dir.path()), panel);
+    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
+    h.state_mut().run("book.preflight", json!({})).unwrap();
+    let pdf = dir.path().join("book.pdf");
+    click_book_export(&mut h, Some(pdf.to_string_lossy().into_owned()));
+    assert_eq!(asked_about(&h), Some(1));
+    h.state_mut().run("book.new", json!({"path": dir.path().join("other.dcbook"), "discard": true})).unwrap();
+    h.state_mut().run("book.add", json!({"path": dir.path().join("clean.designcraft")})).unwrap();
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("action".into(), json!("continue"));
+    assert!(crate::dialogs::confirm(h.state_mut()).is_err());
+    h.state_mut().settle_dialogs();
+    assert!(h.state().ui.dialog.is_none() && !pdf.exists());
+}
+
+/// Preflight Book… checks the documents and the rows say what was found, to a screen reader too. Opening a document with
+/// errors shows the Preflight panel; opening one without doesn't.
+#[test]
+fn preflight_book_marks_the_rows_and_leads_to_the_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = book_with_an_error(dir.path());
+    let _ = app.run("window.panel.close", json!({"panel": "preflight"}));
+    let mut h = harness(app, panel);
+    let spoken = |h: &Harness<'_, DesignApp>, file: &str| row_node(h, file).accesskit_node().label().unwrap();
+    let shows_panel = |h: &Harness<'_, DesignApp>| h.state().ui.docking.as_ref().is_some_and(|l| l.contains(&"preflight".into()));
+
+    // Cancelling the question where the report goes starts nothing.
+    h.state_mut().answer_dialogs(crate::app::file_dialogs::testing::answer_with(None));
+    kit::click(&mut h, &[Role::Button], "Preflight Book…", 0);
+    let d = h.state_mut().ui.dialog.as_mut().expect("the options open");
+    assert_eq!((d.id.as_str(), d.s("scope")), (crate::book_preflight::ID, "book".to_owned()));
+    d.fields.insert("report".into(), json!(true));
+    crate::dialogs::confirm(h.state_mut()).unwrap();
+    h.state_mut().settle_dialogs();
+    kit::steps(&mut h, 3);
+    assert!(!spoken(&h, "clean").contains("checked") && !spoken(&h, "faulty").contains("error"));
+
+    kit::click(&mut h, &[Role::Button], "Preflight Book…", 0);
+    crate::dialogs::confirm(h.state_mut()).unwrap();
+    kit::steps(&mut h, 3);
+    assert!(spoken(&h, "clean").contains("No errors"), "{}", spoken(&h, "clean"));
+    assert!(spoken(&h, "faulty").contains("1 error"), "{}", spoken(&h, "faulty"));
+    assert!(h.state().session.documents().is_empty());
+
+    double_click_row(&mut h, "clean");
+    assert_eq!(active_file_name(&h).as_deref(), Some("clean.designcraft"));
+    assert!(!shows_panel(&h));
+    double_click_row(&mut h, "faulty");
+    assert_eq!(active_file_name(&h).as_deref(), Some("faulty.designcraft"));
+    assert!(shows_panel(&h));
+}
+
+/// In a narrow panel the end of a row's text is cut, inside the row, and the preflight result before it stays whole. A
+/// screen reader gets all of it.
+#[test]
+fn a_narrow_book_row_keeps_the_preflight_result_whole() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+            egui::Shape::Text(t) => {
+                let painted = t.galley.rows.iter().flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr)).collect();
+                out.push((painted, t.visual_bounding_rect()));
+            }
+            _ => {}
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = book_with_an_error(dir.path());
+    app.run("book.preflight", json!({})).unwrap();
+    let mut h = kit::panel_harness(app, vec2(290.0, 900.0), panel);
+    kit::steps(&mut h, 3);
+    let row = row_node(&h, "faulty").rect();
+    let mut painted = Vec::new();
+    h.output().shapes.iter().for_each(|s| texts(&s.shape, &mut painted));
+    let captions: Vec<_> = painted.iter().filter(|(text, at)| row.contains(at.center()) && text.contains('×')).collect();
+    let [(caption, at)] = captions.as_slice() else { panic!("one caption in the row: {painted:?}") };
+    assert!(caption.starts_with("1 · × 1 error"), "{caption}");
+    assert!(!caption.contains("Needs numbering update"), "the panel is too narrow for all of it: {caption}");
+    assert!(at.right() <= row.right() && at.left() >= row.left(), "{at:?} in {row:?}");
+    let name = row_node(&h, "faulty").accesskit_node().label().unwrap();
+    assert!(name.ends_with("1 error, Needs numbering update"), "{name}");
 }

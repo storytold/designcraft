@@ -41,6 +41,7 @@ pub mod page;
 pub mod page_label;
 mod page_moves;
 pub mod page_range;
+pub mod preflight;
 pub mod presets;
 mod printed_parents;
 pub mod ruby;
@@ -1464,6 +1465,10 @@ pub struct Document {
     /// Named presets kept with the document, by preset kind (kinds that travel).
     #[serde(default, skip_serializing_if = "presets::DocPresets::is_empty")]
     pub presets: presets::DocPresets,
+    /// The preflight switch and profile chosen for the document, as last saved. An open document's
+    /// live choice is the session's (`designcraft_engine::cmd::preflight::DocPreflight`).
+    #[serde(default, skip_serializing_if = "preflight::PreflightState::is_empty", deserialize_with = "preflight::readable")]
+    pub preflight_state: preflight::PreflightState,
     /// Ink Manager: spot inks printed as process, and spot inks aliased to others.
     #[serde(default, skip_serializing_if = "InkManager::is_default")]
     pub inks: InkManager,

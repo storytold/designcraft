@@ -935,6 +935,7 @@ impl<'r> Importer<'r> {
             color_profiles: Default::default(),
             stroke_styles: std::mem::take(&mut self.stroke_styles),
             presets: Default::default(),
+            preflight_state: Default::default(),
             articles: vec![],
             xml: Default::default(),
             endnote_options: Default::default(),

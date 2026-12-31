@@ -124,7 +124,7 @@ external PDF/X certification.
 | Colour settings | `.csf` | read/write | ✗ |
 | PDF presets | `.joboptions`, `.pdfs` | read/write | ✗ |
 | Print / flattener / document presets | `.prst`, `.flst`, `.dcst` | read/write | ✗ |
-| Preflight profiles | `.idpp` | read/write | ✗ (own profiles in the document) |
+| Preflight profiles | `.idpp` | read/write | ✗ (own `.json` profile files, and one profile kept in the document) |
 | Keyboard shortcut sets | `.indk`; Show Set `.txt` | read/write; write | ~ (imports a Show Set `.txt`; own JSON) |
 | User dictionary | `.udc` | read/write | ✗ (own, in the document and prefs) |
 | Fonts | OTF, TTF, TTC, variable | ✓ | ✓ (Type 1 retired by both) |

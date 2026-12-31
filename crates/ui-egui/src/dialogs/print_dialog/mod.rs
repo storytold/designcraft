@@ -10,7 +10,7 @@ use designcraft_engine::cmd::{DEFAULT_PRINT_BITMAP_RESOLUTION, DEFAULT_PRINT_PLA
 use serde_json::{Map, Value, json};
 
 use super::print_controls::PaperDraft;
-use super::{Dialog, link_forms, page_numbering_param};
+use super::{Dialog, page_numbering_param};
 use crate::DesignApp;
 
 mod advanced;
@@ -542,8 +542,8 @@ pub(super) fn confirm(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Strin
             Err(why) => refuse(app, d, named_section(&why), why),
         };
     }
-    // Missing or modified links are said before printing, not after.
-    let d = match link_forms::hold_output(app, d) {
+    // Missing or modified links and preflight errors are said before printing, not after.
+    let d = match crate::preflight_output::hold_links_and_preflight(app, d) {
         Ok(d) => d,
         Err(held) => return held,
     };

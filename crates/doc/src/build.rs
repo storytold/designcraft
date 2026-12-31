@@ -203,6 +203,7 @@ impl Document {
             color_profiles: Default::default(),
             stroke_styles: vec![],
             presets: Default::default(),
+            preflight_state: Default::default(),
             articles: vec![],
             xml: Default::default(),
             endnote_options: Default::default(),
@@ -315,6 +316,7 @@ impl Document {
             view_rotation: 0,
             color_label: None,
             show_parent_overlay: false,
+            trap_preset: None,
         }
     }
 

@@ -25,6 +25,7 @@ mod settings;
 pub use booklet::booklet_spread_is_landscape;
 #[cfg(test)]
 use flatten::{rasterize_effects, shadow_coverage};
+pub(crate) use formats::write_file;
 pub use marks_bleed::{DEFAULT_MARK_OFFSET, DEFAULT_MARK_WEIGHT, MAX_MARK_OFFSET, MAX_MARK_WEIGHT, MAX_OWN_EDGE};
 pub use pdf::check_export_pdf;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -35,7 +36,7 @@ pub(crate) use pdf::{check_pdf_options, pages_param, pdf_report, with_their_spre
 pub(crate) use pdf::{content_warnings, pdf_report_with};
 pub use presets::{pdf_preset, pdf_presets};
 pub use registry::specs;
-pub(crate) use settings::{Stored, book_page_numbering, book_params, effective_params, effective_params_with, page_numbering};
+pub(crate) use settings::{Stored, book_page_numbering, book_params, effective_params, effective_params_with, numbering, page_numbering};
 pub use settings::{Unknown, from_params, print_stored_keys};
 
 #[cfg(test)]

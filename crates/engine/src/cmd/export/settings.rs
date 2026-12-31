@@ -106,6 +106,7 @@ pub(super) const PER_JOB_KEYS: &[&str] = &[
     "driverOptions",
     "preset",
     "useDocumentSettings",
+    "preflight",
 ];
 
 /// The keys of `file.print` a document or preset keeps ([`PRINT_KEYS`]): what a dialog or a preset store takes of a job's
@@ -213,7 +214,7 @@ pub(crate) fn effective_params_with(stored: Stored<'_>, id: &str, kind: OutputKi
 }
 
 /// The page numbering `p` asks for: `pageNumbering`, absolute when left out.
-pub(super) fn numbering(id: &str, p: &Value) -> Result<PageNumbering> {
+pub(crate) fn numbering(id: &str, p: &Value) -> Result<PageNumbering> {
     match p.get("pageNumbering") {
         None | Some(Value::Null) => Ok(PageNumbering::Absolute),
         Some(Value::String(v)) if v == "absolute" => Ok(PageNumbering::Absolute),
