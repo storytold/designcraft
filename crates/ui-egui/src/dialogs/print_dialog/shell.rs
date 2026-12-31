@@ -3,7 +3,7 @@
 
 use std::any::TypeId;
 
-use craft_behavior::keyed;
+use craft_behavior::{PartKey, keyed};
 use craft_ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamKind, ParamRows, SectionList};
 use craft_ui::runtime::env::Label;
 use craft_ui::text::RangeAlert;
@@ -16,6 +16,7 @@ use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::list::ListRow;
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::runtime::focus::{self, FocusTarget, Initial};
+use craft_ui_widgets::text::NumberField;
 use egui::Ui;
 
 use super::Clamped;
@@ -131,10 +132,7 @@ pub(super) fn show(ui: &mut Ui, shown: &Shown<'_>, fields: &mut DialogFields, mu
                             {
                                 done.out_of_range = Some((key, alert));
                             }
-                            let has_keyboard = |key: &str| {
-                                let mut ids = control_ids(rows.response.id, params, values, key).into_iter();
-                                ids.any(|id| ui.memory(|memory| memory.has_focus(id)))
-                            };
+                            let has_keyboard = |key: &str| keyboard_in(ui, rows.response.id, params, values, key, egui::Memory::has_focus);
                             done.entered = shown.clamped.iter().map(|row| row.key.clone()).filter(|key| has_keyboard(key)).collect();
                             done.action = done.action.take().or_else(|| rows.action.take());
                             if shown.focus_refused
@@ -177,9 +175,9 @@ fn printer_row(ui: &mut Ui, shown: &Shown<'_>, done: &mut Done) {
     });
 }
 
-/// The row among `params`, shown under `rows`, that raised `alert`, which doesn't name it: the one of its range, and among
-/// several the one that had the keyboard before this pass, as the next one can have it by now. A row with one open end, or with a
-/// unit that scales its numbers, isn't found: give the match those cases before you add one.
+/// The row among `params`, shown under `rows`, that raised `alert`, which doesn't name it: the one of its range. Among several,
+/// it is one that holds the number kept, and among those the one the keyboard left in this pass or, on Enter, is still in. A
+/// row with one open end, or with a unit that scales its numbers, isn't found: give the match those cases before you add one.
 fn row_out_of_range(ui: &Ui, rows: egui::Id, params: &[Param], values: &DialogFields, alert: &RangeAlert) -> Option<String> {
     let ends = (Some(*alert.range.start()), Some(*alert.range.end()));
     let of_range = params.iter().filter(|param| match param.kind {
@@ -187,11 +185,22 @@ fn row_out_of_range(ui: &Ui, rows: egui::Id, params: &[Param], values: &DialogFi
         ParamKind::Number { min, max, .. } => (min, max) == ends,
         _ => false,
     });
-    let found: Vec<&Param> = of_range.collect();
-    let had_keyboard = |key: &str| control_ids(rows, params, values, key).into_iter().any(|id| ui.memory(|memory| memory.had_focus_last_frame(id)));
-    let several = found.len() > 1;
-    let row = found.iter().find(|param| several && had_keyboard(&param.key)).or(found.first());
-    row.map(|param| param.key.clone())
+    let likeness = |param: &&Param| {
+        let [had, has] =
+            [egui::Memory::had_focus_last_frame, egui::Memory::has_focus].map(|asked| keyboard_in(ui, rows, params, values, &param.key, asked));
+        let kept = values.number(&param.key) == Some(alert.kept);
+        (kept, had && !has, had || has)
+    };
+    // The first of equals.
+    let row = of_range.rev().max_by_key(likeness)?;
+    Some(row.key.clone())
+}
+
+/// Whether `asked` is true of the control of the row `key` or of the text in it, which has the keyboard in a number row.
+fn keyboard_in(ui: &Ui, rows: egui::Id, params: &[Param], values: &DialogFields, key: &str, asked: fn(&egui::Memory, egui::Id) -> bool) -> bool {
+    let text = |id| craft_ui::runtime::memory::sub(id, ("text", PartKey::new("text")));
+    let ids = control_ids(rows, params, values, key);
+    ui.memory(|memory| ids.into_iter().any(|id| asked(memory, id) || asked(memory, text(id))))
 }
 
 /// Gives the keyboard focus to the control of the row `key` among `params`, shown under `rows`. False when none is there, or
@@ -226,9 +235,11 @@ fn control_ids(rows: egui::Id, params: &[Param], values: &DialogFields, key: &st
     let control = |place: &egui::Id| {
         let row = named(*place, key);
         let shown = body(row);
-        // A whole number stands in a row with its unit; a menu has no name of its own; a check box is the row.
+        // A whole number stands in a row with its unit; any other number and a menu have no name of their own; a check box is the
+        // row, which comes last, as every row can be found.
         let number = named(row_body(shown.with(first_of::<Row>())), "field");
-        [named(shown, "text"), named(shown, "field"), number, shown.with(first_of::<Select<'static, String>>()), row]
+        let [other_number, menu] = [first_of::<NumberField<'static>>(), first_of::<Select<'static, String>>()].map(|first| shown.with(first));
+        [named(shown, "text"), named(shown, "field"), number, other_number, menu, row]
     };
     places.iter().flat_map(control).collect()
 }

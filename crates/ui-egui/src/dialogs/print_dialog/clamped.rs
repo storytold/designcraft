@@ -12,7 +12,7 @@ use crate::DesignApp;
 use crate::i18n::tr;
 
 /// A row that holds another number than the one typed in it. It is settled once the user went back to the row, the row's value
-/// changed, whatever changed it, or an answer was refused for it.
+/// changed, whatever changed it, an answer was refused for it, or the row was hidden or off at an answer.
 #[derive(Clone, Debug)]
 pub(in crate::dialogs) struct Clamped {
     /// The id of the row's section.

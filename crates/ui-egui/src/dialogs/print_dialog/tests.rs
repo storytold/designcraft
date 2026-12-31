@@ -2436,7 +2436,7 @@ fn a_number_typed_out_of_range_is_refused() {
             let why = kit::draft(&h).s("status");
             assert!(why.contains(range), "{case}: {why:?}");
             assert!(focused(&h, name), "{case}: the row has the keyboard");
-            assert!(says(&h, &format!("Error: {name}")), "{case}: the row is named");
+            assert!(says(&h, &format!("Error: {name}")), "{case}: the row is named: {why:?}");
         }
     }
 
@@ -2479,6 +2479,37 @@ fn a_number_typed_out_of_range_is_refused() {
     type_by_key(&mut h, "Width", 1, "80");
     assert!(refused(&mut h).is_some_and(|why| why.contains("copies")));
     assert_eq!(refused(&mut h), None);
+
+    // Two rows that both wait: each is refused in its turn.
+    let mut h = opened(scaled());
+    type_by_key(&mut h, "Copies", 0, "0");
+    go(&mut h, "Setup");
+    type_by_key(&mut h, "Width", 1, "5000");
+    press(&mut h, egui::Key::Tab);
+    assert!(refused(&mut h).is_some_and(|why| why.contains("copies")));
+    assert!(refused(&mut h).is_some_and(|why| why.contains("scaleWidth")));
+    assert_eq!(refused(&mut h), None);
+
+    // The keyboard goes to the other row of the range from outside, as a screen reader moves it.
+    let mut h = opened(scaled());
+    go(&mut h, "Setup");
+    type_by_key(&mut h, "Width", 1, "5000");
+    let mut heights = h.query_all_by_label_contains("Height").filter(|node| kit::FIELD.contains(&node.accesskit_node().role()));
+    heights.nth(1).unwrap().focus();
+    drop(heights);
+    kit::steps(&mut h, 3);
+    assert!(refused(&mut h).is_some_and(|why| why.contains("scaleWidth")));
+
+    // On the way through the Ink Manager.
+    let mut h = opened(json!({"colorMode": "separations"}));
+    go(&mut h, "Output");
+    type_by_key(&mut h, "Resolution", 0, "1");
+    kit::click(&mut h, BUTTON, "Ink Manager…", 0);
+    kit::steps(&mut h, 2);
+    assert_ne!(h.state().ui.dialog.as_ref().unwrap().id, super::ID);
+    kit::click(&mut h, BUTTON, "Cancel", 0);
+    kit::steps(&mut h, 3);
+    assert!(refused(&mut h).is_some_and(|why| why.contains("plateResolution")));
 
     // Left for the row before it, which has the same range.
     let mut h = opened(scaled());
