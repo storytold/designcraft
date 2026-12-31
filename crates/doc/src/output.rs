@@ -51,13 +51,24 @@ pub struct PrintOutput(pub OutputParams);
 
 /// Output settings kept with the document (`document.outputSettings`), read only when a command
 /// asks for them (`useDocumentSettings`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DocOutput {
+    /// Which undoable change of the print settings this state of the document follows; 0 for none. A print
+    /// rewrites the settings of the undo and redo states that have the current one's. Not saved, and no
+    /// part of equality.
+    #[serde(skip)]
+    pub print_change: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pdf_export: Option<PdfExportOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub print: Option<PrintOutput>,
+}
+
+impl PartialEq for DocOutput {
+    fn eq(&self, other: &Self) -> bool {
+        self.pdf_export == other.pdf_export && self.print == other.print
+    }
 }
 
 impl DocOutput {

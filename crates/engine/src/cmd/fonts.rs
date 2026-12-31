@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use designcraft_doc::{CharAttrs, Document, Story, Styles};
+use designcraft_doc::{CharAttrs, CharProps, Document, Story, Styles};
 use designcraft_fonts::FontSource;
 use serde_json::{Value, json};
 
@@ -160,28 +160,26 @@ pub(super) fn tally_range(d: &Document, st: &Story, within: std::ops::Range<usiz
             if text.is_empty() && !(mark && rr.contains(&r.start)) {
                 continue;
             }
-            let p = d.styles.resolve_char(&base, fmt);
-            if let Some(f) = d.styles.composite_font(&p.font_family) {
-                for c in text.chars() {
-                    if let Some(e) = f.entry(c) {
-                        let entry = used.entry((e.family.clone(), e.style.clone())).or_default();
-                        entry.0 += 1;
-                        entry.1.insert(c);
-                    }
-                }
-            } else {
-                let entry = used.entry((p.font_family, p.font_style)).or_default();
-                entry.0 += text.chars().count();
-                entry.1.extend(text.chars());
-            }
+            tally_run(d, &d.styles.resolve_char(&base, fmt), text, used);
         }
     }
 }
 
-pub(super) fn used_fonts(d: &Document) -> Vec<UsedFont> {
-    let mut used = FontTally::new();
-    for_each_story(d, &mut |st| tally_story(d, st, &mut used));
-    describe_fonts(d, used)
+/// Counts the characters of `text`, which is set with `p`: see [`tally_range`].
+pub(super) fn tally_run(d: &Document, p: &CharProps, text: &str, used: &mut FontTally) {
+    if let Some(f) = d.styles.composite_font(&p.font_family) {
+        for c in text.chars() {
+            if let Some(e) = f.entry(c) {
+                let entry = used.entry((e.family.clone(), e.style.clone())).or_default();
+                entry.0 += 1;
+                entry.1.insert(c);
+            }
+        }
+    } else {
+        let entry = used.entry((p.font_family.clone(), p.font_style.clone())).or_default();
+        entry.0 += text.chars().count();
+        entry.1.extend(text.chars());
+    }
 }
 
 /// The tallied fonts as this document's fonts resolve them: missing, a substitute style, or the

@@ -100,6 +100,8 @@ pub(super) fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
 pub struct ReadDocument {
     path: String,
     disk_version: crate::disk_version::DiskVersion,
+    /// The file's version, looked at before it was read.
+    stamp: Option<crate::disk_version::FileStamp>,
     content: ReadContent,
 }
 
@@ -127,6 +129,7 @@ impl ReadDocument {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Result<ReadDocument> {
     let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed).then(|| EngineError::Other(format!("{path}: opening cancelled")));
+    let stamp = crate::disk_version::FileStamp::of(path);
     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
     if let Some(e) = cancelled() {
         return Err(e);
@@ -139,7 +142,7 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
         matches!(craft_file_formats::detect("", &bytes), Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::DesignCraftJson));
     let legacy = (format == Some(craft_file_formats::Format::Indd) && !native).then(|| load_bytes(&bytes).ok()).flatten();
     if format == Some(craft_file_formats::Format::Idml) || (!native && format == Some(craft_file_formats::Format::Indd) && legacy.is_none()) {
-        return Ok(ReadDocument { path: path.to_string(), disk_version, content: ReadContent::Interchange(bytes) });
+        return Ok(ReadDocument { path: path.to_string(), disk_version, stamp, content: ReadContent::Interchange(bytes) });
     }
     if !native && legacy.is_none() {
         return Err(bad("file.open", format!("{path}: not a DesignCraft or IDML file")));
@@ -159,7 +162,7 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
     crate::cmd::interchange::resolve_packaged_links(&mut d, Some(file));
     crate::cmd::datamerge::resolve_sources_on_open(&mut d, Some(file));
     let links = crate::cmd::native_links::resolve(&mut d, Some(file), true);
-    Ok(ReadDocument { path: path.to_string(), disk_version, content: ReadContent::Native { doc: Box::new(d), warnings, links } })
+    Ok(ReadDocument { path: path.to_string(), disk_version, stamp, content: ReadContent::Native { doc: Box::new(d), warnings, links } })
 }
 
 /// Open the document [`read_document`] read as the active document, with its fonts and the
@@ -167,7 +170,7 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
 /// → what `file.open` answers.
 #[cfg(not(target_arch = "wasm32"))]
 fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
-    let ReadDocument { path, disk_version, content } = read;
+    let ReadDocument { path, disk_version, stamp, content } = read;
     let mut r = match content {
         ReadContent::Interchange(bytes) => crate::cmd::interchange::open_idml_file(s, bytes, &path)?,
         ReadContent::Native { doc, mut warnings, links } => {
@@ -184,7 +187,9 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
     };
     // An imported IDML may have no automatic save destination, but Save As/Copy back to its
     // source still needs the version read before import (including a staged worker result).
-    s.doc_mut()?.disk_version = Some(disk_version);
+    let st = s.doc_mut()?;
+    st.disk_version = Some(disk_version);
+    st.saved_stamp = stamp;
     s.prefs.note_recent_file(&path);
     // Words the document and the user dictionaries hyphenate differently: a window asks which
     // list should compose the document.

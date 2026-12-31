@@ -4,22 +4,37 @@ use std::sync::Arc;
 
 use designcraft_doc::{Item, Story};
 
-use super::super::layers::{duplicate_layer, set_layer};
-use super::super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Result, Value, bad, cmd, has_doc, json, ok, str_param};
+use super::super::layers::{duplicate_layer, layer_ids_param, set_layer};
+use super::super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Value, bad, cmd, has_doc, json, ok, str_param};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.move", "Move Layer", [], None, "{id, to: index (0 = top/frontmost)}", has_doc, |s, p| {
-            let id = LayerId(p.get("id").and_then(Value::as_u64).ok_or_else(|| bad("layer.move", "missing id"))?);
-            let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad("layer.move", "missing to"))?;
-            s.edit(|d, _| {
-                let i = d.layers.iter().position(|l| l.id == id).ok_or_else(|| bad("layer.move", "no such layer"))?;
-                let to = usize::try_from(to).ok().filter(|t| *t < d.layers.len()).ok_or_else(|| bad("layer.move", "to out of range"))?;
-                let l = d.layers.remove(i);
-                d.layers.insert(to, l);
-                ok()
-            })
-        }),
+        cmd!(
+            "layer.move",
+            "Move Layer",
+            [],
+            None,
+            "{id?: layer id, ids?: [layer ids], to: index among the other layers (0 = top/frontmost)} — exactly one of id and ids; several layers keep their order",
+            has_doc,
+            |s, p| {
+                let ids = layer_ids_param("layer.move", p)?;
+                let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad("layer.move", "missing to"))?;
+                let d = &s.doc_mut()?.doc;
+                if ids.iter().any(|id| d.layer(*id).is_none()) {
+                    return Err(bad("layer.move", "no such layer"));
+                }
+                let (moved, mut layers): (Vec<Layer>, Vec<Layer>) = d.layers.iter().cloned().partition(|l| ids.contains(&l.id));
+                let to = usize::try_from(to).ok().filter(|to| *to <= layers.len()).ok_or_else(|| bad("layer.move", "to out of range"))?;
+                layers.splice(to..to, moved);
+                if layers.iter().map(|l| l.id).eq(d.layers.iter().map(|l| l.id)) {
+                    return ok();
+                }
+                s.edit(|d, _| {
+                    d.layers = layers;
+                    ok()
+                })
+            }
+        ),
         cmd!(noundo "layer.selectItems", "Select All on Layer", [], None, "{id} — in a window, not the objects on hidden spreads it doesn't show", has_doc, |s, p| {
             let id = LayerId(p.get("id").and_then(Value::as_u64).unwrap_or(0));
             let hidden = s.lays_out_hidden();
@@ -60,7 +75,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Duplicate Layer",
             [],
             None,
-            "{id} → {id}. Adds a copy of the layer's settings and objects (document and parent spreads) above it, named \"<name> copy\"",
+            "{id?: layer id, ids?: [layer ids]} — exactly one of them → {id} or {ids}. Adds a copy of each layer's settings and objects (document and parent spreads) above it, named \"<name> copy\"; the last copy becomes the active layer",
             has_doc,
             duplicate_layer
         ),
@@ -81,7 +96,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer",
             has_doc,
             |s, p| {
-                let ids = layer_ids_param(p)?;
+                let ids = layer_ids_param("layer.delete", p)?;
                 s.edit(|d, sel| {
                     if ids.iter().any(|id| d.layer(*id).is_none()) {
                         return Err(bad("layer.delete", "no such layer"));
@@ -264,22 +279,4 @@ fn merge_story_layers(st: &mut Story, gone: &[LayerId], into: LayerId) {
             merge_story_layers(&mut Arc::make_mut(note).text, gone, into);
         }
     }
-}
-
-/// `layer.delete`'s targets: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
-fn layer_ids_param(p: &Value) -> Result<Vec<LayerId>> {
-    let give = || bad("layer.delete", "give id or ids");
-    let entries: Vec<&Value> = match (p.get("id"), p.get("ids")) {
-        (Some(id), None) => vec![id],
-        (None, Some(ids)) => ids.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?.iter().collect(),
-        _ => return Err(give()),
-    };
-    let mut ids: Vec<LayerId> = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad("layer.delete", "no such layer"))?;
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    Ok(ids)
 }

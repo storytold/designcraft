@@ -230,10 +230,20 @@ pub(crate) fn open(app: &mut DesignApp) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+/// OK, then the dialog the Ink Manager was opened from, if one was. That one stays closed when the edits belong to another
+/// document.
+pub(crate) fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    let result = apply(app, d);
+    if result.is_ok() && app.ui.dialog.is_none() {
+        app.ui.dialog = d.held.as_deref().cloned();
+    }
+    result
+}
+
 /// OK: one `ink.options` with every change, or nothing when nothing changed. An unusable density, inks that changed
 /// since the dialog opened, or a call the engine refuses keep the dialog open with its edits and say why. A draft of
 /// another document, or of one reverted since, or one that can't be read, closes with the reason on the status line.
-pub(crate) fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+fn apply(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
     if app.session.active().map(|st| (st.uid, st.identity_epoch)) != d.document {
@@ -293,7 +303,9 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     if out.picked == Some(0) {
         let _ = crate::dialogs::confirm(app);
     } else if out.closed.is_some() {
+        let held = app.ui.dialog.as_mut().and_then(|d| d.held.take());
         crate::dialogs::cancel(app);
+        app.ui.dialog = held.map(|held| *held);
     }
 }
 

@@ -1,12 +1,14 @@
 //! Window › Output › Separations Preview: the plates the print PDF of the spread nearest the
-//! view center puts on film, each ink's percentage under the pointer, one plate or all inks,
-//! and the ink limit.
+//! view center puts on film, each ink's percentage under the pointer, one plate, the process
+//! plates or all inks, and the areas over an ink limit or printing as rich black.
 
 use craft_prepress::{Alternate, Ink, Process};
+use designcraft_engine::separations::{Overlay, RICH_BLACK_START, Sheet};
 use serde_json::json;
 
 use crate::DesignApp;
 use crate::i18n::tr;
+use crate::separations::View;
 
 /// A swatch for an ink's row.
 fn ink_color(ink: &Ink) -> egui::Color32 {
@@ -26,28 +28,25 @@ fn ink_color(ink: &Ink) -> egui::Color32 {
     }
 }
 
-/// A mode button: it stays pressed (the accent fill) while its mode is the current one. True when it was clicked.
-fn mode_button(ui: &mut egui::Ui, kind: &str, label: &str, on: bool) -> bool {
+/// A view button: it stays pressed (the accent fill) while its view is the current one. True when it was clicked.
+fn view_button(ui: &mut egui::Ui, view: View, label: &str, on: bool, enabled: bool) -> bool {
     use craft_ui_widgets::buttons::ToggleButton;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
 
-    ToggleButton::new(label.to_owned(), Bind::given(on)).id_salt(("separations-mode", kind)).show(ui).events.committed().is_some()
+    let button = ToggleButton::new(label.to_owned(), Bind::given(on)).id_salt(("separations-mode", view.name())).enabled(enabled);
+    button.show(ui).events.committed().is_some()
 }
 
-fn mode_actions(ui: &mut egui::Ui, lang: &str, on: bool, limit: Option<f32>) -> Option<serde_json::Value> {
+/// The View selector: the parameters of the view picked, when it isn't the one in effect.
+fn view_selector(ui: &mut egui::Ui, lang: &str, current: View, enabled: bool) -> Option<serde_json::Value> {
     use craft_ui_widgets::contract::{Props as _, ShowContainer as _};
     use craft_ui_widgets::layout_components::Row;
 
     let mut run = None;
-    let modes = [
-        ("off", "Off", !on, json!({"plate": null, "inkLimit": null})),
-        ("separations", "Separations", on && limit.is_none(), json!({"plate": "all", "inkLimit": null})),
-        ("ink-limit", "Ink Limit", limit.is_some(), json!({"inkLimit": limit.unwrap_or(300.0)})),
-    ];
-    Row::new().id_salt("separations_modes").show(ui, |ui, _| {
-        for (kind, label, selected, params) in &modes {
-            if mode_button(ui, kind, tr(lang, label), *selected) && !*selected {
-                run = Some(params.clone());
+    Row::new().id_salt("separations_modes").wrap(true).show(ui, |ui, _| {
+        for view in View::ALL {
+            if view_button(ui, view, tr(lang, view.label()), view == current, enabled) && view != current {
+                run = Some(json!({"view": view.name()}));
             }
         }
     });
@@ -55,27 +54,47 @@ fn mode_actions(ui: &mut egui::Ui, lang: &str, on: bool, limit: Option<f32>) -> 
 }
 
 // SEPARATIONS_PLATE_ADAPTER_BEGIN
+/// What a row of the plate list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PlateRow {
+    /// The process plates, without the spots.
+    Process,
+    All,
+    /// The ink of this index.
+    Plate(usize),
+}
+
 /// A plate action belongs to the real displayed sheet and document incarnation, not an ink ordinal
 /// from a previous result. Keep the preview's intentional last-known-sheet display unchanged.
+/// `Some` when it was clicked, with whether the command modifier (Cmd, elsewhere Ctrl) was held.
 fn ink_plate_button(
     app: &DesignApp,
     ui: &mut egui::Ui,
-    sheet: &std::sync::Arc<designcraft_engine::separations::Sheet>,
+    sheet: &std::sync::Arc<Sheet>,
     spread: usize,
-    plate: Option<usize>,
+    row: PlateRow,
     name: &str,
     selected: bool,
-) -> bool {
+) -> Option<bool> {
     let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision));
-    let view = app.ui.separations.as_ref().map(|sep| (sep.plate.as_deref(), sep.ink_limit.map(f32::to_bits)));
-    let id = ui.make_persistent_id(("separations-plate", owner, spread, std::sync::Arc::as_ptr(sheet) as usize, plate, name, selected, view));
+    let marks = |sep: &crate::separations::Separations| [sep.ink_limit, sep.rich_black].map(|v| v.map(f32::to_bits));
+    let view = app.ui.separations.as_ref().map(|sep| (sep.plate.as_deref(), marks(sep)));
+    let id = ui.make_persistent_id(("separations-plate", owner, spread, std::sync::Arc::as_ptr(sheet) as usize, row, name, selected, view));
     let enabled = app.session.active().is_some_and(|st| spread < st.doc.spreads.len()) && app.ui.separations.is_some();
     // A hidden plate's name reads muted.
-    let muted = plate.zip(app.ui.separations.as_ref()).is_some_and(|(i, sep)| sheet.shown(sep.plate.as_deref(), &sep.hidden).get(i) == Some(&false));
+    let muted = match (row, &app.ui.separations) {
+        (PlateRow::Plate(i), Some(sep)) => sheet.shown(sep.plate.as_deref(), &sep.hidden).get(i) == Some(&false),
+        _ => false,
+    };
     // The composite action and a real spot ink named “All Inks” must not share an action name.
-    let label = if plate.is_some() { format!("{}: {name}", tr(&app.ui.language, "Plate")) } else { name.to_owned() };
+    let lang = &app.ui.language;
+    let label = match row {
+        PlateRow::Process => format!("{}: {name}", tr(lang, "Show process plates")),
+        PlateRow::All => name.to_owned(),
+        PlateRow::Plate(_) => format!("{}: {name}", tr(lang, "Plate")),
+    };
     use craft_ui_widgets::contract::{Props as _, Show as _};
-    craft_ui_widgets::buttons::Button::new(label)
+    let button = craft_ui_widgets::buttons::Button::new(label)
         .painted(name.to_owned())
         .id(id)
         .enabled(enabled)
@@ -83,14 +102,14 @@ fn ink_plate_button(
         .size(craft_theme::ControlSize::Sm)
         .variant(craft_ui_widgets::style::Variant::GHOST)
         .ink(if muted { craft_ui_widgets::style::TextInk::Muted } else { craft_ui_widgets::style::TextInk::Normal })
-        .show(ui)
-        .clicked()
+        .show(ui);
+    button.clicked().then_some(button.mods.cmd)
 }
 // SEPARATIONS_PLATE_ADAPTER_END
 
 /// A plate's eye: pressed while the plate is shown, an open eye then and a crossed-out one while
-/// hidden, so the shape carries the state. True when it was clicked.
-fn plate_eye(app: &DesignApp, ui: &mut egui::Ui, spread: usize, name: &str, shown: bool) -> bool {
+/// hidden, so the shape carries the state.
+fn plate_eye(app: &DesignApp, ui: &mut egui::Ui, spread: usize, name: &str, shown: bool) -> Eye {
     use craft_behavior::IconId;
     use craft_ui_widgets::buttons::ToggleButton;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
@@ -99,91 +118,306 @@ fn plate_eye(app: &DesignApp, ui: &mut egui::Ui, spread: usize, name: &str, show
     let owner = app.session.active().map(|st| (st.uid, st.identity_epoch));
     // Not keyed by the view, so the focus stays on the eye when its press changes the view.
     let id = ui.make_persistent_id(("separations-eye", owner, spread, name));
-    ToggleButton::new(format!("{}: {name}", tr(lang, "Show plate")), Bind::given(shown))
+    let eye = ToggleButton::new(format!("{}: {name}", tr(lang, "Show plate")), Bind::given(shown))
         .id(id)
         .icon(IconId::new("eye_off"))
         .on_icon(IconId::new("eye"))
         .icon_only()
         .tooltip(tr(lang, "Show or hide this plate").to_owned())
-        .show(ui)
-        .events
-        .committed()
-        .is_some()
+        .show(ui);
+    Eye {
+        name: name.to_owned(),
+        shown,
+        rect: eye.response.rect.intersect(ui.clip_rect()),
+        held: eye.response.is_pointer_button_down_on(),
+        clicked: eye.events.committed().is_some(),
+    }
 }
 
-/// The panel on the framework: the mode buttons, the ink limit field, and a row for each plate (its eye, its swatch, its
-/// button and the percentage under the pointer).
-fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
+/// A plate's eye as this frame drew it.
+struct Eye {
+    name: String,
+    shown: bool,
+    /// Its part in view, empty when the list is scrolled past it.
+    rect: egui::Rect,
+    /// The pointer went down on it and is still down, wherever it is now.
+    held: bool,
+    clicked: bool,
+}
+
+/// A press on an eye that may become a drag over others: every eye the pointer passes, the first included, takes the
+/// state the first did not have.
+pub(crate) struct EyeDrag {
+    /// The document and spread it began on.
+    owner: (u64, u64, usize),
+    first: String,
+    show: bool,
+    /// The hidden plates at the press.
+    hidden: Vec<String>,
+    /// The eyes passed, once the pointer reached a second one.
+    passed: Vec<String>,
+    at: egui::Pos2,
+}
+
+/// Whether the segment from `a` to `b` touches `rect`.
+fn passes(a: egui::Pos2, b: egui::Pos2, rect: egui::Rect) -> bool {
+    let (mut from, mut to) = (0.0_f32, 1.0_f32);
+    for (start, end, low, high) in [(a.x, b.x, rect.min.x, rect.max.x), (a.y, b.y, rect.min.y, rect.max.y)] {
+        let run = end - start;
+        if run == 0.0 {
+            if start < low || start > high {
+                return false;
+            }
+            continue;
+        }
+        let (enter, leave) = ((low - start) / run, (high - start) / run);
+        from = from.max(enter.min(leave));
+        to = to.min(enter.max(leave));
+    }
+    from <= to
+}
+
+impl EyeDrag {
+    /// Moves the pointer to `to`; the hidden plates that follow when it passed another eye.
+    fn drag_to(&mut self, to: egui::Pos2, eyes: &[Eye]) -> Option<Vec<String>> {
+        let from = std::mem::replace(&mut self.at, to);
+        let new: Vec<&Eye> = eyes
+            .iter()
+            .filter(|e| e.name != self.first && !self.passed.contains(&e.name) && e.rect.is_positive() && passes(from, to, e.rect))
+            .collect();
+        if new.is_empty() {
+            return None;
+        }
+        if self.passed.is_empty() {
+            self.passed.push(self.first.clone());
+        }
+        self.passed.extend(new.into_iter().map(|e| e.name.clone()));
+        let mut hidden = self.hidden.clone();
+        hidden.retain(|h| !self.passed.contains(h));
+        if !self.show {
+            hidden.extend(self.passed.iter().cloned());
+        }
+        Some(hidden)
+    }
+}
+
+/// Follows the primary button's press on one of `eyes`: the command for what the pointer did this frame, and whether
+/// the press is this drag's, so that no click on an eye counts beside it. A drag that passes a second eye sets every
+/// eye it passes; one that passes none and is released on its first eye toggles that eye, however far it moved.
+fn drag_eyes(app: &mut DesignApp, ui: &egui::Ui, sheet: &Sheet, spread: usize, eyes: &[Eye]) -> (Option<serde_json::Value>, bool) {
+    let stored = app.canvas.separations.eye_drag.take();
+    let Some(owner) = app.session.active().map(|st| (st.uid, st.identity_epoch, spread)) else { return (None, false) };
+    let (pressed, down, released, origin, at) = ui.input(|i| {
+        let p = &i.pointer;
+        (p.primary_pressed(), p.primary_down(), p.primary_released(), p.press_origin(), p.interact_pos())
+    });
+    let held = eyes.iter().find(|e| down && e.held);
+    let ends = released && !down;
+    // A drag whose release came while the eyes were not drawn is over: it does not go on from there.
+    let mut drag = stored.filter(|d| d.owner == owner && !pressed && (held.is_some() || ends));
+    if drag.is_none()
+        && let (Some(eye), Some(origin), Some(sep)) = (held, origin, &app.ui.separations)
+    {
+        let hidden = sep.hidden_on(sheet);
+        drag = Some(EyeDrag { owner, first: eye.name.clone(), show: !eye.shown, hidden, passed: Vec::new(), at: origin });
+    }
+    let Some(mut drag) = drag else { return (None, false) };
+    let mut run = at.and_then(|at| drag.drag_to(at, eyes)).map(|hidden| json!({"plate": "all", "hide": hidden}));
+    let mut dragging = !drag.passed.is_empty();
+    if !dragging && ends && at.is_some_and(|at| eyes.iter().any(|e| e.name == drag.first && e.rect.contains(at))) {
+        run = Some(json!({"toggle": drag.first}));
+        dragging = true;
+    }
+    if held.is_some() {
+        app.canvas.separations.eye_drag = Some(drag);
+    }
+    (run, dragging)
+}
+
+/// "3 areas over 300%" or "3 rich black areas" for what `overlay` marks. craft-prepress lists at most
+/// [`craft_prepress::MAX_REGIONS`] areas, so that many reads as that many or more.
+fn areas_text(lang: &str, overlay: Overlay, count: usize) -> String {
+    let (key, percent) = match (overlay, count) {
+        (Overlay::None, _) => return String::new(),
+        (Overlay::InkLimit(limit), 0) => ("No areas over {limit}%", limit),
+        (Overlay::InkLimit(limit), 1) => ("1 area over {limit}%", limit),
+        (Overlay::InkLimit(limit), _) => ("{count} areas over {limit}%", limit),
+        (Overlay::RichBlack(start), 0) => ("No rich black areas", start),
+        (Overlay::RichBlack(start), 1) => ("1 rich black area", start),
+        (Overlay::RichBlack(start), _) => ("{count} rich black areas", start),
+    };
+    let more = if count >= craft_prepress::MAX_REGIONS { "+" } else { "" };
+    tr(lang, key).replace("{count}", &format!("{count}{more}")).replace("{limit}", &percent.to_string())
+}
+
+/// Whether this run only finds the panel's size: the dock runs the body more than once a frame. Such a run has no pressed
+/// eye and other places for the rows, so what outlasts the frame belongs to the run that is drawn.
+pub(super) fn measuring(ui: &egui::Ui) -> bool {
+    ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx())
+}
+
+/// A caption under the controls. A `live` one is announced when it changes away from the focus.
+fn note(ui: &mut egui::Ui, text: String, live: bool) {
+    use craft_ui_widgets::contract::{Props as _, Show as _, Sizing};
+    use craft_ui_widgets::display::{Shade, Text};
+
+    let shown = Text::new(text).role(craft_ui_widgets::style::TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+    if live && !measuring(ui) {
+        ui.ctx().accesskit_node_builder(shown.id, |b| b.set_live(egui::accesskit::Live::Polite));
+    }
+}
+
+/// What the percentage field of a marking view did.
+enum Entered {
+    Percent(f64),
+    /// A number outside the field's range, which changes nothing.
+    Refused(String),
+}
+
+/// The percentage field of the view that marks areas.
+fn mark_field(ui: &mut egui::Ui, lang: &str, overlay: Overlay) -> Option<Entered> {
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
-    use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
     use craft_ui_widgets::form::Field;
-    use craft_ui_widgets::layout_components::{Row, Stack};
-    use craft_ui_widgets::list::ThumbAspect;
-    use craft_ui_widgets::style::TypeRole;
     use craft_ui_widgets::text::NumberField;
 
+    let (salt, label, value, range) = match overlay {
+        Overlay::None => return None,
+        Overlay::InkLimit(limit) => ("separations_ink_limit", tr(lang, "Ink Limit"), limit, 0.0..=400.0),
+        Overlay::RichBlack(start) => ("separations_rich_black", tr(lang, "Black from"), start, RICH_BLACK_START),
+    };
+    let mut entered = None;
+    Field::new(label.to_owned()).id_salt((salt, "field")).sizing(Sizing::Content).show(ui, |ui, _| {
+        let out = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(value))))
+            .id_salt(salt)
+            .unit("%".to_owned())
+            .range(range.clone())
+            .step(1.0)
+            .show(ui);
+        if matches!(overlay, Overlay::RichBlack(_)) && out.out_of_range.is_some() {
+            let range = tr(lang, "{low} to {high}").replace("{low}", &range.start().to_string()).replace("{high}", &range.end().to_string());
+            entered = Some(Entered::Refused(format!("{label}: {range}")));
+        } else if let Some(value) = out.edit.events.committed().copied().flatten().filter(|v| v.is_finite()) {
+            entered = Some(Entered::Percent(value));
+        }
+    });
+    entered
+}
+
+/// The panel's top: the View selector, the view's field with its legend and how many areas it marks. True when a
+/// choice ran, which ends the frame's panel.
+fn show_view(app: &mut DesignApp, ui: &mut egui::Ui, spread: Option<usize>) -> bool {
+    use craft_ui_widgets::contract::{Props as _, ShowContainer as _};
+    use craft_ui_widgets::layout_components::Stack;
+
     let lang = app.ui.language.clone();
-    let sep = app.ui.separations.clone();
-    let note = |ui: &mut egui::Ui, text: String| {
-        Text::new(text).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-    };
-    let spread = match crate::canvas::current_spread(app) {
-        Some(designcraft_doc::SpreadRef::Doc(si)) => Some(si),
-        _ => None,
-    };
-    let none_shown = sep
+    let (view, enabled) = (View::of(&app.ui), app.session.active().is_some());
+    let overlay = app.ui.separations.as_ref().map_or(Overlay::None, crate::separations::Separations::overlay);
+    let areas = spread.and_then(|si| app.canvas.separations.areas(si, overlay));
+    let none_shown = app
+        .ui
+        .separations
         .as_ref()
         .zip(spread.and_then(|si| app.canvas.separations.sheet(si)))
         .is_some_and(|(sep, sheet)| sheet.as_ref().is_ok_and(|sheet| !sheet.plates.inks.is_empty() && sep.shown(sheet).is_empty()));
     let mut run: Option<serde_json::Value> = None;
+    let mut refused = None;
     Stack::new().id_salt("separations").fill_width().show(ui, |ui, _| {
-        if let Some(p) = mode_actions(ui, &lang, sep.is_some(), sep.as_ref().and_then(|s| s.ink_limit)) {
-            run = Some(p);
+        run = view_selector(ui, &lang, view, enabled);
+        let key = if matches!(overlay, Overlay::RichBlack(_)) { "richBlack" } else { "inkLimit" };
+        match mark_field(ui, &lang, overlay) {
+            Some(Entered::Percent(value)) => run = Some(json!({key: value})),
+            Some(Entered::Refused(why)) => refused = Some(why),
+            None => {}
         }
-        if let Some(limit) = sep.as_ref().and_then(|s| s.ink_limit) {
-            let label = tr(&lang, "Ink Limit");
-            Field::new(label.to_owned()).id_salt("separations_ink_limit_field").sizing(Sizing::Content).show(ui, |ui, _| {
-                let out = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(limit))))
-                    .id_salt("separations_ink_limit")
-                    .unit("%".to_owned())
-                    .range(0.0..=400.0)
-                    .step(1.0)
-                    .show(ui);
-                if let Some(value) = out.edit.events.committed().copied().flatten().filter(|v| v.is_finite()) {
-                    run = Some(json!({"inkLimit": value}));
-                }
-            });
+        let legend = match overlay {
+            Overlay::None => None,
+            Overlay::InkLimit(_) => Some("Over the limit: light red is a little over, dark red is far over"),
+            Overlay::RichBlack(_) => Some("Blue areas print as rich black"),
+        };
+        if let Some(legend) = legend {
+            note(ui, tr(&lang, legend).to_owned(), false);
+        }
+        if let Some(count) = areas {
+            note(ui, areas_text(&lang, overlay, count), true);
         }
         if none_shown {
-            note(ui, tr(&lang, "No plates shown").to_owned());
+            note(ui, tr(&lang, "No plates shown").to_owned(), true);
         }
     });
-    if let Some(p) = run.take() {
-        if let Err(e) = app.run("view.separations", p) {
-            app.status_error("Separations Preview", e);
+    if let Some(why) = refused {
+        app.status_announced(why);
+    }
+    let Some(p) = run else { return false };
+    if let Err(e) = app.run("view.separations", p) {
+        app.status_error("Separations Preview", e);
+    }
+    true
+}
+
+/// The swatches of a row: one square, or the four process inks as one icon.
+fn paint_swatches(painter: &egui::Painter, rect: egui::Rect, colors: &[egui::Color32]) {
+    let icon = egui::Rect::from_center_size(rect.center(), egui::vec2(12.0, 12.0));
+    match colors {
+        [color] => {
+            painter.rect_filled(icon, 1.0, *color);
         }
+        _ => {
+            let corners = [icon.left_top(), icon.center_top(), icon.left_center(), icon.center()];
+            for (corner, color) in corners.into_iter().zip(colors) {
+                painter.rect_filled(egui::Rect::from_min_size(corner, egui::vec2(6.0, 6.0)), 0.0, *color);
+            }
+        }
+    }
+}
+
+/// The panel on the framework: the View selector with its view's controls, and a row for each plate (its eye, its
+/// swatch, its button and the percentage under the pointer).
+fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
+    use craft_ui_widgets::contract::{Props as _, ShowContainer as _};
+    use craft_ui_widgets::layout_components::Stack;
+
+    let spread = match crate::canvas::current_spread(app) {
+        Some(designcraft_doc::SpreadRef::Doc(si)) => Some(si),
+        _ => None,
+    };
+    if show_view(app, ui, spread) {
         return;
     }
-    let Some(sep) = sep else {
-        Stack::new()
-            .id_salt("separations_empty")
-            .fill_width()
-            .show(ui, |ui, _| note(ui, tr(&lang, "Shows the plates the exported PDF prints.").to_owned()));
-        return;
-    };
-    let Some(si) = spread else { return };
-    let sheet = match app.canvas.separations.sheet(si) {
-        None => {
-            Stack::new().id_salt("separations_wait").fill_width().show(ui, |ui, _| note(ui, tr(&lang, "Separating…").to_owned()));
-            return;
+    let lang = app.ui.language.clone();
+    let on = app.ui.separations.is_some();
+    if on && let Some(si) = spread {
+        let waits = match app.canvas.separations.sheet(si) {
+            None => Some(("separations_wait", tr(&lang, "Separating…").to_owned())),
+            Some(Err(e)) => Some(("separations_error", e.clone())),
+            Some(Ok(_)) => None,
+        };
+        match waits {
+            Some((salt, text)) => {
+                Stack::new().id_salt(salt).fill_width().show(ui, |ui, _| note(ui, text.clone(), false));
+            }
+            None => show_plates(app, ui, si),
         }
-        Some(Err(e)) => {
-            let message = e.to_string();
-            Stack::new().id_salt("separations_error").fill_width().show(ui, |ui, _| note(ui, message.clone()));
-            return;
-        }
-        Some(Ok(sheet)) => sheet.clone(),
+    }
+    let foot = if on {
+        "Trapping, emulsion, printer's marks and screens are not shown. Check them with a proof."
+    } else {
+        "Shows the plates the exported PDF prints."
     };
+    Stack::new().id_salt("separations_foot").fill_width().show(ui, |ui, _| note(ui, tr(&lang, foot).to_owned(), false));
+}
+
+/// The plate list of spread `si`: the process plates, all inks and each plate.
+fn show_plates(app: &mut DesignApp, ui: &mut egui::Ui, si: usize) {
+    use craft_ui_widgets::contract::{Props as _, Show as _, ShowContainer as _};
+    use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
+    use craft_ui_widgets::layout_components::{Row, Stack};
+    use craft_ui_widgets::list::ThumbAspect;
+    use craft_ui_widgets::style::TypeRole;
+
+    let lang = app.ui.language.clone();
+    let Some(sep) = app.ui.separations.clone() else { return };
+    let Some(Ok(sheet)) = app.canvas.separations.sheet(si) else { return };
+    let sheet = sheet.clone();
     // Each ink's percentage under the pointer.
     let k = f64::from(sheet.plates.dpi) / 72.0;
     let coverage = app.canvas.separations.pointer.filter(|(psi, _)| *psi == si).and_then(|(_, p)| {
@@ -193,54 +427,132 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     let pct = |v: Option<f32>| v.map_or_else(String::new, |v| format!("{v:.0}%"));
     let shown = sheet.shown(sep.plate.as_deref(), &sep.hidden);
     let app_ref: &DesignApp = app;
-    // A plate row: its eye (`Some(shown)`; the All Inks row has none), swatch, button and the percentage under the
-    // pointer, muted while the plate is hidden. Returns whether the eye and the button were clicked.
-    let row =
-        |ui: &mut egui::Ui, eye: Option<bool>, selected: bool, color: Option<egui::Color32>, plate: Option<usize>, name: &str, value: String| {
-            let (mut toggled, mut clicked) = (false, false);
-            let muted = eye == Some(false);
-            Row::new().id_salt(("separations_row", plate)).fill_width().show(ui, |ui, _| {
-                if let Some(on) = eye {
-                    toggled |= plate_eye(app_ref, ui, si, name, on);
-                }
-                Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
-                    if let Some(c) = color {
-                        cx.painter.rect_filled(egui::Rect::from_center_size(rect.center(), egui::vec2(12.0, 12.0)), 1.0, c);
-                    }
-                })
-                .id_salt(("separations_swatch", plate))
+    // A plate row: its eye (`Some(shown)`; the CMYK and All Inks rows have none), swatches, button and the percentage
+    // under the pointer, muted while the plate is hidden. Returns the eye, and the button's click with its modifier.
+    let draw = |ui: &mut egui::Ui, row: PlateRow, eye: Option<bool>, selected: bool, colors: &[egui::Color32], name: &str, value: String| {
+        let (mut drawn, mut clicked) = (None, None);
+        let shade = if eye == Some(false) { Shade::Muted } else { Shade::Normal };
+        Row::new().id_salt(("separations_row", row)).fill_width().show(ui, |ui, _| {
+            if let Some(on) = eye {
+                drawn = Some(plate_eye(app_ref, ui, si, name, on));
+            }
+            let colors = colors.to_vec();
+            Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| paint_swatches(&cx.painter, rect, &colors))
+                .id_salt(("separations_swatch", row))
                 .show(ui);
-                clicked |= ink_plate_button(app_ref, ui, &sheet, si, plate, name, selected);
-                Text::new(value.clone()).role(TypeRole::Caption).shade(if muted { Shade::Muted } else { Shade::Normal }).show(ui);
-            });
-            (toggled, clicked)
-        };
+            clicked = ink_plate_button(app_ref, ui, &sheet, si, row, name, selected);
+            Text::new(value.clone()).role(TypeRole::Caption).shade(shade).show(ui);
+        });
+        (drawn, clicked)
+    };
     let mut pick: Option<serde_json::Value> = None;
+    let mut eyes = Vec::new();
     Stack::new().id_salt("separations_plates").fill_width().show(ui, |ui, _| {
         Divider::horizontal().show(ui);
+        // Without a spot the process plates are all the plates.
+        if sheet.plates.inks.spots().next().is_some() {
+            let process = sep.plate.is_none() && sheet.plates.inks.iter().zip(&shown).all(|((_, ink), on)| *on != ink.is_spot());
+            let colors: Vec<_> = Process::ALL.into_iter().map(|p| ink_color(&Ink::Process(p))).collect();
+            if draw(ui, PlateRow::Process, None, process, &colors, "CMYK", String::new()).1.is_some() {
+                pick = Some(json!({"process": true}));
+            }
+        }
         let all = sep.plate.is_none() && shown.iter().all(|on| *on);
-        if row(ui, None, all, None, None, tr(&lang, "All Inks"), pct(coverage.as_ref().map(|c| c.total))).1 {
+        if draw(ui, PlateRow::All, None, all, &[], tr(&lang, "All Inks"), pct(coverage.as_ref().map(|c| c.total))).1.is_some() {
             pick = Some(json!({"plate": "all"}));
         }
         for (id, ink) in sheet.plates.inks.iter() {
             let selected = sep.plate.as_deref().and_then(|n| sheet.named(n)) == Some(id);
             let on = shown.get(id.index()).copied().unwrap_or(true);
             let value = pct(coverage.as_ref().and_then(|c| c.inks.get(id.index()).copied()));
-            let (toggled, clicked) = row(ui, Some(on), selected, Some(ink_color(ink)), Some(id.index()), ink.name(), value);
-            if toggled {
-                pick = Some(json!({"toggle": ink.name()}));
-            } else if clicked {
-                pick = Some(json!({"plate": if selected { "all" } else { ink.name() }}));
+            let (eye, clicked) = draw(ui, PlateRow::Plate(id.index()), Some(on), selected, &[ink_color(ink)], ink.name(), value);
+            // With the modifier the plate stays alone and no plate stays hidden behind it; a plain second click shows
+            // every ink again.
+            match clicked {
+                Some(true) => pick = Some(json!({"plate": ink.name(), "hide": []})),
+                Some(false) => pick = Some(json!({"plate": if selected { "all" } else { ink.name() }})),
+                None => {}
             }
+            eyes.extend(eye);
         }
         for name in &sheet.plates.unseparated {
-            note(ui, format!("{name} ({})", tr(&lang, "not separated")));
+            note(ui, format!("{name} ({})", tr(&lang, "not separated")), false);
         }
     });
+    if measuring(ui) {
+        return;
+    }
+    let (run, dragging) = drag_eyes(app, ui, &sheet, si, &eyes);
+    if dragging {
+        pick = run;
+    } else if let Some(eye) = eyes.iter().find(|e| e.clicked) {
+        pick = Some(json!({"toggle": eye.name}));
+    }
     if let Some(p) = pick
         && let Err(e) = app.run("view.separations", p)
     {
         app.status_error("Separations Preview", e);
+    }
+}
+
+const SINGLE_BLACK: &str = "singlePlatesInBlack";
+
+/// The panel menu's rows, by label. Each carries parameters, which tells it from Quick Apply's pick of the same
+/// command on the framework's board (`DesignApp::run_fired`).
+fn menu_commands() -> [(&'static str, craft_keymap::CommandRef); 4] {
+    use craft_keymap::CommandRef;
+    let view = |params: serde_json::Value| CommandRef::with_params("view.separations", params);
+    [
+        ("Show Single Plates In Black", view(json!({SINGLE_BLACK: "toggle"}))),
+        ("Show All Plates", view(json!({"plate": "all"}))),
+        ("Hide All Plates", view(json!({"plate": "all", "hide": "all"}))),
+        ("Ink Manager…", CommandRef::with_params("app.inkManager", json!({"panel": "separations"}))),
+    ]
+}
+
+/// The panel menu's rows; Show All Plates shows the key of `view.separationsAll`, which does the same.
+pub fn menu_rows(app: &DesignApp) -> Vec<craft_ui_widgets::menu::PanelRow> {
+    use craft_ui_widgets::menu::PanelRow;
+    let [single, all, none, inks] = menu_commands().map(|(_, command)| command);
+    let all = match crate::menus::shortcut_label(app, "view.separationsAll", &serde_json::Value::Null) {
+        Some(keys) => PanelRow::Shortcut(all, keys.into()),
+        None => PanelRow::Command(all),
+    };
+    vec![PanelRow::Command(single), PanelRow::Separator, all, PanelRow::Command(none), PanelRow::Separator, PanelRow::Command(inks)]
+}
+
+/// The definitions of the panel menu's commands for the board, labelled in `lang`; the app runs them.
+pub fn menu_defs(lang: &str) -> Vec<craft_keymap::CommandDef> {
+    use craft_keymap::{CommandDef, CommandKind, Dispatch, Scope};
+    let def = |(label, command): (&str, craft_keymap::CommandRef)| {
+        let kind = if command.params.get(SINGLE_BLACK).is_some() { CommandKind::Toggle } else { CommandKind::Command };
+        CommandDef::new(command, tr(lang, label), Scope::app()).with_kind(kind).with_dispatch(Dispatch::App)
+    };
+    menu_commands().map(def).into()
+}
+
+/// What the panel menu's rows depend on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MenuState {
+    document: bool,
+    on: bool,
+    single_black: bool,
+}
+
+impl MenuState {
+    pub fn of(app: &DesignApp) -> Self {
+        MenuState { document: app.session.active().is_some(), on: app.ui.separations.is_some(), single_black: app.ui.separations_single_black }
+    }
+
+    /// Puts the rows' checks and enabled states on the board: showing and hiding plates needs the preview on.
+    pub fn set(self, states: &mut craft_ui_widgets::runtime::commands::CommandStates) {
+        use craft_ui_widgets::runtime::commands::CommandState;
+        let [single, all, none, inks] = menu_commands().map(|(_, command)| command);
+        states.set(single, CommandState::new().enabled(self.document).checked(self.single_black));
+        for command in [all, none] {
+            states.set(command, CommandState::new().enabled(self.document && self.on));
+        }
+        states.set(inks, CommandState::new().enabled(self.document));
     }
 }
 
@@ -273,9 +585,8 @@ mod tests {
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
         let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(420.0, 140.0)).build_ui_state(
             |ui, state: &mut State| {
-                let sep = state.app.ui.separations.clone();
                 let lang = state.app.ui.language.clone();
-                if let Some(params) = mode_actions(ui, &lang, sep.is_some(), sep.as_ref().and_then(|sep| sep.ink_limit)) {
+                if let Some(params) = view_selector(ui, &lang, View::of(&state.app.ui), true) {
                     state.requests.push(params.clone());
                     state.app.run("view.separations", params).unwrap();
                 }
@@ -330,12 +641,9 @@ mod tests {
         steps(h, 2);
     }
 
-    fn assert_requests(h: &Harness<'_, State>) {
-        assert_eq!(
-            h.state().requests,
-            [json!({"plate": "all", "inkLimit": null}), json!({"inkLimit": 300.0}), json!({"plate": null, "inkLimit": null})],
-            "one request per actual mode change, with no selected-mode or empty-pass replay"
-        );
+    fn assert_requests(h: &Harness<'_, State>, views: &[&str]) {
+        let expected: Vec<Value> = views.iter().map(|view| json!({ "view": view })).collect();
+        assert_eq!(h.state().requests, expected, "one request per actual view change, with no selected-view or empty-pass replay");
     }
 
     #[test]
@@ -344,22 +652,27 @@ mod tests {
         let doc = serde_json::to_value(h.state().app.session.active().unwrap().doc.as_ref()).unwrap();
         let undo = h.state().app.session.active().unwrap().history.undo.len();
         let journal = h.state().app.session.journal.len();
-        assert_eq!(h.query_all_by(|node| node.role() == egui::accesskit::Role::Button).count(), 3);
+        assert_eq!(h.query_all_by(|node| node.role() == egui::accesskit::Role::Button).count(), View::ALL.len());
         assert!(h.state().app.ui.separations.is_none());
         click(&mut h, "Off");
         assert!(h.state().requests.is_empty());
         click(&mut h, "Separations");
-        assert_eq!(h.state().app.ui.separations, Some(crate::separations::Separations { plate: None, ink_limit: None, hidden: Vec::new() }));
+        assert_eq!(h.state().app.ui.separations, Some(crate::separations::Separations::default()));
         click(&mut h, "Separations");
         assert_eq!(h.state().requests.len(), 1);
         click(&mut h, "Ink Limit");
-        assert_eq!(h.state().app.ui.separations, Some(crate::separations::Separations { plate: None, ink_limit: Some(300.0), hidden: Vec::new() }));
+        let marks = |h: &Harness<'_, State>| h.state().app.ui.separations.as_ref().map(|sep| (sep.ink_limit.is_some(), sep.rich_black.is_some()));
+        assert_eq!(marks(&h), Some((true, false)));
         click(&mut h, "Ink Limit");
         assert_eq!(h.state().requests.len(), 2);
+        click(&mut h, "Rich Black");
+        assert_eq!(marks(&h), Some((false, true)));
+        click(&mut h, "Overprint Preview");
+        assert!(marks(&h).is_none() && h.state().app.ui.overprint_preview, "no plates under Overprint Preview");
         click(&mut h, "Off");
-        assert!(h.state().app.ui.separations.is_none());
+        assert!(marks(&h).is_none() && !h.state().app.ui.overprint_preview);
         steps(&mut h, 4);
-        assert_requests(&h);
+        assert_requests(&h, &["separations", "inkLimit", "richBlack", "overprint", "off"]);
         assert_eq!(serde_json::to_value(h.state().app.session.active().unwrap().doc.as_ref()).unwrap(), doc, "view modes never mutate the document");
         assert_eq!(h.state().app.session.active().unwrap().history.undo.len(), undo);
         assert_eq!(h.state().app.session.journal.len(), journal, "UI-only view commands do not enter the engine journal");
@@ -392,7 +705,7 @@ mod tests {
         key(&mut h, Key::Enter, Modifiers::NONE);
         assert!(h.state().app.ui.separations.is_none());
         steps(&mut h, 4);
-        assert_requests(&h);
+        assert_requests(&h, &["separations", "inkLimit", "off"]);
         assert_eq!(serde_json::to_value(h.state().app.session.active().unwrap().doc.as_ref()).unwrap(), doc);
         assert_eq!(h.state().app.session.active().unwrap().history.undo.len(), undo);
     }
@@ -459,11 +772,14 @@ mod plate_action_tests {
         assert_eq!(now.selection, before.selection);
         assert_eq!(now.journal, before.journal);
     }
-    fn harness(mut app: DesignApp) -> Harness<'static, DesignApp> {
+    fn harness(app: DesignApp) -> Harness<'static, DesignApp> {
+        harness_sized(app, egui::vec2(680.0, 780.0))
+    }
+    fn harness_sized(mut app: DesignApp, size: egui::Vec2) -> Harness<'static, DesignApp> {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(680.0, 780.0)).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(size).build_ui_state(
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
@@ -720,6 +1036,92 @@ mod plate_action_tests {
         let now = app.ui.separations.clone().expect("preview remains on");
         assert!(now.plate.is_none() && !now.shows("Cyan", Some(&other)) && now.shows("Magenta", Some(&other)), "{now:?}");
     }
+    /// Moves to `to` in one frame with the button as it is.
+    fn move_to(h: &mut Harness<'_, DesignApp>, to: egui::Pos2) {
+        frame(h, Some(Event::PointerMoved(to)));
+        idle(h, 1);
+    }
+    /// PRE-006: a drag across the eyes gives every eye it passes, however fast, the state the first did not have;
+    /// going back over them changes nothing, and its release is no click.
+    #[test]
+    fn ui_separations_a_drag_across_the_eyes_sets_every_eye_it_passes() {
+        use egui::accesskit::Role;
+        let mut h = harness(fixture());
+        let before = quiet(h.state());
+        let eye = |h: &Harness<'_, DesignApp>, ink: &str| {
+            h.get_by_role_and_label(Role::Button, &format!("{}: {ink}", tr(&h.state().ui.language, "Show plate"))).rect().center()
+        };
+        let hidden = |h: &Harness<'_, DesignApp>| {
+            let mut hidden = h.state().ui.separations.as_ref().expect("preview remains on").hidden.clone();
+            hidden.sort();
+            hidden
+        };
+        let (cyan, black, gold) = (eye(&h, "Cyan"), eye(&h, "Black"), eye(&h, "Gold"));
+        move_to(&mut h, cyan);
+        pointer(&mut h, cyan, true);
+        assert!(hidden(&h).is_empty(), "a press alone hides nothing");
+        move_to(&mut h, black);
+        assert_eq!(hidden(&h), ["Black", "Cyan", "Magenta", "Yellow"], "before the release");
+        move_to(&mut h, cyan);
+        pointer(&mut h, cyan, false);
+        idle(&mut h, 2);
+        assert_eq!(hidden(&h), ["Black", "Cyan", "Magenta", "Yellow"]);
+        // From a hidden eye: the eyes passed show, one already shown stays so.
+        move_to(&mut h, black);
+        pointer(&mut h, black, true);
+        move_to(&mut h, gold);
+        pointer(&mut h, gold, false);
+        idle(&mut h, 2);
+        assert_eq!(hidden(&h), ["Cyan", "Magenta", "Yellow"]);
+        click_at(&mut h, cyan);
+        assert_eq!(hidden(&h), ["Magenta", "Yellow"], "a press and release on one eye toggles it");
+        assert_quiet(h.state(), &before);
+
+        // A panel that ends between Magenta and Yellow: dragging on past its edge leaves the plates out of view alone.
+        let end = eye(&h, "Magenta").y.midpoint(eye(&h, "Yellow").y);
+        let mut h = harness_sized(fixture(), egui::vec2(680.0, end));
+        move_to(&mut h, cyan);
+        pointer(&mut h, cyan, true);
+        move_to(&mut h, gold);
+        pointer(&mut h, gold, false);
+        assert_eq!(hidden(&h), ["Cyan", "Magenta"]);
+    }
+    /// PRE-009, PRE-010: the CMYK row shows the process plates alone; a click with the command modifier isolates a
+    /// plate and keeps it isolated, where a plain second click shows every ink again.
+    #[test]
+    fn ui_separations_the_cmyk_row_hides_the_spots_and_a_modifier_click_isolates() {
+        use egui::accesskit::Role;
+        let mut h = harness(fixture());
+        let before = quiet(h.state());
+        let shown = |h: &Harness<'_, DesignApp>| h.state().ui.separations.as_ref().unwrap().shown(&real_sheet(h.state()));
+        let process = format!("{}: CMYK", tr(&h.state().ui.language, "Show process plates"));
+        click(&mut h, Role::Button, &process);
+        assert_eq!(shown(&h), ["Cyan", "Magenta", "Yellow", "Black"]);
+        let command_click = |h: &mut Harness<'_, DesignApp>, ink: &str| {
+            let label = plate_name(h.state(), ink);
+            let pos = h.get_by_role_and_label(Role::Button, &label).rect().center();
+            let modifiers = Modifiers::COMMAND;
+            for event in [
+                Event::PointerMoved(pos),
+                Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers },
+                Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers },
+            ] {
+                h.input_mut().events.push(egui::Event::ModifiersChanged(modifiers));
+                frame(h, Some(event));
+            }
+            h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
+            idle(h, 2);
+        };
+        for ink in ["Magenta", "Magenta", "Cyan"] {
+            command_click(&mut h, ink);
+            assert_eq!(shown(&h), [ink]);
+            assert!(h.state().ui.separations.as_ref().unwrap().hidden.is_empty());
+        }
+        let label = plate_name(h.state(), "Cyan");
+        click(&mut h, Role::Button, &label);
+        assert_eq!(shown(&h).len(), real_sheet(h.state()).plates.inks.len());
+        assert_quiet(h.state(), &before);
+    }
     #[test]
     fn ui_separations_plate_natural_tab_space_enter_uses_full_names_and_preserves_actual_ink_limit() {
         let mut app = fixture();
@@ -838,27 +1240,28 @@ mod plate_action_tests {
         assert_quiet(h.state(), &before);
     }
 
-    #[test]
-    fn ui_separations_whole_app_parent_opens_real_preview_and_selects_actual_spot_without_document_edit() {
-        let app = fixture();
-        let mut h = crate::test_window::open(app, egui::vec2(1400.0, 1000.0));
+    fn window_frame(h: &mut Harness<'_, crate::test_window::Window>, event: Option<Event>) {
+        let mut raw = std::mem::take(h.input_mut());
+        if let Some(event) = event {
+            raw.events.push(event);
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().app.raw_input_hook(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+    /// The app's window with the panel put in its place by the commands of `place`, every plate shown and the sheet settled.
+    fn window_with_panel(place: &[(&str, Value)]) -> Harness<'static, crate::test_window::Window> {
+        let mut h = crate::test_window::open(fixture(), egui::vec2(1400.0, 1000.0));
         let ctx = h.ctx.clone();
         h.state_mut().app.install_framework(&ctx);
-        h.state_mut().app.run("window.panel", json!({"panel": "separations"})).unwrap();
+        for (command, params) in place {
+            h.state_mut().app.run(command, params.clone()).unwrap();
+        }
         h.state_mut().app.run("view.firstPage", json!({})).unwrap();
         h.state_mut().app.run("view.separations", json!({"plate": "all", "inkLimit": null})).unwrap();
-        fn step(h: &mut Harness<'_, crate::test_window::Window>, event: Option<Event>) {
-            let mut raw = std::mem::take(h.input_mut());
-            if let Some(event) = event {
-                raw.events.push(event);
-            }
-            let ctx = h.ctx.clone();
-            h.state_mut().app.raw_input_hook(&ctx, &mut raw);
-            *h.input_mut() = raw;
-            h.step();
-        }
         for _ in 0..3 {
-            step(&mut h, None);
+            window_frame(&mut h, None);
         }
         // The canvas separates on a background thread and may send a newer sheet while the view settles (its resolution
         // follows the view). A plate button is bound to the sheet it was drawn for, so a press that a newer sheet
@@ -879,22 +1282,105 @@ mod plate_action_tests {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
-            step(&mut h, None);
+            window_frame(&mut h, None);
         }
         assert!(stable >= 40, "the separated sheet settled");
+        h
+    }
+
+    #[test]
+    fn ui_separations_whole_app_parent_opens_real_preview_and_selects_actual_spot_without_document_edit() {
+        // Tall enough for every plate row: in a docked group the rows past its height are scrolled out of the pointer's reach.
+        let window = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(320.0, 700.0));
+        let float = json!({"panel": "separations", "x": window.min.x, "y": window.min.y, "width": window.width(), "height": window.height()});
+        let mut h = window_with_panel(&[("window.panel.float", float)]);
         let label = plate_name(&h.state().app, SPOT);
         assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::Button, &label).count(), 1);
         let before = quiet(&h.state().app);
         let pos = h.get_by_role_and_label(egui::accesskit::Role::Button, &label).rect().center();
-        step(&mut h, Some(Event::PointerMoved(pos)));
+        assert!(window.contains(pos), "the row is in view: {pos:?}");
+        window_frame(&mut h, Some(Event::PointerMoved(pos)));
         for pressed in [true, false] {
-            step(&mut h, Some(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
+            window_frame(&mut h, Some(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
         }
         for _ in 0..2 {
-            step(&mut h, None);
+            window_frame(&mut h, None);
         }
         assert_view(&h.state().app, Some(SPOT), None);
         assert_quiet(&h.state().app, &before);
+    }
+
+    /// PRE-006 in the dock, which runs the panel's body more than once a frame: a drag of any number of moves closes each
+    /// eye it passes once, and one that stays inside its first eye toggles that eye once, as a click does.
+    #[test]
+    fn ui_separations_a_slow_drag_over_the_docked_eyes_closes_them_once_and_one_inside_an_eye_toggles_it() {
+        let panel = json!({"panel": "separations"});
+        let mut h = window_with_panel(&[
+            ("window.panel", panel.clone()),
+            ("window.panel.move", json!({"panel": "separations", "anchor": "properties"})),
+            ("window.panel.activate", panel),
+        ]);
+        let eye = |h: &Harness<'_, crate::test_window::Window>, ink: &str| {
+            let label = format!("{}: {ink}", tr(&h.state().app.ui.language, "Show plate"));
+            h.get_by_role_and_label(egui::accesskit::Role::Button, &label).rect()
+        };
+        let hidden = |h: &Harness<'_, crate::test_window::Window>| {
+            let mut hidden = h.state().app.ui.separations.as_ref().expect("preview remains on").hidden.clone();
+            hidden.sort();
+            hidden
+        };
+        // Presses at `from`, goes to `to` in `moves` frames and releases there; the number of hidden plates after each move.
+        let drag = |h: &mut Harness<'_, crate::test_window::Window>, from: egui::Pos2, to: egui::Pos2, moves: u8| {
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            window_frame(h, Some(Event::PointerMoved(from)));
+            window_frame(h, Some(button(from, true)));
+            let mut counts = Vec::new();
+            for step in 1..=moves {
+                window_frame(h, Some(Event::PointerMoved(from.lerp(to, f32::from(step) / f32::from(moves)))));
+                counts.push(hidden(h).len());
+            }
+            window_frame(h, Some(button(to, false)));
+            for _ in 0..2 {
+                window_frame(h, None);
+            }
+            counts
+        };
+        let before = quiet(&h.state().app);
+        let (cyan, black) = (eye(&h, "Cyan"), eye(&h, "Black"));
+        for moves in [7, 8] {
+            let counts = drag(&mut h, cyan.center(), black.center(), moves);
+            assert!(counts.is_sorted(), "no eye opens again on the way, {moves} moves: {counts:?}");
+            assert_eq!(hidden(&h), ["Black", "Cyan", "Magenta", "Yellow"], "{moves} moves");
+            h.state_mut().app.run("view.separations", json!({"plate": "all"})).unwrap();
+            window_frame(&mut h, None);
+            assert!(hidden(&h).is_empty());
+        }
+        let inside = cyan.shrink(2.0);
+        assert!(inside.width() > h.ctx.options(|options| options.input_options.max_click_dist), "too far for a click: {inside:?}");
+        drag(&mut h, inside.left_center(), inside.right_center(), 3);
+        assert_eq!(hidden(&h), ["Cyan"], "released on the eye it began on");
+        drag(&mut h, cyan.center(), cyan.center(), 1);
+        assert!(hidden(&h).is_empty(), "a click still toggles once");
+        drag(&mut h, cyan.center(), egui::pos2(cyan.center().x, cyan.min.y - 4.0), 3);
+        assert!(hidden(&h).is_empty(), "released off the eye, over no other");
+        assert_quiet(&h.state().app, &before);
+    }
+    /// A press whose release came while the eyes were not drawn is over: the way the pointer went since hides nothing.
+    #[test]
+    fn ui_separations_a_drag_released_while_the_preview_is_off_does_not_go_on_when_it_is_back() {
+        let mut h = harness(fixture());
+        let eye = |h: &Harness<'_, DesignApp>, ink: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("{}: {ink}", tr(&h.state().ui.language, "Show plate"))).rect().center()
+        };
+        let (cyan, black) = (eye(&h, "Cyan"), eye(&h, "Black"));
+        move_to(&mut h, cyan);
+        pointer(&mut h, cyan, true);
+        h.state_mut().run("view.separations", json!({"view": "off"})).unwrap();
+        move_to(&mut h, black);
+        pointer(&mut h, black, false);
+        h.state_mut().run("view.separations", json!({"view": "separations"})).unwrap();
+        idle(&mut h, 2);
+        assert!(h.state().ui.separations.as_ref().expect("preview is back on").hidden.is_empty());
     }
 }
 // SEPARATIONS_PLATE_TESTS_END

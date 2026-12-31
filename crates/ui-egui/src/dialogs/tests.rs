@@ -1798,14 +1798,18 @@ fn pdf_export_defaults() {
         "grayPpi",
         "grayQuality",
         "marksBleed",
+        "marksColorBars",
         "marksCrop",
         "marksOffset",
         "marksPageInfo",
+        "marksRegistration",
+        "marksType",
         "marksWeight",
         "monoAbove",
         "monoDownsample",
         "monoPpi",
         "preset",
+        "slug",
         "spreads",
         "standard",
         "tagged",
@@ -1825,9 +1829,78 @@ fn pdf_export_defaults() {
     assert_eq!(d.fields["marksCrop"].as_bool(), Some(false));
     assert_eq!(d.fields["marksBleed"].as_bool(), Some(false));
     assert_eq!(d.fields["marksPageInfo"].as_bool(), Some(false));
-    assert_eq!(d.fields["marksWeight"].as_str(), Some("0.25"));
-    assert_eq!(d.fields["marksOffset"].as_str(), Some("6"));
+    assert_eq!(d.fields["marksWeight"].as_str(), Some("0.25 pt"));
+    assert_eq!(d.fields["marksOffset"].as_str(), Some("6 pt"));
     assert_eq!(d.fields["tagged"].as_bool(), Some(true));
+}
+
+/// Use Document Bleed Settings sends `bleed: true`; off, the four amounts (a bare number in the document's units) go as
+/// points, and one the command can't take is sent as it is, so that it is refused. Include Slug Area sends `slug`.
+#[test]
+fn pdf_export_own_bleed_and_slug_params() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    d.unit = Unit::Points;
+    let p = pdf_export_params(&d);
+    assert_eq!((p["bleed"].clone(), p.get("slug")), (json!(true), None));
+    for (k, v) in [("bleed", json!(false)), ("slug", json!(true)), ("bleedTop", json!("9")), ("bleedBottom", json!("0p6"))] {
+        d.fields.insert(k.into(), v);
+    }
+    let p = pdf_export_params(&d);
+    assert_eq!((&p["bleed"], &p["slug"]), (&json!([9.0, 6.0, 0.0, 0.0]), &json!(true)));
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    for bad in ["x", "-3", "20in"] {
+        d.fields.insert("bleedInside".into(), json!(bad));
+        assert!(super::marks_bleed::check(&d).is_some(), "{bad}");
+        let refused = app.session.execute("file.exportPdf", &pdf_export_params(&d)).unwrap_err().to_string();
+        assert!(refused.contains("`bleed`"), "{bad}: {refused}");
+    }
+}
+
+/// An own bleed starts at nothing, and once used is remembered with its unit (a document in other units shows the same
+/// amount), as is an own slug; the document's bleed and slug are not, so the next document shows its own.
+#[test]
+fn pdf_export_own_bleed_and_slug_are_remembered_when_used() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    app.session.execute("file.new", &json!({"bleed": 9, "slug": 18, "units": "points"})).unwrap();
+    let export = |app: &mut crate::DesignApp, fields: &[(&str, Value)]| {
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some("/tmp/designcraft-own-bleed.pdf".into())));
+        crate::dialogs::open_pdf_export(app);
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.extend(fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    export(&mut app, &[("slug", json!(true))]);
+    let kept = &app.ui.pdf_export;
+    assert!(kept.bleed && kept.slug && kept.bleed_top.is_empty() && kept.slug_top.is_empty(), "the document's are not remembered as own ones");
+
+    export(&mut app, &[("bleed", json!(false)), ("bleedTop", json!("4")), ("slugTop", json!("30")), ("marksRegistration", json!(true))]);
+    let own = |app: &mut crate::DesignApp| {
+        crate::dialogs::open_pdf_export(app);
+        let p = pdf_export_params(app.ui.dialog.as_ref().unwrap());
+        cancel(app);
+        p
+    };
+    let first = own(&mut app);
+    assert_eq!((&first["bleed"], &first["slug"]), (&json!([4.0, 0.0, 0.0, 0.0]), &json!([30.0, 18.0, 18.0, 18.0])));
+    assert_eq!(first["marks"]["registration"], true);
+
+    // A document in other units shows the same amount in its units, not 4 of them.
+    app.session.execute("file.new", &json!({"bleed": 9, "units": "millimeters"})).unwrap();
+    let there = own(&mut app);
+    for key in ["bleed", "slug"] {
+        for side in 0..4 {
+            let (a, b) = (there[key][side].as_f64().unwrap(), first[key][side].as_f64().unwrap());
+            assert!((a - b).abs() < 1e-3, "{key}: {there} {first}");
+        }
+    }
+
+    // Settings saved before the own bleed, with the document's bleed off, mean no bleed, and a bare offset points.
+    app.ui.pdf_export = serde_json::from_value(json!({"bleed": false, "marksOffset": "6"})).unwrap();
+    let old = own(&mut app);
+    assert_eq!((&old["bleed"], old["marks"]["offset"].as_f64()), (&json!(false), Some(6.0)));
 }
 
 /// The `compression` option: a class without downsampling sends `none` and no resolutions, ZIP sends no quality,
@@ -4033,7 +4106,7 @@ fn print_booklet_orientation_starts_as_the_printer_spreads() {
     assert_eq!(a4(&mut app, json!({"orientation": "landscape"})), json!("landscape"), "a chosen orientation stays");
     // A wider gap makes the spread landscape: the default follows it, a picked orientation doesn't.
     open_print_booklet(&mut app, &json!({})).unwrap();
-    setup_fields(&mut app, json!({"paper": "A4", "spaceBetween": "150 pt"}));
+    setup_fields(&mut app, json!({"paper": "A4", "type": "twoUpConsecutive", "spaceBetween": "150 pt"}));
     let mut d = app.ui.dialog.take().unwrap();
     sync_booklet_orientation(&app, &mut d);
     assert_eq!(d.s("orientation"), "landscape");
@@ -4079,7 +4152,7 @@ fn print_booklet_opened_by_a_script_reads_numbers_in_the_ruler_unit() {
     assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
     open_print_booklet(&mut app, &json!({"spaceBetween": "10 mm"})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("spaceBetween"), "10 mm");
-    open_print_booklet(&mut app, &json!({"spaceBetween": "20000 pt"})).unwrap();
+    open_print_booklet(&mut app, &json!({"type": "twoUpConsecutive", "spaceBetween": "20000 pt"})).unwrap();
     assert!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).is_err(), "a gap past the engine's cap is refused before the save dialog");
     for gap in [json!(true), json!([1]), json!({})] {
         let e = open_print_booklet(&mut app, &json!({"spaceBetween": gap})).unwrap_err();
@@ -4110,6 +4183,7 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
     }
     let e = app.run("app.printBooklet", json!({"path": "/tmp/zz.pdf", "print": true, "dryRun": true})).unwrap_err();
     assert!(e.contains("can't be combined"), "{e}");
+    app.run("app.printBooklet", json!({"print": true, "dryRun": true, "printer": "Office", "colorMode": "gray"})).unwrap();
     app.run("app.printBooklet", json!({"path": null, "type": "twoUp", "orientation": null})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("type"), "twoUpConsecutive");
     app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();
@@ -4162,7 +4236,10 @@ fn print_booklet_measures_read_in_the_ruler_unit() {
     app.run("file.new", json!({"pages": 4})).unwrap();
     app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
     open_print_booklet(&mut app, &json!({})).unwrap();
-    setup_fields(&mut app, json!({"paper": "custom", "paperWidth": "210", "paperHeight": "297 mm", "orientation": "portrait", "spaceBetween": "10"}));
+    setup_fields(
+        &mut app,
+        json!({"paper": "custom", "paperWidth": "210", "paperHeight": "297 mm", "orientation": "portrait", "type": "twoUpConsecutive", "spaceBetween": "10"}),
+    );
     let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
     let (w, h, gap) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap(), p["spaceBetween"].as_f64().unwrap());
     assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
@@ -4176,7 +4253,7 @@ fn print_booklet_measures_read_in_the_ruler_unit() {
 fn print_booklet_refusals_are_announced() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"pages": 4})).unwrap();
-    for fields in [json!({"spaceBetween": "abc"}), json!({"paper": "custom", "paperWidth": "", "paperHeight": "300"})] {
+    for fields in [json!({"type": "twoUpConsecutive", "spaceBetween": "abc"}), json!({"paper": "custom", "paperWidth": "", "paperHeight": "300"})] {
         open_print_booklet(&mut app, &json!({})).unwrap();
         setup_fields(&mut app, fields.clone());
         assert!(confirm(&mut app).is_err(), "{fields}");
