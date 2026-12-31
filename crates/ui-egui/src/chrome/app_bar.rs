@@ -260,7 +260,7 @@ mod framework {
 
     /// The command search: finds menu commands by their labels. ↑/↓ move through the matches; Return or a click runs one as its
     /// menu item would; running one or Escape clears the field. While it has the keyboard, no key reaches the shortcuts or the document.
-    fn search(app: &DesignApp, ui: &mut egui::Ui, asks: Asks<'_>) {
+    fn search(app: &DesignApp, ui: &mut egui::Ui, asks: Asks<'_>, take_focus: bool) {
         let lang = app.ui.language.clone();
         let id = search_id();
         let state_id = id.with("state");
@@ -290,8 +290,9 @@ mod framework {
             .leading(IconSpec::svg(crate::icons::id("search")))
             .tooltip(crate::i18n::tr(&lang, "Search commands").to_owned())
             .limit(None)
-            .size(craft_theme::ControlSize::Sm)
-            .show(ui);
+            .size(craft_theme::ControlSize::Sm);
+        let field = if take_focus { field.request_focus(focus::FocusRequest::Take) } else { field };
+        let field = field.show(ui);
         if st.query != before {
             st.highlight = 0;
             st.open = true;
@@ -417,6 +418,7 @@ mod framework {
         let native_menu = app.native_menu;
         let no_doc = app.session.active().is_none();
         let asks: RefCell<Vec<Ask>> = RefCell::new(Vec::new());
+        let take_search_focus = std::mem::take(&mut app.ui.search_focus_pending);
         let app_ref: &DesignApp = app;
         let mut close = false;
         let resp = egui::Panel::top("app_bar").frame(egui::Frame::NONE).resizable(false).show(ui, |ui| {
@@ -452,7 +454,7 @@ mod framework {
                         asks.borrow_mut().push(Ask::Share);
                     }
                     workspace_menu(app_ref, ui, &asks);
-                    search(app_ref, ui, &asks);
+                    search(app_ref, ui, &asks, take_search_focus);
                 },
             );
             close = out.close_requested;

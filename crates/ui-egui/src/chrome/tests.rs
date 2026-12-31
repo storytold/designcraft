@@ -131,6 +131,31 @@ fn the_search_field_finds_and_runs_menu_commands() {
 }
 
 #[test]
+fn a_custom_shortcut_focuses_command_search() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "de".into();
+    app.run("file.new", json!({})).unwrap();
+    app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap();
+    app.run("frame.create", json!({"rect": [236, 36, 400, 200]})).unwrap();
+    app.run("edit.selectAll", json!({})).unwrap();
+    app.run("window.setShortcut", json!({"id": "window.focusSearch", "shortcut": "Cmd+Alt+Shift+F11"})).unwrap();
+
+    let mut h = test_window::open(app, vec2(1440.0, 900.0));
+    assert!(!craft_ui_widgets::runtime::focus::has(&h.ctx, super::search_id()));
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::F11);
+    h.run_steps(4);
+    assert!(craft_ui_widgets::runtime::focus::has(&h.ctx, super::search_id()), "the custom key gives the search field keyboard focus");
+    let group = crate::i18n::tr("de", "Group");
+    h.event(egui::Event::Text(group.to_lowercase()));
+    h.run_steps(4);
+    assert!(row(&h, group).is_some(), "the shortcut reaches the normal command search");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(items(&h).0, 1, "the selected frames are grouped");
+    assert!(!craft_ui_widgets::runtime::focus::has(&h.ctx, super::search_id()), "after running the command, the field returns focus");
+}
+
+#[test]
 fn keys_typed_in_the_search_field_stay_out_of_the_document() {
     let mut h = searching();
     h.state_mut().app.run("edit.selectAll", serde_json::json!({})).unwrap();

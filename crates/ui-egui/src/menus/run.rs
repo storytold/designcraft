@@ -439,6 +439,13 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.pending_window_commands.push(egui::ViewportCommand::BeginResize(edge));
             Ok(Value::Null)
         }
+        "window.focusSearch" => {
+            if app.ui.screen_mode == crate::ScreenMode::Presentation {
+                return Some(Err("window.focusSearch: command search is hidden in Presentation mode".into()));
+            }
+            app.ui.search_focus_pending = true;
+            Ok(Value::Null)
+        }
         "app.newDocumentDialog" => {
             app.ui.dialog = Some(crate::new_document::opening_dialog(app));
             Ok(Value::Null)

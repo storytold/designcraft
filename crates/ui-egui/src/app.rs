@@ -418,6 +418,9 @@ impl DesignApp {
             self.ui.control_bar_last_mode = None;
             self.ui.control_bar_mode_chosen = false;
         }
+        if presenting {
+            self.ui.search_focus_pending = false;
+        }
         if !presenting {
             chrome::app_bar(self, ui);
             if dbg {
