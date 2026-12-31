@@ -118,6 +118,7 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
     use craft_theme::ControlSize;
     use craft_ui_widgets::buttons::IconButton;
     use craft_ui_widgets::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+    use craft_ui_widgets::display::Divider;
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::IconSpec;
 
@@ -146,7 +147,7 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
             }
         }
         if text_controls || table_controls {
-            ui.separator();
+            Divider::horizontal().show(ui);
             for (paragraph, item_label) in [(false, "Character Formatting Controls"), (true, "Paragraph Formatting Controls")] {
                 let on = text_controls && para_mode == paragraph;
                 if MenuItem::new(tr(item_label)).id_salt(("control_bar_mode", paragraph)).radio_mark(on).show(ui).ran {
@@ -160,7 +161,7 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
             }
         }
         if in_table.is_some() && (text_controls || table_controls) {
-            ui.separator();
+            Divider::horizontal().show(ui);
             for (command, item_label) in [("app.tableOptionsDialog", "Table Options…"), ("app.cellOptionsTextDialog", "Cell Options…")] {
                 if MenuItem::new(tr(item_label))
                     .id_salt(("control_bar_table_extra", command))
@@ -173,7 +174,7 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
             }
         }
         if text_controls {
-            ui.separator();
+            Divider::horizontal().show(ui);
             for (command, item_label) in [
                 ("app.bulletsNumberingDialog", "Bullets and Numbering…"),
                 ("app.justificationDialog", "Justification…"),
