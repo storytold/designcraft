@@ -135,7 +135,90 @@ fn an_images_own_intent_is_warned_about_only_when_written_unconverted() {
     assert!(!warned(OutputSettings { conversion: ColorConversion::Destination, ..Default::default() }));
 }
 
+#[test]
+fn pdfx4_writes_the_profile_values_for_dark_rgb_neutrals() {
+    let image = image::RgbImage::from_fn(256, 1, |x, _| image::Rgb([x as u8; 3]));
+    let mut png = Vec::new();
+    image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let d = doc_with(png, "neutral-ramp.png", "image/png", None);
+    let destination = cms::GENERIC_CMYK;
+    let bytes = export_pdf(
+        &d,
+        &Cache::new(),
+        &PdfOptions {
+            standard: designcraft_pdf::Standard::PdfX4,
+            compress: false,
+            output: OutputSettings { conversion: ColorConversion::PreserveNumbers, destination: destination.into(), ..Default::default() },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let samples = image_samples(&bytes);
+    let [inks] = samples.as_slice() else { panic!("expected a single image XObject") };
+    assert_eq!(inks.len(), 256 * 4);
+    let settings = cms::Cms::default();
+    let settings = settings.settings();
+    let profile = cms::profile_icc(destination).unwrap();
+    let transform = craft_cms::Transform::new(craft_cms::builtin::srgb(), &profile, settings.image_intent().into(), settings.bpc).unwrap();
+    for (input, pixel) in inks.as_chunks::<4>().0.iter().enumerate() {
+        let mut reference = [0.0; 4];
+        transform.eval(&[input as f32 / 255.0; 3], &mut reference).unwrap();
+        for (&ink, expected) in pixel.iter().zip(reference) {
+            assert!((f32::from(ink) - 255.0 * expected.clamp(0.0, 1.0)).abs() <= 0.51, "grey {input}: {pixel:?}");
+        }
+    }
+}
+
 /// Document Default on a grey image drops its embedded grey profile, as the screen does.
+#[test]
+fn pdfx4_preserves_or_converts_a_transparent_k_only_tiff_by_policy() {
+    let inks: Vec<u8> = (0..=255).flat_map(|k| [0, 0, 0, k]).collect();
+    let alpha: Vec<u8> = (0..=255).rev().collect();
+    let samples: Vec<u8> = inks.as_chunks::<4>().0.iter().zip(&alpha).flat_map(|(&[c, m, y, k], &a)| [c, m, y, k, a]).collect();
+    let mut tiff = Vec::new();
+    let mut writer = tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut tiff)).unwrap();
+    let mut image = writer.new_image::<tiff::encoder::colortype::CMYKA8>(256, 1).unwrap();
+    image.encoder().write_tag(tiff::tags::Tag::ExtraSamples, &[2u16][..]).unwrap();
+    image.write_data(&samples).unwrap();
+    let d = doc_with(tiff, "black-ramp.tif", "image/tiff", None);
+    let destination = cms::GENERIC_CMYK;
+    let export = |conversion| {
+        let report = export_pdf_with_report(
+            &d,
+            &Cache::new(),
+            &PdfOptions {
+                standard: designcraft_pdf::Standard::PdfX4,
+                compress: false,
+                output: OutputSettings { conversion, destination: destination.into(), ..Default::default() },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut images = image_samples(&report.bytes);
+        images.sort_by_key(Vec::len);
+        assert_eq!(images.len(), 2, "{:?}", report.warnings);
+        assert_eq!(images[0], alpha, "the image's soft mask keeps its samples");
+        images.pop().unwrap()
+    };
+    assert_eq!(export(ColorConversion::PreserveNumbers), inks);
+    let converted = export(ColorConversion::Destination);
+    assert_ne!(converted, inks);
+    assert_eq!(converted.len(), inks.len());
+
+    let cms = cms::Cms::default();
+    let settings = cms.settings();
+    let source = cms.cmyk_icc_profile().unwrap();
+    let destination = cms::profile_icc(destination).unwrap();
+    let transform = craft_cms::Transform::new(&source, &destination, settings.image_intent().into(), settings.bpc).unwrap();
+    for (input, pixel) in converted.as_chunks::<4>().0.iter().enumerate() {
+        let mut reference = [0.0; 4];
+        transform.eval(&[0.0, 0.0, 0.0, input as f32 / 255.0], &mut reference).unwrap();
+        for (&ink, expected) in pixel.iter().zip(reference) {
+            assert!((f32::from(ink) - 255.0 * expected.clamp(0.0, 1.0)).abs() <= 0.51, "K {input}: {pixel:?}");
+        }
+    }
+}
+
 #[test]
 fn document_default_writes_a_grey_image_without_its_embedded_profile() {
     use image::ImageEncoder;
