@@ -795,7 +795,10 @@ fn read_packaged_link(link: &str, package: Option<&std::path::Path>, cap: u64) -
         let before = super::datamerge::fingerprint_from(&metadata);
         // At most one byte over the limit, in case the file grew since.
         let Ok(bytes) = crate::io::read_capped(&path, cap) else { continue };
-        if bytes.len() as u64 > cap || !is_graphic(&bytes) {
+        if bytes.len() as u64 > cap {
+            return None;
+        }
+        if !is_graphic(&bytes) {
             continue;
         }
         let loaded = super::links::loaded_fingerprint(Some(before), &bytes);
