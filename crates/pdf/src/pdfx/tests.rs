@@ -936,13 +936,17 @@ fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() 
     let limit = super::MAX_DEPTH;
     // At one past the limit the last form is skipped unless the page also draws
     // it directly. Both paint orders must give the same preflight result.
-    for (depth, content, found, complete) in [
-        (limit, "/X Do", true, true),
-        (limit + 1, "/X Do", false, false),
-        (limit + 1, "/X Do /Leaf Do", true, true),
-        (limit + 1, "/Leaf Do /X Do", true, true),
+    for (depth, content, inherited, found, complete) in [
+        (limit, "/X Do", false, true, true),
+        (limit + 1, "/X Do", false, false, false),
+        (limit + 1, "/X Do /Leaf Do", false, true, true),
+        (limit + 1, "/Leaf Do /X Do", false, true, true),
         // Drawing the leaf directly cannot resolve a skipped parent.
-        (limit + 2, "/X Do /Leaf Do", true, false),
+        (limit + 2, "/X Do /Leaf Do", false, true, false),
+        // The leaf inherits /Im from the last parent. The page has no /Im,
+        // so the direct call cannot vouch for the skipped image.
+        (limit + 1, "/X Do /Leaf Do", true, false, false),
+        (limit + 1, "/Leaf Do /X Do", true, false, false),
     ] {
         let mut objects = vec![
             "<</Type/Catalog/Pages 2 0 R>>".to_string(),
@@ -953,6 +957,14 @@ fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() 
         for i in 0..depth {
             objects.push(format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</X {} 0 R>>>>/Length 5>>\nstream\n/X Do\nendstream", i + 6));
         }
+        if inherited {
+            objects[depth + 2] = format!(
+                "<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</X {} 0 R/Im {} 0 R>>>>/Length 5>>\nstream\n/X Do\nendstream",
+                depth + 4,
+                depth + 5
+            );
+            objects[depth + 3] = "<</Subtype/Form/BBox[0 0 10 10]/Length 6>>\nstream\n/Im Do\nendstream".into();
+        }
         objects.push(
             "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into(),
         );
@@ -960,5 +972,31 @@ fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() 
         let issues = check_pdfx4(&pdf);
         assert_eq!(issues.iter().any(|i| i.contains("asks for interpolation")), found, "{content}: {issues:?}");
         assert_eq!(issues.iter().any(|i| i.contains("interpolation") && i.contains("incomplete")), !complete, "{content}: {issues:?}");
+    }
+}
+
+#[test]
+fn shared_form_uses_each_callers_image_resources() {
+    // The same /Im name in the shared form paints a different image under each parent.
+    for content in ["/A Do /B Do", "/B Do /A Do", "/A Do /A Do"] {
+        let pdf = assemble_x4(
+            &[
+                "<</Type/Catalog/Pages 2 0 R/OutputIntents[<</S/GTS_PDFX/DestOutputProfile 4 0 R>>]>>",
+                "<</Type/Pages/Count 1/Kids[3 0 R]>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</A 6 0 R/B 7 0 R>>>>/Contents 5 0 R>>",
+                "<</N 4/Length 3>>\nstream\nicc\nendstream",
+                &format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
+                "<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</S 8 0 R/Im 9 0 R>>>>/Length 5>>\nstream\n/S Do\nendstream",
+                "<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</S 8 0 R/Im 10 0 R>>>>/Length 5>>\nstream\n/S Do\nendstream",
+                "<</Subtype/Form/BBox[0 0 10 10]/Length 6>>\nstream\n/Im Do\nendstream",
+                "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Length 1>>\nstream\nx\nendstream",
+                "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Interpolate true/Length 3>>\nstream\nrgb\nendstream",
+            ],
+            "<</Size 11/Root 1 0 R>>",
+        );
+        let issues = check_pdfx4(&pdf);
+        let draws_rgb = content.contains("/B");
+        assert_eq!(issues.iter().any(|i| i.contains("asks for interpolation")), draws_rgb, "{content}: {issues:?}");
+        assert_eq!(issues.iter().any(|i| i.contains("an RGB image")), draws_rgb, "{content}: {issues:?}");
     }
 }
