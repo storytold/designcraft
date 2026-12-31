@@ -4267,6 +4267,62 @@ fn interactive_pdf_export_options_are_for_the_document_they_opened_in() {
     assert!(app.ui.status.contains("has closed"), "{}", app.ui.status);
 }
 
+/// `bookmarksPanel` and `media` edited on the open dialog (`ui.dialog.set`) reach the export, over the
+/// command's value, null included; a flag never edited keeps the command's value.
+#[test]
+fn interactive_pdf_export_takes_bookmarks_and_media_edited_on_the_dialog() {
+    let mut app = test_app();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some("/tmp/interactive-set-flags.pdf".into())));
+    let sent = |app: &crate::DesignApp| app.session.journal.iter().rev().find(|c| c.0 == "file.exportPdf").unwrap().1.clone();
+    for key in ["bookmarksPanel", "media"] {
+        let other = if key == "media" { "bookmarksPanel" } else { "media" };
+        app.run("app.exportInteractivePdf", json!({})).unwrap();
+        ctl(&mut app, "ui.dialog.set", json!({"field": key, "value": false}));
+        confirm(&mut app).unwrap();
+        app.settle_dialogs();
+        let params = sent(&app);
+        assert_eq!((params[key].clone(), params[other].clone()), (json!(false), json!(true)), "{key} set to false");
+
+        app.run("app.exportInteractivePdf", json!({key: false, other: null})).unwrap();
+        ctl(&mut app, "ui.dialog.set", json!({"field": key, "value": true}));
+        confirm(&mut app).unwrap();
+        app.settle_dialogs();
+        let params = sent(&app);
+        assert_eq!(
+            (params[key].clone(), params[other].clone()),
+            (json!(true), Value::Null),
+            "{key} set to true over the command's false; the other keeps null"
+        );
+    }
+}
+
+/// Opening Export to Interactive PDF by id binds it to the document it opened in, as the menu item does.
+#[test]
+fn interactive_pdf_export_opened_by_id_is_for_the_document_it_opened_in() {
+    let mut app = test_app();
+    let first = app.session.active().unwrap().uid;
+    ctl(&mut app, "ui.dialog.open", json!({"id": INTERACTIVE_PDF_EXPORT, "fields": {"range": "range", "pages": "2"}}));
+    app.run("file.new", json!({"title": "second", "pages": 1})).unwrap();
+    let second = app.session.active().unwrap().uid;
+    assert_ne!(second, first);
+    assert!(confirm(&mut app).unwrap_err().contains("page 2 does not exist"), "the first document supplies the page count");
+    ctl(&mut app, "ui.dialog.set", json!({"field": "pages", "value": "1"}));
+    confirm(&mut app).unwrap();
+    assert_eq!(app.session.active().unwrap().uid, first, "OK exports the document the dialog opened in");
+}
+
+/// A refusal that comes from the command's `pageNumbering` goes when that setting is replaced.
+#[test]
+fn interactive_pdf_export_clears_a_refusal_when_the_base_options_are_replaced() {
+    let mut app = test_app();
+    app.run("app.exportInteractivePdf", json!({"pageNumbering": "sideways"})).unwrap();
+    assert!(confirm(&mut app).unwrap_err().contains("pageNumbering"));
+    assert!(!app.ui.dialog.as_ref().unwrap().s("status").is_empty());
+    ctl(&mut app, "ui.dialog.set", json!({"field": "base", "value": {"pageNumbering": "section"}}));
+    assert!(app.ui.dialog.as_ref().unwrap().s("status").is_empty());
+}
+
 /// A rule as the dialog shows it: `current[which]` (the resolved rule, inherited values included)
 /// with the fields edited in the dialog (`{prefix}{which}.{field}`) on top.
 fn shown_rule(d: &Dialog, prefix: &str, which: &str, current: &Value) -> Value {

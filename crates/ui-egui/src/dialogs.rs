@@ -2,7 +2,7 @@
 //! (`ui.dialog.set {field, value}`) and confirm them (`ui.dialog.confirm`) like a user would.
 
 use designcraft_doc::SpreadRef;
-use designcraft_doc::page_range::{PageNumbering, PageRangeError, format_page_range, resolve_page_range};
+use designcraft_doc::page_range::{PageNumbering, PageRangeError, PageRangeFault, format_page_range, resolve_page_range_detailed};
 use designcraft_geom::{Unit, format_measure, units::parse_measure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -2151,7 +2151,18 @@ pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Val
 
 /// The id of the Export to Interactive PDF dialog.
 pub(crate) const INTERACTIVE_PDF_EXPORT: &str = "interactivePdfExport";
-const INTERACTIVE_PDF_VALIDATION_FIELDS: [&str; 4] = ["range", "pages", "flip", "seconds"];
+/// The fields a refusal of OK depends on: an edit of one of them clears the refusal shown. `base` holds
+/// the command's `pageNumbering` and seeded `pages`; `document` the document a range is read against.
+pub(crate) const INTERACTIVE_PDF_VALIDATION_FIELDS: [&str; 6] = ["range", "pages", "flip", "seconds", "base", "document"];
+
+/// The Export to Interactive PDF dialog as `ui.dialog.open` opens it: bound to the active document, so
+/// OK validates and exports that document, as File › Export PDF (Interactive)… does.
+pub(crate) fn interactive_pdf_export_dialog(app: &DesignApp, fields: Value) -> Result<Dialog, String> {
+    let uid = app.session.active().ok_or_else(|| crate::i18n::tr(&app.ui.language, "no document").to_string())?.uid;
+    let mut d = Dialog::new(INTERACTIVE_PDF_EXPORT, fields);
+    d.fields.insert("document".into(), json!(uid));
+    Ok(d)
+}
 
 fn interactive_pdf_positions(pages: &Value) -> Option<&[Value]> {
     match pages {
@@ -2181,14 +2192,16 @@ fn interactive_pdf_bad_pages(lang: &str, pages: &Value) -> String {
     crate::i18n::tr(lang, "bad `pages`: {pages}").replace("{pages}", &pages.to_string())
 }
 
-fn interactive_pdf_range_error(lang: &str, error: PageRangeError) -> String {
+fn interactive_pdf_range_error(lang: &str, error: PageRangeFault) -> String {
     let tr = |s| crate::i18n::tr(lang, s);
     match error {
-        PageRangeError::Bad(part) => tr("bad page range `{part}`").replace("{part}", &part),
-        PageRangeError::NoPage(page) => tr("page `{page}` does not exist").replace("{page}", &page),
-        PageRangeError::OutOfRange(page) => tr("page {page} does not exist").replace("{page}", &page.to_string()),
-        PageRangeError::Backwards(part) => tr("range `{part}` runs backwards").replace("{part}", &part),
-        PageRangeError::TooLong(limit) => tr("a page range has at most {limit} characters").replace("{limit}", &limit.to_string()),
+        PageRangeFault::Bad(part) => tr("bad page range `{part}`").replace("{part}", &part),
+        PageRangeFault::NoPage(page) => tr("page `{page}` does not exist").replace("{page}", &page),
+        PageRangeFault::OutOfRange(page) => tr("page {page} does not exist").replace("{page}", &page.to_string()),
+        PageRangeFault::Backwards(part) => tr("range `{part}` runs backwards").replace("{part}", &part),
+        PageRangeFault::TooLong(limit) => tr("a page range has at most {limit} characters").replace("{limit}", &limit.to_string()),
+        // A refusal this dialog has no words for yet: the range reader's own.
+        other => PageRangeError::from(other).to_string(),
     }
 }
 
@@ -2222,7 +2235,7 @@ fn interactive_pdf_selected_pages(
     // Empty text means all pages to the engine. Range selected with a blank field, or with
     // only separators, needs a refusal before the save step (which runs immediately on the web).
     if !text.trim().is_empty() {
-        let pages = resolve_page_range(doc, text, count, numbering).map_err(|e| interactive_pdf_range_error(lang, e))?;
+        let pages = resolve_page_range_detailed(doc, text, count, numbering).map_err(|e| interactive_pdf_range_error(lang, e))?;
         if !pages.is_empty() {
             return Ok(value.clone());
         }
@@ -2250,6 +2263,13 @@ fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Valu
         o.remove("advanceSeconds");
         for key in ["spreads", "fullScreen"] {
             o.insert(key.into(), d.fields.get(key).cloned().unwrap_or(json!(false)));
+        }
+        // A value set on the dialog (`ui.dialog.set`) overrides the command's, null included; without
+        // one the command's own value, or the direct export's default, stays.
+        for key in ["bookmarksPanel", "media"] {
+            if let Some(v) = d.fields.get(key) {
+                o.insert(key.into(), v.clone());
+            }
         }
         for (key, default) in [("bookmarksPanel", true), ("media", true), ("flatten", false)] {
             o.entry(key).or_insert(json!(default));
