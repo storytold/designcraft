@@ -3,7 +3,9 @@
 use craft_theme::variant::Tone;
 use craft_ui_widgets::buttons::IconButton;
 use craft_ui_widgets::choice::Segmented;
-use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastWidth, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, announce};
+use craft_ui_widgets::contract::{
+    Bind, Entry, Gap, LeastWidth, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec, announce,
+};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::primitives::IconSpec;
@@ -151,19 +153,28 @@ pub(super) fn show(ui: &mut Ui, lang: &str, model: &PreviewModel, pictures: &[Sh
     used
 }
 
+/// A button under the picture; `why` says why it is out of use. With a reason it stays a stop for the keyboard: one that lost
+/// the focus by its own last step would leave the next Enter to the dialog, which prints.
+fn step_button(ui: &mut Ui, lang: &str, icon: &'static str, name: &str, why: Option<&str>) -> bool {
+    let name = tr(lang, name).to_owned();
+    let mut button = IconButton::new(IconSpec::svg(craft_behavior::IconId::new(icon))).label(name.clone()).id_salt(icon);
+    if let Some(why) = why {
+        button = button.enabled(false).tooltip(TooltipSpec::new(name).disabled_text(tr(lang, why).to_owned()));
+    }
+    button.show(ui).clicked()
+}
+
 /// The buttons to the sheets before and after the sheet `number` of `count`.
 fn pager(ui: &mut Ui, lang: &str, number: usize, count: usize) -> Option<usize> {
     let mut to = None;
     Row::new().gap(Gap::Item).show(ui, |ui, _| {
-        let mut step = |ui: &mut Ui, icon: &'static str, name: &str, target: Option<usize>| {
-            let button = IconButton::new(IconSpec::svg(craft_behavior::IconId::new(icon))).label(tr(lang, name).to_owned()).enabled(target.is_some());
-            if button.id_salt(icon).show(ui).clicked() {
-                to = target;
-            }
-        };
-        step(ui, "chevron_left", "Previous", number.checked_sub(1).filter(|to| *to > 0));
+        if step_button(ui, lang, "chevron_left", "Previous", (number <= 1).then_some("This is the first sheet")) {
+            to = Some(number - 1);
+        }
         Text::new(tr(lang, "{n} of {count}").replace("{n}", &number.to_string()).replace("{count}", &count.to_string())).show(ui);
-        step(ui, "chevron_right", "Next", Some(number + 1).filter(|to| *to <= count));
+        if step_button(ui, lang, "chevron_right", "Next", (number >= count).then_some("This is the last sheet")) {
+            to = Some(number + 1);
+        }
     });
     to
 }
@@ -172,12 +183,12 @@ fn pager(ui: &mut Ui, lang: &str, number: usize, count: usize) -> Option<usize> 
 fn zoom_buttons(ui: &mut Ui, lang: &str, frame: Option<Frame>, zoom: Zoom) -> Option<Zoom> {
     let mut to = None;
     Row::new().id_salt("print_preview_zoom").gap(Gap::Tight).show(ui, |ui, _| {
-        let larger = frame.is_some_and(|frame| zoom.factor < frame.most());
-        let smaller = frame.is_some() && !zoom.is_whole();
+        let none = frame.is_none().then_some("There is no picture to zoom");
+        let largest = frame.is_some_and(|frame| zoom.factor >= frame.most()).then_some("The zoom is at its largest");
+        let whole = zoom.is_whole().then_some("The whole sheet is shown");
         let by = |by: f32| move |frame: Frame| frame.zoomed(zoom, by, frame.room.center());
-        let mut button = |ui: &mut Ui, icon: &'static str, name: &str, enabled: bool, zoomed: &dyn Fn(Frame) -> Zoom| {
-            let button = IconButton::new(IconSpec::svg(craft_behavior::IconId::new(icon))).label(tr(lang, name).to_owned()).enabled(enabled);
-            if button.id_salt(icon).show(ui).clicked()
+        let mut button = |ui: &mut Ui, icon: &'static str, name: &str, why: Option<&str>, zoomed: &dyn Fn(Frame) -> Zoom| {
+            if step_button(ui, lang, icon, name, none.or(why))
                 && let Some(frame) = frame
             {
                 let next = zoomed(frame);
@@ -185,9 +196,9 @@ fn zoom_buttons(ui: &mut Ui, lang: &str, frame: Option<Frame>, zoom: Zoom) -> Op
                 to = Some(next);
             }
         };
-        button(ui, "zoom_out", "Zoom Out", smaller, &by(1.0 / ZOOM_STEP));
-        button(ui, "zoom_in", "Zoom In", larger, &by(ZOOM_STEP));
-        button(ui, "scan", "Show Whole Sheet", smaller, &|_| Zoom::default());
+        button(ui, "zoom_out", "Zoom Out", whole, &by(1.0 / ZOOM_STEP));
+        button(ui, "zoom_in", "Zoom In", largest, &by(ZOOM_STEP));
+        button(ui, "scan", "Show Whole Sheet", whole, &|_| Zoom::default());
     });
     to
 }

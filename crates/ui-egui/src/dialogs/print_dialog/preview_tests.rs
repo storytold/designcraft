@@ -428,6 +428,46 @@ fn the_picture_zooms() {
     assert!(says(&h, "No preview:") && off(&h) == [true; 3]);
 }
 
+/// Enter and Space, pressed again and again on any button under the picture or on Refresh, never print: at its limit the button
+/// keeps the focus and is announced as out of use.
+#[test]
+fn a_button_at_its_limit_keeps_the_keyboard() {
+    let mut app = kit::app(3, false);
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    set(&mut h, "paperSize", json!("paper:a4"));
+    for (name, way_back) in
+        [("Zoom In", "Show Whole Sheet"), ("Zoom Out", "Zoom In"), ("Show Whole Sheet", "Zoom In"), ("Next", "Previous"), ("Previous", "Next")]
+    {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            while !kit::disabled(&h, &[Role::Button], way_back, 0) {
+                kit::click(&mut h, &[Role::Button], way_back, 0);
+            }
+            h.query_all_by_label(name).find(|node| node.accesskit_node().role() == Role::Button).unwrap().focus();
+            kit::steps(&mut h, 3);
+            for _ in 0..16 {
+                kit::key(&mut h, key, Modifiers::NONE);
+            }
+            assert!(h.state().ui.dialog.is_some() && kit::journal(&h, "file.print").is_empty(), "{key:?} on {name} prints nothing");
+            assert!(kit::disabled(&h, &[Role::Button], name, 0), "{key:?} takes {name} to its limit");
+            let on = h.query_all_by(|node| node.is_focused()).next().and_then(|node| node.accesskit_node().label());
+            assert_eq!(on.as_deref(), Some(name), "the focus stays");
+        }
+    }
+    // Refresh is out of use while the search it started runs, here one that gets no answer.
+    h.query_all_by_label("Refresh").next().unwrap().focus();
+    kit::steps(&mut h, 3);
+    let (_open, answer) = std::sync::mpsc::channel();
+    h.state_mut().ui.dialog.as_mut().unwrap().print_printers.list =
+        crate::dialogs::print_controls::Lookup::Waiting(std::sync::Arc::new(std::sync::Mutex::new(answer)), None);
+    kit::steps(&mut h, 2);
+    assert!(kit::disabled(&h, &[Role::Button], "Refresh", 0));
+    for _ in 0..3 {
+        kit::key(&mut h, egui::Key::Enter, Modifiers::NONE);
+    }
+    assert!(h.state().ui.dialog.is_some() && kit::journal(&h, "file.print").is_empty(), "Enter on Refresh prints nothing");
+}
+
 /// Tab reaches the zoomed picture and leaves it, and the arrow keys move it meanwhile.
 #[test]
 fn the_keyboard_reaches_the_zoomed_picture_and_leaves_it() {
