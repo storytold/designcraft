@@ -399,6 +399,11 @@ fn thumbnails_of_a_long_document() {
 
 /// On how many sides of paper each job of `p` goes.
 fn sides(s: &Session, p: &Value) -> Vec<usize> {
+    split(s, p).into_iter().map(|(sides, _)| sides).collect()
+}
+
+/// On how many sides of paper each job of `p` goes, and how many pages it holds.
+fn split(s: &Session, p: &Value) -> Vec<(usize, usize)> {
     let (doc, keys) = (&s.doc().unwrap().doc, SheetKeys::parse("file.print", p).unwrap());
     let opts = export::options_for("file.print", p, doc.page_count()).unwrap();
     let order = PageOrder::parse("file.print", p, opts.spreads).unwrap();
@@ -414,11 +419,11 @@ fn sides(s: &Session, p: &Value) -> Vec<usize> {
             None => designcraft_pdf::page_sheets(doc, &opts).unwrap().len(),
         }
     };
-    split.map(|(_, pages)| on_paper(pages)).collect()
+    split.map(|(_, pages)| (on_paper(pages.clone()), pages.map_or(doc.page_count(), |pages| pages.len()))).collect()
 }
 
-/// Whatever is on the sides of the paper, a split job takes the sheets the whole one does: no job but the last ends on a
-/// front, and no side is filled only in part because of the split.
+/// Whatever is on the sides of the paper, a split job takes the sheets the whole one does: no side is filled only in part
+/// because of the split, and a job before the last ends on a front only where tiles leave no back to end on near the limit.
 #[test]
 fn a_split_job_parts_no_sheet_of_paper() {
     // On A5 at full size the pages take these numbers of sheets.
@@ -470,9 +475,17 @@ fn a_split_job_parts_no_sheet_of_paper() {
                 let whole: usize = sides(&s, &p).iter().sum();
                 for limit in 1..=4 {
                     p["pagesPerJob"] = json!(limit);
-                    let jobs = sides(&s, &p);
-                    let context = format!("{jobs:?} of {whole} for {p}, turned {turned}");
-                    assert!(duplex == "off" || jobs.iter().rev().skip(1).all(|sides| sides % 2 == 0), "{context}");
+                    let split = split(&s, &p);
+                    let jobs: Vec<usize> = split.iter().map(|(sides, _)| *sides).collect();
+                    let context = format!("{split:?} of {whole} for {p}, turned {turned}");
+                    for (at, _) in jobs.iter().rev().skip(1).rev().enumerate().filter(|(_, sides)| duplex != "off" && *sides % 2 == 1) {
+                        // No job that ends within four pages of this one's end would have made the sides even.
+                        let near = split[at + 1..].iter().scan(0, |past, (sides, pages)| {
+                            *past += pages;
+                            (*past <= 4).then_some(sides)
+                        });
+                        assert!(!way["tile"].is_null() && near.into_iter().all(|sides| sides % 2 == 0), "{context}");
+                    }
                     // The first page of a job says how its sheets stand and an automatic side holds its largest page, so pages of
                     // several widths can take other tiles in a split job.
                     if way["tile"].is_null() || !(turned || spreads) {
@@ -492,6 +505,40 @@ fn a_split_job_parts_no_sheet_of_paper() {
                 }
             }
         }
+    }
+}
+
+/// A page on an odd number of sides moves every page after it to the other side of the paper. The job is split all the same,
+/// with a blank back at the end of a job, as it is when the jobs asked for would take more sheets than a job can have.
+#[test]
+fn a_job_is_split_where_no_page_ends_on_a_back() {
+    let (one, two) = (|n: usize| vec![1usize; n], |n: usize| vec![2usize; n]);
+    for (tiles, limit) in [
+        ([one(1), two(40)].concat(), 5),
+        ([vec![3], two(10), one(1), two(10)].concat(), 5),
+        ([two(12), one(1), two(12)].concat(), 1),
+        ([one(1), vec![4; 2600]].concat(), 100),
+        (vec![16; 700], 999),
+    ] {
+        let mut s = session(400.0, 500.0, tiles.len());
+        s.edit(|d, _| {
+            for (spread, tiles) in d.spreads.iter_mut().zip(&tiles) {
+                std::sync::Arc::make_mut(spread).pages[0].height = 500.0 * *tiles as f64 - 80.0;
+            }
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let p = json!({"paper": {"size": "custom", "width": 400, "height": 500}, "imageable": [0, 0, 0, 0], "scaling": "exact",
+            "duplex": "longEdge", "tile": {"mode": "auto"}, "pagesPerJob": limit});
+        let context = format!("{:?}… at {limit}", &tiles[..4]);
+        let (sides, pages): (Vec<usize>, Vec<usize>) = split(&s, &p).into_iter().unzip();
+        assert_eq!(sides.iter().sum::<usize>(), tiles.iter().sum::<usize>(), "{context}: every tile prints");
+        assert_eq!(pages.iter().sum::<usize>(), tiles.len(), "{context}: every page prints once");
+        assert!(pages.iter().all(|pages| *pages <= limit + 4), "{context}: {pages:?}");
+        assert!(sides.iter().all(|sides| *sides <= 10_240), "{context}: {sides:?}");
+        // One job in two at most ends on a front: the blank back sets the pages after it right.
+        assert!(sides.iter().filter(|sides| *sides % 2 == 1).count() <= 2, "{context}: {sides:?}");
+        assert_eq!(s.execute("file.printLayout", &p).unwrap()["sheetCount"], sides.iter().sum::<usize>(), "{context}");
     }
 }
 

@@ -116,13 +116,13 @@ fn the_summary_checks_what_the_pdf_checks() {
         ("flatten", json!("nope"), None),
         ("flatten", json!(5), None),
         ("flatten", json!([]), None),
+        ("flatten", json!(true), None),
         ("flatten", json!({"lineArtPpi": "x"}), None),
         ("view", json!("nope"), None),
         ("pageLayout", json!("nope"), None),
         ("flatten", json!(false), Some("None")),
         ("flatten", json!("HIGH"), Some("High Resolution")),
         ("flatten", json!(150), Some("150 ppi")),
-        ("flatten", json!(true), Some("300 ppi")),
     ] {
         let mut p = json!({});
         p[key] = value;

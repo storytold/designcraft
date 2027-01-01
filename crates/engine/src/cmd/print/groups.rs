@@ -95,7 +95,7 @@ pub(super) struct Sharing<'a> {
 impl Sharing<'_> {
     /// The jobs that print `pages` with at most `per_job` pages each, in print order, titled after `title` and the pages
     /// they hold. A spread stays whole, and so does a sheet of paper, with the thumbnails or tiles on it and with both its
-    /// sides, also when it alone has more pages. The job as given when that is one.
+    /// sides, also when it alone has more pages; the last back of a job can stay blank. The job as given when that is one.
     pub(super) fn split(&self, d: &Document, title: String, pages: Option<Vec<usize>>, per_job: Option<usize>) -> Vec<(String, Option<Vec<usize>>)> {
         let Some(limit) = per_job else { return vec![(title, pages)] };
         let all = pages.clone().unwrap_or_else(|| (0..d.page_count()).collect());
@@ -151,38 +151,45 @@ fn tiled_groups(mut printed: &[Vec<usize>], limit: usize, sides: impl Fn(&[Vec<u
     groups
 }
 
+/// How many pages past the limit a job may hold to end on the back of its last sheet of paper.
+const PAST_LIMIT: usize = 4;
+
 /// How many of the pages `printed` the next job holds: the most within `limit` that end on the back of a sheet of paper, else
-/// the fewest beyond it, else all of them.
+/// the fewest just beyond it. Where none of those ends on a back, the job ends at the limit and leaves the last back blank: a
+/// sheet then holds less, but none is parted. A job with more sheets than one can have would be refused, so it takes fewer
+/// pages.
 fn tiled_end(printed: &[Vec<usize>], limit: usize, sides: &impl Fn(&[Vec<usize>]) -> Option<Vec<usize>>) -> usize {
+    let on_sides = |end: usize| printed.get(..end).and_then(sides);
     let counts = printed.iter().scan(0, |held, page| {
         *held += page.len();
         Some(*held)
     });
-    let within = counts.take_while(|held| *held <= limit).count();
-    if within == printed.len() {
-        return within;
+    let mut most = counts.take_while(|held| *held <= limit).count().max(1);
+    let taken = loop {
+        match on_sides(most) {
+            Some(taken) => break taken,
+            // A page that can't be planned by itself is refused, with the reason, when its job is made.
+            None if most == 1 => return 1,
+            None => most /= 2,
+        }
+    };
+    if most == printed.len() {
+        return most;
     }
-    let mut tried = within.max(1);
-    loop {
-        // Pages that can't be planned are refused, with the reason, when the job they are in is made.
-        let Some(taken) = sides(printed.get(..tried).unwrap_or(printed)) else { return tried };
-        let ends = taken.iter().enumerate().scan(0, |side, (page, sides)| {
+    let on_back = |end: usize| on_sides(end).is_some_and(|taken| taken.iter().sum::<usize>().is_multiple_of(2));
+    let mut ends: Vec<usize> = taken
+        .iter()
+        .enumerate()
+        .scan(0, |side, (page, sides)| {
             *side += sides;
             Some((page + 1, *side))
-        });
-        let mut ends: Vec<usize> = ends.filter(|(_, side)| side.is_multiple_of(2)).map(|(end, _)| end).collect();
-        if tried == within {
-            ends.reverse();
-        }
-        let on_back = |end: usize| printed.get(..end).and_then(sides).is_some_and(|taken| taken.iter().sum::<usize>().is_multiple_of(2));
-        if let Some(end) = ends.into_iter().find(|&end| end == tried || on_back(end)) {
-            return end;
-        }
-        if tried == printed.len() {
-            return tried;
-        }
-        tried = (tried * 2).min(printed.len());
-    }
+        })
+        .filter(|(_, side)| side.is_multiple_of(2))
+        .map(|(end, _)| end)
+        .collect();
+    ends.reverse();
+    let within = ends.into_iter().find(|&end| end == most || on_back(end));
+    within.or_else(|| (most + 1..=most.saturating_add(PAST_LIMIT).min(printed.len())).find(|&end| on_back(end))).unwrap_or(most)
 }
 
 /// `title` as far as every queue shows it when `reserved` more ASCII characters follow: Windows keeps 100 characters of a

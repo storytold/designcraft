@@ -95,9 +95,10 @@ impl PrintPaper {
     }
 }
 
-/// The document whose pages a print with the parameters `p` draws, for a preview of them: `doc`, or a copy with the parent
-/// pages laid after its own ([`Document::laid_parent_pages`]) or with the layers and non-printing objects that print shown.
-/// Guides that print are not in it.
+/// The document whose pages a print with the parameters `p` draws, for a preview of them: `doc`, or a copy with its form
+/// fields as artwork ([`designcraft_pdf::with_printed_fields`]), with the parent pages laid after its own
+/// ([`Document::laid_parent_pages`]) or with the layers and non-printing objects that print shown. Guides that print are not
+/// in it.
 pub fn drawn_document(doc: &Arc<Document>, p: &Value) -> Result<Arc<Document>> {
     let printed = selection::printed_document(doc, p)?;
     let scoped = match scope::scope("file.print", p)?.document(&printed) {
