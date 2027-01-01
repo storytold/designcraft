@@ -191,10 +191,9 @@ fn scope_confirm_case(action: &str) {
     scope_selected(&app, sid, 0, 3);
     scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "change", "value": "blue"}));
     match action {
-        "OK" => scope_click(&mut app, &ctx, screen, "OK"),
+        "Done" => scope_click(&mut app, &ctx, screen, "Done"),
         "Enter" => {
-            // The setup picked the scope from the Search picker, so a focused control holds the keys, and a focused picker or
-            // button takes Enter itself. The old window had no focused control: Enter with nothing focused is the dialog's OK.
+            // A focused picker or button takes Enter itself; with nothing focused it is the dialog's Done.
             unfocus(&mut app);
             dialog_frame(
                 &mut app,
@@ -204,15 +203,15 @@ fn scope_confirm_case(action: &str) {
             );
         }
         "control" => {
-            assert_eq!(scope_control(&mut app, &ctx, "ui.dialog.confirm", json!({}))["count"], 2);
+            assert_eq!(scope_control(&mut app, &ctx, "ui.dialog.confirm", json!({})), Value::Null);
         }
         _ => panic!("known confirmation route"),
     }
     assert!(app.ui.dialog.is_none());
-    assert_eq!(app.session.doc().unwrap().doc.story(sid).unwrap().text, "blue blue | red");
+    assert_eq!(app.session.doc().unwrap().doc.story(sid).unwrap().text, "red red | red");
     // The closed dialog cannot leave its old seven-byte range for a later direct query.
-    let matches = app.run("find.find", json!({"find": "blue", "scope": "selection"})).unwrap();
-    assert_eq!(matches.as_array().unwrap().len(), 0);
+    let matches = app.run("find.find", json!({"find": "red", "scope": "selection"})).unwrap();
+    assert_eq!(matches.as_array().unwrap().len(), 1);
 }
 
 /// Successor of `find_scope_dialog_control_effective_noops_retain_bounds`.
@@ -613,7 +612,7 @@ fn find_scope_form_buttons_retain_nonempty_hits_and_change_all() {
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "2 replacement(s) made");
     assert_eq!(app.session.doc().unwrap().doc.story(sid).unwrap().text, "blue blue | red");
     assert_eq!(app.session.doc().unwrap().history.undo.len(), history + 1);
-    scope_click(&mut app, &ctx, screen, "Cancel");
+    scope_click(&mut app, &ctx, screen, "Done");
     assert!(app.ui.dialog.is_none());
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(app.session.doc().unwrap().doc.story(sid).unwrap().text, "red red | red");
@@ -625,8 +624,8 @@ fn find_scope_form_buttons_retain_nonempty_hits_and_change_all() {
 
 /// Successor of `find_scope_dialog_ok_consumes_retained_bounds`.
 #[test]
-fn find_scope_form_ok_consumes_retained_bounds() {
-    scope_confirm_case("OK");
+fn find_scope_form_done_consumes_retained_bounds() {
+    scope_confirm_case("Done");
 }
 
 /// Successor of `find_scope_dialog_enter_consumes_retained_bounds`.
@@ -808,7 +807,7 @@ fn find_scope_form_error_confirmation_and_escape_release_context() {
         } else {
             scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "find", "value": "["}));
             scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "mode", "value": "grep"}));
-            scope_click(&mut app, &ctx, screen, "OK");
+            scope_click(&mut app, &ctx, screen, "Done");
         }
         assert!(app.ui.dialog.is_none());
         assert_eq!(app.session.doc().unwrap().doc.story(sid).unwrap().text, "red red | red");

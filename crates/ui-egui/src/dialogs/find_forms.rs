@@ -229,13 +229,6 @@ fn table_notes(r: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The status line for a Change All made as Find/Change closes: what it left alone because of tables, if anything.
-pub(super) fn closing_status(lang: &str, r: &Value) -> Option<String> {
-    let notes = table_notes(r);
-    let made = format!("{} replacement(s) made", r["count"]);
-    (!notes.is_empty()).then(|| std::iter::once(&made).chain(&notes).map(|line| find_change_status(lang, line)).collect::<Vec<_>>().join(". "))
-}
-
 /// Find/Change's Search picker, for text, GREP and glyph searches: a change of domain lets go of the bounds a Selection
 /// search keeps.
 pub(super) fn scope_field(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
@@ -260,6 +253,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let find_help = find_formatted.then(|| tr("With a Find Format, only text that has it is found; with nothing in Find what, all text that has it"));
     let change_help = change_formatted.then(|| tr("With a Change Format and nothing in Change to, the found text stays and is only formatted"));
     let grep = super::find_mode(d) == "grep";
+    let mut entered = false;
     FieldGroup::new(tr("Find/Change")).id_salt("find_text").show(ui, |ui, _| {
         for (caption, key, help, find_field) in [("Find what:", "find", &find_help, true), ("Change to:", "change", &change_help, false)] {
             let mut f = Field::new(tr(caption)).id_salt(("find_field", key));
@@ -272,7 +266,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
                     (true, true) => SpecialPickerMode::GrepFind,
                     (true, false) => SpecialPickerMode::GrepChange { allow_found: !find_formatted || !d.s("find").is_empty() },
                 };
-                find_text_field(ui, d, key, &tr(caption), lang, mode);
+                entered |= find_text_field(ui, d, key, &tr(caption), lang, mode);
             });
         }
         scope_field(app, ui, d, lang);
@@ -310,7 +304,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let mut status = None;
     let mut change = None;
     Row::new().id_salt("find_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() {
+        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() || entered {
             let r = app.run("find.next", params.clone());
             status = Some(next_status(r));
         }
@@ -376,7 +370,7 @@ struct FieldCaret {
 
 /// Find/Change text field (`Find what:` / `Change to:`) with a special-character menu button that inserts into the
 /// current caret position.
-fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: &str, mode: SpecialPickerMode) {
+fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: &str, mode: SpecialPickerMode) -> bool {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let find_field = matches!(mode, SpecialPickerMode::Text { find: true } | SpecialPickerMode::GrepFind);
     let caret_id = ui.make_persistent_id(("find_field_caret", key));
@@ -387,12 +381,15 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
         refocus: false,
     });
     let mut picked = None;
+    let mut entered = false;
     Row::new().id_salt(("find_field_row", key)).show(ui, |ui, _| {
         let out = TextField::new(caption.to_owned(), Bind::given(value.clone()))
             .caret(Bind::bound(&mut state.caret))
             .id_salt(("frame_form_text", key))
             .limit(None::<usize>)
+            .submits()
             .show(ui);
+        entered = out.submitted;
         // A measuring run moves no focus, so the request stays until a run takes it.
         if state.refocus && craft_ui_widgets::runtime::focus::request(ui.ctx(), craft_ui_widgets::runtime::focus::FocusTarget::Id(out.response.id)) {
             state.refocus = false;
@@ -420,6 +417,7 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
         d.fields.insert(key.into(), json!(value));
     }
     ui.ctx().data_mut(|data| data.insert_temp(caret_id, state));
+    entered
 }
 
 /// Find/Change's Find Format (`find`) or Change Format: what the found text must have or what Change All also gives the
@@ -848,6 +846,37 @@ mod tests {
         assert!(kit::draft(&h).s("status").ends_with("found"), "{}", kit::draft(&h).s("status"));
     }
 
+    /// Enter in either field finds the next match, and Done closes the dialog: neither changes the document, which Change All
+    /// does.
+    #[test]
+    fn find_change_enter_finds_next_and_done_changes_nothing() {
+        type Harness = egui_kittest::Harness<'static, DesignApp>;
+        let text = |h: &Harness| h.state().session.active().unwrap().doc.stories.values().map(|story| story.text.clone()).collect::<String>();
+        let found = |h: &Harness| h.state().session.active().unwrap().selection.text.map(|t| t.range());
+        for mode in ["Text", "GREP"] {
+            let mut app = kit::app(1, false);
+            let frame = json!({"rect": [72, 72, 372, 372], "content": "text", "text": "one world, two world"});
+            let story = app.run("frame.create", frame).unwrap()["story"].clone();
+            app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+            let mut h = open(app, "findChange", json!({}));
+            kit::click(&mut h, RADIO, mode, 0);
+            kit::type_into(&mut h, "Find what:", 0, "world");
+            kit::key(&mut h, Key::Enter, Modifiers::NONE);
+            assert_eq!(found(&h), Some(4..9), "{mode}: {}", kit::draft(&h).s("status"));
+            kit::type_into(&mut h, "Change to:", 0, "there");
+            kit::key(&mut h, Key::Enter, Modifiers::NONE);
+            assert_eq!((found(&h), kit::draft(&h).s("change")), (Some(15..20), "there".to_owned()), "{mode}");
+            kit::click(&mut h, BUTTON, "Done", 0);
+            assert!(h.state().ui.dialog.is_none(), "{mode}");
+            assert_eq!(text(&h), "one world, two world", "{mode}");
+
+            h.state_mut().ui.dialog = Some(Dialog::new("findChange", json!({"mode": mode.to_lowercase(), "find": "world", "change": "there"})));
+            kit::steps(&mut h, 3);
+            kit::click(&mut h, BUTTON, "Change All", 0);
+            assert_eq!(text(&h), "one there, two there", "{mode}");
+        }
+    }
+
     /// The Glyphs panel beside the dialogs, as in the window.
     fn glyphs_and_dialogs(app: &mut DesignApp, ui: &mut Ui) {
         crate::panels::glyphs::show(app, ui);
@@ -1255,7 +1284,7 @@ mod tests {
         assert!(!kit::draft(&h).b("statusObjectsLeftOut"), "status: {}", kit::draft(&h).s("status"));
     }
 
-    /// Change and Change All say how many matches they left alone because of a table, and OK says it in the status line.
+    /// Change and Change All say how many matches they left alone because of a table.
     #[test]
     fn find_change_says_when_a_table_was_skipped() {
         let mut app = kit::app(1, false);
@@ -1281,10 +1310,6 @@ mod tests {
         assert!(kit::shows(&h, skipped) && !kit::shows(&h, kept));
         kit::click(&mut h, BUTTON, "Change/Find", 0);
         assert!(kit::shows(&h, "Found") && kit::shows(&h, skipped));
-
-        let line = closing_status("", &json!({"count": 3, "tablesSkipped": 1})).unwrap();
-        assert!(line.contains("3 replacement(s) made") && line.contains(skipped), "{line}");
-        assert_eq!(closing_status("", &json!({"count": 3})), None);
     }
 
     /// Every entry of the Text and GREP special-character menus names a code the shared table has; every Find what token

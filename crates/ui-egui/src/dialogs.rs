@@ -3755,11 +3755,13 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
 }
 
 /// Whether the dialog's footer has a Cancel button: an alert, and the profile alert of an open (the document is already
-/// open, so OK is all it offers; Escape keeps its defaults), have OK only.
+/// open, so OK is all it offers; Escape keeps its defaults), have OK only, and Find/Change, whose buttons act at once, has
+/// Done only.
 pub(crate) fn has_cancel(d: &Dialog) -> bool {
     match d.id.as_str() {
         "alert" => false,
         "profileAlert" => colormgmt_forms::asks_paste(d),
+        "findChange" => false,
         id if link_forms::is_link_dialog(id) => false,
         _ => true,
     }
@@ -3784,6 +3786,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         trap_assign_form::ID => crate::i18n::tr(&app.ui.language, "Assign").to_string(),
         "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
+        "findChange" => crate::i18n::tr(&app.ui.language, "Done").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
         crate::package_dialog::ID => crate::i18n::tr(&app.ui.language, "Package…").to_string(),
@@ -5660,19 +5663,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "findChange" => {
-            // OK changes all; Object has no change of its own here, nor Glyph until its Change Glyph is complete.
-            let result = match find_mode(&d) {
-                "object" => Ok(Value::Null),
-                "glyph" if !find_glyph::complete(d.fields.get(find_glyph::CHANGE)) => Ok(Value::Null),
-                _ => app.run("find.change", find_change_params(&d)),
-            };
-            // Confirmation consumes retained bounds before closing, even on an error.
             app.session.reset_find_scope();
-            // The dialog closes, so what the Change left alone because of a table goes in the status line.
-            if let Some(line) = result.as_ref().ok().and_then(|r| find_forms::closing_status(&app.ui.language, r)) {
-                app.status(line);
-            }
-            result
+            Ok(Value::Null)
         }
         CORNER_OPTIONS => {
             // The preview goes from its document; the corners change once, as one undo step. The
