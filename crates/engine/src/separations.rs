@@ -213,7 +213,7 @@ pub struct Print {
 }
 
 /// Exports spread `si` as Export PDF prints it with `print` (one page for the spread, with
-/// the document bleed, without printer's marks, with the text of form fields drawn) and separates it at `dpi`, clamped to
+/// the document bleed, without printer's marks, with form fields as a print shows them) and separates it at `dpi`, clamped to
 /// [`MIN_DPI`]–[`MAX_DPI`]. A spread larger than [`craft_prepress::MAX_PLATE_PIXELS`] at that
 /// resolution is separated at a lower one; `plates.dpi` says which, and a warning says it was
 /// lowered (#2945). A request outside that range is clamped, and a warning says that too.
@@ -228,9 +228,10 @@ pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Prin
         bleed: true,
         standard: print.standard,
         compress_images: print.compress_images,
-        field_text: true,
         ..PdfOptions::default()
     };
+    let printed = designcraft_pdf::with_printed_fields(doc);
+    let doc = printed.as_ref().unwrap_or(doc);
     let report = crate::cmd::print_pdf(doc, cache, &opts, print.flatten.as_ref())?;
     let asked = dpi;
     let dpi = if dpi.is_finite() { dpi.clamp(MIN_DPI, MAX_DPI) } else { MIN_DPI };

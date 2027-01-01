@@ -47,9 +47,14 @@ pub(super) fn params(s: &Session, given: &Value) -> Result<Value> {
     Ok(p)
 }
 
-/// The document `p` prints from: `doc`, or with `parentPages` a copy with those parent pages after its own
-/// ([`Document::with_parent_pages`]), which are then the pages to print.
+/// The document `p` prints from: `doc` with its form fields as artwork ([`designcraft_pdf::with_printed_fields`]), and with
+/// `parentPages` those parent pages after its own ([`Document::with_parent_pages`]), which are then the pages to print.
 pub(super) fn printed_document(doc: &Arc<Document>, p: &Value) -> Result<Arc<Document>> {
+    let laid = with_parents(doc, p)?;
+    Ok(designcraft_pdf::with_printed_fields(&laid).map_or(laid, Arc::new))
+}
+
+fn with_parents(doc: &Arc<Document>, p: &Value) -> Result<Arc<Document>> {
     let Some(parents) = parent_spreads(doc, p)? else { return Ok(doc.clone()) };
     let range = p.get("pages").is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|text| !text.trim().is_empty()));
     if range {

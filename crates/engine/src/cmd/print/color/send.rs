@@ -7,7 +7,6 @@ use designcraft_doc::Document;
 use designcraft_pdf::{ColorConversion, PdfOptions, Standard};
 use serde_json::{Value, json};
 
-use super::super::paper::SheetKeys;
 use super::{ColorMode, ColorPlan, PageColors, Pictures, with_all_spots};
 use crate::{Result, Session};
 
@@ -37,12 +36,10 @@ impl ColorPlan {
     /// ([`PdfOptions::ink_name_room`](designcraft_pdf::PdfOptions)). Guides have no plate to print on.
     pub(crate) fn export(&self, s: &Session, doc: &Arc<Document>, p: &Value, ink_name_room: f64) -> Result<designcraft_pdf::ExportReport> {
         let doc = self.document(doc);
-        // Pages drawn onto sheets leave their form fields behind, so the frames show their text themselves.
-        let on_sheets = SheetKeys::parse("file.print", p)?.active();
         crate::cmd::export::pdf_report_with(s, &doc, &s.cache, p, |opts| {
             opts.text_black = self.text_black(opts);
-            opts.form_fields = !on_sheets;
-            opts.field_text = self.sent.pictures.is_some();
+            // The document shows them as artwork (`selection::printed_document`).
+            opts.form_fields = false;
             opts.ink_shadows = self.from_plates;
             opts.ink_name_room = ink_name_room;
             if self.mode == ColorMode::Separations {

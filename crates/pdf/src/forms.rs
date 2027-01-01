@@ -327,7 +327,7 @@ fn add_fields_to(pdf: &[u8], fields: &[Placed], media: &[PlacedMedia]) -> Option
                             .as_bytes(),
                     );
                 }
-                let state = if f.value.is_empty() || f.value == "Off" { "Off" } else { "On" };
+                let state = if f.is_checked() { "On" } else { "Off" };
                 format!("<<{common}/FT/Btn/Ff {req}/V/{state}/AS/{state}/AP<</N<</On {on} 0 R/Off {off} 0 R>>>>>>")
             }
             FieldKind::ComboBox | FieldKind::ListBox => {

@@ -141,19 +141,14 @@ fn graphics_print_as_frames_also_under_effects_and_the_flattener() {
     assert_eq!(result["graphics"]["replaced"], 0);
 }
 
-/// Pages made into pictures show the text of form fields, as on the screen: a renderer draws no text field or list itself.
+/// A print shows the text of form fields, as on the screen, and holds no field: a renderer draws no text field or list itself.
 #[test]
-fn the_text_of_form_fields_is_in_pages_made_into_pictures() {
-    for kind in ["textField", "comboBox", "listBox"] {
+fn the_text_of_form_fields_is_printed() {
+    for kind in ["textField", "comboBox", "listBox", "signature"] {
         let mut s = session(1);
         let frame = json!({"rect": [10, 10, 160, 50], "content": "text", "text": "Filled in"});
         let id = s.execute("frame.create", &frame).unwrap()["id"].clone();
-        let jobs = [
-            json!({"asBitmap": true}),
-            json!({"grayscale": true}),
-            json!({"colorMode": "separations"}),
-            json!({"colorMode": "cmyk", "simulateOverprint": true}),
-        ];
+        let jobs = ways_to_print();
         let pages = |s: &mut Session| jobs.clone().map(|job| printed(s, job).0.iter().map(|pdf| page(pdf)).collect::<Vec<_>>());
         let preview = |s: &Session| {
             let doc = &s.active().unwrap().doc;
@@ -167,10 +162,119 @@ fn the_text_of_form_fields_is_in_pages_made_into_pictures() {
             assert!(*plain == field, "{kind}, {job}");
         }
         assert!(plain_preview == preview(&s), "{kind}, Separations Preview");
-        // Live pages leave it to the field, which would hide it but keep it for anyone to extract.
-        let live = page(&printed(&mut s, json!({})).0[0]);
-        assert!(live.iter().all(|p| *p == live[0]), "{kind}: the page has the text beside its field");
     }
+}
+
+/// Prints that draw their pages in different ways.
+fn ways_to_print() -> [Value; 7] {
+    [
+        json!({}),
+        json!({"standard": "x4"}),
+        json!({"asBitmap": true}),
+        json!({"grayscale": true}),
+        json!({"colorMode": "separations"}),
+        json!({"colorMode": "cmyk", "simulateOverprint": true}),
+        json!({"flatten": "medium"}),
+    ]
+}
+
+/// How many pixels of a page are dark.
+fn ink(pdf: &[u8]) -> usize {
+    page(pdf).iter().filter(|p| p[3] > 60 && p[..3].iter().all(|c| *c < 200)).count()
+}
+
+/// The ink of the page `job` prints with `params` for a field made of a new object, changed by `f`.
+fn field_ink(job: &Value, frame: &Value, field: &Value, f: impl FnOnce(&mut Session, &Value)) -> usize {
+    let mut s = session(1);
+    let id = s.execute("frame.create", frame).unwrap()["id"].clone();
+    let mut field = field.clone();
+    field["ids"] = json!([id]);
+    s.execute("form.set", &field).unwrap();
+    f(&mut s, &id);
+    let (sent, _) = printed(&mut s, job.clone());
+    for pdf in &sent {
+        let text = String::from_utf8_lossy(pdf);
+        assert!(!text.contains("/AcroForm") && !text.contains("/Widget"), "{job}, {field}: the print has a field");
+    }
+    sent.iter().map(|pdf| ink(pdf)).sum()
+}
+
+/// A field whose frame is empty prints its value, and a check box its mark; one that is hidden or nonprinting prints
+/// nothing.
+#[test]
+fn form_fields_print_their_value_and_check_mark() {
+    let none = |_: &mut Session, _: &Value| {};
+    let frames = [json!({"rect": [10, 10, 160, 50]}), json!({"rect": [10, 10, 160, 50], "content": "text", "text": ""})];
+    for frame in &frames {
+        for field in [
+            json!({"kind": "textField", "value": "Filled in"}),
+            json!({"kind": "textField", "value": "Filled\nin", "multiline": true}),
+            json!({"kind": "comboBox", "value": "Filled in", "options": ["Filled in", "Other"]}),
+            json!({"kind": "listBox", "value": "Filled in", "options": ["Filled in", "Other"]}),
+            json!({"kind": "checkBox", "value": "On"}),
+        ] {
+            for job in ways_to_print() {
+                assert!(field_ink(&job, frame, &field, none) > 100, "{job}, {frame}, {field}");
+            }
+            let live = json!({});
+            let mut off = field.clone();
+            off["value"] = json!(if field["kind"] == "checkBox" { "Off" } else { "" });
+            assert_eq!(field_ink(&live, frame, &off, none), 0, "{frame}, {off}: nothing to show");
+            for set in [json!({"hidden": true}), json!({"nonprinting": true})] {
+                let hide = |s: &mut Session, id: &Value| {
+                    let id = designcraft_doc::ItemId(id.as_u64().unwrap());
+                    let keep = s.execute("frame.create", &json!({"rect": [170, 100, 175, 110]})).unwrap()["id"].clone();
+                    s.execute("object.fill", &json!({"ids": [keep], "swatch": "[Black]"})).unwrap();
+                    s.edit(|d, _| {
+                        let it = d.item_mut(id).unwrap();
+                        (it.hidden, it.nonprinting) = (set["hidden"] == true, set["nonprinting"] == true);
+                        Ok(Value::Null)
+                    })
+                    .unwrap();
+                };
+                let beside = 20 * 40;
+                assert!(field_ink(&live, frame, &field, hide).abs_diff(beside) < 100, "{frame}, {field}, {set}");
+            }
+        }
+    }
+    // What is in the frame is what the page shows, not the value; a check mark lies over it.
+    let own = json!({"rect": [10, 10, 160, 50], "content": "text", "text": "Own"});
+    let value = |value: &str| json!({"kind": "textField", "value": value});
+    assert_eq!(field_ink(&json!({}), &own, &value("Another value"), none), field_ink(&json!({}), &own, &value(""), none));
+    let check = |value: &str| json!({"kind": "checkBox", "value": value});
+    assert!(field_ink(&json!({}), &own, &check("On"), none) > field_ink(&json!({}), &own, &check(""), none) + 100);
+    // A value too large for its field is set smaller, also at a size of the field's own.
+    let low = json!({"rect": [10, 10, 60, 18]});
+    for size in [0, 40] {
+        let field = json!({"kind": "textField", "value": "Filled in with much more", "fontSize": size});
+        assert!(field_ink(&json!({}), &low, &field, none) > 100, "{size} pt");
+    }
+}
+
+/// Fields on a parent page, in a group and in text print as those of the page do, and only the print changes: the document
+/// keeps its fields, and a PDF export writes them.
+#[test]
+fn form_fields_print_wherever_they_are_and_stay_fields() {
+    let mut s = session(1);
+    let spreads = [json!({"kind": "parent", "index": 0}), json!({"kind": "doc", "index": 0}), json!({"kind": "doc", "index": 0})];
+    let mut ids = Vec::new();
+    for (spread, x) in spreads.iter().zip([10, 60, 110]) {
+        let frame = json!({"spread": spread, "rect": [x, 10, x + 40, 50]});
+        let id = s.execute("frame.create", &frame).unwrap()["id"].clone();
+        s.execute("form.set", &json!({"ids": [id], "kind": "checkBox", "value": "On"})).unwrap();
+        ids.push(id);
+    }
+    s.execute("object.group", &json!({"ids": &ids[1..]})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let marks = |s: &mut Session, params: Value| {
+        let pixels = page(&printed(s, params).0[0]);
+        [10, 60, 110].map(|x| (40..200).flat_map(|y| (x * 4..(x + 40) * 4).map(move |x| y * 720 + x)).filter(|&i| pixels[i][3] > 60).count())
+    };
+    assert!(marks(&mut s, json!({})).iter().all(|mark| *mark > 100));
+    assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    let out = s.execute("file.exportPdf", &json!({})).unwrap();
+    let pdf = crate::cmd::base64_decode(out["base64"].as_str().unwrap());
+    assert_eq!(String::from_utf8_lossy(&pdf).matches("/FT/Btn").count(), 2, "the fields of the page");
 }
 
 #[test]

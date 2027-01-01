@@ -69,6 +69,7 @@ mod forms;
 mod optional_content;
 mod pdfx;
 mod pdfx1a;
+mod printed_fields;
 mod scope;
 mod svg_options;
 mod text_black;
@@ -83,6 +84,7 @@ pub use export::{
 pub use marks::{MarkShapes, ink_name, ink_name_room, mark_shapes, mark_warnings, print_margins};
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
+pub use printed_fields::with_printed_fields;
 pub use scope::{ExportScope, LayerSet, PrintedGuides};
 pub use text_black::text_as_black;
 pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions, first_page_ref};
@@ -353,13 +355,9 @@ pub struct PdfOptions {
     pub tagged: bool,
     /// Interactive PDF: placed video and sound are embedded and play in Screen annotations.
     pub media: bool,
-    /// Write form fields (true by default). Off, a field's frame is drawn as any other frame, for pages that are drawn into
-    /// another PDF, which doesn't take their fields.
+    /// Write form fields (true by default). Off, a field's frame is drawn as any other frame. A print, which holds no
+    /// fields, draws the document [`with_printed_fields`] makes.
     pub form_fields: bool,
-    /// Draw the text of a field's frame in the page too, as the screen does, for pages that are made into pictures: a renderer
-    /// draws no field without an appearance of its own, as the text fields and lists here are. Never for a PDF that is kept:
-    /// the text would be hidden under the field yet still there to extract.
-    pub field_text: bool,
     /// PDF/X-1a: the resolution (pixels per inch) craft-prepress's flattener rasterizes complex
     /// transparent regions at.
     pub flatten_dpi: f32,
@@ -445,7 +443,6 @@ impl Default for PdfOptions {
             tagged: false,
             media: false,
             form_fields: true,
-            field_text: false,
             flatten_dpi: 300.0,
             shadows: Default::default(),
         }
