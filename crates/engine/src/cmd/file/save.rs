@@ -75,6 +75,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     }
     st.path = Some(path.clone());
     st.saved_revision = st.revision;
+    st.saved_mark = st.saved_mark.wrapping_add(1);
     st.saved_doc = st.doc.clone();
     #[cfg(not(target_arch = "wasm32"))]
     {

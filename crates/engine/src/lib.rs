@@ -138,6 +138,9 @@ pub struct DocState {
     /// [`DocState::bump_revision`]).
     pub revision: u64,
     pub saved_revision: u64,
+    /// Counts saves of the document to its file. Other snapshot replacements, such as syncing
+    /// user dictionaries or undo carrying fonts, leave it alone.
+    pub saved_mark: u64,
     /// The document as last saved (dirty = the current document is a different allocation).
     pub saved_doc: Arc<Document>,
     pub active_layer: LayerId,
@@ -328,6 +331,7 @@ impl DocState {
             saved_stamp: None,
             revision,
             saved_revision: revision,
+            saved_mark: 0,
             active_layer,
             interaction: None,
             editing_parents: false,
@@ -510,6 +514,7 @@ impl DocState {
             saved_stamp: self.saved_stamp,
             revision: self.revision,
             saved_revision: self.saved_revision,
+            saved_mark: self.saved_mark,
             saved_doc: self.saved_doc.clone(),
             active_layer: self.active_layer,
             interaction: self.interaction.clone(),

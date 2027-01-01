@@ -499,8 +499,15 @@ fn read_entry_file(path: &Path) -> std::io::Result<Vec<u8>> {
 /// Returns false when the entry still needs an ownership-checked retry.
 fn discard_owned(dir: &Path, uid: u64, owner: u64) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if validate_recovery_dir(dir).is_err() {
-        return false;
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => {
+            if validate_recovery_dir(dir).is_err() {
+                return false;
+            }
+        }
+        // An absent folder holds no checkpoint, so cleanup is complete.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
     }
     let Ok(access) = access(dir, false, owner) else { return false };
     if !access.owns(uid) {

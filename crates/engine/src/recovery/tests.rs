@@ -1369,6 +1369,23 @@ fn a_pending_removal_leaves_a_checkpoint_another_document_now_owns() {
     assert!(files(dir.path(), uid).0.exists(), "the other document's checkpoint is untouched");
 }
 
+/// Save with an absent recovery folder has no checkpoint to remove, so it leaves nothing pending.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn saving_with_an_absent_recovery_folder_leaves_nothing_pending() {
+    let saved = tempfile::tempdir().unwrap();
+    let path = saved.path().join("saved.designcraft");
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("absent");
+    let mut s = Session::new();
+    s.recovery_dir = Some(dir.clone());
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+    s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert!(s.recovery_pending.is_empty(), "an absent recovery folder leaves nothing pending");
+    assert!(!dir.exists(), "cleanup does not create the recovery folder");
+}
+
 /// A script that undoes back to the saved state and then fails restores the dirty document, so
 /// its checkpoint must stay too.
 #[test]

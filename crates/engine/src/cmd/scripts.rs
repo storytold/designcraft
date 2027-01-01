@@ -23,7 +23,7 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             d.selection.clone(),
             d.history.clone(),
             d.saved_doc.clone(),
-            d.saved_revision,
+            d.saved_mark,
             d.page_removal_seq,
             d.page_removed_floor,
             Arc::clone(&d.page_removed_at),
@@ -32,18 +32,8 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
     });
     let report = s.run_script(&steps);
     if let Some(st) = s.active_mut()
-        && let Some((
-            uid,
-            doc,
-            selection,
-            history,
-            saved_doc,
-            saved_revision,
-            page_removal_seq,
-            page_removed_floor,
-            page_removed_at,
-            pasteboard_bounds,
-        )) = &before
+        && let Some((uid, doc, selection, history, saved_doc, saved_mark, page_removal_seq, page_removed_floor, page_removed_at, pasteboard_bounds)) =
+            &before
         && st.uid == *uid
     {
         if report.failed.is_some() {
@@ -52,10 +42,11 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             st.selection = selection.clone();
             st.history = history.clone();
             // Undo and redo can replace the saved snapshot with a snapshot of the same saved
-            // state (a carried font scope or title). The rollback restores the document from
-            // before the script, so its saved snapshot comes back too. A save during the script
-            // changed the file on disk, which the rollback does not undo, so its snapshot stays.
-            if st.saved_revision == *saved_revision {
+            // state (a carried font scope or title), and syncing user dictionaries replaces it
+            // without changing the saved file. The rollback restores the document from before
+            // the script, so its saved snapshot comes back too. A save during the script changed
+            // the file on disk, which the rollback does not undo, so its snapshot stays.
+            if st.saved_mark == *saved_mark {
                 st.saved_doc = Arc::clone(saved_doc);
             }
             st.page_removal_seq = *page_removal_seq;
