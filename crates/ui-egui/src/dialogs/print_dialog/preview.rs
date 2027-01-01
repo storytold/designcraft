@@ -12,7 +12,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 
 use super::setup::{PaperChoice, paper_choice};
-use super::textures::{PagePicture, PageTextures, Pages};
+use super::textures::{PagePicture, PageTextures, Pages, Tile};
 use super::{add_paper, job_params, refusal, setup};
 use crate::DesignApp;
 use crate::dialogs::Dialog;
@@ -22,7 +22,7 @@ use crate::i18n::tr;
 #[path = "preview_view.rs"]
 mod view;
 
-use view::{Used, View};
+use view::{OnSheet, Seen, Used, View, Zoom};
 
 /// The draft's field for the sheet shown, from 1. The pager writes it, and the control channel may.
 pub(super) const SHEET: &str = "previewSheet";
@@ -41,6 +41,11 @@ const DRAWN_KEYS: [&str; 3] = ["parentPages", "layers", "nonPrinting"];
 /// scale draws no new picture.
 const PICTURE_SIDE: u32 = 512;
 const PICTURE_STEP: u32 = 64;
+
+/// The least pixels of the longer side of a page drawn in tiles, and the most. In between, each step is half as many again or
+/// so, so a zoom under way asks for few sizes.
+const TILED_SIDE: u32 = 128;
+const MOST_TILED_SIDE: u32 = 1 << 16;
 
 /// The least time between two announcements, in seconds.
 const PAUSE: f64 = 0.5;
@@ -64,13 +69,26 @@ pub(super) struct Preview {
     drawn: Option<Drawn>,
     pictures: PageTextures,
     /// The picture of each page of the sheet.
-    ready: Vec<PagePicture>,
+    ready: Vec<Shown>,
     view: View,
+    zoom: Zoom,
+    /// The sheet shown last, by its number, and its paper.
+    sheet: Option<(usize, Vec2)>,
     /// What was done with it in this pass.
     used: Used,
-    /// Screen pixels to a point of the paper, as it was drawn last.
+    /// Screen pixels to a point of the paper, as the whole sheet was drawn last.
     pixels: Option<f32>,
+    /// What was seen of the sheet last, while it is zoomed in.
+    seen: Option<Seen>,
     said: Said,
+}
+
+/// The pictures of a page.
+#[derive(Debug)]
+struct Shown {
+    whole: PagePicture,
+    /// Those of the part seen, sharper than the whole page's.
+    tiles: Vec<Tile>,
 }
 
 /// Everything a [`PreviewModel`] depends on.
@@ -110,7 +128,11 @@ impl Preview {
                 announce(ctx, news, Politeness::Polite);
             }
         }
-        self.view = View::named(&d.s(VIEW));
+        let view = View::named(&d.s(VIEW));
+        if view != self.view {
+            self.view = view;
+            self.zoom = Zoom::default();
+        }
         self.used = Used::default();
         self.ready.clear();
         let Some((_, model)) = &self.shown else { return };
@@ -119,11 +141,19 @@ impl Preview {
             let of = Pages { doc: &drawn.doc, cache: &app.session.cache, version: drawn.version };
             for page in &model.pages {
                 let side = picture_side(page.at, self.pixels);
-                self.ready.push(self.pictures.get(of, drawn.page(page.position), side, model.gray));
+                let whole = self.pictures.get(of, drawn.page(page.position), side, model.gray);
+                self.ready.push(Shown { whole, tiles: Vec::new() });
+            }
+            for (page, shown) in model.pages.iter().zip(&mut self.ready) {
+                let Some(seen) = &self.seen else { break };
+                if let Some(side) = tiled_side(page.at, seen.pixels, picture_side(page.at, self.pixels)) {
+                    let part = OnSheet::new(page.at, model).of_page(seen.paper);
+                    shown.tiles = self.pictures.tiles(of, drawn.page(page.position), side, part, model.gray);
+                }
             }
         }
         // A page without a picture shows its name.
-        self.ready.resize(model.pages.len(), PagePicture::Drawing);
+        self.ready.resize_with(model.pages.len(), || Shown { whole: PagePicture::Drawing, tiles: Vec::new() });
         self.pictures.finish(ctx);
         if let Some(text) = self.said.next(ctx, &app.ui.language, model) {
             announce(ctx, text, Politeness::Polite);
@@ -133,7 +163,7 @@ impl Preview {
     /// Shows it. The run that is seen comes last, after those that only measure.
     pub(super) fn show(&mut self, ui: &mut egui::Ui, lang: &str, window: Option<f32>) {
         if let Some((_, model)) = &self.shown {
-            self.used = view::show(ui, lang, model, &self.ready, self.view, view::height_in(window));
+            self.used = view::show(ui, lang, model, &self.ready, (self.view, self.zoom), view::height_in(window));
         }
     }
 
@@ -142,6 +172,14 @@ impl Preview {
         let used = std::mem::take(&mut self.used);
         if used.pixels.is_some() && used.pixels != self.pixels {
             self.pixels = used.pixels;
+            ctx.request_repaint();
+        }
+        if used.seen != self.seen {
+            self.seen = used.seen;
+            ctx.request_repaint();
+        }
+        if let Some(zoom) = used.zoom {
+            self.zoom = zoom;
             ctx.request_repaint();
         }
         if let Some(sheet) = used.sheet {
@@ -228,6 +266,10 @@ impl Preview {
             self.draw_from(app, &source);
             // A number past the last sheet is the last one.
             d.fields.insert(SHEET.into(), json!(model.number));
+            // Another paper under the same sheet comes from the settings or the document, not from the pager.
+            if self.sheet.replace((model.number, model.paper)).is_some_and(|(number, paper)| number == model.number && paper != model.paper) {
+                self.zoom = Zoom::default();
+            }
         }
         self.shown = Some((source, model));
     }
@@ -253,6 +295,14 @@ fn picture_side(at: Rect, pixels: Option<f32>) -> u32 {
     // The cast stops at the ends of the integer's range.
     let side = (at.width().max(at.height()) * pixels).ceil() as u32;
     side.div_ceil(PICTURE_STEP).saturating_mul(PICTURE_STEP).clamp(PICTURE_STEP, PICTURE_SIDE)
+}
+
+/// How many pixels the longer side of a page at `at` takes to be sharp when a point is drawn as `pixels`; `None` when its
+/// picture of `has` pixels is enough.
+fn tiled_side(at: Rect, pixels: f32, has: u32) -> Option<u32> {
+    let side = at.width().max(at.height()) * pixels;
+    let steps = ((side / TILED_SIDE as f32).log2() * 2.0).ceil().max(0.0);
+    (side > has as f32).then(|| ((TILED_SIDE as f32 * (steps / 2.0).exp2()).ceil() as u32).min(MOST_TILED_SIDE))
 }
 
 /// Whether a sheet fits its paper.
