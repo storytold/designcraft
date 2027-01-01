@@ -2795,11 +2795,8 @@ fn effects_control_set_applies_the_first_objects_value_to_all_selected_objects()
     let a = app.run("frame.create", json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
     let b = app.run("frame.create", json!({"rect": [300, 100, 400, 200]})).unwrap()["id"].as_u64().unwrap();
     app.run("object.opacity", json!({"ids": [a], "level": "fill", "opacity": 0.5})).unwrap();
-    app.run(
-        "object.effects",
-        json!({"ids": [b], "level": "fill", "blend": "Multiply", "effects": {"dropShadow": {"on": true, "distance": 7.0}}}),
-    )
-    .unwrap();
+    app.run("object.effects", json!({"ids": [b], "level": "fill", "blend": "Multiply", "effects": {"dropShadow": {"on": true, "distance": 7.0}}}))
+        .unwrap();
     app.run("selection.set", json!({"ids": [a, b]})).unwrap();
 
     let fill = |app: &DesignApp, id| app.session.active().unwrap().doc.item(ItemId(id)).unwrap().transparency(Level::Fill).unwrap();
