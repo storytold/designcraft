@@ -1,31 +1,26 @@
-//! Who has the keyboard after the mouse was used in a panel while text is edited: the text. A style is clicked between two
-//! words, and typing goes on. A control reached with the keyboard keeps it, and so does a clicked text field.
+//! Who has the keyboard after the mouse was used in a docked panel while text is edited: the text. A style is clicked
+//! between two words, and typing goes on. A control reached with the keyboard keeps it, and so does a clicked field.
+//!
+//! The canvas takes the focus back as soon as no menu, list or dialog is open ([`gives_back`]). A list that renames a row on
+//! a slow second click gives up when the focus moves between the click and the rename, so a press in it leaves the focus on
+//! the canvas in the first place ([`press_keeps`]).
 
 use super::{DesignApp, ScreenMode, is_canvas};
 use craft_ui::runtime::{focus, keys, overlay};
 
-/// How long after a click the canvas waits before it takes egui's focus: a list that waits for the double-click time to
-/// pass, to rename the row clicked a second time, gives up when another widget has the focus. Nothing has it meanwhile,
-/// and the canvas reads typed text and the tool's keys then too.
-const SETTLE_TIME: f64 = craft_behavior::press::MULTI_CLICK_TIME + 0.1;
-
 /// What one window knows of how the keyboard left its canvas.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Seen {
     /// The mouse, or a flyout that opened, took the keyboard from the text, and no key has moved the focus since.
     give_back: bool,
-    /// The canvas had the focus when the last pass ended.
-    canvas: bool,
-    /// Nothing had it then.
-    nothing: bool,
-    /// The last pass with a mouse button down or released, and its time.
-    pointer: (u64, f64),
-}
-
-impl Default for Seen {
-    fn default() -> Self {
-        Seen { give_back: false, canvas: false, nothing: true, pointer: (0, f64::NEG_INFINITY) }
-    }
+    /// What had the focus when the last pass ended.
+    focused: Option<egui::Id>,
+    /// A menu, a list or a dialog was open then.
+    busy: bool,
+    /// The open flyout took the focus as it opened.
+    flyout_took: bool,
+    /// The last pass with a mouse button down or released.
+    pointer: u64,
 }
 
 fn seen_id(viewport: egui::ViewportId) -> egui::Id {
@@ -58,30 +53,27 @@ fn moves_focus(ctx: &egui::Context, pressed: &[egui::Key]) -> bool {
     })
 }
 
-/// What the end of a window's pass does about the keyboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Keyboard {
-    /// The canvas takes it back from a panel.
-    Canvas,
-    /// Nothing has it until the canvas takes it ([`SETTLE_TIME`]).
-    Nobody,
-    /// It stays with the control that has it; the canvas takes it when nothing has it.
-    Stays,
+/// Whether a press that needs no focus leaves it where it is: while text is edited and the canvas has it.
+pub(crate) fn press_keeps(app: &mut DesignApp, ctx: &egui::Context) -> bool {
+    app.session.wants_text() && ctx.memory(|m| m.focused()).is_some_and(|id| is_canvas(ctx, id))
 }
 
-/// At the end of a window's pass: whether the keyboard goes back from a panel to the text. A control that the mouse, or
-/// its flyout's opening, gave the focus loses it here at once.
-pub(super) fn settle(app: &mut DesignApp, ctx: &egui::Context) -> Keyboard {
+/// At the end of a window's pass: whether the canvas takes the keyboard back for the text that is edited.
+pub(super) fn gives_back(app: &mut DesignApp, ctx: &egui::Context) -> bool {
     let viewport = ctx.viewport_id();
     let pass = ctx.cumulative_pass_nr();
     let mut seen = ctx.data(|data| data.get_temp::<Seen>(seen_id(viewport))).unwrap_or_default();
-    let (pressed_at, down, released, now) = ctx.input(|i| {
+    let (pressed_at, held) = ctx.input(|i| {
         let pointer = &i.pointer;
-        (pointer.primary_pressed().then(|| pointer.interact_pos()).flatten(), pointer.any_down(), pointer.any_released(), i.time)
+        (pointer.any_pressed().then(|| pointer.interact_pos()).flatten(), pointer.any_down() || pointer.any_released())
     });
-    if down || released {
-        seen.pointer = (pass, now);
+    if held {
+        seen.pointer = pass;
     }
+    let main = viewport == egui::ViewportId::ROOT;
+    let flyout = main && crate::panel_docking::any_flyout_open(app);
+    // The flyout is a popup too, and the only one that leaves the keyboard to the text.
+    let busy = crate::panel_docking::modal_open(app) || egui::Popup::is_any_open(ctx) || overlay::open_popups(ctx).len() > usize::from(flyout);
     let pressed: Vec<egui::Key> = keys::pass_events(ctx)
         .into_iter()
         .filter_map(|(_, event)| match event {
@@ -89,43 +81,38 @@ pub(super) fn settle(app: &mut DesignApp, ctx: &egui::Context) -> Keyboard {
             _ => None,
         })
         .collect();
-    // A key that reached the canvas may run a command that moves the focus (Control: Focus Control Panel).
-    if moves_focus(ctx, &pressed) || (seen.canvas && !pressed.is_empty()) {
+    // The keys of a menu, a list or a dialog move no focus among the panel's controls. One that reached the canvas may run
+    // a command that does (Control: Focus Control Panel).
+    let was_canvas = seen.focused.is_some_and(|id| is_canvas(ctx, id));
+    if !busy && !seen.busy && (moves_focus(ctx, &pressed) || (was_canvas && !pressed.is_empty())) {
         seen.give_back = false;
     }
-    let main = viewport == egui::ViewportId::ROOT;
     if let Some(at) = pressed_at {
         // A floating panel is a window of its own, which keeps the keyboard.
         seen.give_back = !main || !crate::panel_docking::in_floating_window(app, ctx, at);
     }
     let focused = ctx.memory(|m| m.focused());
     let canvas = focused.is_some_and(|id| is_canvas(ctx, id));
-    let flyout = main && crate::panel_docking::any_flyout_open(app);
-    if flyout && focused.is_some() && !canvas && (seen.canvas || seen.nothing) && focus::focus_came_with_open(ctx) {
-        seen.give_back = true;
+    seen.flyout_took &= flyout;
+    if flyout && focused.is_some() && !canvas && (was_canvas || seen.focused.is_none()) && focus::focus_came_with_open(ctx) {
+        (seen.give_back, seen.flyout_took) = (true, true);
     }
     // A press moves the focus when its pass ends, and a menu it opens takes the focus as it shows, so the canvas still has
     // it for a pass or two.
-    if canvas && pass > seen.pointer.0 + 2 || !app.session.wants_text() || app.ui.screen_mode == ScreenMode::Presentation {
+    let text = app.session.wants_text() && app.ui.screen_mode != ScreenMode::Presentation;
+    if canvas && !busy && pass > seen.pointer + 2 || !text {
         seen.give_back = false;
     }
-    (seen.canvas, seen.nothing) = (canvas, focused.is_none());
+    // A menu that opens in this pass takes the focus before it counts as open.
+    let opening = seen.focused != focused && focus::focus_came_with_open(ctx);
+    (seen.focused, seen.busy) = (focused, busy);
     ctx.data_mut(|data| data.insert_temp(seen_id(viewport), seen));
 
-    // The flyout is a popup too, and the only one that leaves the keyboard to the text.
-    let popup_open = overlay::open_popups(ctx).len() > usize::from(flyout) || egui::Popup::is_any_open(ctx);
-    // With Auto-Collapse Iconic Panels the framework closes a flyout when the focus leaves it.
-    let closes = flyout && app.ui.dock_auto_collapse;
-    if !seen.give_back || down || canvas || popup_open || closes || crate::panel_docking::modal_open(app) || takes_typing(ctx) {
-        return Keyboard::Stays;
+    // With Auto-Collapse Iconic Panels the framework closes a flyout when the focus it took leaves it.
+    let closes = seen.flyout_took && app.ui.dock_auto_collapse;
+    let gives_back = text && !canvas && !busy && !closes && (focused.is_none() || seen.give_back && !takes_typing(ctx));
+    if gives_back && opening {
+        ctx.request_repaint();
     }
-    if let Some(id) = focused {
-        ctx.memory_mut(|m| m.surrender_focus(id));
-    }
-    let wait = seen.pointer.1 + SETTLE_TIME - now;
-    if wait > 0.0 {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-        return Keyboard::Nobody;
-    }
-    Keyboard::Canvas
+    gives_back && !opening
 }

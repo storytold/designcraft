@@ -57,6 +57,10 @@ fn field_focused_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique("canvas_field_focused").with(ctx.viewport_id())
 }
 
+/// Arrow keys, Tab and Escape belong to the canvas (caret, nudge, tab character, deselect). Without the lock egui moves focus to
+/// a neighbouring widget, and the next Space or Return clicks it while typing still reaches the text.
+pub(super) const KEYS: egui::EventFilter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+
 /// The keys that a focused control other than a text field takes and that egui's input still holds for the canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ControlKeys {
@@ -673,11 +677,7 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     if resp.clicked() || resp.drag_started() {
         resp.request_focus();
     }
-    // Arrow keys, Tab and Escape belong to the canvas (caret, nudge, tab character, deselect).
-    // Without the lock egui moves focus to a neighbouring widget, and the next Space or Return
-    // clicks it while typing still reaches the text.
-    let lock = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
-    ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, lock));
+    ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, KEYS));
     // Keyboard for the active tool. A field focused when the frame began keeps this frame's keys.
     let field_id = field_focused_id(ui.ctx());
     let field = ui.ctx().text_edit_focused() || ui.data(|d| d.get_temp::<bool>(field_id)).unwrap_or(false);

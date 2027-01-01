@@ -2106,7 +2106,11 @@ fn named_icon_groups_show_their_longest_name_in_full() {
 
 /// A key as the window gives it: the press, the text it types, the release.
 fn type_key(h: &mut Harness<'static, Shipping>, key: egui::Key, text: Option<&str>) {
-    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    type_chord(h, Modifiers::NONE, key, text);
+}
+
+fn type_chord(h: &mut Harness<'static, Shipping>, modifiers: Modifiers, key: egui::Key, text: Option<&str>) {
+    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
     h.event(event(true));
     if let Some(text) = text {
         h.event(Event::Text(text.to_owned()));
@@ -2139,10 +2143,14 @@ fn story_text(h: &Harness<'static, Shipping>, story: designcraft_doc::StoryId) -
 
 /// A click of the mouse at `at`.
 fn click_at(h: &mut Harness<'static, Shipping>, at: Pos2) {
+    click_with(h, PointerButton::Primary, at);
+}
+
+fn click_with(h: &mut Harness<'static, Shipping>, button: PointerButton, at: Pos2) {
     h.event(Event::PointerMoved(at));
     shipping_steps(h, 1);
     for pressed in [true, false] {
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.event(Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
         shipping_steps(h, 2);
     }
 }
@@ -2185,11 +2193,12 @@ struct Control {
     state: fn(&Harness<'static, Shipping>) -> String,
 }
 
-/// The middle of the control of `role` named `name`: in the open flyout, or anywhere when none is open.
+/// The middle of the control of `role` named `name`: in the open flyout, or beside the canvas when none is open.
 fn center(h: &Harness<'static, Shipping>, role: Role, name: &str) -> Pos2 {
-    let flyout = craft_ui::runtime::overlay::open_popups(&h.ctx).first().map_or(Rect::EVERYTHING, |(_, _, rect)| *rect);
-    let at = h.query_all_by_role_and_label(role, name).map(|node| node.rect().center()).find(|at| flyout.contains(*at));
-    at.unwrap_or_else(|| panic!("no {name} in {flyout:?}: {:?}", named_nodes(h, name)))
+    let beside = Rect::everything_right_of(h.state().app.canvas_rect.expect("the canvas").right());
+    let panels = craft_ui::runtime::overlay::open_popups(&h.ctx).first().map_or(beside, |(_, _, rect)| *rect);
+    let at = h.query_all_by_role_and_label(role, name).map(|node| node.rect().center()).find(|at| panels.contains(*at));
+    at.unwrap_or_else(|| panic!("no {name} in {panels:?}: {:?}", named_nodes(h, name)))
 }
 
 fn optical_margins(h: &Harness<'static, Shipping>) -> String {
@@ -2255,37 +2264,279 @@ const CONTROLS: &[Control] = &[
     },
 ];
 
-/// While text is edited, typing goes on after a click of the mouse on any kind of control in a docked panel; a control
-/// reached with the keyboard gets its key, and the text none of it.
+/// A use of a docked panel with the mouse, and how it ends.
+struct MouseUse {
+    what: &'static str,
+    panel: &'static str,
+    act: fn(&mut Harness<'static, Shipping>),
+}
+
+/// The menu of the row Beta, opened by a right-click.
+fn open_row_menu(h: &mut Harness<'static, Shipping>) {
+    let at = center(h, Role::TreeItem, "Beta");
+    click_with(h, PointerButton::Secondary, at);
+    shipping_steps(h, 10);
+    assert!(h.query_all_by_role(Role::MenuItem).count() > 2, "the row's menu is open");
+}
+
+fn open_color_modes(h: &mut Harness<'static, Shipping>) {
+    let at = center(h, Role::ComboBox, "Color Mode");
+    click_at(h, at);
+    shipping_steps(h, 10);
+}
+
+/// The name of the swatch `name` in its row.
+fn swatch(h: &Harness<'static, Shipping>, name: &str) -> Pos2 {
+    let row = h.query_all_by(|node| node.label().is_some_and(|label| crate::panels::swatches::names_swatch(&label, name))).next();
+    row.expect("the swatch's row").rect().left_center() + vec2(40.0, 0.0)
+}
+
+const MOUSE_USES: &[MouseUse] = &[
+    MouseUse {
+        what: "a click on a row that a slow second click renames",
+        panel: "swatches",
+        act: |h| {
+            let at = swatch(h, "[Black]");
+            click_at(h, at);
+        },
+    },
+    MouseUse {
+        what: "the menu of such a row, closed by Escape",
+        panel: "swatches",
+        act: |h| {
+            let at = swatch(h, "[Black]");
+            click_with(h, PointerButton::Secondary, at);
+            shipping_steps(h, 10);
+            assert!(h.query_all_by_role(Role::MenuItem).count() > 2, "the row's menu is open");
+            type_key(h, egui::Key::Escape, None);
+        },
+    },
+    MouseUse {
+        what: "a right-click whose menu Escape closes",
+        panel: "paragraphStyles",
+        act: |h| {
+            open_row_menu(h);
+            type_key(h, egui::Key::Escape, None);
+        },
+    },
+    MouseUse {
+        what: "a menu row picked with the mouse",
+        panel: "paragraphStyles",
+        act: |h| {
+            open_row_menu(h);
+            let at = h.get_by_role_and_label(Role::MenuItem, "Apply \"Beta\"").rect().center();
+            click_at(h, at);
+        },
+    },
+    MouseUse {
+        what: "a menu row picked with the keyboard",
+        panel: "paragraphStyles",
+        act: |h| {
+            open_row_menu(h);
+            let on = |h: &Harness<'static, Shipping>| {
+                h.query_all_by(|node| node.is_focused()).any(|node| node.accesskit_node().label().is_some_and(|label| label == "Apply \"Beta\""))
+            };
+            for _ in 0..8 {
+                if !on(h) {
+                    type_key(h, egui::Key::ArrowDown, None);
+                }
+            }
+            assert!(on(h), "the arrows reach the row");
+            type_key(h, egui::Key::Enter, None);
+        },
+    },
+    MouseUse {
+        what: "a drop-down whose entry the keyboard picks",
+        panel: "color",
+        act: |h| {
+            let mode = |h: &Harness<'static, Shipping>| {
+                h.query_all_by_role_and_label(Role::ComboBox, "Color Mode").next().and_then(|node| node.accesskit_node().value())
+            };
+            let before = mode(h);
+            open_color_modes(h);
+            // The last entry leads on to none.
+            type_key(h, egui::Key::ArrowDown, None);
+            type_key(h, egui::Key::Enter, None);
+            if mode(h) == before {
+                open_color_modes(h);
+                type_key(h, egui::Key::ArrowUp, None);
+                type_key(h, egui::Key::Enter, None);
+            }
+            assert_ne!(mode(h), before, "the keyboard picks a mode");
+        },
+    },
+    MouseUse {
+        what: "a drop-down that Escape closes",
+        panel: "color",
+        act: |h| {
+            open_color_modes(h);
+            type_key(h, egui::Key::Escape, None);
+        },
+    },
+    MouseUse {
+        what: "a dialog used and closed with the keyboard",
+        panel: "paragraphStyles",
+        act: |h| {
+            let at = center(h, Role::TreeItem, "Beta");
+            h.event(Event::PointerMoved(at));
+            for pressed in [true, false, true, false] {
+                h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                shipping_steps(h, 1);
+            }
+            shipping_steps(h, 10);
+            assert!(h.state().app.ui.dialog.is_some(), "a double-click opens the style's options");
+            for key in [egui::Key::Tab, egui::Key::Tab, egui::Key::Escape] {
+                type_key(h, key, None);
+            }
+            assert!(h.state().app.ui.dialog.is_none(), "Escape closes them");
+        },
+    },
+    MouseUse {
+        what: "a field left for a row",
+        panel: "story",
+        act: |h| {
+            h.state_mut().app.run("story.options", json!({"opticalMargin": true})).unwrap();
+            shipping_steps(h, 2);
+            let field =
+                h.query_all_by_label("Optical Margin Size").find(|node| is_field(&node.accesskit_node().role())).map(|node| node.rect().center());
+            click_at(h, field.expect("the size field"));
+            assert!(in_a_field(h));
+            let at = center(h, Role::CheckBox, "Optical Margin Alignment");
+            click_at(h, at);
+        },
+    },
+];
+
+/// What a key does to the text that is edited.
+struct Typed {
+    key: &'static str,
+    press: fn(&mut Harness<'static, Shipping>),
+    /// Whether it did, given the text and the number of undo steps before.
+    reached: fn(&mut Harness<'static, Shipping>, &str, usize) -> bool,
+}
+
+const TYPED: &[Typed] = &[
+    Typed { key: "Tab", press: |h| type_key(h, egui::Key::Tab, None), reached: |_, text, _| text == "\t" },
+    Typed { key: "Delete", press: |h| type_key(h, egui::Key::Delete, None), reached: |_, text, _| text.is_empty() },
+    Typed { key: "typing", press: |h| type_key(h, egui::Key::A, Some("a")), reached: |_, text, _| text == "a" },
+    Typed { key: "Space", press: |h| type_key(h, egui::Key::Space, Some(" ")), reached: |_, text, _| text == " " },
+    Typed { key: "Enter", press: |h| type_key(h, egui::Key::Enter, None), reached: |_, text, _| !text.is_empty() && text.trim().is_empty() },
+    Typed {
+        key: "an arrow",
+        press: |h| type_key(h, egui::Key::ArrowLeft, None),
+        reached: |h, text, _| text == "Words" && h.state().app.session.active().unwrap().selection.text.is_some_and(|t| t.is_caret()),
+    },
+    Typed { key: "Escape", press: |h| type_key(h, egui::Key::Escape, None), reached: |h, _, _| !h.state_mut().app.session.wants_text() },
+    Typed {
+        key: "Copy",
+        press: |h| {
+            h.event(Event::Copy);
+            shipping_steps(h, 1);
+        },
+        reached: |h, text, _| text == "Words" && h.state().app.session.text_clipboard.is_some(),
+    },
+    Typed {
+        key: "Cut",
+        press: |h| {
+            h.event(Event::Cut);
+            shipping_steps(h, 1);
+        },
+        reached: |_, text, _| text.is_empty(),
+    },
+    Typed {
+        key: "Paste",
+        press: |h| {
+            h.event(Event::Paste("pasted".into()));
+            shipping_steps(h, 1);
+        },
+        reached: |_, text, _| text == "pasted",
+    },
+    Typed { key: "Undo", press: |h| type_chord(h, Modifiers::COMMAND, egui::Key::Z, None), reached: |h, _, steps| undo_steps(h) + 1 == steps },
+    Typed {
+        key: "an input method",
+        press: |h| {
+            h.event(Event::Ime(egui::ImeEvent::Preedit { text: "ni".into(), active_range_chars: None }));
+            shipping_steps(h, 1);
+            h.event(Event::Ime(egui::ImeEvent::Commit("\u{306b}".into())));
+            shipping_steps(h, 1);
+        },
+        reached: |_, text, _| text == "\u{306b}",
+    },
+];
+
+fn undo_steps(h: &Harness<'static, Shipping>) -> usize {
+    h.state().app.session.doc().unwrap().history.undo.len()
+}
+
+/// While text is edited, every key goes to the text at once after the mouse was used in a docked panel, a flyout or an
+/// expanded one: after a click on each kind of control, and after a menu, a drop-down or a dialog that the mouse opened.
 #[test]
-fn typing_goes_on_after_a_click_in_a_panel_and_a_control_reached_by_keyboard_gets_its_key() {
-    use egui::Key;
+fn every_key_goes_to_the_text_after_any_mouse_use_of_a_panel() {
+    let mut failed = Vec::new();
+    for expanded in [false, true] {
+        let mut uses = Vec::new();
+        for control in CONTROLS {
+            uses.push((control.what, control.panel, None, Some(control.at)));
+        }
+        uses.extend(MOUSE_USES.iter().map(|each| (each.what, each.panel, Some(each.act), None)));
+        for (nth, (what, panel, act, at)) in uses.into_iter().enumerate() {
+            let open = || {
+                let (mut h, story) = typing_beside_a_flyout(panel);
+                if expanded {
+                    let app = &mut h.state_mut().app;
+                    app.run("window.panel.layout", json!({"action": Action::set_iconic(panel.to_owned(), false)})).unwrap();
+                    app.ui.docking_flyout = None;
+                    assert!(!in_iconic_column(&layout_of(app), panel));
+                    shipping_steps(&mut h, 4);
+                }
+                (h, story)
+            };
+            let (mut h, mut story) = open();
+            // The first use is tried with every key, straight after it and once the time of a double-click has passed; the
+            // others with two keys that a control or nothing would take, two frames later: a menu closes over those.
+            let (keys, waits): (_, &[usize]) = if nth == 0 { (TYPED, &[0, 12]) } else { (&TYPED[..2], &[2]) };
+            for typed in keys {
+                for wait in waits {
+                    let all = story_text(&h, story).len();
+                    let app = &mut h.state_mut().app;
+                    app.run("tool.select", json!({"tool": "type"})).unwrap();
+                    app.run("text.select", json!({"story": story.0, "anchor": 0, "focus": all})).unwrap();
+                    app.run("text.insert", json!({"text": "Words"})).unwrap();
+                    app.run("text.select", json!({"story": story.0, "anchor": 0, "focus": 5})).unwrap();
+                    app.session.text_clipboard = None;
+                    shipping_steps(&mut h, 2);
+                    match (act, at) {
+                        (Some(act), _) => act(&mut h),
+                        (None, Some(at)) => {
+                            let at = at(&h);
+                            click_at(&mut h, at);
+                        }
+                        (None, None) => unreachable!("a use is a click or an act"),
+                    }
+                    shipping_steps(&mut h, *wait);
+                    let (key, steps) = (typed.key, undo_steps(&h));
+                    (typed.press)(&mut h);
+                    let text = story_text(&h, story);
+                    if !(typed.reached)(&mut h, &text, steps) {
+                        failed.push(format!("{key} {wait} frames after {what}, expanded {expanded}: {text:?}"));
+                        // A key that went elsewhere may have closed the panel.
+                        (h, story) = open();
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} keys went elsewhere:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// While text is edited, a control of a docked panel reached with the keyboard gets its key, and the text none of it.
+#[test]
+fn a_control_reached_by_keyboard_gets_its_key_while_text_is_edited() {
     for control in CONTROLS {
         let what = control.what;
-        let open = || {
-            let (mut h, story) = typing_beside_a_flyout(control.panel);
-            h.state_mut().app.run("story.options", json!({"opticalMargin": true})).unwrap();
-            shipping_steps(&mut h, 3);
-            (h, story)
-        };
-        let (mut h, story) = open();
-        let at = (control.at)(&h);
-        click_at(&mut h, at);
-        for (key, text) in [(Key::A, "a"), (Key::Space, " "), (Key::B, "b")] {
-            type_key(&mut h, key, Some(text));
-        }
-        assert_eq!(story_text(&h, story), "a b", "typing goes on after a click on {what}");
-        type_key(&mut h, Key::Enter, None);
-        assert_ne!(story_text(&h, story), "a b", "Enter goes to the text after a click on {what}");
-        type_key(&mut h, Key::Backspace, None);
-        type_key(&mut h, Key::ArrowLeft, None);
-        type_key(&mut h, Key::C, Some("c"));
-        assert_eq!(story_text(&h, story), "a cb", "Backspace and the arrows go to the text after a click on {what}");
-        shipping_steps(&mut h, 40);
-        type_key(&mut h, Key::Tab, None);
-        assert_eq!(story_text(&h, story), "a c\tb", "the canvas has the keyboard again after a click on {what}");
-
-        let (mut h, story) = open();
+        let (mut h, story) = typing_beside_a_flyout(control.panel);
+        h.state_mut().app.run("story.options", json!({"opticalMargin": true})).unwrap();
+        shipping_steps(&mut h, 3);
         reach(&mut h, what, control.is);
         assert_eq!(story_text(&h, story), "Words", "the way to {what} types nothing");
         let before = (control.state)(&h);
@@ -2297,10 +2548,13 @@ fn typing_goes_on_after_a_click_in_a_panel_and_a_control_reached_by_keyboard_get
     }
 }
 
+fn is_field(role: &Role) -> bool {
+    matches!(role, Role::TextInput | Role::SpinButton | Role::NumberInput)
+}
+
 /// Whether a text or number field has the focus.
 fn in_a_field(h: &Harness<'static, Shipping>) -> bool {
-    h.query_all_by(|node| node.is_focused())
-        .any(|node| matches!(node.accesskit_node().role(), Role::TextInput | Role::SpinButton | Role::NumberInput))
+    h.query_all_by(|node| node.is_focused()).any(|node| is_field(&node.accesskit_node().role()))
 }
 
 /// A clicked number field takes the typing.
@@ -2310,7 +2564,7 @@ fn a_clicked_field_in_a_panel_takes_the_typing() {
     let (mut h, story) = typing_beside_a_flyout("story");
     let field = h
         .query_all_by_label("Optical Margin Size")
-        .find(|node| matches!(node.accesskit_node().role(), Role::TextInput | Role::SpinButton | Role::NumberInput))
+        .find(|node| is_field(&node.accesskit_node().role()))
         .unwrap_or_else(|| panic!("no size field: {:?}", named_nodes(&h, "Optical Margin Size")))
         .rect()
         .center();
@@ -2330,8 +2584,7 @@ fn a_slow_second_click_renames_a_row_while_text_is_edited() {
     let (mut h, story) = typing_beside_a_flyout("swatches");
     h.state_mut().app.run("swatch.create", json!({"name": "Brand", "color": {"c": 14, "m": 8, "y": 95, "k": 0}})).unwrap();
     shipping_steps(&mut h, 2);
-    let row = h.query_all_by(|node| node.label().is_some_and(|label| crate::panels::swatches::names_swatch(&label, "Brand"))).next();
-    let name = row.expect("the swatch's row").rect().left_center() + vec2(40.0, 0.0);
+    let name = swatch(&h, "Brand");
     for _ in 0..2 {
         click_at(&mut h, name);
         shipping_steps(&mut h, 40);
@@ -2345,33 +2598,26 @@ fn a_slow_second_click_renames_a_row_while_text_is_edited() {
     assert_eq!(story_text(&h, story), "a", "typing goes on after the rename");
 }
 
-/// A drop-down opened with the mouse and closed again gives the keyboard back to the text.
+/// A click on a panel's icon opens it beside the text, which keeps the keyboard, with Auto-Collapse Iconic Panels too: a
+/// click in the flyout and a key for the text leave it open.
 #[test]
-fn typing_goes_on_after_a_drop_down_in_a_panel_closes() {
-    use egui::Key;
-    let (mut h, story) = typing_beside_a_flyout("color");
-    let mode = center(&h, Role::ComboBox, "Color Mode");
-    click_at(&mut h, mode);
-    shipping_steps(&mut h, 40);
-    assert_eq!(craft_ui::runtime::overlay::open_popups(&h.ctx).len(), 2, "the list of the drop-down stays open");
-    type_key(&mut h, Key::Escape, None);
-    shipping_steps(&mut h, 20);
-    type_key(&mut h, Key::A, Some("a"));
-    assert_eq!(story_text(&h, story), "a", "typing goes on after the drop-down closed");
-}
-
-/// A click on a panel's icon opens it beside the text, which keeps the keyboard.
-#[test]
-fn typing_goes_on_after_a_click_opens_a_panel() {
-    use egui::Key;
-    let (mut h, story) = typing_beside_a_flyout("story");
-    h.state_mut().app.ui.docking_flyout = None;
-    shipping_steps(&mut h, 20);
-    let icon = center(&h, Role::Button, "Story");
-    click_at(&mut h, icon);
-    assert_eq!(h.state().app.ui.docking_flyout.as_deref(), Some("story"));
-    type_key(&mut h, Key::A, Some("a"));
-    assert_eq!(story_text(&h, story), "a", "typing goes on after a click on the icon");
+fn a_flyout_opened_by_its_icon_leaves_the_keyboard_to_the_text() {
+    for auto_collapse in [false, true] {
+        let (mut h, story) = typing_beside_a_flyout("paragraphStyles");
+        h.state_mut().app.ui.docking_flyout = None;
+        h.state_mut().app.ui.dock_auto_collapse = auto_collapse;
+        shipping_steps(&mut h, 20);
+        let icon = center(&h, Role::Button, "Paragraph Styles");
+        click_at(&mut h, icon);
+        type_key(&mut h, egui::Key::Tab, None);
+        assert_eq!(story_text(&h, story), "\t", "Auto-Collapse {auto_collapse}: Tab goes to the text after a click on the icon");
+        let at = center(&h, Role::TreeItem, "Alpha");
+        click_at(&mut h, at);
+        shipping_steps(&mut h, 12);
+        type_key(&mut h, egui::Key::Tab, None);
+        assert_eq!(story_text(&h, story), "\t\t", "Auto-Collapse {auto_collapse}: and after a click in it");
+        assert_eq!(h.state().app.ui.docking_flyout.as_deref(), Some("paragraphStyles"), "Auto-Collapse {auto_collapse}: it stays open");
+    }
 }
 
 /// The focus a screen reader gives a control while text is edited stays there.
@@ -2385,22 +2631,6 @@ fn a_screen_readers_focus_stays_in_the_panel() {
     type_key(&mut h, Key::Space, Some(" "));
     assert_ne!(optical_margins(&h), before, "Space goes to the control the screen reader focused");
     assert_eq!(story_text(&h, story), "Words");
-}
-
-/// With Auto-Collapse Iconic Panels a click in a flyout leaves it open.
-#[test]
-fn a_click_in_an_auto_collapse_flyout_leaves_it_open() {
-    let (mut h, _) = typing_beside_a_flyout("paragraphStyles");
-    h.state_mut().app.ui.docking_flyout = None;
-    h.state_mut().app.ui.dock_auto_collapse = true;
-    shipping_steps(&mut h, 20);
-    let icon = center(&h, Role::Button, "Paragraph Styles");
-    click_at(&mut h, icon);
-    shipping_steps(&mut h, 40);
-    let at = center(&h, Role::TreeItem, "Alpha");
-    click_at(&mut h, at);
-    shipping_steps(&mut h, 40);
-    assert_eq!(h.state().app.ui.docking_flyout.as_deref(), Some("paragraphStyles"));
 }
 
 /// Without a text caret a clicked list keeps the keyboard.

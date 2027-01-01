@@ -54,7 +54,7 @@ use input::{context_menu, draw_cursor_badge, handle_input, pointer_elsewhere};
 #[cfg(test)]
 use input::{press_count, release_clicks};
 use page_decor::{dashed, draw_flattener_preview, draw_guides, shown_area};
-pub(crate) use panel_focus::note_assistive_action;
+pub(crate) use panel_focus::{note_assistive_action, press_keeps};
 use render::render_texture;
 pub use render::{DisplayKey, color_at};
 #[cfg(test)]
@@ -267,24 +267,21 @@ fn is_canvas(ctx: &egui::Context, id: egui::Id) -> bool {
 /// dispatcher) cannot read. The end of the pass, not the canvas's own place in it: a framework focus move (Tab to the next
 /// stop) gives its focus when that stop registers, which can be after the canvas is drawn, and it must not lose it to the
 /// canvas. Not while a dialog, Quick Apply, the About window or an open framework popup or menu takes the keys; the
-/// focus a click gave stays where it is, except while text is edited (`panel_focus`). Each viewport's pass takes its own canvas: the root window's at the end of its
-/// pass, New Window's at the end of its own.
+/// focus a click gave stays where it is, except while text is edited (`panel_focus`). Each viewport's pass takes its own
+/// canvas: the root window's at the end of its pass, New Window's at the end of its own.
 pub(crate) fn take_key_focus(app: &mut DesignApp, ctx: &egui::Context) {
     use craft_ui_widgets::runtime::overlay::{OpenFilter, any_open};
     // `egui::Id` has no `Default`, so `remove_temp` cannot take it: read it, then remove it.
     let key = key_target(ctx.viewport_id());
     let Some(canvas) = ctx.data(|data| data.get_temp::<egui::Id>(key)) else { return };
     ctx.data_mut(|data| data.remove::<egui::Id>(key));
-    let takes = match panel_focus::settle(app, ctx) {
-        panel_focus::Keyboard::Canvas => true,
-        panel_focus::Keyboard::Nobody => false,
-        panel_focus::Keyboard::Stays => {
-            ctx.memory(|memory| memory.focused().is_none()) && !crate::panel_docking::modal_open(app) && !any_open(ctx, OpenFilter::Keys)
-        }
-    };
-    if takes {
-        ctx.memory_mut(|memory| memory.request_focus(canvas));
+    let gives_back = panel_focus::gives_back(app, ctx);
+    if gives_back || ctx.memory(|memory| memory.focused().is_none()) && !crate::panel_docking::modal_open(app) && !any_open(ctx, OpenFilter::Keys) {
+        ctx.memory_mut(|memory| memory.request_focus_with_filter(canvas, input::KEYS));
     }
+    // A click in a panel takes the focus from the canvas only for a control that asks for it.
+    let surrender = if app.session.wants_text() { egui::SurrenderFocusOn::Never } else { egui::SurrenderFocusOn::default() };
+    ctx.memory_mut(|memory| memory.set_focus_surrender(canvas, surrender));
 }
 
 /// View ▸ Show Link Badges: each placed graphic's link status in its corner.
