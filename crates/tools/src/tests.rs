@@ -2468,6 +2468,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
             link_hash: None,
             storage: Default::default(),
             proxy: None,
+            role: Default::default(),
             data: designcraft_doc::AssetData::embedded(vec![]),
             pixels: Some((100, 100)),
             page: 0,

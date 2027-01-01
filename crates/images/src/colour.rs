@@ -228,7 +228,7 @@ impl ImageKind {
 }
 
 /// The colour model of the raster `bytes` hold, from its header; `None` for PDF, EPS, SVG and
-/// bytes that are no raster image. A raster whose header isn't inspected (WebP) counts as RGB.
+/// bytes that are no raster image. A raster whose header can't be inspected counts as RGB.
 pub fn image_kind(bytes: &[u8]) -> Option<ImageKind> {
     use craft_image_codecs::RasterColorType as C;
     if crate::is_pdf(bytes) || crate::is_svg(bytes) || crate::is_eps(bytes) {
