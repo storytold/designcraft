@@ -464,7 +464,7 @@ fn overset_location(d: &Document, cache: &Cache, target: ItemId) -> Option<Locat
 /// A frame on a page that holds the text of another.
 struct Holder {
     at: Located,
-    /// Whether the text runs out of the thread this frame is the last of, rather than being shown in it.
+    /// Whether the text can run out of the thread this frame is the last of. Otherwise it is shown in the frame.
     ends: bool,
 }
 
@@ -485,7 +485,11 @@ fn holding_frames<'d>(d: &'d Document, cache: &Cache, hosts: &OnceCell<Hosts<'d>
         let hosts = hosts.get_or_init(|| Hosts { anchored_in: anchored_in(d), of_inner: overset::all_hosts(d, cache) });
         let Some(text) = hosts.anchored_in.get(&item).copied() else { continue };
         match hosts.of_inner.get(&std::ptr::from_ref(text)) {
-            Some(frames) => pending.extend(frames.iter().rev().map(|frame| (*frame, false))),
+            // The last frame stands for a cell or note that no frame shows, too.
+            Some(frames) => {
+                let is_last = |frame: &ItemId| d.stories.values().any(|story| story.frames.last() == Some(frame));
+                pending.extend(frames.iter().rev().map(|frame| (*frame, is_last(frame))));
+            }
             None => pending.extend(text.frames.last().map(|frame| (*frame, true))),
         }
     }

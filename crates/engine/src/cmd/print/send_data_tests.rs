@@ -1158,6 +1158,22 @@ fn cut_text_is_reported_where_the_part_before_it_prints() {
     s.execute("anchored.insert", &json!({"ids": [inner], "story": thread.0, "pos": 7})).unwrap();
     assert!(starts(&exported(&mut s, "1-4"), "pages 1, 3: "), "{}", exported(&mut s, "1-4"));
     assert_eq!(exported(&mut s, "4"), json!([]), "shown by the right frame");
+    // In a table row that neither frame has room for, it is cut wherever the thread ends.
+    s.edit(|d, _| {
+        let story = d.story_mut(thread).unwrap();
+        let object = (*story.objects[0]).clone();
+        let whole = 0..story.text.len();
+        story.delete(whole);
+        let mut table = designcraft_doc::Table::new(1, 6, 1, 0, 0, 30.0);
+        table.cells[5].text.insert_object(0, object);
+        story.insert_table(0, table);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    for (pages, on) in [("4", "page 4: 162 "), ("1-4", "pages 1, 3, 4: 162 ")] {
+        let got = exported(&mut s, pages);
+        assert!(got.as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with(on)), "{pages}: {got}");
+    }
 
     // A page much narrower than its parent page ends before the last column.
     let mut s = session(2);
