@@ -826,6 +826,8 @@ fn toc_scope_legacy_defaults_native_roundtrip_and_required_version() {
     assert!(serde_json::to_value(&toc).unwrap().get("idmlIncludeBookDocuments").is_none());
     d.tocs = vec![toc];
     let local = required_version(&d);
+    assert!(d.tocs[0].entry_pages.is_empty(), "a file from before the entries' pages were stored");
+    d.tocs[0].entry_pages = vec![0];
     for scope in [TocScope::CurrentDocument, TocScope::EntireBook] {
         d.tocs[0].scope = scope;
         for preference in [None, Some(false), Some(true)] {
@@ -1078,6 +1080,7 @@ fn entire_book_toc_survives_duplicate_frame_ids_on_load() {
         idml_include_book_documents: None,
         style: None,
         create_bookmarks: false,
+        entry_pages: vec![],
         entries: vec![TocEntry::new("Head", 1)],
         title: "Contents".into(),
         page_numbers: true,

@@ -1,0 +1,183 @@
+//! Tables of contents in exported PDFs: their entries are links, and their bookmarks an outline.
+use std::sync::Arc;
+
+use craft_pdf::cos::{Dict, Document as Pdf, ObjRef, Object};
+use designcraft_doc::{Document, ItemId};
+use designcraft_engine::Session;
+use serde_json::{Value, json};
+
+/// The headings of the test document (text, level), in page order.
+const HEADINGS: [(&str, usize); 4] = [("Alpha", 1), ("Beta", 2), ("Gamma", 3), ("Delta", 1)];
+
+/// A document with its table of contents on the first page and [`HEADINGS`] on the pages after it,
+/// Alpha and Beta sharing one, and the frames of the headings.
+fn with_toc(title: &str) -> (Session, Vec<ItemId>) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 4, "facingPages": false})).unwrap();
+    for level in 1..=3 {
+        s.execute("style.paragraph.create", &json!({"name": format!("Head {level}")})).unwrap();
+    }
+    let mut frames = Vec::new();
+    for ((text, level), (spread, y)) in HEADINGS.into_iter().zip([(1, 72), (1, 200), (2, 72), (3, 72)]) {
+        let r = s.execute("frame.create", &json!({"spread": spread, "rect": [72, y, 300, y + 60], "content": "text", "text": text})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": format!("Head {level}")})).unwrap();
+        frames.push(ItemId(r["id"].as_u64().unwrap()));
+    }
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let styles = ["Head 1", "Head 2", "Head 3"];
+    s.execute("toc.generate", &json!({"page": 1, "title": title, "styles": styles, "createBookmarks": true})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    (s, frames)
+}
+
+fn doc(s: &Session) -> &Document {
+    &s.doc().unwrap().doc
+}
+
+/// The pages the headings are on now.
+fn heading_pages(s: &Session, frames: &[ItemId]) -> Vec<usize> {
+    frames.iter().map(|id| doc(s).page_of_item(*id).unwrap()).collect()
+}
+
+/// An exported PDF, its pages in page-tree order, and the export's warnings.
+struct Exported {
+    file: Pdf,
+    pages: Vec<ObjRef>,
+    warnings: String,
+}
+
+fn export(s: &mut Session, mut params: Value) -> Exported {
+    params["compress"] = json!(false);
+    let r = s.execute("file.exportPdf", &params).unwrap();
+    let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap());
+    let file = Pdf::open(Arc::new(bytes)).unwrap();
+    let mut pages = Vec::new();
+    let mut nodes = vec![catalog(&file).reference(b"Pages").unwrap()];
+    while let Some(node) = nodes.pop() {
+        match file.dict(&Object::Ref(node)).unwrap().get(b"Kids") {
+            Some(kids) => nodes.extend(file.resolve(kids).as_array().unwrap().iter().rev().map(|k| k.as_ref().unwrap())),
+            None => pages.push(node),
+        }
+    }
+    Exported { file, pages, warnings: r["warnings"].to_string() }
+}
+
+fn catalog(file: &Pdf) -> Dict {
+    file.dict(&Object::Ref(file.root().unwrap())).unwrap()
+}
+
+impl Exported {
+    /// The page a link or an outline item goes to.
+    fn target(&self, d: &Dict) -> Option<usize> {
+        let action = d.get(b"A").and_then(|a| self.file.dict(a));
+        let dest = d.get(b"Dest").or_else(|| action.as_ref()?.get(b"D"))?;
+        let page = self.file.resolve(dest).as_array()?.first()?.as_ref()?;
+        self.pages.iter().position(|p| *p == page)
+    }
+
+    /// Where the links on `page` that go to a page go, from the top of the page down.
+    fn links(&self, page: usize) -> Vec<usize> {
+        let page = self.file.dict(&Object::Ref(self.pages[page])).unwrap();
+        let annotations = page.get(b"Annots").and_then(|a| self.file.resolve(a).as_array().cloned()).unwrap_or_default();
+        let mut links: Vec<(f64, usize)> = annotations
+            .iter()
+            .filter_map(|a| {
+                let a = self.file.dict(a)?;
+                let top = self.file.resolve(a.get(b"Rect")?).as_array()?.get(3)?.as_f64()?;
+                Some((top, self.target(&a)?))
+            })
+            .collect();
+        links.sort_by(|a, b| b.0.total_cmp(&a.0));
+        links.into_iter().map(|(_, page)| page).collect()
+    }
+
+    /// The outline as (depth from 1, page), in reading order.
+    fn outline(&self) -> Vec<(usize, usize)> {
+        let root = catalog(&self.file).get(b"Outlines").and_then(|o| self.file.dict(o)).unwrap();
+        let mut open: Vec<(usize, ObjRef)> = root.reference(b"First").map(|r| (1, r)).into_iter().collect();
+        let mut out = Vec::new();
+        while let Some((depth, at)) = open.pop() {
+            let item = self.file.dict(&Object::Ref(at)).unwrap();
+            out.push((depth, self.target(&item).unwrap()));
+            open.extend(item.reference(b"Next").map(|r| (depth, r)));
+            open.extend(item.reference(b"First").map(|r| (depth + 1, r)));
+        }
+        out
+    }
+}
+
+/// Each entry of a table of contents is a link to the page its heading is on, with and without a
+/// title above the entries, and in a tagged PDF too.
+#[test]
+fn every_toc_entry_links_to_the_page_of_its_heading() {
+    for (title, tagged) in [("Contents", false), ("Contents", true), ("", false)] {
+        let (mut s, frames) = with_toc(title);
+        let pdf = export(&mut s, json!({"tagged": tagged}));
+        assert_eq!(pdf.links(0), heading_pages(&s, &frames), "title {title:?}, tagged {tagged}");
+    }
+}
+
+/// An entry whose heading is on a page that isn't exported has no link, and the others go to
+/// their pages' places in the file.
+#[test]
+fn toc_entries_to_pages_left_out_of_the_export_have_no_link() {
+    let (mut s, frames) = with_toc("Contents");
+    let exported = [0, 2, 3];
+    let pdf = export(&mut s, json!({"pages": [1, 3, 4]}));
+    let want: Vec<usize> = heading_pages(&s, &frames).iter().filter_map(|p| exported.iter().position(|e| e == p)).collect();
+    assert!(!want.is_empty() && want.len() < HEADINGS.len());
+    assert_eq!(pdf.links(0), want);
+}
+
+/// The links say what the printed page numbers say: where the headings were at the last update.
+/// Updating the table moves them, and undoing the update moves them back.
+#[test]
+fn toc_links_follow_moved_headings_when_the_table_is_updated() {
+    let (mut s, frames) = with_toc("Contents");
+    let before = heading_pages(&s, &frames);
+    s.execute("layout.pages.insert", &json!({"count": 1, "after": 1})).unwrap();
+    let after = heading_pages(&s, &frames);
+    assert_ne!(after, before);
+    assert_eq!(export(&mut s, json!({})).links(0), before, "as of the last update");
+    s.execute("toc.update", &json!({})).unwrap();
+    assert_eq!(export(&mut s, json!({})).links(0), after);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(export(&mut s, json!({})).links(0), before);
+}
+
+/// A table whose lines no longer pair with its entries gets no links rather than wrong ones, and
+/// the export says so until the table is updated.
+#[test]
+fn a_toc_edited_by_hand_exports_without_links_and_with_a_warning() {
+    let (mut s, frames) = with_toc("Contents");
+    let warning = "table of contents";
+    assert!(!export(&mut s, json!({})).warnings.contains(warning));
+    let story = doc(&s).tocs[0].story;
+    let at = doc(&s).story(story).unwrap().text.find("Beta").unwrap();
+    s.execute("text.select", &json!({"story": story.0, "anchor": at, "focus": at})).unwrap();
+    s.execute("text.insert", &json!({"text": "Added by hand\n"})).unwrap();
+    let pdf = export(&mut s, json!({}));
+    assert!(pdf.links(0).is_empty());
+    assert!(pdf.warnings.contains(warning), "{}", pdf.warnings);
+    let elsewhere = export(&mut s, json!({"pages": [2]}));
+    assert!(!elsewhere.warnings.contains(warning), "the table is not on that page: {}", elsewhere.warnings);
+
+    s.execute("toc.update", &json!({})).unwrap();
+    let pdf = export(&mut s, json!({}));
+    assert_eq!(pdf.links(0), heading_pages(&s, &frames));
+    assert!(!pdf.warnings.contains(warning), "{}", pdf.warnings);
+}
+
+/// The bookmarks of every level reach the file's outline, nested as the entries are, and each goes
+/// where the link of its entry goes.
+#[test]
+fn toc_bookmarks_of_every_level_are_in_the_outline_beside_the_links() {
+    let (mut s, frames) = with_toc("Contents");
+    let pdf = export(&mut s, json!({}));
+    let outline = pdf.outline();
+    assert_eq!(outline.iter().map(|(depth, _)| *depth).collect::<Vec<_>>(), HEADINGS.map(|(_, level)| level));
+    let pages: Vec<usize> = outline.into_iter().map(|(_, page)| page).collect();
+    assert_eq!(pages, heading_pages(&s, &frames));
+    assert_eq!(pages, pdf.links(0));
+}

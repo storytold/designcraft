@@ -1820,6 +1820,15 @@ pub struct Toc {
     /// Generate a nested PDF outline from the included paragraphs when the TOC is updated.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create_bookmarks: bool,
+    /// The absolute page index each entry of the table points at, in the order of the story: one per
+    /// entry paragraph, so the title's paragraph has none. Generating and updating the table write it
+    /// with the page numbers it prints, and like them (and [`Bookmark::page`]) it says where the
+    /// headings were at that time. An exported PDF links the entries to these pages.
+    ///
+    /// Empty for an Entire Book table, whose entries lie in other documents, and for a table from a
+    /// file saved before this was stored or from an interchange file, until it is next updated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_pages: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

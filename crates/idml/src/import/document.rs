@@ -380,6 +380,8 @@ impl<'r> Importer<'r> {
                 page_numbers: t.page_numbers,
                 title_style: t.title_style.clone(),
                 create_bookmarks: t.create_bookmarks,
+                // The file doesn't say where the entries point; the next update does.
+                entry_pages: Vec::new(),
             });
         }
         self.warnings.extend(warnings);

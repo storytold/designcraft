@@ -79,6 +79,12 @@ Create PDF Bookmarks option is on by default for a new TOC, and for an existing 
 saved setting. With several TOCs, the generated outline holds the bookmarks of each TOC that
 creates them, in the order the TOCs were made.
 
+In an exported PDF each entry of a Current Document TOC is also a link to the page its heading was
+on when the TOC was last generated or updated, like the page number it prints, whether or not
+`createBookmarks` is set. A TOC whose text was edited so that its lines no longer match its entries
+gets no links, and the export adds a warning; `toc.update` links it again. An Entire Book TOC has
+no links: its entries lie in other documents.
+
 ## Several tables of contents and TOC styles
 
 A document holds any number of TOCs, for example contents and a list of figures.

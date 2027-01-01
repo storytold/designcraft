@@ -457,8 +457,11 @@ fn a_second_entire_book_table_is_refused_and_a_local_one_updates_beside_it() {
     f.session.execute("toc.update", &json!({})).unwrap();
     let d = &f.session.doc().unwrap().doc;
     assert!(d.story(local).unwrap().text.contains("Renamed"), "the local table updated");
-    let book = d.tocs.iter().find(|t| t.scope == TocScope::EntireBook).unwrap().story;
-    assert!(d.story(book).unwrap().text.contains("Renamed"), "and so did the book-wide one");
+    let book = d.tocs.iter().find(|t| t.scope == TocScope::EntireBook).unwrap();
+    assert!(d.story(book.story).unwrap().text.contains("Renamed"), "and so did the book-wide one");
+    // The pages of other chapters are not pages of this document for a PDF to link to.
+    assert!(book.entry_pages.is_empty());
+    assert!(!d.toc_of_story(local).unwrap().entry_pages.is_empty());
 }
 
 /// Regenerating replaces a table of the requested scope only: a local table never takes over the book-wide one,
