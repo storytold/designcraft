@@ -453,10 +453,11 @@ pub(crate) fn is_break_space(g: &Glyph) -> bool {
     g.is_space() && !g.no_break && g.break_after != Some(false)
 }
 
-/// Is the line that a forced break ends before glyph `next` set as a paragraph's last line? A forced line break within
-/// the paragraph keeps its line justified; the paragraph's end and a column, frame or page break do not.
-fn ends_paragraph(glyphs: &[Glyph], next: usize) -> bool {
-    next >= glyphs.len() || next.checked_sub(1).is_none_or(|i| glyphs[i].ch != designcraft_doc::story::FORCED_LINE_BREAK)
+/// Is the line that a forced break ends before glyph `next` set as a paragraph's last line? A forced line break keeps its
+/// line justified, also as the paragraph's last character (an empty line follows it); the paragraph's `end` and a column,
+/// frame or page break do not.
+fn ends_paragraph(glyphs: &[Glyph], next: usize, end: bool) -> bool {
+    end || next.checked_sub(1).and_then(|i| glyphs.get(i)).is_none_or(|g| g.ch != designcraft_doc::story::FORCED_LINE_BREAK)
 }
 
 pub fn is_forced(c: char) -> bool {
@@ -1220,7 +1221,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
             let (mut r, feasible) = tiered_ratio(d, y, z, over);
             r = cjk_sums.rate_by_space_left(r, sp.justify, (d, target), item_glyphs[n.pos]..item_glyphs[b], n.pos == 0);
-            r = sp.amount_ratio(r, d, feasible, forced && ends_paragraph(glyphs, item_glyphs[b]));
+            r = sp.amount_ratio(r, d, feasible, forced && ends_paragraph(glyphs, item_glyphs[b], b + 1 == m));
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).
