@@ -14,7 +14,9 @@ use craft_behavior::dock::{
     Target, Workspace,
 };
 use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
-use craft_ui::docking::{DockConfig, DockEvent, DockHeights, DockPanels, DockSizes, FloatSpace, FlyoutHeight, GroupAt, PanelSpec, PanelSpecs};
+use craft_ui::docking::{
+    DockConfig, DockEvent, DockHeights, DockPanels, DockSizes, FloatSpace, FlyoutHeight, GroupAt, PanelSpec, PanelSpecs, SourceKind,
+};
 use craft_ui::patterns::dock::DockArea;
 use egui::{Rect, pos2, vec2};
 use serde_json::{Value, json};
@@ -57,6 +59,8 @@ struct Drawn {
     viewports: Vec<egui::ViewportId>,
     /// The layer of the open flyout.
     flyout: Option<egui::LayerId>,
+    /// The title rows of the floating windows inside the main window.
+    titles: Vec<Rect>,
 }
 
 /// The viewports of the floating windows in OS windows of their own in the last pass. Where egui embeds viewports
@@ -387,12 +391,14 @@ pub(crate) fn floats(app: &DesignApp, panel: &str) -> bool {
     layout_of(app).floating.iter().any(|window| window.panels().any(|held| held == panel))
 }
 
-/// Whether the point `at` of the main window is in a floating panel's window drawn inside it: in the rect of one, where the top
-/// layer is a window's and not the open flyout's. Flyouts and floating panels stand in one order, either in front.
-pub(crate) fn in_floating_window(app: &DesignApp, ctx: &egui::Context, at: egui::Pos2) -> bool {
+/// Whether the point `at` of the main window is in a floating panel's window drawn inside it: whether the top layer there holds
+/// the title row of one and isn't the open flyout's. Flyouts, floating panels and the Contextual Task Bar stand in one order, any
+/// in front. The rect that the layout keeps of a window may lie elsewhere: the dock draws the window moved into its bounds.
+pub(crate) fn in_floating_window(ctx: &egui::Context, at: egui::Pos2) -> bool {
     let Some(top) = ctx.layer_id_at(at).filter(|layer| layer.order == egui::Order::Middle) else { return false };
-    let flyout = ctx.data(|data| data.get_temp::<Drawn>(drawn_key())).and_then(|drawn| drawn.flyout);
-    flyout != Some(top) && layout_of(app).floating.iter().any(|window| window.rect.contains(at))
+    let Some(drawn) = ctx.data(|data| data.get_temp::<Drawn>(drawn_key())) else { return false };
+    let Some(window) = ctx.memory(|memory| memory.area_rect(top.id)) else { return false };
+    drawn.flyout != Some(top) && drawn.titles.iter().any(|title| window.expand(1.0).contains_rect(*title))
 }
 
 /// Every dock column, from each dock's window edge inwards.
@@ -1363,6 +1369,12 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         space: output.float_space.clone(),
         viewports: output.windows.iter().map(|(_, viewport)| *viewport).collect(),
         flyout: layers.into_iter().find(|(panel, _)| Some(panel) == open).map(|(_, layer)| layer),
+        titles: output
+            .sources
+            .iter()
+            .filter(|source| source.viewport == egui::ViewportId::ROOT && matches!(source.kind, SourceKind::WindowGrip(_)))
+            .map(|source| source.rect)
+            .collect(),
     };
     ui.ctx().data_mut(|data| data.insert_temp(drawn_key(), drawn));
     for event in output.events {

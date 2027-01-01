@@ -14,10 +14,11 @@
 //! The canvas takes the focus back at the end of a pass ([`gives_back`]). A menu takes a frame or two to close, and a flyout
 //! to open, and a key of those frames waits for the focus to come back ([`hold_keys`]). The keys that leave the text on purpose
 //! ([`leaves_text`]) wait as well, so that they start from the text and nothing takes the focus after them. What waited comes
-//! back a frame's events at a time, as it came: a shortcut acts on the letters before it. Auto-Collapse Iconic Panels, which
-//! closes a flyout as the focus leaves it, lets the move back pass ([`comes_back`]). The swatch list's slow second click
-//! renames a row only if the focus did not move since the first, so a press in that list leaves the focus on the canvas in
-//! the first place ([`press_keeps`]).
+//! back a frame's events at a time, as it came: a shortcut acts on the letters before it. Synthetic keys and the commands of a
+//! native menu bar, which don't come with the window's input, run after all that waits ([`PanelFocus::keys_wait`]). Auto-Collapse
+//! Iconic Panels, which closes a flyout as the focus leaves it, lets the move back pass ([`comes_back`]). The swatch list's slow
+//! second click renames a row only if the focus did not move since the first, so a press in that list leaves the focus on the
+//! canvas in the first place ([`press_keeps`]).
 
 use super::{DesignApp, ScreenMode, is_canvas};
 use craft_ui::runtime::{focus, overlay};
@@ -56,6 +57,8 @@ pub(crate) struct PanelFocus {
     acted: u64,
     /// The keys that wait for the focus to settle and what came after them, each frame's events together.
     held: VecDeque<Vec<egui::Event>>,
+    /// The input of this frame is some that waited.
+    replays: bool,
 }
 
 impl PanelFocus {
@@ -71,6 +74,12 @@ impl PanelFocus {
     /// A command moves the keyboard to a control on purpose, or shows a floating panel, which takes it.
     pub(crate) fn command_gave_keyboard(&mut self) {
         self.mover = Mover::Keyboard;
+    }
+
+    /// Whether keys wait, or this frame's pass is yet to apply some that did. What comes beside the window's input runs after
+    /// them.
+    pub(crate) fn keys_wait(&self) -> bool {
+        self.replays || !self.held.is_empty()
     }
 
     fn gives_back(&self) -> bool {
@@ -186,7 +195,7 @@ pub(crate) fn note_input(app: &mut DesignApp, ctx: &egui::Context, raw: &egui::R
             // Menus, lists and dialogs stand above the windows. What opened one decides, not a press in it.
             let above = ctx.layer_id_at(*pos).is_some_and(|layer| layer.order > egui::Order::Middle);
             if !above && !crate::panel_docking::modal_open(app) {
-                let floating = crate::panel_docking::in_floating_window(app, ctx, *pos);
+                let floating = crate::panel_docking::in_floating_window(ctx, *pos);
                 app.panel_focus.mover = if floating { Mover::FloatingPanel } else { Mover::Mouse };
             }
         }
@@ -207,6 +216,7 @@ pub(crate) fn hold_keys(app: &mut DesignApp, ctx: &egui::Context, raw: &mut egui
     if raw.viewport_id != egui::ViewportId::ROOT {
         return false;
     }
+    app.panel_focus.replays = !app.panel_focus.held.is_empty();
     let held = &mut app.panel_focus.held;
     if !held.is_empty() {
         let new = std::mem::take(&mut raw.events);
@@ -248,8 +258,8 @@ pub(crate) fn hold_keys(app: &mut DesignApp, ctx: &egui::Context, raw: &mut egui
         let later = raw.events.split_off(at);
         app.panel_focus.held.push_front(later);
     }
-    let waits = off_text && settling;
-    if waits || !app.panel_focus.held.is_empty() {
+    let waits = off_text && settling || app.panel_focus.keys_wait();
+    if waits {
         ctx.request_repaint();
     }
     waits

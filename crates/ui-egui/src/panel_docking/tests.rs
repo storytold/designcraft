@@ -2910,6 +2910,31 @@ fn a_floating_panel_used_with_the_mouse_keeps_the_keyboard() {
     }
 }
 
+/// A floating panel is where it is drawn: one whose saved place is outside the window is drawn moved back into it, and keeps
+/// the keyboard the mouse gave it there. One minimized to its title row is no larger than that.
+#[test]
+fn a_floating_panel_moved_back_into_the_window_keeps_the_keyboard() {
+    let (mut h, story) = typing_beside_a_flyout("swatches");
+    close_flyout(&mut h);
+    let place = json!({"panel": "paragraphStyles", "x": 500, "y": -300, "width": 260, "height": 300});
+    h.state_mut().app.run("window.panel.float", place).unwrap();
+    shipping_steps(&mut h, 4);
+    let saved = layout_of(&h.state().app).floating[0].rect;
+    let row = h.query_all_by_role_and_label(Role::TreeItem, "Alpha").next().expect("the row").rect().center();
+    assert!(!saved.contains(row), "{row:?} is drawn outside the saved {saved:?}");
+    click_page(&mut h);
+    select_words(&mut h, story);
+    click_at(&mut h, row);
+    shipping_steps(&mut h, 12);
+    type_key(&mut h, egui::Key::Tab, None);
+    assert_eq!(story_text(&h, story), "Words", "Tab stays in the floating panel");
+    h.state_mut().app.run("window.panel.minimize", json!({"panel": "paragraphStyles", "minimized": true})).unwrap();
+    shipping_steps(&mut h, 12);
+    let tab = h.query_all_by_role_and_label(Role::Tab, "Paragraph Styles").next().expect("the tab").rect().center();
+    assert!(super::in_floating_window(&h.ctx, tab), "{tab:?} is in the title row");
+    assert!(!super::in_floating_window(&h.ctx, row), "{row:?} is beside it");
+}
+
 fn flyout_rect(h: &Harness<'static, Shipping>) -> Option<Rect> {
     flyout(h).and_then(|_| craft_ui::runtime::overlay::open_popups(&h.ctx).first().map(|(_, _, rect)| *rect))
 }
@@ -3211,6 +3236,73 @@ fn keys_that_wait_run_in_the_order_they_were_typed() {
             assert_eq!(run(0), slow, "{what}, the mouse moving {moving}");
         }
     }
+}
+
+/// A key as the window gives it: the press, the text it types, the release.
+fn key_events(key: egui::Key, modifiers: Modifiers, text: Option<&str>) -> Vec<Event> {
+    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    [Some(event(true)), text.map(|text| Event::Text(text.to_owned())), Some(event(false))].into_iter().flatten().collect()
+}
+
+/// What reaches the window after keys that wait runs after them: a command of the native menu bar, which the window hears of
+/// beside its input, and synthetic keys. Here the native menu bar's command comes from the test.
+#[test]
+fn a_native_command_and_synthetic_keys_run_after_the_keys_that_wait() {
+    use egui::Key;
+    let (mut h, story) = typing_beside_a_flyout("paragraphStyles");
+    close_flyout(&mut h);
+    let letter = |key, text| key_events(key, Modifiers::NONE, Some(text));
+    let undo = || key_events(Key::Z, Modifiers::COMMAND, None);
+    type Frames = Vec<Vec<Event>>;
+    let one = || vec![letter(Key::B, "b")];
+    let two = || vec![letter(Key::B, "b"), letter(Key::C, "c")];
+    // What is typed, whether the native menu bar's Undo follows, and the synthetic keys that do.
+    let cases: [(&str, Frames, bool, Vec<Event>); 5] = [
+        ("a letter, then the native Undo", one(), true, Vec::new()),
+        ("two letters, then the native Undo", two(), true, Vec::new()),
+        ("a letter, then a synthetic one", one(), false, letter(Key::D, "d")),
+        ("two letters, then a synthetic one", two(), false, letter(Key::D, "d")),
+        ("two letters, then a synthetic Undo", two(), false, undo()),
+    ];
+    let mut failed = Vec::new();
+    for (what, typed, native, synthetic) in &cases {
+        // Once as slow as the focus needs, then with the first key in each of the first frames after the pick.
+        let mut run = |wait: usize, slow: usize| {
+            prepare(&mut h, story, "paragraphStyles", (Shows::FlyoutByCommand, false));
+            open_row_menu(&mut h);
+            let at = h.get_by_role_and_label(Role::MenuItem, "Apply \"Beta\"").rect().center();
+            pick_at(&mut h, at);
+            shipping_steps(&mut h, wait);
+            let mut chosen = native.then(|| ("edit.undo".to_owned(), serde_json::Value::Null));
+            for nth in 0..typed.len() + 8 {
+                if let Some(events) = typed.get(nth) {
+                    h.input_mut().events.extend(events.iter().cloned());
+                }
+                let mut raw = std::mem::take(h.input_mut());
+                let ctx = h.ctx.clone();
+                h.state_mut().app.raw_input_hook(&ctx, &mut raw);
+                *h.input_mut() = raw;
+                // The window polls the menu bar before it shows its panels, in the frame after the last key at the soonest.
+                if nth >= typed.len() {
+                    h.state_mut().app.poll_native_actions(&ctx, || chosen.take());
+                }
+                h.step();
+                if nth + 1 == typed.len() {
+                    h.state_mut().app.synthetic.extend(synthetic.iter().cloned());
+                }
+                shipping_steps(&mut h, slow);
+            }
+            story_text(&h, story)
+        };
+        let slow = run(8, 8);
+        for wait in 0..3 {
+            let text = run(wait, 0);
+            if text != slow {
+                failed.push(format!("{what}, {wait} frames after the pick: {text:?}, typed slowly {slow:?}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "out of order:\n{}", failed.join("\n"));
 }
 
 /// The control that has the focus, unless it is the canvas.

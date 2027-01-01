@@ -267,7 +267,7 @@ impl DesignApp {
     }
 
     /// Poll from the first real UI pass, under the host's normal UI/watchdog guard. Resolve menu
-    /// choices before refreshing their IDs, then execute them once synthetic input has settled.
+    /// choices before refreshing their IDs, then execute them once the input before them has settled.
     /// Event arrival already blocks logic deliveries, so a deferred action keeps its ordering
     /// without executing native dialogs or menu commands from a hidden logic-only tick.
     pub fn poll_native_actions(&mut self, ctx: &egui::Context, mut next: impl FnMut() -> Option<(String, Value)>) {
@@ -290,9 +290,10 @@ impl DesignApp {
         self.synthetic_input_pending() || !self.native_actions.is_empty() || self.native_events_pending.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Execute queued native actions only after synthetic input settles, and request another repaint while host work remains.
+    /// Execute queued native actions only after synthetic input and the user's keys that wait for the focus settle, and request
+    /// another repaint while host work remains.
     fn apply_native_actions(&mut self, ctx: &egui::Context) {
-        while !self.synthetic_input_pending() {
+        while !self.synthetic_input_pending() && !self.panel_focus.keys_wait() {
             let Some((id, params)) = self.native_actions.pop_front() else { break };
             menus::activate_native(self, ctx, &id, &params);
         }
