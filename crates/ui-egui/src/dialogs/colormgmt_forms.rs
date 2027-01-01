@@ -467,7 +467,7 @@ fn profile_alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
                     Text::new(named("The pasted content's {model} profile doesn't match the document's.")).show(ui);
                     message(ui, &tr("Pasted: {name}").replace("{name}", document));
                     message(ui, &tr("Document: {name}").replace("{name}", working));
-                    let options = [("keep", tr("Keep the colour numbers")), ("convert", tr("Convert the colours to the document's profile"))];
+                    let options = [("keep", tr("Keep the color numbers")), ("convert", tr("Convert the colors to the document's profile"))];
                     radios(ui, d, &choice_key(model), &group, &options);
                 }
                 _ => {
@@ -476,7 +476,7 @@ fn profile_alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
                     message(ui, &tr("Working: {name}").replace("{name}", working));
                     let options = [
                         ("keep", tr("Use the embedded profile")),
-                        ("convert", tr("Convert the document's colours to the working space")),
+                        ("convert", tr("Convert the document's colors to the working space")),
                         ("discard", tr("Discard the embedded profile (use the working space)")),
                     ];
                     radios(ui, d, &choice_key(model), &group, &options);
@@ -703,7 +703,7 @@ mod tests {
     fn profile_alert_convert_runs_assign_profiles_with_convert() {
         let _settings = designcraft_engine::colormgmt::lock_settings();
         let mut h = kit::harness(asked());
-        kit::click(&mut h, RADIO, "Convert the document's colours to the working space", 0);
+        kit::click(&mut h, RADIO, "Convert the document's colors to the working space", 0);
         kit::click(&mut h, BUTTON, "OK", 0);
         let sent = kit::journal(&h, "color.assignProfiles");
         assert_eq!(sent.len(), 1, "{sent:?}");
@@ -718,7 +718,7 @@ mod tests {
     fn profile_alert_escape_runs_nothing() {
         let _settings = designcraft_engine::colormgmt::lock_settings();
         let mut h = kit::harness(asked());
-        kit::click(&mut h, RADIO, "Convert the document's colours to the working space", 0);
+        kit::click(&mut h, RADIO, "Convert the document's colors to the working space", 0);
         kit::key(&mut h, Key::Escape, Modifiers::NONE);
         kit::steps(&mut h, 2);
         assert!(kit::journal(&h, "color.assignProfiles").is_empty());

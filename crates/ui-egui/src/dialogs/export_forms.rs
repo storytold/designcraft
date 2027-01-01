@@ -425,7 +425,7 @@ fn print_booklet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
                     select(ui, d, "orientation", &tr("Orientation:"), &orientations, chosen);
                 });
             });
-            note(ui, &tr("Printer spreads larger than the paper are scaled down to fit, and each is centred on its sheet."));
+            note(ui, &tr("Printer spreads larger than the paper are scaled down to fit, and each is centered on its sheet."));
             // craft-print can't ask for a paper size per job yet (storytold/craft-libs#4859).
             if !d.s("destination").is_empty() && !d.s("paper").is_empty() {
                 note(ui, &tr("The printer uses the paper set for it, not this size: set the same paper in its settings."));

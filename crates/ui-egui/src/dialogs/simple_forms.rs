@@ -227,7 +227,7 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let links = count("brokenCellLinks");
     let link_line = tr(app, "{} table cell(s) with a broken style link: they follow their table style again").replace("{}", &links.to_string());
     let profiles = d.fields.get("colorProfiles").and_then(Value::as_bool).unwrap_or(false);
-    let profile_line = tr(app, "the document's colour profiles and intents (Edit › Assign Profiles)");
+    let profile_line = tr(app, "the document's color profiles and intents (Edit › Assign Profiles)");
     let output_settings = count("outputSettings");
     let output_line = tr(app, "Output settings stored with the document (PDF export, print)");
     let inks = count("inkSettings");

@@ -4868,10 +4868,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "colorPicker" if !d.b("edited") => Ok(Value::Null),
         "colorPicker" => {
             let color = if d.s("model") == "cmyk" {
-                let [c, m, y, k] = nums::<4>(&d, "cmyk").ok_or("no colour")?.map(|v| v / 100.0);
+                let [c, m, y, k] = nums::<4>(&d, "cmyk").ok_or("no color")?.map(|v| v / 100.0);
                 json!({"model": "cmyk", "c": c, "m": m, "y": y, "k": k})
             } else {
-                let [r, g, b] = nums::<3>(&d, "rgb").ok_or("no colour")?.map(|v| v / 255.0);
+                let [r, g, b] = nums::<3>(&d, "rgb").ok_or("no color")?.map(|v| v / 255.0);
                 json!({"model": "rgb", "r": r, "g": g, "b": b})
             };
             let mut params = json!({"color": color, "target": d.s("target"), "text": d.b("text")});
