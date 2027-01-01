@@ -183,6 +183,25 @@ mod tests {
         assert_eq!(count(&s), 0);
     }
 
+    /// A script that saves, edits again, reverts and then fails restores the document from
+    /// before the script, which is dirty relative to the file the script saved.
+    #[test]
+    fn a_failed_script_after_a_save_revert_leaves_the_restored_document_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.designcraft");
+        let save = json!({"path": path.to_string_lossy()}).to_string();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let text = format!(
+            "frame.create {{\"rect\": [10, 10, 100, 100]}}\nfile.save {save}\nframe.create {{\"rect\": [20, 20, 60, 60]}}\nfile.revert {{}}\nnope.command"
+        );
+        let err = s.execute("script.run", &json!({"text": text})).unwrap_err();
+        assert!(err.to_string().contains("nope.command"), "{err}");
+        let st = s.doc().unwrap();
+        assert_eq!(st.doc.spreads[0].items.len(), 0, "the script's edits are rolled back");
+        assert!(st.is_dirty(), "the file kept the save the script made, so the restored document is dirty");
+    }
+
     #[test]
     fn a_failed_script_restores_pasteboard_bounds() {
         let mut s = Session::new();
