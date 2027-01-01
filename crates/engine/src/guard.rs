@@ -185,6 +185,7 @@ impl Session {
         let active = self.active;
         let journal = self.journal.len();
         let in_undo_step = self.in_undo_step;
+        let script_depth = self.script_depth;
         self.guard_history.push(GuardFrame::new(&self.docs));
         match catch_unwind(AssertUnwindSafe(|| f(self))) {
             Ok(r) => {
@@ -276,6 +277,7 @@ impl Session {
                 }
                 // The command never got to say that it is done; a command that ran it goes on.
                 self.in_undo_step = in_undo_step;
+                self.script_depth = script_depth;
                 log::error!("command `{id}` panicked: {msg}");
                 Err(EngineError::Internal(id.to_string(), msg))
             }

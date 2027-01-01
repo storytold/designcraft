@@ -195,7 +195,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Duplicate Spread",
             ["Layout", "Pages"],
             None,
-            "{spread, atEnd?: bool (Duplicate Spread at End of Document; the Pages panel's New Page button takes a dropped page there), to?: page index the copied pages move to in the same undo step (the Pages panel's Alt-drag)} or {spreads: [0-based spread indices], atEnd?: bool (Duplicate Spreads at End of Document)} → {page: the copy's first page (0-based)} — the spread's pages (size, margins, columns, guides, liquid rule, color label) and items; the copy of a hidden spread is hidden",
+            "{spread, atEnd?: bool (Duplicate Spread at End of Document; the Pages panel's New Page button takes a dropped page there), to?: page index the copied pages move to in the same undo step (the Pages panel's Alt-drag)} or {spreads: [0-based spread indices], atEnd?: bool (Duplicate Spreads at End of Document)} → {page: the copy's first page (0-based)} — the spread's pages (size, margins, columns, guides, liquid rule, color label, trap preset) and items; the copy of a hidden spread is hidden",
             has_doc,
             |s, p| {
                 const ID: &str = "layout.pages.duplicateSpread";
@@ -269,6 +269,7 @@ fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designc
         (pg.parent, pg.local_margins, pg.overridden) = (src.parent, src.local_margins, src.overridden.clone());
         (pg.show_parent_items, pg.show_parent_overlay) = (src.show_parent_items, src.show_parent_overlay);
         pg.color_label.clone_from(&src.color_label);
+        pg.trap_preset.clone_from(&src.trap_preset);
         nsp.relayout();
     }
 }

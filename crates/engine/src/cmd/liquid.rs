@@ -331,6 +331,7 @@ fn copy_layout(
         (pg.width, pg.height, pg.margins, pg.columns, pg.parent) =
             (from_pg.width, from_pg.height, from_pg.margins, from_pg.columns.clone(), from_pg.parent);
         pg.liquid = rule.unwrap_or(from_pg.liquid);
+        pg.trap_preset = from_pg.trap_preset.clone();
         pg.color_label.clone_from(&from_pg.color_label);
         pg.guides = from_pg
             .guides

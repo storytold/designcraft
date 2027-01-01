@@ -458,6 +458,16 @@ impl DesignApp {
         self.import_delivered(files, batch);
     }
 
+    /// Whether an open dialog keeps the delivered file `name` out, which is said.
+    fn refused_by_dialog(&mut self, name: &str) -> bool {
+        if self.ui.dialog.is_none() {
+            return false;
+        }
+        let said = crate::i18n::tr(&self.ui.language, "{name}: import cancelled while a dialog is open; choose the file again");
+        self.status(said.replace("{name}", name));
+        true
+    }
+
     /// Imports `files` in the order they came; placed ones are added to the place cursor when
     /// `append`, and after the first that loads it. A multi-page PDF's Import Options pause a
     /// Place: the files after it wait with it and carry on when it is confirmed, and Cancel ends
@@ -473,6 +483,18 @@ impl DesignApp {
         while let Some(file) = files.next() {
             if file.request.purpose == "shortcuts" {
                 shortcut_import::import_delivered(self, &file.bytes);
+                continue;
+            }
+            // The Trap Presets panel asked for it, for the document that was active then.
+            if file.request.purpose == crate::dialogs::trap_forms::LOAD_PURPOSE {
+                if self.refused_by_dialog(&file.name) {
+                    continue;
+                }
+                if self.activate_import_target(&file.request).is_ok() {
+                    let bytes = designcraft_engine::cmd::base64_encode(&file.bytes);
+                    // `load_from` has already said why when it fails.
+                    let _ = crate::dialogs::trap_forms::load_from(self, json!({"base64": bytes, "name": file.name}));
+                }
                 continue;
             }
             // The preset manager asked for it, and is open while it arrives.
@@ -510,11 +532,7 @@ impl DesignApp {
                 }
                 continue;
             }
-            if self.ui.dialog.is_some() {
-                self.status(
-                    crate::i18n::tr(&self.ui.language, "{name}: import cancelled while a dialog is open; choose the file again")
-                        .replace("{name}", &file.name),
-                );
+            if self.refused_by_dialog(&file.name) {
                 continue;
             }
             let name = file.name.clone();
@@ -1951,6 +1969,26 @@ pub(crate) mod browser_import_tests {
         assert_eq!(app.ui.status, crate::i18n::tr("de", "Image import cancelled while a dialog is open"));
         assert!(app.ui.dialog.is_some());
         assert!(app.session.loaded.is_none());
+    }
+
+    /// Trap presets that arrive while a dialog is open are refused by name; without one, those whose names are taken ask.
+    #[test]
+    fn delivered_trap_presets_leave_an_open_dialog_alone() {
+        let mut app = app();
+        let save = |app: &mut DesignApp, step: u32| {
+            app.run("trap.presetSave", json!({"name": "Coated", "settings": {"step": step}})).unwrap();
+        };
+        save(&mut app, 20);
+        let file = designcraft_engine::cmd::base64_decode(app.run("file.serialize", json!({})).unwrap()["base64"].as_str().unwrap());
+        save(&mut app, 30);
+        app.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": "t", "message": "m"})));
+        let request = app.import_request(dialogs::trap_forms::LOAD_PURPOSE);
+        deliver(&mut app, request.clone(), "traps.designcraft", file.clone());
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("alert"));
+        assert!(app.ui.status.contains("traps.designcraft"), "{}", app.ui.status);
+        app.ui.dialog = None;
+        deliver(&mut app, request, "traps.designcraft", file);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(dialogs::trap_forms::LOAD_ID));
     }
 
     #[test]

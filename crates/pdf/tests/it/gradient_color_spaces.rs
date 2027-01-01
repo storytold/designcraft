@@ -144,3 +144,58 @@ fn mixed_gradient_booklet_reports_conversion() {
     assert_eq!(conversion_warnings(&report.warnings), 1);
     assert!(!Pdf::new(report.bytes).unwrap().pages().is_empty());
 }
+
+/// The numbers of the first gradient's shading at its start, at the end of its first span (the
+/// midpoint, when it has one) and at its end.
+fn shading_numbers(d: &Document, opts: &PdfOptions) -> [Vec<f32>; 3] {
+    let pdf = Pdf::new(export_pdf_with_report(d, &Cache::new(), opts).unwrap().bytes).unwrap();
+    let patterns = &pdf.pages()[0].resources().patterns;
+    let (name, _) = patterns.entries().next().expect("a shading pattern");
+    let function = patterns.get::<Dict<'_>>(name.as_ref()).unwrap().get::<Dict<'_>>(b"Shading").unwrap().get::<Dict<'_>>(b"Function").unwrap();
+    let first = function.get::<Array<'_>>(b"Functions").and_then(|f| f.iter::<Dict<'_>>().next()).unwrap_or_else(|| function.clone());
+    [endpoint(&function, true), endpoint(&first, false), endpoint(&function, false)]
+}
+
+/// A midpoint is halfway in its stops' own numbers and then written as a stop of that colour is, whatever the Output
+/// destination. The document's RGB is Adobe RGB, and so is the shown document's, which is process-wide: a child process.
+#[test]
+fn midpoints_are_written_as_stops_in_every_destination() {
+    use designcraft_color::cms;
+    use designcraft_pdf::{ColorConversion, OutputSettings};
+    const CHILD: &str = "DESIGNCRAFT_TEST_GRADIENT_MIDPOINT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "gradient_color_spaces::midpoints_are_written_as_stops_in_every_destination", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("midpoints checked"), "the child must run the checks");
+        return;
+    }
+    cms::set_active(&cms::ColorSettings { rgb: cms::ADOBE_RGB.into(), ..Default::default() }).unwrap();
+    let adobe = |colors: &[Color], midpoint: f32| {
+        let mut d = document(colors, GradientKind::Linear, midpoint, 1.0);
+        d.color_profiles.rgb = Some(cms::DocProfile { name: cms::ADOBE_RGB.into(), asset: None });
+        d
+    };
+    let close = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+    let (from, to, middle) = (Color::rgb(0.9, 0.2, 0.1), Color::rgb(0.1, 0.8, 0.9), Color::rgb(0.5, 0.5, 0.5));
+    let cyan = Color::cmyk(1.0, 0.0, 0.0, 0.0);
+    for (conversion, destination) in [
+        (ColorConversion::None, ""),
+        (ColorConversion::PreserveNumbers, cms::SRGB),
+        (ColorConversion::Destination, cms::SRGB),
+        (ColorConversion::Destination, cms::GENERIC_CMYK),
+    ] {
+        let opts = PdfOptions { output: OutputSettings { conversion, destination: destination.into(), ..Default::default() }, ..Default::default() };
+        let [_, midpoint, _] = shading_numbers(&adobe(&[from, to], 0.25), &opts);
+        let [stop, ..] = shading_numbers(&adobe(&[middle, middle], 0.5), &opts);
+        assert!(close(&midpoint, &stop), "{conversion:?} {destination}: the midpoint {midpoint:?}, the same colour as a stop {stop:?}");
+        // RGB beside an ink has its midpoint between the two as written.
+        let [start, midpoint, end] = shading_numbers(&adobe(&[from, cyan], 0.25), &opts);
+        let half: Vec<f32> = start.iter().zip(&end).map(|(a, b)| (a + b) / 2.0).collect();
+        assert!(close(&midpoint, &half), "{conversion:?} {destination}: {start:?} {midpoint:?} {end:?}");
+    }
+    eprintln!("midpoints checked");
+}

@@ -55,13 +55,26 @@ fn settings_the_command_would_refuse_are_not_stored() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 2})).unwrap();
     let before = s.doc().unwrap().doc.clone();
-    for (kind, settings) in
-        [("pdfExport", json!({"pages": "1-2"})), ("pdfExport", json!({"standard": "x9"})), ("print", json!({"sequence": "odd", "spreads": true}))]
-    {
+    for (kind, settings) in [
+        ("pdfExport", json!({"pages": "1-2"})),
+        ("pdfExport", json!({"standard": "x9"})),
+        ("print", json!({"sequence": "odd", "spreads": true})),
+        ("print", json!({"colorMode": "cmyk", "asBitmap": true})),
+        ("print", json!({"copies": 2, "collate": true, "pagesPerJob": 1})),
+    ] {
         let r = s.execute("document.outputSettings", &json!({"kind": kind, "settings": settings}));
         assert!(r.is_err(), "{kind} {settings} is refused");
     }
     assert_eq!(s.doc().unwrap().doc, before, "a refused value leaves the document unchanged");
+    for settings in [
+        json!({"colorMode": "rgb", "asBitmap": true}),
+        json!({"asBitmap": true}),
+        json!({"colorMode": "cmyk", "bitmapResolution": 300}),
+        json!({"copies": 2, "collate": false, "pagesPerJob": 1}),
+    ] {
+        let r = s.execute("document.outputSettings", &json!({"kind": "print", "settings": settings}));
+        assert!(r.is_ok(), "{settings} prints: {r:?}");
+    }
 }
 
 /// A `copies` that isn't a whole number is refused by key and value, when printing and when
@@ -129,4 +142,41 @@ fn section_page_numbering_reads_ranges_as_the_page_box_names_pages() {
 
     let refused = s.execute("file.exportPdf", &json!({"pageNumbering": "roman"})).unwrap_err().to_string();
     assert!(refused.contains("absolute or section"), "{refused}");
+}
+
+/// A dialog that can't show a stored member stores its own settings around it: `keep` leaves the members it names as they
+/// are stored, known to this build or not, or absent, and the settings are checked as a whole.
+#[test]
+fn kept_members_stay_as_stored() {
+    use designcraft_doc::{OutputKind, OutputParams};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let old = json!({"copies": 2, "duplex": "sideways", "fromLater": {"a": [1]}});
+    s.edit(|doc, _| {
+        doc.settings.output.set(OutputKind::Print, Some(OutputParams(old.as_object().unwrap().clone())));
+        Ok(())
+    })
+    .unwrap();
+    let keep = json!(["duplex", "fromLater", "neverStored"]);
+    s.execute("document.outputSettings", &json!({"kind": "print", "settings": {"copies": 5}, "keep": keep})).unwrap();
+    assert_eq!(stored(&mut s, "print"), json!({"copies": 5, "duplex": "sideways", "fromLater": {"a": [1]}}));
+    // A value the settings have for a kept member is checked and not stored; left out of `keep`, the others go.
+    let settings = json!({"duplex": "off", "collate": false, "fonts": "complete"});
+    s.execute("document.outputSettings", &json!({"kind": "print", "settings": settings, "keep": ["duplex", "collate"]})).unwrap();
+    assert_eq!(stored(&mut s, "print"), json!({"duplex": "sideways", "fonts": "complete"}));
+    for refused in [
+        json!({"kind": "print", "keep": ["duplex"]}),
+        json!({"kind": "print", "settings": {"fromLater": 1}, "keep": ["fromLater"]}),
+        json!({"kind": "print", "settings": {"duplex": "upward"}, "keep": ["duplex"]}),
+    ] {
+        assert!(s.execute("document.outputSettings", &refused).is_err(), "{refused}");
+    }
+
+    // PDF/X leaves the conversion into sRGB out, so the printer may handle the colors. Without the standard, which stays
+    // as it is stored, these settings would be refused.
+    let to_srgb = json!({"conversion": "destination", "destination": designcraft_color::cms::SRGB});
+    let whole = json!({"standard": "x4", "output": to_srgb, "colorManagement": {"handling": "printer"}});
+    s.execute("document.outputSettings", &json!({"kind": "print", "settings": {"standard": "PDF/X-4", "output": to_srgb}})).unwrap();
+    s.execute("document.outputSettings", &json!({"kind": "print", "settings": whole, "keep": ["standard"]})).unwrap();
+    assert_eq!(stored(&mut s, "print"), json!({"standard": "PDF/X-4", "output": to_srgb, "colorManagement": {"handling": "printer"}}));
 }

@@ -1086,8 +1086,8 @@ fn pdf_export_settings_defaults() {
     assert!(!settings.marks_crop);
     assert!(!settings.marks_bleed);
     assert!(!settings.marks_page_info);
-    assert_eq!(settings.marks_weight, "0.25");
-    assert_eq!(settings.marks_offset, "6");
+    assert_eq!(settings.marks_weight, "0.25 pt");
+    assert_eq!(settings.marks_offset, "6 pt");
     assert!(settings.tagged);
 }
 

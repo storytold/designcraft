@@ -4,18 +4,28 @@ use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use designcraft_compose::hyphen;
 use designcraft_compose::shape::HIDDEN;
+use designcraft_compose::{Cache, hyphen};
 use designcraft_doc::{CharFormat, CharProps, Document, FOOTNOTE_REF, ItemId, ParaProps, Story};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Issue;
+use crate::preflight_profile::Rule;
 
-/// By language without patterns: a word found unhyphenated, the frame that shows it (`None`: a
-/// note's, a cell's or an unplaced story, which has no frame of its own) and the language's name
-/// there. The first word found is kept, except that one with no frame may be replaced by a later
-/// one. Keyed so that "Russian" and "ru" are one language.
-pub(super) type Found = BTreeMap<String, (Option<ItemId>, String, String)>;
+/// By language without patterns: the words found unhyphenated, one for each frame that shows some,
+/// until one is certain to be reported. Keyed so that "Swedish" and "sv" are one language.
+pub(super) type Found = BTreeMap<String, Vec<Unhyphenated>>;
+
+#[derive(Debug)]
+pub(super) struct Unhyphenated {
+    /// The frame that shows it, also in a table cell or note there. `None`: in an unplaced story.
+    frame: Option<ItemId>,
+    word: String,
+    language: String,
+    /// Its issue stays, so no other word is needed. One on a parent page or outside the scope of the
+    /// check may be dropped.
+    certain: bool,
+}
 
 /// A story with the byte ranges of it that composition shows (conditional text that is switched
 /// off is not set) and its runs. Each is taken once per story, and only when a run asks for it.
@@ -71,10 +81,11 @@ impl<'a> Paragraph<'a> {
 
     /// Records the language of `run` (the part of a run inside this paragraph) if it has no
     /// patterns and a word that would otherwise be hyphenated. `frames` names the frames that
-    /// show some bytes of the story.
+    /// show some bytes of the story; `certain` as in [`Unhyphenated`].
     pub(super) fn check(
         &mut self,
         found: &mut Found,
+        certain: bool,
         text: &StoryText,
         props: &CharProps,
         run: Range<usize>,
@@ -89,17 +100,33 @@ impl<'a> Paragraph<'a> {
             Some(tag) => designcraft_doc::language_subtag(tag).to_string(),
             None => language.to_lowercase(),
         };
-        // One occurrence per language is enough; one with no frame to go to is replaced by one with.
-        if found.get(&key).is_some_and(|(frame, ..)| frame.is_some() || text.story.frames.is_empty()) {
+        // One occurrence per language is enough, one with a frame to go to if there is any.
+        let known = found.get(&key).map(Vec::as_slice).unwrap_or_default();
+        if known.iter().any(|w| w.certain && w.frame.is_some()) {
+            return;
+        }
+        // The last word that starts in the run may end after it. Overset text is in no frame.
+        let mut open = frames(run.start..self.range.end.max(run.end));
+        open.retain(|frame| !known.iter().any(|w| w.frame == *frame));
+        if open.is_empty() {
             return;
         }
         let (range, para, base) = (self.range, self.props, self.base);
         let scan = self.scan.get_or_insert_with(|| Scan::new(text, range, para, base));
-        let Some(word) = scan.first_starting_in(&run) else { return };
-        let Some(shown) = scan.text.get(word.text.clone()) else { return };
-        // Overset text is in no frame.
-        if let Some(&frame) = frames(word.source.clone()).first() {
-            found.insert(key, (frame, shown.to_string(), language.to_string()));
+        for word in scan.starting_in(&run) {
+            let Some(shown) = scan.text.get(word.text.clone()) else { continue };
+            for frame in frames(word.source.clone()) {
+                let Some(at) = open.iter().position(|f| *f == frame) else { continue };
+                open.swap_remove(at);
+                let word = Unhyphenated { frame, word: shown.to_string(), language: language.to_string(), certain };
+                found.entry(key.clone()).or_default().push(word);
+                if certain {
+                    return;
+                }
+            }
+            if open.is_empty() {
+                return;
+            }
         }
     }
 }
@@ -130,10 +157,11 @@ impl Scan {
         Self { text: shown, words }
     }
 
-    /// The first word that starts inside `run` (a byte range of the story).
-    fn first_starting_in(&self, run: &Range<usize>) -> Option<&Word> {
+    /// The words that start inside `run` (a byte range of the story).
+    fn starting_in(&self, run: &Range<usize>) -> impl Iterator<Item = &Word> {
         let at = self.words.partition_point(|w| w.source.start < run.start);
-        self.words.get(at).filter(|w| w.source.start < run.end)
+        let end = run.end;
+        self.words.get(at..).unwrap_or_default().iter().take_while(move |w| w.source.start < end)
     }
 }
 
@@ -256,22 +284,24 @@ fn hyphenates(c: char) -> bool {
             | '\u{FF21}'..='\u{FF5A}' | '\u{10780}'..='\u{107BF}' | '\u{1DF00}'..='\u{1DFFF}')
 }
 
-pub(super) fn issue(language: &str, word: &str, item: Option<u64>, page: Option<usize>) -> Issue {
+fn issue(language: &str, word: &str, item: Option<ItemId>) -> Issue {
     let word: String = word.chars().take(40).collect();
-    Issue {
-        severity: "warning",
-        kind: "hyphenationUnavailable",
-        message: format!("No hyphenation for language “{language}”: text such as “{word}” is not hyphenated"),
-        item,
-        page,
-    }
+    let message = format!("No hyphenation for language “{language}”: text such as “{word}” is not hyphenated");
+    Issue::new(Rule::Hyphenation, "hyphenationUnavailable", message, item, None)
 }
 
-/// One issue per language in [`Found`].
-pub(super) fn report(d: &Document, found: Found, out: &mut Vec<Issue>) {
-    for (item, word, language) in found.into_values() {
-        let page = item.and_then(|id| d.find(id).zip(d.item(id))).and_then(|(loc, it)| super::page_of(d, loc.spread, it, d.parent_xf(&loc)));
-        out.push(issue(&language, &word, item.map(|i| i.0), page));
+/// One issue per language in [`Found`]: of a word whose issue `stays` keeps, in a frame if there is one.
+pub(super) fn report(d: &Document, cache: &Cache, found: Found, stays: &dyn Fn(&mut Vec<Issue>), out: &mut Vec<Issue>) {
+    for mut words in found.into_values() {
+        words.sort_by_key(|w| (w.frame.is_none(), !w.certain));
+        let mut issues: Vec<Issue> = words.iter().map(|w| issue(&w.language, &w.word, w.frame)).collect();
+        if !words.first().is_some_and(|w| w.certain && w.frame.is_some()) {
+            stays(&mut issues);
+        }
+        if let Some(mut issue) = issues.into_iter().next() {
+            issue.page = issue.item.and_then(|id| super::shown_page(d, cache, ItemId(id)));
+            out.push(issue);
+        }
     }
 }
 
@@ -335,7 +365,7 @@ mod tests {
 
     #[test]
     fn one_language_under_two_spellings_is_reported_once() {
-        for pair in [["Russian", "ru"], ["Klingon", "klingon"]] {
+        for pair in [["Swedish", "sv"], ["Klingon", "klingon"]] {
             let found = warnings(&[(pair[0], GERMAN), (pair[1], GERMAN)], true);
             assert_eq!(found.len(), 1, "{pair:?}: {found:?}");
         }
@@ -451,7 +481,7 @@ mod tests {
 
     #[test]
     fn text_with_patterns_or_no_language_is_silent() {
-        for language in ["German: 2006 Reform", "English: USA", "$ID/[No Language]"] {
+        for language in ["German: 2006 Reform", "English: USA", "Russian", "ru", "$ID/[No Language]"] {
             assert!(warnings(&[(language, GERMAN)], true).is_empty(), "{language}");
         }
     }
@@ -673,7 +703,7 @@ mod tests {
             for run in &spans {
                 let mut found = super::Found::new();
                 let words = super::StoryText::new(&d, &story);
-                super::Paragraph::new(paragraph, &para, &props).check(&mut found, &words, &props, run.clone(), &mut |_| vec![None]);
+                super::Paragraph::new(paragraph, &para, &props).check(&mut found, true, &words, &props, run.clone(), &mut |_| vec![None]);
                 // Only a run that starts in the text can have a word.
                 if run.start >= end || paragraph.start >= end {
                     assert!(found.is_empty(), "{paragraph:?} {run:?} {found:?}");
