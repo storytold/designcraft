@@ -109,6 +109,7 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         .chain(app.session.active().into_iter().flat_map(|st| st.doc.layers.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>()))
         .collect();
     object_format::format_box(ui, d, lang, true);
+    let mut entered = false;
     FieldGroup::new(tr("Find")).id_salt("find_objects").show(ui, |ui, _| {
         for (key, label, options) in [("objKind", "Kind:", &kinds), ("objLayer", "Layer:", &layers)] {
             field(ui, &tr(label), key, |ui| {
@@ -118,7 +119,12 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
             });
         }
         field(ui, &tr("Label:"), "objLabel", |ui| {
-            text(ui, d, "objLabel", &tr("Label:"), true);
+            let now = d.s("objLabel");
+            let out = TextField::new(tr("Label:"), Bind::given(now.clone())).id_salt("find_object_label").limit(None::<usize>).submits().show(ui);
+            entered |= out.submitted;
+            if let Some(next) = out.events.landed().filter(|next| **next != now) {
+                d.fields.insert("objLabel".into(), json!(next));
+            }
         });
     });
     object_format::format_box(ui, d, lang, false);
@@ -141,7 +147,7 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     };
     let mut status = None;
     Row::new().id_salt("find_objects_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find Next")).id_salt("find_next_object").show(ui).clicked() {
+        if Button::new(tr("Find Next")).id_salt("find_next_object").show(ui).clicked() || entered {
             status = Some(next_status(app.run("find.nextObject", criteria.clone())));
         }
         // Change acts on the selected objects that meet the criteria; nothing changes without a Change Object Format.
@@ -289,7 +295,9 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     // Change and Change/Find act on the text Find Next found.
     let mut found = params.clone();
     found["found"] = json!(true);
-    let selected = app.session.active().and_then(|st| st.selection.text).is_some_and(|t| !t.is_caret());
+    // With nothing in Find what there is only a Find Format to look for.
+    let ready = !d.s("find").is_empty() || super::format_set(d, FIND_FORMAT);
+    let selected = ready && app.session.active().and_then(|st| st.selection.text).is_some_and(|t| !t.is_caret());
     // The status is stored in English and translated where it is shown.
     let next_status = |r: Result<Value, String>| match r {
         Ok(Value::Null) => "No matches".to_string(),
@@ -304,7 +312,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let mut status = None;
     let mut change = None;
     Row::new().id_salt("find_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() || entered {
+        if Button::new(tr("Find Next")).id_salt("find_next").enabled(ready).show(ui).clicked() || (entered && ready) {
             let r = app.run("find.next", params.clone());
             status = Some(next_status(r));
         }
@@ -313,7 +321,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
             change = r.clone().ok();
             status = Some(changed(r));
         }
-        if Button::new(tr("Change All")).id_salt("find_change_all").show(ui).clicked() {
+        if Button::new(tr("Change All")).id_salt("find_change_all").enabled(ready).show(ui).clicked() {
             let r = app.run("find.change", params.clone());
             change = r.clone().ok();
             status = Some(changed(r));
@@ -324,7 +332,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
             let r = r.and_then(|_| app.run("find.next", params.clone()));
             status = Some(next_status(r));
         }
-        if Button::new(tr("Count")).id_salt("find_count").show(ui).clicked() {
+        if Button::new(tr("Count")).id_salt("find_count").enabled(ready).show(ui).clicked() {
             let r = match app.run("find.find", params.clone()) {
                 Ok(v) => format!("{} match(es)", v.as_array().map_or(0, |a| a.len())),
                 Err(e) => e,
@@ -875,6 +883,38 @@ mod tests {
             kit::click(&mut h, BUTTON, "Change All", 0);
             assert_eq!(text(&h), "one there, two there", "{mode}");
         }
+    }
+
+    /// Enter in a field of the Object and Glyph pages finds the next match too, and on every page it leaves the dialog open
+    /// when there is nothing to find.
+    #[test]
+    fn enter_in_a_field_of_any_page_finds_next() {
+        let page = |mode: &str| {
+            let mut app = kit::app(1, false);
+            let frame = json!({"rect": [72, 72, 372, 372], "content": "text", "text": "one world"});
+            let story = app.run("frame.create", frame).unwrap()["story"].clone();
+            app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+            let fonts = app.session.execute("font.list", &json!({})).unwrap();
+            let font = fonts.as_array().unwrap().iter().find(|font| font["characters"].as_u64().is_some_and(|n| n > 0)).unwrap().clone();
+            let glyph = json!({"family": font["family"], "style": font["style"]});
+            open(app, "findChange", json!({"mode": mode, "glyph": glyph}))
+        };
+        for (mode, label) in [("text", "Find what:"), ("grep", "Change to:"), ("glyph", "Glyph:")] {
+            let mut h = page(mode);
+            kit::type_into(&mut h, label, 0, "");
+            kit::key(&mut h, Key::Enter, Modifiers::NONE);
+            assert!(h.state().ui.dialog.is_some() && kit::disabled(&h, BUTTON, "Find Next", 0), "{mode}: nothing to find");
+            assert_eq!(kit::draft(&h).s("status"), "", "{mode}");
+        }
+        let mut h = page("glyph");
+        kit::type_into(&mut h, "Glyph:", 0, "w");
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().session.active().unwrap().selection.text.map(|t| t.range()), Some(4..5));
+        assert!(h.state().ui.dialog.is_some());
+        let mut h = page("object");
+        kit::type_into(&mut h, "Label:", 0, "none");
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.s("status")).as_deref(), Some("No matches"));
     }
 
     /// The Glyphs panel beside the dialogs, as in the window.
