@@ -2109,8 +2109,9 @@ pub fn open_epub_export(app: &mut DesignApp) {
 }
 
 /// File › Export PDF (Interactive)…: its options (pages, Export As Pages or Spreads, the view,
-/// the layout and the presentation), seeded from `p`, the command's own `file.exportPdf` options.
-/// OK asks where to save (#2756).
+/// the layout and the presentation), seeded from `p`, the command's own `file.exportPdf` options,
+/// and from the document's stored settings as [`interactive_pdf_export_dialog`] does. It opens in
+/// place of the open dialog, whose preview goes. OK asks where to save (#2756).
 pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let lang = &app.ui.language;
     let uid = app.session.active().ok_or_else(|| crate::i18n::tr(lang, "no document").to_string())?.uid;
@@ -2145,7 +2146,13 @@ pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Val
         fields["flip"] = json!(true);
         fields["seconds"] = json!(secs.as_str().map_or_else(|| secs.to_string(), str::to_string));
     }
-    app.ui.dialog = Some(Dialog::new(INTERACTIVE_PDF_EXPORT, fields));
+    let d = interactive_pdf_export_dialog(app, fields)?;
+    // The control channel runs the command with another dialog open: Find/Change lets its search
+    // scope go, and `replace_dialog` takes a preview off the document.
+    if app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
+        app.session.reset_find_scope();
+    }
+    replace_dialog(app, d);
     Ok(Value::Null)
 }
 
@@ -2155,12 +2162,28 @@ pub(crate) const INTERACTIVE_PDF_EXPORT: &str = "interactivePdfExport";
 /// the command's `pageNumbering` and seeded `pages`; `document` the document a range is read against.
 pub(crate) const INTERACTIVE_PDF_VALIDATION_FIELDS: [&str; 6] = ["range", "pages", "flip", "seconds", "base", "document"];
 
-/// The Export to Interactive PDF dialog as `ui.dialog.open` opens it: bound to the active document, so
-/// OK validates and exports that document, as File › Export PDF (Interactive)… does.
-pub(crate) fn interactive_pdf_export_dialog(app: &DesignApp, fields: Value) -> Result<Dialog, String> {
-    let uid = app.session.active().ok_or_else(|| crate::i18n::tr(&app.ui.language, "no document").to_string())?.uid;
+/// The Export to Interactive PDF dialog, as every route opens it: bound to the active document, so
+/// OK validates and exports that document. With `useDocumentSettings` among the command's options
+/// (`base`), Export As and Open in Full Screen Mode left out of `fields` start from the command's own
+/// value, null included, else from that document's stored PDF export settings: OK sends what they
+/// show over those settings.
+pub(crate) fn interactive_pdf_export_dialog(app: &DesignApp, mut fields: Value) -> Result<Dialog, String> {
+    let st = app.session.active().ok_or_else(|| crate::i18n::tr(&app.ui.language, "no document").to_string())?;
+    if let Some(o) = fields.as_object_mut()
+        && let Some(base) = o.get("base").cloned()
+        && base.get("useDocumentSettings").and_then(Value::as_bool) == Some(true)
+    {
+        let stored = st.doc.settings.output.get(designcraft_doc::OutputKind::PdfExport);
+        for key in ["spreads", "fullScreen"] {
+            // The export reads a stored value that is not a boolean as off, the dialog's default.
+            let value = base.get(key).cloned().or_else(|| stored?.0.get(key)?.as_bool().map(Value::Bool));
+            if let Some(value) = value {
+                o.entry(key).or_insert(value);
+            }
+        }
+    }
     let mut d = Dialog::new(INTERACTIVE_PDF_EXPORT, fields);
-    d.fields.insert("document".into(), json!(uid));
+    d.fields.insert("document".into(), json!(st.uid));
     Ok(d)
 }
 

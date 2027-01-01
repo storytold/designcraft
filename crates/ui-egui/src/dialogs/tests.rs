@@ -4232,6 +4232,90 @@ fn interactive_pdf_export_refuses_a_range_that_selects_no_page() {
     assert!(app.ui.dialog.is_none());
 }
 
+/// The control channel runs the command with another dialog open: that dialog's live preview leaves
+/// the page with it, so Cancel leaves nothing behind and the next edit records its undo step.
+#[test]
+fn interactive_pdf_export_ends_the_preview_of_the_dialog_it_replaces() {
+    let mut app = test_app();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Hello"})).unwrap()["id"].clone();
+    app.run("selection.set", json!({"ids": [frame]})).unwrap();
+    let before = app.session.doc().unwrap().doc.clone();
+    let history = app.session.doc().unwrap().history.undo.len();
+    let mut d = Dialog::new("textFrameOptions", json!({}));
+    seed_text_frame_options(&app, &mut d);
+    d.fields.insert("columns".into(), json!("3"));
+    d.fields.insert("preview".into(), json!(true));
+    text_frame_preview(&mut app, &mut d);
+    assert_ne!(app.session.doc().unwrap().doc, before, "the preview shows on the page");
+    app.ui.dialog = Some(d);
+
+    let response = ctl(&mut app, "engine.execute", json!({"command": "app.exportInteractivePdf"}));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(app.ui.dialog.as_ref().unwrap().id, INTERACTIVE_PDF_EXPORT);
+    cancel(&mut app);
+    let st = app.session.doc().unwrap();
+    assert_eq!(st.doc, before);
+    assert!(st.interaction.is_none());
+    assert_eq!(st.history.undo.len(), history);
+    app.run("object.textFrameOptions", json!({"ids": [frame], "columns": 2})).unwrap();
+    assert_eq!(app.session.doc().unwrap().history.undo.len(), history + 1);
+}
+
+/// With `useDocumentSettings`, an unchanged OK exports the document's stored Spreads and Full Screen
+/// as the command with a path does. What the command gives, null included, wins over them, and so
+/// does an edit on the dialog.
+#[test]
+fn interactive_pdf_export_starts_from_the_documents_stored_spreads_and_full_screen() {
+    use std::sync::{Arc, Mutex};
+    let mut app = super::table_layout_kit::app(4, true);
+    let stored = json!({"spreads": true, "fullScreen": true});
+    app.run("document.outputSettings", json!({"kind": "pdfExport", "settings": stored})).unwrap();
+    let written: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let sink = written.clone();
+    app.services.write = Some(Box::new(move |_: &str, bytes: &[u8]| {
+        *sink.lock().unwrap() = bytes.to_vec();
+        Ok(())
+    }));
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some("/tmp/interactive-stored-settings.pdf".into())));
+    // The PDF pages written, and whether the file opens in Full Screen mode.
+    let shape = |app: &mut DesignApp| {
+        app.settle_dialogs();
+        let pdf = std::mem::take(&mut *written.lock().unwrap());
+        (designcraft_render::pdf_page_count(&pdf), String::from_utf8_lossy(&pdf).contains("/PageMode/FullScreen"))
+    };
+    let direct = |app: &mut DesignApp, given: &Value| {
+        let mut with_path = given.clone();
+        with_path["path"] = json!("/tmp/interactive-stored-direct.pdf");
+        app.run("app.exportInteractivePdf", with_path).unwrap();
+        shape(app)
+    };
+    for (given, expected) in [
+        (json!({"useDocumentSettings": true}), (Some(3), true)),
+        (json!({"useDocumentSettings": true, "spreads": false}), (Some(4), true)),
+        (json!({"useDocumentSettings": true, "fullScreen": false}), (Some(3), false)),
+        (json!({"useDocumentSettings": true, "spreads": null, "fullScreen": null}), (Some(4), false)),
+        (json!({"useDocumentSettings": false}), (Some(4), false)),
+        (json!({}), (Some(4), false)),
+    ] {
+        assert_eq!(direct(&mut app, &given), expected, "{given}: with a path");
+        app.run("app.exportInteractivePdf", given.clone()).unwrap();
+        confirm(&mut app).unwrap();
+        assert_eq!(shape(&mut app), expected, "{given}: through the dialog");
+        // `ui.dialog.open` with the same command options starts the same way.
+        let response = ctl(&mut app, "ui.dialog.open", json!({"id": INTERACTIVE_PDF_EXPORT, "fields": {"base": given}}));
+        assert_eq!(response["ok"], true, "{response}");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((d.b("spreads"), d.b("fullScreen")), (expected.0 == Some(3), expected.1), "{given}: ui.dialog.open");
+        cancel(&mut app);
+    }
+    app.run("app.exportInteractivePdf", json!({"useDocumentSettings": true})).unwrap();
+    for field in ["spreads", "fullScreen"] {
+        ctl(&mut app, "ui.dialog.set", json!({"field": field, "value": false}));
+    }
+    confirm(&mut app).unwrap();
+    assert_eq!(shape(&mut app), (Some(4), false), "edits on the dialog win");
+}
+
 /// `{"pages": []}` selects no page. The direct export refuses it (`NoPages`); the dialog must not
 /// turn the empty list into an empty range, which would export every page.
 #[test]
