@@ -290,7 +290,7 @@ impl Shown {
 /// The frames that show each table cell and note, at any depth, of the stories that have frames:
 /// several for a repeated header or footer row. A text no frame has room for has the frame of what
 /// it is in, or its story's last.
-fn all_hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, Vec<ItemId>> {
+pub(super) fn all_hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, Vec<ItemId>> {
     let mut hosts: HashMap<*const Story, Vec<ItemId>> = HashMap::new();
     let endnotes = d.endnote_story.and_then(|id| d.story(id)).and_then(|s| s.frames.first()).copied();
     for story in d.stories.values() {

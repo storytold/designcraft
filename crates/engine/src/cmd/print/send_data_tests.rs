@@ -1108,3 +1108,68 @@ fn cut_text_of_a_parent_page_is_reported_where_it_prints() {
         }
     }
 }
+
+/// A thread whose last frame is on no sheet of a page is reported there by the frame before it, and text anchored in the cut text
+/// of a table cell on the page of that cell.
+#[test]
+fn cut_text_is_reported_where_the_part_before_it_prints() {
+    let long = "A value that is much too long for the field it is in. ".repeat(3);
+    let parent = json!({"kind": "parent", "index": 0});
+    let exported = |s: &mut Session, pages: &str| s.execute("file.exportPdf", &json!({"pages": pages})).unwrap()["warnings"].clone();
+    let starts = |warnings: &Value, with: &str| warnings.as_array().is_some_and(|w| w.len() == 1 && w[0].as_str().unwrap().starts_with(with));
+
+    // From the right page to the left one in a group on the right page; page 1 has no left page beside it.
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 3, "facingPages": true})).unwrap();
+    let [first, last] = [[300, 20, 340, 40], [60, 20, 90, 40]].map(|rect| {
+        let text = if rect[0] == 300 { &long } else { "" };
+        s.execute("frame.create", &json!({"rect": rect, "spread": parent, "content": "text", "text": text})).unwrap()["id"].clone()
+    });
+    s.execute("text.thread", &json!({"from": first, "to": last})).unwrap();
+    s.execute("object.group", &json!({"ids": [first, last]})).unwrap();
+    let got = exported(&mut s, "1");
+    assert!(starts(&got, "page 1: "), "{got}");
+
+    // A page much narrower than its parent page ends before the last column.
+    let mut s = session(2);
+    let [first, last] = [[10, 20, 40, 40], [140, 20, 170, 40]].map(|rect| {
+        let text = if rect[0] == 10 { &long } else { "" };
+        s.execute("frame.create", &json!({"rect": rect, "spread": parent, "content": "text", "text": text})).unwrap()["id"].clone()
+    });
+    s.execute("text.thread", &json!({"from": first, "to": last})).unwrap();
+    s.execute("layout.pageSize", &json!({"width": 60, "height": 120, "pages": [2]})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.spreads[1].pages[0].width, 60.0);
+    let got = exported(&mut s, "2");
+    assert!(starts(&got, "page 2: "), "{got}");
+
+    // A cell on page 1 with no room for the frame anchored in it, in a thread that goes on to page 3 and fits there.
+    let mut s = session(3);
+    let [first, last] = [0, 2].map(|spread| {
+        let frame = json!({"rect": [20, 20, 160, 100], "spread": spread, "content": "text", "text": ""});
+        s.execute("frame.create", &frame).unwrap()
+    });
+    s.execute("text.thread", &json!({"from": first["id"], "to": last["id"]})).unwrap();
+    let first = s.doc().unwrap().doc.item(designcraft_doc::ItemId(first["id"].as_u64().unwrap())).unwrap();
+    let id = first.text_frame().unwrap().story;
+    let inner = json!({"rect": [10, 10, 16, 20], "content": "text", "text": long});
+    let inner = s.execute("frame.create", &inner).unwrap()["id"].clone();
+    s.execute("anchored.insert", &json!({"ids": [inner], "story": id.0, "pos": 0})).unwrap();
+    s.edit(|d, _| {
+        let story = d.story_mut(id).unwrap();
+        let object = (*story.objects[0]).clone();
+        let whole = 0..story.text.chars().next().unwrap().len_utf8();
+        story.delete(whole);
+        let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+        table.rows[0].height = 14.0;
+        table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        table.cells[0].text.insert(0, "One\nTwo\nThree\n");
+        let end = table.cells[0].text.len();
+        table.cells[0].text.insert_object(end, object);
+        story.insert_table(0, table);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    let got = exported(&mut s, "1");
+    assert!(starts(&got, "page 1: "), "{got}");
+    assert_eq!(exported(&mut s, "3"), json!([]), "nothing of the cell is there");
+}

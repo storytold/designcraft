@@ -3,6 +3,7 @@
 //! text frames, white or [Paper] set to overprint, hyphenation asked for in a language with no
 //! patterns, ruby and kenten that some exports leave out; and, when asked for, total ink over a limit.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -229,6 +230,8 @@ struct ParentPlace {
     centre: Option<usize>,
     /// Every page it reaches, as [`pages_of`] has them.
     touched: Vec<usize>,
+    /// Whether it is on a sheet.
+    drawn: bool,
 }
 
 /// The items of the parent pages and where the document pages show them.
@@ -259,9 +262,30 @@ impl<'a> OnParents<'a> {
     }
 
     /// Where `item` is drawn, or `None` when it is on no parent page. It counts as an item of the document page would at that
-    /// place, also beside the page. The exception is what stands on a page of the parent for which the spread has none, such as
-    /// the left half of a group across the spine on a first page that is a right page: that is on no sheet.
+    /// place, also beside the page. The exception is what stands on a page of the parent but far from every page of the spread,
+    /// such as the left half of a group across the spine on a first page that is a right page: that is on no sheet.
     fn places(&self, item: ItemId) -> Option<Vec<ParentPlace>> {
+        Some(self.all_places(item)?.into_iter().filter(|place| place.drawn).collect())
+    }
+
+    /// Where the text of a thread is that runs out of `last`, a frame of it: the [`Self::places`] of that frame, and on a page
+    /// where it is on no sheet, those of the last frame before it that is on one.
+    fn places_of_thread(&self, last: ItemId) -> Option<Vec<ParentPlace>> {
+        let story = self.d.item(last).and_then(|it| self.d.story(it.text_frame()?.story));
+        let before = story.into_iter().flat_map(|story| story.frames.iter().take_while(|frame| **frame != last));
+        let before: Vec<ItemId> = before.copied().collect();
+        let on_sheet = |place: ParentPlace| {
+            if place.drawn {
+                return Some(place);
+            }
+            let here = |frame: &ItemId| self.all_places(*frame)?.into_iter().find(|other| other.page == place.page && other.drawn);
+            before.iter().rev().find_map(here)
+        };
+        Some(self.all_places(last)?.into_iter().filter_map(on_sheet).collect())
+    }
+
+    /// The places of `item` on every page that shows it, on a sheet or not.
+    fn all_places(&self, item: ItemId) -> Option<Vec<ParentPlace>> {
         let d = self.d;
         let top = self.top.get(&item)?;
         let loc = d.find(item)?;
@@ -276,7 +300,7 @@ impl<'a> OnParents<'a> {
             let (si, _) = d.page_loc(page)?;
             let (sr, xf) = (SpreadRef::Doc(si), Affine::translate((dx, 0.0)) * parent);
             let drawn = !on_parent || reaches(d.spreads.get(si)?, Affine::translate((dx, 0.0)).transform_rect_bbox(bounds), beside);
-            drawn.then(|| ParentPlace { page, centre: page_of(d, sr, it, xf), touched: pages_of(d, sr, it, xf) })
+            Some(ParentPlace { page, centre: page_of(d, sr, it, xf), touched: pages_of(d, sr, it, xf), drawn })
         };
         Some(self.shown.get(top).into_iter().flatten().filter_map(place).collect())
     }
@@ -412,17 +436,40 @@ fn overset_location(d: &Document, cache: &Cache, target: ItemId) -> Option<Locat
 }
 
 /// The frame on a page that holds the frame `target`: the one that shows it, and for one anchored in text that has no room, the
-/// frame that text runs out of.
-fn holding_frame(d: &Document, cache: &Cache, target: ItemId) -> Option<Located> {
+/// frame that text runs out of: that of the cell or note it is in, or its story's last.
+fn holding_frame<'d>(d: &'d Document, cache: &Cache, hosts: &OnceCell<Hosts<'d>>, target: ItemId) -> Option<Located> {
     let (mut at, mut seen) = (target, HashSet::new());
     while seen.insert(at) {
         if let Some(found) = overset_location(d, cache, at) {
             return Some(found);
         }
-        let owner = d.anchored_items().into_iter().find_map(|(owner, it)| (it.id == at).then_some(owner))?;
-        at = *d.story(owner)?.frames.last()?;
+        let hosts = hosts.get_or_init(|| Hosts { anchored_in: anchored_in(d), of_inner: overset::all_hosts(d, cache) });
+        let text = *hosts.anchored_in.get(&at)?;
+        at = *hosts.of_inner.get(&std::ptr::from_ref(text)).and_then(|frames| frames.first()).or(text.frames.last())?;
     }
     None
+}
+
+/// What [`holding_frame`] looks up for text that no frame shows.
+struct Hosts<'d> {
+    anchored_in: HashMap<ItemId, &'d Story>,
+    of_inner: HashMap<*const Story, Vec<ItemId>>,
+}
+
+/// The text each anchored item is in: a story, or a cell or note in one.
+fn anchored_in(d: &Document) -> HashMap<ItemId, &Story> {
+    let mut out = HashMap::new();
+    let mut texts: Vec<&Story> = d.stories.values().map(AsRef::as_ref).collect();
+    while let Some(text) = texts.pop() {
+        for object in &text.objects {
+            object.item.walk(&mut |it| {
+                out.insert(it.id, text);
+            });
+        }
+        texts.extend(text.notes.iter().chain(&text.endnotes).map(|note| &note.text));
+        texts.extend(text.tables.values().flat_map(|table| table.cells.iter().map(|cell| &cell.text)));
+    }
+    out
 }
 
 /// The page of `item`: for one in text, that of the frame that shows it.
@@ -478,6 +525,7 @@ pub(crate) fn drawn_text_frames(d: &Document, cache: &Cache) -> std::collections
 pub(crate) fn overset_warnings_of(d: &Document, cache: &Cache, pages: Option<&[usize]>, of: impl Fn(&Story) -> bool) -> Vec<String> {
     let mut out = Vec::new();
     let (on_parents, of_parents) = (OnParents::new(d), overset::on_parents(d));
+    let hosts = OnceCell::new();
     for story in d.stories.values().filter(|story| of(story)) {
         let last = story.frames.last().copied();
         // A sheet draws its spread's items without asking which page they are on, so a frame
@@ -497,10 +545,10 @@ pub(crate) fn overset_warnings_of(d: &Document, cache: &Cache, pages: Option<&[u
         // to be missing. Composing it once with no page reported neither (noted in review). A page
         // that overrides the frame draws a copy with a story of its own. Text in a frame that is
         // anchored in a parent page's text is where the frame around it is.
-        let host = last.filter(|_| of_parents.contains_key(&story.id)).and_then(|f| holding_frame(d, cache, f)).map(|(host, ..)| host);
-        if let Some(places) = host.and_then(|host| on_parents.places(host)) {
+        let host = last.filter(|_| of_parents.contains_key(&story.id)).and_then(|f| holding_frame(d, cache, &hosts, f)).map(|(host, ..)| host);
+        if let Some(places) = host.and_then(|host| on_parents.places_of_thread(host)) {
             let mut by_loss: BTreeMap<Overset, BTreeSet<usize>> = BTreeMap::new();
-            for ParentPlace { page, centre, touched } in places {
+            for ParentPlace { page, centre, touched, .. } in places {
                 let Some(on) = named(centre, &touched) else { continue };
                 if let Some(lost) = Overset::of(d, story, &cache.get(d, story.id, Some(page))).filter(Overset::loses_text) {
                     by_loss.entry(lost).or_default().insert(on);
@@ -516,7 +564,7 @@ pub(crate) fn overset_warnings_of(d: &Document, cache: &Cache, pages: Option<&[u
             out.push(format!("a story with no text frame: {n} character(s) of it are not in the export"));
             continue;
         }
-        let location = last.and_then(|f| holding_frame(d, cache, f));
+        let location = last.and_then(|f| holding_frame(d, cache, &hosts, f));
         let (centre, touched) = location.as_ref().map_or((None, [].as_slice()), |(_, page, ps)| (*page, ps.as_slice()));
         let page = named(centre, touched);
         // Nothing of this frame is on an exported page.
