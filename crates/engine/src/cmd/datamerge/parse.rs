@@ -154,7 +154,6 @@ fn cell_string(v: Option<&Value>) -> Result<String, String> {
 /// 0-based indexes into `count` rows, in first-seen order.
 pub fn select_records(count: usize, records: &str, one: u32, range: &str, limit: Option<u32>) -> Result<Vec<usize>, String> {
     let mut idx = Vec::new();
-    let mut seen = std::collections::HashSet::new();
     match records {
         "all" => idx.extend(0..count),
         "one" => {
@@ -164,7 +163,7 @@ pub fn select_records(count: usize, records: &str, one: u32, range: &str, limit:
         "range" => {
             // Past this many records nothing more can be kept, so later ranges are only validated.
             let keep = limit.filter(|l| *l > 0).map_or(count, |l| count.min(l as usize));
-            select_range(range, count, keep, &mut idx, &mut seen)?
+            select_range(range, count, keep, &mut idx)?
         }
         other => return Err(format!("unknown records value \"{other}\"")),
     }
@@ -181,12 +180,17 @@ pub fn select_records(count: usize, records: &str, one: u32, range: &str, limit:
 }
 
 /// Expand a comma-separated list of record numbers and `a-b` ranges into `idx`, skipping repeats.
-/// Every token is still checked, but once `idx` holds `keep` records no more are expanded, so
-/// repeated or overlapping ranges cost nothing past that point.
-fn select_range(range: &str, count: usize, keep: usize, idx: &mut Vec<usize>, seen: &mut std::collections::HashSet<usize>) -> Result<(), String> {
+/// Every token is still checked, but once `idx` holds `keep` records no more are expanded. The
+/// numbers already taken are kept as disjoint intervals, so a repeated or overlapping range is
+/// skipped in one step instead of being walked again: the work grows with the text, not with the
+/// size of each range times the number of ranges.
+fn select_range(range: &str, count: usize, keep: usize, idx: &mut Vec<usize>) -> Result<(), String> {
+    use std::collections::BTreeMap;
     if range.trim().is_empty() {
         return Err("no records".into());
     }
+    // start -> end (both inclusive) of the record numbers already in `idx`.
+    let mut taken: BTreeMap<u64, u64> = BTreeMap::new();
     for token in range.split(',') {
         let token = token.trim();
         if token.is_empty() {
@@ -205,16 +209,32 @@ fn select_range(range: &str, count: usize, keep: usize, idx: &mut Vec<usize>, se
         // Both ends in range means every record between them is.
         record_index(a, count)?;
         record_index(b, count)?;
+        let (a, b) = (u64::from(a), u64::from(b));
         let mut n = a;
         while n <= b && idx.len() < keep {
-            let i = record_index(n, count)?;
-            if seen.insert(i) {
-                idx.push(i);
+            if let Some((_, &end)) = taken.range(..=n).next_back()
+                && end >= n
+            {
+                n = end + 1;
+                continue;
             }
-            if n == b {
-                break;
+            let gap_end = taken.range(n..).next().map_or(b, |(&start, _)| (start - 1).min(b));
+            while n <= gap_end && idx.len() < keep {
+                idx.push(record_index(u32::try_from(n).map_err(|_| "record out of range".to_string())?, count)?);
+                n += 1;
             }
-            n += 1;
+        }
+        if n > b {
+            // Every number of a..=b is in `idx` now: merge it with the intervals it touches.
+            let (mut start, mut end) = (a, b);
+            let touching: Vec<(u64, u64)> =
+                taken.range(..=end.saturating_add(1)).rev().take_while(|(_, e)| e.saturating_add(1) >= start).map(|(s, e)| (*s, *e)).collect();
+            for (s, e) in touching {
+                taken.remove(&s);
+                start = start.min(s);
+                end = end.max(e);
+            }
+            taken.insert(start, end);
         }
     }
     Ok(())

@@ -25,6 +25,7 @@ mod outline;
 mod overlay;
 mod parabox;
 mod placed;
+mod restyle;
 mod reuse;
 mod ruby;
 pub mod shape;
@@ -1683,12 +1684,13 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
             frame_wrap_exclusions(doc, sp, item, inv, &mut exclusions);
         }
         let (page_name, page, side) = match (spread_ref, spread) {
-            (Some(designcraft_doc::SpreadRef::Doc(si)), Some(sp)) => {
+            (Some(designcraft_doc::SpreadRef::Doc(si)), Some(sp)) if !doc.is_laid_parent(si) => {
                 let pi = sp.page_at_x(center_x).unwrap_or(0);
                 let abs = doc.first_page_of_spread(si) + pi;
                 (Some(doc.page_name(abs)), Some(abs), sp.pages.get(pi).map(|p| p.side))
             }
-            (Some(designcraft_doc::SpreadRef::Parent(_)), Some(sp)) => {
+            // A parent spread, also one laid out among the pages to print.
+            (Some(_), Some(sp)) => {
                 let prefix = sp.parent.as_ref().map(|p| p.prefix.clone()).unwrap_or_else(|| "A".into());
                 // The side of the parent page under the frame, so a folio there aligns to the spine of its own page.
                 let under = sp.page_at_x(center_x).and_then(|pi| sp.pages.get(pi));
@@ -1757,7 +1759,11 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
             page_name,
             section_marker,
             page,
-            parent: matches!(spread_ref, Some(designcraft_doc::SpreadRef::Parent(_))),
+            parent: match spread_ref {
+                Some(designcraft_doc::SpreadRef::Parent(_)) => true,
+                Some(designcraft_doc::SpreadRef::Doc(si)) => doc.is_laid_parent(si),
+                None => false,
+            },
             grid,
             frame_grid,
             left_page,

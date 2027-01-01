@@ -48,7 +48,7 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `engine.commands` | — | Every command: id, label, menu path, shortcut, params doc, enabled |
 | `document.inspect` | — | Pages (with `colorLabel` and `colorLabelFrom`: `own`, `parent` or `none`), spreads, items, stories (overset), styles, swatches, selection |
 | `object.levels` (through `engine.execute`) | `{ids?, content?}` | Transparency per level of the named or selected objects (with the Type tool and no `ids`: the frames showing the text): `{count, available, levels}`. `available` lists the levels every target has, in Effects panel order (`object`, `stroke`, `fill`, `text`; `graphic` alone for a Direct Selection of a placed graphic). `levels` has one entry per level any target has: `{level, opacity, blend, effects, mixed: {opacity, blend, effects}}`, where `effects` names the effects turned on (`dropShadow`, `innerGlow`, …) and a value the targets differ in is `null` with its `mixed` flag true. `content` stands for the Direct Selection of the graphic (default: the selection's). `object.opacity`, `object.effects`, the single-effect commands and `object.clearEffects` take `level` to edit one |
-| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, current page (`currentPage`) and the document page a press or a jump targeted while it holds (`targetPage`, else null), both 0-based, whether the current view shows hidden spreads (`showHiddenSpreads`), panel layout (`docking`), perf, Separations Preview (`separations`: plate, hidden and shown plates, ink limit, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report), list panel selections (`listSelections`: `paragraphStyles`, `characterStyles`, `objectStyles`, `swatches` as names and `layers` as layer ids, each the active document's selected rows in the order they were picked; empty arrays when none), the Control panel's mode (`controlBar.mode`: `page`, `text`, `table` or `object`) |
+| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, current page (`currentPage`) and the document page a press or a jump targeted while it holds (`targetPage`, else null), both 0-based, whether the current view shows hidden spreads (`showHiddenSpreads`), panel layout (`docking`), perf, Separations Preview (`separations`, null while it shows no plates: the panel's `view`, plate, hidden and shown plates, `inkLimit`, `richBlack`, `traps`, `singlePlatesInBlack`, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report), list panel selections (`listSelections`: `paragraphStyles`, `characterStyles`, `objectStyles`, `trapPresets`, `swatches` as names and `layers` as layer ids, each the active document's selected rows in the order they were picked; empty arrays when none), the Control panel's mode (`controlBar.mode`: `page`, `text`, `table` or `object`) |
 | `ui.docking` | — | The panel layout in use, the focused panel and the docking hit rects (see Shared panel docking) |
 | `ui.menu.list` / `ui.tool.list` | — | Menu tree / Tools panel groups |
 | `ui.tool.select` | `{tool}` | Select a tool (`selection`, `type`, `rectangleFrame`, …) |
@@ -101,6 +101,15 @@ missing), `links.relinkExtensionDialog {asset?}` opens Relink File Extension (de
 `links.searchChosenFolder {on?}` sets Search for Missing Links in the Chosen Folder (toggles without `on`) and returns
 `{on}`. The warnings on open and before output are dialogs (`linkWarning`, `linkCheckOutput`); `ui.dialog.cancel`
 closes them.
+
+Booklets: `file.printBooklet` writes or prints imposed pages: `type` (`saddleStitch`, `perfectBound`,
+`twoUpConsecutive`, `threeUpConsecutive`, `fourUpConsecutive`), `pages` (several impositions separated by `;`),
+`pageNumbering`, `signatureSize`, `spaceBetween`, `bleedBetween`, `creep`, `binding`, `printBlankPages`,
+`printBlankSpreads`, `autoMargins`, `margins`, `paper`, `orientation`, `scaleToFit`, `marks`, `bleed`, `output`,
+`sequence`, `reverseOrder`, and the job options of `file.print` with `print: true`. `file.bookletPlan` takes the same
+parameters except `path` and writes nothing: it returns the printer spreads (`cells` are page numbers, `rects` where
+they lie on the sheet and `visible` what is drawn of each: cut at the fold and at margins too small for it, in points),
+each part's sheet, and `conflicts`; one of level `error` is why `file.printBooklet` would refuse.
 
 Headless window screenshots (locked screen, hidden window): `cargo run -p designcraft-ui-egui --example ui_shot -- script.jsonl`, where each line is one of the requests above, `{"shot": "/abs/out.png"}` or `{"steps": n}` (renders the whole UI offscreen with wgpu).
 

@@ -71,7 +71,14 @@ impl DesignApp {
             // The board refused both catalogs: the frame has no app commands, and the UI's own controls still work.
             None => CommandInput::new(),
         };
-        let commands = with_framework_command_states(&self.ui, |states| commands.states(states));
+        let options = &self.session.prefs.preflight;
+        let preflight = PreflightChecks {
+            for_all: options.enable_for_all,
+            before_output: options.check_before_output,
+            document: self.session.active().is_some(),
+        };
+        let commands =
+            with_framework_command_states(&self.ui, crate::panels::separations::MenuState::of(self), preflight, |states| commands.states(states));
         FrameInput::new(self.root_env()).host(crate::framework_host::host(&self.ui.language)).commands(commands)
     }
 
@@ -81,8 +88,10 @@ impl DesignApp {
         use craft_ui_widgets::runtime::commands::{FirePhase, FireSource};
         for f in fired {
             let Some((_, feature)) = APP_DISPATCHED.iter().find(|(id, _)| *id == f.command.id) else { continue };
+            // A panel menu's row carries parameters. Without any it is Quick Apply's pick, which Quick Apply runs.
             if f.phase == FirePhase::Press
                 && f.source != FireSource::Key
+                && !f.command.params.is_null()
                 && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
             {
                 self.status_error(feature, e);
@@ -96,6 +105,12 @@ impl DesignApp {
     fn read_paragraph_menu(&mut self) {
         let asked = self.ui.paragraph_menu_asked;
         self.ui.paragraph_menu = asked.then(|| crate::panels::properties::paragraph_menu::panel_menu(self));
+    }
+
+    /// Reads the states of the Trap Presets panel menu for this frame, as [`Self::read_paragraph_menu`].
+    fn read_trap_presets_menu(&mut self) {
+        let asked = self.ui.trap_presets_menu_asked;
+        self.ui.trap_presets_menu = asked.then(|| crate::panels::trap_presets::menu(self));
     }
 
     /// Inject synthetic events (one pointer event per host iteration), retaining control
@@ -119,6 +134,7 @@ impl DesignApp {
             }
             self.run_fired(output.fired);
             self.read_paragraph_menu();
+            self.read_trap_presets_menu();
             let mut input = self.frame_input();
             self.appearance.frame(ctx, &mut input);
             set_input(ctx, input);
@@ -388,13 +404,35 @@ fn screen_to_window(at: egui::Pos2, zoom: f32, inner: egui::Rect) -> Option<egui
 const APP_DISPATCHED: &[(&str, &str)] = &[
     (crate::panels::special_characters::VIEW_COMMAND, "Special Characters"),
     (crate::panels::properties::paragraph_menu::MENU_COMMAND, "Paragraph"),
+    ("view.separations", "Separations Preview"),
+    ("app.inkManager", "Ink Manager"),
+    (crate::panels::trap_presets::MENU_COMMAND, "Trap Presets"),
+    (crate::panels::preflight::OPTIONS_COMMAND, "Preflight"),
+    (crate::panels::preflight::PROFILES_COMMAND, "Preflight"),
+    (crate::panels::preflight::FOR_ALL_COMMAND, "Preflight"),
+    (crate::panels::preflight::ROW_LIMIT_COMMAND, "Preflight"),
+    (crate::panels::preflight::REPORT_COMMAND, "Preflight"),
+    (crate::panels::preflight::BEFORE_OUTPUT_COMMAND, "Preflight"),
 ];
 
+/// What the Preflight panel's menu shows of the options, and whether a document is open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PreflightChecks {
+    for_all: bool,
+    before_output: bool,
+    document: bool,
+}
+
 /// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked,
-/// and the Paragraph panel menu's rows have their labels, checks and enabled states. The same `Tracked` every frame
-/// while these hold, so the framework reads the states again only when one changes.
+/// so are Enable Preflight for All Documents and Check Before Export, Print And Package while they are on, Save Report
+/// needs a document,
+/// and the rows of the Separations Preview, Paragraph and Trap Presets panel menus have their checks and enabled states
+/// (the Paragraph and Trap Presets rows their labels too). The same `Tracked` every frame while these hold, so the
+/// framework reads the states again only when one changes.
 fn with_framework_command_states<R>(
     ui: &crate::state::UiState,
+    separations: crate::panels::separations::MenuState,
+    preflight: PreflightChecks,
     with: impl FnOnce(&craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates>) -> R,
 ) -> R {
     use craft_keymap::CommandRef;
@@ -402,11 +440,16 @@ fn with_framework_command_states<R>(
     use craft_ui_widgets::runtime::commands::{CommandState, CommandStates};
     use std::sync::{Mutex, PoisonError};
     type Paragraph = Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>;
-    static HELD: Mutex<Option<(bool, Paragraph, Tracked<CommandStates>)>> = Mutex::new(None);
+    type TrapPresets = Option<Vec<Vec<crate::panels::trap_presets::MenuEntry>>>;
+    type Held = (bool, PreflightChecks, crate::panels::separations::MenuState, Paragraph, TrapPresets, Tracked<CommandStates>);
+    static HELD: Mutex<Option<Held>> = Mutex::new(None);
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((grid, paragraph, states)) = held.as_ref()
+    if let Some((grid, checks, plates, paragraph, trap_presets, states)) = held.as_ref()
         && *grid == ui.special_characters_grid
+        && *checks == preflight
+        && *plates == separations
         && *paragraph == ui.paragraph_menu
+        && *trap_presets == ui.trap_presets_menu
     {
         return with(states);
     }
@@ -415,9 +458,24 @@ fn with_framework_command_states<R>(
         let command = CommandRef::with_params(crate::panels::special_characters::VIEW_COMMAND, serde_json::json!({ "view": view }));
         states.set(command, CommandState::new().checked(ui.special_characters_grid == grid));
     }
+    use crate::panels::preflight::{BEFORE_OUTPUT_COMMAND, FOR_ALL_COMMAND, REPORT_COMMAND, menu_command};
+    states.set(menu_command(FOR_ALL_COMMAND), CommandState::new().checked(preflight.for_all));
+    states.set(menu_command(BEFORE_OUTPUT_COMMAND), CommandState::new().checked(preflight.before_output));
+    states.set(menu_command(REPORT_COMMAND), CommandState::new().enabled(preflight.document));
+    separations.set(&mut states);
     if let Some(menu) = &ui.paragraph_menu {
         crate::panels::properties::paragraph_menu::set_menu_states(menu, &mut states);
     }
-    let (_, _, states) = held.insert((ui.special_characters_grid, ui.paragraph_menu.clone(), Tracked::new(states)));
+    if let Some(menu) = &ui.trap_presets_menu {
+        crate::panels::trap_presets::set_menu_states(menu, &mut states);
+    }
+    let (.., states) = held.insert((
+        ui.special_characters_grid,
+        preflight,
+        separations,
+        ui.paragraph_menu.clone(),
+        ui.trap_presets_menu.clone(),
+        Tracked::new(states),
+    ));
     with(states)
 }
