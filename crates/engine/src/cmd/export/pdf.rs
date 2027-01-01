@@ -217,6 +217,24 @@ pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraf
     Ok(out)
 }
 
+/// The values of form fields that a print of `pages` of `printed`, the copy of `doc` in which they are text, cuts off: in the
+/// words of [`content_warnings`], as no one sees it before the page is printed. Other overset text shows on the canvas.
+pub(crate) fn cut_value_warnings(
+    doc: &designcraft_doc::Document,
+    printed: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    opts: &PdfOptions,
+    pages: Option<&[usize]>,
+) -> Vec<String> {
+    let d = &*opts.scope.document(printed);
+    let pages = pages.map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() });
+    let prints = |it: &designcraft_doc::Item| designcraft_pdf::item_exported(it) && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported);
+    let left_out: std::collections::HashSet<_> = d.placed_items().into_iter().filter(|it| !prints(it)).map(|it| it.id).collect();
+    crate::cmd::preflight::overset_warnings_of(d, cache, pages.as_deref(), |story| {
+        doc.story(story.id).is_none_or(|own| own.text != story.text) && !story.frames.iter().any(|id| left_out.contains(id))
+    })
+}
+
 /// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
 /// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
 fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {

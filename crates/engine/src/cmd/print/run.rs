@@ -155,6 +155,10 @@ pub(super) fn print_within(
     if let Some(warning) = preflight {
         warnings.found(warning);
     }
+    let printed: Option<Vec<usize>> = parts.iter().map(|(_, pages)| pages.clone()).collect::<Option<Vec<_>>>().map(|parts| parts.concat());
+    for cut in export::cut_value_warnings(&s.doc()?.doc, d, &s.cache, &opts, printed.as_deref()) {
+        warnings.found(cut);
+    }
     warnings.of_settings(colors.warnings());
     warnings.of_settings(selection::plate_warnings(p, &opts)?);
     warnings.of_settings(separation.placed_spots_stay(&ink_doc));

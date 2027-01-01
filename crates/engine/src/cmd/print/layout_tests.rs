@@ -630,3 +630,33 @@ fn the_marks_are_listed_where_they_print() {
     assert!(shapes(json!({}))["markShapes"].is_null());
     assert!(shapes(json!({"marks": true, "scaling": null, "thumbnails": {"perSheet": 2}}))["markShapes"].is_null());
 }
+
+/// The preview draws a [Paper] with a color of its own as the print has it: white on the page, in objects and in gradients of a
+/// print document, and of any written to a PDF/X standard. A web document keeps the color in its objects.
+#[test]
+fn the_preview_draws_paper_as_the_print_does() {
+    let preview = |intent: &str, cream: bool, params: &Value| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 90, "height": 40, "pages": 1, "facingPages": false, "intent": intent})).unwrap();
+        let stops = json!([{"swatch": "[Black]", "location": 0}, {"swatch": "[Paper]", "location": 100}]);
+        s.execute("swatch.create", &json!({"name": "Fade", "gradient": {"stops": stops}})).unwrap();
+        for (x, swatch) in [(5, "[Paper]"), (50, "Fade")] {
+            let id = s.execute("frame.create", &json!({"rect": [x, 5, x + 35, 35]})).unwrap()["id"].clone();
+            s.execute("object.fill", &json!({"ids": [id], "swatch": swatch})).unwrap();
+        }
+        if cream {
+            s.execute("swatch.options", &json!({"name": "[Paper]", "color": "#ffd999"})).unwrap();
+        }
+        let doc = super::layout::drawn_document(&s.doc().unwrap().doc, params).unwrap();
+        let options = designcraft_render::RenderOptions { printing_only: true, proxies: true, ..Default::default() };
+        designcraft_render::Renderer::new().render_page(&doc, &designcraft_compose::Cache::new(), 0, 1.0, false, &options).unwrap().pixels
+    };
+    for (intent, params, white) in [
+        ("print", json!({}), true),
+        ("print", json!({"colorMode": "rgb"}), true),
+        ("web", json!({"standard": "x4"}), true),
+        ("web", json!({}), false),
+    ] {
+        assert_eq!(preview(intent, true, &params) == preview(intent, false, &params), white, "{intent}, {params}");
+    }
+}

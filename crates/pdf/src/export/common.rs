@@ -225,5 +225,7 @@ pub fn with_white_paper(doc: &Document, standard: Standard) -> Option<Document> 
     for swatch in out.swatches.iter_mut().filter(|swatch| colored(swatch)) {
         swatch.value = SwatchValue::Paper { color: Color::WHITE };
     }
+    // A gradient's stop holds the color its swatch had.
+    out.refresh_gradient_stops();
     Some(out)
 }

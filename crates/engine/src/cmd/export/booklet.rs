@@ -438,6 +438,8 @@ fn print_booklet_with(
     let written =
         write_booklet(&crate::cmd::interchange::with_pdf_boxes(doc), &s.cache, &rq.opts, &plan).map_err(|e| EngineError::Other(e.to_string()))?;
     let mut warnings = written.warnings;
+    let pages = doc.visible_pages(rq.opts.parts.as_ref().map(|parts| parts.concat()).as_deref()).0;
+    warnings.extend(super::cut_value_warnings(&st.doc, doc, &s.cache, &rq.opts.pdf, Some(&pages)));
     warnings.extend(plan.conflicts.iter().filter(|c| c.level != ConflictLevel::Error).map(|c| c.message.clone()));
     let booklet = json!({
         "sheets": written.pages,

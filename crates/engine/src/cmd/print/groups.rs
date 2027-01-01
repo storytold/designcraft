@@ -151,7 +151,7 @@ fn tiled_groups(mut printed: &[Vec<usize>], limit: usize, sides: impl Fn(&[Vec<u
     groups
 }
 
-/// How many pages past the limit a job may hold to end on the back of its last sheet of paper.
+/// How many pages, or spreads when those print, past the limit a job may hold to end on the back of its last sheet of paper.
 const PAST_LIMIT: usize = 4;
 
 /// How many of the pages `printed` the next job holds: the most within `limit` that end on the back of a sheet of paper, else

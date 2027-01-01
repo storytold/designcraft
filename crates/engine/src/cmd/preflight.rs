@@ -406,8 +406,13 @@ pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
 
 /// [`overset_warnings`] for a document that need not be open.
 pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[usize]>) -> Vec<String> {
+    overset_warnings_of(d, cache, pages, |_| true)
+}
+
+/// [`overset_warnings_in`] for the stories that `of` takes.
+pub(crate) fn overset_warnings_of(d: &Document, cache: &Cache, pages: Option<&[usize]>, of: impl Fn(&Story) -> bool) -> Vec<String> {
     let mut out = Vec::new();
-    for story in d.stories.values() {
+    for story in d.stories.values().filter(|story| of(story)) {
         let last = story.frames.last().copied();
         // A story on a parent page is composed once per page that shows it: its page number
         // markers and variables are that page's, so the same frame can fit on one page and

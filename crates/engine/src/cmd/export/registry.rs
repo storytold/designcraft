@@ -125,7 +125,7 @@ fn output_settings_plan(s: &Session, p: &Value) -> Result<OutputSettingsPlan> {
     if settings.is_none() && !keep.is_empty() {
         return Err(bad(ID, "`keep` goes with `settings`"));
     }
-    let current = s.doc()?.doc.settings.output.get(kind).cloned();
+    let current = super::settings::stored(&s.doc()?.doc, kind);
     let new = match (settings, clear) {
         (Some(_), true) => return Err(bad(ID, "choose `settings` or `clear`")),
         (Some(v), false) => {

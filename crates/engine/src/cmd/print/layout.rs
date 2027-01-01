@@ -97,10 +97,14 @@ impl PrintPaper {
 
 /// The document whose pages a print with the parameters `p` draws, for a preview of them: `doc`, or a copy with its form
 /// fields as artwork ([`designcraft_pdf::with_printed_fields`]), with the parent pages laid after its own
-/// ([`Document::laid_parent_pages`]) or with the layers and non-printing objects that print shown. Guides that print are not
-/// in it.
+/// ([`Document::laid_parent_pages`]), with [Paper] in the white that the job's PDF has for it
+/// ([`designcraft_pdf::with_white_paper`]) or with the layers and non-printing objects that print shown. Guides that print are
+/// not in it.
 pub fn drawn_document(doc: &Arc<Document>, p: &Value) -> Result<Arc<Document>> {
     let printed = selection::printed_document(doc, p)?;
+    let applied = ColorPlan::parse("file.print", p)?.apply(p);
+    let standard = export::options_for("file.print", &applied, printed.page_count())?.standard;
+    let printed = designcraft_pdf::with_white_paper(&printed, standard).map_or(printed, Arc::new);
     let scoped = match scope::scope("file.print", p)?.document(&printed) {
         Cow::Borrowed(_) => None,
         Cow::Owned(scoped) => Some(Arc::new(scoped)),

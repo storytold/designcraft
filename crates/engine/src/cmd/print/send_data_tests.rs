@@ -899,3 +899,81 @@ fn two_sided_page_groups_end_with_a_sheets_back() {
     let mut lines = summary["groups"].as_array().unwrap().iter().flat_map(|group| group["lines"].as_array().unwrap());
     assert_eq!(lines.find(|line| line["key"] == "pagesPerJob").unwrap()["value"], "3", "the pages of the largest job");
 }
+
+/// The mark of a see-through check box whose text runs on a path, alone or with an object in that text, is part of the box: the
+/// fill doesn't show through it, and as much of it shows as in the flattened picture, where it lies over all that is in the box.
+#[test]
+fn the_mark_of_a_see_through_check_box_is_part_of_it() {
+    for anchored in [false, true] {
+        let mut s = session(1);
+        let id = s.execute("frame.create", &json!({"rect": [20, 20, 100, 100]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [id], "swatch": "C=0 M=0 Y=100 K=0"})).unwrap();
+        let text = s.execute("type.onPath", &json!({"id": id, "text": "Along the path we go"})).unwrap();
+        if anchored {
+            let inner = s.execute("frame.create", &json!({"rect": [110, 20, 170, 80]})).unwrap()["id"].clone();
+            s.execute("object.fill", &json!({"ids": [inner], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
+            s.execute("anchored.insert", &json!({"ids": [inner], "story": text["story"], "pos": 2})).unwrap();
+        }
+        s.execute("form.set", &json!({"ids": [id], "kind": "checkBox", "value": "On"})).unwrap();
+        s.execute("object.opacity", &json!({"ids": [id], "opacity": 0.4})).unwrap();
+        let [live, flat] = [json!({}), json!({"flatten": "high"})].map(|job| page(&printed(&mut s, job).0[0]));
+        // The dark pixels, grey or with a hue. At 40 % the mark is a middle grey; its edges to the yellow fill are lighter.
+        let dark = |page: &[[u8; 4]]| {
+            let pixels = page.iter().map(|p| [0, 1, 2].map(|c| 255 - p[3] + p[c])).filter(|p| p.iter().all(|c| *c < 185));
+            let (grey, hue): (Vec<_>, Vec<_>) = pixels.partition(|p| p.iter().max().unwrap() - p.iter().min().unwrap() < 30);
+            (grey.len(), hue.len())
+        };
+        let ((grey, hue), (flat_grey, _)) = (dark(&live), dark(&flat));
+        assert!(grey > 5_000 && hue < grey / 20, "object in the text {anchored}: {grey} grey, {hue} with a hue");
+        assert!(grey.abs_diff(flat_grey) < grey / 5, "object in the text {anchored}: {grey} grey, {flat_grey} when flattened");
+    }
+}
+
+/// A value its field has no room for is cut off where no one sees it before the page is printed, so the print says it, in the
+/// words an export has for overset text. Text that shows as cut on the canvas is left to the preflight.
+#[test]
+fn a_print_says_which_field_values_it_cuts_off() {
+    let small = json!([10, 10, 16, 40]);
+    let long = "A value that is much too long for the field it is in. ".repeat(3);
+    let field = |value: &str| json!({"kind": "textField", "value": value, "multiline": true});
+    let none = |_: &mut Session, _: &Value| {};
+    type Change = fn(&mut Session, &Value);
+    let in_text: Change = |s, id| {
+        let host = json!({"rect": [30, 10, 170, 70], "content": "text", "text": "Name: "});
+        let story = s.execute("frame.create", &host).unwrap()["story"].clone();
+        s.execute("anchored.insert", &json!({"ids": [id], "story": story, "pos": 6})).unwrap();
+    };
+    let cases: [(&str, Value, Value, Change, bool); 8] = [
+        ("a field in text", json!({"rect": [10, 10, 16, 20]}), field(&long), in_text, true),
+        ("an empty frame", json!({"rect": small}), field(&long), none, true),
+        ("a text frame", json!({"rect": small, "content": "text", "text": ""}), field(&long), none, true),
+        ("a field on a parent page", json!({"rect": small, "spread": {"kind": "parent", "index": 0}}), field(&long), none, true),
+        ("a value with room", json!({"rect": [10, 10, 160, 60]}), field(&long), none, false),
+        ("text of the frame's own", json!({"rect": small, "content": "text", "text": long}), field("Other"), none, false),
+        ("a check box", json!({"rect": small}), json!({"kind": "checkBox", "value": "On"}), none, false),
+        ("a field that doesn't print", json!({"rect": small}), field(&long), |s, id| change(s, id, |it| it.nonprinting = true), false),
+    ];
+    for (what, frame, field, set, cut) in cases {
+        let mut s = session(2);
+        let id = s.execute("frame.create", &frame).unwrap()["id"].clone();
+        let mut field = field.clone();
+        field["ids"] = json!([id]);
+        s.execute("form.set", &field).unwrap();
+        set(&mut s, &id);
+        // Overset text of a frame that is no field.
+        s.execute("frame.create", &json!({"rect": [60, 80, 80, 90], "content": "text", "text": long})).unwrap();
+        // The warning of a frame in text names the frame around it.
+        let frame_named = if what == "a field in text" { String::new() } else { format!("frame {id} ") };
+        let said = format!("{frame_named}do not fit it and are not in the export");
+        let (_, job) = printed(&mut s, json!({}));
+        let booklet = s.execute("file.printBooklet", &json!({})).unwrap();
+        for (by, result) in [("print", &job), ("booklet", &booklet)] {
+            assert_eq!(mentions(result, &said), cut, "{what}, {by}: {result}");
+            let about_text = result["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("do not fit")).count();
+            assert_eq!(about_text, usize::from(cut), "{what}, {by}: {result}");
+        }
+        assert!(!job["settingWarnings"].to_string().contains("do not fit"), "{what}: no setting of the job: {job}");
+        let (_, second) = printed(&mut s, json!({"pages": "2"}));
+        assert_eq!(mentions(&second, &said), cut && frame.get("spread").is_some(), "{what}, page 2 alone: {second}");
+    }
+}
