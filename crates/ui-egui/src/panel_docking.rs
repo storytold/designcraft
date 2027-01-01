@@ -55,6 +55,8 @@ fn drawn_key() -> egui::Id {
 struct Drawn {
     space: Option<FloatSpace<String>>,
     viewports: Vec<egui::ViewportId>,
+    /// The layer of the open flyout.
+    flyout: Option<egui::LayerId>,
 }
 
 /// The viewports of the floating windows in OS windows of their own in the last pass. Where egui embeds viewports
@@ -385,13 +387,12 @@ pub(crate) fn floats(app: &DesignApp, panel: &str) -> bool {
     layout_of(app).floating.iter().any(|window| window.panels().any(|held| held == panel))
 }
 
-/// Whether the point `at` of the main window is in a floating panel's window drawn inside it: in the rect of one, on a
-/// layer that is neither the docked panels' nor a popup's.
+/// Whether the point `at` of the main window is in a floating panel's window drawn inside it: in the rect of one, where the top
+/// layer is a window's and not the open flyout's. Flyouts and floating panels stand in one order, either in front.
 pub(crate) fn in_floating_window(app: &DesignApp, ctx: &egui::Context, at: egui::Pos2) -> bool {
-    let docked = ctx.layer_id_at(at).is_none_or(|layer| layer.order == egui::Order::Background);
-    !docked
-        && layout_of(app).floating.iter().any(|window| window.rect.contains(at))
-        && !craft_ui::runtime::overlay::open_popups(ctx).iter().any(|(_, _, rect)| rect.contains(at))
+    let Some(top) = ctx.layer_id_at(at).filter(|layer| layer.order == egui::Order::Middle) else { return false };
+    let flyout = ctx.data(|data| data.get_temp::<Drawn>(drawn_key())).and_then(|drawn| drawn.flyout);
+    flyout != Some(top) && layout_of(app).floating.iter().any(|window| window.rect.contains(at))
 }
 
 /// Every dock column, from each dock's window edge inwards.
@@ -862,7 +863,7 @@ impl Transaction {
         release_closed(app, &closed);
         if let Some(panel) = reveal {
             if flyout.is_some() {
-                let frame = app.egui_ctx.as_ref().map_or(0, egui::Context::cumulative_frame_nr);
+                let frame = app.egui_ctx.as_ref().map_or(0, crate::canvas::main_frame);
                 app.panel_focus.command_opened_flyout(frame);
             } else if floats(app, &panel) {
                 app.panel_focus.command_gave_keyboard();
@@ -1326,6 +1327,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // that is edited is no such move, so that pass does without.
     let auto_collapse = app.ui.dock_auto_collapse && !crate::canvas::comes_back(app, &ctx);
     let text_edited = app.session.wants_text();
+    let mut layers = Vec::new();
     // The dock lays out in the interface language's direction (the dock at the end edge: the left in right-to-left
     // languages), with its words in that language.
     let rtl = crate::i18n::is_rtl(&app.ui.language);
@@ -1337,7 +1339,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             env.words = Some(craft_ui::runtime::env::WordsOverride::Replace(words));
         },
         |ui| {
-            let mut content = PanelContent { app: &mut *app };
+            let mut content = PanelContent { app: &mut *app, layers: &mut layers };
             let config = dock_config().flyout_pointer_keeps_focus(text_edited);
             let mut area = DockArea::new(AREA, Bind::given(Arc::clone(&workspace)), &*specs, &mut content, config).flyout(Bind::bound(&mut flyout));
             if auto_collapse {
@@ -1356,12 +1358,13 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     if flyout != offered {
         app.ui.docking_flyout = flyout;
     }
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            drawn_key(),
-            Drawn { space: output.float_space.clone(), viewports: output.windows.iter().map(|(_, viewport)| *viewport).collect() },
-        )
-    });
+    let open = app.ui.docking_flyout.as_ref();
+    let drawn = Drawn {
+        space: output.float_space.clone(),
+        viewports: output.windows.iter().map(|(_, viewport)| *viewport).collect(),
+        flyout: layers.into_iter().find(|(panel, _)| Some(panel) == open).map(|(_, layer)| layer),
+    };
+    ui.ctx().data_mut(|data| data.insert_temp(drawn_key(), drawn));
     for event in output.events {
         // The bound flyout above already took the changes the other events report.
         if event == DockEvent::ToggleAutoCollapse {
@@ -1489,6 +1492,8 @@ fn floating_size(panel: &str) -> egui::Vec2 {
 /// The panels' content.
 struct PanelContent<'a> {
     app: &'a mut DesignApp,
+    /// The layer each panel's body was drawn in.
+    layers: &'a mut Vec<(String, egui::LayerId)>,
 }
 
 impl DockPanels<String> for PanelContent<'_> {
@@ -1500,6 +1505,7 @@ impl DockPanels<String> for PanelContent<'_> {
     /// panel and the Story Editor scroll their own parts.
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         use craft_ui::contract::{Props as _, ShowContainer as _};
+        self.layers.push((panel.clone(), ui.layer_id()));
         let app = &mut *self.app;
         if crate::dock::scrolls_itself(panel) {
             crate::dock::panel_body(app, ui, panel);

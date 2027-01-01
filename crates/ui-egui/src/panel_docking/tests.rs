@@ -2374,6 +2374,17 @@ const MOUSE_USES: &[MouseUse] = &[
         panel: "paragraphStyles",
         does: Use::Pick(open_row_menu, |h| h.get_by_role_and_label(Role::MenuItem, "Apply \"Beta\"").rect().center()),
     },
+    MouseUse {
+        what: "a menu row picked after a screen reader scrolled the list",
+        panel: "paragraphStyles",
+        does: Use::Act(|h| {
+            let row = center(h, Role::TreeItem, "Beta");
+            open_row_menu(h);
+            assist(h, egui::accesskit::Action::ScrollIntoView, Role::TreeItem, "Beta", row);
+            let at = h.get_by_role_and_label(Role::MenuItem, "Apply \"Beta\"").rect().center();
+            click_at(h, at);
+        }),
+    },
     MouseUse { what: "a drop-down whose entry the mouse picks", panel: "color", does: Use::Pick(open_color_modes, other_color_mode) },
     MouseUse {
         what: "a Tab while the button is held on a check box",
@@ -2828,24 +2839,25 @@ fn an_opened_flyout_leaves_the_keyboard_to_the_text() {
     }
 }
 
-/// A floating panel keeps the keyboard that the mouse gave it, by a click or a pick in its menu or drop-down, beside an
-/// open flyout too. The test window draws it inside the main window.
+/// A floating panel keeps the keyboard that the mouse gave it, by a click or a pick in its menu or drop-down, in front of an
+/// open flyout too. A flyout in front of it leaves the keyboard to the text. The test window draws the floating panel inside
+/// the main window.
 #[test]
 fn a_floating_panel_used_with_the_mouse_keeps_the_keyboard() {
-    let uses: [(&str, &str, fn(&mut Harness<'static, Shipping>, Rect)); 3] = [
-        ("paragraphStyles", "a click on a row", |h, window| {
-            let at = in_rect(h, window, Role::TreeItem, "Alpha");
+    let uses: [(&str, &str, fn(&mut Harness<'static, Shipping>, Rect, Rect)); 3] = [
+        ("paragraphStyles", "a click on a row", |h, window, behind| {
+            let at = in_rect(h, window.intersect(behind), Role::TreeItem, "Alpha");
             click_at(h, at);
         }),
-        ("paragraphStyles", "a pick in a row's menu", |h, window| {
-            let at = in_rect(h, window, Role::TreeItem, "Beta");
+        ("paragraphStyles", "a pick in a row's menu", |h, window, behind| {
+            let at = in_rect(h, window.intersect(behind), Role::TreeItem, "Beta");
             click_with(h, PointerButton::Secondary, at);
             shipping_steps(h, 5);
             let at = h.get_by_role_and_label(Role::MenuItem, "Apply \"Beta\"").rect().center();
             click_at(h, at);
         }),
-        ("color", "a pick in a drop-down", |h, window| {
-            let at = in_rect(h, window, Role::ComboBox, "Color Mode");
+        ("color", "a pick in a drop-down", |h, window, behind| {
+            let at = in_rect(h, window.intersect(behind), Role::ComboBox, "Color Mode");
             click_at(h, at);
             shipping_steps(h, 5);
             let at = other_color_mode(h);
@@ -2853,8 +2865,11 @@ fn a_floating_panel_used_with_the_mouse_keeps_the_keyboard() {
         }),
     ];
     for panel in ["paragraphStyles", "color"] {
-        let (mut h, story) = typing_beside_a_flyout("story");
-        h.state_mut().app.run("window.panel.float", json!({"panel": panel, "x": 300, "y": 300, "width": 260, "height": 300})).unwrap();
+        let (mut h, story) = typing_beside_a_flyout("swatches");
+        let behind = flyout_rect(&h).expect("the flyout");
+        // Its tab lies left of the flyout, and the middle of its rows over it. Floating a panel closes the flyout.
+        let at = behind.left_top() - vec2(100.0, 0.0);
+        h.state_mut().app.run("window.panel.float", json!({"panel": panel, "x": at.x, "y": at.y, "width": 260, "height": 300})).unwrap();
         shipping_steps(&mut h, 4);
         let window = floating_windows(&h.state().app)
             .into_iter()
@@ -2867,13 +2882,36 @@ fn a_floating_panel_used_with_the_mouse_keeps_the_keyboard() {
                 click_page(&mut h);
                 select_words(&mut h, story);
                 h.state_mut().app.ui.dock_auto_collapse = auto_collapse;
-                does(&mut h, window);
+                if flyout(&h).is_none() {
+                    toggle_flyout(&mut h, Shows::FlyoutByCommand, "swatches");
+                }
+                let tab = in_rect(&h, window, Role::Tab, crate::dock::panel_label(panel));
+                assert!(!behind.contains(tab), "the tab of {panel} lies beside the flyout");
+                click_at(&mut h, tab);
+                // With Auto-Collapse that press closes the flyout.
+                assert_eq!(flyout_rect(&h), (!auto_collapse).then_some(behind), "the flyout behind {panel}");
+                does(&mut h, window, behind);
                 shipping_steps(&mut h, 12);
                 type_key(&mut h, egui::Key::Tab, None);
                 assert_eq!(story_text(&h, story), "Words", "Auto-Collapse {auto_collapse}: Tab stays in the floating panel after {what}");
             }
         }
+        click_page(&mut h);
+        select_words(&mut h, story);
+        h.state_mut().app.ui.dock_auto_collapse = false;
+        close_flyout(&mut h);
+        toggle_flyout(&mut h, Shows::FlyoutByCommand, "swatches");
+        let at = swatch(&h, "[Black]");
+        assert!(window.contains(at), "the swatch lies over {panel}");
+        click_at(&mut h, at);
+        shipping_steps(&mut h, 12);
+        type_key(&mut h, egui::Key::Tab, None);
+        assert_eq!(story_text(&h, story), "\t", "Tab goes to the text after a click in a flyout in front of {panel}");
     }
+}
+
+fn flyout_rect(h: &Harness<'static, Shipping>) -> Option<Rect> {
+    flyout(h).and_then(|_| craft_ui::runtime::overlay::open_popups(&h.ctx).first().map(|(_, _, rect)| *rect))
 }
 
 /// The middle of the control of `role` named `name` inside `rect`.
@@ -3117,6 +3155,115 @@ fn a_key_right_after_a_command_opens_a_flyout_goes_to_the_text() {
                 let (text, shown) = (story_text(&h, story), flyout(&h).is_some());
                 if !shown || text != "\t" {
                     failed.push(format!("Tab {wait} frames after {what}, Auto-Collapse {auto_collapse}: {text:?}, open {shown}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "keys went the wrong way:\n{}", failed.join("\n"));
+}
+
+/// Keys that wait for the focus to come back to the text run one frame's keys after another's, as they were typed: a shortcut
+/// among them acts on the letters before it. What the mouse does meanwhile comes behind them, and its way holds nothing up.
+#[test]
+fn keys_that_wait_run_in_the_order_they_were_typed() {
+    use egui::Key;
+    let (mut h, story) = typing_beside_a_flyout("paragraphStyles");
+    close_flyout(&mut h);
+    let key = |key, modifiers, text: Option<&str>| {
+        let press = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let typed = text.map(|text| Event::Text(text.to_owned()));
+        let release = Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers };
+        [Some(press), typed, Some(release)].into_iter().flatten().collect::<Vec<_>>()
+    };
+    let page = h.state().app.canvas_rect.expect("the canvas").left_bottom() + vec2(60.0, -60.0);
+    let button = |pressed| vec![Event::PointerButton { pos: page, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
+    let typed = || vec![key(Key::Z, Modifiers::NONE, Some("z")), key(Key::Z, Modifiers::COMMAND, None), key(Key::Y, Modifiers::NONE, Some("y"))];
+    let clicked = || [typed(), vec![button(true), button(false)]].concat();
+    for (what, frames) in [("typing", &typed as &dyn Fn() -> Vec<Vec<Event>>), ("typing, then a click on the page", &clicked)] {
+        for moving in [false, true] {
+            // Once as slow as the focus needs, then in the frames after the pick.
+            let mut run = |slow: usize| {
+                prepare(&mut h, story, "paragraphStyles", (Shows::FlyoutByCommand, false));
+                open_row_menu(&mut h);
+                let at = h.get_by_role_and_label(Role::MenuItem, "Apply \"Beta\"").rect().center();
+                pick_at(&mut h, at);
+                shipping_steps(&mut h, slow);
+                for (nth, mut events) in frames().into_iter().enumerate() {
+                    if moving {
+                        events.insert(0, Event::PointerMoved(page - vec2(0.0, nth as f32)));
+                    }
+                    h.input_mut().events.extend(events);
+                    shipping_steps(&mut h, 1 + slow);
+                }
+                for nth in 0..8 {
+                    if moving {
+                        h.input_mut().events.push(Event::PointerMoved(page + vec2(nth as f32, 0.0)));
+                    }
+                    shipping_steps(&mut h, 1);
+                }
+                // The blinking caret asks for frames too.
+                let causes = h.ctx.repaint_causes();
+                assert!(!causes.iter().any(|cause| cause.file.ends_with("panel_focus.rs")), "{what}: no key waits any more: {causes:?}");
+                (story_text(&h, story), h.state_mut().app.session.wants_text())
+            };
+            let slow = run(8);
+            assert!(slow.0.contains('y') && !slow.0.contains('z'), "{what}: {slow:?}");
+            assert_eq!(run(0), slow, "{what}, the mouse moving {moving}");
+        }
+    }
+}
+
+/// The control that has the focus, unless it is the canvas.
+fn control_in_focus(h: &Harness<'static, Shipping>) -> Option<String> {
+    craft_ui::runtime::focus::focused_rec(&h.ctx).filter(|rec| !rec.stop.host)?;
+    h.query_all_by(|node| node.is_focused()).next().map(|node| format!("{:?} {:?}", node.accesskit_node().role(), node.accesskit_node().label()))
+}
+
+/// F10 and F6 in the frame of a click or a command, or in one of the first after it, move the keyboard where they do later,
+/// and it stays there.
+#[test]
+fn a_key_that_leaves_the_text_works_right_after_a_click_or_a_command() {
+    use egui::Key;
+    let button = |at: Pos2, pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let press = move |h: &mut Harness<'static, Shipping>, at: Pos2| {
+        h.input_mut().events.push(Event::PointerMoved(at));
+        shipping_steps(h, 1);
+        h.input_mut().events.push(button(at, true));
+        shipping_steps(h, 1);
+        h.input_mut().events.push(button(at, false));
+    };
+    let acts: [(&str, &str, &dyn Fn(&mut Harness<'static, Shipping>)); 2] = [
+        ("a click on a row", "paragraphStyles", &|h| press(h, center(h, Role::TreeItem, "Alpha"))),
+        ("a shortcut that opens a flyout", "", &|h| {
+            for pressed in [true, false] {
+                h.input_mut().events.push(Event::Key { key: Key::F11, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+            }
+        }),
+    ];
+    let (mut h, story) = typing_beside_a_flyout("paragraphStyles");
+    let mut failed = Vec::new();
+    for (what, panel, act) in acts {
+        for key in [Key::F10, Key::F6] {
+            // Where the key goes once everything has settled, the first wait.
+            let mut later = None;
+            for wait in [12, 2, 1, 0] {
+                close_flyout(&mut h);
+                click_page(&mut h);
+                select_words(&mut h, story);
+                if !panel.is_empty() {
+                    toggle_flyout(&mut h, Shows::FlyoutByCommand, panel);
+                }
+                shipping_steps(&mut h, 4);
+                act(&mut h);
+                shipping_steps(&mut h, wait);
+                tap(&mut h, key);
+                shipping_steps(&mut h, 12);
+                let there = control_in_focus(&h);
+                let expected = later.get_or_insert_with(|| there.clone()).clone();
+                type_key(&mut h, Key::Tab, None);
+                let text = story_text(&h, story);
+                if there.is_none() || there != expected || text != "Words" {
+                    failed.push(format!("{key:?} {wait} frames after {what}: on {there:?}, later on {expected:?}, then Tab: {text:?}"));
                 }
             }
         }
