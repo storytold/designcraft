@@ -65,8 +65,7 @@ pub fn mark_cjk_quotes(glyphs: &mut [Glyph]) {
     let mut open: [Vec<(usize, usize)>; 2] = Default::default();
     let mut cjk = 0;
     for i in 0..glyphs.len() {
-        // A cluster's first glyph stands for it.
-        if i > 0 && glyphs[i - 1].byte == glyphs[i].byte {
+        if glyphs[i].hidden_text || !starts_cluster(glyphs, i) {
             continue;
         }
         let kind = match glyphs[i].rendered_char {
@@ -95,10 +94,21 @@ pub fn mark_cjk_quotes(glyphs: &mut [Glyph]) {
     }
 }
 
-/// Is glyph `i` an apostrophe inside a word, a ’ between two letters that are not CJK?
+/// Does glyph `i` stand for its cluster, as its first glyph? The glyphs of generated text (a text variable) all have their
+/// marker's byte, and there the glyphs after a cluster's first one have no text.
+fn starts_cluster(glyphs: &[Glyph], i: usize) -> bool {
+    match &glyphs[i].generated_text {
+        Some(text) => !text.is_empty(),
+        None => i == 0 || glyphs[i - 1].byte != glyphs[i].byte,
+    }
+}
+
+/// Is glyph `i` an apostrophe inside a word, a ’ between two letters that are not CJK? Hidden text doesn't count.
 fn is_apostrophe(glyphs: &[Glyph], i: usize) -> bool {
     let letter = |g: Option<&Glyph>| g.is_some_and(|g| g.rendered_char.is_alphabetic() && !crate::breaker::is_cjk(g.rendered_char));
-    glyphs[i].rendered_char == '’' && letter(i.checked_sub(1).and_then(|j| glyphs.get(j))) && letter(glyphs.get(i + 1))
+    glyphs[i].rendered_char == '’'
+        && letter(glyphs[..i].iter().rev().find(|g| !g.hidden_text))
+        && letter(glyphs[i + 1..].iter().find(|g| !g.hidden_text))
 }
 
 /// Sets a CJK font's proportional quotation mark `g` around CJK text ([`mark_cjk_quotes`]) in half an em, with the other half em

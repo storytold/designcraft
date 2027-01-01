@@ -19404,6 +19404,15 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
 /// The advances, in ems, of `text`'s first line (the last left out) in a font that draws ideographs wide and the curly
 /// quotation marks narrow, or as `quote`, with the OpenType `features` on the bytes from `from`.
 fn cjk_quote_advances(text: &str, quote: char, size: f64, features: &str, from: usize, attrs: ParaAttrs) -> Vec<f64> {
+    cjk_quote_advances_in(text, quote, size, attrs, |d, sid| {
+        if !features.is_empty() {
+            d.story_mut(sid).unwrap().format_chars(from..text.len(), |f| f.over.otf_features = Some(vec![features.into()]));
+        }
+    })
+}
+
+/// [`cjk_quote_advances`] in a document that `edit` changes first.
+fn cjk_quote_advances_in(text: &str, quote: char, size: f64, attrs: ParaAttrs, edit: impl FnOnce(&mut Document, StoryId)) -> Vec<f64> {
     let family = format!("DC Test CJK Quotes {}", u32::from(quote));
     let mut glyphs = vec![('国', '\u{2014}'), ('あ', '\u{2014}'), ('A', 'A'), ('B', 'B')];
     glyphs.extend(['“', '”', '‘', '’'].map(|c| (c, if quote == '”' { c } else { quote })));
@@ -19416,9 +19425,7 @@ fn cjk_quote_advances(text: &str, quote: char, size: f64, features: &str, from: 
         f.over.size = Some(size);
         f.over.kerning = Some(designcraft_doc::Kerning::None);
     });
-    if !features.is_empty() {
-        story.format_chars(from..text.len(), |f| f.over.otf_features = Some(vec![features.into()]));
-    }
+    edit(&mut d, sid);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     all_lines(&cs)[0].glyphs.windows(2).map(|g| (g[1].x - g[0].x) / size).collect()
 }
@@ -19478,4 +19485,38 @@ fn a_drop_cap_that_takes_the_opening_quotation_mark_leaves_the_closing_one_its_r
     let (paired, alone) = (advances("“国”国国"), advances("国国”国国"));
     let tail = |v: &[f64]| v[v.len() - 2..].iter().sum::<f64>();
     assert!(tail(&paired) > tail(&alone) + 0.4, "{paired:?} and {alone:?}");
+}
+
+#[test]
+fn quotation_marks_count_the_cjk_text_shown_between_them() {
+    use designcraft_doc::vars::{TextVariable, VarKind, var_char};
+    // The closing mark's advance, before 国国.
+    let closing = |v: Vec<f64>| v[v.len() - 2];
+    let marker = var_char(Document::new(&NewDocument::default()).text_variables.len()).unwrap();
+    for shown in ["A国", "国A"] {
+        let variable = cjk_quote_advances_in(&format!("国“{marker}”国国"), '”', 10.0, ParaAttrs::default(), |d, _| {
+            d.text_variables.push(TextVariable::new("Quoted", VarKind::Custom { text: shown.into() }));
+        });
+        assert!(closing(variable) > 0.7, "a text variable that shows {shown}");
+    }
+    // Hidden text between the marks is not shown: neither its characters nor its marks count.
+    for (text, hidden) in [("国“AB国”国国", "国”"), ("国“国“”国国", "“”")] {
+        let at = text.find(hidden).unwrap();
+        let hide = at..at + hidden.chars().next().unwrap().len_utf8();
+        let advances = cjk_quote_advances_in(text, '”', 10.0, ParaAttrs::default(), |d, sid| {
+            d.conditions.push(designcraft_doc::Condition { name: "Hidden".into(), color: [0, 0, 0], visible: false });
+            d.story_mut(sid).unwrap().format_chars(hide, |f| f.over.conditions = Some(vec!["Hidden".into()]));
+        });
+        assert_eq!(closing(advances) > 0.7, hidden == "“”", "{text}");
+    }
+}
+
+#[test]
+fn quotation_marks_take_a_scaled_full_width_marks_room_in_scaled_text() {
+    let sum = |scale: f64| {
+        let attrs = ParaAttrs { glyph_scale_desired: Some(scale), ..Default::default() };
+        cjk_quote_advances("国“国”国国", '”', 10.0, "", 0, attrs).iter().sum::<f64>()
+    };
+    let (full, scaled) = (sum(1.0), sum(0.8));
+    assert!((scaled - full * 0.8).abs() < 0.01, "{scaled} and {full}");
 }
