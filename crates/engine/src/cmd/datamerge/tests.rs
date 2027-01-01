@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use designcraft_doc::{
-    Content, DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, HyperlinkDest, Selection, SourceStatus, StoryId, TextSel,
+    Content, DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, HyperlinkDest, HyperlinkSource, Selection, SourceStatus, Story,
+    StoryId, TextSel,
 };
 use serde_json::{Value, json};
 
@@ -2542,4 +2543,203 @@ fn merged_images_take_the_placement_colour_policy() {
         .collect();
     assert_eq!(profiles.len(), 1);
     assert!(matches!(profiles[0], Some(ImageProfile::DocumentDefault)), "got {:?}", profiles[0]);
+}
+
+/// Each record's story, in record order, of `template` in one frame merged with `csv`. The fields
+/// are the typed markers of `template`, or with `bound` placeholders at the same places.
+fn merged_records(template: &str, csv: &str, params: Value, bound: bool) -> Vec<Story> {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, csv);
+    let markers = super::fill::find_markers(template);
+    let text =
+        if bound { markers.iter().rev().fold(template.to_string(), |t, (a, b, _)| format!("{}{}", &t[..*a], &t[*b..])) } else { template.into() };
+    let made = text_frame(&mut s, [36.0, 36.0, 400.0, 400.0], &text, None);
+    if bound {
+        for (at, _, field) in &markers {
+            exec(&mut s, "data.placeholder.add", json!({"field": field, "story": made["story"], "at": at}));
+        }
+    }
+    assert_eq!(texts(&s), [template], "the template is set up as asked");
+    exec(&mut s, "data.merge", params);
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    doc.check().unwrap();
+    doc.stories.values().map(|st| (**st).clone()).collect()
+}
+
+fn lines(st: &Story) -> Vec<&str> {
+    st.text.split('\n').collect()
+}
+
+/// The records with an empty field come first and between the others, so a cut in one record that
+/// reached the template's offsets would spoil the next.
+#[test]
+fn a_paragraph_with_only_empty_fields_is_left_out_when_asked() {
+    let template = "<<Name>>\n<<Unit>>\n<<City>>";
+    let csv = "Name,Unit,City\nAda,,London\nAda,Flat 2,London\nAda,\" \n\n\",London\nAda,\"Flat\n\n2\",London\n";
+    for bound in [false, true] {
+        let off = merged_records(template, csv, json!({}), bound);
+        assert_eq!(lines(&off[0]).len(), lines(&off[1]).len(), "off unless asked: the empty line stays");
+
+        let on = merged_records(template, csv, json!({"removeBlankLines": true}), bound);
+        let full = lines(&on[1]);
+        assert_eq!(full, lines(&off[1]), "a record without empty fields merges as before");
+        let without: Vec<&str> = full.iter().enumerate().filter(|(i, _)| *i != 1).map(|(_, l)| *l).collect();
+        assert_eq!(lines(&on[0]), without, "bound {bound}: the record's other lines close up");
+        assert_eq!(lines(&on[2]), without, "bound {bound}: a cell of line breaks and spaces is empty too");
+        assert_eq!(on[3].text, off[3].text, "bound {bound}: a blank line inside a value is the value's own");
+    }
+}
+
+#[test]
+fn a_paragraph_with_anything_beside_its_empty_fields_stays() {
+    let on = json!({"removeBlankLines": true});
+    let labelled = merged_records("<<Name>>\nUnit: <<Unit>>", "Name,Unit\nAda,\nAda,2\n", on.clone(), false);
+    assert_eq!(lines(&labelled[0]).len(), lines(&labelled[1]).len(), "a label keeps its line");
+
+    let pair = merged_records("<<Name>>\n<<Zip>> <<City>>", "Name,Zip,City\nAda,,\nAda,N1,\nAda,,London\n", on.clone(), true);
+    assert_eq!(lines(&pair[0]), ["Ada"], "both fields empty: the line goes");
+    assert!(pair[1].text.contains("N1") && pair[2].text.contains("London"), "one value keeps it");
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name,@Photo\nAda,\nAda,none.png\n");
+    text_frame(&mut s, [36.0, 36.0, 400.0, 400.0], "<<Name>>\n<<Photo>>", None);
+    exec(&mut s, "data.options", on);
+    let mut counts = Vec::new();
+    for record in [1, 2] {
+        exec(&mut s, "data.preview", json!({"record": record}));
+        counts.push(texts(&s)[0].split('\n').count());
+    }
+    assert!(counts[0] < counts[1], "an image that is not found is not an empty field: {counts:?}");
+}
+
+/// Runs of empty fields at the start, in the middle and at the end. Each paragraph has its own
+/// indent and size, so one that took over a dropped neighbour's format would show.
+#[test]
+fn paragraphs_around_left_out_ones_keep_their_own_formats() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "A,B,C\n,,x\na,b,x\n");
+    let made = text_frame(&mut s, [36.0, 36.0, 400.0, 400.0], "<<A>>\n<<B>>\nHead\n\n<<A>>\n<<B>>\nFoot\n<<A>>\n<<B>>", None);
+    let sid = StoryId(made["story"].as_u64().unwrap());
+    s.edit(|d, _| {
+        let st = d.story_mut(sid).unwrap();
+        for (i, r) in st.para_ranges().into_iter().enumerate() {
+            st.format_para(i, |p| p.para.left_indent = Some(i as f64));
+            st.format_chars(r.start..r.end + 1, |c| c.over.size = Some(10.0 + i as f64));
+        }
+        Ok(())
+    })
+    .unwrap();
+    exec(&mut s, "data.merge", json!({"removeBlankLines": true}));
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    doc.check().unwrap();
+    let stories: Vec<_> = doc.stories.values().collect();
+    let (empty, full) = (stories[0], stories[1]);
+    let kept: Vec<usize> = lines(full).iter().enumerate().filter(|(_, l)| !matches!(**l, "a" | "b")).map(|(i, _)| i).collect();
+    assert_eq!(lines(empty), kept.iter().map(|i| lines(full)[*i]).collect::<Vec<_>>(), "the spacer without a field stays");
+    let (now, before) = (empty.para_ranges(), full.para_ranges());
+    for (k, &i) in kept.iter().enumerate() {
+        assert_eq!(empty.paras[k], full.paras[i], "paragraph {k}");
+        assert_eq!(empty.char_format_of(now[k].start), full.char_format_of(before[i].start), "the text, or the spacer's return, of {k}");
+    }
+
+    let gone = merged_records("<<A>>\n<<B>>", "A,B,C\n,,x\n", json!({"removeBlankLines": true}), false);
+    assert_eq!(gone[0].text, "", "a text where every paragraph goes is left empty");
+}
+
+#[test]
+fn hyperlinks_stay_on_their_text_when_paragraphs_are_left_out() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Unit,City,Web\n,London,https://example.com\n");
+    let made = text_frame(&mut s, [36.0, 36.0, 400.0, 400.0], "<<Unit>>\nour site\n<<Unit>>\n<<City>>", None);
+    let over = |s: &Session, what: &str| {
+        let at = texts(s)[0].rfind(what).unwrap();
+        json!({"story": made["story"], "anchor": at, "focus": at + what.len()})
+    };
+    let p = over(&s, "site");
+    exec(&mut s, "text.select", p);
+    exec(&mut s, "hyperlink.create", json!({"url": "https://example.org"}));
+    for what in ["<<Unit>>", "<<City>>"] {
+        let p = over(&s, what);
+        exec(&mut s, "text.select", p);
+        exec(&mut s, "data.placeholder.add", json!({"field": "Web", "role": "hyperlink"}));
+    }
+    exec(&mut s, "data.merge", json!({"removeBlankLines": true}));
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    let linked: Vec<&str> = doc
+        .hyperlinks
+        .iter()
+        .map(|h| match &h.source {
+            HyperlinkSource::Text { story, start, end } => doc.story(*story).unwrap().slice(*start..*end),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(linked, ["site", "London"], "and the link over the left out field went with it");
+}
+
+/// The preview follows the option too; the cell and the note are texts inside the story.
+#[test]
+fn empty_field_paragraphs_go_from_cells_and_notes_and_come_back_after_the_preview() {
+    let mut s = Session::new();
+    let made = table_with_caret_in_cell(&mut s, "Name,City\nAda,\n");
+    exec(&mut s, "data.placeholder.add", json!({"field": "City"}));
+    exec(&mut s, "text.insert", json!({"text": "\n"}));
+    let other = text_frame(&mut s, [36.0, 300.0, 400.0, 400.0], "<<Name>>\n<<City>>\nsee", None);
+    let end = "<<Name>>\n<<City>>\nsee".len();
+    exec(&mut s, "text.select", json!({"story": other["story"], "anchor": end, "focus": end}));
+    exec(&mut s, "endnote.insert", json!({"text": "From\n<<City>>"}));
+    exec(&mut s, "data.options", json!({"removeBlankLines": true}));
+    let body = |s: &Session, made: &Value| {
+        let doc = &s.documents()[s.active_index().unwrap()].doc;
+        doc.story(StoryId(made["story"].as_u64().unwrap())).unwrap().clone()
+    };
+    let (table, story) = (body(&s, &made), body(&s, &other));
+    assert_eq!(cell_texts(&s), ["Who", "<<City>>\nWhere"]);
+
+    exec(&mut s, "data.preview", json!({"record": 1}));
+    assert_eq!(cell_texts(&s), ["Who", "Where"], "the cells stay, without the empty line");
+    let filled = body(&s, &other);
+    assert_eq!(lines(&filled).len() + 1, lines(&story).len());
+    assert_eq!(lines(&filled.endnotes[0].text).len() + 1, lines(&story.endnotes[0].text).len());
+    exec(&mut s, "data.preview.stop", json!({}));
+    assert_eq!((body(&s, &made), body(&s, &other)), (table, story), "the template is as it was");
+}
+
+#[test]
+fn the_empty_paragraph_option_is_saved_with_the_document_and_takes_only_a_boolean() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name,Unit\nAda,\n");
+    text_frame(&mut s, [36.0, 36.0, 400.0, 400.0], "<<Name>>\n<<Unit>>", None);
+    exec(&mut s, "data.options", json!({"removeBlankLines": true}));
+    let e = err(&mut s, "data.options", json!({"removeBlankLines": "false"}));
+    assert!(e.contains("removeBlankLines"), "{e}");
+    let saved = scratch("blank-lines").join("labels.designcraft");
+    exec(&mut s, "file.save", json!({"path": saved}));
+    let mut s = Session::new();
+    exec(&mut s, "file.open", json!({"path": saved}));
+    exec(&mut s, "data.merge", json!({}));
+    assert_eq!(texts(&s), ["Ada"]);
+}
+
+/// A table's paragraph between two left out ones: the deletion before it must not take its table.
+#[test]
+fn a_table_between_left_out_paragraphs_keeps_its_cells() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name,Unit\nAda,\n");
+    let made = text_frame(&mut s, [36.0, 36.0, 400.0, 400.0], "<<Unit>>\nWho\tWhere\n<<Unit>>", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 9, "focus": 18}));
+    exec(&mut s, "table.convertFromText", json!({"columnSeparator": "tab"}));
+    let before = lines(&s.documents()[s.active_index().unwrap()].doc.stories.values().next().unwrap().clone()).len();
+    exec(&mut s, "data.merge", json!({"removeBlankLines": true}));
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    doc.check().unwrap();
+    let st = doc.stories.values().next().unwrap();
+    assert!(lines(st).len() < before, "the empty paragraphs went: {:?}", st.text);
+    assert_eq!(st.tables.len(), 1, "the table stays");
+    assert_eq!(cell_texts(&s), ["Who", "Where"]);
 }

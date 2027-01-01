@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Data Merge Options",
             [],
             None,
-            "{records?, one?, range?, perPage?, arrange?, insets?, columnSpacing?, rowSpacing?, fitting?, center?, linkImages?, limit?}",
+            "{records?, one?, range?, perPage?, arrange?, insets?, columnSpacing?, rowSpacing?, fitting?, center?, linkImages?, removeBlankLines?, limit?}",
             has_doc,
             options_cmd
         ),
@@ -80,7 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Merged Document…",
             [],
             None,
-            "{csv? | rows? | path? | bytes? | base64?, name?, delimiter?, sheet?, records?, one?, range?, perPage?, arrange?, insets?, columnSpacing?, rowSpacing?, fitting?, center?, linkImages?, limit?, spread?: removed (passing it is an error)} → {records, pages, missingImages, oversetStories, warnings}",
+            "{csv? | rows? | path? | bytes? | base64?, name?, delimiter?, sheet?, records?, one?, range?, perPage?, arrange?, insets?, columnSpacing?, rowSpacing?, fitting?, center?, linkImages?, removeBlankLines?, limit?, spread?: removed (passing it is an error)} → {records, pages, missingImages, oversetStories, warnings}",
             has_doc,
             merge_cmd
         ),
@@ -1022,6 +1022,9 @@ fn apply_options(opt: &mut MergeOptions, p: &Value) -> std::result::Result<(), S
     }
     if let Some(v) = p.get("linkImages").and_then(Value::as_bool) {
         opt.link_images = v;
+    }
+    if let Some(v) = p.get("removeBlankLines") {
+        opt.remove_blank_lines = v.as_bool().ok_or_else(|| "removeBlankLines must be true or false".to_string())?;
     }
     if let Some(v) = p.get("limit") {
         if v.is_null() {

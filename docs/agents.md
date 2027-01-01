@@ -125,6 +125,9 @@ at a text insertion point is refused; bind it to a frame with `item` instead. A 
 puts the caret after its marker. An image
 path is absolute or relative to the data file's folder, then the document's; a path that starts with one separator
 (`\Photos\a.jpg`) is tried from the drive's root first. `data.options` sets records, tiling and image fitting;
+`removeBlankLines: true` there (or in one `data.merge`) leaves out each paragraph whose fields are all empty or white
+space for the record and that holds nothing else, in frames, table cells and notes. A paragraph with a label beside the
+field stays, and so does one that is empty in the template; an image field that names a file not found is not empty.
 `data.preview {record}` / `data.preview.stop` show one record without saving it.
 
 `data.merge` now **creates a new document** and leaves the template unchanged (the old `spread` parameter, which
