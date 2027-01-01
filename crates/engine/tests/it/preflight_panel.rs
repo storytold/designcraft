@@ -809,6 +809,74 @@ fn registration_in_a_shadow_or_the_bleed_is_reported() {
     assert_eq!(registration(&mut s, json!({})), 1, "the shadow");
 }
 
+/// An object beside the page prints where its arrowhead, or a shadow or glow of any part of it, reaches the page, and
+/// only the color of what reaches it is reported.
+#[test]
+fn registration_that_reaches_the_page_from_beside_it_is_reported() {
+    use designcraft_doc::{Effects, Item, Level};
+    const MARKS: &str = "[Registration]";
+    /// `it` with `change` made to the effects of its `level`.
+    fn with(it: &mut Item, level: Level, change: impl FnOnce(&mut Effects)) {
+        let mut transparency = it.transparency(level).unwrap();
+        change(&mut transparency.effects);
+        assert!(it.set_transparency(level, transparency));
+    }
+    // The object ends 10 pt from the page; its light is at the left, so a shadow falls toward the page.
+    fn shadow(it: &mut Item, level: Level, swatch: &str, distance: f64) {
+        with(it, level, |e| {
+            let s = &mut e.drop_shadow;
+            (s.on, s.color, s.opacity) = (true, swatch.into(), 1.0);
+            (s.angle, s.global_light, s.distance, s.size) = (180.0, false, distance, 0.0);
+        });
+    }
+    fn glow(it: &mut Item, swatch: &str, size: f64) {
+        with(it, Level::Object, |e| (e.outer_glow.on, e.outer_glow.color, e.outer_glow.size) = (true, swatch.into(), size));
+    }
+    type Case = (&'static str, Option<&'static str>, fn(&mut Item));
+    let cases: &[Case] = &[
+        ("no effect", None, |_| {}),
+        ("shadow of the fill", Some("effect color"), |it| shadow(it, Level::Fill, MARKS, 20.0)),
+        ("shadow of the stroke", Some("effect color"), |it| shadow(it, Level::Stroke, MARKS, 20.0)),
+        ("shadow of the text", Some("effect color"), |it| shadow(it, Level::Text, MARKS, 20.0)),
+        ("glow", Some("effect color"), |it| glow(it, MARKS, 20.0)),
+        ("glow that ends before the page", None, |it| glow(it, MARKS, 2.0)),
+        // The fill of the object stays beside the page, whatever its glow does.
+        ("black glow around marks", None, |it| {
+            it.fill = designcraft_doc::Fill::swatch(MARKS);
+            glow(it, "[Black]", 20.0);
+        }),
+    ];
+    let page = |s: &mut Session| run(s, "file.new", json!({"pages": 1, "width": 612, "height": 792, "bleed": 0}));
+    for (case, part, change) in cases {
+        for grouped in [false, true] {
+            let mut s = Session::new();
+            page(&mut s);
+            let id = run(&mut s, "frame.create", json!({"rect": [-60, 72, -10, 172], "content": "text", "text": "Marks"}))["id"].clone();
+            run(&mut s, "object.fill", json!({"swatch": "[Black]", "ids": [id]}));
+            run(&mut s, "object.stroke", json!({"swatch": "[Black]", "weight": 1, "ids": [id]}));
+            if grouped {
+                let other = run(&mut s, "frame.create", json!({"rect": [-120, 72, -80, 172]}))["id"].clone();
+                run(&mut s, "object.group", json!({"ids": [id, other]}));
+            }
+            let st = s.doc_mut().unwrap();
+            change(std::sync::Arc::make_mut(&mut st.doc).item_mut(designcraft_doc::ItemId(id.as_u64().unwrap())).unwrap());
+            st.bump_revision();
+            let found = of_kind(&run(&mut s, "preflight.run", json!({"profile": "[Print Ready]"})), "registrationUsed");
+            let said: Vec<String> = found.iter().map(|issue| issue["message"].as_str().unwrap().into()).collect();
+            assert_eq!(said.len(), usize::from(part.is_some()), "{case}, grouped {grouped}: {said:?}");
+            assert!(part.is_none_or(|part| said[0].contains(part)), "{case}, grouped {grouped}: {said:?}");
+        }
+    }
+    // A line along the page, 10 pt from it: its stroke ends before the page, its arrowhead doesn't.
+    for (end, reported) in [("none", 0), ("triangleWide", 1)] {
+        let mut s = Session::new();
+        page(&mut s);
+        let id = run(&mut s, "line.create", json!({"a": [-10, 72], "b": [-10, 172]}))["id"].clone();
+        run(&mut s, "object.stroke", json!({"swatch": MARKS, "weight": 8, "end": end, "ids": [id]}));
+        assert_eq!(registration(&mut s, json!({})), reported, "{end}");
+    }
+}
+
 /// Inks entered in fractions that add up to more than the limit are over it, though each rounds down to a whole
 /// percentage: 85.5 + 85.5 + 85.5 + 45.5 = 302%.
 #[test]

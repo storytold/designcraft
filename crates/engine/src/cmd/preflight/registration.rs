@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use designcraft_color::{Swatch, SwatchValue};
 use designcraft_compose::{Cache, ComposedStory, FrameText, PlacedGlyph, RunStyle};
 use designcraft_doc::{CellStroke, Content, Document, Effects, Graphic, Item, ItemId, Level, StrokeType};
+use designcraft_geom::Rect;
 
 use super::{Issue, drawn, rules, scope, white_overprint};
 use crate::preflight_profile::{PreflightProfile, Rule};
@@ -138,10 +139,9 @@ pub(super) fn check(d: &Document, cache: &Cache, profile: &PreflightProfile, out
     }
     let finder = Finder { d, swatches, lines_up_to: profile.number(Rule::Registration, "strokeAllowedUpTo") };
     // The export draws no more of a spread than its pages with their bleed.
-    let there = |it: &Item, place: &drawn::Place| {
-        place.sheet.and_then(|si| d.spreads.get(si)).is_none_or(|sp| scope::reaches_output(d, sp, it, place.parent))
-    };
-    drawn::walk_where(d, cache, &there, &mut |it, place| {
+    let reaches =
+        |place: &drawn::Place, bounds: Rect| place.sheet.and_then(|si| d.spreads.get(si)).is_none_or(|sp| scope::reaches_output(d, sp, bounds));
+    drawn::walk_where(d, cache, &|it, place| reaches(place, scope::painted(it, place.parent)), &mut |it, place| {
         // Under uneven scaling, the thickest lines count.
         let scale = rules::scales(place.parent * it.xf).1;
         let mut parts = finder.item(it, scale);
@@ -157,6 +157,10 @@ pub(super) fn check(d: &Document, cache: &Cache, profile: &PreflightProfile, out
                 Some(frame) => finder.frame(&story, frame, scale, 0, &mut parts),
                 None => {}
             }
+        }
+        // Of an object beside the page, the colors of its shadow or glow are all that prints.
+        if !reaches(place, scope::body(it, place.parent)) {
+            parts.retain(|part| *part == Part::Effect);
         }
         if !parts.is_empty() {
             out.push(issue(&parts, it.id, place.page.filter(|_| !place.on_parent)));
