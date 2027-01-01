@@ -176,9 +176,13 @@ fn path_outline(bytes: &[u8], source: designcraft_doc::SourceKey, key: &Key, nam
         o.fallback = Some(PathFallback::Unreadable("the image's size can't be read".into()));
         return o;
     };
-    // Knots are fractions of the image's size.
+    // Knots are fractions of the image as stored; the size, and the picture, are upright.
     let (sx, sy) = (f64::from(w), f64::from(h));
-    let pt = |(x, y): (f64, f64)| Point::new(x * sx, y * sy);
+    let orientation = designcraft_images::orientation(bytes);
+    let pt = |knot: (f64, f64)| {
+        let (x, y) = upright_fraction(orientation, knot);
+        Point::new(x * sx, y * sy)
+    };
     let mut p = BezPath::new();
     for sub in path.subpaths.iter().filter(|s| s.closed) {
         let Some((first, rest)) = sub.knots.split_first() else { continue };
@@ -211,6 +215,21 @@ fn path_outline(bytes: &[u8], source: designcraft_doc::SourceKey, key: &Key, nam
     o.height = h;
     o.outer = PathData::from_bezpath(&p);
     o
+}
+
+/// Where a point given in fractions of the stored image lies on the upright one, in fractions of
+/// its sides, for an EXIF/TIFF `orientation` (1–8; 5–8 swap the sides).
+fn upright_fraction(orientation: u16, (x, y): (f64, f64)) -> (f64, f64) {
+    match orientation {
+        2 => (1.0 - x, y),
+        3 => (1.0 - x, 1.0 - y),
+        4 => (x, 1.0 - y),
+        5 => (y, x),
+        6 => (1.0 - y, x),
+        7 => (1.0 - y, 1.0 - x),
+        8 => (y, 1.0 - x),
+        _ => (x, y),
+    }
 }
 
 /// [`trace`] of encoded `bytes` standing for the data under `source`. With `size`, the outline
@@ -869,6 +888,60 @@ mod tests {
         assert!(r["warnings"].to_string().contains("Gone"), "{r}");
     }
 
+    /// The headers of a 64 × 32 grey JPEG (no pixels: a contour reads none) stored with the EXIF
+    /// `orientation`, with the saved paths of a PSD made by [`psd_with_paths`].
+    fn jpeg_with_paths(orientation: u16, psd: &[u8]) -> Vec<u8> {
+        let segment = |out: &mut Vec<u8>, marker: u8, body: &[u8]| {
+            out.extend([0xFF, marker]);
+            out.extend((body.len() as u16 + 2).to_be_bytes());
+            out.extend(body);
+        };
+        let mut out = vec![0xFF, 0xD8];
+        // A TIFF header and one directory entry: Orientation.
+        let mut exif = b"Exif\0\0II*\0".to_vec();
+        exif.extend(8u32.to_le_bytes());
+        exif.extend(1u16.to_le_bytes());
+        exif.extend(0x0112u16.to_le_bytes());
+        exif.extend(3u16.to_le_bytes());
+        exif.extend(1u32.to_le_bytes());
+        exif.extend(u32::from(orientation).to_le_bytes());
+        exif.extend(0u32.to_le_bytes());
+        segment(&mut out, 0xE1, &exif);
+        // The PSD's image resources: their length is at 30, they start at 34.
+        let len = u32::from_be_bytes([psd[30], psd[31], psd[32], psd[33]]) as usize;
+        let mut resources = b"Photoshop 3.0\0".to_vec();
+        resources.extend(&psd[34..34 + len]);
+        segment(&mut out, 0xED, &resources);
+        // The frame header: 8 bits, 32 rows of 64 pixels, one component.
+        segment(&mut out, 0xC0, &[8, 0, 32, 0, 64, 1, 1, 0x11, 0]);
+        out.extend([0xFF, 0xD9]);
+        out
+    }
+
+    /// A saved path's knots are fractions of the image as stored: an Image Path contour turns and
+    /// mirrors them with the picture, as the EXIF orientation says.
+    #[test]
+    fn an_image_path_contour_follows_the_exif_orientation() {
+        // The left quarter of the top half of the stored image.
+        let psd = psd_with_paths(&[("Corner", &[[0.0, 0.0, 0.25, 0.5]])], None);
+        let key = Key { asset: AssetId(1), kind: OutlineKind::Path(Default::default()), threshold: 0 };
+        for (orientation, size, expected) in [
+            (1, (64, 32), (0.0, 0.0, 16.0, 16.0)),
+            (2, (64, 32), (48.0, 0.0, 64.0, 16.0)),
+            (3, (64, 32), (48.0, 16.0, 64.0, 32.0)),
+            (4, (64, 32), (0.0, 16.0, 16.0, 32.0)),
+            (5, (32, 64), (0.0, 0.0, 16.0, 16.0)),
+            (6, (32, 64), (16.0, 0.0, 32.0, 16.0)),
+            (7, (32, 64), (16.0, 48.0, 32.0, 64.0)),
+            (8, (32, 64), (0.0, 48.0, 16.0, 64.0)),
+        ] {
+            let o = trace(&AssetData::embedded(jpeg_with_paths(orientation, &psd)), &key).unwrap();
+            assert_eq!((o.width, o.height), size, "orientation {orientation}: {:?}", o.fallback);
+            let b = o.outer.bounds().unwrap();
+            assert_eq!((b.x0, b.y0, b.x1, b.y1), expected, "orientation {orientation}");
+        }
+    }
+
     /// A damaged record after the paths in a PSD's image resources leaves the paths before it
     /// readable.
     #[test]
@@ -967,6 +1040,23 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert!(!Arc::ptr_eq(&before[0], &after[0]), "traced again under the new settings");
         assert_ne!(after[0].colour, u64::MAX);
+    }
+
+    /// Assign Profiles changes the colour context only once the command has run: the Detect
+    /// Edges outline is traced again under the new one, in the same call.
+    #[test]
+    fn assigning_profiles_traces_detect_edges_outlines_again() {
+        use designcraft_color::cms;
+        let _settings = crate::colormgmt::lock_settings();
+        let data = png(|_, _| true);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "detectEdges"})).unwrap();
+        let before = s.doc().unwrap().doc.alpha_outlines[0].clone();
+        let other = if cms::working().rgb == cms::ADOBE_RGB { cms::SRGB } else { cms::ADOBE_RGB };
+        s.execute("color.assignProfiles", &json!({"rgb": other})).unwrap();
+        let after = &s.doc().unwrap().doc.alpha_outlines[0];
+        assert!(!Arc::ptr_eq(&before, after), "traced again under the document's new profile");
+        assert_ne!(after.colour, before.colour);
     }
 
     /// A hole enclosed by the image stays blocked unless Include Inside Edges is on.

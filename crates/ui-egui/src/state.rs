@@ -95,6 +95,69 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Which guides the canvas draws ([`UiState::shown_guides`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShownGuides {
+    /// Ruler guides, margins and columns.
+    pub rulers: bool,
+    pub baseline_grid: bool,
+}
+
+/// The set of controls the Control panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlBarMode {
+    /// The Page tool's page controls.
+    Page,
+    /// The Character or Paragraph Formatting Controls.
+    Text,
+    /// The Table Formatting Controls (cells selected, or chosen in a table).
+    Table,
+    /// The object controls.
+    Object,
+}
+
+impl ControlBarMode {
+    /// The name `ui.inspect` reports.
+    pub fn id(self) -> &'static str {
+        match self {
+            ControlBarMode::Page => "page",
+            ControlBarMode::Text => "text",
+            ControlBarMode::Table => "table",
+            ControlBarMode::Object => "object",
+        }
+    }
+}
+
+/// The colour around the spread in Presentation: B, W and G pick it while presenting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentationBackground {
+    #[default]
+    Black,
+    White,
+    Gray,
+}
+
+impl PresentationBackground {
+    pub const ALL: [Self; 3] = [Self::Black, Self::White, Self::Gray];
+
+    /// The name `view.presentationBackground` takes and returns.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::White => "white",
+            Self::Gray => "gray",
+        }
+    }
+
+    pub fn color(self) -> egui::Color32 {
+        match self {
+            Self::Black => egui::Color32::BLACK,
+            Self::White => egui::Color32::WHITE,
+            Self::Gray => egui::Color32::from_gray(128),
+        }
+    }
+}
+
 /// Where the Control panel docks in the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -272,10 +335,30 @@ pub struct PdfExportSettings {
     #[serde(default)]
     pub flatten_chosen: bool,
     pub spreads: bool,
+    /// Marks and Bleeds › Use Document Bleed Settings; off, the export takes `bleed_top`… as its
+    /// own bleed.
     pub bleed: bool,
+    /// The export's own bleed (top, bottom, inside, outside) with its unit, as the dialog last
+    /// used it; empty for none.
+    pub bleed_top: String,
+    pub bleed_bottom: String,
+    pub bleed_inside: String,
+    pub bleed_outside: String,
+    /// Marks and Bleeds › Include Slug Area.
+    pub slug: bool,
+    /// The export's own slug area with its unit; empty for the document's.
+    pub slug_top: String,
+    pub slug_bottom: String,
+    pub slug_inside: String,
+    pub slug_outside: String,
     pub marks_crop: bool,
     pub marks_bleed: bool,
+    pub marks_registration: bool,
+    pub marks_color_bars: bool,
     pub marks_page_info: bool,
+    /// `default` or `japanese`.
+    pub marks_type: String,
+    /// The weight and the offset with their unit; a bare number is in points.
     pub marks_weight: String,
     pub marks_offset: String,
     /// File › Export PDF › Advanced › Tagged PDF.
@@ -309,11 +392,23 @@ impl Default for PdfExportSettings {
             flatten_chosen: false,
             spreads: false,
             bleed: true,
+            bleed_top: String::new(),
+            bleed_bottom: String::new(),
+            bleed_inside: String::new(),
+            bleed_outside: String::new(),
+            slug: false,
+            slug_top: String::new(),
+            slug_bottom: String::new(),
+            slug_inside: String::new(),
+            slug_outside: String::new(),
             marks_crop: false,
             marks_bleed: false,
+            marks_registration: false,
+            marks_color_bars: false,
             marks_page_info: false,
-            marks_weight: "0.25".into(),
-            marks_offset: "6".into(),
+            marks_type: "default".into(),
+            marks_weight: "0.25 pt".into(),
+            marks_offset: "6 pt".into(),
             tagged: true,
         }
     }
@@ -405,6 +500,18 @@ pub struct UiState {
     /// That view's Go Back / Go Forward history; leaving puts it back with one jump added.
     #[serde(skip)]
     pub(crate) presentation_history: Option<page_history::PageHistory>,
+    /// The text and cell selection before a menu command or a key forwarded from a floating panel
+    /// changed it; the canvas announces the change on its next frame.
+    #[serde(skip)]
+    pub(crate) table_announce_from: Option<crate::canvas::TableSelection>,
+    /// A status line message said aloud on the next frame through the polite live region: one
+    /// that comes away from the keyboard focus, such as a refused or partial paste or a table note
+    /// on the canvas.
+    #[serde(skip)]
+    pub(crate) status_announce: Option<String>,
+    /// Presentation's background, kept for the session only.
+    #[serde(skip)]
+    pub presentation_background: PresentationBackground,
     pub frame_edges: bool,
     pub rulers: bool,
     pub guides: bool,
@@ -436,6 +543,10 @@ pub struct UiState {
     pub hidden_panels: u8,
     /// "Don't show again" in the warning before deleting pages that contain objects.
     pub skip_delete_pages_warning: bool,
+    /// The printer the Print dialog last sent a job to; empty for none yet, or the system's default queue.
+    pub print_printer: String,
+    /// The section of the Print dialog shown last, by its id; empty for the first.
+    pub print_section: String,
     /// The Pages panel's parents part as its divider was last dragged, and the height the two
     /// parts shared then (None: a few rows).
     pub pages_parents_height: Option<[f32; 2]>,
@@ -444,19 +555,73 @@ pub struct UiState {
     /// document it belongs to (a selection never carries over to another document or session).
     #[serde(skip)]
     pub pages_selected_parent: Option<(u64, designcraft_doc::SpreadId)>,
+    /// The document (its uid) whose parents were being edited when it was last active, to notice that they are left.
+    #[serde(skip)]
+    pub pages_parents_edited: Option<u64>,
     /// Pages selected in the Pages panel for one document (session-only; never carries over to
     /// another document or session).
     #[serde(skip)]
     pub pages_selection: Option<PagesSelection>,
+    /// The part of the Pages panel whose menu's Select by Name was picked, until the panel's next pass arms it.
+    #[serde(skip)]
+    pub(crate) pages_select_by_name: Option<panels::pages::NamedList>,
+    /// The rows selected in the list panels (styles, swatches, layers), per document (session-only).
+    #[serde(skip)]
+    pub lists: crate::list_select::ListSelections,
+    /// The Preflight panel's closed categories, selected issue and page range (session-only).
+    #[serde(skip)]
+    pub(crate) preflight_list: crate::panels::preflight::PanelState,
+    /// Which style groups the style panels show open, by kind and group path; a group not here is open (session-only).
+    #[serde(skip)]
+    pub style_groups_open: std::collections::HashMap<(designcraft_doc::StyleKind, String), bool>,
+    /// The style each style panel showed as current on its last pass, by kind and document identity: when the current
+    /// style changes, the groups holding it open (session-only).
+    #[serde(skip)]
+    pub style_current_shown: std::collections::HashMap<(designcraft_doc::StyleKind, (u64, u64)), Option<String>>,
+    /// A change the style dialogs made away from the panel's focus (a load's result, a deleted group), for the next pass
+    /// of the window to announce through the polite live region.
+    #[serde(skip)]
+    pub style_announcement: Option<String>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
     pub special_characters_grid: bool,
+    /// The Paragraph panel menu for the selection: the rows its group's menu lists and their states on the framework's
+    /// board. Read at the start of each frame when the dock asked for the rows in the last frame that drew the window,
+    /// else `None`; when the dock asks for them in a frame that began with `None`, they are read in the pass, and their
+    /// states reach the board the frame after.
+    #[serde(skip)]
+    pub paragraph_menu: Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>,
+    /// The dock asked for the Paragraph panel's menu rows in the last frame that drew the window (cleared as a frame's
+    /// first pass starts).
+    #[serde(skip)]
+    pub paragraph_menu_asked: bool,
+    /// The Trap Presets panel shows the names alone, in lower rows.
+    pub trap_presets_small_rows: bool,
+    /// The trap preset the panel scrolls to in its next pass.
+    #[serde(skip)]
+    pub trap_presets_reveal: Option<String>,
+    /// The Trap Presets panel menu with its states for the framework's board, read as `paragraph_menu` is.
+    #[serde(skip)]
+    pub trap_presets_menu: Option<Vec<Vec<panels::trap_presets::MenuEntry>>>,
+    /// The dock asked for the Trap Presets panel's menu rows in the last frame that drew the window.
+    #[serde(skip)]
+    pub trap_presets_menu_asked: bool,
+    /// The file Load Trap Presets reads once its question about taken names is answered: `trap.presetLoad`'s parameters.
+    #[serde(skip)]
+    pub trap_load: Option<std::sync::Arc<serde_json::Value>>,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
     /// `color_settings`, so a loaded working space stays chosen).
     pub color_profiles: Vec<String>,
+    /// The folder of the last file or folder picked for a relink (Relink…, Relink to Folder…,
+    /// Locate, Relink File Extension): where the pickers start with Default Relink Folder set to
+    /// Most Recent Folder.
+    pub last_relink_folder: Option<String>,
+    /// Links panel › Search for Missing Links in the Chosen Folder: Relink… also relinks the other
+    /// missing graphics found from the chosen file, and Relink to Folder… relinks only missing ones.
+    pub relink_search_folder: bool,
     /// View › Proof Colors and View › Proof Setup.
     pub proof_colors: bool,
     pub proof_setup: designcraft_color::cms::ProofSetup,
@@ -493,6 +658,11 @@ pub struct UiState {
     /// View › Separations Preview: the plate shown and the ink limit; `None` is off.
     #[serde(skip)]
     pub separations: Option<separations::Separations>,
+    /// The percentages the preview's Ink Limit and Rich Black were last used at.
+    #[serde(skip)]
+    pub separations_kept: separations::Kept,
+    /// Separations Preview: a plate shown alone is a black film; off, it shows in its ink's color.
+    pub separations_single_black: bool,
     /// View › Display Performance.
     pub display_quality: designcraft_render::DisplayQuality,
     /// Preferences › Interface › UI scaling (1 = 100%).
@@ -517,6 +687,17 @@ pub struct UiState {
     /// Set by Control Panel Focus: the Control panel moves keyboard focus to its first focusable control on its next pass.
     #[serde(skip)]
     pub control_bar_focus_pending: bool,
+    /// The mode the user chose with the mode strip for one table: ((document uid, epoch), story, table) and true for
+    /// the Table Formatting Controls, false for the text controls. Session state; cleared when the selection leaves
+    /// that table.
+    #[serde(skip)]
+    pub control_bar_table_choice: Option<(((u64, u64), designcraft_doc::StoryId, u64), bool)>,
+    /// The mode the Control panel showed on its last pass, so a change made by the selection is announced once.
+    #[serde(skip)]
+    pub control_bar_last_mode: Option<ControlBarMode>,
+    /// Set by `window.controlBarMode`: the next mode change came from the user's choice and is not announced.
+    #[serde(skip)]
+    pub control_bar_mode_chosen: bool,
     pub tools_double_column: bool,
     /// The front tab of the default layout's Properties · Pages · Layers · Links group. `dock_tab`,
     /// `open_panel`, `floating`, `dock_expanded`, `icon_groups` and `rail` describe a workspace's
@@ -655,6 +836,9 @@ pub struct UiState {
     pub status: String,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
+    /// Table › Create Table's armed table cursor: the next drag on the canvas draws the table's frame.
+    #[serde(skip)]
+    pub table_cursor: Option<crate::canvas::table_cursor::TableCursor>,
     #[serde(skip)]
     pub palette: Option<String>,
     #[serde(skip)]
@@ -672,6 +856,24 @@ pub struct UiState {
     /// Color panel act on it (X toggles).
     #[serde(skip)]
     pub stroke_front: bool,
+    /// The Effects panel's current level, its primary one: what its Blending, Opacity and shadow fields, the fx menu
+    /// and the Effects dialog edit. Session-only: a reopened document starts at Object.
+    #[serde(skip)]
+    pub effects_level: designcraft_doc::Level,
+    /// The Effects panel's selected levels, the current one among them: what Remove Effects clears. Session-only.
+    #[serde(skip)]
+    pub effects_levels: Vec<designcraft_doc::Level>,
+    /// The fixed end of a Shift range in the Effects panel's level list.
+    #[serde(skip)]
+    pub(crate) effects_levels_anchor: Option<designcraft_doc::Level>,
+    /// Whether the selection the current level last followed was a text selection and a content selection, so the
+    /// start of either is told from its continuation (`follow_effects_level`).
+    #[serde(skip)]
+    pub(crate) effects_level_seen: (bool, bool),
+    /// The document (its `identity_epoch`) the Effects level state belongs to: another document, or the same one
+    /// closed and reopened, starts again at Object.
+    #[serde(skip)]
+    pub(crate) effects_level_doc: Option<u64>,
 }
 
 impl Default for UiState {
@@ -684,6 +886,9 @@ impl Default for UiState {
             presentation_view: None,
             presentation_page: None,
             presentation_history: None,
+            table_announce_from: None,
+            status_announce: None,
+            presentation_background: PresentationBackground::Black,
             frame_edges: true,
             rulers: true,
             guides: true,
@@ -711,13 +916,31 @@ impl Default for UiState {
             flattener_preset: String::new(),
             hidden_panels: 0,
             skip_delete_pages_warning: false,
+            print_printer: String::new(),
+            print_section: String::new(),
             pages_parents_height: None,
             pages_selected_parent: None,
+            pages_parents_edited: None,
             pages_selection: None,
+            pages_select_by_name: None,
+            lists: Default::default(),
+            preflight_list: Default::default(),
+            style_groups_open: Default::default(),
+            style_current_shown: Default::default(),
+            style_announcement: None,
             pages_panel: Default::default(),
             special_characters_grid: false,
+            paragraph_menu: None,
+            paragraph_menu_asked: false,
+            trap_presets_small_rows: false,
+            trap_presets_reveal: None,
+            trap_presets_menu: None,
+            trap_presets_menu_asked: false,
+            trap_load: None,
             color_settings: None,
             color_profiles: Vec::new(),
+            last_relink_folder: None,
+            relink_search_folder: true,
             proof_colors: false,
             proof_setup: Default::default(),
             dynamic_spelling: false,
@@ -727,6 +950,8 @@ impl Default for UiState {
             export_batch: None,
             style_preview: false,
             separations: None,
+            separations_kept: Default::default(),
+            separations_single_black: true,
             display_quality: designcraft_render::DisplayQuality::High,
             ui_scale: 1.0,
             rich_black: true,
@@ -737,6 +962,9 @@ impl Default for UiState {
             control_bar_dock: ControlBarDock::Top,
             control_bar_para_mode: false,
             control_bar_focus_pending: false,
+            control_bar_table_choice: None,
+            control_bar_last_mode: None,
+            control_bar_mode_chosen: false,
             tools_double_column: false,
             dock_tab: "properties".into(),
             open_panel: None,
@@ -791,23 +1019,37 @@ impl Default for UiState {
             pending_urls: Vec::new(),
             status: String::new(),
             dialog: None,
+            table_cursor: None,
             palette: None,
             flyout: None,
             tabs_panel: Default::default(),
             last_color: None,
             last_gradient: None,
             stroke_front: false,
+            effects_level: designcraft_doc::Level::Object,
+            effects_levels: vec![designcraft_doc::Level::Object],
+            effects_levels_anchor: None,
+            effects_level_seen: (false, false),
+            effects_level_doc: None,
         }
     }
 }
 
 impl UiState {
+    /// The guides the canvas draws, which are also those Print Visible Guides prints: none outside the Normal screen mode,
+    /// and the baseline grid only along with the others.
+    pub(crate) fn shown_guides(&self) -> ShownGuides {
+        let rulers = self.guides && self.screen_mode == ScreenMode::Normal;
+        ShownGuides { rulers, baseline_grid: rulers && self.baseline_grid }
+    }
+
     /// Copies the live view switches into the snap engine's view.
     pub fn snap_view(&self) -> SnapView {
         SnapView {
             snap_to_guides: self.snap_to_guides,
             snap_to_document_grid: self.snap_to_document_grid,
-            show_guides: self.guides,
+            // Ruler guides are drawn only in the normal view; the preview modes hide them (#4263).
+            show_guides: self.guides && self.screen_mode == ScreenMode::Normal,
             smart_guides: self.smart_guides,
             align_edges: self.align_edges,
             align_centers: self.align_centers,
@@ -816,6 +1058,55 @@ impl UiState {
             zone_px: self.snap_zone,
             guides_locked: self.guides_locked,
         }
+    }
+
+    /// Moves the Effects panel's current level with the selection, whose levels are `available`: to Text when a text
+    /// selection starts (`text`), to Graphic when a content selection starts (`content`), and to Object (or the only
+    /// level there is) when the selection lacks the current one. A change leaves that level the only one selected;
+    /// otherwise the selected levels the selection lacks drop out. True when the level changed, for the panel to say so.
+    /// In another document than last time (`doc`, its `identity_epoch`) the state starts over at Object, unannounced.
+    pub(crate) fn follow_effects_level(&mut self, doc: Option<u64>, text: bool, content: bool, available: &[designcraft_doc::Level]) -> bool {
+        use designcraft_doc::Level;
+        if doc != self.effects_level_doc {
+            self.effects_level_doc = doc;
+            self.select_effects_level(Level::Object);
+            self.effects_level_seen = (false, false);
+        }
+        let before = self.effects_level;
+        let (was_text, was_content) = self.effects_level_seen;
+        self.effects_level_seen = (text, content);
+        if available.is_empty() {
+            return false;
+        }
+        if text && !was_text && available.contains(&Level::Text) {
+            self.effects_level = Level::Text;
+        } else if content && !was_content && available.contains(&Level::Graphic) {
+            self.effects_level = Level::Graphic;
+        }
+        if !available.contains(&self.effects_level) {
+            self.effects_level = if available.contains(&Level::Object) { Level::Object } else { available[0] };
+        }
+        let changed = self.effects_level != before;
+        if changed || !self.effects_levels.contains(&self.effects_level) {
+            self.select_effects_level(self.effects_level);
+        } else {
+            self.effects_levels.retain(|l| available.contains(l));
+        }
+        changed
+    }
+
+    /// Makes `level` the Effects panel's current level and its only selected one.
+    pub(crate) fn select_effects_level(&mut self, level: designcraft_doc::Level) {
+        self.effects_level = level;
+        self.effects_levels = vec![level];
+        self.effects_levels_anchor = Some(level);
+    }
+
+    /// Forgets a text or content selection that has ended, so the next one moves the Effects level again, also while
+    /// neither the Effects panel nor its dialog calls [`Self::follow_effects_level`].
+    pub(crate) fn effects_selection_ended(&mut self, text: bool, content: bool) {
+        self.effects_level_seen.0 &= text;
+        self.effects_level_seen.1 &= content;
     }
 }
 
@@ -836,6 +1127,17 @@ impl Default for View {
     }
 }
 
+/// The page a press on the canvas or a jump made the target in one view: the page Add Page, Paste
+/// and the page box refer to, while [`crate::canvas::current_page`] still holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageTarget {
+    pub page: designcraft_doc::PageId,
+    /// The spread that was in the middle of the view when the page was targeted.
+    pub centre: designcraft_doc::SpreadId,
+    /// Picked in the Pages panel and not on the canvas, so scrolling away doesn't give it up.
+    pub kept: bool,
+}
+
 /// What the canvas texture currently shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
@@ -843,6 +1145,10 @@ pub struct Shown {
     pub doc: (u64, u64, u64, bool),
     /// Parent and document spreads have different canvas placement and content.
     pub editing_parents: bool,
+    /// Pasteboard layout revision: changes when a spread's pasteboard enlarges or shrinks.
+    pub pasteboard_revision: u64,
+    /// The hidden spreads that have no place on the canvas, as a hash: the others move up.
+    pub left_out: u64,
     /// Canvas point at the texture's top-left, zoom, and texture size in screen points.
     pub origin: Point,
     pub zoom: f64,
@@ -928,4 +1234,25 @@ pub struct Perf {
     pub frame_ms: f64,
     pub render_ms: f64,
     pub fps: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UiState;
+    use designcraft_doc::Level;
+
+    /// The Effects level is session state of one open document: the same document keeps the chosen level, and
+    /// another one (or the same file closed and reopened, which gets a new identity) starts at Object.
+    #[test]
+    fn the_effects_level_starts_at_object_in_another_document() {
+        let mut ui = UiState::default();
+        let all = [Level::Object, Level::Stroke, Level::Fill, Level::Text];
+        ui.follow_effects_level(Some(1), false, false, &all);
+        ui.select_effects_level(Level::Fill);
+        assert!(!ui.follow_effects_level(Some(1), false, false, &all));
+        assert_eq!(ui.effects_level, Level::Fill, "the same document keeps the chosen level");
+        assert!(!ui.follow_effects_level(Some(2), false, false, &all), "the reset is not announced as a level change");
+        assert_eq!(ui.effects_level, Level::Object);
+        assert_eq!(ui.effects_levels, vec![Level::Object]);
+    }
 }

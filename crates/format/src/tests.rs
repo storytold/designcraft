@@ -26,6 +26,7 @@ fn place(d: &mut Document, asset: AssetId, crop: f64) -> designcraft_doc::ItemId
     let id = ItemId(d.alloc());
     let mut it = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 50.0, 50.0)));
     it.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (1.0, 1.0),
@@ -36,6 +37,7 @@ fn place(d: &mut Document, asset: AssetId, crop: f64) -> designcraft_doc::ItemId
         crop: [crop; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     id
@@ -126,7 +128,7 @@ fn one_version_4_reader_keeps_both_explicit_all_on_and_graphic_layer_options() {
     let options = GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() };
     let set_options = |d: &mut Document, value: Option<GraphicLayerOptions>| {
         let Some(Content::Graphic(g)) = d.item_mut(layered).map(|it| &mut it.content) else { panic!("placed graphic") };
-        g.layer_options = value;
+        g.layer_options = value.map(Box::new);
     };
     set_options(&mut d, Some(options.clone()));
     d.item_mut(all_on).unwrap().pdf_layer_override = true;
@@ -138,7 +140,7 @@ fn one_version_4_reader_keeps_both_explicit_all_on_and_graphic_layer_options() {
     let reopened = load(&bytes).unwrap();
     let it = reopened.item(all_on).unwrap();
     assert!(it.pdf_layer_override && it.pdf_hidden_layers.is_empty(), "explicit all-on survives");
-    assert_eq!(reopened.item(layered).unwrap().graphic().unwrap().layer_options.as_ref(), Some(&options), "graphic layer options survive");
+    assert_eq!(reopened.item(layered).unwrap().graphic().unwrap().layer_options.as_deref(), Some(&options), "graphic layer options survive");
     assert_eq!(required_version(&reopened), 4);
     // Either feature alone needs version 4; dropping both restores the older requirement.
     set_options(&mut d, None);
@@ -211,7 +213,7 @@ fn one_place_picks_the_oldest_reader_that_keeps_the_document() {
     let id = place(&mut d, aid, 0.0);
     assert_eq!(required_version(&d), 3, "EPS sources alone keep the version 3 reader");
     let Some(Content::Graphic(g)) = d.item_mut(id).map(|it| &mut it.content) else { panic!("placed graphic") };
-    g.layer_options = Some(GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() });
+    g.layer_options = Some(Box::new(GraphicLayerOptions { layers: vec![[("Name".to_string(), "Art".to_string())].into()], ..Default::default() }));
     assert_eq!(required_version(&d), 4, "retained graphic layer options need version 4 even with EPS");
     assert_eq!(required_version(&load(&save(&d).unwrap()).unwrap()), 4);
 }
@@ -665,6 +667,7 @@ fn r7a_nullable_document(local_clear: bool, style_clear: bool) -> Document {
         para: if local_clear { clear_para } else { ParaAttrs::default() },
         chars: if local_clear { clear_chars } else { CharAttrs::default() },
         table: None,
+        caption_of: None,
     };
     // Pin legacy paragraph defaults so both formats isolate nullable overrides.
     for style in &mut d.styles_mut().paragraph {
@@ -1094,4 +1097,82 @@ fn entire_book_toc_survives_duplicate_frame_ids_on_load() {
         assert_eq!(roundtrip.tocs, back.tocs);
         assert_eq!(roundtrip.stories[&toc_story].frames, vec![repaired]);
     }
+}
+
+/// A button saved as one On Release action opens as one On Release or Tap action, and a save
+/// keeps the old field for older readers while the button fits it.
+#[test]
+fn legacy_buttons_open_on_release_or_tap_and_stay_readable_by_older_versions() {
+    use designcraft_doc::geom::shapes;
+    use designcraft_doc::{ActionEntry, Button, ButtonAction, ButtonEvent, EventActions, Item, ItemId, LegacyButtonAction, Shape, Zoom};
+    fn add(d: &mut Document, y: f64) -> ItemId {
+        let id = ItemId(d.alloc());
+        let it = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(72.0, y, 200.0, y + 40.0)));
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        id
+    }
+    let mut d = Document::new(&NewDocument::default());
+    let old = add(&mut d, 72.0);
+    let two = add(&mut d, 150.0);
+    d.item_mut(two).unwrap().button = Some(Button {
+        events: vec![EventActions {
+            event: ButtonEvent::ReleaseOrTap,
+            actions: vec![
+                ActionEntry::new(ButtonAction::GoToNextPage { zoom: Zoom::Inherit }),
+                ActionEntry::new(ButtonAction::GoToUrl { url: "https://example.com".into() }),
+            ],
+        }],
+    });
+    let mut v = serde_json::to_value(&d).unwrap();
+    item_json(&mut v, old.0).unwrap()["button"] = json!({"kind": "goToNextPage"});
+    let back = load(&serde_json::to_vec(&v).unwrap()).unwrap();
+    let migrated = back.item(old).unwrap();
+    assert_eq!(migrated.button, Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToNextPage { zoom: Zoom::Inherit })));
+    assert!(migrated.legacy_button.is_none());
+
+    let saved = save(&back).unwrap();
+    let mut json = String::new();
+    zip::ZipArchive::new(Cursor::new(&saved)).unwrap().by_name("document.json").unwrap().read_to_string(&mut json).unwrap();
+    let mut saved_v: Value = serde_json::from_str(&json).unwrap();
+    let old_field = item_json(&mut saved_v, old.0).unwrap().get("button").cloned().expect("a single action keeps the old field");
+    assert_eq!(serde_json::from_value::<LegacyButtonAction>(old_field).unwrap(), LegacyButtonAction::GoToNextPage);
+    assert!(item_json(&mut saved_v, two.0).unwrap().get("button").is_none(), "two actions don't fit the old field");
+    let again = load(&saved).unwrap();
+    assert_eq!(again.item(old).unwrap().button, migrated.button);
+    assert_eq!(again.item(two).unwrap().button, d.item(two).unwrap().button);
+}
+
+#[test]
+fn fill_text_and_graphic_levels_survive_a_save_and_need_no_newer_reader() {
+    use designcraft_doc::color::BlendMode;
+    use designcraft_doc::{Content, Item};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (text, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "levels", ParaFormat::default()).unwrap();
+    let aid = png_asset(&mut d, &[1, 2, 3, 4]);
+    let pic = place(&mut d, aid, 0.0);
+    let plain = save(&d).unwrap();
+    let plain_doc = load(&plain).unwrap();
+    assert!(plain_doc.item(text).is_some_and(|it| !it.involves_transparency()), "a file without level keys opens with default levels");
+    let item_json = serde_json::to_value(plain_doc.item(text).unwrap()).unwrap();
+    let graphic_json = serde_json::to_value(plain_doc.item(pic).unwrap().graphic().unwrap()).unwrap();
+    assert!(item_json.get("levels").is_none() && graphic_json.get("transparency").is_none(), "default levels write no keys");
+    let before = required_version(&d);
+
+    let it = d.item_mut(text).unwrap();
+    it.levels.fill.opacity = 0.4;
+    it.levels.text.blend = BlendMode::Multiply;
+    let it = d.item_mut(pic).unwrap();
+    it.levels.stroke.opacity = 0.7;
+    if let Content::Graphic(g) = &mut it.content {
+        g.transparency.effects.drop_shadow.on = true;
+    }
+    assert!(Item::involves_transparency(d.item(pic).unwrap()));
+    assert_eq!(required_version(&d), before, "older readers ignore the level keys, so no newer format is required");
+
+    let back = load(&save(&d).unwrap()).unwrap();
+    for id in [text, pic] {
+        assert_eq!(back.item(id).unwrap().levels, d.item(id).unwrap().levels);
+    }
+    assert_eq!(back.item(pic).unwrap().graphic().unwrap().transparency, d.item(pic).unwrap().graphic().unwrap().transparency);
 }

@@ -297,7 +297,10 @@ fn merge_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let overset = overset_count(&merged);
     let records = selected.len();
     let missing_json: Vec<Value> = missing.iter().map(|m| json!({"record": m.record, "field": m.field, "path": m.path})).collect();
+    // Checked as its template is, saved or not.
+    let preflight = s.doc()?.preflight.clone();
     s.add_document(DocState::new(merged, None));
+    s.doc_mut()?.preflight.copy_from(&preflight);
     // The merged document opens on its first spread: left to the fresh default view, the canvas
     // centres wherever that view puts it, which lands past spread 0 on a multi-spread result
     // (#3049).
@@ -332,7 +335,17 @@ fn copy_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
         .filter(|t| t.saturating_add(first_new) <= MAX_MERGED_PAGES)
         .ok_or_else(|| bad("data.merge", format!("the merge would make more than {MAX_MERGED_PAGES} pages")))?;
     let parent = src.page(0).and_then(|p| p.parent);
-    dst.insert_pages(Some(first_new.saturating_sub(1)), total, parent)?;
+    let owners = dst.page_owners();
+    let new = dst.insert_pages_owned(&owners, Some(first_new.saturating_sub(1)), total, parent)?;
+    let first_new = dst.page_positions(&new).first().copied().unwrap_or(first_new);
+    // Pages that don't shuffle: each record has the spreads of the template.
+    let groups: Vec<_> =
+        new.chunks(n).flat_map(|record| src.copy_groups(&record.iter().enumerate().map(|(i, id)| (i, *id)).collect::<Vec<_>>())).collect();
+    dst.group_copies(&owners, &groups);
+    // Every record hides the pages the template hides.
+    let hidden = src.hidden_pages();
+    let copies: Vec<usize> = (0..rest).flat_map(|k| hidden.iter().map(move |i| (first_new + k * n).saturating_add(*i))).collect();
+    dst.hide_pages(&owners, &copies);
     let dst_starts = spread_starts(dst);
     let src_starts = spread_starts(src);
     for (k, &idx) in selected.iter().skip(1).enumerate() {
@@ -391,6 +404,7 @@ fn append_copy(dst: &mut Document, src: &Document, start: usize, dst_starts: &[u
             copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(dst_x - src_x, 0.0), &mut maps)?;
         }
     }
+    retarget_record_buttons(dst, src, &maps);
     Ok(maps)
 }
 
@@ -411,16 +425,23 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
     if plan.one_per_page {
         sink.warnings.push("Only one record fits on the page, so each record has its own page.".into());
     }
+    // Where the pages of the plan are; its first is the template's.
+    let mut pages = vec![0];
     if plan.pages > 1 {
         let parent = src.page(0).and_then(|p| p.parent);
         let template = src.page(0).cloned();
-        dst.insert_pages(Some(0), plan.pages.saturating_sub(1), parent)?;
+        let owners = dst.page_owners();
+        let new = dst.insert_pages_owned(&owners, Some(0), plan.pages.saturating_sub(1), parent)?;
+        pages.extend(dst.page_positions(&new));
+        if src.spreads.first().is_some_and(|sp| sp.hidden) {
+            dst.hide_pages(&owners, pages.get(1..).unwrap_or_default());
+        }
         if let Some(pg) = template {
             let starts = spread_starts(dst);
-            for i in 1..plan.pages {
+            for &i in pages.iter().skip(1) {
                 assign_page(dst, loc_of(dst, &starts, i), &pg);
             }
-            for i in 1..plan.pages {
+            for &i in pages.iter().skip(1) {
                 assign_guides(dst, loc_of(dst, &starts, i), &pg);
             }
         }
@@ -436,16 +457,23 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
             fill_at(dst, table, idx, sources, &maps, sink);
             continue;
         }
-        let Some((dsi, dpi)) = loc_of(dst, &starts, hit.page) else { continue };
+        let Some((dsi, dpi)) = pages.get(hit.page).and_then(|page| loc_of(dst, &starts, *page)) else { continue };
         let dst_x = dst.spreads.get(dsi).and_then(|s| s.pages.get(dpi)).map(|p| p.x).unwrap_or(0.0);
         let mut maps = Maps::default();
         for id in &ids {
             let Some(it) = src.item(*id) else { continue };
             copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(hit.dx + dst_x - src_x, hit.dy), &mut maps)?;
         }
+        retarget_record_buttons(dst, src, &maps);
         fill_at(dst, table, idx, sources, &maps, sink);
     }
     Ok(())
+}
+
+/// Point the button actions of one record's copies at that record's copies of the objects they name; an object the
+/// record didn't copy stays named.
+fn retarget_record_buttons(dst: &mut Document, src: &Document, maps: &Maps) {
+    crate::cmd::object::retarget_buttons_of_copies(dst, src, &maps.items, &maps.stories, &std::collections::HashMap::new());
 }
 
 fn fill_at(doc: &mut Document, table: &Table, idx: usize, sources: &Sources, maps: &Maps, sink: &mut Sink) {
@@ -508,6 +536,8 @@ fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
     p.margins = from.margins;
     p.columns = p.columns_from(from);
     p.local_margins = from.local_margins;
+    p.trap_preset = from.trap_preset.clone();
+    p.color_label.clone_from(&from.color_label);
     p.width = from.width;
     p.height = from.height;
     if size_changed {
@@ -617,7 +647,7 @@ fn add_placeholder(d: &mut Document, sel: &mut Selection, p: &Value, name: &str)
                 ));
             }
             // A position a merged cell covers is the merged cell's: the field goes where it shows.
-            let cell = d.story(t.story).and_then(|st| st.tables.get(&pressed.table)).map_or(pressed, |tab| {
+            let cell = d.story(t.story).and_then(|st| st.find_table(pressed.table)).map_or(pressed, |tab| {
                 let (row, col) = tab.owner(pressed.row, pressed.col);
                 designcraft_doc::CellAddr { row, col, ..pressed }
             });

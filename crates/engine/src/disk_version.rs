@@ -4,6 +4,33 @@
 use crate::{DocState, EngineError, Result};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::time::SystemTime;
+
+/// A version of a file, told apart from others without reading it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    /// `None` when there is no file at `path` that this session may read.
+    pub(crate) fn of(path: &str) -> Option<Self> {
+        crate::io::file_metadata(path).map(|m| Self::from(&m))
+    }
+
+    /// The file at `path` that `bytes` were just written to. `None` when it no longer has their length. Another
+    /// writer between the write and this look can still be missed, as the module says of its own check.
+    pub(crate) fn written(path: &str, bytes: &[u8]) -> Option<Self> {
+        Self::of(path).filter(|stamp| stamp.len == bytes.len() as u64)
+    }
+}
+
+impl From<&crate::io::Metadata> for FileStamp {
+    fn from(m: &crate::io::Metadata) -> Self {
+        FileStamp { len: m.len(), modified: m.modified().ok() }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct DiskVersion {

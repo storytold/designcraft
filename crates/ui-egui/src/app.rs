@@ -13,12 +13,14 @@ use super::{
 pub(crate) mod clipboard;
 mod commands;
 mod control;
+pub(crate) mod control_clipboard;
 pub(crate) mod file_dialogs;
 mod files;
 mod frame;
 mod ime;
 mod input;
 mod keys;
+pub(crate) mod link_open;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod opening;
 mod quit;
@@ -84,7 +86,8 @@ impl DesignApp {
         Self::new_state(session, services)
     }
 
-    fn new_state(session: Session, services: Services) -> Self {
+    fn new_state(mut session: Session, services: Services) -> Self {
+        session.windowed = true;
         // The app owns the monotonic origin for recovery timing and frame pacing; `now_ms` itself
         // is process-global so screenshot deadlines stay comparable across hosts.
         let now = now_ms() / 1000.0;
@@ -114,17 +117,29 @@ impl DesignApp {
             held_answers: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             dialog_wake,
+            #[cfg(not(target_arch = "wasm32"))]
+            last_dialog: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dialog_closed_frame: None,
             session,
             ui: UiState::default(),
             services,
             views: HashMap::new(),
             page_history: HashMap::new(),
+            page_targets: HashMap::new(),
+            hidden_spreads: Default::default(),
             pdf_export_names: HashMap::new(),
             pdf_export_file_keys: HashMap::new(),
+            preset_rows: Default::default(),
+            print_dialog: Default::default(),
             canvas: CanvasCache::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links_worker: crate::links_worker::State::default(),
+            link_open: Default::default(),
+            find_missing: None,
             preflight: crate::preflight_worker::State::default(),
+            layers_view: Default::default(),
+            book_preflight: Default::default(),
             canvas_rect: None,
             screen_pick: Default::default(),
             split: false,
@@ -133,9 +148,12 @@ impl DesignApp {
             pane: 0,
             focus_pane: 0,
             home_over: None,
+            home_took_focus: false,
             other_pane: None,
             power_zoom: None,
             color_applied: false,
+            queued_open_dialogs: Default::default(),
+            asked_paste: None,
             perf: Perf::default(),
             synthetic: vec![],
             control_synthetic: vec![],
@@ -144,7 +162,9 @@ impl DesignApp {
             host_order_frame: None,
             control_input_frame: Default::default(),
             clipboard_guard_installed: false,
+            control_clipboard: Default::default(),
             story_editor: None,
+            story_editor_view: Default::default(),
             spelling_context: None,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -197,6 +217,7 @@ impl DesignApp {
             recovery_writing: false,
             egui_ctx: None,
             in_control: false,
+            copy_from_elsewhere: false,
             #[cfg(not(target_arch = "wasm32"))]
             copying: None,
             #[cfg(target_arch = "wasm32")]
@@ -223,21 +244,39 @@ impl DesignApp {
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
             data_merge_notice: None,
+            clipboard_size_status: None,
         }
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
+        self.clipboard_size_status = None;
+    }
+
+    /// `status`, saying after it how many pages on hidden spreads the export or print `result` left
+    /// out, if any.
+    pub(crate) fn with_hidden_note(&self, status: &str, result: &Value) -> String {
+        let Some(n) = result.get("skippedHidden").and_then(Value::as_u64).filter(|n| *n > 0) else { return status.to_string() };
+        let note = crate::i18n::tr(&self.ui.language, "{n} pages on hidden spreads were left out.").replace("{n}", &n.to_string());
+        if status.is_empty() { note } else { format!("{}. {note}", status.trim_end_matches('.')) }
+    }
+
+    /// [`DesignApp::status`] for a message that comes away from the keyboard focus: the status
+    /// line shows it and the polite live region says it on the next frame.
+    pub fn status_announced(&mut self, s: impl Into<String>) {
+        self.status(s);
+        self.ui.status_announce = Some(self.ui.status.clone());
     }
 
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
     /// error text stays as the engine wrote it.
     pub fn status_error(&mut self, feature: &str, error: impl std::fmt::Display) {
-        self.ui.status = format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature));
+        self.status(format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature)));
     }
 
-    /// First frame only: load the saved colour profiles and make the saved Color Settings active.
-    fn apply_saved_color_settings(&mut self) {
+    /// Once, before the first file opens (desktop startup) or else on the first frame: load the saved colour profiles,
+    /// make the saved Color Settings the working settings, and give the shown document its colour context under them.
+    pub fn apply_saved_color_settings(&mut self) {
         if self.color_applied {
             return;
         }
@@ -257,11 +296,27 @@ impl DesignApp {
                     self.status_error("Color Settings", e);
                 }
             }
-            let _ = designcraft_color::cms::set_active(&known);
+            if let Err(e) = designcraft_color::cms::set_working(&known) {
+                log::warn!("Color Settings: {e}");
+                self.status_error("Color Settings", e);
+            }
+            self.session.sync_color();
         }
         // Documents opened before the settings were applied (from the command line) have Detect
         // Edges outlines traced under the defaults.
         self.session.refresh_outlines();
+    }
+
+    /// The documents' profile notices ("Profile <name> isn't available; using <working name>") in the status line, and
+    /// through the live region: they come from an open or a switch of document, away from where the focus is.
+    fn show_profile_notices(&mut self, ctx: &egui::Context) {
+        let notices = self.session.take_profile_notices();
+        if notices.is_empty() {
+            return;
+        }
+        let text = notices.join("; ");
+        self.status(text.clone());
+        craft_ui_widgets::contract::announce(ctx, text, craft_ui_widgets::contract::Politeness::Polite);
     }
 
     /// Queue and deadline work, run once per app callback.
@@ -296,6 +351,12 @@ impl DesignApp {
             self.input_ticks += 1;
         }
         let ctx = ui.ctx().clone();
+        // The dock asks for the Paragraph panel menu's rows again in this window's passes; a frame with no pass (a
+        // minimized window) keeps what the last one asked.
+        if ctx.current_pass_index() == 0 {
+            self.ui.paragraph_menu_asked = false;
+            self.ui.trap_presets_menu_asked = false;
+        }
         // The Transform pilot's field rects are this frame's only: a frame that draws no pilot field
         // (bespoke units, no selection, Properties hidden) reports none rather than the last ones.
         self.framework_fields.clear();
@@ -318,6 +379,9 @@ impl DesignApp {
         }
         crate::control::object_style_witness::begin(&ctx, self.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == crate::object_style_dialog::ID));
         self.settle_live_preview();
+        let (text, content) =
+            self.session.active().map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content)).unwrap_or_default();
+        self.ui.effects_selection_ended(text, content);
         // Input consumers run once, in the live first UI pass, before layout. Hidden logic ticks
         // must not replay shortcuts or dropped files from stale input.
         screen_picker::tick(self, &ctx);
@@ -328,6 +392,7 @@ impl DesignApp {
             if !screen_picker::busy(self) {
                 menus::shortcuts(self, &ctx);
             }
+            self.show_profile_notices(&ctx);
         }
         let t0 = now_ms();
         let t = theme::Tokens::get(&ctx);
@@ -344,6 +409,14 @@ impl DesignApp {
         // Presentation began first) lapses instead of taking focus later, unasked.
         if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
             self.ui.control_bar_focus_pending = false;
+        }
+        // Settled every frame, drawn or not, so a hidden Control panel doesn't bring back a stale choice.
+        crate::selection_context::settle_table_choice(self);
+        // A hidden Control panel announces nothing on its return, and a choice made meanwhile doesn't silence the
+        // next change.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_last_mode = None;
+            self.ui.control_bar_mode_chosen = false;
         }
         if !presenting {
             chrome::app_bar(self, ui);
@@ -394,22 +467,10 @@ impl DesignApp {
                 (v.outer_rect, frame.max(least_frame()), v.monitor_size)
             });
             let second = second_window_builder(title, self.second_window_place.opening(parent, frame, monitor, edge_room()));
+            let mut close = false;
             ctx.show_viewport_immediate(second_window_viewport(), second, |ui, class| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| {
-                    self.switch_pane(1);
-                    if self.view().is_none() {
-                        self.switch_pane(0);
-                        let v = self.view().copied();
-                        self.switch_pane(1);
-                        if let (Some(mut v), Some(m)) = (v, self.view_mut()) {
-                            v.fitted = false;
-                            *m = v;
-                        }
-                    }
-                    if ui.input(|i| i.pointer.any_pressed()) {
-                        self.focus_pane = 1;
-                    }
-                    canvas::show(self, ui);
+                    self.second_window_area(ui);
                 });
                 // The window's own pass ends here: with nothing else focused in it, its canvas takes the keyboard
                 // (Escape, Tab and the clipboard reach it), as the main window's does at the end of its pass. An
@@ -417,12 +478,11 @@ impl DesignApp {
                 if class != egui::ViewportClass::EmbeddedWindow {
                     canvas::take_key_focus(self, ui.ctx());
                 }
-                if ui.input(|i| i.viewport().close_requested()) {
-                    self.end_second_ime_viewport();
-                    self.second_window = false;
-                    self.focus_pane = 0;
-                }
+                close = ui.input(|i| i.viewport().close_requested());
             });
+            if close {
+                self.close_second_window();
+            }
             self.switch_pane(self.focus_pane);
         } else if self.second_window {
             // The child viewport does not run this pass (Presentation, or no document for its
@@ -434,6 +494,7 @@ impl DesignApp {
         }
         story_editor::show(self, &ctx);
         dialogs::show_in(self, &ctx, ui.is_enabled());
+        canvas::hidden::show_alert(self, &ctx);
         screen_picker::show(self, ui);
         about::show(self, &ctx);
         updates_ui::show(self, ui);

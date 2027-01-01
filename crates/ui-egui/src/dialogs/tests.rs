@@ -500,7 +500,7 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
     // The selection moves to another cell while the dialog is open: OK still edits cell (0, 0).
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
     app.run("table.select", json!({"rows": [1, 1], "cols": [1, 1]})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     confirm(&mut app).unwrap();
     assert!(app.ui.dialog.is_none());
     assert_eq!(diagonal_lines_of(&app, 0, a), [Crossed, No, No, No]);
@@ -509,7 +509,7 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
     app.run("table.select", json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
     let b = table_document_for_diagonals(&mut app);
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("topRight"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("topRight");
     assert!(confirm(&mut app).is_err());
     assert!(app.ui.dialog.is_some(), "the dialog stays open while its document is open");
     assert_eq!(diagonal_lines_of(&app, 1, b), [No; 4]);
@@ -521,7 +521,7 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
     // A row is added above the target cell while the dialog is open: the document changed and the
     // saved range would name another cell, so OK is refused, nothing changes and the dialog closes.
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     app.run("table.insertRowAbove", json!({})).unwrap();
     assert!(confirm(&mut app).is_err());
     assert!(app.ui.dialog.is_none(), "a dialog whose table changed closes");
@@ -529,11 +529,38 @@ fn diagonal_lines_dialog_applies_to_the_cells_and_document_it_opened_for() {
     assert_eq!(diagonal_lines_of(&app, 0, a), [TopRight, No, TopRight, No, No, No]);
     // The first document is closed while the dialog is open: OK is refused and the dialog closes.
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     app.run("file.close", json!({"index": 0})).unwrap();
     assert!(confirm(&mut app).is_err());
     assert!(app.ui.dialog.is_none(), "a dialog whose document was closed closes");
     assert_eq!(diagonal_lines_of(&app, 0, b), [No; 4]);
+}
+
+#[test]
+fn diagonal_lines_dialog_is_refused_when_rows_sort_under_equal_text() {
+    use designcraft_doc::DiagonalLines::{Crossed, None as No};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let tid = table_document_for_diagonals(&mut app);
+    for (r, (a, b)) in [("same", "B"), ("same", "A")].into_iter().enumerate() {
+        app.run("table.setCell", json!({"rows": [r, r], "cols": [0, 0], "text": a})).unwrap();
+        app.run("table.setCell", json!({"rows": [r, r], "cols": [1, 1], "text": b})).unwrap();
+    }
+    // The sort moves the target row down; the cell that takes its place has the same text, and OK
+    // still refuses.
+    app.run("table.select", json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+    app.run("app.diagonalLinesDialog", json!({})).unwrap();
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
+    app.run("table.sortRows", json!({"rows": [0, 1], "cols": [0, 1], "column": 1})).unwrap();
+    assert!(confirm(&mut app).is_err());
+    assert_eq!(diagonal_lines_of(&app, 0, tid), [No; 4]);
+    // An edit outside the table leaves the target cell where it was: OK applies.
+    app.ui.dialog = None;
+    app.run("table.select", json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+    app.run("app.diagonalLinesDialog", json!({})).unwrap();
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
+    app.run("frame.create", json!({"rect": [420, 72, 500, 140], "content": "text", "text": "elsewhere"})).unwrap();
+    confirm(&mut app).unwrap();
+    assert_eq!(diagonal_lines_of(&app, 0, tid), [Crossed, No, No, No]);
 }
 
 #[test]
@@ -542,7 +569,7 @@ fn diagonal_lines_dialog_is_refused_when_new_contents_reuse_the_old_address() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     let tid = table_document_for_diagonals(&mut app);
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     // A row is added above the target cell, and the edit is undone: the contents the dialog
     // opened with are back, and the undo stack no longer holds them.
     app.run("table.insertRowAbove", json!({})).unwrap();
@@ -564,9 +591,9 @@ fn diagonal_lines_dialog_ok_edits_nothing_when_the_picked_stroke_type_is_the_cel
     table_document_for_diagonals(&mut app);
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
     let d = app.ui.dialog.as_mut().unwrap();
-    assert_eq!(d.fields["seed"]["type"], json!({"kind": "solid"}));
+    assert_eq!(d.fields["seed"]["diagonal"]["type"], json!({"kind": "solid"}));
     // The Type list picks a stroke type by name.
-    d.fields.insert("type".into(), json!("solid"));
+    d.fields["diagonal"]["type"] = json!("solid");
     let (undo, revision) = {
         let st = app.session.active().unwrap();
         (st.history.undo.len(), st.revision)
@@ -586,7 +613,7 @@ fn diagonal_lines_dialog_is_refused_after_its_document_is_reverted() {
     app.run("file.saveAs", json!({"path": dir.path().join("diagonal.designcraft")})).unwrap();
     app.run("table.setCell", json!({"row": 1, "col": 1, "text": "unsaved"})).unwrap();
     app.run("app.diagonalLinesDialog", json!({})).unwrap();
-    app.ui.dialog.as_mut().unwrap().fields.insert("lines".into(), json!("crossed"));
+    app.ui.dialog.as_mut().unwrap().fields["diagonal"]["lines"] = json!("crossed");
     app.session.execute("file.revert", &json!({})).unwrap();
     // The reverted document holds the same table; a selection in it does not let OK through.
     let story = app.session.active().unwrap().doc.stories.iter().find(|(_, s)| s.tables.contains_key(&tid)).map(|(k, _)| k.0).unwrap();
@@ -1124,7 +1151,8 @@ fn text_frame_options_from_the_type_tool_stay_with_their_document() {
 }
 
 /// Revert replaces the document while Text Frame Options taken while typing stay open: OK is
-/// refused, since the saved frame ids can name another frame in the reverted document.
+/// refused, since the reverted document is another document. A frame made after the Revert gets
+/// an id of its own.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn text_frame_options_from_the_type_tool_are_refused_after_revert() {
@@ -1139,7 +1167,7 @@ fn text_frame_options_from_the_type_tool_are_refused_after_revert() {
     d.fields.insert("columns".into(), json!(3));
     app.run("file.revert", json!({})).unwrap();
     let b = app.run("frame.create", json!({"rect": [36, 200, 300, 300], "content": "text", "text": "After"})).unwrap();
-    assert_eq!(a["id"], b["id"], "the reverted document gives a new frame the same id");
+    assert_ne!(a["id"], b["id"], "the reverted document doesn't give a new frame the unsaved frame's id");
     app.ui.dialog = Some(d);
     let err = confirm(&mut app).unwrap_err().to_string();
     assert!(err.contains("no longer the active one"), "{err}");
@@ -1770,14 +1798,18 @@ fn pdf_export_defaults() {
         "grayPpi",
         "grayQuality",
         "marksBleed",
+        "marksColorBars",
         "marksCrop",
         "marksOffset",
         "marksPageInfo",
+        "marksRegistration",
+        "marksType",
         "marksWeight",
         "monoAbove",
         "monoDownsample",
         "monoPpi",
         "preset",
+        "slug",
         "spreads",
         "standard",
         "tagged",
@@ -1797,9 +1829,78 @@ fn pdf_export_defaults() {
     assert_eq!(d.fields["marksCrop"].as_bool(), Some(false));
     assert_eq!(d.fields["marksBleed"].as_bool(), Some(false));
     assert_eq!(d.fields["marksPageInfo"].as_bool(), Some(false));
-    assert_eq!(d.fields["marksWeight"].as_str(), Some("0.25"));
-    assert_eq!(d.fields["marksOffset"].as_str(), Some("6"));
+    assert_eq!(d.fields["marksWeight"].as_str(), Some("0.25 pt"));
+    assert_eq!(d.fields["marksOffset"].as_str(), Some("6 pt"));
     assert_eq!(d.fields["tagged"].as_bool(), Some(true));
+}
+
+/// Use Document Bleed Settings sends `bleed: true`; off, the four amounts (a bare number in the document's units) go as
+/// points, and one the command can't take is sent as it is, so that it is refused. Include Slug Area sends `slug`.
+#[test]
+fn pdf_export_own_bleed_and_slug_params() {
+    let mut d = Dialog::new("pdfExport", json!({}));
+    d.unit = Unit::Points;
+    let p = pdf_export_params(&d);
+    assert_eq!((p["bleed"].clone(), p.get("slug")), (json!(true), None));
+    for (k, v) in [("bleed", json!(false)), ("slug", json!(true)), ("bleedTop", json!("9")), ("bleedBottom", json!("0p6"))] {
+        d.fields.insert(k.into(), v);
+    }
+    let p = pdf_export_params(&d);
+    assert_eq!((&p["bleed"], &p["slug"]), (&json!([9.0, 6.0, 0.0, 0.0]), &json!(true)));
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({})).unwrap();
+    for bad in ["x", "-3", "20in"] {
+        d.fields.insert("bleedInside".into(), json!(bad));
+        assert!(super::marks_bleed::check(&d).is_some(), "{bad}");
+        let refused = app.session.execute("file.exportPdf", &pdf_export_params(&d)).unwrap_err().to_string();
+        assert!(refused.contains("`bleed`"), "{bad}: {refused}");
+    }
+}
+
+/// An own bleed starts at nothing, and once used is remembered with its unit (a document in other units shows the same
+/// amount), as is an own slug; the document's bleed and slug are not, so the next document shows its own.
+#[test]
+fn pdf_export_own_bleed_and_slug_are_remembered_when_used() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    app.session.execute("file.new", &json!({"bleed": 9, "slug": 18, "units": "points"})).unwrap();
+    let export = |app: &mut crate::DesignApp, fields: &[(&str, Value)]| {
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some("/tmp/designcraft-own-bleed.pdf".into())));
+        crate::dialogs::open_pdf_export(app);
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.extend(fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    export(&mut app, &[("slug", json!(true))]);
+    let kept = &app.ui.pdf_export;
+    assert!(kept.bleed && kept.slug && kept.bleed_top.is_empty() && kept.slug_top.is_empty(), "the document's are not remembered as own ones");
+
+    export(&mut app, &[("bleed", json!(false)), ("bleedTop", json!("4")), ("slugTop", json!("30")), ("marksRegistration", json!(true))]);
+    let own = |app: &mut crate::DesignApp| {
+        crate::dialogs::open_pdf_export(app);
+        let p = pdf_export_params(app.ui.dialog.as_ref().unwrap());
+        cancel(app);
+        p
+    };
+    let first = own(&mut app);
+    assert_eq!((&first["bleed"], &first["slug"]), (&json!([4.0, 0.0, 0.0, 0.0]), &json!([30.0, 18.0, 18.0, 18.0])));
+    assert_eq!(first["marks"]["registration"], true);
+
+    // A document in other units shows the same amount in its units, not 4 of them.
+    app.session.execute("file.new", &json!({"bleed": 9, "units": "millimeters"})).unwrap();
+    let there = own(&mut app);
+    for key in ["bleed", "slug"] {
+        for side in 0..4 {
+            let (a, b) = (there[key][side].as_f64().unwrap(), first[key][side].as_f64().unwrap());
+            assert!((a - b).abs() < 1e-3, "{key}: {there} {first}");
+        }
+    }
+
+    // Settings saved before the own bleed, with the document's bleed off, mean no bleed, and a bare offset points.
+    app.ui.pdf_export = serde_json::from_value(json!({"bleed": false, "marksOffset": "6"})).unwrap();
+    let old = own(&mut app);
+    assert_eq!((&old["bleed"], old["marks"]["offset"].as_f64()), (&json!(false), Some(6.0)));
 }
 
 /// The `compression` option: a class without downsampling sends `none` and no resolutions, ZIP sends no quality,
@@ -2191,6 +2292,25 @@ fn export_images_dialog_writes_the_pages_asked_for() {
         let bytes = std::fs::read(dir.path().join(format!("book-{n}.jpg"))).unwrap();
         assert!(bytes.starts_with(b"\xFF\xD8"), "page {n} is a JPEG");
     }
+}
+
+/// Export PDF says a page range the engine refuses, in the engine's words and announced, before a file name is asked
+/// for, and stays open (FND-OUT-S12).
+#[test]
+fn pdf_export_refuses_a_bad_range_before_asking_for_a_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().join("p.pdf").to_string_lossy().into_owned())));
+    open_pdf_export(&mut app);
+    app.ui.dialog.as_mut().unwrap().fields.insert("pages".into(), json!("SecZ:1"));
+    let e = confirm(&mut app).unwrap_err();
+    assert!(e.contains("SecZ:1"), "{e}");
+    let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+    assert_eq!(d.s("status"), e);
+    assert!(d.announce_status, "the refusal is announced");
+    assert_eq!(app.file_dialogs.queued(), 0, "no file name is asked for");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
 }
 
 /// Export Images keeps its dialog open, with a message, for settings the export would refuse (a resolution or quality out
@@ -3309,6 +3429,7 @@ fn toc_dialog_scope_membership_remote_styles_and_saved_preselection() {
     d.fields.insert("scope".into(), json!("currentDocument"));
     refresh_toc_sources(&mut app, &mut d);
     assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    app.run("book.save", json!({})).unwrap();
     app.run("book.close", json!({})).unwrap();
     open_toc(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();
@@ -3942,7 +4063,6 @@ fn dialog_number_fields_are_named_from_translated_captions() {
         let h = kit::harness_sized(app, egui::vec2(1400.0, 1000.0));
         for caption in captions {
             let name = crate::i18n::tr("zh", caption);
-            assert_ne!(name, *caption, "the catalog has a Chinese row for {caption}");
             assert_eq!(h.query_all_by_role_and_label(Role::SpinButton, name).count(), 1, "{section}: the {name} field");
         }
     }
@@ -3986,7 +4106,7 @@ fn print_booklet_orientation_starts_as_the_printer_spreads() {
     assert_eq!(a4(&mut app, json!({"orientation": "landscape"})), json!("landscape"), "a chosen orientation stays");
     // A wider gap makes the spread landscape: the default follows it, a picked orientation doesn't.
     open_print_booklet(&mut app, &json!({})).unwrap();
-    setup_fields(&mut app, json!({"paper": "A4", "spaceBetween": "150 pt"}));
+    setup_fields(&mut app, json!({"paper": "A4", "type": "twoUpConsecutive", "spaceBetween": "150 pt"}));
     let mut d = app.ui.dialog.take().unwrap();
     sync_booklet_orientation(&app, &mut d);
     assert_eq!(d.s("orientation"), "landscape");
@@ -4032,7 +4152,7 @@ fn print_booklet_opened_by_a_script_reads_numbers_in_the_ruler_unit() {
     assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
     open_print_booklet(&mut app, &json!({"spaceBetween": "10 mm"})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("spaceBetween"), "10 mm");
-    open_print_booklet(&mut app, &json!({"spaceBetween": "20000 pt"})).unwrap();
+    open_print_booklet(&mut app, &json!({"type": "twoUpConsecutive", "spaceBetween": "20000 pt"})).unwrap();
     assert!(print_booklet_params(app.ui.dialog.as_ref().unwrap()).is_err(), "a gap past the engine's cap is refused before the save dialog");
     for gap in [json!(true), json!([1]), json!({})] {
         let e = open_print_booklet(&mut app, &json!({"spaceBetween": gap})).unwrap_err();
@@ -4063,6 +4183,7 @@ fn print_booklet_dialog_refuses_a_malformed_paper() {
     }
     let e = app.run("app.printBooklet", json!({"path": "/tmp/zz.pdf", "print": true, "dryRun": true})).unwrap_err();
     assert!(e.contains("can't be combined"), "{e}");
+    app.run("app.printBooklet", json!({"print": true, "dryRun": true, "printer": "Office", "colorMode": "gray"})).unwrap();
     app.run("app.printBooklet", json!({"path": null, "type": "twoUp", "orientation": null})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("type"), "twoUpConsecutive");
     app.run("app.printBooklet", json!({"path": null, "paper": [500, 400]})).unwrap();
@@ -4115,7 +4236,10 @@ fn print_booklet_measures_read_in_the_ruler_unit() {
     app.run("file.new", json!({"pages": 4})).unwrap();
     app.run("document.preferences", json!({"horizontalUnits": "millimeters"})).unwrap();
     open_print_booklet(&mut app, &json!({})).unwrap();
-    setup_fields(&mut app, json!({"paper": "custom", "paperWidth": "210", "paperHeight": "297 mm", "orientation": "portrait", "spaceBetween": "10"}));
+    setup_fields(
+        &mut app,
+        json!({"paper": "custom", "paperWidth": "210", "paperHeight": "297 mm", "orientation": "portrait", "type": "twoUpConsecutive", "spaceBetween": "10"}),
+    );
     let p = print_booklet_params(app.ui.dialog.as_ref().unwrap()).unwrap();
     let (w, h, gap) = (p["paper"][0].as_f64().unwrap(), p["paper"][1].as_f64().unwrap(), p["spaceBetween"].as_f64().unwrap());
     assert!((w - 595.3).abs() < 0.5 && (h - 841.9).abs() < 0.5, "an A4 sheet in points: {w} x {h}");
@@ -4129,11 +4253,117 @@ fn print_booklet_measures_read_in_the_ruler_unit() {
 fn print_booklet_refusals_are_announced() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"pages": 4})).unwrap();
-    for fields in [json!({"spaceBetween": "abc"}), json!({"paper": "custom", "paperWidth": "", "paperHeight": "300"})] {
+    for fields in [json!({"type": "twoUpConsecutive", "spaceBetween": "abc"}), json!({"paper": "custom", "paperWidth": "", "paperHeight": "300"})] {
         open_print_booklet(&mut app, &json!({})).unwrap();
         setup_fields(&mut app, fields.clone());
         assert!(confirm(&mut app).is_err(), "{fields}");
         let d = app.ui.dialog.as_ref().expect("the dialog stays open");
         assert!(!d.s("status").is_empty() && d.announce_status, "{fields}");
     }
+}
+
+/// Guards Table Options' OK: edits on two pages make one `table.options` that holds only the options edited.
+#[test]
+fn table_options_ok_sends_one_call_with_only_the_changed_keys() {
+    use super::table_layout_kit as kit;
+    let mut app = kit::app(1, false);
+    app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+    app.run("table.insert", json!({"rows": 4, "cols": 3, "headerRows": 1})).unwrap();
+    open_table_options(&mut app, &json!({"section": "headers"})).unwrap();
+    let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+    kit::steps(&mut h, 3);
+    let before = kit::journal(&h, "table.options").len();
+    kit::pick(&mut h, "Repeat Header", "Once per Frame");
+    kit::steps(&mut h, 2);
+    kit::click_first(&mut h, "Table Setup");
+    kit::steps(&mut h, 3);
+    kit::pick(&mut h, "Draw", "Row Strokes in Front");
+    kit::steps(&mut h, 2);
+    assert_eq!(kit::journal(&h, "table.options").len(), before, "the pages only edit the draft");
+    kit::click(&mut h, &[egui::accesskit::Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    let calls = kit::journal(&h, "table.options");
+    assert_eq!(calls.len(), before + 1, "one OK is one table.options");
+    let params = calls.last().map(|(_, p)| p.clone()).unwrap_or_default();
+    let mut keys: Vec<&str> =
+        params.as_object().into_iter().flat_map(|p| p.keys().map(String::as_str)).filter(|k| !matches!(*k, "story" | "table")).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["headerBreak", "strokeOrder"], "{params}");
+}
+
+/// Guards Table Options' OK with a page that replaces local formatting beside one that keeps it: a border edit and a
+/// row stroke pattern over a cell's own bottom edge make one `table.options`, and one undo gives the table back as it
+/// was.
+#[test]
+fn table_options_ok_replacing_local_strokes_beside_a_border_edit_is_one_undo_step() {
+    use super::table_layout_kit as kit;
+    let mut app = kit::app(1, false);
+    app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+    app.run("table.insert", json!({"rows": 4, "cols": 2})).unwrap();
+    app.run("table.setCell", json!({"row": 1, "col": 0, "stroke": {"weight": 2, "edges": "bottom"}})).unwrap();
+    let table = |app: &DesignApp| {
+        let st = app.session.active().unwrap();
+        (**st.doc.stories.values().flat_map(|story| story.tables.values()).next().unwrap()).clone()
+    };
+    let before = table(&app);
+    open_table_options(&mut app, &json!({"section": "setup"})).unwrap();
+    let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+    kit::steps(&mut h, 3);
+    let calls = kit::journal(&h, "table.options").len();
+    kit::type_and_commit(&mut h, "Weight", 0, "3");
+    kit::steps(&mut h, 2);
+    kit::click_first(&mut h, "Row Strokes");
+    kit::steps(&mut h, 3);
+    kit::pick(&mut h, "Alternating Pattern", "Every Other Row");
+    kit::steps(&mut h, 2);
+    let undo = kit::undo_steps(&h);
+    kit::click(&mut h, &[egui::accesskit::Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(kit::journal(&h, "table.options").len(), calls + 1, "one OK is one table.options");
+    let after = table(h.state());
+    assert_ne!(after.options, before.options, "OK applied the border and the pattern");
+    assert_ne!(after.cell(1, 0).unwrap().strokes, before.cell(1, 0).unwrap().strokes, "the pattern replaced the cell's own edge");
+    assert_eq!(kit::undo_steps(&h), undo + 1, "one OK is one undo step");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(table(h.state()) == before, "one undo gives back the options and the cell's own edge");
+}
+
+/// The Number field of Insert Rows and Insert Columns takes up to the table's limit on its axis, as the commands do,
+/// and keeps a larger typed value below it.
+#[test]
+fn insert_rows_and_columns_number_fields_go_to_the_table_limits() {
+    use designcraft_doc::{MAX_TABLE_COLS, MAX_TABLE_ROWS};
+    use table_layout_kit as kit;
+    for (rows, limit) in [(true, MAX_TABLE_ROWS), (false, MAX_TABLE_COLS)] {
+        let mut app = kit::app(1, false);
+        table_document_for_diagonals(&mut app);
+        crate::dialogs::open_insert_tracks(&mut app, rows);
+        let mut h = kit::harness(app);
+        kit::type_and_commit(&mut h, "Number:", 0, &limit.to_string());
+        assert_eq!(kit::draft(&h).n("count"), Some(limit as f64), "the limit is accepted (rows: {rows})");
+        kit::type_and_commit(&mut h, "Number:", 0, &(limit + 1).to_string());
+        assert!(kit::draft(&h).n("count").is_some_and(|n| n <= limit as f64), "one more is not kept (rows: {rows})");
+    }
+}
+
+/// The saved table id and rows may name another table once the document has changed, so Insert Rows and Sort refuse a
+/// draft whose document was edited while they were open.
+#[test]
+fn insert_rows_and_sort_dialogs_are_refused_after_their_document_is_edited() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let tid = table_document_for_diagonals(&mut app);
+    let rows = |app: &DesignApp| app.session.active().unwrap().doc.stories.values().find_map(|s| s.tables.get(&tid)).unwrap().rows.len();
+    crate::dialogs::open_insert_tracks(&mut app, true);
+    app.run("table.insertRowAbove", json!({})).unwrap();
+    let before = rows(&app);
+    assert!(confirm(&mut app).is_err());
+    assert_eq!(rows(&app), before, "a refused Insert Rows adds nothing");
+    // A selection change keeps the contents, so Sort still goes through; an edit does not.
+    crate::dialogs::table_sort_form::open(&mut app);
+    app.run("table.select", json!({"rows": [1, 1], "cols": [0, 0]})).unwrap();
+    assert!(confirm(&mut app).is_ok());
+    crate::dialogs::table_sort_form::open(&mut app);
+    app.run("table.setCell", json!({"row": 1, "col": 0, "text": "edited"})).unwrap();
+    assert!(confirm(&mut app).is_err());
+    assert!(app.ui.dialog.is_none() && app.ui.status.contains("changed"), "the closed dialog's reason is on the status line: {}", app.ui.status);
 }

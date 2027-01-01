@@ -24,7 +24,10 @@ pub fn activate(app: &mut DesignApp, id: &str, params: &Value) {
         return;
     }
     let was_find = app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
+    let table_before = crate::canvas::table_selection(app);
     activate_inner(app, id, params);
+    // Select Cell and other menu commands change the selection away from the canvas's keys.
+    crate::canvas::announce_table_change_later(app, table_before);
     if was_find && app.ui.dialog.as_ref().is_none_or(|d| d.id != "findChange") {
         app.session.reset_find_scope();
     }
@@ -105,6 +108,14 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_go_to_row(app);
         return;
     }
+    if params.is_null() && id == "table.sortRows" {
+        crate::dialogs::table_sort_form::open(app);
+        return;
+    }
+    if params.is_null() && matches!(id, "table.insertRow" | "table.insertColumn") {
+        crate::dialogs::open_insert_tracks(app, id == "table.insertRow");
+        return;
+    }
     // New Paragraph/Character Style…: the style options for the new style.
     if params.is_null() && matches!(id, "style.paragraph.create" | "style.character.create") {
         crate::dialogs::open_new_style(app, id == "style.paragraph.create");
@@ -181,7 +192,7 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
     let st = app.session.active()?;
     let page = crate::canvas::current_page(app).unwrap_or(0);
     Some(if st.editing_parents {
-        let layout = designcraft_tools::CanvasLayout::new(&st.doc, true);
+        let layout = st.canvas_layout_for(true);
         let shown = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).map(|s| s.spread);
         json!(shown.unwrap_or(designcraft_doc::SpreadRef::Parent(0)))
     } else {
@@ -202,6 +213,10 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
         return;
     }
     if params.is_null() && ctx.text_edit_focused() && forward_to_text_edit(app, ctx, id) {
+        return;
+    }
+    // A key equivalent of an item greyed for Presentation, or a pick that raced the greying.
+    if !super::state::presentation_allows(app, id) {
         return;
     }
     // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change,

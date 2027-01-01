@@ -14,6 +14,8 @@ use crate::widgets::{self, FIELD_H, divider, full_width, rule, section, selectio
 use crate::{DesignApp, icons};
 
 mod document;
+#[cfg(test)]
+pub(crate) use document::{margin_target, margins_and_columns};
 mod flex;
 #[cfg(test)]
 mod framework_test_kit;
@@ -29,8 +31,10 @@ pub(crate) use document::{PAGE_PRESETS, preset_name};
 use document::{document_sections, page_sections};
 pub use flex::flex_panel;
 use flex::flex_properties;
-pub(crate) use links::run_update_links;
-pub use links::{info_panel, links_panel, preflight_panel, update_links};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use links::relink_to_folder;
+pub(crate) use links::{edited_linked_stories, run_update_links};
+pub use links::{info_panel, links_panel, update_links};
 #[cfg(test)]
 pub(crate) use object::align_to_icon;
 use object::{align_row, appearance_section, guide_section, object_style_section, quick_actions_object, transform_section, wrap_section};
@@ -44,6 +48,10 @@ use text::{
     text_style_section,
 };
 pub use typography::{DIGIT_OPTIONS, character_panel, digit_label, paragraph_panel, show_typography_panel};
+/// The Paragraph panel menu, which the dock shows on the panel's tab strip.
+pub mod paragraph_menu {
+    pub use super::typography::{MENU_COMMAND, MenuEntry, menu_command_def, panel_menu, panel_menu_rows, run_menu_row, set_menu_states};
+}
 pub(crate) use typography::{DROP_CAP_CHARS_SET, composer_entries, drop_cap_attrs, no_drop_cap_chars, para_field_min, set_drop_cap};
 #[cfg(test)]
 use typography::{axis_step, usable_axes, variable_font_style};
@@ -52,6 +60,7 @@ use typography::{axis_step, usable_axes, variable_font_style};
 /// bar as well as this panel.
 pub(crate) use {
     object::framework::{corner_shape_select, reference_point, stroke_type_select},
+    object::transform_anchors,
     text::framework::{kerning_field, language_select},
 };
 

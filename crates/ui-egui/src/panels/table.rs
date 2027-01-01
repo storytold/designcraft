@@ -1,11 +1,12 @@
-//! The Table panel: row/column counts, row height, column width, cell text alignment and insets,
-//! merge/unmerge — for the table at the text insertion point or the selected cells.
+//! The Table panel: row and column counts, row height and its rule, column width, cell text alignment and rotation,
+//! cell insets, and under More, moving the row or column — for the table at the text insertion point or the selected
+//! cells. Table and cell styles have their own panels; merge, insert, delete and the table's options are in the Table
+//! menu.
 
 use serde_json::Value;
 
 use crate::DesignApp;
 
-// TABLE_STYLE_CONTROLS_BEGIN
 /// A choice belongs to the actual inclusive cell range, never the row's ordinal or current focus.
 /// Revision and ordered catalog binding also discard open/held input after edits or reordering.
 fn table_control_identity(app: &DesignApp, ui: &egui::Ui, info: &Value, key: &str, choices: &[(String, String)], current: &str) -> (egui::Id, bool) {
@@ -17,13 +18,13 @@ fn table_control_identity(app: &DesignApp, ui: &egui::Ui, info: &Value, key: &st
         let (Some(story), Some(table), [Some(r0), Some(r1), Some(c0), Some(c1)]) = (story, table, range) else { return false };
         st.doc
             .story(designcraft_doc::StoryId(story))
-            .and_then(|story| story.tables.get(&table))
+            .and_then(|story| story.find_table(table))
             .is_some_and(|table| r0 <= r1 && c0 <= c1 && r1 < table.rows.len() as u64 && c1 < table.columns.len() as u64)
     });
-    (ui.make_persistent_id(("table-style-control", owner, story, table, range, key, choices, current)), valid)
+    (ui.make_persistent_id(("table-choice-control", owner, story, table, range, key, choices, current)), valid)
 }
 
-/// A table style choice's control: what it is called and how wide it is, and the key, choices and current value its
+/// A choice control of the panel (the row height rule): what it is called and how wide it is, and the key, choices and current value its
 /// identity is made of.
 #[derive(Clone, Copy)]
 struct TableChoice<'a> {
@@ -32,97 +33,27 @@ struct TableChoice<'a> {
     choices: &'a [(String, String)],
     current: &'a str,
     width: f32,
+    /// Hover text, which also describes the control to assistive technology.
+    tooltip: Option<&'a str>,
 }
 
 fn table_committed_choice(app: &DesignApp, ui: &mut egui::Ui, info: &Value, control: &TableChoice<'_>) -> Option<String> {
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
-    let TableChoice { key, label, choices, current, width } = *control;
+    let TableChoice { key, label, choices, current, width, tooltip } = *control;
     let (id, valid) = table_control_identity(app, ui, info, key, choices, current);
     let entries: Vec<_> = choices.iter().map(|(value, label)| Entry::new(value.clone(), label.clone())).collect();
     // An orphaned current name is only a placeholder, not an invented enabled catalog entry.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
-    craft_ui_widgets::pickers::Select::new(label.to_owned(), Bind::given(current.to_owned()), &entries)
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, crate::widgets::FIELD_H), egui::Sense::hover());
+    let mut select = craft_ui_widgets::pickers::Select::new(label.to_owned(), Bind::given(current.to_owned()), &entries)
         .id(id)
         .enabled(valid && !entries.is_empty())
         .size(craft_theme::ControlSize::Sm)
-        .placeholder(current.to_owned())
-        .show_at(ui, rect)
-        .events
-        .committed()
-        .cloned()
-        .filter(|value| choices.iter().any(|(actual, _)| actual == value))
+        .placeholder(current.to_owned());
+    if let Some(tip) = tooltip {
+        select = select.tooltip(tip.to_owned());
+    }
+    select.show_at(ui, rect).events.committed().cloned().filter(|value| choices.iter().any(|(actual, _)| actual == value))
 }
-
-fn table_new_style(app: &DesignApp, ui: &mut egui::Ui, info: &Value, kind: &str, choices: &[(String, String)], current: &str, label: &str) -> bool {
-    use craft_ui_widgets::contract::{Props as _, Show as _};
-    let (id, valid) = table_control_identity(app, ui, info, &format!("new-{kind}"), choices, current);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-    craft_ui_widgets::buttons::IconButton::new(craft_ui_widgets::primitives::IconSpec::svg(crate::icons::id("plus")))
-        .id(id)
-        .label(label.to_owned())
-        .tooltip(label.to_owned())
-        .enabled(valid)
-        .size(craft_theme::ControlSize::Sm)
-        .show_at(ui, rect)
-        .clicked()
-}
-/// What the style menu next to the New Style button asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StyleAction {
-    Edit,
-    Duplicate,
-    Delete,
-}
-
-/// The menu of the current style: its options dialog, a copy of it, and deleting it (with what its users take). The
-/// built-in style has neither options nor a delete. Like the New Style button it belongs to the table it was shown for.
-fn table_style_menu(
-    app: &DesignApp,
-    ui: &mut egui::Ui,
-    info: &Value,
-    kind: &str,
-    choices: &[(String, String)],
-    current: &str,
-    label: &str,
-) -> Option<StyleAction> {
-    use craft_ui_widgets::buttons::IconButton;
-    use craft_ui_widgets::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
-    use craft_ui_widgets::display::Divider;
-    use craft_ui_widgets::menu::{Menu, MenuItem};
-    use craft_ui_widgets::primitives::IconSpec;
-
-    let (id, valid) = table_control_identity(app, ui, info, &format!("menu-{kind}"), choices, current);
-    let lang = app.ui.language.clone();
-    let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-    let built_in = current == if kind == "cell" { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
-    let name = crate::i18n::style_name(&lang, current).to_owned();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-    let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
-        .id(id)
-        .label(label.to_owned())
-        .tooltip(label.to_owned())
-        .enabled(valid)
-        .size(craft_theme::ControlSize::Sm)
-        .popup(PopupKind::Menu)
-        .show_at(ui, rect);
-    let mut chosen = None;
-    let _ = Menu::new(label.to_owned()).id_salt(("table_style_menu", kind, current)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
-        let item =
-            |ui: &mut egui::Ui, salt: &str, text: String, enabled: bool| MenuItem::new(text).id_salt(salt.to_owned()).enabled(enabled).show(ui).ran;
-        if item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", &name), !built_in) {
-            chosen = Some(StyleAction::Edit);
-        }
-        if item(ui, "duplicate", tr("Duplicate \"{name}\"").replace("{name}", &name), true) {
-            chosen = Some(StyleAction::Duplicate);
-        }
-        Divider::horizontal().show(ui);
-        if item(ui, "delete", tr("Delete \"{name}\"…").replace("{name}", &name), !built_in) {
-            chosen = Some(StyleAction::Delete);
-        }
-    });
-    chosen
-}
-// TABLE_STYLE_CONTROLS_END
 
 /// The Table panel on the craft framework.
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -133,21 +64,108 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// the table's identity (document uid and epoch, story and table), so a press held
 /// over one table's control never acts on another's.
 mod framework {
-    use super::{StyleAction, TableChoice, table_committed_choice, table_new_style, table_style_menu};
+    use super::{TableChoice, table_committed_choice};
     use crate::DesignApp;
-    use craft_behavior::EditEvent;
+    use crate::framework_transform::{Number, Quantity, STEP_W, icon_number, icon_tip, icon_toggle, number_field};
+    use crate::panels::properties::{block, place, sub};
+    use crate::panels::table_counts::{Axis, set_track_count};
+    use crate::panels::table_read;
+    use crate::widgets::{FIELD_H, full_width};
     use craft_ui_widgets::buttons::Button;
-    use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
-    use craft_ui_widgets::display::{Divider, Shade, Text};
+    use craft_ui_widgets::controls::disclosure::Disclosure;
+    use craft_ui_widgets::display::{Divider, Elide, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::style::TypeRole;
-    use craft_ui_widgets::text::{NumberField, TextField};
-    use designcraft_geom::{Unit, format_measure, units::parse_measure};
+    use craft_ui_widgets::text::link_toggle;
+    use designcraft_geom::Unit;
     use egui::Ui;
     use serde_json::{Value, json};
+    use std::sync::Arc;
 
     type Identity = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+
+    /// The width an icon and its gap take before the field it names.
+    const ICON_W: f32 = 24.0;
+    /// The side of a field's icon.
+    const ICON: f32 = 19.0;
+    /// The room between the two columns.
+    const COL_GAP: f32 = 10.0;
+    /// From the top of one line of fields to the next.
+    const ROW: f32 = FIELD_H + 5.0;
+    /// The room between two groups of controls.
+    const GROUP_GAP: f32 = craft_theme::scale::Space::S6.px();
+    /// The least field width at which the longest values ("15p0", "At Least", "0.1389 in", a four-digit count) still
+    /// show whole beside the step arrows or the list button.
+    const FIELD_MIN: f32 = 80.0;
+    const TOGGLE_W: f32 = 23.0;
+    const TOGGLE_H: f32 = 21.0;
+    const TOGGLE_STEP: f32 = 25.0;
+    const LINK_W: f32 = 22.0;
+
+    /// The vertical justification toggles: value, icon and name.
+    const VERTICAL_JUSTIFICATIONS: [(&str, &str, &str); 4] = [
+        ("top", "vjust-top", "Align Top"),
+        ("center", "vjust-center", "Align Center"),
+        ("bottom", "vjust-bottom", "Align Bottom"),
+        ("justify", "vjust-justify", "Justify Vertically"),
+    ];
+
+    /// The text rotation toggles: clockwise degrees, icon and name.
+    const ROTATIONS: [(f64, &str, &str); 4] = [
+        (0.0, "text-rotate-0", "Rotate Text 0°"),
+        (90.0, "text-rotate-90", "Rotate Text 90°"),
+        (180.0, "text-rotate-180", "Rotate Text 180°"),
+        (270.0, "text-rotate-270", "Rotate Text 270°"),
+    ];
+
+    /// The inset fields in Tab order: index in `[top, left, bottom, right]`, side, icon, name, and their cell in the
+    /// two-column grid (top and bottom in the first column, left and right in the second).
+    const INSET_FIELDS: [(usize, &str, &str, &str, usize); 4] = [
+        (0, "top", "margin-top", "Top Inset", 0),
+        (2, "bottom", "margin-bottom", "Bottom Inset", 2),
+        (1, "left", "margin-inside", "Left Inset", 1),
+        (3, "right", "margin-outside", "Right Inset", 3),
+    ];
+
+    /// Where the panel's fields go at the width of the `Ui` it is drawn in, as the Character panel lays out its fields:
+    /// two columns, each an icon slot then a field, split evenly across the panel; one column, in the same order, when
+    /// a field would get narrower than [`FIELD_MIN`].
+    #[derive(Clone, Copy)]
+    struct Grid {
+        /// The width of a column: its icon slot and field.
+        col: f32,
+        /// Whether the fields go two to a line.
+        two: bool,
+        field_w: f32,
+    }
+
+    impl Grid {
+        fn of(ui: &Ui) -> Self {
+            let col = (full_width(ui) - COL_GAP) / 2.0;
+            let two = col - ICON_W >= FIELD_MIN;
+            let field_w = if two { col - ICON_W } else { (ui.available_width() - ICON_W).clamp(40.0, 160.0) };
+            Grid { col, two, field_w }
+        }
+
+        /// The left edge of the second column; the first's when the fields go one to a line.
+        fn second(self) -> f32 {
+            if self.two { self.col + COL_GAP } else { 0.0 }
+        }
+
+        /// The lines `n` cells take.
+        fn lines(self, n: usize) -> f32 {
+            (if self.two { n.div_ceil(2) } else { n }) as f32
+        }
+
+        /// The `k`th cell in reading order, in the block `b`: its icon's rect and its field's rect.
+        fn cell(self, b: egui::Rect, k: usize) -> (egui::Rect, egui::Rect) {
+            let (line, right) = if self.two { (k / 2, k % 2 == 1) } else { (k, false) };
+            let x = if right { self.second() } else { 0.0 };
+            let y = line as f32 * ROW;
+            (sub(b, x, y + 1.0, ICON, ICON), sub(b, x + ICON_W, y, self.field_w, FIELD_H))
+        }
+    }
 
     /// A command to run after the pass, and whether a refusal shows in the status line as the Table panel's.
     type Commands = Vec<(String, Value, bool)>;
@@ -173,265 +191,193 @@ mod framework {
         }
     }
 
-    fn check(ui: &mut Ui, identity: Identity, key: &str, label: String, value: bool) -> Option<bool> {
-        Checkbox::new(Bind::given(value)).id_salt(("table-option", identity, key)).label(label).show(ui).events.committed().copied()
-    }
-
-    /// A whole number (rows, columns, header and footer rows), committed with Enter or when the field is left.
-    fn count(ui: &mut Ui, identity: Identity, key: &str, label: String, value: Option<f64>) -> Option<f64> {
-        let out = NumberField::new(label, Bind::given(value))
-            .id_salt(("table-count", identity, key))
-            .step(1.0)
-            .fixed_decimals(0)
-            .commit_decimals(0)
-            .show(ui);
-        out.edit.events.committed().copied().flatten().filter(|v| v.is_finite())
-    }
-
-    /// A length in points, shown and typed in the document's unit (`3p6`, `2c4`), committed with Enter or when the
-    /// field is left; a text that is no measure, or the value it already has, commits nothing.
-    fn measure(ui: &mut Ui, identity: Identity, key: &str, label: String, points: Option<f64>, unit: Unit) -> Option<f64> {
-        let text = points.filter(|v| v.is_finite()).map(|v| format_measure(v, unit)).unwrap_or_default();
-        let out = TextField::new(label, Bind::given(text)).id_salt(("table-measure", identity, key)).limit(None::<usize>).show(ui);
-        let Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = out.events.ended() else { return None };
-        let value = parse_measure(after, unit).ok().filter(|v| v.is_finite())?;
-        points.is_none_or(|before| (before - value).abs() > 1e-9).then_some(value)
-    }
-
     pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-        let Ok(info) = app.session.execute("table.get", &json!({})) else {
-            let identity = identity(app, &Value::Null);
-            let mut create = false;
-            Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
-                Text::new(tr("Place the insertion point in a table, or create one.")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-                create = button(ui, identity, "create", tr("Create Table…"), (true, false), None);
-            });
-            if create {
-                let _ = app.run("app.insertTableDialog", json!({}));
-            }
-            return;
+        // With no table at the insertion point, the panel keeps its layout with every control disabled and blank.
+        // The table without its cells, and the target cells' options, where values that differ across the target are
+        // null and show as mixed.
+        let ctx = ui.ctx().clone();
+        let (target, info, opts) = match (table_read::table(app, &ctx), table_read::cell_options(app, &ctx)) {
+            (Some(info), Some(opts)) => (true, info, opts),
+            _ => (false, Arc::new(Value::Null), Arc::new(Value::Null)),
         };
         let identity = identity(app, &info);
         let unit = app.session.active().map(|d| d.doc.settings.horizontal_units).unwrap_or(Unit::Picas);
-        let rows = info["rows"].as_array().cloned().unwrap_or_default();
-        let cols = info["columns"].as_array().cloned().unwrap_or_default();
+        let (nr, nc) = (info["rows"].as_array().map_or(0, Vec::len), info["columns"].as_array().map_or(0, Vec::len));
         let range = info["range"].clone();
         let (r0, c0) = (range["r0"].as_u64().unwrap_or(0) as usize, range["c0"].as_u64().unwrap_or(0) as usize);
         let sid = info["story"].clone();
         let tid = info["table"].clone();
-        // The cell at the caret may be covered by a merged cell, which `cells` lists by its owner.
-        let covers = |c: &Value, row: usize, col: usize| {
-            let (r, k) = (c["row"].as_u64().unwrap_or(0) as usize, c["col"].as_u64().unwrap_or(0) as usize);
-            (r..r + c["rowSpan"].as_u64().unwrap_or(1).max(1) as usize).contains(&row)
-                && (k..k + c["colSpan"].as_u64().unwrap_or(1).max(1) as usize).contains(&col)
-        };
-        let cell = info["cells"].as_array().and_then(|cs| cs.iter().find(|c| covers(c, r0, c0))).cloned().unwrap_or(Value::Null);
         let mut commands = Commands::new();
+        // A committed Rows or Columns field: the axis, the current count and the wanted one.
+        let mut counts: Vec<(Axis, usize, usize)> = Vec::new();
+        let mut create = false;
         let mut run = |id: &str, params: Value, report: bool| commands.push((id.to_owned(), params, report));
-        let mut style_dialogs: Vec<(bool, StyleAction, String)> = Vec::new();
+        let mixed = tr("Mixed");
+        let fid = |key: &str| egui::Id::unique(("table-panel-field", identity, key));
         Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
-            Row::new().id_salt("cell-type").wrap(true).show(ui, |ui, _| {
-                caption(ui, tr("Cell Type"));
-                if button(ui, identity, "graphic-cell", tr("Graphic…"), (true, false), None) {
-                    run("app.graphicCell", json!({}), true);
-                }
-                if button(ui, identity, "text-cell", tr("Text"), (true, false), None) {
-                    run("table.textCell", json!({}), false);
-                }
-            });
-            // Move the target row / column (InDesign drags them).
-            Row::new().id_salt("move").wrap(true).show(ui, |ui, _| {
-                caption(ui, tr("Move"));
-                let (nr, nc) = (rows.len(), cols.len());
-                for (label, id, from, to, ok) in [
-                    ("Row ↑", "table.moveRow", r0, r0.saturating_sub(1), r0 > 0),
-                    ("Row ↓", "table.moveRow", r0, r0 + 1, r0 + 1 < nr),
-                    ("Col ←", "table.moveColumn", c0, c0.saturating_sub(1), c0 > 0),
-                    ("Col →", "table.moveColumn", c0, c0 + 1, c0 + 1 < nc),
-                ] {
-                    if button(ui, identity, label, tr(label), (ok, false), None) {
-                        run(id, json!({"from": from, "to": to}), true);
-                    }
-                }
-            });
-            // Table and cell styles: pick to apply, + to save the current look as a new style.
-            if let Some(st) = app.session.active() {
-                let styles = &st.doc.styles;
-                let tnames: Vec<String> = styles.table.iter().map(|s| s.name.clone()).collect();
-                let cnames: Vec<String> = styles.cell.iter().map(|s| s.name.clone()).collect();
-                let tcur = info["style"].as_str().filter(|s| !s.is_empty()).unwrap_or(designcraft_doc::BASIC_TABLE).to_string();
-                let ccur = cell["style"].as_str().filter(|s| !s.is_empty()).unwrap_or(designcraft_doc::NO_CELL_STYLE).to_string();
-                for (label, kind, names, cur) in [("Table Style", "table", tnames, tcur), ("Cell Style", "cell", cnames, ccur)] {
-                    let choices: Vec<_> = names.into_iter().map(|name| (name.clone(), name)).collect();
-                    Row::new().id_salt(("style", kind)).wrap(true).show(ui, |ui, _| {
-                        let label = tr(label);
-                        caption(ui, label.clone());
-                        let choice = TableChoice { key: kind, label: &label, choices: &choices, current: &cur, width: 130.0 };
-                        if let Some(name) = table_committed_choice(app, ui, &info, &choice) {
-                            run(
-                                &format!("style.{kind}.apply"),
-                                json!({"name": name, "story": sid, "table": tid, "rows": [range["r0"], range["r1"]], "cols": [range["c0"], range["c1"]]}),
-                                false,
-                            );
-                        }
-                        let new_label = tr(if kind == "cell" { "New Cell Style" } else { "New Table Style" });
-                        if table_new_style(app, ui, &info, kind, &choices, &cur, &new_label) {
-                            if kind == "cell" {
-                                run("style.cell.create", json!({"name": "Cell Style 1", "fromSelection": true}), false);
-                            } else {
-                                run("style.table.create", json!({"name": "Table Style 1"}), false);
-                            }
-                        }
-                        let menu_label = tr(if kind == "cell" { "Cell Style Menu" } else { "Table Style Menu" });
-                        if let Some(action) = table_style_menu(app, ui, &info, kind, &choices, &cur, &menu_label) {
-                            if action == StyleAction::Duplicate {
-                                run(&format!("style.{kind}.duplicate"), json!({"name": cur}), true);
-                            } else {
-                                style_dialogs.push((kind == "cell", action, cur.clone()));
-                            }
-                        }
-                    });
-                }
+            if !target {
+                Text::new(tr("Place the insertion point in a table, or create one.")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+                create = button(ui, identity, "create", tr("Create Table…"), (true, false), None);
+                ui.add_space(GROUP_GAP);
             }
-            Row::new().id_salt("counts").wrap(true).show(ui, |ui, _| {
-                // A caption stays beside its field when the row wraps: each pair is a row of its own.
-                let rows_pair = Row::new().id_salt("rows-pair").show(ui, |ui, _| {
-                    caption(ui, tr("Rows"));
-                    count(ui, identity, "rows", tr("Rows"), Some(rows.len() as f64))
-                });
-                if let Some(v) = rows_pair.inner.flatten() {
-                    let n = v.round().max(1.0) as usize;
-                    if n > rows.len() {
-                        let last = rows.len() - 1;
-                        run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": n - rows.len()}), false);
-                    } else if n < rows.len() {
-                        run("table.deleteRow", json!({"story": sid, "table": tid, "rows": [n, rows.len() - 1]}), false);
-                    }
-                }
+            Stack::new().id_salt(("table-panel-controls", identity)).enabled(target).fill_width().show(ui, |ui, _| {
+                let grid = Grid::of(ui);
+                // Rows and columns, then the row height's rule and value, then the column width: cells 0 to 4 of the grid.
+                // Typing a count adds tracks after the last or deletes them from the end.
+                let b = block(ui, grid.lines(5) * ROW);
+                let rows_label = tr("Rows");
                 let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_owned();
-                let cols_pair = Row::new().id_salt("columns-pair").show(ui, |ui, _| {
-                    caption(ui, columns.clone());
-                    count(ui, identity, "columns", columns.clone(), Some(cols.len() as f64))
-                });
-                if let Some(v) = cols_pair.inner.flatten() {
-                    let n = v.round().max(1.0) as usize;
-                    if n > cols.len() {
-                        let last = cols.len() - 1;
-                        run("table.insertColumn", json!({"story": sid, "table": tid, "cols": [last, last], "where": "right", "count": n - cols.len()}), false);
-                    } else if n < cols.len() {
-                        run("table.deleteColumn", json!({"story": sid, "table": tid, "cols": [n, cols.len() - 1]}), false);
-                    }
+                for (k, (label, icon, n, key, axis)) in
+                    [(&rows_label, "table-rows", nr, "rows", Axis::Rows), (&columns, "table-columns", nc, "columns", Axis::Columns)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let (icon_at, field_at) = grid.cell(b, k);
+                    let field = Number::new(label, target.then_some(n as f64), Quantity::Plain { decimals: 0 }).revert_refused().steps_outside();
+                    let Some(Some(v)) = icon_number(ui, icon_at, field_at, fid(key), icon, field) else {
+                        continue;
+                    };
+                    counts.push((axis, n, v.round().max(1.0) as usize));
                 }
-            });
-            let row = rows.get(r0).cloned().unwrap_or(Value::Null);
-            let exactly = row["mode"] == "exactly";
-            // One line: the caption, the rule and the height stay together (the measure field is narrow).
-            Row::new().id_salt("row-height").show(ui, |ui, _| {
+                // Row height: the rule with the row height's icon, then the value in the next cell's field place. The rule's
+                // box starts where the fields' boxes do, after their step halves.
                 let row_label = tr("Row Height");
-                caption(ui, row_label.clone());
-                let modes: Vec<_> = [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
+                let (icon_at, rule_at) = grid.cell(b, 2);
+                let rule_at = egui::Rect::from_min_max(rule_at.min + egui::vec2(STEP_W, 0.0), rule_at.max);
+                icon_tip(ui, icon_at, "row-height", &row_label, target);
+                let modes: Vec<_> =
+                    [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
+                let rule_label = tr("Row Height Rule");
                 let choice = TableChoice {
                     key: "row-height-mode",
-                    label: &row_label,
+                    label: &rule_label,
                     choices: &modes,
-                    current: if exactly { "exactly" } else { "atLeast" },
-                    width: 92.0,
+                    current: match (target, opts["rowMode"].as_str()) {
+                        (false, _) => "",
+                        (true, Some("exactly")) => "exactly",
+                        (true, Some(_)) => "atLeast",
+                        (true, None) => &mixed,
+                    },
+                    width: rule_at.width(),
+                    tooltip: Some(&rule_label),
                 };
-                if let Some(mode) = table_committed_choice(app, ui, &info, &choice) {
+                if let Some(mode) = place(ui, rule_at, |ui| table_committed_choice(app, ui, &info, &choice)) {
                     run("table.setRowHeight", json!({"mode": mode}), false);
                 }
-                if let Some(h) = measure(ui, identity, "row-height", row_label, row["height"].as_f64(), unit) {
+                let field =
+                    Number::new(&row_label, opts["rowHeight"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0).revert_refused().steps_outside();
+                if let Some(Some(h)) = number_field(ui, Some(grid.cell(b, 3).1), fid("row-height"), field) {
                     run("table.setRowHeight", json!({"height": h}), false);
                 }
-            });
-            Row::new().id_salt("column-width").show(ui, |ui, _| {
-                let label = tr("Column Width");
-                caption(ui, label.clone());
-                if let Some(w) = measure(ui, identity, "column-width", label, cols.get(c0).and_then(|c| c["width"].as_f64()), unit) {
+                let width_label = tr("Column Width");
+                let field = Number::new(&width_label, opts["columnWidth"].as_f64(), Quantity::Length(unit))
+                    .range(0.0, 15552.0)
+                    .revert_refused()
+                    .steps_outside();
+                let (icon_at, field_at) = grid.cell(b, 4);
+                if let Some(Some(w)) = icon_number(ui, icon_at, field_at, fid("column-width"), "column-width", field) {
                     run("table.setColumnWidth", json!({"width": w}), false);
                 }
-            });
-            let tip = tr("Equal fixed heights for the selected rows; cell text may become overset.");
-            if button(ui, identity, "distribute-rows", tr("Distribute Rows Evenly"), (true, false), Some(tip)) {
-                run("table.distributeRows", json!({}), true);
-            }
-            Divider::horizontal().show(ui);
-            caption(ui, tr("Cell Text"));
-            Row::new().id_salt("vertical-justification").wrap(true).show(ui, |ui, _| {
-                for (label, vj) in [("Top", "top"), ("Center", "center"), ("Bottom", "bottom"), ("Justify", "justify")] {
-                    if button(ui, identity, vj, tr(label), (true, cell["vj"] == vj), None) {
+                Divider::horizontal().show(ui);
+                // Cell text: vertical justification from the first column's edge, rotation from the second's (on the next
+                // line when the fields go one to a line).
+                let b = block(ui, grid.lines(2) * ROW);
+                for (k, (vj, icon, tip)) in VERTICAL_JUSTIFICATIONS.into_iter().enumerate() {
+                    if icon_toggle(ui, sub(b, k as f32 * TOGGLE_STEP, 0.0, TOGGLE_W, TOGGLE_H), fid(vj), icon, &tr(tip), opts["vj"] == vj) {
                         run("table.setCell", json!({"vj": vj}), false);
                     }
                 }
-            });
-            let insets: Vec<f64> = cell["insets"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_else(|| vec![4.0; 4]);
-            for pair in [[0, 1], [2, 3]] {
-                Row::new().id_salt(("insets", pair[0])).wrap(true).show(ui, |ui, _| {
-                    for i in pair {
-                        let label = tr(["Top", "Left", "Bottom", "Right"][i]);
-                        let edited = Row::new().id_salt(("inset-pair", i)).show(ui, |ui, _| {
-                            caption(ui, label.clone());
-                            measure(ui, identity, &format!("inset{i}"), label.clone(), insets.get(i).copied(), unit)
-                        });
-                        if let Some(v) = edited.inner.flatten() {
-                            let mut n = insets.clone();
-                            n.resize(4, 4.0);
-                            n[i] = v.max(0.0);
-                            run("table.setCell", json!({"insets": n}), false);
-                        }
+                let turned = opts["rotation"].as_f64();
+                let (rotation_x, rotation_y) = if grid.two { (grid.second(), 0.0) } else { (0.0, ROW) };
+                for (k, (deg, icon, tip)) in ROTATIONS.into_iter().enumerate() {
+                    let at = sub(b, rotation_x + k as f32 * TOGGLE_STEP, rotation_y, TOGGLE_W, TOGGLE_H);
+                    if icon_toggle(ui, at, fid(icon), icon, &tr(tip), turned.is_some_and(|turned| (turned - deg).abs() < 0.5)) {
+                        run("table.setCell", json!({"rotation": deg}), false);
                     }
-                });
-            }
-            Divider::horizontal().show(ui);
-            for (salt, pair) in [
-                ("merge", [("merge", "Merge Cells", "table.merge"), ("unmerge", "Unmerge", "table.unmerge")]),
-                ("insert", [("insert-row", "Insert Row", "table.insertRowBelow"), ("insert-column", "Insert Column", "table.insertColumnRight")]),
-                ("delete", [("delete-row", "Delete Row", "table.deleteRow"), ("delete-column", "Delete Column", "table.deleteColumn")]),
-            ] {
-                Row::new().id_salt(salt).wrap(true).show(ui, |ui, _| {
-                    for (key, label, command) in pair {
-                        if button(ui, identity, key, tr(label), (true, false), None) {
-                            run(command, json!({}), false);
-                        }
+                }
+                ui.add_space(GROUP_GAP);
+                // Cell insets: top and bottom in the first column, left and right in the second, the link on the line
+                // under them.
+                // Top, left, bottom, right; a side that differs across the target cells is mixed.
+                let insets: Vec<Option<f64>> = opts["insets"].as_array().map(|a| a.iter().map(Value::as_f64).collect()).unwrap_or_default();
+                let lines = grid.lines(4);
+                let b = block(ui, (lines + 1.0) * ROW);
+                let even = insets.first().copied().flatten().is_some_and(|first| insets.iter().all(|v| v.is_some_and(|v| (v - first).abs() < 1e-9)));
+                let link_id = egui::Id::unique(("table-inset-linked", identity, range.to_string()));
+                let linked = target && ui.data(|d| d.get_temp::<bool>(link_id)).unwrap_or(even);
+                for (n, (i, side, icon, tip, k)) in INSET_FIELDS.into_iter().enumerate() {
+                    let label = tr(tip);
+                    let field = Number::new(&label, insets.get(i).copied().flatten(), Quantity::Length(unit))
+                        .range(0.0, 1000.0)
+                        .revert_refused()
+                        .steps_outside();
+                    let (icon_at, field_at) = grid.cell(b, if grid.two { k } else { n });
+                    if let Some(Some(v)) = icon_number(ui, icon_at, field_at, fid(icon), icon, field) {
+                        // Linked, all four sides take the value; else only this side changes, so the target cells keep
+                        // their other sides where they differ.
+                        let insets = if linked { json!(v.max(0.0)) } else { json!({ (side): v.max(0.0) }) };
+                        run("table.setCell", json!({"insets": insets}), false);
                     }
-                });
-            }
-            Divider::horizontal().show(ui);
-            // Column order: right to left puts the first column on the right.
-            let rtl = info["options"]["direction"] == "rightToLeft";
-            if crate::show_rtl_control(app, rtl) {
-                Row::new().id_salt("direction").wrap(true).show(ui, |ui, _| {
-                    caption(ui, tr("Direction"));
-                    for (on, label, dir) in [(!rtl, "Left to Right", "leftToRight"), (rtl, "Right to Left", "rightToLeft")] {
-                        if button(ui, identity, dir, tr(label), (true, on), None) && !on {
-                            run("table.options", json!({"direction": dir}), false);
+                }
+                let tip = tr("Make all settings the same");
+                let link_at = sub(b, 0.0, lines * ROW, LINK_W, FIELD_H);
+                if let Some(on) =
+                    link_toggle(tip.clone(), Bind::given(linked)).id(fid("inset-link")).tooltip(tip).show_at(ui, link_at).events.committed().copied()
+                {
+                    ui.data_mut(|d| d.insert_temp(link_id, on));
+                }
+                ui.add_space(GROUP_GAP);
+                // More: the controls with no home outside this panel, closed until opened; it stays open across tables.
+                let open_id = egui::Id::unique("table-panel-more");
+                let open = target && ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+                let b = block(ui, FIELD_H);
+                let more = tr("More");
+                if let Some(on) = Disclosure::new(Bind::given(open))
+                    .id(fid("more"))
+                    .label(more.clone())
+                    .show_at(ui, sub(b, 0.0, 0.0, ICON, FIELD_H))
+                    .events
+                    .committed()
+                    .copied()
+                {
+                    ui.data_mut(|d| d.insert_temp(open_id, on));
+                }
+                // The title in the label shade, as the Character panel's disclosures have it; the disabled shade while
+                // there is no table.
+                Text::new(more.clone()).elide(Elide::End).show_at(ui, sub(b, ICON_W, 0.0, b.width() - ICON_W, FIELD_H));
+                if !open {
+                    return;
+                }
+                // Move the target row / column (InDesign drags them).
+                for (salt, moves) in [
+                    ("move-row", [("Row ↑", "table.moveRow", r0, r0.saturating_sub(1), r0 > 0), ("Row ↓", "table.moveRow", r0, r0 + 1, r0 + 1 < nr)]),
+                    (
+                        "move-column",
+                        [("Col ←", "table.moveColumn", c0, c0.saturating_sub(1), c0 > 0), ("Col →", "table.moveColumn", c0, c0 + 1, c0 + 1 < nc)],
+                    ),
+                ] {
+                    Row::new().id_salt(salt).show(ui, |ui, _| {
+                        caption(ui, tr("Move"));
+                        for (label, id, from, to, ok) in moves {
+                            if button(ui, identity, label, tr(label), (ok, false), None) {
+                                run(id, json!({"from": from, "to": to}), true);
+                            }
                         }
-                    }
-                });
-            }
-            let alt = !info["options"]["altRows"].is_null();
-            if let Some(on) = check(ui, identity, "alternating-rows", tr("Alternating Row Fills"), alt) {
-                let v = if on { json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"}) } else { Value::Null };
-                run("table.options", json!({"altRows": v}), false);
-            }
-            let repeat = info["options"]["repeatHeader"].as_bool().unwrap_or(true);
-            if let Some(on) = check(ui, identity, "repeat-header", tr("Repeat Header Rows"), repeat) {
-                run("table.options", json!({"repeatHeader": on}), false);
-            }
-            Row::new().id_salt("header-footer").wrap(true).show(ui, |ui, _| {
-                for (label, key, option) in [("Header Rows", "header-rows", "headerRows"), ("Footer Rows", "footer-rows", "footerRows")] {
-                    let edited = Row::new().id_salt((key, "pair")).show(ui, |ui, _| {
-                        caption(ui, tr(label));
-                        count(ui, identity, key, tr(label), info[option].as_f64())
                     });
-                    if let Some(v) = edited.inner.flatten() {
-                        run("table.options", json!({ (option): v.max(0.0) as u64 }), false);
-                    }
+                }
+                if button(ui, identity, "table-options", tr("Table Options…"), (true, false), None) {
+                    run("app.tableOptionsDialog", json!({}), true);
                 }
             });
         });
+        if create {
+            let _ = app.run("app.insertTableDialog", json!({}));
+        }
+        if !target {
+            return;
+        }
         for (id, params, report) in commands {
             if let Err(e) = app.run(&id, params)
                 && report
@@ -439,11 +385,8 @@ mod framework {
                 app.status_error("Table", e);
             }
         }
-        for (cell, action, name) in style_dialogs {
-            match action {
-                StyleAction::Edit => crate::dialogs::table_style_forms::open_options(app, cell, &name),
-                _ => crate::dialogs::table_style_forms::open_delete(app, cell, &name),
-            }
+        for (axis, current, wanted) in counts {
+            set_track_count(app, &sid, &tid, axis, current, wanted);
         }
     }
 }
@@ -452,10 +395,11 @@ mod framework {
 #[cfg(test)]
 mod installed_action_tests {
     use super::*;
+    use crate::panels::table_counts::{Axis, set_track_count};
     use craft_ui_widgets::runtime::inspect::{Element, Recorded};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -492,12 +436,17 @@ mod installed_action_tests {
         (**app.session.active().unwrap().doc.story(story).unwrap().tables.get(&id).unwrap()).clone()
     }
 
-    fn harness(mut app: DesignApp) -> Harness<'static, State> {
+    fn harness(app: DesignApp) -> Harness<'static, State> {
+        harness_at(app, 640.0)
+    }
+
+    /// A harness `width` wide.
+    fn harness_at(mut app: DesignApp, width: f32) -> Harness<'static, State> {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx, "");
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(640.0, 1000.0)).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(width, 1000.0)).build_ui_state(
             |ui, state: &mut State| {
                 let region = ui.scope_id();
                 let (_, recorded) = craft_ui_widgets::runtime::inspect::record(ui, region, |ui| show(&mut state.app, ui));
@@ -579,6 +528,18 @@ mod installed_action_tests {
         panic!("natural Tab did not reach {name} in one rendered focus cycle");
     }
 
+    /// Opens the panel's More section, where the row and column moves are.
+    fn open_more(h: &mut Harness<'_, State>) {
+        press(h, "More");
+    }
+
+    /// Clicks the button named `label` (translated) in the accessibility tree.
+    fn press(h: &mut Harness<'_, State>, label: &str) {
+        let name = crate::i18n::tr(&h.state().app.ui.language, label).to_owned();
+        let pos = h.get_by_role_and_label(egui::accesskit::Role::Button, &name).rect().center();
+        click_at(h, pos);
+    }
+
     fn calls(h: &Harness<'_, State>, from: usize, id: &str) -> Vec<Value> {
         h.state().app.session.journal[from..].iter().filter(|(command, _)| command == id).map(|(_, params)| params.clone()).collect()
     }
@@ -592,8 +553,155 @@ mod installed_action_tests {
         steps(h, 2);
     }
 
+    /// The panel's named controls: its fields and select, its toggles, the inset link and More.
+    const FIELDS: [&str; 9] =
+        ["Rows", "Columns", "Row Height Rule", "Row Height", "Column Width", "Top Inset", "Bottom Inset", "Left Inset", "Right Inset"];
+    const TOGGLES: [&str; 10] = [
+        "Align Top",
+        "Align Center",
+        "Align Bottom",
+        "Justify Vertically",
+        "Rotate Text 0°",
+        "Rotate Text 90°",
+        "Rotate Text 180°",
+        "Rotate Text 270°",
+        "Make all settings the same",
+        "More",
+    ];
+
+    /// The accessibility node of the control named `label` (translated), not the step arrows or the icon beside it.
+    fn control<'h>(h: &'h Harness<'_, State>, label: &str) -> egui_kittest::Node<'h> {
+        use egui::accesskit::Role;
+        let name = crate::i18n::tr(&h.state().app.ui.language, label).to_owned();
+        let shown = name.clone();
+        let roles = [Role::SpinButton, Role::TextInput, Role::ComboBox, Role::Button, Role::CheckBox, Role::Switch];
+        h.query_all_by(move |n| roles.contains(&n.role()) && n.label().as_deref() == Some(name.as_str()))
+            .next()
+            .unwrap_or_else(|| panic!("no control named {shown}"))
+    }
+
+    /// The box of the control named `label`: its node, with the step halves a measure field draws beside its text.
+    fn control_box(h: &Harness<'_, State>, label: &str) -> egui::Rect {
+        let name = crate::i18n::tr(&h.state().app.ui.language, label).to_owned();
+        let steps = [format!("Increase {name}"), format!("Decrease {name}")];
+        h.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| steps.contains(&l)))
+            .fold(control(h, label).rect(), |r, n| r.union(n.rect()))
+    }
+
+    /// At the narrowest dock, the default one and a wide one, the fields sit on one grid: each column's fields share
+    /// their left edge and width, the two columns' fields are as wide, nothing overlaps or runs past the panel, every
+    /// value has room beside its arrows or list button, and a wider panel gives wider fields.
     #[test]
-    fn installed_empty_table_panel_opens_create_without_editing_and_refuses_missing_text() {
+    fn the_fields_share_a_grid_that_follows_the_panel_width() {
+        let mut field_widths = Vec::new();
+        // The least width of a docked panel, the dock's default column width and a wide dock, in picas, whose length
+        // fields are the app's own text fields, and once in inches, whose length fields are the framework's.
+        for (width, units) in [(220.0, "picas"), (260.0, "picas"), (420.0, "picas"), (260.0, "inches")] {
+            let (mut app, _) = table_app();
+            app.run("document.preferences", json!({"horizontalUnits": units})).unwrap();
+            let h = harness_at(app, width);
+            let rect = |label: &str| control_box(&h, label);
+            // Each field with its step halves fills its cell: the cells of a column share their left edge and all cells
+            // are as wide.
+            let first = ["Rows", "Column Width", "Top Inset", "Bottom Inset"].map(rect);
+            let second = ["Columns", "Row Height", "Left Inset", "Right Inset"].map(rect);
+            for column in [&first[..], &second[..]] {
+                for r in column {
+                    assert!((r.left() - column[0].left()).abs() < 0.5, "{width}: a field leaves its column's edge: {r:?} vs {:?}", column[0]);
+                }
+            }
+            for r in first.iter().chain(&second) {
+                assert!((r.width() - first[0].width()).abs() < 0.5, "{width}: field widths differ: {r:?} vs {:?}", first[0]);
+            }
+            // The boxes inside them, after the step halves, and the rule select's box line up and are as wide.
+            let boxes = |labels: &[&str]| -> Vec<(String, egui::Rect)> { labels.iter().map(|l| (l.to_string(), control(&h, l).rect())).collect() };
+            let columns = [
+                boxes(&["Rows", "Row Height Rule", "Column Width", "Top Inset", "Bottom Inset"]),
+                boxes(&["Columns", "Row Height", "Left Inset", "Right Inset"]),
+            ];
+            let base = columns[0][0].1;
+            for column in &columns {
+                for (label, r) in column {
+                    assert!(
+                        (r.left() - column[0].1.left()).abs() < 0.5,
+                        "{width}: {label}'s box leaves its column's edge: {r:?} vs {:?}",
+                        column[0].1
+                    );
+                    assert!((r.width() - base.width()).abs() < 0.5, "{width}: {label}'s box is not as wide as the others: {r:?} vs {base:?}");
+                }
+            }
+            assert!(
+                (second[0].left() - first[0].left()).abs() < 0.5 || second[0].left() > first[0].right(),
+                "{width}: the second column is beside the first or under it: {:?}, {:?}",
+                first[0],
+                second[0]
+            );
+            // The More disclosure starts at the panel's content edge; the content keeps the same margin at the right.
+            let margin = rect("More").left();
+            let named: Vec<(&str, egui::Rect)> = FIELDS.iter().chain(&TOGGLES).map(|label| (*label, rect(label))).collect();
+            for (i, (a, ra)) in named.iter().enumerate() {
+                assert!(ra.left() >= margin - 0.5 && ra.right() <= width - margin + 0.5, "{width}: {a} runs past the panel: {ra:?}");
+                for (b, rb) in &named[i + 1..] {
+                    assert!(!ra.intersects(*rb), "{width}: {a} overlaps {b}");
+                }
+            }
+            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+            for label in FIELDS {
+                let node = control(&h, label);
+                let text = node.value().unwrap_or_default();
+                let text_w = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE).size().x);
+                assert!(node.rect().width() >= text_w + crate::widgets::FIELD_H, "{width}: {label} is too narrow for {text:?}");
+            }
+            if units == "picas" {
+                field_widths.push(first[0].width());
+            }
+        }
+        assert!(field_widths[2] > field_widths[1], "a wider panel gives wider fields: {field_widths:?}");
+    }
+
+    /// With a frame selected by the Selection tool there is no table to edit: the panel keeps its controls, each
+    /// disabled and blank, under the hint and Create Table…. At the narrowest dock the hint wraps inside the panel.
+    #[test]
+    fn with_a_frame_selected_every_control_shows_disabled_and_blank() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
+        app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+        let width = 220.0;
+        let mut h = harness_at(app, width);
+        let hint = h.get_by_label(crate::i18n::tr(&h.state().app.ui.language, "Place the insertion point in a table, or create one.")).rect();
+        let margin = control_box(&h, "More").left();
+        assert!(hint.left() >= margin - 0.5 && hint.right() <= width - margin + 0.5, "the hint runs past the panel: {hint:?}");
+        let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let line = h.ctx.fonts_mut(|f| f.layout_no_wrap("Place".into(), font, egui::Color32::WHITE).size().y);
+        assert!(hint.height() > 1.5 * line, "the hint wraps to more lines, not cut to one: {hint:?}");
+        assert!(!control(&h, "Create Table…").accesskit_node().is_disabled());
+        for label in FIELDS.iter().chain(&TOGGLES) {
+            let node = control(&h, label);
+            assert!(node.accesskit_node().is_disabled(), "{label} is disabled");
+            assert!(node.value().is_none_or(|v| v.trim().is_empty()), "{label} is blank: {:?}", node.value());
+            assert_ne!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "{label} is not on");
+        }
+        // Pressing them (and a field's step halves) changes nothing.
+        let doc = h.state().app.session.active().unwrap().doc.clone();
+        let journal = h.state().app.session.journal.len();
+        let presses: Vec<egui::Pos2> = FIELDS
+            .iter()
+            .chain(&TOGGLES)
+            .map(|label| control_box(&h, label))
+            .flat_map(|r| [r.center(), r.left_center() + egui::vec2(4.0, 0.0)])
+            .collect();
+        for pos in presses {
+            click_at(&mut h, pos);
+        }
+        assert_eq!(h.state().app.session.journal.len(), journal, "no command ran");
+        assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &doc));
+    }
+
+    #[test]
+    fn installed_empty_table_panel_opens_create_without_editing_with_or_without_text() {
         let mut h = harness(text_app());
         let before = h.state().app.session.active().unwrap().doc.clone();
         let undo = undo_len(&h);
@@ -611,7 +719,8 @@ mod installed_action_tests {
         let before = h.state().app.session.active().unwrap().doc.clone();
         let undo = undo_len(&h);
         click(&mut h, "Button", "Create Table…");
-        assert!(h.state().app.ui.dialog.is_none(), "same command refuses an absent text insertion point");
+        let dialog = h.state().app.ui.dialog.as_ref().expect("without a text insertion point it opens Create Table");
+        assert_eq!(dialog.fields.get("create"), Some(&json!(true)));
         assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &before));
         assert_eq!(undo_len(&h), undo);
     }
@@ -625,6 +734,7 @@ mod installed_action_tests {
         select(&mut app, &made, [0, 0], [0, 0]);
         let untouched = table(&app, &other);
         let mut h = harness(app);
+        open_more(&mut h);
         let before = table(&h.state().app, &made);
         let doc = h.state().app.session.active().unwrap().doc.clone();
         let revision = h.state().app.session.active().unwrap().revision;
@@ -661,158 +771,90 @@ mod installed_action_tests {
         assert!(element(&h, "Button", "Col →").facts.as_ref().unwrap().disabled);
     }
 
+    /// A frame that changes neither the document nor the selection asks the engine nothing about a large table. Each
+    /// table query composes the story through the session's composition cache, so a query shows as a composition in
+    /// an emptied cache.
     #[test]
-    fn installed_insert_delete_merge_and_unmerge_keep_command_payloads_and_one_step_undo() {
-        for (label, command) in [
-            ("Insert Row", "table.insertRowBelow"),
-            ("Insert Column", "table.insertColumnRight"),
-            ("Delete Row", "table.deleteRow"),
-            ("Delete Column", "table.deleteColumn"),
-            ("Merge Cells", "table.merge"),
-            ("Unmerge", "table.unmerge"),
-        ] {
-            let (mut app, made) = table_app();
-            if matches!(command, "table.merge" | "table.unmerge") {
-                select(&mut app, &made, [0, 1], [0, 1]);
-            } else {
-                select(&mut app, &made, [0, 0], [0, 0]);
-            }
-            if command == "table.unmerge" {
-                app.run("table.merge", json!({})).unwrap();
-            }
-            let mut h = harness(app);
-            let before = table(&h.state().app, &made);
-            let undo = undo_len(&h);
-            let journal = h.state().app.session.journal.len();
-            click(&mut h, "Button", label);
-            let after = table(&h.state().app, &made);
-            assert_ne!(after, before, "{label} changes the actual table");
-            assert_eq!(after.id, before.id);
-            assert_eq!(calls(&h, journal, command), [json!({})], "{label}");
-            assert_eq!(undo_len(&h), undo + 1, "{label} is one Undo");
-            steps(&mut h, 3);
-            assert_eq!(calls(&h, journal, command).len(), 1, "idle cannot repeat {label}");
-            undo_once(&mut h);
-            assert_eq!(table(&h.state().app, &made), before, "Undo restores {label}");
-        }
-    }
-
-    #[test]
-    fn installed_distribution_uses_selected_rows_and_retains_engine_refusal_status() {
-        let (mut app, made) = table_app();
-        for (row, height) in [(0, 40), (1, 80), (2, 30)] {
-            app.run("table.setRowHeight", json!({"row": row, "height": height, "mode": "exactly"})).unwrap();
-        }
-        select(&mut app, &made, [0, 1], [0, 1]);
-        let selected = app.session.active().unwrap().selection.cells;
+    fn an_unchanged_frame_asks_nothing_about_a_large_table() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 500, "cols": 3})).unwrap();
+        let grow = json!({"story": made["story"], "table": made["table"], "rows": [499, 499], "where": "below", "count": 1000});
+        app.run("table.insertRow", grow).unwrap();
+        select(&mut app, &made, [0, 0], [0, 0]);
         let mut h = harness(app);
-        let before = table(&h.state().app, &made);
-        let undo = undo_len(&h);
-        let journal = h.state().app.session.journal.len();
-        tab_to(&mut h, "Button", "Distribute Rows Evenly");
-        key(&mut h, Key::Enter);
-        let after = table(&h.state().app, &made);
-        assert_eq!(after.rows.iter().map(|row| row.height).collect::<Vec<_>>(), [60.0, 60.0, 30.0]);
-        assert_eq!(after.cells, before.cells);
-        assert_eq!(h.state().app.session.active().unwrap().selection.cells, selected);
-        assert_eq!(calls(&h, journal, "table.distributeRows"), [json!({})]);
-        assert_eq!(undo_len(&h), undo + 1);
-        undo_once(&mut h);
-        assert_eq!(table(&h.state().app, &made), before);
-        h.state_mut().app.run("table.merge", json!({"rows": [0, 1], "cols": [0, 0]})).unwrap();
+        h.state_mut().app.session.cache = Arc::new(designcraft_compose::Cache::new());
         steps(&mut h, 2);
-        let refused = table(&h.state().app, &made);
-        let undo = undo_len(&h);
-        let status = h.state().app.ui.status.clone();
-        click(&mut h, "Button", "Distribute Rows Evenly");
-        assert_eq!(table(&h.state().app, &made), refused);
-        assert_eq!(undo_len(&h), undo);
-        assert_ne!(h.state().app.ui.status, status, "the existing merged-row refusal is shown");
+        let app = &h.state().app;
+        let story = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+        assert!(app.session.cache.composed_for(&app.session.active().unwrap().doc, story).is_none(), "the frames ran a table query");
     }
 
-    /// The original main journey, with installed framework input and observable table state.
+    /// Rows past the table's limit add nothing: the final size is checked first.
     #[test]
-    fn table_panel_direction_follows_show_right_to_left_features() {
-        let (mut app, _) = table_app();
-        app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
-        let mut h = harness(app);
-        assert!(h.query_by_label("Right to Left").is_none(), "hidden while the preference is off");
-        h.state_mut().app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
-        steps(&mut h, 3);
-        click(&mut h, "Button", "Right to Left");
-        assert_eq!(h.state_mut().app.run("table.get", json!({})).unwrap()["options"]["direction"], "rightToLeft");
-        h.state_mut().app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
-        steps(&mut h, 3);
-        let _ = h.get_by_label("Right to Left");
-    }
-
-    #[test]
-    fn installed_direction_noop_and_option_toggles_keep_identity_payloads_and_undo() {
-        let (mut app, made) = table_app();
-        app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
-        let mut h = harness(app);
-        let before = table(&h.state().app, &made);
-        let doc = h.state().app.session.active().unwrap().doc.clone();
-        let undo = undo_len(&h);
-        let journal = h.state().app.session.journal.len();
-        let direction_id = element(&h, "Button", "Left to Right").id;
-        click(&mut h, "Button", "Left to Right");
-        assert!(calls(&h, journal, "table.options").is_empty());
-        assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &doc));
-        assert_eq!(undo_len(&h), undo);
-        tab_to(&mut h, "Button", "Right to Left");
-        key(&mut h, Key::Enter);
-        assert_eq!(calls(&h, journal, "table.options"), [json!({"direction": "rightToLeft"})]);
-        assert_eq!(undo_len(&h), undo + 1);
-        assert_eq!(element(&h, "Button", "Left to Right").id, direction_id);
-        undo_once(&mut h);
-        assert_eq!(table(&h.state().app, &made), before);
-
-        let journal = h.state().app.session.journal.len();
-        click(&mut h, "Checkbox", "Alternating Row Fills");
-        let alt = json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"});
-        assert_eq!(calls(&h, journal, "table.options"), [json!({"altRows": alt})]);
-        assert!(table(&h.state().app, &made).options.alt_rows.is_some());
-        assert_eq!(undo_len(&h), undo + 1);
-        click(&mut h, "Checkbox", "Alternating Row Fills");
-        assert_eq!(calls(&h, journal, "table.options")[1], json!({"altRows": null}));
-        assert!(table(&h.state().app, &made).options.alt_rows.is_none());
-        let journal = h.state().app.session.journal.len();
-        let repeat = table(&h.state().app, &made).options.repeat_header;
-        tab_to(&mut h, "Checkbox", "Repeat Header Rows");
-        key(&mut h, Key::Space);
-        assert_eq!(calls(&h, journal, "table.options"), [json!({"repeatHeader": !repeat})]);
-        assert_eq!(table(&h.state().app, &made).options.repeat_header, !repeat);
-        steps(&mut h, 3);
-        assert_eq!(calls(&h, journal, "table.options").len(), 1);
-        undo_once(&mut h);
-        assert_eq!(table(&h.state().app, &made).options.repeat_header, repeat);
+    fn growing_past_the_row_limit_adds_no_rows() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 500, "cols": 1})).unwrap();
+        for _ in 0..8 {
+            let last = table(&app, &made).nrows() - 1;
+            app.run(
+                "table.insertRow",
+                json!({"story": made["story"], "table": made["table"], "rows": [last, last], "where": "below", "count": 1000}),
+            )
+            .unwrap();
+        }
+        let before = table(&app, &made).nrows();
+        set_track_count(&mut app, &made["story"], &made["table"], Axis::Rows, before, designcraft_doc::MAX_TABLE_ROWS + 100);
+        assert_eq!(table(&app, &made).nrows(), before, "no step was added");
+        assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
     }
 
     #[test]
-    fn installed_cell_graphic_request_is_nonediting_and_text_conversion_is_undoable() {
-        let (mut app, made) = table_app();
-        let png = designcraft_render::Rendered { width: 2, height: 2, pixels: [255, 0, 0, 255].repeat(4) }.to_png();
-        app.run("table.placeGraphic", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "cell.png"})).unwrap();
-        let mut h = harness(app);
-        let before = table(&h.state().app, &made);
-        assert!(before.cell(0, 0).unwrap().graphic.is_some());
-        let undo = undo_len(&h);
-        let journal = h.state().app.session.journal.len();
-        tab_to(&mut h, "Button", "Text");
-        key(&mut h, Key::Space);
-        assert!(table(&h.state().app, &made).cell(0, 0).unwrap().graphic.is_none());
-        assert_eq!(table(&h.state().app, &made).cell(0, 0).unwrap().text, before.cell(0, 0).unwrap().text);
-        assert_eq!(calls(&h, journal, "table.textCell"), [json!({})]);
-        assert_eq!(undo_len(&h), undo + 1);
-        undo_once(&mut h);
-        assert_eq!(table(&h.state().app, &made), before);
-        click(&mut h, "Button", "Graphic…");
-        assert_eq!(h.state().app.asked.len(), 1, "production request is queued, never shown by this headless fixture");
-        assert_eq!(table(&h.state().app, &made), before);
-        assert_eq!(undo_len(&h), undo);
-        steps(&mut h, 3);
-        assert_eq!(h.state().app.asked.len(), 1, "idle does not queue another dialog");
+    fn growing_a_nested_table_past_the_row_limit_adds_no_rows() {
+        let mut app = text_app();
+        app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap();
+        // The caret is in the new table's cell, so this table nests there.
+        app.run("table.insert", json!({"rows": 500, "cols": 1})).unwrap();
+        let got = app.run("table.get", json!({})).unwrap();
+        let (sid, tid) = (got["story"].clone(), got["table"].clone());
+        let nested = |app: &DesignApp| {
+            let st = app.session.active().unwrap();
+            st.doc.story(designcraft_doc::StoryId(sid.as_u64().unwrap())).unwrap().find_table(tid.as_u64().unwrap()).unwrap().nrows()
+        };
+        for _ in 0..8 {
+            let last = nested(&app) - 1;
+            app.run("table.insertRow", json!({"story": sid, "table": tid, "rows": [last, last], "where": "below", "count": 1000})).unwrap();
+        }
+        let before = nested(&app);
+        set_track_count(&mut app, &sid, &tid, Axis::Rows, before, designcraft_doc::MAX_TABLE_ROWS + 100);
+        assert_eq!(nested(&app), before, "no step was added");
+        assert!(app.ui.status.contains(&designcraft_doc::MAX_TABLE_ROWS.to_string()), "the limit is on the status line: {}", app.ui.status);
+    }
+
+    #[test]
+    fn growing_rows_by_more_than_a_thousand_is_one_undo() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 2, "cols": 1})).unwrap();
+        set_track_count(&mut app, &made["story"], &made["table"], Axis::Rows, 2, 1502);
+        assert!(table(&app, &made).nrows() > 1000, "the rows were added: {}", app.ui.status);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(table(&app, &made).nrows(), 2, "one Undo takes back the whole growth");
+    }
+
+    /// A larger Columns count adds columns after the last one in reading order, whichever way the table runs.
+    #[test]
+    fn growing_columns_of_a_right_to_left_table_adds_them_after_the_last() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 1, "cols": 2})).unwrap();
+        let (story, id) = (made["story"].clone(), made["table"].clone());
+        app.run("table.options", json!({"story": story, "table": id, "direction": "rightToLeft"})).unwrap();
+        for col in 0..2 {
+            app.run("table.setCell", json!({"story": story, "table": id, "row": 0, "col": col, "text": format!("c{col}")})).unwrap();
+        }
+        set_track_count(&mut app, &story, &id, Axis::Columns, 2, 3);
+        let t = table(&app, &made);
+        let texts: Vec<String> = (0..t.ncols()).map(|c| t.cell(0, c).map(|c| c.text.text.to_string()).unwrap_or_default()).collect();
+        assert_eq!(texts.len(), 3, "a column was added: {}", app.ui.status);
+        assert_eq!(texts[..2], ["c0", "c1"], "the existing columns keep their order, the new one comes last: {texts:?}");
     }
 
     #[test]
@@ -823,13 +865,74 @@ mod installed_action_tests {
         let mut h = harness(app);
         let before = table(&h.state().app, &made);
         let journal = h.state().app.session.journal.len();
-        click(&mut h, "Button", "Bottom");
+        press(&mut h, "Align Bottom");
         assert_eq!(calls(&h, journal, "table.setCell"), [json!({"vj": "bottom"})]);
         let after = table(&h.state().app, &made);
         assert_ne!(after.cell(0, 0).unwrap().vj, before.cell(0, 0).unwrap().vj);
         assert_eq!(after.cell(0, 0).unwrap().vj, after.cell(1, 1).unwrap().vj);
-        click(&mut h, "Button", "Bottom");
+        press(&mut h, "Align Bottom");
         assert_eq!(calls(&h, journal, "table.setCell").len(), 2, "unlike direction, existing cell alignment dispatches a repeated pick");
+    }
+
+    /// Over cells whose insets differ, a side that differs is blank and takes no step, and the link starts off. Turning
+    /// the link on changes nothing by itself; the next edit gives every side of every target cell its value.
+    #[test]
+    fn mixed_insets_take_no_step_until_an_edit_through_the_link_sets_them_all() {
+        let (app, made) = table_app();
+        let mut h = harness(app);
+        let insets = |h: &Harness<'_, State>| [(0, 0), (0, 1)].map(|(r, c)| table(&h.state().app, &made).cell(r, c).unwrap().insets);
+        h.state_mut().app.run("table.setCell", json!({"row": 0, "col": 1, "insets": {"top": 9.0, "left": 6.0}})).unwrap();
+        select(&mut h.state_mut().app, &made, [0, 0], [0, 1]);
+        steps(&mut h, 2);
+        let before = insets(&h);
+        assert_ne!(before[0][0], before[1][0], "the tops differ");
+        assert!(control(&h, "Top Inset").value().is_none_or(|v| v.trim().is_empty()), "a mixed top is blank");
+
+        let journal = h.state().app.session.journal.len();
+        press(&mut h, "Increase Top Inset");
+        assert!(calls(&h, journal, "table.setCell").is_empty(), "a blank value takes no step: {:?}", insets(&h));
+        assert_eq!(insets(&h), before);
+
+        press(&mut h, "Make all settings the same");
+        assert!(calls(&h, journal, "table.setCell").is_empty(), "turning the link on edits nothing");
+        assert_eq!(insets(&h), before);
+        // The bottoms are the same in both cells, so the bottom steps, and linked, its value goes to every side.
+        assert_eq!(before[0][2], before[1][2]);
+        press(&mut h, "Increase Bottom Inset");
+        let after = insets(&h);
+        let value = after[0][0];
+        assert!(value > before[0][2], "the step raises the bottom: {after:?}");
+        assert!(after.iter().flatten().all(|v| *v == value), "linked, every side of both cells takes the value: {after:?}");
+    }
+
+    #[test]
+    fn installed_linked_insets_change_together_unlinked_one_side_and_rotation_turns_the_cells() {
+        let (app, made) = table_app();
+        let mut h = harness(app);
+        let inset = |h: &Harness<'_, State>| table(&h.state().app, &made).cell(0, 0).unwrap().insets;
+        let before = inset(&h);
+        press(&mut h, "Increase Top Inset");
+        let linked = inset(&h);
+        assert!(linked[0] > before[0], "the step raises the top inset");
+        assert!(linked.iter().all(|v| *v == linked[0]), "linked, one edit sets all four: {linked:?}");
+        // Over two cells with the same top whose left sides differ the link starts off: only the top changes, each cell
+        // keeps its own left.
+        let second = json!({"row": 0, "col": 1, "insets": {"top": linked[0], "left": linked[1] + 6.0}});
+        h.state_mut().app.run("table.setCell", second).unwrap();
+        select(&mut h.state_mut().app, &made, [0, 0], [0, 1]);
+        steps(&mut h, 2);
+        let other = |h: &Harness<'_, State>| table(&h.state().app, &made).cell(0, 1).unwrap().insets;
+        let other_before = other(&h);
+        press(&mut h, "Increase Top Inset");
+        let (unlinked, other_after) = (inset(&h), other(&h));
+        assert!(unlinked[0] > linked[0] && other_after[0] > other_before[0], "the top rises in both cells");
+        assert_eq!(unlinked[1..], linked[1..], "unlinked, the other sides keep theirs");
+        assert_eq!(other_after[1..], other_before[1..], "the second cell keeps its own left side");
+
+        let journal = h.state().app.session.journal.len();
+        press(&mut h, "Rotate Text 90°");
+        assert_eq!(calls(&h, journal, "table.setCell"), [json!({"rotation": 90.0})]);
+        assert_ne!(table(&h.state().app, &made).cell(0, 0).unwrap().rotation, 0.0);
     }
 
     #[test]
@@ -842,6 +945,7 @@ mod installed_action_tests {
         app.run("table.setCell", json!({"row": 1, "col": 0, "text": "B second"})).unwrap();
         select(&mut app, &first, [0, 0], [0, 0]);
         let mut h = harness(app);
+        open_more(&mut h);
         let first_before = table(&h.state().app, &first);
         let second_before = table(&h.state().app, &second);
         let journal = h.state().app.session.journal.len();
@@ -1082,9 +1186,6 @@ mod style_control_tests {
     fn calls(app: &DesignApp, from: usize, command: &str) -> Vec<Value> {
         app.session.journal[from..].iter().filter(|(id, _)| id == command).map(|(_, params)| params.clone()).collect()
     }
-    fn apply_payload(name: &str, made: &Value, rows: [usize; 2], cols: [usize; 2]) -> Value {
-        json!({"name": name, "story": made["story"], "table": made["table"], "rows": rows, "cols": cols})
-    }
     fn undo(h: &mut Harness<'_, DesignApp>, before: &Quiet) {
         h.state_mut().run("edit.undo", json!({})).unwrap();
         idle(h, 2);
@@ -1094,181 +1195,8 @@ mod style_control_tests {
         assert_eq!(st.history.undo.len(), before.undo.len());
     }
 
-    #[test]
-    fn ui_table_cell_style_natural_preview_escape_then_commit_exact_inclusive_range_and_undo() {
-        let (app, made, other) = fixture();
-        let untouched = table(&app, &other);
-        let mut h = harness(app);
-        sdk(&h, "Select", egui::accesskit::Role::ComboBox, "Cell Style");
-        let before = quiet(h.state());
-        let journal = h.state().session.journal.clone();
-        tab_to(&mut h, egui::accesskit::Role::ComboBox, "Cell Style");
-        key(&mut h, Key::Enter);
-        key(&mut h, Key::End);
-        assert_quiet(h.state(), &before);
-        assert_eq!(h.state().session.journal, journal, "open keyboard proposals cannot edit or apply a style");
-        key(&mut h, Key::Escape);
-        assert_quiet(h.state(), &before);
-        key(&mut h, Key::Enter);
-        key(&mut h, Key::End);
-        key(&mut h, Key::Enter);
-        assert_eq!(calls(h.state(), journal.len(), "style.cell.apply"), [apply_payload(CELL_STYLE, &made, [1, 2], [1, 2])]);
-        let mut expected = table_before(&before, &made);
-        let resolved = designcraft_doc::resolve_cell_style(&before.document.styles.cell, CELL_STYLE);
-        for row in 1..=2 {
-            for col in 1..=2 {
-                resolved.apply_to(expected.cell_mut(row, col).unwrap());
-            }
-        }
-        assert_eq!(table(h.state(), &made), expected);
-        assert_eq!(table(h.state(), &other), untouched);
-        assert_one_edit(h.state(), &before);
-        let after = h.state().session.journal.clone();
-        idle(&mut h, 3);
-        assert_eq!(h.state().session.journal, after);
-        undo(&mut h, &before);
-    }
     fn table_before(before: &Quiet, made: &Value) -> Table {
         (**before.document.story(StoryId(made["story"].as_u64().unwrap())).unwrap().tables.get(&made["table"].as_u64().unwrap()).unwrap()).clone()
-    }
-
-    #[test]
-    fn ui_table_table_style_pointer_uses_complete_catalog_name_and_exact_table_payload() {
-        let (app, made, other) = fixture();
-        let untouched = table(&app, &other);
-        let mut h = harness(app);
-        sdk(&h, "Select", egui::accesskit::Role::ComboBox, "Table Style");
-        let before = quiet(h.state());
-        let journal = h.state().session.journal.len();
-        click(&mut h, egui::accesskit::Role::ComboBox, "Table Style");
-        assert_quiet(h.state(), &before);
-        assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ListBoxOption, TABLE_STYLE).count(), 1);
-        click(&mut h, egui::accesskit::Role::ListBoxOption, TABLE_STYLE);
-        assert_eq!(calls(h.state(), journal, "style.table.apply"), [apply_payload(TABLE_STYLE, &made, [1, 2], [1, 2])]);
-        let mut expected = table_before(&before, &made);
-        before.document.styles.resolve_table_style(TABLE_STYLE).apply_to(&mut expected, &before.document.styles.cell);
-        assert_eq!(table(h.state(), &made), expected);
-        assert_eq!(table(h.state(), &other), untouched);
-        assert_one_edit(h.state(), &before);
-        undo(&mut h, &before);
-    }
-
-    #[test]
-    fn ui_table_new_style_plus_keeps_twenty_pixel_artwork_default_names_selection_capture_and_undo() {
-        for cell in [false, true] {
-            let (app, made, other) = fixture();
-            let untouched = table(&app, &other);
-            let mut h = harness(app);
-            let (label, command, name) = if cell {
-                ("New Cell Style", "style.cell.create", "Cell Style 1")
-            } else {
-                ("New Table Style", "style.table.create", "Table Style 1")
-            };
-            let actual = sdk(&h, "IconButton", egui::accesskit::Role::Button, label);
-            assert_eq!(actual.rect.size(), egui::vec2(20.0, 20.0));
-            let before = quiet(h.state());
-            let journal = h.state().session.journal.len();
-            if cell {
-                tab_to(&mut h, egui::accesskit::Role::Button, label);
-                key(&mut h, Key::Space);
-            } else {
-                click(&mut h, egui::accesskit::Role::Button, label);
-            }
-            let payload = if cell { json!({"name": name, "fromSelection": true}) } else { json!({"name": name}) };
-            assert_eq!(calls(h.state(), journal, command), [payload]);
-            let styles = &h.state().session.active().unwrap().doc.styles;
-            if cell {
-                assert_eq!(styles.cell.len(), before.document.styles.cell.len() + 1);
-                assert_eq!(styles.table, before.document.styles.table);
-                let made_style = styles.cell.iter().find(|s| s.name == name).unwrap();
-                let source = table_before(&before, &made).cell(1, 1).unwrap().clone();
-                assert_eq!(made_style.insets, Some(source.insets));
-                assert_eq!(made_style.vj, Some(source.vj));
-                assert_eq!(made_style.fill.as_ref(), Some(&source.fill));
-            } else {
-                assert_eq!(styles.table.len(), before.document.styles.table.len() + 1);
-                assert_eq!(styles.cell, before.document.styles.cell);
-                assert!(styles.table.iter().any(|s| s.name == name));
-            }
-            assert_eq!(table(h.state(), &made), table_before(&before, &made), "creation does not silently apply");
-            assert_eq!(table(h.state(), &other), untouched);
-            assert_one_edit(h.state(), &before);
-            let calls_after = h.state().session.journal.clone();
-            idle(&mut h, 3);
-            assert_eq!(h.state().session.journal, calls_after);
-            undo(&mut h, &before);
-        }
-    }
-
-    #[test]
-    fn ui_table_style_menu_duplicates_the_current_style_and_opens_its_options_and_delete_dialogs() {
-        use egui::accesskit::Role;
-        for cell in [true, false] {
-            let (mut app, made, _) = fixture();
-            let (kind, name, menu) = if cell { ("cell", CELL_STYLE, "Cell Style Menu") } else { ("table", TABLE_STYLE, "Table Style Menu") };
-            app.run(&format!("style.{kind}.apply"), apply_payload(name, &made, [1, 2], [1, 2])).unwrap();
-            let mut h = harness(app);
-            let journal = h.state().session.journal.len();
-            click(&mut h, Role::Button, menu);
-            click(&mut h, Role::MenuItem, &format!("Duplicate \"{name}\""));
-            assert_eq!(calls(h.state(), journal, &format!("style.{kind}.duplicate")), [json!({"name": name})]);
-
-            let (edit_id, delete_id) = if cell { ("cellStyleOptions", "deleteCellStyle") } else { ("tableStyleOptions", "deleteTableStyle") };
-            for (item, expected) in [(format!("Edit \"{name}\"…"), edit_id), (format!("Delete \"{name}\"…"), delete_id)] {
-                click(&mut h, Role::Button, menu);
-                click(&mut h, Role::MenuItem, &item);
-                assert_eq!(h.state_mut().ui.dialog.take().expect("a dialog opened").id, expected);
-            }
-        }
-    }
-
-    #[test]
-    fn ui_table_style_menu_of_a_range_inside_a_merged_cell_names_the_merged_cells_style() {
-        use egui::accesskit::Role;
-        let (mut app, made, _) = fixture();
-        select(&mut app, &made, [0, 1], [0, 1]);
-        app.run("table.merge", json!({})).unwrap();
-        app.run("style.cell.apply", apply_payload(CELL_STYLE, &made, [0, 0], [0, 0])).unwrap();
-        select(&mut app, &made, [0, 0], [1, 1]);
-        let mut h = harness(app);
-        let journal = h.state().session.journal.len();
-        click(&mut h, Role::Button, "Cell Style Menu");
-        click(&mut h, Role::MenuItem, &format!("Duplicate \"{CELL_STYLE}\""));
-        assert_eq!(calls(h.state(), journal, "style.cell.duplicate"), [json!({"name": CELL_STYLE})]);
-    }
-
-    #[test]
-    fn ui_table_new_style_original_name_is_uniqued_by_engine_and_absent_target_refuses() {
-        let (mut app, _, _) = fixture();
-        app.run("style.cell.create", json!({"name": "Cell Style 1", "fromSelection": true})).unwrap();
-        app.run("style.table.create", json!({"name": "Table Style 1"})).unwrap();
-        let mut h = harness(app);
-        for (label, command) in [("New Cell Style", "style.cell.create"), ("New Table Style", "style.table.create")] {
-            let before = quiet(h.state());
-            let journal = h.state().session.journal.len();
-            tab_to(&mut h, egui::accesskit::Role::Button, label);
-            key(&mut h, Key::Enter);
-            let styles = &h.state().session.active().unwrap().doc.styles;
-            let new_names: Vec<_> = if command == "style.cell.create" {
-                styles.cell.iter().filter(|s| !before.document.styles.cell.iter().any(|old| old.name == s.name)).map(|s| s.name.clone()).collect()
-            } else {
-                styles.table.iter().filter(|s| !before.document.styles.table.iter().any(|old| old.name == s.name)).map(|s| s.name.clone()).collect()
-            };
-            assert_eq!(new_names.len(), 1);
-            assert_ne!(new_names[0], if command == "style.cell.create" { "Cell Style 1" } else { "Table Style 1" });
-            assert_eq!(calls(h.state(), journal, command).len(), 1);
-            assert_one_edit(h.state(), &before);
-            undo(&mut h, &before);
-        }
-        h.state_mut().run("selection.set", json!({"ids": []})).unwrap();
-        idle(&mut h, 2);
-        assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "New Cell Style").is_none());
-        let before = quiet(h.state());
-        assert!(
-            h.state_mut().session.execute("style.cell.create", &json!({"name": "Cell Style 1", "fromSelection": true})).is_err(),
-            "unchanged real engine refuses capture without a cell target"
-        );
-        assert_quiet(h.state(), &before);
     }
 
     #[test]
@@ -1277,11 +1205,11 @@ mod style_control_tests {
             let (app, made, other) = fixture();
             let untouched = table(&app, &other);
             let mut h = harness(app);
-            sdk(&h, "Select", egui::accesskit::Role::ComboBox, "Row Height");
+            sdk(&h, "Select", egui::accesskit::Role::ComboBox, "Row Height Rule");
             let before = quiet(h.state());
             let journal = h.state().session.journal.len();
             if keyboard {
-                tab_to(&mut h, egui::accesskit::Role::ComboBox, "Row Height");
+                tab_to(&mut h, egui::accesskit::Role::ComboBox, "Row Height Rule");
                 key(&mut h, Key::Enter);
                 key(&mut h, Key::End);
                 assert_quiet(h.state(), &before);
@@ -1292,7 +1220,7 @@ mod style_control_tests {
                 key(&mut h, Key::End);
                 key(&mut h, Key::Enter);
             } else {
-                click(&mut h, egui::accesskit::Role::ComboBox, "Row Height");
+                click(&mut h, egui::accesskit::Role::ComboBox, "Row Height Rule");
                 click(&mut h, egui::accesskit::Role::ListBoxOption, "Exactly");
             }
             assert_eq!(calls(h.state(), journal, "table.setRowHeight"), [json!({"mode": "exactly"})]);
@@ -1304,7 +1232,7 @@ mod style_control_tests {
             assert_eq!(table(h.state(), &other), untouched);
             assert_one_edit(h.state(), &before);
             let exact = quiet(h.state());
-            click(&mut h, egui::accesskit::Role::ComboBox, "Row Height");
+            click(&mut h, egui::accesskit::Role::ComboBox, "Row Height Rule");
             click(&mut h, egui::accesskit::Role::ListBoxOption, "At Least");
             assert_eq!(calls(h.state(), journal, "table.setRowHeight"), [json!({"mode": "exactly"}), json!({"mode": "atLeast"})]);
             assert_eq!(table(h.state(), &made), table_before(&before, &made), "returning to At Least still changes no height");
@@ -1314,370 +1242,6 @@ mod style_control_tests {
         }
     }
 
-    #[test]
-    fn ui_table_open_style_choice_drops_changed_range_table_catalog_or_recreated_document_and_recovers() {
-        for change in ["range", "table", "reorder", "remove", "replace"] {
-            let (app, made, other) = fixture();
-            let mut h = harness(app);
-            tab_to(&mut h, egui::accesskit::Role::ComboBox, "Cell Style");
-            let retired_owner = sdk(&h, "Select", egui::accesskit::Role::ComboBox, "Cell Style").id;
-            key(&mut h, Key::Enter);
-            key(&mut h, Key::End);
-            assert!(h.query_all_by_role(egui::accesskit::Role::ListBoxOption).count() > 0, "old real popup must be open before {change}");
-            match change {
-                "range" => select(h.state_mut(), &made, [0, 0], [0, 1]),
-                "table" => select(h.state_mut(), &other, [0, 1], [1, 2]),
-                "reorder" | "remove" => {
-                    h.state_mut()
-                        .session
-                        .edit(|doc, _| {
-                            if change == "remove" {
-                                doc.styles_mut().cell.retain(|style| style.name != CELL_STYLE);
-                            } else {
-                                let styles = &mut doc.styles_mut().cell;
-                                let last = styles.len() - 1;
-                                styles.swap(last, last - 1);
-                            }
-                            Ok(())
-                        })
-                        .unwrap();
-                }
-                "replace" => {
-                    let old = h.state().session.active().unwrap();
-                    let uid = old.uid;
-                    let epoch = old.identity_epoch;
-                    let mut replacement = designcraft_engine::DocState::new(old.doc.as_ref().clone(), None);
-                    replacement.uid = uid;
-                    assert_ne!(replacement.identity_epoch, epoch);
-                    *h.state_mut().session.active_mut().unwrap() = replacement;
-                    select(h.state_mut(), &made, [1, 2], [1, 2]);
-                }
-                _ => panic!("unknown case {change:?}"),
-            }
-            // The external change is deliberate. From this point every render and focus gesture must be nonediting.
-            let before = quiet(h.state());
-            let journal = h.state().session.journal.len();
-            idle(&mut h, 2);
-            assert_quiet(h.state(), &before);
-            assert!(h.state().session.journal[journal..].is_empty(), "retiring the old popup cannot dispatch an engine command after {change}");
-            let current_owner = sdk(&h, "Select", egui::accesskit::Role::ComboBox, "Cell Style").id;
-            assert_ne!(current_owner, retired_owner, "the actual owner must change after {change}");
-            assert_eq!(
-                h.query_all_by_role(egui::accesskit::Role::ListBoxOption).count(),
-                0,
-                "old popup must retire BEFORE refocusing after {change}"
-            );
-            // This is a NEW Enter, not the old proposal's held input. Reach its real current field with natural Tab.
-            // Do not send it to an unobserved focus target (the measured old fixture dispatched Distribute Rows).
-            tab_to(&mut h, egui::accesskit::Role::ComboBox, "Cell Style");
-            assert_quiet(h.state(), &before);
-            assert!(h.state().session.journal[journal..].is_empty(), "natural refocus must not edit after {change}");
-            key(&mut h, Key::Enter);
-            // TABLE_STALE_CONTEXT_BEGIN stale-enter
-            {
-                let now = h.state().session.active().unwrap();
-                eprintln!(
-                    "Table stale ownership change={change}, phase=current-owner-enter-after-retirement: document_arc={}, document_values={}, before_uid_epoch_revision={:?}, current_uid_epoch_revision={:?}, selection={:?}, commands={:?}",
-                    Arc::ptr_eq(&now.doc, &before.document),
-                    now.doc.as_ref() == before.document.as_ref(),
-                    (before.uid, before.epoch, before.revision),
-                    (now.uid, now.identity_epoch, now.revision),
-                    now.selection,
-                    &h.state().session.journal[journal..]
-                );
-                if !Arc::ptr_eq(&now.doc, &before.document) {
-                    eprintln!("Table stale document before={:?}", before.document);
-                    eprintln!("Table stale document current={:?}", now.doc);
-                }
-            }
-            // TABLE_STALE_CONTEXT_END stale-enter
-            assert_quiet(h.state(), &before);
-            assert!(h.state().session.journal[journal..].is_empty(), "opening the current field cannot dispatch any engine command after {change}");
-            assert!(h.query_all_by_role(egui::accesskit::Role::ListBoxOption).count() > 0, "new current popup must really open after {change}");
-            assert!(calls(h.state(), journal, "style.cell.apply").is_empty(), "stale popup cannot commit after {change}");
-            key(&mut h, Key::Escape);
-            // TABLE_STALE_CONTEXT_BEGIN escape-after-stale-enter
-            {
-                let now = h.state().session.active().unwrap();
-                eprintln!(
-                    "Table stale ownership change={change}, phase=current-owner-escape-after-retirement: document_arc={}, document_values={}, before_uid_epoch_revision={:?}, current_uid_epoch_revision={:?}, selection={:?}, commands={:?}",
-                    Arc::ptr_eq(&now.doc, &before.document),
-                    now.doc.as_ref() == before.document.as_ref(),
-                    (before.uid, before.epoch, before.revision),
-                    (now.uid, now.identity_epoch, now.revision),
-                    now.selection,
-                    &h.state().session.journal[journal..]
-                );
-                if !Arc::ptr_eq(&now.doc, &before.document) {
-                    eprintln!("Table stale document before={:?}", before.document);
-                    eprintln!("Table stale document current={:?}", now.doc);
-                }
-            }
-            // TABLE_STALE_CONTEXT_END escape-after-stale-enter
-            assert_quiet(h.state(), &before);
-            assert!(
-                h.state().session.journal[journal..].is_empty(),
-                "dismissing the current popup cannot dispatch any engine command after {change}"
-            );
-            assert_eq!(
-                h.query_all_by_role(egui::accesskit::Role::ListBoxOption).count(),
-                0,
-                "Escape must dismiss the actual current popup after {change}"
-            );
-            // A fresh natural gesture uses the CURRENT real range/catalog, not the old proposal.
-            tab_to(&mut h, egui::accesskit::Role::ComboBox, "Cell Style");
-            key(&mut h, Key::Enter);
-            key(&mut h, Key::End);
-            key(&mut h, Key::Enter);
-            let info = h.state_mut().session.execute("table.get", &json!({})).unwrap();
-            let expected_name = before.document.styles.cell.last().unwrap().name.clone();
-            assert_eq!(
-                calls(h.state(), journal, "style.cell.apply"),
-                [
-                    json!({"name": expected_name, "story": info["story"], "table": info["table"], "rows": [info["range"]["r0"], info["range"]["r1"]], "cols": [info["range"]["c0"], info["range"]["c1"]]})
-                ]
-            );
-            assert_one_edit(h.state(), &before);
-        }
-    }
-
-    #[test]
-    fn ui_table_held_plus_does_not_follow_range_document_or_absence_and_fresh_click_recovers() {
-        for change in ["range", "switch", "close", "delete"] {
-            let (app, made, _) = fixture();
-            let mut h = harness(app);
-            let pos = h.get_by_role_and_label(egui::accesskit::Role::Button, "New Cell Style").rect().center();
-            frame(&mut h, Some(Event::PointerMoved(pos)));
-            pointer(&mut h, pos, true);
-            if change == "range" {
-                select(h.state_mut(), &made, [0, 0], [0, 0]);
-            } else if change == "switch" {
-                let doc = h.state().session.active().unwrap().doc.as_ref().clone();
-                h.state_mut().run("file.new", json!({})).unwrap();
-                let st = h.state_mut().session.active_mut().unwrap();
-                st.doc = Arc::new(doc);
-                st.bump_revision();
-                select(h.state_mut(), &made, [1, 2], [1, 2]);
-            } else if change == "close" {
-                h.state_mut().session.execute("file.close", &json!({"force": true})).unwrap();
-            } else {
-                h.state_mut().run("table.delete", json!({})).unwrap();
-            }
-            idle(&mut h, 2);
-            let journal = h.state().session.journal.len();
-            if change == "close" {
-                assert!(h.state().session.active().is_none());
-                pointer(&mut h, pos, false);
-                idle(&mut h, 2);
-                assert!(h.state().session.active().is_none());
-                assert!(calls(h.state(), journal, "style.cell.create").is_empty());
-                continue;
-            }
-            let before = quiet(h.state());
-            pointer(&mut h, pos, false);
-            idle(&mut h, 2);
-            assert_quiet(h.state(), &before);
-            assert!(calls(h.state(), journal, "style.cell.create").is_empty(), "held plus cannot follow {change}");
-            if change == "delete" {
-                assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "New Cell Style").is_none());
-                continue;
-            }
-            click(&mut h, egui::accesskit::Role::Button, "New Cell Style");
-            assert_eq!(calls(h.state(), journal, "style.cell.create"), [json!({"name": "Cell Style 1", "fromSelection": true})]);
-            assert_one_edit(h.state(), &before);
-            if change == "switch" {
-                let docs = h.state().session.documents();
-                assert_eq!(docs.len(), 2);
-                assert!(!docs[0].doc.styles.cell.iter().any(|style| style.name == "Cell Style 1"), "the old document's catalog is untouched");
-            }
-        }
-    }
-
-    #[test]
-    fn ui_table_removed_applied_style_is_not_an_enabled_orphan() {
-        let (mut app, made, _) = fixture();
-        app.run("style.cell.apply", apply_payload(CELL_STYLE, &made, [1, 2], [1, 2])).unwrap();
-        app.session
-            .edit(|doc, _| {
-                doc.styles_mut().cell.retain(|style| style.name != CELL_STYLE);
-                Ok(())
-            })
-            .unwrap();
-        let mut h = harness(app);
-        let before = quiet(h.state());
-        let journal = h.state().session.journal.len();
-        click(&mut h, egui::accesskit::Role::ComboBox, "Cell Style");
-        assert!(h.query_by_role_and_label(egui::accesskit::Role::ListBoxOption, CELL_STYLE).is_none());
-        let names: Vec<_> = h.query_all_by_role(egui::accesskit::Role::ListBoxOption).map(|node| node.accesskit_node().label().unwrap()).collect();
-        assert_eq!(names, before.document.styles.cell.iter().map(|style| style.name.clone()).collect::<Vec<_>>());
-        key(&mut h, Key::Escape);
-        assert_quiet(h.state(), &before);
-        assert!(calls(h.state(), journal, "style.cell.apply").is_empty());
-    }
-
-    #[test]
-    fn ui_table_whole_app_parent_uses_real_style_select_and_exact_engine_target() {
-        let (app, made, other) = fixture();
-        let untouched = table(&app, &other);
-        let mut h = crate::test_window::open(app, egui::vec2(1400.0, 1000.0));
-        let ctx = h.ctx.clone();
-        h.state_mut().app.install_framework(&ctx);
-        h.state_mut().app.run("window.panel", json!({"panel": "table"})).unwrap();
-        fn step(h: &mut Harness<'_, crate::test_window::Window>, event: Option<Event>) {
-            let mut raw = std::mem::take(h.input_mut());
-            if let Some(event) = event {
-                raw.events.push(event);
-            }
-            let ctx = h.ctx.clone();
-            h.state_mut().app.raw_input_hook(&ctx, &mut raw);
-            *h.input_mut() = raw;
-            h.step();
-        }
-        fn at(h: &mut Harness<'_, crate::test_window::Window>, role: egui::accesskit::Role, label: &str) {
-            let pos = h.get_by_role_and_label(role, label).rect().center();
-            step(h, Some(Event::PointerMoved(pos)));
-            for pressed in [true, false] {
-                step(h, Some(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
-            }
-            for _ in 0..2 {
-                step(h, None);
-            }
-        }
-        for _ in 0..3 {
-            step(&mut h, None);
-        }
-        assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ComboBox, "Table Style").count(), 1);
-        assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "New Table Style").count(), 1);
-        let before = quiet(&h.state().app);
-        let journal = h.state().app.session.journal.len();
-        at(&mut h, egui::accesskit::Role::ComboBox, "Table Style");
-        assert_quiet(&h.state().app, &before);
-        at(&mut h, egui::accesskit::Role::ListBoxOption, TABLE_STYLE);
-        assert_eq!(calls(&h.state().app, journal, "style.table.apply"), [apply_payload(TABLE_STYLE, &made, [1, 2], [1, 2])]);
-        assert_eq!(table(&h.state().app, &made).style, TABLE_STYLE);
-        assert_eq!(table(&h.state().app, &other), untouched);
-        assert_one_edit(&h.state().app, &before);
-    }
-
-    // TABLE_RESELECT_TESTS_BEGIN
-    #[test]
-    fn ui_table_displayed_cell_style_reselection_reapplies_mixed_range_and_overrides_once_with_real_undo() {
-        const DISPLAYED: &str = "Editorial cell";
-        for keyboard in [false, true] {
-            let (mut app, made, other) = fixture();
-            app.run("style.cell.apply", apply_payload(DISPLAYED, &made, [1, 1], [1, 1])).unwrap();
-            app.run("style.cell.apply", apply_payload(CELL_STYLE, &made, [1, 2], [2, 2])).unwrap();
-            app.run("table.setCell", json!({"row": 1, "col": 1, "insets": [42, 43, 44, 45]})).unwrap();
-            select(&mut app, &made, [1, 2], [1, 2]);
-            let mixed = table(&app, &made);
-            assert_eq!(mixed.cell(1, 1).unwrap().style, DISPLAYED, "the actual first selected cell supplies the displayed name");
-            assert_eq!(mixed.cell(1, 2).unwrap().style, CELL_STYLE, "another selected cell really has a different style");
-            assert_eq!(mixed.cell(1, 1).unwrap().insets, [42.0, 43.0, 44.0, 45.0]);
-            let untouched = table(&app, &other);
-            let mut h = harness(app);
-            sdk(&h, "Select", egui::accesskit::Role::ComboBox, "Cell Style");
-            let before = quiet(h.state());
-            let journal = h.state().session.journal.len();
-            let at = before.document.styles.cell.iter().position(|style| style.name == DISPLAYED).unwrap();
-            if keyboard {
-                tab_to(&mut h, egui::accesskit::Role::ComboBox, "Cell Style");
-                key(&mut h, Key::Enter);
-                key(&mut h, Key::Home);
-                for _ in 0..at {
-                    key(&mut h, Key::ArrowDown);
-                }
-                assert_quiet(h.state(), &before);
-                assert!(calls(h.state(), journal, "style.cell.apply").is_empty(), "previewing the displayed name cannot reapply it");
-                key(&mut h, Key::Escape);
-                assert_quiet(h.state(), &before);
-                key(&mut h, Key::Enter);
-                key(&mut h, Key::Home);
-                for _ in 0..at {
-                    key(&mut h, Key::ArrowDown);
-                }
-                assert_quiet(h.state(), &before);
-                key(&mut h, Key::Enter);
-            } else {
-                click(&mut h, egui::accesskit::Role::ComboBox, "Cell Style");
-                assert_quiet(h.state(), &before);
-                assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ListBoxOption, DISPLAYED).count(), 1);
-                click(&mut h, egui::accesskit::Role::ListBoxOption, DISPLAYED);
-            }
-            assert_eq!(
-                calls(h.state(), journal, "style.cell.apply"),
-                [apply_payload(DISPLAYED, &made, [1, 2], [1, 2])],
-                "one explicit equal-name activation still sends the original complete inclusive payload"
-            );
-            let mut expected = mixed.clone();
-            let resolved = designcraft_doc::resolve_cell_style(&before.document.styles.cell, DISPLAYED);
-            for row in 1..=2 {
-                for col in 1..=2 {
-                    resolved.apply_to(expected.cell_mut(row, col).unwrap());
-                }
-            }
-            let actual = table(h.state(), &made);
-            assert_eq!(actual, expected, "reselection reapplies the real named style to ALL selected owners");
-            assert_ne!(actual, mixed, "this is a genuine restoration/unification, not a no-op fixture");
-            assert_eq!(actual.cell(1, 1).unwrap().insets, [3.0; 4]);
-            assert_eq!(actual.cell(1, 2).unwrap().style, DISPLAYED);
-            assert_eq!(table(h.state(), &other), untouched);
-            assert_eq!(h.state().session.active().unwrap().doc.styles, before.document.styles);
-            assert_one_edit(h.state(), &before);
-            let after = h.state().session.journal.clone();
-            idle(&mut h, 3);
-            assert_eq!(h.state().session.journal, after, "idle cannot replay reapplication");
-            undo(&mut h, &before);
-        }
-    }
-
-    #[test]
-    fn ui_table_displayed_table_style_reselection_restores_real_formatting_for_pointer_and_keyboard() {
-        for keyboard in [false, true] {
-            let (mut app, made, other) = fixture();
-            app.run("style.table.apply", apply_payload(TABLE_STYLE, &made, [1, 2], [1, 2])).unwrap();
-            app.run("table.options", json!({"spaceBefore": 41})).unwrap();
-            let overridden = table(&app, &made);
-            assert_eq!(overridden.style, TABLE_STYLE, "the actual table still displays its named style");
-            assert_eq!(overridden.options.space_before, 41.0);
-            let untouched = table(&app, &other);
-            let mut h = harness(app);
-            sdk(&h, "Select", egui::accesskit::Role::ComboBox, "Table Style");
-            let before = quiet(h.state());
-            let journal = h.state().session.journal.len();
-            if keyboard {
-                tab_to(&mut h, egui::accesskit::Role::ComboBox, "Table Style");
-                key(&mut h, Key::Enter);
-                key(&mut h, Key::End);
-                assert_quiet(h.state(), &before);
-                assert!(calls(h.state(), journal, "style.table.apply").is_empty(), "same-name proposals are not app edits");
-                key(&mut h, Key::Escape);
-                assert_quiet(h.state(), &before);
-                key(&mut h, Key::Enter);
-                key(&mut h, Key::End);
-                assert_quiet(h.state(), &before);
-                key(&mut h, Key::Enter);
-            } else {
-                click(&mut h, egui::accesskit::Role::ComboBox, "Table Style");
-                assert_quiet(h.state(), &before);
-                assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ListBoxOption, TABLE_STYLE).count(), 1);
-                click(&mut h, egui::accesskit::Role::ListBoxOption, TABLE_STYLE);
-            }
-            assert_eq!(calls(h.state(), journal, "style.table.apply"), [apply_payload(TABLE_STYLE, &made, [1, 2], [1, 2])]);
-            let mut expected = overridden.clone();
-            before.document.styles.resolve_table_style(TABLE_STYLE).apply_to(&mut expected, &before.document.styles.cell);
-            let actual = table(h.state(), &made);
-            assert_eq!(actual, expected);
-            assert_ne!(actual, overridden);
-            assert_eq!(actual.options.space_before, 17.0, "explicitly reselecting the displayed name restores its genuine formatting");
-            assert_eq!(table(h.state(), &other), untouched);
-            assert_eq!(h.state().session.active().unwrap().doc.styles, before.document.styles);
-            assert_one_edit(h.state(), &before);
-            let after = h.state().session.journal.clone();
-            idle(&mut h, 3);
-            assert_eq!(h.state().session.journal, after);
-            undo(&mut h, &before);
-        }
-    }
     // TABLE_RESELECT_TESTS_END
 }
 // TABLE_STYLE_TESTS_END

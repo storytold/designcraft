@@ -99,6 +99,11 @@ fn centre(h: &Harness<'_, DesignApp>, roles: &[Role], label: &str, nth: usize) -
 
 /// Clicks the `nth` control named `label` that has one of `roles`.
 pub(crate) fn click(h: &mut Harness<'_, DesignApp>, roles: &[Role], label: &str, nth: usize) {
+    // A form taller than its scrolling pane scrolls the control into view first, as a user would.
+    if let Some(node) = h.query_all_by_label(label).filter(|node| roles.contains(&node.accesskit_node().role())).nth(nth) {
+        node.scroll_to_me();
+    }
+    steps(h, 2);
     let at = centre(h, roles, label, nth);
     click_at(h, at);
 }

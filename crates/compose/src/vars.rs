@@ -22,6 +22,36 @@ fn story_any(st: &Story, depth: usize, f: &impl Fn(&Story) -> bool) -> bool {
         || st.notes.iter().chain(&st.endnotes).any(|n| story_any(&n.text, depth + 1, f))
 }
 
+/// Calls `f` with the story and every embedded table cell, footnote and endnote text that
+/// [`has_vars`] looks at.
+fn story_each(st: &Story, depth: usize, f: &mut impl FnMut(&Story)) {
+    f(st);
+    if depth >= MAX_NESTING {
+        return;
+    }
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        story_each(&c.text, depth + 1, f);
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        story_each(&n.text, depth + 1, f);
+    }
+}
+
+/// The text variables the story (or any embedded table cell, footnote or endnote) shows, by
+/// index into the document's variables, sorted and without repeats. Empty exactly when
+/// [`has_vars`] is false.
+pub fn var_uses(st: &Story) -> Vec<usize> {
+    let mut out = std::collections::BTreeSet::new();
+    story_each(st, 0, &mut |s| out.extend(s.text.chars().filter_map(var_index)));
+    out.into_iter().collect()
+}
+
+/// Is any of the variables `uses` names a running header? With `uses` from [`var_uses`], the
+/// same answer as [`has_running`].
+pub fn uses_running(doc: &Document, uses: &[usize]) -> bool {
+    uses.iter().any(|&i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. })))
+}
+
 /// Does the story (or any embedded table cell, footnote or endnote) contain a text variable
 /// instance?
 pub fn has_vars(st: &Story) -> bool {
@@ -54,8 +84,7 @@ pub struct RunningIndex {
 }
 
 fn clean(s: &str) -> String {
-    let t: String =
-        s.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
+    let t: String = designcraft_doc::without_markers(s).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
     t.trim().to_string()
 }
 
@@ -65,7 +94,7 @@ pub(crate) fn place(doc: &Document, cs: &ComposedStory, pos: usize) -> Option<(u
     let ft = cs.frames.get(fi)?;
     let loc = doc.find(ft.frame)?;
     let SpreadRef::Doc(si) = loc.spread else { return None };
-    let b = doc.item(ft.frame)?.bounds();
+    let b = doc.item_at(&loc)?.bounds_under(doc.parent_xf(&loc)).unwrap_or_default();
     let pi = doc.spreads.get(si)?.page_at_x(b.center().x).unwrap_or(0);
     Some((doc.first_page_of_spread(si) + pi, ((b.y0 + baseline) * 10.0) as i64, ((b.x0 + x) * 10.0) as i64))
 }

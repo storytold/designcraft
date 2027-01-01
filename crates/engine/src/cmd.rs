@@ -10,6 +10,8 @@ pub(crate) mod captions;
 pub(crate) mod changes;
 mod color_theme;
 mod colorsettings;
+pub(crate) mod imagecolor;
+pub use imagecolor::selection_has_raster;
 mod conditions;
 mod datamerge;
 mod edit;
@@ -18,7 +20,10 @@ mod endnotes;
 mod export;
 pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
-pub use export::{image_file_name, image_labels};
+pub use export::{
+    DEFAULT_MARK_OFFSET, DEFAULT_MARK_WEIGHT, MAX_MARK_OFFSET, MAX_MARK_WEIGHT, MAX_OWN_EDGE, Unknown as UnknownOutputSetting, check_export_pdf,
+    from_params as output_settings_from_params, image_file_name, image_labels, image_page, pdf_preset, pdf_presets, print_stored_keys,
+};
 pub mod export_batch;
 mod file;
 mod file_info;
@@ -39,10 +44,14 @@ pub mod library;
 mod linked;
 mod links;
 pub mod native_links;
-pub use links::{LinkListChecks, list_document_links, preview_document_links, remember_link_files};
+pub use links::{
+    FILES_PER_ROOT, LinkListChecks, MissingLink, MissingSearch, default_search_roots, list_document_links, preview_document_links,
+    remember_link_files, search_missing,
+};
 mod liquid;
 mod lists;
 mod load_styles;
+mod marks;
 mod mathexpr;
 mod media;
 mod notes;
@@ -60,11 +69,35 @@ pub(crate) mod paths;
 mod pdflayers;
 mod place_text;
 pub mod preflight;
-mod prefs;
+pub mod prefs;
 mod prepress;
+mod presets;
 mod print;
+/// The name an `output.destination` or a printer profile gives the document's own CMYK.
+pub use designcraft_pdf::DOCUMENT_CMYK;
+pub use designcraft_pdf::Standard as PdfStandard;
+pub use print::bitmap::{BITMAP_RESOLUTIONS as PRINT_BITMAP_RESOLUTIONS, DEFAULT_BITMAP_RESOLUTION as DEFAULT_PRINT_BITMAP_RESOLUTION};
+pub use print::color::{
+    DOUBLE_CONVERSION as PRINT_DOUBLE_CONVERSION, PageColors as PrintPageColors, Pictures as PrintPictures, SentColors as PrintSentColors,
+    check_print_colors, print_sent_colors,
+};
+pub use print::graphics::check_print_graphics;
+pub use print::groups::check_print_parts;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print::job_options as print_job_options;
+#[cfg(windows)]
+pub use print::layout::windows_margins as print_windows_margins;
+pub use print::layout::{OVERFLOW_WARNINGS as PRINT_OVERFLOW_WARNINGS, PrintPaper, drawn_document as print_drawn_document};
+pub use print::paper::{
+    MARGINS_UNKNOWN as PRINT_MARGINS_UNKNOWN, PAPER_SIDES as PRINT_PAPER_SIDES, PER_SHEET as PRINT_THUMBNAILS_PER_SHEET,
+    SCALE_PERCENT as PRINT_SCALE_PERCENT, check_print_paper, paper_names as print_paper_sizes, paper_size as print_paper_size,
+    tile_zero_point as print_tile_zero_point,
+};
+pub use print::selection::{PageSize, page_sizes, print_range};
+pub use print::separation::{
+    DEFAULT_PLATE_RESOLUTION as DEFAULT_PRINT_PLATE_RESOLUTION, PLATE_RESOLUTIONS as PRINT_PLATE_RESOLUTIONS,
+    SCREEN_FREQUENCIES as PRINT_SCREEN_FREQUENCIES, SCREEN_PRESETS as PRINT_SCREEN_PRESETS, check_print_separations,
+};
 mod qr;
 pub mod reference;
 mod rulers;
@@ -80,6 +113,7 @@ pub mod text;
 mod thread;
 pub(crate) mod toc;
 mod transitions;
+mod trapping;
 mod variables;
 mod wrap_path;
 mod xml;
@@ -209,6 +243,19 @@ macro_rules! cmd {
 }
 pub(crate) use cmd;
 
+/// `specs` for commands that can succeed without an edit: they keep user presets, find nothing to
+/// change or only look. The passes after a command (Smart Text Reflow, live captions, the undo
+/// step) then run only when the document changed; else they would settle work that was waiting in
+/// the open document and record it as this command's step.
+fn settle_only_edits(mut specs: Vec<CommandSpec>) -> Vec<CommandSpec> {
+    for spec in specs.iter_mut().filter(|spec| spec.undoable) {
+        if matches!(spec.success_passes, SuccessPasses::Always) {
+            spec.success_passes = SuccessPasses::IfDocumentChanged(|_, _| None);
+        }
+    }
+    specs
+}
+
 pub fn command_specs() -> &'static [CommandSpec] {
     static SPECS: std::sync::OnceLock<Vec<CommandSpec>> = std::sync::OnceLock::new();
     SPECS.get_or_init(|| {
@@ -218,6 +265,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(interchange::specs());
         v.extend(export::specs());
         v.extend(export_batch::specs());
+        v.extend(settle_only_edits(presets::specs()));
         v.extend(edit::specs());
         v.extend(history::specs());
         v.extend(paste_image::specs());
@@ -234,6 +282,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(buttons::specs());
         v.extend(captions::specs());
         v.extend(colorsettings::specs());
+        v.extend(imagecolor::specs());
         v.extend(color_theme::specs());
         v.extend(changes::specs());
         v.extend(conditions::specs());
@@ -241,6 +290,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(lists::specs());
         v.extend(linked::specs());
         v.extend(native_links::specs());
+        v.extend(marks::specs());
         v.extend(mathexpr::specs());
         v.extend(media::specs());
         v.extend(pdflayers::specs());
@@ -260,6 +310,8 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(tabs::specs());
         v.extend(style::specs());
         v.extend(prepress::specs());
+        v.extend(settle_only_edits(trapping::specs()));
+        v.extend(settle_only_edits(trapping::assign::specs()));
         v.extend(load_styles::specs());
         v.extend(table::specs());
         v.extend(layout::specs());
@@ -280,7 +332,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(spelling::specs());
         v.extend(datamerge::specs());
         v.extend(interactive::specs());
-        v.extend(preflight::specs());
+        v.extend(settle_only_edits(preflight::specs()));
         #[cfg(test)]
         v.extend(test_support::specs());
         v
@@ -317,16 +369,16 @@ pub(crate) fn bool_or(p: &Value, key: &str, default: bool) -> bool {
 pub(crate) fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
-/// Plain text from a parameter, with CR LF and lone CR (classic Mac and InDesign line ends) as
-/// `\n`, the paragraph separator, as edit.paste and text import already do. Kept as they were,
+/// Plain text from a parameter as story text ([`story_line_ends`]).
+pub(crate) fn text_param(p: &Value, key: &str) -> String {
+    story_line_ends(str_param(p, key).unwrap_or(""))
+}
+/// Plain text from outside with the line ends of story text: CR LF and lone CR (classic Mac and
+/// InDesign line ends) as `\n`, the paragraph separator, as text import does. Kept as they were,
 /// the CRs joined the paragraphs into one. A vertical tab (Word's and PowerPoint's Shift+Enter,
 /// Chr(11)) is a forced line break: kept, it was drawn as a missing-glyph box.
-pub(crate) fn text_param(p: &Value, key: &str) -> String {
-    str_param(p, key)
-        .unwrap_or("")
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\u{B}', designcraft_doc::story::FORCED_LINE_BREAK.encode_utf8(&mut [0; 4]))
+pub(crate) fn story_line_ends(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{B}', designcraft_doc::story::FORCED_LINE_BREAK.encode_utf8(&mut [0; 4]))
 }
 pub(crate) fn id_param(p: &Value, key: &str) -> Option<ItemId> {
     p.get(key).and_then(Value::as_u64).map(ItemId)
@@ -382,11 +434,16 @@ pub(crate) fn named_targets(spec: &CommandSpec, p: &Value) -> Option<Vec<ItemId>
     id_param(p, "id").map(|i| vec![i])
 }
 
+/// Whether the command's params document `table?`, so a call can name the table it acts on.
+pub(crate) fn takes_table(spec: &CommandSpec) -> bool {
+    spec.params.split(|c: char| !c.is_ascii_alphanumeric() && c != '?').any(|w| w == "table?")
+}
+
 /// The table a call names with `table`, for a command whose params document an optional `table`.
 /// `None` when the call names no table. A `table` that is present but not a non-negative integer,
 /// `null` included, is an error. [`table_story`] reads the `story` that goes with it.
 pub(crate) fn named_table(spec: &CommandSpec, p: &Value, cmd: &str) -> Result<Option<u64>> {
-    if !spec.params.split(|c: char| !c.is_ascii_alphanumeric() && c != '?').any(|w| w == "table?") {
+    if !takes_table(spec) {
         return Ok(None);
     }
     match p.get("table") {
@@ -436,7 +493,7 @@ pub use file::{ReadDocument, read_document};
 pub use layout::chapter_numbering;
 pub use paste_image::{
     IMAGE_EXTENSIONS, MAX_PASTED_BYTES, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, VECTOR_EXTENSIONS, check_pasted_base64, check_pasted_size,
-    is_readable_vector, pasted_pixels, pasted_png,
+    has_paste_png_resolution, is_readable_vector, pasted_pixels, pasted_png,
 };
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;

@@ -43,6 +43,17 @@ fn every_description_parses() {
     assert!(stale.is_empty() && UNCHECKED.is_sorted(), "UNCHECKED: sorted ids of commands; not commands: {stale:?}");
 }
 
+/// The commands that print take every print setting a document can keep: a setting their description forgets is refused.
+#[test]
+fn the_print_commands_name_every_print_setting() {
+    for id in ["file.print", "file.printSummary", "file.printLayout"] {
+        for key in crate::cmd::print_stored_keys() {
+            let refused = check_params(id, &json!({(*key): null})).err();
+            assert!(refused.is_none(), "{id}: {refused:?}");
+        }
+    }
+}
+
 fn refusal(id: &str, params: serde_json::Value) -> String {
     match check_params(id, &params) {
         Err(EngineError::BadParams { cmd, msg }) if cmd == id => msg,

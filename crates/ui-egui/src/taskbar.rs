@@ -78,6 +78,7 @@ fn inside(at: egui::Pos2, w: f32, canvas: Rect) -> egui::Pos2 {
 /// The bar's members on the framework: the same grip, controls and More menu, with the same commands.
 mod framework {
     use super::{DesignApp, Rect, Sense, Tokens, Ui, inside, json, panels, vec2, widgets};
+    use craft_theme::ControlSize;
     use craft_ui_widgets::buttons::{Button, IconButton, SplitButton};
     use craft_ui_widgets::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
     use craft_ui_widgets::display::{Divider, Picture};
@@ -86,7 +87,7 @@ mod framework {
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::{FacePaint, IconSpec};
     use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
-    use craft_ui_widgets::style::Variant;
+    use craft_ui_widgets::style::{StyleCx, Variant};
     use craft_ui_widgets::text::{NumberField, NumberPick};
 
     /// The bar's artwork: the app's icons.
@@ -250,16 +251,19 @@ mod framework {
         let c = a["chars"].clone();
         let fam = c["fontFamily"].as_str().unwrap_or("").to_string();
         let sty = c["fontStyle"].as_str().unwrap_or("").to_string();
-        if let Some(f) = panels::font_combo(app, ui, "task_bar_font", &fam, 150.0) {
+        // The font, style and size fields are the bar's small controls, so they line up with each other and its buttons.
+        let field_h = StyleCx::with_root(ui.ctx(), |cx| cx.control_of(ControlSize::Sm).height);
+        if let Some(f) = panels::font_combo(app, ui, "task_bar_font", &fam, vec2(150.0, field_h)) {
             asks.push(Ask::Font(f));
         }
-        panels::font_style_picker(app, ui, &fam, &sty, 90.0);
+        // Wide enough for "Semibold".
+        panels::font_style_picker(app, ui, &fam, &sty, vec2(112.0, field_h));
         let size_label = tr("Font Size");
         const SIZES: &[f64] = &[6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0];
         let presets: Vec<Entry<NumberPick>> = SIZES.iter().map(|v| Entry::new(NumberPick::Number(*v), format!("{v}"))).collect();
         let out = NumberField::new(size_label.clone(), Bind::given(c["size"].as_f64()))
             .id_salt("task_bar_size")
-            .size(craft_theme::ControlSize::Sm)
+            .size(ControlSize::Sm)
             .lengths(LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0))
             .max_decimals(3)
             .range(0.1..=1296.0)
@@ -515,5 +519,29 @@ mod tests {
         let at = h.get_by_label("Hide Bar").rect().center();
         click_at(&mut h, at);
         assert!(!h.state().app.ui.task_bar);
+    }
+
+    /// The font family, style and size fields over selected text are one height on one centre line, the bar's buttons'.
+    #[test]
+    fn the_font_fields_line_up_with_the_bar() {
+        let app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let mut h = test_window::open(app, vec2(1440.0, 900.0));
+        let app = &mut h.state_mut().app;
+        let r = app.run("frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Hello", "caret": true})).unwrap();
+        app.run("tool.select", json!({"tool": "type"})).unwrap();
+        app.run("text.select", json!({"story": r["story"], "anchor": 0, "focus": 5})).unwrap();
+        h.run_steps(4);
+        let b = bar(&h);
+        let field = |label: &str| {
+            let rects: Vec<egui::Rect> = h.query_all_by_label(label).map(|n| n.rect()).filter(|r| b.contains_rect(*r)).collect();
+            assert_eq!(rects.len(), 1, "one {label} in the bar: {rects:?}");
+            rects[0]
+        };
+        let button = field("More Options");
+        for label in ["Font Family", "Font Style", "Font Size"] {
+            let r = field(label);
+            assert!((r.height() - button.height()).abs() < 0.5, "{label} {r:?} is as tall as the bar's buttons {button:?}");
+            assert!((r.center().y - button.center().y).abs() < 0.5, "{label} {r:?} is centred with the bar's buttons {button:?}");
+        }
     }
 }
