@@ -906,6 +906,31 @@ fn interpolation_is_an_image_setting_even_with_comments_or_inline_abbreviations(
 }
 
 #[test]
+fn interpolation_is_checked_in_type3_glyphs() {
+    let text = "BT /Glyphs 12 Tf (a) Tj ET";
+    let glyph = "10 0 d0 /Im Do";
+    for interpolate in [false, true] {
+        let pdf = assemble_x4(
+            &[
+                "<</Type/Catalog/Pages 2 0 R>>",
+                "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Font<</Glyphs 5 0 R>>>>/Contents 4 0 R>>",
+                &format!("<</Length {}>>\nstream\n{text}\nendstream", text.len()),
+                "<</Type/Font/Subtype /Type3/FontBBox[0 0 10 10]/FontMatrix[0.1 0 0 0.1 0 0]/CharProcs<</a 6 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[10]/Resources<</XObject<</Im 7 0 R>>>>>>",
+                &format!("<</Length {}>>\nstream\n{glyph}\nendstream", glyph.len()),
+                &format!(
+                    "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate {interpolate}/Length 1>>\nstream\nx\nendstream"
+                ),
+            ],
+            "<</Size 8/Root 1 0 R>>",
+        );
+        let issues = check_pdfx4(&pdf);
+        assert!(issues.iter().any(|issue| issue.contains("Type 3 fonts")));
+        assert_eq!(issues.iter().any(|issue| issue.contains("asks for interpolation")), interpolate);
+    }
+}
+
+#[test]
 fn encryption_is_a_trailer_entry_not_page_text() {
     let encrypted = |pdf: &[u8]| check_pdfx4(pdf).iter().any(|issue| issue.contains("encrypted"));
     assert!(!encrypted(&tiny_pdf("/Resources<<>>", "% /Encrypt\nq Q")));
@@ -1030,7 +1055,7 @@ fn equivalent_form_scopes_do_not_exhaust_the_interpolation_scan() {
         .push("<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into());
     let bytes = assemble_x4(&objects.iter().map(String::as_str).collect::<Vec<_>>(), &format!("<</Size {}/Root 1 0 R>>", objects.len() + 1));
     let pdf = craft_pdf::syntax::Pdf::new(bytes).unwrap();
-    let (interpolation, issues) = super::content_issues(Some(&pdf));
+    let (interpolation, _, issues) = super::content_issues(Some(&pdf));
     assert!(interpolation);
     assert!(issues.is_empty(), "{issues:?}");
 }

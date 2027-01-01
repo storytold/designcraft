@@ -176,7 +176,7 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if property("xmpMM:VersionID").is_none() {
         issues.push("the XMP metadata has no xmpMM:VersionID".into());
     }
-    let (interpolation, content) = content_issues(file.as_ref());
+    let (interpolation, type3, content) = content_issues(file.as_ref());
     if interpolation {
         issues.push("an image asks for interpolation".into());
     }
@@ -199,7 +199,7 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if without_trim > 0 {
         issues.push("every page needs a trim box".into());
     }
-    if has_literal_name(pdf, b"Subtype/Type3") {
+    if type3 || has_literal_name(pdf, b"Subtype/Type3") {
         issues.push("Type 3 fonts aren't allowed".into());
     }
     if let Some(f) = file.as_ref() {
@@ -350,11 +350,12 @@ pub(crate) fn info_text(pdf: &[u8], file: &craft_pdf::syntax::Pdf, key: &[u8]) -
 /// This walks every page's content, the images, forms, patterns, shadings and soft masks it uses,
 /// and the transparency groups, and reports each kind of device RGB it finds with the pages it is
 /// on. Check image interpolation during the same walk, even without a CMYK intent.
-fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) {
+fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, bool, Vec<String>) {
     let Some(file) = file else {
-        return (false, vec!["the file couldn't be read to check its colour spaces".into()]);
+        return (false, false, vec!["the file couldn't be read to check its colour spaces".into()]);
     };
     let mut interpolation = false;
+    let mut type3 = false;
     let mut depth_limited = false;
     let mut context_limited = false;
     let check_rgb = cmyk_output_intent(file);
@@ -370,6 +371,7 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
             scan.content(content, res, 0, 0);
         }
         interpolation |= scan.interpolation;
+        type3 |= scan.type3;
         context_limited |= scan.context_limited;
         depth_limited |= !scan.unresolved_forms.is_empty();
         if !check_rgb {
@@ -400,7 +402,7 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
     if context_limited {
         issues.push("PDF/X-4 colour and image interpolation checks are incomplete because too many form resource contexts were used".into());
     }
-    (interpolation, issues)
+    (interpolation, type3, issues)
 }
 
 /// Whether the file's PDF/X output intent has a four-channel (CMYK) destination profile.
@@ -435,6 +437,7 @@ pub(crate) const MAX_DEPTH: usize = 16;
 struct RgbScan<'a> {
     // Interpolation matters independently of the output intent and DefaultRGB.
     interpolation: bool,
+    type3: bool,
     /// Forms skipped at the depth limit and not yet scanned by a shorter path on this page.
     unresolved_forms: HashSet<ObjectIdentifier>,
     /// Only forms whose image lookups are independent of their caller can clear a depth cutoff.
@@ -462,13 +465,18 @@ impl<'a> RgbScan<'a> {
         res.get_color_space(&Name::new_unescaped(b"DefaultRGB")).is_some()
     }
 
+    fn scope(&mut self, res: &Resources<'a>, parent: usize) -> usize {
+        let next = self.scopes.len() + 1;
+        *self.scopes.entry((parent, resource_layer(res))).or_insert(next)
+    }
+
     /// A content stream (a page's or a form's) with its resources.
     /// Returns whether every possible image source was resolved without the caller.
     fn content(&mut self, data: &[u8], res: &Resources<'a>, depth: usize, parent_scope: usize) -> bool {
         // Zero is the root. Repeated Do calls hash just the form ID and scope number.
-        let next = self.scopes.len() + 1;
-        let scope = *self.scopes.entry((parent_scope, resource_layer(res))).or_insert(next);
+        let scope = self.scope(res, parent_scope);
         let mut local = true;
+        let mut checked_fonts = HashSet::new();
         let managed = Self::managed(res);
         let mut ops = UntypedIter::new(data);
         while let Some(op) = ops.next() {
@@ -540,7 +548,42 @@ impl<'a> RgbScan<'a> {
                         }
                     }
                 }
+                b"Tf" => {
+                    if let Some(font) = op.operands().next().cloned().and_then(Object::into_name)
+                        && checked_fonts.insert(font.clone())
+                    {
+                        let dict = res.fonts.get::<Dict<'a>>(font.as_ref()).or_else(|| {
+                            local = false;
+                            res.parent()?.get_font(&font)
+                        });
+                        if let Some(dict) = dict
+                            && dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type3")
+                        {
+                            self.type3 = true;
+                            local &= self.glyphs(&dict, res, depth, scope);
+                        }
+                    }
+                }
                 _ => {}
+            }
+        }
+        local
+    }
+
+    /// Check all glyphs of a selected Type 3 font, as the CMYK scan does.
+    fn glyphs(&mut self, font: &Dict<'a>, parent: &Resources<'a>, depth: usize, scope: usize) -> bool {
+        let Some(procs) = font.get::<Dict<'a>>(b"CharProcs") else {
+            return true;
+        };
+        let res = Resources::from_parent(font.get::<Dict<'a>>(b"Resources").unwrap_or_default(), parent.clone());
+        let scope = self.scope(&res, scope);
+        let mut local = true;
+        for name in procs.keys() {
+            if self.context_limited {
+                return false;
+            }
+            if let Some(glyph) = procs.get::<Stream<'a>>(name.as_ref()) {
+                local &= self.form(&glyph, &res, depth, scope);
             }
         }
         local
