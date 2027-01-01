@@ -48,7 +48,7 @@ pub(crate) use hidden::{out_of_sight, shows_hidden_spreads};
 use ime::ime_canvas_pass;
 pub(crate) use ime::{CanvasIme, ime_observe};
 pub(crate) use input::{TableSelection, announce_table_change_later, forwarded_keys, table_selection};
-pub use input::{begin_frame, context_menu_open, drop_frame};
+pub use input::{begin_frame, begin_window, context_menu_open, drop_frame};
 use input::{context_menu, draw_cursor_badge, handle_input, pointer_elsewhere};
 #[cfg(test)]
 use input::{press_count, release_clicks};
@@ -252,6 +252,11 @@ fn key_target(viewport: egui::ViewportId) -> egui::Id {
 
 /// Where the canvas of a pane was drawn the pass before: its response id, to tell whether it holds egui focus.
 const CANVAS_LAST: &str = "canvas_last_response";
+
+/// Whether `id` is the canvas of one of the two panes, as last drawn.
+fn is_canvas(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|data| (0..2u8).any(|pane| data.get_temp::<egui::Id>(egui::Id::unique(CANVAS_LAST).with(pane)) == Some(id)))
+}
 
 /// The canvas is the window's default key target, as the page is in InDesign: with nothing else holding egui focus at the
 /// end of the pass, the canvas takes it. The craft UI runtime's key stage leaves Escape, Tab and the clipboard events in

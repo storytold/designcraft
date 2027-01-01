@@ -2103,3 +2103,91 @@ fn named_icon_groups_show_their_longest_name_in_full() {
     let longest = crate::i18n::tr("de", "Buttons and Forms");
     assert!(shown.iter().any(|t| t == longest), "{longest} is shown in full: {shown:?}");
 }
+
+/// A key as the window gives it: the press, the text it types, the release.
+fn type_key(h: &mut Harness<'static, Shipping>, key: egui::Key, text: Option<&str>) {
+    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.event(event(true));
+    if let Some(text) = text {
+        h.event(Event::Text(text.to_owned()));
+    }
+    shipping_steps(h, 2);
+    h.event(event(false));
+    shipping_steps(h, 2);
+}
+
+/// A window with "Words" selected by the Type tool and `panel` open as the flyout of its icon.
+fn typing_beside_a_flyout(panel: &str) -> (Harness<'static, Shipping>, designcraft_doc::StoryId) {
+    let mut app = essentials();
+    app.ui.rail = Some(vec![vec![panel.to_owned()]]);
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Words"})).unwrap();
+    app.run("tool.select", json!({"tool": "type"})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 5})).unwrap();
+    app.run("window.panel", json!({"panel": panel})).unwrap();
+    assert!(in_iconic_column(&layout_of(&app), panel));
+    assert_eq!(app.ui.docking_flyout.as_deref(), Some(panel));
+    (shipping_window(app), designcraft_doc::StoryId(frame["story"].as_u64().unwrap()))
+}
+
+fn story_text(h: &Harness<'static, Shipping>, story: designcraft_doc::StoryId) -> String {
+    h.state().app.session.doc().unwrap().doc.story(story).unwrap().text.to_string()
+}
+
+/// A click of the mouse at `at`.
+fn click_at(h: &mut Harness<'static, Shipping>, at: Pos2) {
+    h.event(Event::PointerMoved(at));
+    shipping_steps(h, 1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        shipping_steps(h, 2);
+    }
+}
+
+/// Clicks the tab `tab` of a flyout and presses Tab until the panel's control `name` has the keyboard.
+fn tab_to(h: &mut Harness<'static, Shipping>, tab: &str, role: Role, name: &str) {
+    let at = find(h, Role::Tab, tab).unwrap_or_else(|| panic!("no {tab} tab")).center();
+    click_at(h, at);
+    for _ in 0..12 {
+        if h.query_all_by_role_and_label(role, name).any(|node| node.accesskit_node().is_focused()) {
+            return;
+        }
+        type_key(h, egui::Key::Tab, None);
+    }
+    panic!("Tab reaches {name}");
+}
+
+/// A key that a docked panel's focused control acts on is no typing: Space on a check box (a control of the craft UI),
+/// Enter on a button drawn with egui alone. With the keyboard in the canvas, Space types.
+#[test]
+fn a_key_a_docked_panels_control_takes_types_nothing_in_the_text() {
+    use egui::Key;
+    let margin = |h: &Harness<'static, Shipping>, story| h.state().app.session.doc().unwrap().doc.story(story).unwrap().optical_margin.on;
+    let check_box = "Optical Margin Alignment";
+    let (mut h, story) = typing_beside_a_flyout("story");
+    tab_to(&mut h, "Story", Role::CheckBox, check_box);
+    assert_eq!(story_text(&h, story), "Words", "Tab in the panel types no tab");
+    let before = margin(&h, story);
+    type_key(&mut h, Key::Space, Some(" "));
+    assert_ne!(margin(&h, story), before, "Space flips the check box");
+    assert_eq!(story_text(&h, story), "Words", "and types nothing");
+
+    let (mut h, story) = typing_beside_a_flyout("history");
+    h.state_mut().app.run("story.options", json!({"opticalMargin": true})).unwrap();
+    shipping_steps(&mut h, 2);
+    tab_to(&mut h, "History", Role::Button, "Step Backward");
+    type_key(&mut h, Key::Enter, None);
+    assert!(!margin(&h, story), "Enter on Step Backward undoes the last step");
+    assert_eq!(story_text(&h, story), "Words", "and types no paragraph");
+
+    let (mut h, story) = typing_beside_a_flyout("story");
+    // The flyout opened with the keyboard on its first control; with nothing focused, the canvas takes it.
+    h.ctx.memory_mut(|m| m.surrender_focus(m.focused().expect("the flyout has the keyboard")));
+    shipping_steps(&mut h, 2);
+    type_key(&mut h, Key::Space, Some(" "));
+    assert_eq!(story_text(&h, story), " ", "Space replaces the selected text when the canvas has the keyboard");
+    let at = h.get_by_role_and_label(Role::CheckBox, check_box).rect().center();
+    click_at(&mut h, at);
+    type_key(&mut h, Key::Space, Some(" "));
+    assert_eq!(story_text(&h, story), "  ", "a click on the check box leaves the keyboard in the canvas");
+}

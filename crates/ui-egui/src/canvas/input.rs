@@ -57,11 +57,71 @@ fn field_focused_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique("canvas_field_focused").with(ctx.viewport_id())
 }
 
+/// The keys that a focused control other than a text field takes and that egui's input still holds for the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ControlKeys {
+    /// None: the canvas or nothing has the focus, or the control leaves Space alone.
+    #[default]
+    None,
+    /// Space, for a control of the craft UI. The runtime takes the key presses such a control acts on out of the input,
+    /// but not the text a Space press brings with it.
+    Space,
+    /// For a widget drawn with egui alone: Space and Enter, which click it, and Tab and the arrows, which move the focus
+    /// on from it. egui leaves all of them in the input.
+    Widget,
+}
+
+impl ControlKeys {
+    /// The keys of the control that has the focus in the window `ctx` runs.
+    fn of_focus(ctx: &egui::Context) -> Self {
+        use craft_ui::runtime::{focus, keys};
+        let Some(focused) = ctx.memory(|m| m.focused()) else { return Self::None };
+        if super::is_canvas(ctx, focused) {
+            return Self::None;
+        }
+        // The runtime keeps a stop for a widget of the app's own too, and leaves the keys of that one in the input (`host`).
+        if focus::focused_rec(ctx).is_some_and(|rec| !rec.stop.host) {
+            let space = craft_keymap::Chord::new(craft_keymap::Mods::default(), craft_keymap::Key::Space);
+            return if keys::focus_holds(ctx, space) { Self::Space } else { Self::None };
+        }
+        Self::Widget
+    }
+
+    /// Whether `event`, which came with `held` down, is a key of the control. A Space press brings the text of the
+    /// keyboard's space, which an input method may make a wide one.
+    fn take(self, event: &egui::Event, held: egui::Modifiers) -> bool {
+        use egui::Key;
+        match event {
+            egui::Event::Text(text) => self != Self::None && held.is_none() && !text.is_empty() && text.trim().is_empty(),
+            egui::Event::Key { key, .. } => {
+                let arrow = matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
+                self == Self::Widget && (arrow || matches!(key, Key::Space | Key::Enter | Key::Tab))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The [`ControlKeys`] when this frame began, per window.
+fn control_keys_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("canvas_control_keys").with(ctx.viewport_id())
+}
+
+/// Called at the start of each window's pass, before anything that takes keys draws: a control acts on its key, and may
+/// give up the focus with it, before the canvas draws.
+pub fn begin_window(ctx: &egui::Context) {
+    let (field, keys) = (ctx.text_edit_focused(), ControlKeys::of_focus(ctx));
+    let (field_id, keys_id) = (field_focused_id(ctx), control_keys_id(ctx));
+    ctx.data_mut(|d| {
+        d.insert_temp(field_id, field);
+        d.insert_temp(keys_id, keys);
+    });
+}
+
 /// Called before the panels draw. A panel field gives up focus on Enter or Tab while it draws,
 /// before the canvas: without this the canvas would take that same key for the text.
 pub fn begin_frame(ctx: &egui::Context) {
-    let (id, focused) = (field_focused_id(ctx), ctx.text_edit_focused());
-    ctx.data_mut(|d| d.insert_temp(id, focused));
+    begin_window(ctx);
     let now = ctx.input(|i| i.modifiers);
     // The modifiers last frame ended with are the ones this frame's events began with.
     ctx.data_mut(|d| {
@@ -642,11 +702,16 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
     // already run the command).
     let mut held =
         ui.data(|d| d.get_temp::<(egui::Modifiers, egui::Modifiers)>(modifiers_id())).map_or_else(|| ui.input(|i| i.modifiers), |(start, _)| start);
+    let control_keys_id = control_keys_id(ui.ctx());
+    let control_keys = ui.data(|d| d.get_temp::<ControlKeys>(control_keys_id)).unwrap_or_default();
     for e in evs {
-        restart_caret_blink(ui.ctx(), &e);
         if let egui::Event::ModifiersChanged(m) = &e {
             held = *m;
         }
+        if control_keys.take(&e, held) {
+            continue;
+        }
+        restart_caret_blink(ui.ctx(), &e);
         #[cfg(not(target_arch = "wasm32"))]
         let chord = if matches!(e, egui::Event::Paste(_)) { crate::menus::paste_chord_command(app, held) } else { None };
         let composing = composing_at_start || app.session.tool_composing();
