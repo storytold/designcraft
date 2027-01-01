@@ -1758,35 +1758,40 @@ pub mod testing {
         false
     }
 
-    static FAIL_REMOVE: Mutex<Option<(PathBuf, u64, u32)>> = Mutex::new(None);
+    // Requests are kept per directory and UID, so tests running at the same time do not
+    // replace each other's request.
+    static FAIL_REMOVE: Mutex<Vec<(PathBuf, u64, u32)>> = Mutex::new(Vec::new());
 
     /// Make the next removal attempt of `uid`'s entry in `dir` fail (once by default).
     pub fn fail_next_remove(dir: &Path, uid: u64) {
-        *FAIL_REMOVE.lock().unwrap_or_else(PoisonError::into_inner) = Some((dir.to_path_buf(), uid, 1));
+        fail_next_removes(dir, uid, 1);
     }
 
     /// Make the next `times` removal attempts of `uid`'s entry in `dir` fail.
     pub fn fail_next_removes(dir: &Path, uid: u64, times: u32) {
-        *FAIL_REMOVE.lock().unwrap_or_else(PoisonError::into_inner) = Some((dir.to_path_buf(), uid, times));
+        let mut requests = FAIL_REMOVE.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.retain(|(failed_dir, failed_uid, _)| *failed_uid != uid || !super::same_directory(failed_dir, dir));
+        if times > 0 {
+            requests.push((dir.to_path_buf(), uid, times));
+        }
     }
 
     /// Whether this removal attempt of `dir`'s `uid` entry is one the test asked to fail.
     pub(super) fn removal_fails(dir: &Path, uid: u64) -> bool {
-        let mut slot = FAIL_REMOVE.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((failed_dir, failed_uid, left)) = slot.as_mut() else { return false };
-        if *failed_uid != uid || !super::same_directory(failed_dir, dir) {
+        let mut requests = FAIL_REMOVE.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(index) = requests.iter().position(|(failed_dir, failed_uid, _)| *failed_uid == uid && super::same_directory(failed_dir, dir)) else {
             return false;
-        }
+        };
+        let left = &mut requests[index].2;
         if *left == 0 {
-            *slot = None;
+            requests.remove(index);
             return false;
         }
         *left -= 1;
-        let failed = true;
         if *left == 0 {
-            *slot = None;
+            requests.remove(index);
         }
-        failed
+        true
     }
 }
 
