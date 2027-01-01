@@ -375,6 +375,20 @@ fn in_iconic_column(layout: &Layout<String>, panel: &str) -> bool {
     dock_columns(layout).iter().any(|c| c.iconic && c.groups.iter().any(|g| g.panels.iter().any(|p| p == panel)))
 }
 
+/// Whether the flyout of an iconic column is open.
+pub(crate) fn any_flyout_open(app: &DesignApp) -> bool {
+    app.ui.docking_flyout.as_deref().is_some_and(|panel| flyout_open(app, panel))
+}
+
+/// Whether the point `at` of the main window is in a floating panel's window drawn inside it: in the rect of one, on a
+/// layer that is neither the docked panels' nor a popup's.
+pub(crate) fn in_floating_window(app: &DesignApp, ctx: &egui::Context, at: egui::Pos2) -> bool {
+    let docked = ctx.layer_id_at(at).is_none_or(|layer| layer.order == egui::Order::Background);
+    !docked
+        && layout_of(app).floating.iter().any(|window| window.rect.contains(at))
+        && !craft_ui::runtime::overlay::open_popups(ctx).iter().any(|(_, _, rect)| rect.contains(at))
+}
+
 /// Every dock column, from each dock's window edge inwards.
 pub(crate) fn dock_columns(layout: &Layout<String>) -> Vec<&Column<String>> {
     let mut out = Vec::new();

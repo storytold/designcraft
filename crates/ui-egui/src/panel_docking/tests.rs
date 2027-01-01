@@ -1969,7 +1969,7 @@ fn special_characters_panel_menu_has_list_and_grid() {
     crate::menus::run_ui(&mut h.state_mut().app, "window.specialCharactersView", &json!({"view": "grid"})).unwrap().unwrap();
     assert!(h.state().app.ui.special_characters_grid);
 }
-/// A window driven as the shipping one is: the app's input hook runs before each pass (it runs what the framework
+/// A window driven as the shipping one is, a frame every 50 ms: the app's input hook runs before each pass (it runs what the framework
 /// fired and sets the framework's frame input from the app), and nothing runs after the pass.
 struct Shipping {
     app: DesignApp,
@@ -1980,7 +1980,7 @@ fn shipping_window(mut app: DesignApp) -> Harness<'static, Shipping> {
     let ctx = egui::Context::default();
     ctx.set_embed_viewports(true);
     app.install_framework(&ctx);
-    let mut h = Harness::builder().with_context(ctx).with_size(vec2(1280.0, 800.0)).build_ui_state(
+    let mut h = Harness::builder().with_context(ctx).with_size(vec2(1280.0, 800.0)).with_step_dt(0.05).build_ui_state(
         |ui, w: &mut Shipping| {
             // The builder runs a frame before the texture size can be raised: skip it.
             if w.ready {
@@ -2122,6 +2122,9 @@ fn typing_beside_a_flyout(panel: &str) -> (Harness<'static, Shipping>, designcra
     app.ui.rail = Some(vec![vec![panel.to_owned()]]);
     app.run("file.new", json!({})).unwrap();
     let frame = app.run("frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Words"})).unwrap();
+    for name in ["Alpha", "Beta"] {
+        app.run("style.paragraph.create", json!({"name": name})).unwrap();
+    }
     app.run("tool.select", json!({"tool": "type"})).unwrap();
     app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 5})).unwrap();
     app.run("window.panel", json!({"panel": panel})).unwrap();
@@ -2144,50 +2147,270 @@ fn click_at(h: &mut Harness<'static, Shipping>, at: Pos2) {
     }
 }
 
-/// Clicks the tab `tab` of a flyout and presses Tab until the panel's control `name` has the keyboard.
-fn tab_to(h: &mut Harness<'static, Shipping>, tab: &str, role: Role, name: &str) {
-    let at = find(h, Role::Tab, tab).unwrap_or_else(|| panic!("no {tab} tab")).center();
-    click_at(h, at);
-    for _ in 0..12 {
-        if h.query_all_by_role_and_label(role, name).any(|node| node.accesskit_node().is_focused()) {
-            return;
+/// Goes to a control of the open flyout with the keyboard alone: F6 to the panel, Tab to the control whose node `is`.
+fn reach(h: &mut Harness<'static, Shipping>, what: &str, is: fn(&egui::accesskit::Role, &str) -> bool) {
+    let there = |h: &Harness<'static, Shipping>| {
+        h.query_all_by(|node| node.is_focused()).any(|node| is(&node.accesskit_node().role(), &node.accesskit_node().label().unwrap_or_default()))
+    };
+    let in_a_panel = |h: &Harness<'static, Shipping>| craft_ui::runtime::focus::focused_rec(&h.ctx).is_some_and(|rec| !rec.stop.host);
+    for _ in 0..6 {
+        type_key(h, egui::Key::F6, None);
+        for _ in 0..16 {
+            if there(h) {
+                // The focus stays past the time a click takes to settle.
+                shipping_steps(h, 40);
+                assert!(there(h), "{what} keeps the focus the keyboard gave it");
+                return;
+            }
+            if h.query_all_by(|node| node.is_focused()).next().is_none() && !in_a_panel(h) {
+                break;
+            }
+            type_key(h, egui::Key::Tab, None);
         }
-        type_key(h, egui::Key::Tab, None);
     }
-    panic!("Tab reaches {name}");
+    panic!("F6 and Tab reach {what}");
 }
 
-/// A key that a docked panel's focused control acts on is no typing: Space on a check box (a control of the craft UI),
-/// Enter on a button drawn with egui alone. With the keyboard in the canvas, Space types.
-#[test]
-fn a_key_a_docked_panels_control_takes_types_nothing_in_the_text() {
-    use egui::Key;
-    let margin = |h: &Harness<'static, Shipping>, story| h.state().app.session.doc().unwrap().doc.story(story).unwrap().optical_margin.on;
-    let check_box = "Optical Margin Alignment";
-    let (mut h, story) = typing_beside_a_flyout("story");
-    tab_to(&mut h, "Story", Role::CheckBox, check_box);
-    assert_eq!(story_text(&h, story), "Words", "Tab in the panel types no tab");
-    let before = margin(&h, story);
-    type_key(&mut h, Key::Space, Some(" "));
-    assert_ne!(margin(&h, story), before, "Space flips the check box");
-    assert_eq!(story_text(&h, story), "Words", "and types nothing");
+/// A kind of control in a docked panel.
+struct Control {
+    what: &'static str,
+    panel: &'static str,
+    /// Where the mouse clicks it.
+    at: fn(&Harness<'static, Shipping>) -> Pos2,
+    /// Whether the node with this role and name is the control, when it has the focus.
+    is: fn(&Role, &str) -> bool,
+    /// The keys that make it act, and the text each types.
+    keys: &'static [(egui::Key, Option<&'static str>)],
+    /// What the key changes.
+    state: fn(&Harness<'static, Shipping>) -> String,
+}
 
-    let (mut h, story) = typing_beside_a_flyout("history");
+/// The middle of the control of `role` named `name`: in the open flyout, or anywhere when none is open.
+fn center(h: &Harness<'static, Shipping>, role: Role, name: &str) -> Pos2 {
+    let flyout = craft_ui::runtime::overlay::open_popups(&h.ctx).first().map_or(Rect::EVERYTHING, |(_, _, rect)| *rect);
+    let at = h.query_all_by_role_and_label(role, name).map(|node| node.rect().center()).find(|at| flyout.contains(*at));
+    at.unwrap_or_else(|| panic!("no {name} in {flyout:?}: {:?}", named_nodes(h, name)))
+}
+
+fn optical_margins(h: &Harness<'static, Shipping>) -> String {
+    format!("{:?}", h.state().app.session.doc().unwrap().doc.stories.iter().map(|(_, story)| story.optical_margin.on).collect::<Vec<_>>())
+}
+
+const CONTROLS: &[Control] = &[
+    Control {
+        what: "a list row",
+        panel: "paragraphStyles",
+        at: |h| center(h, Role::TreeItem, "Beta"),
+        is: |role, _| matches!(role, Role::Tree | Role::TreeItem),
+        keys: &[(egui::Key::ArrowDown, None)],
+        state: |h| {
+            let rows = h.query_all_by_role(Role::TreeItem);
+            format!(
+                "{:?}",
+                rows.filter(|row| row.accesskit_node().is_selected() == Some(true)).map(|row| row.accesskit_node().label()).collect::<Vec<_>>()
+            )
+        },
+    },
+    Control {
+        what: "a check box",
+        panel: "story",
+        at: |h| center(h, Role::CheckBox, "Optical Margin Alignment"),
+        is: |role, name| *role == Role::CheckBox && name == "Optical Margin Alignment",
+        keys: &[(egui::Key::Space, Some(" "))],
+        state: optical_margins,
+    },
+    Control {
+        what: "a button",
+        panel: "paragraph",
+        at: |h| center(h, Role::Button, "Align center"),
+        is: |role, name| *role == Role::Button && name == "Align center",
+        keys: &[(egui::Key::Space, Some(" "))],
+        state: |h| {
+            let doc = &h.state().app.session.doc().unwrap().doc;
+            format!("{:?}", doc.stories.iter().map(|(_, story)| story.paras.clone()).collect::<Vec<_>>())
+        },
+    },
+    Control {
+        what: "a segmented control",
+        panel: "color",
+        at: |h| center(h, Role::RadioButton, "Wheel"),
+        is: |role, name| *role == Role::RadioButton && name == "Spectrum",
+        keys: &[(egui::Key::ArrowRight, None), (egui::Key::Space, Some(" "))],
+        state: |h| h.state().app.ui.color_panel_wheel.to_string(),
+    },
+    Control {
+        what: "a control drawn with egui alone",
+        panel: "history",
+        at: |h| {
+            let strip = find(h, Role::Tab, "History").expect("the History tab");
+            let mut rows = h.query_all_by_role(Role::Button).filter(|row| row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+            rows.find(|row| row.rect().x_range().contains(strip.center().x) && row.rect().top() > strip.bottom())
+                .expect("the current state's row")
+                .rect()
+                .center()
+        },
+        is: |role, name| *role == Role::Button && name == "Step Backward",
+        keys: &[(egui::Key::Enter, None)],
+        state: optical_margins,
+    },
+];
+
+/// While text is edited, typing goes on after a click of the mouse on any kind of control in a docked panel; a control
+/// reached with the keyboard gets its key, and the text none of it.
+#[test]
+fn typing_goes_on_after_a_click_in_a_panel_and_a_control_reached_by_keyboard_gets_its_key() {
+    use egui::Key;
+    for control in CONTROLS {
+        let what = control.what;
+        let open = || {
+            let (mut h, story) = typing_beside_a_flyout(control.panel);
+            h.state_mut().app.run("story.options", json!({"opticalMargin": true})).unwrap();
+            shipping_steps(&mut h, 3);
+            (h, story)
+        };
+        let (mut h, story) = open();
+        let at = (control.at)(&h);
+        click_at(&mut h, at);
+        for (key, text) in [(Key::A, "a"), (Key::Space, " "), (Key::B, "b")] {
+            type_key(&mut h, key, Some(text));
+        }
+        assert_eq!(story_text(&h, story), "a b", "typing goes on after a click on {what}");
+        type_key(&mut h, Key::Enter, None);
+        assert_ne!(story_text(&h, story), "a b", "Enter goes to the text after a click on {what}");
+        type_key(&mut h, Key::Backspace, None);
+        type_key(&mut h, Key::ArrowLeft, None);
+        type_key(&mut h, Key::C, Some("c"));
+        assert_eq!(story_text(&h, story), "a cb", "Backspace and the arrows go to the text after a click on {what}");
+        shipping_steps(&mut h, 40);
+        type_key(&mut h, Key::Tab, None);
+        assert_eq!(story_text(&h, story), "a c\tb", "the canvas has the keyboard again after a click on {what}");
+
+        let (mut h, story) = open();
+        reach(&mut h, what, control.is);
+        assert_eq!(story_text(&h, story), "Words", "the way to {what} types nothing");
+        let before = (control.state)(&h);
+        for (key, text) in control.keys {
+            type_key(&mut h, *key, *text);
+        }
+        assert_ne!((control.state)(&h), before, "{what} gets its key");
+        assert_eq!(story_text(&h, story), "Words", "the key of {what} types nothing");
+    }
+}
+
+/// Whether a text or number field has the focus.
+fn in_a_field(h: &Harness<'static, Shipping>) -> bool {
+    h.query_all_by(|node| node.is_focused())
+        .any(|node| matches!(node.accesskit_node().role(), Role::TextInput | Role::SpinButton | Role::NumberInput))
+}
+
+/// A clicked number field takes the typing.
+#[test]
+fn a_clicked_field_in_a_panel_takes_the_typing() {
+    use egui::Key;
+    let (mut h, story) = typing_beside_a_flyout("story");
+    let field = h
+        .query_all_by_label("Optical Margin Size")
+        .find(|node| matches!(node.accesskit_node().role(), Role::TextInput | Role::SpinButton | Role::NumberInput))
+        .unwrap_or_else(|| panic!("no size field: {:?}", named_nodes(&h, "Optical Margin Size")))
+        .rect()
+        .center();
     h.state_mut().app.run("story.options", json!({"opticalMargin": true})).unwrap();
     shipping_steps(&mut h, 2);
-    tab_to(&mut h, "History", Role::Button, "Step Backward");
-    type_key(&mut h, Key::Enter, None);
-    assert!(!margin(&h, story), "Enter on Step Backward undoes the last step");
-    assert_eq!(story_text(&h, story), "Words", "and types no paragraph");
+    click_at(&mut h, field);
+    shipping_steps(&mut h, 40);
+    assert!(in_a_field(&h), "the clicked field keeps the focus");
+    type_key(&mut h, Key::Num9, Some("9"));
+    assert_eq!(story_text(&h, story), "Words", "its typing stays out of the text");
+}
 
-    let (mut h, story) = typing_beside_a_flyout("story");
-    // The flyout opened with the keyboard on its first control; with nothing focused, the canvas takes it.
-    h.ctx.memory_mut(|m| m.surrender_focus(m.focused().expect("the flyout has the keyboard")));
+/// A second, slow click on a swatch renames it while text is edited; after Enter typing goes on in the text.
+#[test]
+fn a_slow_second_click_renames_a_row_while_text_is_edited() {
+    use egui::Key;
+    let (mut h, story) = typing_beside_a_flyout("swatches");
+    h.state_mut().app.run("swatch.create", json!({"name": "Brand", "color": {"c": 14, "m": 8, "y": 95, "k": 0}})).unwrap();
     shipping_steps(&mut h, 2);
+    let row = h.query_all_by(|node| node.label().is_some_and(|label| crate::panels::swatches::names_swatch(&label, "Brand"))).next();
+    let name = row.expect("the swatch's row").rect().left_center() + vec2(40.0, 0.0);
+    for _ in 0..2 {
+        click_at(&mut h, name);
+        shipping_steps(&mut h, 40);
+    }
+    assert!(in_a_field(&h), "the second click opens the name");
+    h.event(Event::Text("Lemon".into()));
+    shipping_steps(&mut h, 1);
+    type_key(&mut h, Key::Enter, None);
+    assert!(h.state().app.session.doc().unwrap().doc.swatch("Lemon").is_some(), "Enter renames the swatch");
+    type_key(&mut h, Key::A, Some("a"));
+    assert_eq!(story_text(&h, story), "a", "typing goes on after the rename");
+}
+
+/// A drop-down opened with the mouse and closed again gives the keyboard back to the text.
+#[test]
+fn typing_goes_on_after_a_drop_down_in_a_panel_closes() {
+    use egui::Key;
+    let (mut h, story) = typing_beside_a_flyout("color");
+    let mode = center(&h, Role::ComboBox, "Color Mode");
+    click_at(&mut h, mode);
+    shipping_steps(&mut h, 40);
+    assert_eq!(craft_ui::runtime::overlay::open_popups(&h.ctx).len(), 2, "the list of the drop-down stays open");
+    type_key(&mut h, Key::Escape, None);
+    shipping_steps(&mut h, 20);
+    type_key(&mut h, Key::A, Some("a"));
+    assert_eq!(story_text(&h, story), "a", "typing goes on after the drop-down closed");
+}
+
+/// A click on a panel's icon opens it beside the text, which keeps the keyboard.
+#[test]
+fn typing_goes_on_after_a_click_opens_a_panel() {
+    use egui::Key;
+    let (mut h, story) = typing_beside_a_flyout("story");
+    h.state_mut().app.ui.docking_flyout = None;
+    shipping_steps(&mut h, 20);
+    let icon = center(&h, Role::Button, "Story");
+    click_at(&mut h, icon);
+    assert_eq!(h.state().app.ui.docking_flyout.as_deref(), Some("story"));
+    type_key(&mut h, Key::A, Some("a"));
+    assert_eq!(story_text(&h, story), "a", "typing goes on after a click on the icon");
+}
+
+/// The focus a screen reader gives a control while text is edited stays there.
+#[test]
+fn a_screen_readers_focus_stays_in_the_panel() {
+    use egui::Key;
+    let (mut h, story) = typing_beside_a_flyout("story");
+    h.get_by_role_and_label(Role::CheckBox, "Optical Margin Alignment").focus();
+    shipping_steps(&mut h, 40);
+    let before = optical_margins(&h);
     type_key(&mut h, Key::Space, Some(" "));
-    assert_eq!(story_text(&h, story), " ", "Space replaces the selected text when the canvas has the keyboard");
-    let at = h.get_by_role_and_label(Role::CheckBox, check_box).rect().center();
+    assert_ne!(optical_margins(&h), before, "Space goes to the control the screen reader focused");
+    assert_eq!(story_text(&h, story), "Words");
+}
+
+/// With Auto-Collapse Iconic Panels a click in a flyout leaves it open.
+#[test]
+fn a_click_in_an_auto_collapse_flyout_leaves_it_open() {
+    let (mut h, _) = typing_beside_a_flyout("paragraphStyles");
+    h.state_mut().app.ui.docking_flyout = None;
+    h.state_mut().app.ui.dock_auto_collapse = true;
+    shipping_steps(&mut h, 20);
+    let icon = center(&h, Role::Button, "Paragraph Styles");
+    click_at(&mut h, icon);
+    shipping_steps(&mut h, 40);
+    let at = center(&h, Role::TreeItem, "Alpha");
     click_at(&mut h, at);
-    type_key(&mut h, Key::Space, Some(" "));
-    assert_eq!(story_text(&h, story), "  ", "a click on the check box leaves the keyboard in the canvas");
+    shipping_steps(&mut h, 40);
+    assert_eq!(h.state().app.ui.docking_flyout.as_deref(), Some("paragraphStyles"));
+}
+
+/// Without a text caret a clicked list keeps the keyboard.
+#[test]
+fn a_clicked_list_keeps_the_keyboard_while_no_text_is_edited() {
+    let (mut h, _) = typing_beside_a_flyout("paragraphStyles");
+    h.state_mut().app.run("tool.select", json!({"tool": "selection"})).unwrap();
+    shipping_steps(&mut h, 2);
+    let at = center(&h, Role::TreeItem, "Alpha");
+    click_at(&mut h, at);
+    shipping_steps(&mut h, 40);
+    assert!(craft_ui::runtime::focus::focused_rec(&h.ctx).is_some_and(|rec| !rec.stop.host), "the list has the keyboard");
 }

@@ -140,6 +140,10 @@ impl DesignApp {
             set_input(ctx, input);
         }
 
+        if raw.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(_))) {
+            crate::canvas::note_assistive_action(ctx, raw.viewport_id);
+        }
+
         // Windows coming back to the front are seen here, every frame, whether or not the Links panel is drawn: a file
         // edited meanwhile is then checked as soon as the panel (or a link badge) next asks.
         #[cfg(not(target_arch = "wasm32"))]
