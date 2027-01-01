@@ -977,3 +977,54 @@ fn a_print_says_which_field_values_it_cuts_off() {
         assert_eq!(mentions(&second, &said), cut && frame.get("spread").is_some(), "{what}, page 2 alone: {second}");
     }
 }
+
+/// The print speaks of a cut value only where it draws the field: not in a group or a text frame that is hidden or doesn't print,
+/// not on a page that overrides the parent page's field, and not by a page number the document doesn't have.
+#[test]
+fn a_cut_value_is_said_only_where_it_prints() {
+    let small = json!([10, 10, 16, 40]);
+    let long = "A value that is much too long for the field it is in. ".repeat(3);
+    let said = |result: &Value| -> Vec<String> {
+        let warnings = result["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_owned());
+        warnings.filter(|w| w.contains("do not fit")).collect()
+    };
+    let field = |s: &mut Session, frame: Value| {
+        let id = s.execute("frame.create", &frame).unwrap()["id"].clone();
+        s.execute("form.set", &json!({"ids": [id], "kind": "textField", "value": long, "multiline": true})).unwrap();
+        id
+    };
+    for in_text in [false, true] {
+        for (what, hide) in [("shown", None), ("hidden", Some(true)), ("nonprinting", Some(false))] {
+            let mut s = session(1);
+            let id = field(&mut s, json!({"rect": small}));
+            let around = if in_text {
+                let host = s.execute("frame.create", &json!({"rect": [30, 10, 170, 70], "content": "text", "text": "Name: "})).unwrap();
+                s.execute("anchored.insert", &json!({"ids": [id], "story": host["story"], "pos": 6})).unwrap();
+                host["id"].clone()
+            } else {
+                let other = s.execute("frame.create", &json!({"rect": [60, 10, 80, 40]})).unwrap()["id"].clone();
+                s.execute("object.group", &json!({"ids": [id, other]})).unwrap()["id"].clone()
+            };
+            if let Some(hidden) = hide {
+                change(&mut s, &around, |it| if hidden { it.hidden = true } else { it.nonprinting = true });
+            }
+            let booklet = s.execute("file.printBooklet", &json!({})).unwrap();
+            for result in [printed(&mut s, json!({})).1, booklet] {
+                assert_eq!(said(&result).len(), usize::from(hide.is_none()), "{what} around it, in text {in_text}: {result}");
+            }
+        }
+    }
+    let mut s = session(3);
+    field(&mut s, json!({"rect": small, "spread": {"kind": "parent", "index": 0}}));
+    let all = said(&printed(&mut s, json!({})).1);
+    assert!(all.len() == 1 && all[0].contains("pages 1, 2, 3"), "{all:?}");
+    assert_eq!(said(&printed(&mut s, json!({"parentPages": true})).1), Vec::<String>::new(), "a parent page");
+    let own = s.execute("layout.overrideParentItems", &json!({"page": 1})).unwrap()["ids"][0].clone();
+    change(&mut s, &own, |it| {
+        let (from, to) = (designcraft_geom::Point::new(10.0, 10.0), designcraft_geom::Point::new(160.0, 100.0));
+        it.path = designcraft_geom::shapes::rectangle(designcraft_geom::Rect::from_points(from, to));
+    });
+    let others = said(&printed(&mut s, json!({})).1);
+    assert!(others.len() == 1 && others[0].contains("pages 1, 3"), "{others:?}");
+    assert_eq!(said(&printed(&mut s, json!({"pages": "2"})).1), Vec::<String>::new(), "the page with room");
+}

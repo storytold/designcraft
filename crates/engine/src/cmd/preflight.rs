@@ -409,6 +409,11 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
     overset_warnings_of(d, cache, pages, |_| true)
 }
 
+/// The text frames PDF export draws, anchored ones included.
+pub(crate) fn drawn_text_frames(d: &Document, cache: &Cache) -> std::collections::BTreeSet<ItemId> {
+    white_overprint::printed(cache, d).1.into_keys().collect()
+}
+
 /// [`overset_warnings_in`] for the stories that `of` takes.
 pub(crate) fn overset_warnings_of(d: &Document, cache: &Cache, pages: Option<&[usize]>, of: impl Fn(&Story) -> bool) -> Vec<String> {
     let mut out = Vec::new();
@@ -417,10 +422,11 @@ pub(crate) fn overset_warnings_of(d: &Document, cache: &Cache, pages: Option<&[u
         // A story on a parent page is composed once per page that shows it: its page number
         // markers and variables are that page's, so the same frame can fit on one page and
         // overset on another, and a parent page no exported page uses puts nothing in the file
-        // to be missing. Composing it once with no page reported neither (noted in review).
-        if let Some(parent) = last.and_then(|f| parent_page_of(d, f)) {
+        // to be missing. Composing it once with no page reported neither (noted in review). A page
+        // that overrides the frame draws a copy with a story of its own.
+        if let Some(showing) = last.and_then(|f| parent_item_pages(d, f)) {
             let mut by_loss: BTreeMap<Overset, Vec<usize>> = BTreeMap::new();
-            for page in pages_showing(d, parent) {
+            for page in showing {
                 if pages.is_some_and(|sel| !sel.contains(&page)) {
                     continue;
                 }

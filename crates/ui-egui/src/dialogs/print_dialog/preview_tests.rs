@@ -88,6 +88,25 @@ fn the_pictures_are_of_the_pages_that_print() {
     }
 }
 
+/// Another PDF standard draws the pages again: in a document for the web it decides whether the color of [Paper] shows.
+#[test]
+fn the_pictures_follow_the_standard() {
+    let mut app = kit::app(1, false);
+    app.run("file.new", json!({"pages": 1, "facingPages": false, "intent": "web"})).unwrap();
+    app.run("swatch.options", json!({"name": "[Paper]", "color": "#ffd999"})).unwrap();
+    let st = app.session.active().unwrap();
+    let doc = (st.uid, st.revision);
+    let paper = |d: &Document| format!("{:?}", d.swatches.iter().find(|s| s.name == "[Paper]").unwrap().value);
+    let mut preview = Preview::default();
+    let mut seen = Vec::new();
+    for standard in ["none", "x4", "none"] {
+        let source = Source { doc, params: json!({"standard": standard}), paper: PaperDraft::default(), language: "en".into() };
+        preview.draw_from(&app, &source);
+        seen.push(paper(&preview.drawn.as_ref().unwrap().doc));
+    }
+    assert!(seen[0] != seen[1] && seen[0] == seen[2], "{seen:?}");
+}
+
 /// The rows give the page at its own size beside the scale it prints at, the paper only when it is known, and each warning.
 #[test]
 fn the_rows_say_what_the_sheet_shows() {

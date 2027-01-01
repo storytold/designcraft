@@ -218,7 +218,8 @@ pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraf
 }
 
 /// The values of form fields that a print of `pages` of `printed`, the copy of `doc` in which they are text, cuts off: in the
-/// words of [`content_warnings`], as no one sees it before the page is printed. Other overset text shows on the canvas.
+/// words of [`content_warnings`], as no one sees it before the page is printed. Only fields that the print draws count, on the
+/// document's own pages: a parent page that prints has no page number to name. Other overset text shows on the canvas.
 pub(crate) fn cut_value_warnings(
     doc: &designcraft_doc::Document,
     printed: &designcraft_doc::Document,
@@ -226,12 +227,20 @@ pub(crate) fn cut_value_warnings(
     opts: &PdfOptions,
     pages: Option<&[usize]>,
 ) -> Vec<String> {
+    let is_value = |story: &designcraft_doc::Story| doc.story(story.id).is_none_or(|own| own.text != story.text);
+    if !printed.stories.values().any(|story| is_value(story)) {
+        return Vec::new();
+    }
     let d = &*opts.scope.document(printed);
-    let pages = pages.map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() });
-    let prints = |it: &designcraft_doc::Item| designcraft_pdf::item_exported(it) && d.layer(it.layer).is_some_and(designcraft_pdf::layer_exported);
-    let left_out: std::collections::HashSet<_> = d.placed_items().into_iter().filter(|it| !prints(it)).map(|it| it.id).collect();
-    crate::cmd::preflight::overset_warnings_of(d, cache, pages.as_deref(), |story| {
-        doc.story(story.id).is_none_or(|own| own.text != story.text) && !story.frames.iter().any(|id| left_out.contains(id))
+    let mut pages = match pages {
+        Some(pages) if opts.spreads => with_their_spreads(d, pages),
+        Some(pages) => pages.to_vec(),
+        None => (0..d.page_count()).collect(),
+    };
+    pages.retain(|page| *page < doc.page_count());
+    let drawn = crate::cmd::preflight::drawn_text_frames(d, cache);
+    crate::cmd::preflight::overset_warnings_of(d, cache, Some(&pages), |story| {
+        is_value(story) && story.frames.last().is_some_and(|frame| drawn.contains(frame))
     })
 }
 
