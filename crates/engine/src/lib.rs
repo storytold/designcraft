@@ -599,6 +599,8 @@ pub struct Session {
     /// the session that queued it.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) recovery_owner: recovery::Owner,
+    /// Recovery entries whose removal failed transiently; retried by later top-level commands.
+    pub(crate) recovery_pending: Vec<(std::path::PathBuf, u64)>,
     /// Copied text with its formatting (a frameless story slice), its plain text, and what pasting
     /// it needs from its document: a copy holding only the stories its anchored text frames show
     /// (and theirs) and the graphics the text and those stories place.
@@ -686,6 +688,7 @@ impl Session {
             clipboard: None,
             recovery_dir: None,
             recovery_owner: recovery::Owner::new(),
+            recovery_pending: Vec::new(),
             text_clipboard: None,
             copied_table: None,
             link_checks: Default::default(),
@@ -850,6 +853,9 @@ impl Session {
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        if self.script_depth == 0 {
+            crate::recovery::retry_pending_removals(self);
+        }
         let spec = find_command(id);
         if let Some(spec) = spec
             && let cmd::SuccessPasses::IfDocumentChanged(unchanged) = spec.success_passes
@@ -906,6 +912,9 @@ impl Session {
             && self.active().is_some_and(|d| d.uid == uid && !d.is_dirty())
         {
             crate::recovery::discard_clean_checkpoints(self);
+        }
+        if self.script_depth == 0 {
+            crate::recovery::retry_pending_removals(self);
         }
         result
     }

@@ -1313,6 +1313,62 @@ fn undo_and_redo_to_the_saved_state_remove_the_checkpoint() {
     assert!(list(dir.path()).is_empty());
 }
 
+/// A failed removal stays pending and is retried by a later command, without another edit.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_checkpoint_removal_is_retried_without_another_edit() {
+    let saved = tempfile::tempdir().unwrap();
+    let path = saved.path().join("saved.designcraft");
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.recovery_dir = Some(dir.path().to_path_buf());
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+    assert_eq!(s.execute("file.recovery.save", &json!({})).unwrap()["saved"], 1);
+    let uid = s.doc().unwrap().uid;
+    assert_eq!(list(dir.path()).len(), 1);
+    // More attempts than the undo itself makes, so the entry stays pending after the undo.
+    testing::fail_next_removes(dir.path(), uid, 3);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(files(dir.path(), uid).0.exists(), "the failed removal left the checkpoint on disk");
+    assert!(!s.recovery_pending.is_empty(), "the failed removal is pending a retry");
+    // A read-only command retries the pending removal before it lists recovery data.
+    let listed = s.execute("file.recovery.list", &json!({})).unwrap();
+    assert_eq!(listed, json!([]), "recovery no longer offers the clean document");
+    assert!(!files(dir.path(), uid).0.exists() && !files(dir.path(), uid).1.exists());
+    assert!(s.recovery_pending.is_empty());
+}
+
+/// A retry must not remove a checkpoint that another live document now owns.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_pending_removal_leaves_a_checkpoint_another_document_now_owns() {
+    let saved = tempfile::tempdir().unwrap();
+    let path = saved.path().join("saved.designcraft");
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.recovery_dir = Some(dir.path().to_path_buf());
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+    assert_eq!(s.execute("file.recovery.save", &json!({})).unwrap()["saved"], 1);
+    let uid = s.doc().unwrap().uid;
+    testing::fail_next_removes(dir.path(), uid, 3);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.recovery_pending.is_empty());
+    // Another live document now claims the same recovery entry.
+    let mut other_session = Session::new();
+    other_session.execute("file.new", &json!({})).unwrap();
+    let mut other = other_session.docs.remove(0);
+    other.recovery_entries.push((dir.path().to_path_buf(), uid));
+    s.docs.push(other);
+    s.execute("file.recovery.list", &json!({})).unwrap();
+    assert!(s.recovery_pending.is_empty(), "the retry is dropped when another document now owns the entry");
+    assert!(files(dir.path(), uid).0.exists(), "the other document's checkpoint is untouched");
+}
+
 /// A script that undoes back to the saved state and then fails restores the dirty document, so
 /// its checkpoint must stay too.
 #[test]
