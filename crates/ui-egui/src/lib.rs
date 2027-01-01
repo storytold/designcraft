@@ -405,6 +405,8 @@ pub struct DesignApp {
     pub(crate) recovery_writing: bool,
     /// The egui context (set by the first UI pass).
     egui_ctx: Option<egui::Context>,
+    /// What moved the keyboard out of the text that is edited.
+    pub(crate) panel_focus: canvas::PanelFocus,
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,

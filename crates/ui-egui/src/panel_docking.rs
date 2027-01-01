@@ -861,6 +861,12 @@ impl Transaction {
         app.ui.floating.clear();
         release_closed(app, &closed);
         if let Some(panel) = reveal {
+            if flyout.is_some() {
+                let frame = app.egui_ctx.as_ref().map_or(0, egui::Context::cumulative_frame_nr);
+                app.panel_focus.command_opened_flyout(frame);
+            } else if floats(app, &panel) {
+                app.panel_focus.command_gave_keyboard();
+            }
             app.ui.hidden_panels = 0;
             app.ui.docking_opened = Some(panel.clone());
             app.ui.docking_raise = Some(panel);

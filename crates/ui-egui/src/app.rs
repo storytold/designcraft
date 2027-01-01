@@ -216,6 +216,7 @@ impl DesignApp {
             last_recovery: now,
             recovery_writing: false,
             egui_ctx: None,
+            panel_focus: Default::default(),
             in_control: false,
             copy_from_elsewhere: false,
             #[cfg(not(target_arch = "wasm32"))]

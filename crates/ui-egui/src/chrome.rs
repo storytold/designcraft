@@ -20,10 +20,10 @@ mod control_bar;
 mod start_screen;
 mod status_bar;
 
-pub(crate) use app_bar::resize_borders;
 #[cfg(test)]
 use app_bar::search_id;
 pub use app_bar::{app_bar, search_had_focus};
+pub(crate) use app_bar::{command_bar_has_focus, resize_borders};
 pub use control_bar::control_bar;
 #[cfg(test)]
 use control_bar::icon_field;
