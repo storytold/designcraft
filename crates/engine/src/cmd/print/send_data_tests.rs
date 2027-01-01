@@ -1143,6 +1143,21 @@ fn cut_text_is_reported_where_the_part_before_it_prints() {
         assert!(starts(&got, on), "{pages}: {got}");
     }
     assert_eq!(exported(&mut s, "2"), json!([]), "as on document pages");
+    // Cut text that the right frame shows is on no page without that frame.
+    let thread = s.doc().unwrap().doc.item(designcraft_doc::ItemId(last.as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+    s.edit(|d, _| {
+        let story = d.story_mut(thread).unwrap();
+        let whole = 0..story.text.len();
+        story.delete(whole);
+        story.insert(0, "One\nTwo");
+        Ok(Value::Null)
+    })
+    .unwrap();
+    let inner = json!({"rect": [10, 10, 14, 16], "content": "text", "text": long});
+    let inner = s.execute("frame.create", &inner).unwrap()["id"].clone();
+    s.execute("anchored.insert", &json!({"ids": [inner], "story": thread.0, "pos": 7})).unwrap();
+    assert!(starts(&exported(&mut s, "1-4"), "pages 1, 3: "), "{}", exported(&mut s, "1-4"));
+    assert_eq!(exported(&mut s, "4"), json!([]), "shown by the right frame");
 
     // A page much narrower than its parent page ends before the last column.
     let mut s = session(2);
@@ -1155,6 +1170,11 @@ fn cut_text_is_reported_where_the_part_before_it_prints() {
     assert_eq!(s.doc().unwrap().doc.spreads[1].pages[0].width, 60.0);
     let got = exported(&mut s, "2");
     assert!(starts(&got, "page 2: "), "{got}");
+    // Also beside a page with a copy of the whole thread.
+    s.execute("layout.pages.toSpread", &json!({"page": 2, "spread": 0})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.spreads[0].pages[1].width, 60.0);
+    let got = exported(&mut s, "2");
+    assert!(starts(&got, "page 2: "), "in one spread: {got}");
 
     // A cell on page 1 with no room for the frame anchored in it, in a thread that goes on to page 3 and fits there.
     let mut s = session(3);
