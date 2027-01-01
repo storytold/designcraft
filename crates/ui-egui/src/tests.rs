@@ -169,12 +169,17 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     export(&mut app);
     assert_eq!(last(), "Proof.v1", "the proposal matches the name the last write used");
 
-    // The interactive PDF export keeps its own naming: it neither reads nor writes this memory.
+    // The interactive PDF export proposes the name in the same order, but never writes this memory.
     app.run("app.exportInteractivePdf", json!({})).unwrap();
+    dialogs::confirm(&mut app).unwrap();
     app.settle_dialogs();
-    assert_eq!(last(), "flyer.pdf", "the interactive export proposes the document's name");
+    assert_eq!(last(), "Proof.v1", "the interactive export proposes the name the last export saved under");
     *answer.borrow_mut() = Some("/tmp/Interactive.pdf".to_string());
     app.run("app.exportInteractivePdf", json!({"path": "/tmp/Interactive.pdf"})).unwrap();
+    app.settle_dialogs();
+    // Nor does one that went through its options dialog and the save dialog.
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    dialogs::confirm(&mut app).unwrap();
     app.settle_dialogs();
     export(&mut app);
     assert_eq!(last(), "Proof.v1", "a successful interactive write leaves the regular proposal in place");

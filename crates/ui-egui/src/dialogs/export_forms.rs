@@ -7,13 +7,13 @@ use super::frame_forms::{captioned, check, field, select, text, text_chars, text
 use super::framework::Form;
 use super::marks_bleed;
 use super::{
-    Bound, Dialog, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, book_export_range, keep_merge_options_off,
-    pdf_images_error, pdf_preset_sets_standard, set_epub_cover,
+    Bound, Dialog, INTERACTIVE_PDF_VALIDATION_FIELDS, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset,
+    book_export_range, keep_merge_options_off, pdf_images_error, pdf_preset_sets_standard, set_epub_cover,
 };
 use crate::DesignApp;
 use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
 use craft_theme::variant::Tone;
-use craft_ui_panels::sections::GroupBox;
+use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Radio, RadioGroup};
 use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, announce};
@@ -29,6 +29,22 @@ pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export);
 pub(crate) const EPUB_EXPORT: Form = Form::new(epub_export);
 /// Export Images.
 pub(crate) const IMAGE_EXPORT: Form = Form::new(image_export);
+/// Export to Interactive PDF.
+pub(crate) const INTERACTIVE_PDF_EXPORT: Form = Form::new(interactive_pdf_export);
+
+/// The View choices of Export to Interactive PDF: (`file.exportPdf` `view`, caption).
+const INTERACTIVE_PDF_VIEWS: [(&str, &str); 4] =
+    [("default", "Default"), ("fitPage", "Fit Page"), ("fitWidth", "Fit Width"), ("actual", "Actual Size")];
+
+/// The Layout choices of Export to Interactive PDF: (`file.exportPdf` `pageLayout`, caption).
+const INTERACTIVE_PDF_LAYOUTS: [(&str, &str); 6] = [
+    ("default", "Default"),
+    ("single", "Single Page"),
+    ("continuous", "Single Page Continuous"),
+    ("twoUp", "Two-Up (Facing)"),
+    ("twoUpCover", "Two-Up (Cover Page)"),
+    ("twoUpContinuous", "Two-Up Continuous (Cover Page)"),
+];
 /// Print Booklet.
 pub(crate) const PRINT_BOOKLET: Form = Form::new(print_booklet);
 
@@ -312,6 +328,71 @@ fn epub_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
     if choose && let Err(e) = app.ask_open("coverImage", Bound::Document, set_epub_cover) {
         app.status_error("EPUB Export Options", e);
     }
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Export to Interactive PDF
+
+/// Export to Interactive PDF: the pages, Export As Pages or Spreads, the View, the Layout and the presentation (#2756).
+fn interactive_pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let views = captioned(&lang, &INTERACTIVE_PDF_VIEWS);
+    let layouts = captioned(&lang, &INTERACTIVE_PDF_LAYOUTS);
+    let range_label = tr("Range:");
+    let page_numbers = format!("{range_label} {}", tr("Page Numbers"));
+    Stack::new().id_salt("interactive_pdf").fill_width().show(ui, |ui, _| {
+        let before = d.fields.contains_key("status").then(|| INTERACTIVE_PDF_VALIDATION_FIELDS.map(|key| d.fields.get(key).cloned()));
+        let range = if d.s("range") == "range" { "range" } else { "all" };
+        Section::fixed(tr("Pages:")).strength(HeaderStrength::Caption).id_salt("interactive_pdf_pages").show(ui, |ui, _| {
+            let shown = RadioGroup::new(tr("Pages:"), Bind::given(range.to_owned())).id_salt("interactive_pdf_range").show(ui, |ui, _| {
+                Row::new().id_salt("interactive_pdf_range_row").show(ui, |ui, _| {
+                    Radio::new("all".to_owned()).label(tr("All")).id_salt("interactive_pdf_all").show(ui);
+                    Radio::new("range".to_owned()).label(range_label.clone()).id_salt("interactive_pdf_range_radio").show(ui);
+                    text_chars_named(ui, d, "pages", &page_numbers, range == "range", 12, true);
+                });
+            });
+            if let Some(next) = shown.output.events.landed().filter(|next| *next != range).cloned() {
+                d.fields.insert("range".into(), json!(next));
+            }
+        });
+        let spreads = if d.b("spreads") { "spreads" } else { "pages" };
+        Section::fixed(tr("Export As:")).strength(HeaderStrength::Caption).id_salt("interactive_pdf_export_as").show(ui, |ui, _| {
+            let shown = RadioGroup::new(tr("Export As:"), Bind::given(spreads.to_owned())).id_salt("interactive_pdf_spreads").show(ui, |ui, _| {
+                Row::new().id_salt("interactive_pdf_spreads_row").show(ui, |ui, _| {
+                    Radio::new("pages".to_owned()).label(tr("Pages")).id_salt("interactive_pdf_pages_radio").show(ui);
+                    Radio::new("spreads".to_owned()).label(tr("Spreads")).id_salt("interactive_pdf_spreads_radio").show(ui);
+                });
+            });
+            if let Some(next) = shown.output.events.landed().filter(|next| *next != spreads).cloned() {
+                d.fields.insert("spreads".into(), json!(next == "spreads"));
+            }
+        });
+        FieldGroup::new(tr("Export to Interactive PDF")).id_salt("interactive_pdf_fields").show(ui, |ui, _| {
+            field(ui, &tr("View:"), "view", |ui| select(ui, d, "view", &tr("View:"), &views, true));
+            field(ui, &tr("Layout:"), "pageLayout", |ui| select(ui, d, "pageLayout", &tr("Layout:"), &layouts, true));
+        });
+        GroupBox::new(tr("Presentation:"), None).id_salt("interactive_pdf_presentation").show(ui, |ui, _| {
+            check(ui, d, "fullScreen", &tr("Open in Full Screen Mode"), true);
+            Row::new().id_salt("interactive_pdf_flip_row").show(ui, |ui, _| {
+                check(ui, d, "flip", &tr("Flip Pages Every:"), true);
+                let flip = d.b("flip");
+                let seconds = tr("seconds");
+                text_chars_named(ui, d, "seconds", &seconds, flip, 5, true);
+                Text::new(seconds).show(ui);
+            });
+        });
+        if let Some(before) = before
+            && INTERACTIVE_PDF_VALIDATION_FIELDS.into_iter().zip(&before).any(|(key, value)| d.fields.get(key) != value.as_ref())
+        {
+            d.clear_status();
+        }
+        let status = d.s("status");
+        if !status.is_empty() {
+            Text::new(status).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
+        }
+    });
     None
 }
 
