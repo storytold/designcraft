@@ -608,6 +608,50 @@ fn only_numbers_in_the_ink_list_hold_print_back() {
     }
 }
 
+/// An ink with several entries, which only a script gives, prints and is stored with the one its row shows; an ink that isn't in
+/// the list keeps its own.
+#[test]
+fn a_job_takes_the_ink_settings_that_the_rows_show() {
+    for (inks, taken) in [
+        (json!([{"ink": "Cyan", "frequency": "80"}, {"ink": "cyan", "frequency": "5"}]), json!([{"ink": "Cyan", "frequency": 80}])),
+        (json!([{"ink": "cyan", "frequency": "80"}, {"ink": "Cyan", "frequency": "70"}]), json!([{"ink": "cyan", "frequency": 80}])),
+        (
+            json!([{"ink": "Gone", "angle": "15"}, {"ink": "Black", "print": false}, {"ink": "Black", "angle": "steep"}]),
+            json!([{"ink": "Gone", "angle": 15}, {"ink": "Black", "print": false}]),
+        ),
+        (
+            json!([{"ink": "Cyan", "frequency": "80"}, {"ink": "Black", "frequency": "70"}]),
+            json!([{"ink": "Cyan", "frequency": 80}, {"ink": "Black", "frequency": 70}]),
+        ),
+    ] {
+        let mut app = kit::app(1, false);
+        let d = super::draft(&mut app, json!({"colorMode": "separations", "section": "output", "inks": inks}));
+        assert!(super::refusal(&d).is_none(), "{inks}");
+        let params = print_params(&d);
+        assert_eq!(params["inks"], taken, "{inks}");
+        app.session.execute("file.printSummary", &params).unwrap();
+        assert_eq!(to_store(&d, &params)["inks"], taken, "stored: {inks}");
+    }
+    // A spot ink whose name is a process ink's in another case has a row, and an entry, of its own.
+    let mut app = kit::app(1, false);
+    app.run("swatch.create", json!({"name": "cyan", "spot": true, "color": {"c": 0, "m": 50, "y": 0, "k": 0}})).unwrap();
+    app.run("frame.create", json!({"rect": [10, 10, 100, 100], "fill": "cyan"})).unwrap();
+    let inks = json!([{"ink": "Cyan", "frequency": 80}, {"ink": "cyan", "frequency": 70}]);
+    let d = super::draft(&mut app, json!({"colorMode": "separations", "section": "output", "inks": inks}));
+    assert_eq!(print_params(&d)["inks"], inks);
+}
+
+/// A document whose stored settings have `flatten: true` prints from the dialog, which shows the resolution it stands for.
+#[test]
+fn a_stored_flatten_of_true_prints_from_the_dialog() {
+    let mut app = kit::app(1, false);
+    store_unchecked(&mut app, &json!({"flatten": true, "copies": 2}));
+    crate::dialogs::open_print(&mut app);
+    let params = super::job_params(&app, app.ui.dialog.as_ref().unwrap());
+    assert_eq!((&params["flatten"], &params["copies"]), (&json!(300), &json!(2)));
+    app.session.execute("file.printSummary", &params).unwrap();
+}
+
 /// A stored setting of the wrong type that the dialog has no control for doesn't stop the job, and stays as stored.
 #[test]
 fn a_stored_setting_of_the_wrong_type_does_not_stop_the_job() {

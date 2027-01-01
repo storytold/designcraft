@@ -15,7 +15,8 @@
 //! to open, and a key of those frames waits for the focus to come back ([`hold_keys`]). The keys that leave the text on purpose
 //! ([`leaves_text`]) wait as well, so that they start from the text and nothing takes the focus after them. What waited comes
 //! back a frame's events at a time, as it came: a shortcut acts on the letters before it. Synthetic keys and the commands of a
-//! native menu bar, which don't come with the window's input, run after all that waits ([`PanelFocus::keys_wait`]). Auto-Collapse
+//! native menu bar, which don't come with the window's input, take a place behind all that waits ([`Held`]), and what the window
+//! hears later waits behind them, so they run however fast keys come. Auto-Collapse
 //! Iconic Panels, which closes a flyout as the focus leaves it, lets the move back pass ([`comes_back`]). The swatch list's slow
 //! second click renames a row only if the focus did not move since the first, so a press in that list leaves the focus on the
 //! canvas in the first place ([`press_keeps`]).
@@ -43,6 +44,16 @@ enum Mover {
     Assistive,
 }
 
+/// What waits, in the order it came.
+enum Held {
+    /// The events of a frame of the main window.
+    Input(Vec<egui::Event>),
+    /// The synthetic events, which stay in the app's queues until their turn and then go one after the other.
+    Synthetic,
+    /// A command of the native menu bar and its parameters.
+    Command((String, serde_json::Value)),
+}
+
 /// What the main window knows of how the keyboard left its text. The New Window holds nothing but a canvas.
 #[derive(Default)]
 pub(crate) struct PanelFocus {
@@ -55,8 +66,8 @@ pub(crate) struct PanelFocus {
     gave_back: bool,
     /// The main window's last frame with a mouse button released, a key that ends a menu, or a command that opened a flyout.
     acted: u64,
-    /// The keys that wait for the focus to settle and what came after them, each frame's events together.
-    held: VecDeque<Vec<egui::Event>>,
+    /// The keys that wait for the focus to settle and what came after them.
+    held: VecDeque<Held>,
     /// The input of this frame is some that waited.
     replays: bool,
 }
@@ -76,10 +87,34 @@ impl PanelFocus {
         self.mover = Mover::Keyboard;
     }
 
-    /// Whether keys wait, or this frame's pass is yet to apply some that did. What comes beside the window's input runs after
-    /// them.
-    pub(crate) fn keys_wait(&self) -> bool {
-        self.replays || !self.held.is_empty()
+    /// A command of the native menu bar came. It runs after all that waits and after the `synthetic` events, if any are queued.
+    pub(crate) fn command_came(&mut self, command: (String, serde_json::Value), synthetic: bool) {
+        self.hold_synthetic(synthetic);
+        self.held.push_back(Held::Command(command));
+    }
+
+    /// The native command whose turn it is.
+    pub(crate) fn next_command(&mut self) -> Option<(String, serde_json::Value)> {
+        let Some(Held::Command(command)) = self.held.front().filter(|_| !self.replays) else { return None };
+        let command = command.clone();
+        self.held.pop_front();
+        Some(command)
+    }
+
+    pub(crate) fn commands_wait(&self) -> bool {
+        self.held.iter().any(|held| matches!(held, Held::Command(_)))
+    }
+
+    /// Gives the `synthetic` events a place, if any are queued and have none.
+    fn hold_synthetic(&mut self, synthetic: bool) {
+        if synthetic && !self.held.iter().any(|held| matches!(held, Held::Synthetic)) {
+            self.held.push_back(Held::Synthetic);
+        }
+    }
+
+    /// The command that just ran made synthetic events, which act before what waits behind it.
+    pub(crate) fn command_made_events(&mut self) {
+        self.held.push_front(Held::Synthetic);
     }
 
     fn gives_back(&self) -> bool {
@@ -210,25 +245,36 @@ pub(crate) fn note_input(app: &mut DesignApp, ctx: &egui::Context, raw: &egui::R
 
 /// Before a pass of the main window: takes the keys out of `raw`, with what came after them, while the focus is off the text
 /// that is to have it back in a moment, or while a key that leaves the text has to wait. They come back in later passes, a
-/// frame's events in each, and the new ones behind them. Returns whether synthetic keys are to wait too.
-pub(crate) fn hold_keys(app: &mut DesignApp, ctx: &egui::Context, raw: &mut egui::RawInput) -> bool {
+/// frame's events in each, and the new ones behind them. Returns whether the `synthetic` events, if any are queued, are to wait too.
+pub(crate) fn hold_keys(app: &mut DesignApp, ctx: &egui::Context, raw: &mut egui::RawInput, synthetic: bool) -> bool {
     use egui::Event;
     if raw.viewport_id != egui::ViewportId::ROOT {
         return false;
     }
-    app.panel_focus.replays = !app.panel_focus.held.is_empty();
-    let held = &mut app.panel_focus.held;
-    if !held.is_empty() {
+    app.panel_focus.replays = false;
+    if matches!(app.panel_focus.held.front(), Some(Held::Synthetic)) && !synthetic {
+        app.panel_focus.held.pop_front();
+    }
+    if !app.panel_focus.held.is_empty() {
+        // Those were queued before this frame.
+        app.panel_focus.hold_synthetic(synthetic);
+        let held = &mut app.panel_focus.held;
         let new = std::mem::take(&mut raw.events);
         // The mouse's way joins the events before it, so that frames with nothing else empty the queue. After a button it
         // stays apart: it may be a drag.
         let way = |event: &Event| matches!(event, Event::PointerMoved(_) | Event::MouseMoved(_) | Event::MouseWheel { .. });
         match held.back_mut() {
-            Some(last) if new.iter().all(way) && !last.iter().any(|event| matches!(event, Event::PointerButton { .. })) => last.extend(new),
+            Some(Held::Input(last)) if new.iter().all(way) && !last.iter().any(|event| matches!(event, Event::PointerButton { .. })) => {
+                last.extend(new);
+            }
             _ if new.is_empty() => {}
-            _ => held.push_back(new),
+            _ => held.push_back(Held::Input(new)),
         }
-        raw.events = held.pop_front().unwrap_or_default();
+        if let Some(Held::Input(events)) = held.front_mut() {
+            raw.events = std::mem::take(events);
+            held.pop_front();
+            app.panel_focus.replays = true;
+        }
     }
     let gives_back = app.panel_focus.gives_back();
     let beside_text = text_takes_keys(app) && !crate::panel_docking::modal_open(app);
@@ -256,10 +302,15 @@ pub(crate) fn hold_keys(app: &mut DesignApp, ctx: &egui::Context, raw: &mut egui
     });
     if let Some(at) = to_text.into_iter().chain(leaving.filter(|_| beside_text)).min() {
         let later = raw.events.split_off(at);
-        app.panel_focus.held.push_front(later);
+        app.panel_focus.held.push_front(Held::Input(later));
     }
-    let waits = off_text && settling || app.panel_focus.keys_wait();
+    let focus = &mut app.panel_focus;
+    let turn = !focus.replays && matches!(focus.held.front(), None | Some(Held::Synthetic));
+    let waits = off_text && settling || !turn;
     if waits {
+        focus.hold_synthetic(synthetic);
+    }
+    if waits || !focus.held.is_empty() {
         ctx.request_repaint();
     }
     waits

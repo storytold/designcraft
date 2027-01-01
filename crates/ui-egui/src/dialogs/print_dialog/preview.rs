@@ -47,7 +47,8 @@ const PICTURE_STEP: u32 = 64;
 const TILED_SIDE: u32 = 128;
 const MOST_TILED_SIDE: u32 = 1 << 16;
 
-/// The most pixels of the part of a page that is seen, in tiles: those of 32 tiles. Only a page much more enlarged along one side
+/// The most pixels of the part of a page that is seen: as many as 32 tiles have. Tiles that are seen in part are drawn whole, so
+/// those drawn can be twice as many. Only a page much more enlarged along one side
 /// than along the other would take more, as it has the pixels of the one along both.
 const MOST_TILED_PIXELS: f32 = (1 << 23) as f32;
 

@@ -2933,6 +2933,49 @@ fn a_floating_panel_moved_back_into_the_window_keeps_the_keyboard() {
     let tab = h.query_all_by_role_and_label(Role::Tab, "Paragraph Styles").next().expect("the tab").rect().center();
     assert!(super::in_floating_window(&h.ctx, tab), "{tab:?} is in the title row");
     assert!(!super::in_floating_window(&h.ctx, row), "{row:?} is beside it");
+    h.state_mut().app.run("window.panel.minimize", json!({"panel": "paragraphStyles", "minimized": false})).unwrap();
+    h.state_mut().app.run("window.panel.layout", json!({"action": Action::set_iconic("paragraphStyles".to_owned(), true)})).unwrap();
+    shipping_steps(&mut h, 12);
+    let icon = h.query_all_by_role_and_label(Role::Button, "Paragraph Styles").next().map(|node| node.rect().center());
+    let icon = icon.unwrap_or_else(|| panic!("the icon: {:?}", named_nodes(&h, "Paragraph Styles")));
+    assert!(super::in_floating_window(&h.ctx, icon), "{icon:?} is in a window collapsed to icons");
+}
+
+/// The Contextual Task Bar is no floating panel, also where it covers the title row of one: after a click on a control in it the
+/// text has the keyboard again.
+#[test]
+fn the_task_bar_over_a_floating_panels_title_row_gives_the_keyboard_back() {
+    let (mut h, story) = typing_beside_a_flyout("swatches");
+    close_flyout(&mut h);
+    let canvas = h.state().app.canvas_rect.expect("the canvas");
+    let place = json!({"panel": "paragraphStyles", "x": canvas.left() + 20.0, "y": canvas.top() + 204.0, "width": 220, "height": 200});
+    h.state_mut().app.run("window.panel.float", place).unwrap();
+    shipping_steps(&mut h, 4);
+    // The title row is as wide as the panel, above its tabs.
+    let tabs = h.query_all_by_role_and_label(Role::Tab, "Paragraph Styles").next().expect("the tab").rect();
+    let title = Rect::from_x_y_ranges(canvas.left() + 20.0..=canvas.left() + 240.0, tabs.top() - 24.0..=tabs.top() - 1.0);
+    assert!(super::in_floating_window(&h.ctx, title.center()), "the title row before the bar covers it");
+    click_page(&mut h);
+    select_words(&mut h, story);
+    h.state_mut().app.ui.task_bar = true;
+    h.state_mut().app.ui.task_bar_pin = Some([10.0, 200.0]);
+    shipping_steps(&mut h, 4);
+    let bar = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("task_bar", h.ctx.viewport_id(), h.state().app.pane)));
+    let drawn = h.ctx.memory(|memory| memory.area_rect(bar.id)).expect("the bar");
+    assert!(drawn.contains_rect(title) && h.ctx.layer_id_at(title.center()) == Some(bar), "{drawn:?} covers {title:?}");
+    assert!(!super::in_floating_window(&h.ctx, title.center()), "the bar over the title row");
+    let below = pos2(title.center().x, drawn.bottom() + 40.0);
+    assert!(super::in_floating_window(&h.ctx, below), "{below:?} is in the panel below the bar");
+    let opener = in_rect(&h, drawn, Role::Button, "Paragraph alignment");
+    assert!(!super::in_floating_window(&h.ctx, opener), "{opener:?} is in the bar");
+    click_at(&mut h, opener);
+    shipping_steps(&mut h, 5);
+    let choice = h.query_all_by_label("Align Center").next().expect("the menu of alignments").rect().center();
+    click_at(&mut h, choice);
+    shipping_steps(&mut h, 12);
+    assert!(h.query_all_by_label("Align Center").next().is_none(), "the menu is closed");
+    type_key(&mut h, egui::Key::X, Some("x"));
+    assert_eq!(story_text(&h, story), "x", "the letter goes to the text; the focus is on {:?}", control_in_focus(&h));
 }
 
 fn flyout_rect(h: &Harness<'static, Shipping>) -> Option<Rect> {
@@ -3244,10 +3287,11 @@ fn key_events(key: egui::Key, modifiers: Modifiers, text: Option<&str>) -> Vec<E
     [Some(event(true)), text.map(|text| Event::Text(text.to_owned())), Some(event(false))].into_iter().flatten().collect()
 }
 
-/// What reaches the window after keys that wait runs after them: a command of the native menu bar, which the window hears of
-/// beside its input, and synthetic keys. Here the native menu bar's command comes from the test.
+/// What reaches the window after keys that wait runs after them and before the keys that come later, also when one comes in
+/// every frame: a command of the native menu bar, which the window hears of beside its input, and synthetic keys. Here the
+/// native menu bar's command comes from the test.
 #[test]
-fn a_native_command_and_synthetic_keys_run_after_the_keys_that_wait() {
+fn a_native_command_and_synthetic_keys_keep_their_place_among_the_keys_that_wait() {
     use egui::Key;
     let (mut h, story) = typing_beside_a_flyout("paragraphStyles");
     close_flyout(&mut h);
@@ -3256,45 +3300,57 @@ fn a_native_command_and_synthetic_keys_run_after_the_keys_that_wait() {
     type Frames = Vec<Vec<Event>>;
     let one = || vec![letter(Key::B, "b")];
     let two = || vec![letter(Key::B, "b"), letter(Key::C, "c")];
-    // What is typed, whether the native menu bar's Undo follows, and the synthetic keys that do.
-    let cases: [(&str, Frames, bool, Vec<Event>); 5] = [
-        ("a letter, then the native Undo", one(), true, Vec::new()),
-        ("two letters, then the native Undo", two(), true, Vec::new()),
-        ("a letter, then a synthetic one", one(), false, letter(Key::D, "d")),
-        ("two letters, then a synthetic one", two(), false, letter(Key::D, "d")),
-        ("two letters, then a synthetic Undo", two(), false, undo()),
+    let many = || -> Frames {
+        let keys = [(Key::B, "b"), (Key::C, "c"), (Key::E, "e"), (Key::F, "f"), (Key::G, "g"), (Key::H, "h"), (Key::I, "i"), (Key::J, "j")];
+        keys.into_iter().map(|(key, text)| letter(key, text)).collect()
+    };
+    // What is typed, after how many frames of it the rest comes, the native menu bar's command, and the synthetic keys.
+    let cases: [(&str, Frames, usize, Option<&str>, Vec<Event>); 8] = [
+        ("a letter, then the native Undo", one(), 1, Some("edit.undo"), Vec::new()),
+        ("two letters, then the native Undo", two(), 2, Some("edit.undo"), Vec::new()),
+        ("a letter, then a synthetic one", one(), 1, None, letter(Key::D, "d")),
+        ("two letters, then a synthetic one", two(), 2, None, letter(Key::D, "d")),
+        ("two letters, then a synthetic Undo", two(), 2, None, undo()),
+        ("the native Select All among letters", many(), 3, Some("edit.selectAll"), Vec::new()),
+        ("a synthetic letter among letters", many(), 3, None, letter(Key::D, "d")),
+        ("a synthetic letter and the native Select All among letters", many(), 3, Some("edit.selectAll"), letter(Key::D, "d")),
     ];
     let mut failed = Vec::new();
-    for (what, typed, native, synthetic) in &cases {
+    for (what, typed, at, native, synthetic) in &cases {
         // Once as slow as the focus needs, then with the first key in each of the first frames after the pick.
         let mut run = |wait: usize, slow: usize| {
             prepare(&mut h, story, "paragraphStyles", (Shows::FlyoutByCommand, false));
             open_row_menu(&mut h);
-            let at = h.get_by_role_and_label(Role::MenuItem, "Apply \"Beta\"").rect().center();
-            pick_at(&mut h, at);
+            let entry = h.get_by_role_and_label(Role::MenuItem, "Apply \"Beta\"").rect().center();
+            pick_at(&mut h, entry);
             shipping_steps(&mut h, wait);
-            let mut chosen = native.then(|| ("edit.undo".to_owned(), serde_json::Value::Null));
-            for nth in 0..typed.len() + 8 {
-                if let Some(events) = typed.get(nth) {
+            let mut chosen = native.map(|id| (id.to_owned(), serde_json::Value::Null));
+            // Right after the pick the keys wait, and a letter comes in every frame: the command comes in the frame of the
+            // last one before it. Later nothing may wait, and it comes in a frame of its own.
+            let apart = wait > 0 || *at == typed.len();
+            let mut frames = typed.clone();
+            if apart {
+                frames.insert(*at, Vec::new());
+            }
+            for nth in 0..frames.len() + 8 {
+                if let Some(events) = frames.get(nth) {
                     h.input_mut().events.extend(events.iter().cloned());
                 }
                 let mut raw = std::mem::take(h.input_mut());
                 let ctx = h.ctx.clone();
                 h.state_mut().app.raw_input_hook(&ctx, &mut raw);
                 *h.input_mut() = raw;
-                // The window polls the menu bar before it shows its panels, in the frame after the last key at the soonest.
-                if nth >= typed.len() {
-                    h.state_mut().app.poll_native_actions(&ctx, || chosen.take());
-                }
-                h.step();
-                if nth + 1 == typed.len() {
+                if nth + 1 == *at {
                     h.state_mut().app.synthetic.extend(synthetic.iter().cloned());
                 }
+                // The window polls the menu bar before it shows its panels.
+                h.state_mut().app.poll_native_actions(&ctx, || if nth + usize::from(!apart) >= *at { chosen.take() } else { None });
+                h.step();
                 shipping_steps(&mut h, slow);
             }
             story_text(&h, story)
         };
-        let slow = run(8, 8);
+        let slow = run(8, 4);
         for wait in 0..3 {
             let text = run(wait, 0);
             if text != slow {

@@ -545,6 +545,16 @@ fn own_all(d: &Dialog) -> bool {
     d.b(OWN_ALL) || d.fields.get("allSpotsToProcess") != d.fields.get(DOCUMENT_ALL)
 }
 
+/// The draft's entries, without those its list hides: the row of an ink shows the first of several.
+fn shown_entries(d: &Dialog, list: &[Ink]) -> Vec<Entry> {
+    let own = entries(d.fields.get("inks"));
+    let hidden = |entry: &Entry| {
+        let shown = list.iter().find(|ink| entry.is_for(ink, list)).and_then(|ink| shown_for(&own, ink, list));
+        shown.is_some_and(|shown| !std::ptr::eq(shown, entry))
+    };
+    own.iter().filter(|entry| !hidden(entry)).cloned().collect()
+}
+
 /// What the job sets for its inks: nothing where no plates are made, and no screens for a proof, which
 /// has none. An unusable number for an ink that isn't in the list is left out: no field shows it.
 fn job_inks(d: &Dialog) -> Value {
@@ -552,7 +562,7 @@ fn job_inks(d: &Dialog) -> Value {
         return json!([]);
     }
     let (list, listed) = (list(d), d.fields.contains_key(LIST));
-    let own = entries(d.fields.get("inks")).into_iter().map(|entry| {
+    let own = shown_entries(d, &list).into_iter().map(|entry| {
         if proof(d) {
             Entry { frequency: String::new(), angle: String::new(), ..entry }
         } else if listed && !list.iter().any(|ink| entry.is_for(ink, &list)) {
@@ -567,7 +577,7 @@ fn job_inks(d: &Dialog) -> Value {
 /// Adds to `settings`, which are to be stored with the document, what the job leaves out because it has
 /// no use for it now: what is set for its inks.
 pub(super) fn stored(d: &Dialog, settings: &mut Value) {
-    let own: Vec<Entry> = entries(d.fields.get("inks")).into_iter().map(Entry::usable).collect();
+    let own: Vec<Entry> = shown_entries(d, &list(d)).into_iter().map(Entry::usable).collect();
     let own = to_json(&own);
     if own.as_array().is_some_and(|own| !own.is_empty()) {
         settings["inks"] = own;

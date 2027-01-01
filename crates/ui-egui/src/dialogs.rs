@@ -3343,8 +3343,8 @@ pub fn contact_sheet_dialog(app: &DesignApp, fields: Value) -> Dialog {
     ruler_dialog(app, "contactSheet", fields)
 }
 
-/// The dialog `id` with `fields`, its bare numbers in the document's ruler unit, as every menu opens a dialog that takes
-/// lengths.
+/// The dialog `id` with `fields`, whose text without a unit is in the document's horizontal ruler unit, as in most dialogs that
+/// take lengths. One with another unit, such as New Document or the Rectangle dialog, has a function of its own.
 pub(crate) fn ruler_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
     let mut d = Dialog::new(id, fields);
     d.unit = doc_unit(app);

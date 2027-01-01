@@ -4055,7 +4055,7 @@ fn interactive_pdf_export_dialog_keeps_the_callers_other_options() {
     assert!(String::from_utf8_lossy(&pdfs[1]).contains("/Width 400"), "without one, transparency stays live");
 }
 
-/// Without a path, explicit overrides of the export's defaults (`flatten: true`, `bleed: false`,
+/// Without a path, explicit overrides of the export's defaults (`flatten: 300`, `bleed: false`,
 /// `tagged: false`) reach `file.exportPdf` as given, as they do with a path: OK overlays only the
 /// options the dialog owns. The save dialog proposes the name Export PDF… does: `title`, else the
 /// name the document's last PDF export saved under (#2712), else the document's name.
@@ -4075,12 +4075,12 @@ fn interactive_pdf_export_dialog_keeps_explicit_overrides_and_the_name_precedenc
     // What the engine took for the last PDF export.
     let sent = |app: &crate::DesignApp| app.session.journal.iter().rev().find(|c| c.0 == "file.exportPdf").expect("the export ran").1.clone();
 
-    let overrides = json!({"flatten": true, "bleed": false, "tagged": false});
+    let overrides = json!({"flatten": 300, "bleed": false, "tagged": false});
     let mut with_path = overrides.clone();
     with_path["path"] = json!("/tmp/interactive-overrides.pdf");
     app.run("app.exportInteractivePdf", with_path).unwrap();
     let direct = sent(&app);
-    assert_eq!((&direct["flatten"], &direct["bleed"], &direct["tagged"]), (&json!(true), &json!(false), &json!(false)));
+    assert_eq!((&direct["flatten"], &direct["bleed"], &direct["tagged"]), (&json!(300), &json!(false), &json!(false)));
 
     let mut titled = overrides.clone();
     titled["title"] = json!("Requested");
@@ -4908,17 +4908,21 @@ fn lengths_over_the_channel_are_read_as_in_the_menus_dialog() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Export PDF and the book's export, opened over the control channel, ask for the marks, bleed and slug the menu's would: a
-/// side that isn't given is the document's.
+/// Export PDF and the book's export, opened over the control channel, ask for the marks, bleed and slug the menu's would, and
+/// for ones the export takes. A side of the slug that isn't given is the document's; a book has several documents, so there each
+/// is given.
 #[test]
 fn an_export_over_the_channel_has_the_marks_bleed_and_slug_of_the_menus() {
     for book in [false, true] {
         let mut app = table_layout_kit::app(2, true);
         app.run("document.preferences", json!({"horizontalUnits": "inches"})).unwrap();
         app.run("layout.documentSetup", json!({"bleed": [9, 9, 9, 9], "slug": [18, 27, 36, 45]})).unwrap();
-        let given =
+        let mut given =
             json!({"book": book, "marksCrop": true, "marksOffset": "0.5", "bleed": false, "bleedTop": "0.25", "slug": true, "slugBottom": "1"});
         if book {
+            for (side, width) in [("slugTop", "0.5"), ("slugInside", "0.75"), ("slugOutside", "18 pt")] {
+                given[side] = json!(width);
+            }
             open_book_pdf_export(&mut app)
         } else {
             open_pdf_export(&mut app)
@@ -4932,6 +4936,7 @@ fn an_export_over_the_channel_has_the_marks_bleed_and_slug_of_the_menus() {
             ["marks", "bleed", "slug"].map(|key| params[key].clone())
         };
         assert_eq!(asked(&channel), asked(&menu), "book: {book}");
+        assert_eq!([&channel, &menu].map(marks_bleed::check), [None, None], "book: {book}");
         assert!(asked(&channel)[1][0].as_f64().is_some_and(|top| (top - 18.0).abs() < 1e-6), "a quarter of an inch: {:?}", asked(&channel));
     }
 }
