@@ -473,6 +473,7 @@ impl Exporter<'_> {
         if clip.is_some() {
             s.pop();
         }
+        self.draw_mark(s, it, Some(xf), false);
         if !it.stroke.is_none()
             && let Some(p) = &path
         {
@@ -498,6 +499,7 @@ impl Exporter<'_> {
             }
         }
         self.tag_through = through;
+        self.draw_mark(s, it, Some(xf), through);
         for _ in 0..pushes {
             s.pop();
         }
@@ -530,6 +532,10 @@ impl Exporter<'_> {
         }
         // A text frame's anchored objects are drawn under its text when they can be.
         let drawn = self.draw_leaf_content(s, it, xf, bp, path, page);
+        let objects_later = it.is_text_frame() && !drawn;
+        if !objects_later {
+            self.draw_mark(s, it, None, frame_art);
+        }
         self.draw_leaf_stroke(s, it, bp, path, frame_art);
         s.pop();
         for _ in 0..pushes {
@@ -544,6 +550,25 @@ impl Exporter<'_> {
                 self.frame_objects(s, ft, tfr.story, xf * self.doc.text_local(it), page);
                 Self::pop_n(s, n);
             }
+        }
+        if objects_later && it.mark.is_some() {
+            let n = Self::push_group(s, it.opacity, it.blend);
+            self.draw_mark(s, it, Some(xf), frame_art);
+            Self::pop_n(s, n);
+        }
+    }
+
+    /// The object drawn over `it` in a copy made for output ([`Item::mark`]): a stroked path. `xf`: from `it`'s space
+    /// to the page, `None` when the surface is in that space. `artifact`: what is around the mark is tagged part by part.
+    fn draw_mark(&mut self, s: &mut Surface, it: &Item, xf: Option<Affine>, artifact: bool) {
+        let Some(mark) = &it.mark else { return };
+        if let Some(xf) = xf {
+            s.push_transform(&tf(xf));
+        }
+        let bp = mark.path.to_bezpath();
+        self.draw_leaf_stroke(s, mark, &bp, to_path(&bp).as_ref(), artifact);
+        if xf.is_some() {
+            s.pop();
         }
     }
 
@@ -563,6 +588,7 @@ impl Exporter<'_> {
             s.pop();
         }
         self.crossed_frame(s, xf, bp, g.clip_region());
+        self.draw_mark(s, it, Some(xf), false);
         if frame_art {
             s.end_tagged();
         }

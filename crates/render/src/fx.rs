@@ -94,7 +94,7 @@ pub(crate) fn level_of(it: &Item, level: Level) -> Option<&Transparency> {
 
 /// The item a level's effects are drawn on: a clone of `it` with that level's opacity, blend and
 /// effects as its object level, default levels, and only the part the level covers (fill level:
-/// the fill; stroke level: the stroke; text and graphic levels: the content). Form fields belong to
+/// the fill; stroke level: the stroke; text and graphic levels: the content). Form fields and marks belong to
 /// no level. The object level's proxy is `it` itself. None when `it` has no such level. Every
 /// drawing of level effects goes through this one definition, the flattener's images included.
 pub fn level_proxy(it: &Item, level: Level) -> Option<Item> {
@@ -108,6 +108,7 @@ pub fn level_proxy(it: &Item, level: Level) -> Option<Item> {
     p.effects = t.effects;
     *p.levels = Levels::default();
     p.form_field = None;
+    p.mark = None;
     match level {
         Level::Fill => {
             p.stroke = Stroke::none();
@@ -978,7 +979,7 @@ impl Renderer {
             _ => None,
         };
         let text_keepable = it.text_frame().is_none() || story.as_ref().is_some_and(|cs| !cs.frame(it.id).is_some_and(places_objects));
-        let keepable = f.mt && text_keepable && it.children().is_empty() && it.media.is_none();
+        let keepable = f.mt && text_keepable && it.children().is_empty() && it.media.is_none() && it.mark.is_none();
         if !keepable {
             self.with_filters(ctx, f, reach, look.sigma, None, draw);
             return;

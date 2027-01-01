@@ -243,6 +243,10 @@ impl<'a> Contents<'a> {
             self.sharp = true;
             return;
         }
+        if it.mark.is_some() {
+            self.sharp = true;
+            return;
+        }
         if let Some(g) = it.drawn_graphic(&self.d.assets) {
             self.graphic(&g);
         }
@@ -757,6 +761,7 @@ fn link_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::I
     c.form_field = None;
     c.button = None;
     c.media = None;
+    c.mark = None;
     drop_layer_options(&mut c);
     if let Content::Group { items } = &it.content {
         c.content = Content::Group {
@@ -780,6 +785,7 @@ fn wrap_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::I
     c.form_field = None;
     c.button = None;
     c.media = None;
+    c.mark = None;
     c.content = match &it.content {
         Content::Text(_) => Content::Unassigned,
         Content::Group { items } if depth < MAX_STAND_IN_DEPTH => {

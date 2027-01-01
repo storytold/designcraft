@@ -274,6 +274,14 @@ impl Renderer {
             }
             self.draw_item(ctx, f, c, xf, page);
         }
+        self.draw_mark(ctx, f, it, xf, page);
+    }
+
+    /// The object drawn over `it` in a copy made for output ([`Item::mark`]).
+    fn draw_mark(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, xf: Affine, page: ShownOn) {
+        if let Some(mark) = &it.mark {
+            self.draw_item(ctx, f, mark, xf, page);
+        }
     }
 
     fn draw_item_inner(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, parent: Affine, page: ShownOn) {
@@ -349,6 +357,7 @@ impl Renderer {
             && f.doc.is_placeholder(g)
         {
             draw_crossed_frame(ctx, f, xf, bp, g.clip_region());
+            self.draw_mark(ctx, f, it, xf, page);
             return;
         }
         // Content.
@@ -399,6 +408,7 @@ impl Renderer {
             }
             _ => {}
         }
+        self.draw_mark(ctx, f, it, xf, page);
         // Form fields (screen only; PDF viewers draw their own): a tint, a check mark.
         if let Some(ff) = &it.form_field
             && !f.opts.printing_only

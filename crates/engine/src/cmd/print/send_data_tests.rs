@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use designcraft_doc::{Content, Item, ItemId, TextWrap, VerticalJustification, WrapMode};
 use serde_json::{Value, json};
 
 use super::run::{print_with, print_with_backend};
@@ -178,6 +179,16 @@ fn ways_to_print() -> [Value; 7] {
     ]
 }
 
+/// Changes object `id` of the document.
+fn change(s: &mut Session, id: &Value, f: impl Fn(&mut designcraft_doc::Item)) {
+    let id = ItemId(id.as_u64().unwrap());
+    s.edit(|d, _| {
+        f(d.item_mut(id).unwrap());
+        Ok(Value::Null)
+    })
+    .unwrap();
+}
+
 /// How many pixels of a page are dark.
 fn ink(pdf: &[u8]) -> usize {
     page(pdf).iter().filter(|p| p[3] > 60 && p[..3].iter().all(|c| *c < 200)).count()
@@ -215,6 +226,23 @@ fn form_fields_print_their_value_and_check_mark() {
         ] {
             for job in ways_to_print() {
                 assert!(field_ink(&job, frame, &field, none) > 100, "{job}, {frame}, {field}");
+                // The value has the size and place it has in a text frame set up as a field shows its value.
+                let pages = |frame: &Value| {
+                    let mut s = session(1);
+                    let id = s.execute("frame.create", frame).unwrap()["id"].clone();
+                    let mut field = field.clone();
+                    (field["ids"], field["fontSize"]) = (json!([id]), json!(20));
+                    s.execute("form.set", &field).unwrap();
+                    change(&mut s, &id, |it| {
+                        if let Some(text) = it.text_frame_mut() {
+                            text.options.inset = [2.0; 4];
+                            text.options.vertical_justification =
+                                if field["multiline"] == true { VerticalJustification::Top } else { VerticalJustification::Center };
+                        }
+                    });
+                    printed(&mut s, job.clone()).0.iter().map(|pdf| page(pdf)).collect::<Vec<_>>()
+                };
+                assert!(pages(frame) == pages(&frames[1]), "{job}, {frame}, {field}: as in a text frame");
             }
             let live = json!({});
             let mut off = field.clone();
@@ -275,6 +303,126 @@ fn form_fields_print_wherever_they_are_and_stay_fields() {
     let out = s.execute("file.exportPdf", &json!({})).unwrap();
     let pdf = crate::cmd::base64_decode(out["base64"].as_str().unwrap());
     assert_eq!(String::from_utf8_lossy(&pdf).matches("/FT/Btn").count(), 2, "the fields of the page");
+}
+
+/// The kinds of object a check box can be: an empty frame, one with text, a graphic or an object in it, a group, and an
+/// object with states. Each fills the box at (20, 20), 40 pt a side.
+const BOXES: [&str; 6] = ["empty", "text", "graphic", "pasted", "group", "states"];
+
+/// Makes a check box of `kind` on `spread` that is on or off, and returns its id.
+fn check_box(s: &mut Session, kind: &str, spread: &Value, on: bool) -> Value {
+    let mut frame = |text: Value| {
+        let mut p = json!({"spread": spread, "rect": [20, 20, 60, 60]});
+        p.as_object_mut().unwrap().extend(text.as_object().unwrap().clone());
+        let id = s.execute("frame.create", &p).unwrap()["id"].clone();
+        s.execute("object.stroke", &json!({"ids": [id], "swatch": "[Black]", "weight": 1})).unwrap();
+        id
+    };
+    let id = match kind {
+        "text" => frame(json!({"content": "text", "text": "box"})),
+        "group" | "states" => {
+            let parts = json!({"ids": [frame(json!({})), frame(json!({}))]});
+            s.execute(if kind == "group" { "object.group" } else { "states.create" }, &parts).unwrap()["id"].clone()
+        }
+        _ => frame(json!({})),
+    };
+    if kind == "graphic" {
+        let mut png = Vec::new();
+        red(20).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "red.png", "frame": id})).unwrap();
+    }
+    if kind == "pasted" {
+        let inner = s.edit(|d, _| Ok(json!(d.alloc()))).unwrap().as_u64().unwrap();
+        change(s, &id, |it| {
+            let path = designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(30.0, 30.0, 40.0, 40.0));
+            let mut inner = Item::new(ItemId(inner), it.layer, it.shape, path);
+            inner.fill = designcraft_doc::Fill::swatch("[Black]");
+            it.content = Content::Group { items: vec![Arc::new(inner)] };
+        });
+    }
+    s.execute("form.set", &json!({"ids": [id], "kind": "checkBox", "value": if on { "On" } else { "Off" }})).unwrap();
+    id
+}
+
+/// The pages a print, a booklet and Separations Preview draw.
+fn every_output(s: &mut Session) -> Vec<(String, Vec<Vec<[u8; 4]>>)> {
+    let pages = |pdf: &[u8]| {
+        let count = designcraft_render::pdf_page_count(pdf).unwrap();
+        (0..count).map(|i| designcraft_render::render_pdf_page(pdf, i, 720).unwrap().data().iter().map(|p| [p.r, p.g, p.b, p.a]).collect()).collect()
+    };
+    let mut out: Vec<(String, Vec<Vec<[u8; 4]>>)> = [json!({}), json!({"flatten": "medium"}), json!({"standard": "x4"})]
+        .into_iter()
+        .map(|job| (job.to_string(), pages(&printed(s, job).0[0])))
+        .collect();
+    let booklet = s.execute("file.printBooklet", &json!({})).unwrap();
+    out.push(("booklet".into(), pages(&crate::cmd::base64_decode(booklet["base64"].as_str().unwrap()))));
+    let doc = s.active().unwrap().doc.clone();
+    let plates = (0..doc.spreads.len()).map(|spread| {
+        let sheet = crate::separations::separate(&doc, &s.cache, spread, 72.0, &Default::default()).unwrap();
+        sheet.plates.planes.iter().flatten().map(|v| [*v; 4]).collect()
+    });
+    out.push(("separations".into(), plates.collect()));
+    out
+}
+
+/// A page with an override of a check box from its parent shows the override alone, whatever the parent's box is set to.
+#[test]
+fn an_overridden_check_box_prints_as_its_override() {
+    let parent = json!({"kind": "parent", "index": 0});
+    for kind in BOXES {
+        let outputs = [true, false].map(|on| {
+            let mut s = session(2);
+            check_box(&mut s, kind, &parent, on);
+            let copies = s.execute("layout.overrideParentItems", &json!({"page": 0})).unwrap()["ids"].clone();
+            change(&mut s, &copies[0], |it| {
+                it.xf = designcraft_geom::Affine::translate((90.0, 0.0)) * it.xf;
+                it.form_field.as_mut().unwrap().value = "Off".into();
+            });
+            every_output(&mut s)
+        });
+        for ((what, on), (_, off)) in outputs[0].iter().zip(&outputs[1]) {
+            if what != "booklet" {
+                assert!(on[0] == off[0], "{kind}, {what}: the page with the override");
+                assert!(on[1] != off[1], "{kind}, {what}: the other page shows the mark");
+            }
+        }
+        // A booklet of two pages has both on one sheet: the mark is in one half only.
+        let (on, off) = (&outputs[0][3].1, &outputs[1][3].1);
+        let width = 720;
+        let halves: std::collections::HashSet<(usize, usize)> = on
+            .iter()
+            .zip(off)
+            .enumerate()
+            .flat_map(|(sheet, (on, off))| (0..on.len()).filter(|&i| on[i] != off[i]).map(move |i| (sheet, i % width * 2 / width)))
+            .collect();
+        assert_eq!(halves.len(), 1, "{kind}: {halves:?}");
+    }
+}
+
+/// The text around a check box anchored in it runs as it does when the box is off.
+#[test]
+fn text_wraps_around_an_anchored_check_box_that_is_on() {
+    for kind in BOXES {
+        let outputs = [true, false].map(|on| {
+            let mut s = session(1);
+            let text = "Words that run around the box which is anchored in this very text. ".repeat(5);
+            let host = json!({"rect": [5, 5, 175, 115], "content": "text", "text": text});
+            let story = s.execute("frame.create", &host).unwrap()["story"].clone();
+            let id = check_box(&mut s, kind, &json!({"kind": "doc", "index": 0}), on);
+            change(&mut s, &id, |it| {
+                it.wrap = TextWrap { mode: WrapMode::BoundingBox, offsets: [4.0; 4], ..Default::default() };
+            });
+            let anchor = json!({"ids": [id], "story": story, "pos": 3, "position": "custom", "xRelative": "pageEdge", "yRelative": "pageEdge",
+                "refPoint": 0, "objectPoint": 0, "xOffset": 70, "yOffset": 40});
+            s.execute("anchored.insert", &anchor).unwrap();
+            page(&printed(&mut s, json!({})).0[0])
+        });
+        let changed: Vec<(usize, usize)> = (0..outputs[0].len()).filter(|&i| outputs[0][i] != outputs[1][i]).map(|i| (i % 720, i / 720)).collect();
+        // The box is 40 pt a side from (70, 40), at 4 pixels a point.
+        let inside = |&(x, y): &(usize, usize)| (276..444).contains(&x) && (156..324).contains(&y);
+        assert!(changed.len() > 100, "{kind}: the mark shows");
+        assert!(changed.iter().all(inside), "{kind}: {} pixels changed beside the box", changed.iter().filter(|at| !inside(at)).count());
+    }
 }
 
 #[test]
