@@ -168,7 +168,7 @@ pub(crate) fn composed_row_heights(cs: &compose::ComposedStory, t: &Table) -> Ve
 
 /// [`composed_row_heights`], with the rows `frame` shows as they are drawn there. A repeated row of a table that fits
 /// its frame can be taller in a narrower one.
-fn composed_row_heights_in(cs: &compose::ComposedStory, t: &Table, frame: Option<ItemId>) -> Vec<f64> {
+pub(super) fn composed_row_heights_in(cs: &compose::ComposedStory, t: &Table, frame: Option<ItemId>) -> Vec<f64> {
     let mut heights: Vec<f64> = t.rows.iter().map(|r| r.height).collect();
     // In `frame`, a repeated header or footer counts too: it may be the only place the row is drawn there.
     let rows = |own: bool| {
@@ -373,7 +373,8 @@ pub(super) fn resize_table(s: &mut Session, p: &Value) -> Result<Value> {
     let (fx, fy) = if proportional {
         // The factor further from 1 wins; it stops where the first column or row meets a clamp.
         let f = if (fy - 1.0).abs() > (fx - 1.0).abs() { fy } else { fx };
-        let f = f.clamp(wlo.max(hlo), whi.min(hhi));
+        // The columns of a table that fits its frame keep their set widths, so only its rows limit the factor.
+        let f = if fit { f.clamp(hlo, hhi) } else { f.clamp(wlo.max(hlo), whi.min(hhi)) };
         (f, f)
     } else {
         (fx.clamp(wlo, whi), fy.clamp(hlo, hhi))

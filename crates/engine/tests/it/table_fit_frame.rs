@@ -214,6 +214,13 @@ fn a_repeated_header_is_dragged_from_its_height_in_that_frame() {
     s.execute("table.resizeBorder", &drag(next, "row")).unwrap();
     assert!(close(header(&s)[1], before[1] + 10.0), "{:?} after {before:?}", header(&s));
     s.execute("edit.undo", &json!({})).unwrap();
+    // an Alt-drag measures the row there too: 40 pt is less than the header's own height, so one row that tall is added,
+    // and not copies of it as its height in the wide frame would give
+    assert!(before[0] * 1.5 < 40.0 && 40.0 < before[1], "{before:?}");
+    let alt = json!({"frame": next, "story": sid, "table": tid, "axis": "row", "index": 0, "delta": 40});
+    assert_eq!(s.execute("table.dragTracks", &alt).unwrap()["added"], 1);
+    assert!(close(s.doc().unwrap().doc.story(StoryId(sid)).unwrap().find_table(tid).unwrap().rows[1].height, 40.0));
+    s.execute("edit.undo", &json!({})).unwrap();
     // a frame that shows no part of the table: the column is measured where the table is first drawn
     let r = s.execute("table.resizeBorder", &drag(empty, "column")).unwrap();
     assert!(close(r["size"].as_f64().unwrap(), 130.0), "{r}");
@@ -275,6 +282,20 @@ fn the_width_of_a_fitted_table_is_only_the_frames() {
     let cs = compose_story(&s.doc().unwrap().doc, StoryId(sid), &ComposeOptions::default());
     let widths: Vec<f64> = cs.frames[0].tables[0].cells.iter().map(|c| c.rect.width() * 500.0 / 400.0).collect();
     assert!(widths.len() == 3 && widths.iter().zip([120.0, 100.0, 280.0]).all(|(a, b)| close(*a, b)), "{widths:?}");
+}
+
+/// A proportional height change leaves a fitted table's columns as they are set, so their smallest width doesn't limit it.
+#[test]
+fn narrow_columns_do_not_hold_back_the_height_of_a_fitted_table() {
+    let (mut s, _, sid) = table_in_frame(472.0);
+    s.execute("table.setColumnWidth", &json!({"story": sid, "cols": [0, 1], "width": 3})).unwrap();
+    s.execute("table.setRowHeight", &json!({"story": sid, "rows": [0, 0], "height": 40, "mode": "exactly"})).unwrap();
+    s.execute("table.options", &json!({"story": sid, "fitToFrame": true})).unwrap();
+    let r = s.execute("table.resizeTable", &json!({"story": sid, "height": 20, "proportional": true})).unwrap();
+    assert!(close(r["height"].as_f64().unwrap(), 20.0), "{r}");
+    let tid = table_id(&mut s, sid);
+    let t = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().find_table(tid).unwrap();
+    assert!(close(t.rows[0].height, 20.0) && t.columns.iter().all(|c| close(c.width, 3.0)), "{:?} {:?}", t.rows, t.columns);
 }
 
 /// A table in a cell fills the cell, also after its border is dragged; in text turned a quarter it doesn't stretch the row

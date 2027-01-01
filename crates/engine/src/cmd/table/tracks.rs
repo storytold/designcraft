@@ -1,7 +1,7 @@
 //! `table.dragTracks`: an Alt-drag on a row or column border adds rows or columns after it, or,
 //! dragged inward on the table's bottom or end edge, removes trailing ones.
 
-use super::sizing::{MAX_TRACK, MIN_TRACK, check_border_frame, composed_row_heights, drawn_scale};
+use super::sizing::{MAX_TRACK, MIN_TRACK, check_border_frame, composed_row_heights_in, drawn_scale};
 use super::structure::edit_table_inserting;
 use super::target::{edit_table, target};
 use super::{Document, Result, RowKind, Session, StoryId, Value, bad, json, str_param};
@@ -62,12 +62,13 @@ pub(super) fn drag_tracks(s: &mut Session, p: &Value) -> Result<Value> {
         e => e,
     })?;
     let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
-    let drawn = if column { drawn_scale(s, g.story, t, crate::cmd::id_param(p, "frame"))? } else { 1.0 };
+    let frame = crate::cmd::id_param(p, "frame");
+    let drawn = if column { drawn_scale(s, g.story, t, frame)? } else { 1.0 };
     let sizes: Vec<f64> = if column {
         t.columns.iter().map(|c| c.width * drawn).collect()
     } else {
         let cs = s.cache.get(&st.doc, g.story, None);
-        composed_row_heights(&cs, t)
+        composed_row_heights_in(&cs, t, frame)
     };
     if index >= sizes.len() {
         return Err(bad(ID, format!("index {index} out of range")));
