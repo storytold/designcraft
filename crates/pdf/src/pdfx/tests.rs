@@ -936,17 +936,22 @@ fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() 
     let limit = super::MAX_DEPTH;
     // At one past the limit the last form is skipped unless the page also draws
     // it directly. Both paint orders must give the same preflight result.
-    for (depth, content, inherited, found, complete) in [
-        (limit, "/X Do", false, true, true),
-        (limit + 1, "/X Do", false, false, false),
-        (limit + 1, "/X Do /Leaf Do", false, true, true),
-        (limit + 1, "/Leaf Do /X Do", false, true, true),
+    for (depth, content, leaf_resources, found, complete) in [
+        (limit, "/X Do", None, true, true),
+        (limit + 1, "/X Do", None, false, false),
+        (limit + 1, "/X Do /Leaf Do", None, true, true),
+        (limit + 1, "/Leaf Do /X Do", None, true, true),
         // Drawing the leaf directly cannot resolve a skipped parent.
-        (limit + 2, "/X Do /Leaf Do", false, true, false),
+        (limit + 2, "/X Do /Leaf Do", None, true, false),
         // The leaf inherits /Im from the last parent. The page has no /Im,
         // so the direct call cannot vouch for the skipped image.
-        (limit + 1, "/X Do /Leaf Do", true, false, false),
-        (limit + 1, "/Leaf Do /X Do", true, false, false),
+        (limit + 1, "/X Do /Leaf Do", Some(""), false, false),
+        (limit + 1, "/Leaf Do /X Do", Some(""), false, false),
+        // A resources dictionary can still fall back to the caller for a missing name.
+        (limit + 1, "/X Do /Leaf Do", Some("/Resources<<>>"), false, false),
+        (limit + 1, "/Leaf Do /X Do", Some("/Resources<<>>"), false, false),
+        (limit + 1, "/X Do /Leaf Do", Some("/Resources<</XObject<</Other 5 0 R>>>>"), false, false),
+        (limit + 1, "/Leaf Do /X Do", Some("/Resources<</XObject<</Other 5 0 R>>>>"), false, false),
     ] {
         let mut objects = vec![
             "<</Type/Catalog/Pages 2 0 R>>".to_string(),
@@ -957,13 +962,13 @@ fn interpolation_reports_incomplete_checks_when_nested_forms_exceed_the_limit() 
         for i in 0..depth {
             objects.push(format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</X {} 0 R>>>>/Length 5>>\nstream\n/X Do\nendstream", i + 6));
         }
-        if inherited {
+        if let Some(resources) = leaf_resources {
             objects[depth + 2] = format!(
                 "<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</X {} 0 R/Im {} 0 R>>>>/Length 5>>\nstream\n/X Do\nendstream",
                 depth + 4,
                 depth + 5
             );
-            objects[depth + 3] = "<</Subtype/Form/BBox[0 0 10 10]/Length 6>>\nstream\n/Im Do\nendstream".into();
+            objects[depth + 3] = format!("<</Subtype/Form/BBox[0 0 10 10]{resources}/Length 6>>\nstream\n/Im Do\nendstream");
         }
         objects.push(
             "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into(),
@@ -999,4 +1004,33 @@ fn shared_form_uses_each_callers_image_resources() {
         assert_eq!(issues.iter().any(|i| i.contains("asks for interpolation")), draws_rgb, "{content}: {issues:?}");
         assert_eq!(issues.iter().any(|i| i.contains("an RGB image")), draws_rgb, "{content}: {issues:?}");
     }
+}
+
+#[test]
+fn equivalent_form_scopes_do_not_exhaust_the_interpolation_scan() {
+    // Two sibling forms at every level share the same two children. Counting each
+    // path separately would exhaust the context budget before the page is complete.
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+        "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</A 5 0 R/B 6 0 R>>>>/Contents 4 0 R>>".into(),
+        "<</Length 11>>\nstream\n/A Do /B Do\nendstream".into(),
+    ];
+    for level in 0..super::MAX_DEPTH {
+        let next = objects.len() + 3;
+        let (names, draw) = if level + 1 == super::MAX_DEPTH {
+            (format!("/Im {next} 0 R"), "/Im Do")
+        } else {
+            (format!("/A {next} 0 R/B {} 0 R", next + 1), "/A Do /B Do")
+        };
+        let form = format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<<{names}>>>>/Length {}>>\nstream\n{draw}\nendstream", draw.len());
+        objects.extend([form.clone(), form]);
+    }
+    objects
+        .push("<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into());
+    let bytes = assemble_x4(&objects.iter().map(String::as_str).collect::<Vec<_>>(), &format!("<</Size {}/Root 1 0 R>>", objects.len() + 1));
+    let pdf = craft_pdf::syntax::Pdf::new(bytes).unwrap();
+    let (interpolation, issues) = super::content_issues(Some(&pdf));
+    assert!(interpolation);
+    assert!(issues.is_empty(), "{issues:?}");
 }

@@ -14,7 +14,7 @@ use craft_pdf::write::WriteError;
 use craft_pdf::write::backend as krilla;
 use craft_pdf::write::print::{self, PrintColor};
 
-use crate::default_cmyk::{MAX_SCAN_STREAMS, StreamKey};
+use crate::default_cmyk::{MAX_SCAN_STREAMS, ResourceLayer, resource_layer};
 use crate::transitions::{Xref, find, int_after, object, rfind};
 
 mod fonts;
@@ -367,11 +367,11 @@ fn content_issues(file: Option<&craft_pdf::syntax::Pdf>) -> (bool, Vec<String>) 
             scan.group(&group, res);
         }
         if let Some(content) = page.page_stream() {
-            scan.content(content, res, 0);
+            scan.content(content, res, 0, 0);
         }
         interpolation |= scan.interpolation;
         context_limited |= scan.context_limited;
-        depth_limited |= scan.skipped_inherited || !scan.unresolved_forms.is_empty();
+        depth_limited |= !scan.unresolved_forms.is_empty();
         if !check_rgb {
             continue;
         }
@@ -437,13 +437,14 @@ struct RgbScan<'a> {
     interpolation: bool,
     /// Forms skipped at the depth limit and not yet scanned by a shorter path on this page.
     unresolved_forms: HashSet<ObjectIdentifier>,
-    /// A resource-less form needs its caller. A shorter invocation has a different scope.
-    skipped_inherited: bool,
+    /// Only forms whose image lookups are independent of their caller can clear a depth cutoff.
+    self_contained: HashSet<ObjectIdentifier>,
     /// What was found, in the order found; `known` is the same as a set.
     found: Vec<String>,
     known: HashSet<String>,
-    /// Shared forms can inherit different image names, colour spaces or masks at each call.
-    forms: HashSet<StreamKey<'a>>,
+    /// Intern each resource layer with its parent once on entry to a stream.
+    scopes: HashMap<(usize, ResourceLayer<'a>), usize>,
+    forms: HashSet<(ObjectIdentifier, usize)>,
     active: HashSet<ObjectIdentifier>,
     context_limited: bool,
     seen: HashSet<ObjectIdentifier>,
@@ -462,10 +463,12 @@ impl<'a> RgbScan<'a> {
     }
 
     /// A content stream (a page's or a form's) with its resources.
-    fn content(&mut self, data: &[u8], res: &Resources<'a>, depth: usize) {
-        if depth > MAX_DEPTH {
-            return;
-        }
+    /// Returns whether every possible image source was resolved without the caller.
+    fn content(&mut self, data: &[u8], res: &Resources<'a>, depth: usize, parent_scope: usize) -> bool {
+        // Zero is the root. Repeated Do calls hash just the form ID and scope number.
+        let next = self.scopes.len() + 1;
+        let scope = *self.scopes.entry((parent_scope, resource_layer(res))).or_insert(next);
+        let mut local = true;
         let managed = Self::managed(res);
         let mut ops = UntypedIter::new(data);
         while let Some(op) = ops.next() {
@@ -486,21 +489,45 @@ impl<'a> RgbScan<'a> {
                     }
                 }
                 b"scn" | b"SCN" => {
-                    if let Some(p) = name().and_then(|n| res.get_pattern(&n)) {
-                        self.pattern(p, res, managed, depth);
+                    if let Some(p) = name().and_then(|n| {
+                        res.patterns.get::<Object<'_>>(n.as_ref()).or_else(|| {
+                            local = false;
+                            res.parent()?.get_pattern(&n)
+                        })
+                    }) {
+                        match p {
+                            Object::Stream(s) => local &= self.form(&s, res, depth, scope),
+                            Object::Dict(d) => {
+                                if let Some(sh) = d.get::<Object<'_>>(b"Shading") {
+                                    self.shading(sh, managed);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 b"gs" => {
-                    let mask = name().and_then(|n| res.get_ext_g_state(&n)).and_then(|gs| gs.get::<Dict<'_>>(b"SMask"));
+                    let state = name().and_then(|n| {
+                        res.ext_g_states.get::<Dict<'_>>(n.as_ref()).or_else(|| {
+                            local = false;
+                            res.parent()?.get_ext_g_state(&n)
+                        })
+                    });
+                    let mask = state.and_then(|gs| gs.get::<Dict<'_>>(b"SMask"));
                     if let Some(form) = mask.and_then(|m| m.get::<Stream<'_>>(b"G")) {
-                        self.form(&form, res, depth);
+                        local &= self.form(&form, res, depth, scope);
                     }
                 }
                 b"Do" => {
-                    if let Some(xo) = name().and_then(|n| res.get_x_object(&n)) {
+                    if let Some(xo) = name().and_then(|n| {
+                        res.x_objects.get::<Stream<'_>>(n.as_ref()).or_else(|| {
+                            local = false;
+                            res.parent()?.get_x_object(&n)
+                        })
+                    }) {
                         match xo.dict().get::<Name<'_>>(b"Subtype").as_deref() {
                             Some(b"Image") => self.image(&xo, managed),
-                            Some(b"Form") => self.form(&xo, res, depth),
+                            Some(b"Form") => local &= self.form(&xo, res, depth, scope),
                             _ => {}
                         }
                     }
@@ -516,6 +543,7 @@ impl<'a> RgbScan<'a> {
                 _ => {}
             }
         }
+        local
     }
 
     /// An inline image (`BI … EI`) in an RGB space, named directly or through the resources.
@@ -550,41 +578,41 @@ impl<'a> RgbScan<'a> {
     }
 
     /// A form XObject (placed PDF page, group, soft mask): its group, then its content.
-    fn form(&mut self, form: &Stream<'a>, parent: &Resources<'a>, depth: usize) {
+    fn form(&mut self, form: &Stream<'a>, parent: &Resources<'a>, depth: usize, scope: usize) -> bool {
         let id = form.obj_id();
         if self.active.contains(&id) || self.context_limited {
-            return;
+            return false;
         }
-        // A form skipped here may still be reachable by a shorter path later.
+        // Even a nonempty Resources dictionary may inherit a missing name. Only a
+        // complete local scan on a shorter path can rule out a missed image here.
         if depth >= MAX_DEPTH {
-            if form.dict().get::<Dict<'_>>(b"Resources").is_none() {
-                self.skipped_inherited = true;
-            } else if !self.seen.contains(&id) {
+            if !self.self_contained.contains(&id) {
                 self.unresolved_forms.insert(id);
             }
-            return;
+            return false;
         }
-        let key = StreamKey::new(id, parent);
-        if self.forms.contains(&key) {
-            return;
+        if self.forms.contains(&(id, scope)) {
+            return self.self_contained.contains(&id);
         }
-        // Bound fan-out even when every path through a shared form has different resources.
         if self.forms.len() >= MAX_SCAN_STREAMS {
             self.context_limited = true;
-            return;
+            return false;
         }
-        self.forms.insert(key);
+        self.forms.insert((id, scope));
         let res = Resources::from_parent(form.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default(), parent.clone());
         if let Some(group) = form.dict().get::<Dict<'_>>(b"Group") {
             self.group(&group, &res);
         }
         if let Ok(data) = form.decoded() {
-            self.seen.insert(id);
-            self.unresolved_forms.remove(&id);
             self.active.insert(id);
-            self.content(&data, &res, depth + 1);
+            let local = self.content(&data, &res, depth + 1, scope);
             self.active.remove(&id);
+            if local {
+                self.self_contained.insert(id);
+                self.unresolved_forms.remove(&id);
+            }
         }
+        self.self_contained.contains(&id)
     }
 
     fn group(&mut self, group: &Dict<'_>, res: &Resources<'a>) {
@@ -602,19 +630,6 @@ impl<'a> RgbScan<'a> {
         };
         if !managed && dict.get::<Object<'_>>(b"ColorSpace").is_some_and(|cs| is_device_rgb(&cs)) {
             self.add("RGB gradients".into());
-        }
-    }
-
-    /// A shading pattern (its shading) or a tiling pattern (its cell, like a form).
-    fn pattern(&mut self, p: Object<'a>, res: &Resources<'a>, managed: bool, depth: usize) {
-        match p {
-            Object::Dict(d) => {
-                if let Some(sh) = d.get::<Object<'_>>(b"Shading") {
-                    self.shading(sh, managed);
-                }
-            }
-            Object::Stream(s) => self.form(&s, res, depth),
-            _ => {}
         }
     }
 }
