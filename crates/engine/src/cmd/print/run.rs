@@ -136,8 +136,8 @@ pub(super) fn print_within(
     // In groups of `pagesPerJob`.
     let jobs = visible_jobs(d, &s.cache, p, &opts, &order)?;
     let two_sided = groups::two_sided(&base_job);
-    let mut parts: Vec<_> =
-        jobs.list.into_iter().flat_map(|(title, pages)| groups::split(d, title, pages, per_job, opts.spreads, two_sided)).collect();
+    let sharing = groups::Sharing { keys: &sheet_keys, sheets: sheets.as_ref(), opts: &opts, film: separation.film };
+    let mut parts: Vec<_> = jobs.list.into_iter().flat_map(|(title, pages)| sharing.split(d, title, pages, per_job)).collect();
     groups::tell_apart(&mut parts);
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let ink_doc = colors.document(d);

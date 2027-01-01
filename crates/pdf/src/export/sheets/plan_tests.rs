@@ -448,6 +448,33 @@ fn nothing_is_moved_off_the_paper_by_the_offset() {
     }
 }
 
+/// The strip stays blank under a page too large for the room beside it, wherever the page stands and whichever way the sheet
+/// is sent, and a page that reaches into the strip is said to be cut there.
+#[test]
+fn a_page_too_large_for_the_paper_leaves_the_offset_blank() {
+    let wide = page([612.0, 792.0], 0.0);
+    for position in [Position::Center, Position::TopLeft, Position::CenterHorizontally, Position::CenterVertically] {
+        for orientation in [Orient::Auto, Orient::ReversePortrait] {
+            for (transverse, margins) in [(false, [0.0; 4]), (true, [0.0; 4]), (false, [9.0; 4]), (true, [9.0; 4])] {
+                let custom = CustomPaper { width: Some(300.0), height: Some(400.0), offset: 40.0, gap: 12.0, transverse };
+                let scale = percent(100.0, 100.0);
+                let setup = SheetSetup { paper: Paper::Custom(custom), orientation, position, scale, margins, ..Default::default() };
+                let case = Case { pages: vec![wide.clone()], setup, scale: [1.0; 2] };
+                let plan = plan_sheets(&case.pages, &case.setup).unwrap();
+                let (sheet, context) = (&plan.sheets[0], format!("{:?}", case.setup));
+                let stand = Stand::of(&case, &wide, sheet);
+                let shown = stand.read_rect(sheet.cells[0].clip);
+                assert!(inside(shown, stand.room) && inside(stand.room, shown), "{shown:?}, not {:?}: {context}", stand.room);
+            }
+        }
+    }
+    // A little too wide for the room, which centring takes from the strip and from the right side alike.
+    let custom = CustomPaper { width: Some(300.0), height: Some(400.0), offset: 40.0, ..Default::default() };
+    let setup = SheetSetup { paper: Paper::Custom(custom), scale: percent(100.0, 100.0), ..Default::default() };
+    let warnings = plan_sheets(&[page([270.0, 300.0], 0.0)], &setup).unwrap().warnings;
+    assert!(warnings.iter().any(|warning| warning.contains("wider than the sheet; the left and right sides")), "{warnings:?}");
+}
+
 /// An offset that takes the whole width is refused by its own name, also when the edges the printer can't reach or a turned
 /// sheet make it so.
 #[test]

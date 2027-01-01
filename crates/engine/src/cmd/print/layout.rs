@@ -16,6 +16,7 @@ use super::paper::{Ask, Laid, SHEETS_AS_PAGES, SheetKeys, Sheets};
 use super::selection::{self, JobList};
 use super::separation::Film;
 use super::{PageOrder, build_job, groups, run, scope};
+use crate::cmd::preflight::Gate;
 use crate::cmd::{bad, export, str_param};
 use crate::{EngineError, Result, Session};
 
@@ -117,6 +118,7 @@ pub(super) fn print_layout(s: &mut Session, given: &Value) -> Result<Value> {
 
 fn layout(s: &Session, given: &Value) -> Result<Value> {
     let p = &selection::params(s, given)?;
+    Gate::read("file.print", p)?;
     let colors = ColorPlan::parse("file.print", p)?;
     let p = &colors.apply(p);
     let keys = SheetKeys::parse("file.print", p)?;
@@ -148,9 +150,8 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
     let mut out = match sheets {
         Some(sheets) => {
             let mut laid = Vec::new();
-            for (_, pages) in
-                jobs.list.into_iter().flat_map(|(title, pages)| groups::split(doc, title, pages, per_job, opts.spreads, groups::two_sided(&job)))
-            {
+            let sharing = groups::Sharing { keys: &keys, sheets: Some(&sheets), opts: &opts, film };
+            for (_, pages) in jobs.list.into_iter().flat_map(|(title, pages)| sharing.split(doc, title, pages, per_job)) {
                 laid.push(sheets.lay_out(doc, &PdfOptions { pages, ..opts.clone() }, film, None)?);
             }
             planned(doc, p, &opts, &sheets, &laid)?
@@ -268,7 +269,7 @@ fn planned_entry(of: (&Document, &PdfOptions), job: &Laid, at: usize, sheet: &Pa
     let to_sheet = cell.matrix * page_box.turned_over() * Affine::translate(-page.media.origin().to_vec2());
     // A tile is meant to show a part of the page.
     let whole = Rect::new(0.0, 0.0, sheet.size[0], sheet.size[1]);
-    let (mut entry, _) = sheet_entry(of, page, to_sheet, sheet.grid.is_none().then_some((whole, sheet.area)));
+    let (mut entry, _) = sheet_entry(of, page, to_sheet, sheet.grid.is_none().then_some((whole, cell.clip)));
     let [a, b, c, d, ..] = cell.matrix.as_coeffs();
     entry["scale"] = json!(a.hypot(b));
     entry["scaleHeight"] = json!(c.hypot(d));

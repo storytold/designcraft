@@ -8,10 +8,13 @@ use hayro_syntax::object::Rect as PdfRect;
 use serde_json::{Value, json};
 
 use super::super::run::print_with;
+use super::super::selection::visible_jobs;
 use super::super::separation::Film;
+use super::super::{PageOrder, groups};
 use super::stock::{Answer, Printer, answer_of};
 use super::*;
 use crate::Session;
+use crate::cmd::export;
 
 fn session(width: f64, height: f64, pages: usize) -> Session {
     let mut s = Session::new();
@@ -367,8 +370,8 @@ fn wrong_paper_keys_are_refused() {
     }
 }
 
-/// Thumbnails leave marks and bleed out and say so; each job of a split one starts a sheet of its own; and a book read from
-/// the right fills its sheets from there.
+/// Thumbnails leave marks and bleed out and say so; each job of a split one holds whole sheets; and a book read from the
+/// right fills its sheets from there.
 #[test]
 fn thumbnails_of_a_long_document() {
     let mut s = session(612.0, 792.0, 10);
@@ -390,8 +393,106 @@ fn thumbnails_of_a_long_document() {
     assert!(first > second, "{sheet}");
     p["pagesPerJob"] = json!(5);
     let (sent, result) = printed(&mut s, &p);
-    assert_eq!((sent.len(), &result["sheets"]), (2, &json!(4)));
-    assert_eq!(s.execute("file.printLayout", &p).unwrap()["sheetCount"], 4);
+    assert_eq!((sent.len(), &result["sheets"]), (3, &json!(3)));
+    assert_eq!(s.execute("file.printLayout", &p).unwrap()["sheetCount"], 3);
+}
+
+/// On how many sides of paper each job of `p` goes.
+fn sides(s: &Session, p: &Value) -> Vec<usize> {
+    let (doc, keys) = (&s.doc().unwrap().doc, SheetKeys::parse("file.print", p).unwrap());
+    let opts = export::options_for("file.print", p, doc.page_count()).unwrap();
+    let order = PageOrder::parse("file.print", p, opts.spreads).unwrap();
+    let sheets = Sheets::find("file.print", p, &keys, Ask::Nobody, None).unwrap();
+    let per_job = groups::pages_per_job("file.print", p).unwrap();
+    let sharing = groups::Sharing { keys: &keys, sheets: sheets.as_ref(), opts: &opts, film: Film::default() };
+    let jobs = visible_jobs(doc, &s.cache, p, &opts, &order).unwrap().list;
+    let split = jobs.into_iter().flat_map(|(title, pages)| sharing.split(doc, title, pages, per_job));
+    let on_paper = |pages| {
+        let opts = PdfOptions { pages, ..opts.clone() };
+        match &sheets {
+            Some(sheets) => sheets.lay_out(doc, &opts, Film::default(), None).unwrap().plan.sheets.len(),
+            None => designcraft_pdf::page_sheets(doc, &opts).unwrap().len(),
+        }
+    };
+    split.map(|(_, pages)| on_paper(pages)).collect()
+}
+
+/// Whatever is on the sides of the paper, a split job takes the sheets the whole one does: no job but the last ends on a
+/// front, and no side is filled only in part because of the split.
+#[test]
+fn a_split_job_parts_no_sheet_of_paper() {
+    // On A5 at full size the pages take these numbers of sheets.
+    let tiles = [3, 1, 2, 1, 3, 1, 1];
+    let document = |turned: bool, facing: bool| {
+        let mut s = Session::new();
+        let pages = if facing { 2 * tiles.len() - 1 } else { tiles.len() };
+        s.execute("file.new", &json!({"width": 400, "height": 500, "pages": pages, "facingPages": facing})).unwrap();
+        s.edit(|d, _| {
+            for (at, spread) in d.spreads.iter_mut().enumerate() {
+                for page in &mut std::sync::Arc::make_mut(spread).pages {
+                    page.height = 400.0 * tiles[at] as f64 + 50.0;
+                    if turned && at % 3 == 1 {
+                        (page.width, page.height) = (900.0, 300.0);
+                    }
+                }
+            }
+            Ok(Value::Null)
+        })
+        .unwrap();
+        for spread in [0, 1, 3, 4, 6] {
+            let id = s.execute("frame.create", &json!({"spread": spread, "rect": [20, 20, 120, 120]})).unwrap()["id"].clone();
+            s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [id]})).unwrap();
+        }
+        s
+    };
+    let tiled = json!({"paper": {"size": "a5"}, "imageable": [9, 9, 9, 9], "scaling": "exact", "tile": {"mode": "auto"}});
+    let roll = json!({"paper": {"size": "custom", "height": 500}, "orientation": "landscape", "scaling": "exact", "tile": {"mode": "auto"}});
+    let thumbnails = |count: u8| json!({"paper": {"size": "a4"}, "thumbnails": {"perSheet": count}});
+    let orders = [
+        json!({}),
+        json!({"reverseOrder": true}),
+        json!({"sequence": "odd"}),
+        json!({"pages": "2-6"}),
+        json!({"printBlankPages": false}),
+        json!({"copies": 2, "collate": false}),
+    ];
+    for (turned, spreads) in [(false, false), (true, false), (false, true)] {
+        let mut s = document(turned, spreads);
+        for way in [json!({}), thumbnails(2), thumbnails(4), tiled.clone(), roll.clone()] {
+            for (order, duplex) in orders.iter().flat_map(|order| [(order, "off"), (order, if turned { "shortEdge" } else { "longEdge" })]) {
+                let mut p = way.clone();
+                p["duplex"] = json!(duplex);
+                p.as_object_mut().unwrap().extend(order.as_object().unwrap().clone());
+                if spreads {
+                    // Odd and even go by pages.
+                    (p["spreads"], p["sequence"]) = (json!(true), json!("all"));
+                }
+                let whole: usize = sides(&s, &p).iter().sum();
+                for limit in 1..=4 {
+                    p["pagesPerJob"] = json!(limit);
+                    let jobs = sides(&s, &p);
+                    let context = format!("{jobs:?} of {whole} for {p}, turned {turned}");
+                    assert!(duplex == "off" || jobs.iter().rev().skip(1).all(|sides| sides % 2 == 0), "{context}");
+                    // The first page of a job says how its sheets stand and an automatic side holds its largest page, so pages of
+                    // several widths can take other tiles in a split job.
+                    if way["tile"].is_null() || !(turned || spreads) {
+                        assert_eq!(jobs.iter().sum::<usize>(), whole, "{context}");
+                    }
+                    let layout = s.execute("file.printLayout", &p).unwrap();
+                    assert_eq!(layout["sheetCount"], jobs.iter().sum::<usize>(), "{context}");
+                    let summary = s.execute("file.printSummary", &p).unwrap();
+                    let listed = summary["groups"].as_array().unwrap().iter().flat_map(|group| group["lines"].as_array().unwrap());
+                    let sheets = listed.filter(|line| line["key"] == "sheets").filter_map(|line| line["value"].as_str()?.parse::<usize>().ok());
+                    assert!(sheets.into_iter().all(|sheets| layout["sheetCount"] == sheets), "{context}: {summary}");
+                    // Making the PDFs takes long, so few are made.
+                    if limit == 1 && duplex == "longEdge" && !spreads && *order == json!({}) {
+                        let sent: Vec<usize> = printed(&mut s, &p).0.iter().map(|pdf| sizes(pdf).len()).collect();
+                        assert_eq!(sent, jobs, "{context}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Pages made as pictures go on sheets as the others do: every plate of a page takes as many sheets as the page would, and
@@ -455,6 +556,31 @@ fn stored_paper_settings_give_way_to_the_jobs() {
         let mut p = given.clone();
         p["useDocumentSettings"] = json!(true);
         printed(&mut s, &p);
+    }
+    // Thumbnails stay beside every setting the job could print them with, and only then.
+    let separations = |output: &str| json!({"colorMode": "separations", "separationsOutput": output, "plateResolution": 150});
+    let on_one_sheet = json!({"colorMode": "unchanged", "thumbnails": {"perSheet": 2}});
+    for (stored, given, together) in [
+        (on_one_sheet.clone(), separations("proof"), true),
+        (on_one_sheet.clone(), separations("plates"), false),
+        (on_one_sheet, json!({"colorMode": "separations"}), false),
+        (separations("proof"), json!({}), true),
+        (separations("proof"), json!({"colorMode": "separations"}), true),
+        (separations("proof"), json!({"separationsOutput": "plates"}), false),
+        (separations("proof"), json!({"separationsOutput": null}), false),
+        (separations("proof"), json!({"colorMode": "gray"}), true),
+        (separations("plates"), json!({"separationsOutput": "proof", "thumbnails": {"perSheet": 2}}), true),
+    ] {
+        let mut stored = stored.clone();
+        if stored["separationsOutput"] != "plates" {
+            stored["thumbnails"] = json!({"perSheet": 2});
+        }
+        store(&mut s, &stored).unwrap();
+        let mut p = given.clone();
+        p["useDocumentSettings"] = json!(true);
+        let layout = s.execute("file.printLayout", &p).unwrap_or_else(|why| panic!("{why}: {given} over {stored}"));
+        let pages = layout["sheets"][0]["positions"].as_array().unwrap().len();
+        assert_eq!(pages > 1, together, "{given} over {stored}: {layout}");
     }
     // A booklet has a paper and an orientation of its own.
     store(&mut s, &settings).unwrap();
