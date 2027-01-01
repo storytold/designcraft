@@ -1061,6 +1061,35 @@ fn a_table_turned_to_text_keeps_what_its_cells_marks_carry() {
     assert!(st.xrefs.iter().any(|x| x.target == anchor), "{:?}", st.xrefs);
 }
 
+/// Cells cut from text take what its marks hold, except for a kind that a separator took a mark of:
+/// its first payload would land on the second mark.
+#[test]
+fn cells_cut_from_text_take_what_its_marks_hold() {
+    let mut st = Story::with_text(StoryId(1), "Left|Right", ParaFormat::default());
+    st.insert_index_ref(10, crate::index::IndexRef { topics: vec!["Right topic".into()], ..Default::default() });
+    st.insert_endnote(5, "Right endnote", ParaFormat::default()).unwrap();
+    st.insert_note(5, "Right note", ParaFormat::default()).unwrap();
+    st.insert_note(4, "Left note", ParaFormat::default()).unwrap();
+    st.insert_index_ref(0, crate::index::IndexRef { topics: vec!["Left topic".into()], ..Default::default() });
+    let cut = |separator: &str| {
+        let data: Vec<String> = st.text.split(separator).map(String::from).collect();
+        let mut t = crate::table::Table::from_strings(1, &[data], 80.0, &ParaFormat::default(), &CharFormat::default());
+        t.adopt_marks(&st.extract(0..st.len()));
+        [0, 1].map(|c| t.cell(0, c).unwrap().text.clone())
+    };
+    let notes = |cell: &Story| cell.notes.iter().map(|n| n.text.text.clone()).collect::<Vec<_>>();
+    let topics = |cell: &Story| cell.index_refs.iter().flat_map(|r| r.topics.clone()).collect::<Vec<_>>();
+
+    let [left, right] = cut("|");
+    assert_eq!((notes(&left), notes(&right)), (vec!["Left note".into()], vec!["Right note".into()]));
+    assert_eq!((topics(&left), topics(&right)), (vec!["Left topic".into()], vec!["Right topic".into()]));
+    assert_eq!(right.endnotes[0].text.text, "Right endnote");
+
+    let [left, right] = cut(&format!("{}|", crate::notes::FOOTNOTE_REF));
+    assert_eq!((notes(&left), notes(&right)), (vec![], vec![String::new()]), "no note lands on another's mark");
+    assert_eq!((topics(&left), topics(&right)), (vec!["Left topic".into()], vec!["Right topic".into()]));
+}
+
 /// A device or namespace prefix reaches another host (`\??\UNC\h\s`) or a system device; a drive letter
 /// without a root names a folder the path doesn't. Local paths of every other form stay accepted.
 #[test]
