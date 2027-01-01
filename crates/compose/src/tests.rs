@@ -14808,6 +14808,54 @@ fn greek_text_gets_greek_hyphenation() {
     assert_eq!(hyphen::hyphen_points_in("ανθρωπος", &hyphen::Limits::default(), el), vec![2, 5]);
 }
 
+#[test]
+fn combining_marks_hyphenate_in_russian_and_decomposed_composition() {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+    let cases = [
+        ("Russian", "объедине\u{0301}ние пере\u{0301}носы за\u{0301}хватывающую объедине\u{0301}ние", false),
+        // Styling the stress mark on its own puts U+0301 in a separate glyph cluster (len > 0),
+        // exercising word_end in composition as well as hyphen_points_in.
+        ("Russian", "пере\u{0301}носы объедине\u{0301}ние пере\u{0301}носы объедине\u{0301}ние", true),
+        ("Russian", "настрои\u{0306}ками настрои\u{0306}ками настрои\u{0306}ками настрои\u{0306}ками", false),
+        ("French", "hyphe\u{0301}nation De\u{0301}veloppement hyphe\u{0301}nation De\u{0301}veloppement", false),
+    ];
+    for (language, text, style_marks) in cases {
+        let lang = hyphen::Lang::for_language(language).unwrap();
+        for composer in [Composer::Paragraph, Composer::SingleLine] {
+            let para = ParaAttrs { composer: Some(composer), ..Default::default() };
+            let (mut d, sid, _) = doc_with(text, Rect::new(36.0, 36.0, 76.0, 700.0), para);
+            let st = d.story_mut(sid).unwrap();
+            let n = st.len();
+            st.format_chars(0..n, |f| f.over.language = Some(language.into()));
+            if style_marks {
+                for (bi, ch) in text.char_indices() {
+                    if ch.general_category_group() == GeneralCategoryGroup::Mark {
+                        st.format_chars(bi..bi + ch.len_utf8(), |f| f.over.baseline_shift = Some(0.5));
+                    }
+                }
+            }
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let lines = all_lines(&cs);
+            let hyph: Vec<&Line> = lines.iter().copied().filter(|l| l.hyphenated).collect();
+            assert!(!hyph.is_empty(), "{language} {composer:?} style_marks={style_marks}: expected hyphenation");
+            for line in hyph {
+                let end = line.range.end;
+                let next_ch = text[end..].chars().next();
+                assert!(
+                    next_ch.is_none_or(|c| c.general_category_group() != GeneralCategoryGroup::Mark),
+                    "{language} {composer:?}: broke before combining mark at {end} in {text:?}"
+                );
+                let start = text[..end].rfind(' ').map_or(0, |at| at + 1);
+                let word = text[start..].split_whitespace().next().unwrap();
+                let point = text[start..end].chars().count();
+                let pts = hyphen::hyphen_points_in(word, &hyphen::Limits::default(), lang);
+                assert!(pts.contains(&point), "{language} {composer:?}: break at {point} in {word:?} not in {pts:?}");
+            }
+        }
+    }
+}
+
 /// An object's wrap pushes the text so that a later object's anchor goes on into the next frame
 /// (Learn Skills Daily's long-document exercise: pictures anchored in headings through a 79-page
 /// story). Each object is placed when its anchor line is set and wraps only the lines after it,

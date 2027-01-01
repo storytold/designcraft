@@ -15,8 +15,9 @@
 //! LPPL 1.2 or later (see NOTICE).
 //! Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and
 //! Malayalam are Santhosh Thottingal's `hyph-{hi,mr,bn,as,gu,pa,or,ta,te,kn,ml}.tex` 0.9.0 from
-//! hyph-utf8, MIT. Viramas, nuktas and the zero-width (non-)joiner count as word characters
-//! ([`is_indic_joiner`]), so a word is not split at its conjuncts.
+//! hyph-utf8, MIT. Combining marks and the zero-width (non-)joiner count as word characters
+//! ([`is_word_char`]), so neither Indic conjuncts nor combining accents and stress marks split a
+//! word.
 //! German uses `hyph-de-1996.tex` (2024-02-28, Deutschsprachige Trennmustermannschaft, MIT):
 //! despite the filename, these are the reformed 2006 spelling patterns. Only the two 2006 reform
 //! names and German locale codes without a reform year or with 2006 use this set. Traditional,
@@ -45,6 +46,9 @@ pub mod patgen;
 pub mod patterns;
 
 use std::sync::OnceLock;
+
+use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 pub use dict::Dictionary;
 pub use patterns::Patterns;
@@ -145,22 +149,47 @@ fn is_apostrophe(c: char) -> bool {
     matches!(c, '\'' | '’' | 'ʼ')
 }
 
-fn is_word_char(c: char) -> bool {
-    c.is_alphabetic() || is_apostrophe(c) || is_indic_joiner(c)
+fn is_combining_mark(c: char) -> bool {
+    c.general_category_group() == GeneralCategoryGroup::Mark
 }
 
-/// Signs inside Indic words that Unicode doesn't class as alphabetic: each script's virama (which
-/// joins consonants into conjuncts), its nukta, Malayalam's vertical and circular viramas, and the
-/// zero-width joiner and non-joiner that select conjunct and chillu forms. Without them a word
-/// such as विद्यार्थी splits at every conjunct into fragments too short to hyphenate.
-fn is_indic_joiner(c: char) -> bool {
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphabetic() || is_apostrophe(c) || is_combining_mark(c) || is_joiner(c)
+}
+
+fn is_indic_lang(lang: Lang) -> bool {
     matches!(
-        c,
-        '\u{094D}' | '\u{09CD}' | '\u{0A4D}' | '\u{0ACD}' | '\u{0B4D}' | '\u{0BCD}' | '\u{0C4D}' | '\u{0CCD}' | '\u{0D4D}' // viramas
-            | '\u{0D3B}' | '\u{0D3C}' // Malayalam vertical and circular viramas
-            | '\u{093C}' | '\u{09BC}' | '\u{0A3C}' | '\u{0ABC}' | '\u{0B3C}' | '\u{0C3C}' | '\u{0CBC}' // nuktas
-            | '\u{200C}' | '\u{200D}' // ZWNJ, ZWJ
+        lang,
+        Lang::Patterns(
+            hypher::Lang::Hindi
+                | hypher::Lang::Marathi
+                | hypher::Lang::Bengali
+                | hypher::Lang::Assamese
+                | hypher::Lang::Gujarati
+                | hypher::Lang::Panjabi
+                | hypher::Lang::Oriya
+                | hypher::Lang::Tamil
+                | hypher::Lang::Telugu
+                | hypher::Lang::Kannada
+                | hypher::Lang::Malayalam
+        )
     )
+}
+
+/// Whether `lang`'s patterns know the combining mark or joiner `c` directly. Indic pattern sets
+/// spell words with their script's vowel signs, viramas, nuktas and ZWJ/ZWNJ; every other
+/// bundled language uses precomposed NFC letters alone, so any mark left after canonical
+/// composition (such as a Russian acute stress mark U+0301) is unknown to its patterns.
+fn keeps_mark(c: char, lang: Lang) -> bool {
+    is_indic_lang(lang) && (('\u{0900}'..='\u{0DFF}').contains(&c) || is_joiner(c))
+}
+
+fn counts_as_letter(c: char, lang: Lang) -> bool {
+    c.is_alphabetic() && (!is_combining_mark(c) || keeps_mark(c, lang))
 }
 
 /// The whitespace-delimited token of `text` around the bytes `word`: what [`keep_whole`] judges.
@@ -185,7 +214,7 @@ pub fn word_end(i: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) ->
         return None;
     }
     let mut j = i.saturating_add(1);
-    while item(j).is_some_and(|(c, continues, no_break)| (is_letter(c) || continues || c == crate::shape::SOFT_HYPHEN) && !no_break) {
+    while item(j).is_some_and(|(c, continues, no_break)| (is_word_char(c) || continues || c == crate::shape::SOFT_HYPHEN) && !no_break) {
         j = j.saturating_add(1);
     }
     Some(j)
@@ -304,6 +333,46 @@ pub fn word_breaks(word: &str) -> (Vec<usize>, Source) {
     word_breaks_in(word, Lang::English)
 }
 
+/// Normalize a single word run for pattern/dictionary lookup: lowercase, canonically compose each
+/// base-plus-marks cluster (so decomposed letters such as `и` + U+0306 -> `й` or `e` + U+0301 ->
+/// `é` match their precomposed forms), and drop combining marks or joiners that `lang`'s patterns
+/// do not know. Returns `(core, orig_starts)` where `orig_starts[k]` is the index in `run` of the
+/// cluster that produced `core[k]`.
+fn normalize_run(run: &[char], lang: Lang) -> (Vec<char>, Vec<usize>) {
+    let mut core = Vec::with_capacity(run.len());
+    let mut map = Vec::with_capacity(run.len());
+    let mut k = 0;
+    while k < run.len() {
+        let start = k;
+        k += 1;
+        while k < run.len() && (is_combining_mark(run[k]) || is_joiner(run[k])) {
+            k += 1;
+        }
+        if is_apostrophe(run[start]) {
+            core.push('\'');
+            map.push(start);
+            continue;
+        }
+        for nc in run[start..k].iter().flat_map(|c| c.to_lowercase()).nfc() {
+            if (is_combining_mark(nc) || is_joiner(nc)) && !keeps_mark(nc, lang) {
+                continue;
+            }
+            core.push(nc);
+            map.push(start);
+        }
+    }
+    while core.last() == Some(&'\'') {
+        core.pop();
+        map.pop();
+    }
+    let lead = core.iter().take_while(|&&c| c == '\'').count();
+    if lead > 0 {
+        core.drain(..lead);
+        map.drain(..lead);
+    }
+    (core, map)
+}
+
 /// [`word_breaks`] for a language.
 pub fn word_breaks_in(word: &str, lang: Lang) -> (Vec<usize>, Source) {
     let chars: Vec<char> = word.chars().collect();
@@ -320,18 +389,22 @@ pub fn word_breaks_in(word: &str, lang: Lang) -> (Vec<usize>, Source) {
             j += 1;
         }
         let (mut a, mut b) = (i, j);
-        while a < b && is_apostrophe(chars[a]) {
+        while a < b && !counts_as_letter(chars[a], lang) {
             a += 1;
         }
         while b > a && is_apostrophe(chars[b - 1]) {
             b -= 1;
         }
-        let core: Vec<char> = chars[a..b].iter().map(|&c| if is_apostrophe(c) { '\'' } else { c.to_lowercase().next().unwrap_or(c) }).collect();
+        let (core, map) = normalize_run(&chars[a..b], lang);
         let (pts, s) = core_breaks(&core, lang);
         if src == Source::None {
             src = s;
         }
-        out.extend(pts.into_iter().filter(|&p| p > 0 && p < core.len() && core[p - 1] != '\'' && core[p] != '\'').map(|p| a + p));
+        out.extend(
+            pts.into_iter()
+                .filter(|&p| p > 0 && p < core.len() && map[p] != map[p - 1] && core[p - 1] != '\'' && core[p] != '\'')
+                .map(|p| a + map[p]),
+        );
         i = j;
     }
     (out, src)
@@ -501,20 +574,23 @@ pub(crate) fn within_limits<'a>(chars: &'a [char], lim: &'a Limits, lang: Lang) 
         while b < chars.len() && is_word_char(chars[b]) {
             b += 1;
         }
-        while a < b && is_apostrophe(chars[a]) {
+        while a < b && !counts_as_letter(chars[a], lang) {
             a += 1;
         }
-        while b > a && is_apostrophe(chars[b - 1]) {
+        while b > a && !counts_as_letter(chars[b - 1], lang) {
             b -= 1;
         }
         // After an elision the word is the part after its last apostrophe: the limits count that.
         if elides && let Some(ap) = chars[a..b].iter().rposition(|&c| is_apostrophe(c)) {
             a += ap + 1;
+            while a < b && !counts_as_letter(chars[a], lang) {
+                a += 1;
+            }
         }
         (a, b)
     };
     move |p| {
-        if p > chars.len() {
+        if p >= chars.len() || is_combining_mark(chars[p]) || is_joiner(chars[p]) {
             return false;
         }
         let (a, b) = run_of(p);
@@ -522,7 +598,7 @@ pub(crate) fn within_limits<'a>(chars: &'a [char], lim: &'a Limits, lang: Lang) 
             return false;
         }
         let run = &chars[a..b];
-        let letters = run.iter().filter(|c| c.is_alphabetic()).count();
+        let letters = run.iter().filter(|&&c| counts_as_letter(c, lang)).count();
         if letters < lim.min_word.max(2) {
             return false;
         }
@@ -531,8 +607,8 @@ pub(crate) fn within_limits<'a>(chars: &'a [char], lim: &'a Limits, lang: Lang) 
         if !lim.capitalized && run[0].is_uppercase() {
             return false;
         }
-        let before = chars[a..p].iter().filter(|c| c.is_alphabetic()).count();
-        let after = chars[p..b].iter().filter(|c| c.is_alphabetic()).count();
+        let before = chars[a..p].iter().filter(|&&c| counts_as_letter(c, lang)).count();
+        let after = chars[p..b].iter().filter(|&&c| counts_as_letter(c, lang)).count();
         before >= min_before && after >= min_after
     }
 }
@@ -1076,6 +1152,95 @@ mod tests {
         assert_eq!(marked("трактование", ru), "трак-то-ва-ние");
         assert_eq!(marked("пассажиры", ru), "пас-са-жи-ры");
         assert_eq!(marked("объединение", ru), "объ-еди-не-ние", "the hard sign stays with its syllable");
+    }
+
+    #[test]
+    fn combining_marks_do_not_split_russian_words() {
+        let ru = Lang::for_language("Russian").unwrap();
+        // Acute stress marks (U+0301) do not compose with Cyrillic vowels and must not split words.
+        assert_eq!(hyphen_points_in("объедине\u{0301}ние", &Limits::default(), ru), vec![3, 6, 9]);
+        assert_eq!(marked("объедине\u{0301}ние", ru), "объ-еди-не\u{0301}-ние");
+        assert_eq!(hyphen_points_in("пере\u{0301}носы", &Limits::default(), ru), vec![2, 5, 7]);
+        assert_eq!(marked("пере\u{0301}носы", ru), "пе-ре\u{0301}-но-сы");
+        assert_eq!(hyphen_points_in("за\u{0301}хватывающую", &Limits::default(), ru), vec![3, 6, 8, 10, 11]);
+        assert_eq!(marked("за\u{0301}хватывающую", ru), "за\u{0301}-хва-ты-ва-ю-щую");
+        assert_eq!(marked("переносы\u{0301}", ru), "пе-ре-но-сы\u{0301}");
+
+        // Decomposed Cyrillic letters compose before lookup and map breaks back after the mark.
+        assert_eq!(hyphen_points_in("настрои\u{0306}ками", &Limits::default(), ru), vec![2, 8, 10]);
+        assert_eq!(marked("настрои\u{0306}ками", ru), "на-строи\u{0306}-ка-ми");
+        assert_eq!(hyphen_points_in("настрои\u{0306}\u{0301}ками", &Limits::default(), ru), vec![2, 9, 11]);
+        assert_eq!(marked("НАСТРОИ\u{0306}КАМИ", ru), "НА-СТРОИ\u{0306}-КА-МИ");
+        assert_eq!(marked("ребе\u{0308}нок", ru), "ре-бе\u{0308}-нок");
+
+        // Paragraph limits count letters across combining marks, never the marks themselves.
+        let lim9 = Limits { min_word: 9, ..Limits::default() };
+        let lim8 = Limits { min_word: 8, ..Limits::default() };
+        assert!(hyphen_points_in("пере\u{0301}носы", &lim9, ru).is_empty());
+        assert_eq!(hyphen_points_in("пере\u{0301}носы", &lim8, ru), vec![2, 5, 7]);
+        let after4 = Limits { after_first: 4, ..Limits::default() };
+        let after5 = Limits { after_first: 5, ..Limits::default() };
+        assert_eq!(hyphen_points_in("пере\u{0301}носы", &after4, ru), vec![5, 7]);
+        assert_eq!(hyphen_points_in("пере\u{0301}носы", &after5, ru), vec![7]);
+        let lim12 = Limits { min_word: 12, ..Limits::default() };
+        assert!(hyphen_points_in("настрои\u{0306}ками", &lim12, ru).is_empty());
+
+        // Capitalized check applies to the first real letter even with a combining mark.
+        let no_caps = Limits { capitalized: false, ..Limits::default() };
+        assert!(hyphen_points_in("Пере\u{0301}носы", &no_caps, ru).is_empty());
+        assert!(hyphen_points_in("\u{0301}Переносы", &no_caps, ru).is_empty());
+
+        // Standalone combining marks produce no breaks, and limits forbid breaking before a mark.
+        assert!(hyphen_points_in("\u{0301}", &Limits::default(), ru).is_empty());
+        let chars: Vec<char> = "пере\u{0301}носы".chars().collect();
+        let default_lim = Limits::default();
+        let allowed = within_limits(&chars, &default_lim, ru);
+        assert!(!allowed(4), "never break between base letter and its combining mark");
+        assert!(allowed(5));
+    }
+
+    #[test]
+    fn combining_marks_and_decomposed_letters_across_languages() {
+        let fr = Lang::for_language("French").unwrap();
+        assert_eq!(marked("hyphe\u{0301}nation", fr), "hy-phe\u{0301}-na-tion");
+        assert_eq!(marked("De\u{0301}veloppement", fr), "De\u{0301}-ve-lop-pe-ment");
+        assert_eq!(marked("l'imprime\u{0301}rie", fr), "l'im-pri-me\u{0301}-rie");
+
+        let de = Lang::for_language("German: 2006 Reform").unwrap();
+        assert_eq!(marked("Ba\u{0308}cker", de), "Ba\u{0308}-cker");
+        assert_eq!(marked("Fußga\u{0308}nger", de), "Fuß-ga\u{0308}n-ger");
+        assert_eq!(marked("Silben\u{200C}trennung", de), "Sil-ben\u{200C}-tren-nung");
+
+        let es = Lang::for_language("Spanish").unwrap();
+        assert_eq!(marked("transicio\u{0301}n", es), "tran-si-cio\u{0301}n");
+        assert_eq!(marked("pingu\u{0308}ino", es), "pin-gu\u{0308}ino");
+
+        let pt = Lang::for_language("Portuguese").unwrap();
+        let pt_lim = Limits { before_last: 3, ..Limits::default() };
+        let pts = hyphen_points_in("orientac\u{0327}a\u{0303}o", &pt_lim, pt);
+        let actual: String =
+            "orientac\u{0327}a\u{0303}o".chars().enumerate().map(|(i, c)| if pts.contains(&i) { format!("-{c}") } else { c.to_string() }).collect();
+        assert_eq!(actual, "ori-en-ta-c\u{0327}a\u{0303}o");
+
+        let hr = Lang::for_language("Croatian").unwrap();
+        assert_eq!(marked("udz\u{030C}benik", hr), "udz\u{030C}-be-nik");
+
+        let et = Lang::for_language("Estonian").unwrap();
+        assert_eq!(marked("o\u{0303}petamine", et), "o\u{0303}pe-ta-mi-ne");
+
+        let el = Lang::for_language("Greek").unwrap();
+        assert_eq!(marked("α\u{0301}νθρωπος", el), "α\u{0301}ν-θρω-πος");
+
+        // English dictionary and heuristic handle stress marks and decomposed loanwords.
+        assert_eq!(h("typog\u{0301}raphy"), "ty-pog\u{0301}-ra-phy");
+        assert_eq!(word_breaks("na\u{0069}\u{0308}vete\u{0301}").0, vec![2, 6]);
+
+        // word_end keeps a combining mark in its own glyph cluster (continues = false) inside the
+        // word, while never starting a word on a standalone combining mark.
+        let glyphs: Vec<(char, bool, bool)> = "пере\u{0301}носы".chars().map(|c| (c, false, false)).collect();
+        let item = |k: usize| glyphs.get(k).copied();
+        assert_eq!(word_end(0, item), Some(glyphs.len()));
+        assert_eq!(word_end(4, item), None);
     }
 
     #[test]
