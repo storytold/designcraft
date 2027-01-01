@@ -230,7 +230,7 @@ impl Renderer {
             let (l, rr) = if page.side == PageSide::Left { (b[3], b[2]) } else { (b[2], b[3]) };
             r = Rect::new(r.x0 - l, r.y0 - b[0], r.x1 + rr, r.y1 + b[1]);
         }
-        self.render_area(doc, cache, si, r, scale, opts)
+        self.render_spread_area(doc, cache, si, r, scale, opts)
     }
 
     /// What [`Self::render_page`] draws of the page inside `part` (document points). `None` when `part` misses the page.
@@ -240,7 +240,7 @@ impl Renderer {
         if part.is_zero_area() {
             return None;
         }
-        self.render_area(doc, cache, si, part, scale, &RenderOptions { background: Some([255, 255, 255, 255]), ..opts.clone() })
+        self.render_spread_area(doc, cache, si, part, scale, &RenderOptions { background: Some([255, 255, 255, 255]), ..opts.clone() })
     }
 
     /// Render one document spread (0-based spread index) at `scale` px/pt on a white canvas: both
@@ -262,11 +262,12 @@ impl Renderer {
             let right_bleed = if sp.pages[right].side == PageSide::Left { b[2] } else { b[3] };
             r = Rect::new(r.x0 - left_bleed, r.y0 - b[0], r.x1 + right_bleed, r.y1 + b[1]);
         }
-        self.render_area(doc, cache, si, r, scale, opts)
+        self.render_spread_area(doc, cache, si, r, scale, opts)
     }
 
-    /// Spread `si` as seen through `r` (document points), at `scale` px/pt rounded to whole pixels.
-    fn render_area(&mut self, doc: &Document, cache: &Cache, si: usize, r: Rect, scale: f64, opts: &RenderOptions) -> Option<Rendered> {
+    /// Spread `si` as seen through `r` (spread coordinates), at `scale` px/pt rounded to whole pixels, on the canvas
+    /// `opts.background` says. `None` when that is too large to render.
+    pub fn render_spread_area(&mut self, doc: &Document, cache: &Cache, si: usize, r: Rect, scale: f64, opts: &RenderOptions) -> Option<Rendered> {
         let w = (r.width() * scale).round().max(1.0) as u32;
         let h = (r.height() * scale).round().max(1.0) as u32;
         if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PAGE_PIXELS {

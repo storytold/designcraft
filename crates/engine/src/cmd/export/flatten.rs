@@ -14,18 +14,20 @@ fn rendered_colour(d: &designcraft_doc::Document) -> Option<designcraft_doc::Ima
 
 /// Transparency Flattener: each object involving transparency becomes an opaque image of its
 /// area as it looks over what's beneath it (so the rest stays vector); spreads whose parent items
-/// involve transparency are rasterised whole. Works on a copy of the document made for export.
-/// Returns the copy, the number of rasterised regions and, for each region drawn object by
-/// object, its [`Covered`] part of the source (the images show it as the renderer draws it).
+/// involve transparency become one image each, of all that `sheets`, the output pages, show of them: bleed and
+/// slug too, which hold nothing else then. One for the spread, as the bleed of a page lies over the page beside it.
+/// Works on a copy of the document made for export.
 pub(super) fn flatten(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     ppi: f64,
-) -> (designcraft_doc::Document, usize, Vec<Covered>) {
+    sheets: &[designcraft_pdf::PageSheet],
+) -> Flattened {
     use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape, SpreadRef};
     let mut out = d.clone();
     let mut n = 0;
     let mut covered = Vec::new();
+    let mut lowered: Option<f64> = None;
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let k = ppi / 72.0;
@@ -68,31 +70,29 @@ pub(super) fn flatten(
     for (si, sp) in d.spreads.iter().enumerate() {
         let plan = crate::flattener::plan_spread(d, si, ppi);
         if plan.whole {
-            // Parent items involve transparency: every page of the spread as one image.
-            let first = d.first_page_of_spread(si);
-            // The page image must survive the PDF layer filter. Layers are listed top first, so
+            // Parent items involve transparency: what the output shows of the spread as one image.
+            let shown = sheets.iter().filter(|sheet| sheet.spread == si).map(designcraft_pdf::PageSheet::shown).reduce(|a, b| a.union(b));
+            let Some(area) = shown else { continue };
+            // The image must survive the PDF layer filter. Layers are listed top first, so
             // this is the default (top) layer when it prints, else the top-most printing one.
             // The spread's own items and parent items are all removed below, so the layer's
             // stacking order can't change what composites. If nothing can print, leave the
             // spread alone: the normal export pipeline already emits an empty page.
             let Some(lid) = out.layers.iter().find(|layer| designcraft_pdf::layer_exported(layer)).map(|layer| layer.id) else { continue };
-            let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
-            let mut images = Vec::new();
-            for (pi, pg) in sp.pages.iter().enumerate() {
-                if let Some(img) = rr.render_page(d, cache, first + pi, k, false, &opts) {
-                    images.push((pg.bounds(), img));
-                }
+            let opts = designcraft_render::RenderOptions { printing_only: true, background: Some([255; 4]), ..Default::default() };
+            let scale = k.min(largest_scale(area));
+            let Some(img) = rr.render_spread_area(d, cache, si, area, scale, &opts) else { continue };
+            if scale < k {
+                lowered = Some(lowered.map_or(scale * 72.0, |ppi| ppi.min(scale * 72.0)));
             }
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
             osp.items.clear();
             for pg in &mut osp.pages {
                 pg.show_parent_items = false;
             }
-            for (b, img) in images {
-                let it = image_item(&mut out, b, img, lid);
-                let _ = out.insert_item(SpreadRef::Doc(si), it, None);
-                n += 1;
-            }
+            let it = image_item(&mut out, area, img, lid);
+            let _ = out.insert_item(SpreadRef::Doc(si), it, None);
+            n += 1;
             continue;
         }
         // Region by region, bottom to top.
@@ -127,7 +127,27 @@ pub(super) fn flatten(
             n += 1;
         }
     }
-    (out, n, covered)
+    Flattened { doc: out, regions: n, covered, lowered }
+}
+
+/// The most pixels per point the renderer draws `area` at.
+fn largest_scale(area: designcraft_geom::Rect) -> f64 {
+    // Sides are rounded to whole pixels, which mustn't take the image over a limit.
+    const ROUNDING: f64 = 0.999;
+    let by_area = (designcraft_render::MAX_PAGE_PIXELS as f64 / area.area().max(1e-9)).sqrt();
+    let by_side = f64::from(designcraft_render::MAX_SIDE) / area.width().max(area.height()).max(1e-9);
+    by_area.min(by_side) * ROUNDING
+}
+
+/// What [`flatten`] made of a document.
+pub(super) struct Flattened {
+    pub(super) doc: designcraft_doc::Document,
+    /// The number of rasterised regions.
+    pub(super) regions: usize,
+    /// For each region drawn object by object, its part of the source (the images show it as the renderer draws it).
+    pub(super) covered: Vec<Covered>,
+    /// The lowest resolution a spread's image has because it would have been too large at the one asked for.
+    pub(super) lowered: Option<f64>,
 }
 
 /// A region of a spread that [`flatten`] rendered into an image: the first `items` of the spread's
@@ -838,6 +858,21 @@ pub(super) fn rasterize_layered(d: &designcraft_doc::Document) -> Result<(Option
         },
     );
     Ok((Some(out), n))
+}
+
+#[cfg(test)]
+mod size_tests {
+    use designcraft_geom::Rect;
+
+    /// A spread too large for the renderer is drawn at the scale that fits, whatever its shape and after rounding.
+    #[test]
+    fn the_image_of_any_spread_fits_the_renderer() {
+        for (w, h) in [(14400.0, 14400.0), (14400.0, 0.5), (14400.3, 101.7), (1224.5, 792.25), (1e-3, 14400.0)] {
+            let scale = super::largest_scale(Rect::new(-10.0, -10.0, w - 10.0, h - 10.0));
+            let [w, h] = [w, h].map(|side: f64| (side * scale).round().max(1.0));
+            assert!(w.max(h) <= f64::from(designcraft_render::MAX_SIDE) && w * h <= designcraft_render::MAX_PAGE_PIXELS as f64, "{w}×{h}");
+        }
+    }
 }
 
 #[cfg(test)]

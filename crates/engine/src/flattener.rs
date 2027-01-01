@@ -26,7 +26,7 @@ pub(crate) fn renderer_ppi(settings: &FlattenerSettings) -> f64 {
 /// What the flattener does to one document spread.
 #[derive(Clone, Debug, Default)]
 pub struct SpreadPlan {
-    /// Parent items showing on the spread involve transparency: each page becomes one image.
+    /// Parent items showing on the spread involve transparency: it becomes one image, bleed and slug included.
     pub whole: bool,
     /// Otherwise, bottom to top: the index in the spread's items of each object involving
     /// transparency that becomes an image, and the area of the image (spread coordinates).
@@ -67,9 +67,10 @@ pub fn plan_spread(d: &Document, si: usize, ppi: f64) -> SpreadPlan {
 /// coordinates; parent items are where the spread's pages show them.
 #[derive(Clone, Debug, Default)]
 pub struct SpreadPreview {
-    /// Every page of the spread is rasterised, for the parent items that show on it.
+    /// The whole spread is rasterised, for the parent items that show on it.
     pub whole: bool,
-    /// The areas export rasterises (each page's bounds when `whole`). An object on a layer that
+    /// The areas export rasterises. When `whole`, that is the spread with the document's bleed; an export takes in
+    /// as much around the pages as it shows, which its own settings say. An object on a layer that
     /// doesn't print is left out: export's image of it doesn't print either.
     pub regions: Vec<Rect>,
     /// The objects that involve transparency and what each paints.
@@ -129,7 +130,7 @@ pub fn preview_spread(d: &Document, si: usize, ppi: f64) -> SpreadPreview {
         for it in sp.items.iter().filter(|it| prints(d, it)) {
             add(it, 0.0);
         }
-        sp.pages.iter().map(|pg| pg.bounds()).collect()
+        vec![sp.bleed_rect(d.settings.bleed).unwrap_or_else(|| sp.bounds())]
     } else {
         // An image on a layer that doesn't print leaves the PDF as it was.
         let regions: Vec<(usize, Rect)> =
@@ -189,7 +190,7 @@ mod tests {
         let said = format!("flattened: {} ", p.regions.len());
         assert!(r["warnings"].to_string().contains(&said), "export rasterised as many areas: {}", r["warnings"]);
 
-        // The same object on the parent page: both pages become images, everything on them affected.
+        // The same object on the parent page: the spreads become images, everything on them affected.
         let on_parent =
             s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 100, 300, 300]})).unwrap()["id"].clone();
         s.execute("object.opacity", &json!({"ids": [on_parent], "opacity": 0.5})).unwrap();

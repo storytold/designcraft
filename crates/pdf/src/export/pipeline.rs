@@ -31,7 +31,7 @@ pub struct Sheet {
 
 impl Sheet {
     /// The part that page content is drawn in: the slug area when it is included, else the bleed.
-    pub(crate) fn shown(&self) -> Rect {
+    pub fn shown(&self) -> Rect {
         self.slug.unwrap_or(self.bleed)
     }
 
