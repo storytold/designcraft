@@ -85,6 +85,7 @@ mod text_thread_regressions;
 mod thread_color_safety;
 mod trapping;
 mod trapping_assign;
+mod xref_cell_text;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod save_conflict;

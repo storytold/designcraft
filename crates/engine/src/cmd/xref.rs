@@ -1,6 +1,6 @@
 //! Type › Hyperlinks & Cross-References: text anchors, cross-references and their formats.
 
-use designcraft_doc::{CrossRef, StoryId, TextSel, XrefFormat};
+use designcraft_doc::{CellAddr, CrossRef, Story, StoryId, TextSel, XrefFormat};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
@@ -13,8 +13,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Cross-Reference…",
             ["Type", "Hyperlinks & Cross-References"],
             None,
-            "{anchor? | paragraph?: text to find (first paragraph containing it) | story?: with para? | para?: 0-based paragraph of `story`, format?: name (default Full Paragraph & Page Number)} — at the insertion point; the text updates itself as the destination moves",
-            in_story_text,
+            "{anchor? | paragraph?: text to find (first paragraph containing it) | story?: with para? | para?: 0-based paragraph of `story`, format?: name (default Full Paragraph & Page Number)} — at the insertion point, in story text or a table cell; the text updates itself as the destination moves",
+            in_story_or_cell_text,
             insert
         ),
         cmd!(
@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             in_story_text,
             create_anchor
         ),
-        cmd!(query "xref.list", "Cross-References", [], None, "{} → [{story, pos, target, format, text}]", has_doc, list),
+        cmd!(query "xref.list", "Cross-References", [], None, "{} → [{story, cell?: {table, row, col} when it is in a table cell (`pos` is then a byte of that cell's text), pos, target, format, text}]", has_doc, list),
         cmd!(
             query "anchor.list",
             "Text Anchors",
@@ -48,15 +48,36 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             define_format
         ),
-        cmd!("xref.setFormat", "Set Cross-Reference Format", [], None, "{story, index, format}", has_doc, set_format),
+        cmd!(
+            "xref.setFormat",
+            "Set Cross-Reference Format",
+            [],
+            None,
+            "{story, cell?: {table, row, col} (a reference in that table cell), index: 0-based among the references of that text, format}",
+            has_doc,
+            set_format
+        ),
     ]
+}
+
+/// The table cell or footnote the insertion point is in.
+fn caret_cell(s: &Session) -> Option<CellAddr> {
+    s.active().and_then(|d| d.selection.text).and_then(|t| t.cell)
+}
+
+fn in_story_or_cell_text(s: &Session) -> std::result::Result<(), String> {
+    super::has_text(s)?;
+    match caret_cell(s) {
+        Some(c) if c.footnote_id().is_some() => Err("cross-references go in story text and table cells (not footnotes yet)".into()),
+        _ => Ok(()),
+    }
 }
 
 fn in_story_text(s: &Session) -> std::result::Result<(), String> {
     super::has_text(s)?;
-    match s.active().and_then(|d| d.selection.text) {
-        Some(t) if t.cell.is_some() => Err("cross-references go in story text (not table cells or footnotes yet)".into()),
-        _ => Ok(()),
+    match caret_cell(s) {
+        Some(_) => Err("text anchors go in story text (not table cells or footnotes yet)".into()),
+        None => Ok(()),
     }
 }
 
@@ -94,11 +115,16 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("xref.insert", format!("no cross-reference format `{format}`")));
         }
         let t = sel.text.ok_or_else(|| bad("xref.insert", "no insertion point"))?;
-        // A new paragraph anchor before the caret in the same story shifts the caret.
+        if let Some(c) = t.cell {
+            super::text::check_cell("xref.insert", d, t.story, c)?;
+        }
+        // A new paragraph anchor before the caret in the same story shifts the caret (not one in a
+        // table cell, which counts from the cell's own start).
         let len0 = d.story(t.story).map_or(0, |st| st.len());
         let target = destination(d, &p)?;
         let mut t2 = t;
         if let Some((asid, apos)) = d.find_anchor(target)
+            && t.cell.is_none()
             && asid == t.story
             && apos <= t.range().start
         {
@@ -106,7 +132,7 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             t2.anchor += grew;
             t2.focus += grew;
         }
-        let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
+        let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let r = t2.range();
         let r = r.start.min(st.len())..r.end.min(st.len());
         st.delete(r.clone());
@@ -148,11 +174,19 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
     let d = s.doc()?.doc.clone();
     let index = s.cache.xref_index(&d);
     let mut out = Vec::new();
-    for st in d.stories.values() {
+    let mut rows = |sid: StoryId, cell: Option<CellAddr>, st: &Story| {
         for ((pos, _), x) in st.text.match_indices(designcraft_doc::XREF_MARK).zip(&st.xrefs) {
             let text = designcraft_compose::xref::xref_text(&d, x, Some(&index));
-            out.push(json!({"story": st.id.0, "pos": pos, "target": x.target, "format": x.format, "text": text}));
+            let mut row = json!({"story": sid.0, "pos": pos, "target": x.target, "format": x.format, "text": text});
+            if let Some(c) = cell {
+                row["cell"] = json!(c);
+            }
+            out.push(row);
         }
+    };
+    for st in d.stories.values() {
+        rows(st.id, None, st);
+        st.for_each_cell_text(&mut |cell, text| rows(st.id, Some(cell), text));
     }
     Ok(Value::Array(out))
 }
@@ -206,12 +240,16 @@ fn define_format(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_format(s: &mut Session, p: &Value) -> Result<Value> {
     let sid = p.get("story").and_then(Value::as_u64).map(StoryId).ok_or_else(|| bad("xref.setFormat", "missing story"))?;
     let k = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("xref.setFormat", "missing index"))? as usize;
+    let cell = p.get("cell").filter(|v| !v.is_null()).map(|v| super::text::cell_param("xref.setFormat", v)).transpose()?;
     let format = str_param(p, "format").ok_or_else(|| bad("xref.setFormat", "missing format"))?.to_string();
     s.edit(|d, _| {
         if d.xref_format(&format).is_none() {
             return Err(bad("xref.setFormat", format!("no cross-reference format `{format}`")));
         }
-        let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+        if let Some(c) = cell {
+            super::text::check_cell("xref.setFormat", d, sid, c)?;
+        }
+        let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
         let x = st.xrefs.get_mut(k).ok_or_else(|| bad("xref.setFormat", "no such cross-reference"))?;
         let x = std::sync::Arc::make_mut(x);
         x.format = format;

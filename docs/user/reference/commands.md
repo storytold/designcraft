@@ -6034,7 +6034,7 @@ How to read an entry:
 **Insert Cross-Reference…** · menu: Type › Hyperlinks & Cross-References
 
 ```text
-{anchor? | paragraph?: text to find (first paragraph containing it) | story?: with para? | para?: 0-based paragraph of `story`, format?: name (default Full Paragraph & Page Number)} — at the insertion point; the text updates itself as the destination moves
+{anchor? | paragraph?: text to find (first paragraph containing it) | story?: with para? | para?: 0-based paragraph of `story`, format?: name (default Full Paragraph & Page Number)} — at the insertion point, in story text or a table cell; the text updates itself as the destination moves
 ```
 
 ### `xref.list`
@@ -6042,7 +6042,7 @@ How to read an entry:
 **Cross-References**
 
 ```text
-{} → [{story, pos, target, format, text}]
+{} → [{story, cell?: {table, row, col} when it is in a table cell (`pos` is then a byte of that cell's text), pos, target, format, text}]
 ```
 
 ### `xref.setFormat`
@@ -6050,5 +6050,5 @@ How to read an entry:
 **Set Cross-Reference Format**
 
 ```text
-{story, index, format}
+{story, cell?: {table, row, col} (a reference in that table cell), index: 0-based among the references of that text, format}
 ```

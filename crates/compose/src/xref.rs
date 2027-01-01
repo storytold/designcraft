@@ -16,8 +16,10 @@ pub struct XrefIndex {
     pages: HashMap<u64, (usize, String)>,
 }
 
+/// Does the story (or any embedded table cell, footnote or endnote) hold a cross-reference? They
+/// are composed with the story, so it needs the anchors' pages when they do.
 pub fn has_xrefs(st: &Story) -> bool {
-    !st.xrefs.is_empty()
+    crate::vars::story_any(st, 0, &|s| !s.xrefs.is_empty())
 }
 
 impl XrefIndex {
