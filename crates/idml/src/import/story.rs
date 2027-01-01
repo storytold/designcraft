@@ -78,14 +78,23 @@ impl<'r> Importer<'r> {
             anchor_list.push(Arc::new(designcraft_doc::TextAnchor { id: aid, name }));
         }
         let mut xref_list = Vec::new();
-        for (k, x) in xrefs.into_iter().enumerate() {
-            self.xref_srcs.insert(x.me, (id, k));
+        for x in xrefs {
+            // The place stands in for the destination until every story has been read: a cell's or
+            // a footnote's story has no id of its own to find the reference by.
+            self.xrefs_read += 1;
+            let place = self.xrefs_read;
+            self.xref_srcs.insert(x.me, place);
             let format = self.xref_format_names.get(&x.format).cloned().unwrap_or_else(|| "Full Paragraph & Page Number".into());
             // The text as saved: once the destinations are known, text the format generates
             // exactly is dropped to be generated again (`drop_generated_xref_text`), and text
             // typed over it is kept, as InDesign shows it until the cross-reference is updated.
             let saved = !x.text.is_empty();
-            xref_list.push(Arc::new(designcraft_doc::CrossRef { target: 0, format, text: saved.then_some(x.text), page: x.page.filter(|_| saved) }));
+            xref_list.push(Arc::new(designcraft_doc::CrossRef {
+                target: place,
+                format,
+                text: saved.then_some(x.text),
+                page: x.page.filter(|_| saved),
+            }));
         }
         let optical_margin = designcraft_doc::OpticalMargin {
             on: source.optical_margin_enabled(),
