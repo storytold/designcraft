@@ -57,29 +57,65 @@ pub enum PageRangeError {
     TooLong(usize),
 }
 
+/// Why a range names no pages, as the input or limit involved rather than a message, for callers
+/// that word the refusal themselves (translated). [`PageRangeError`] is the same refusal in
+/// DesignCraft's English words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageRangeFault {
+    /// The number or part that is 0, too large to read, or has nothing on either side of its `-`;
+    /// or the whole text when craft-pages gave no part.
+    Bad(String),
+    /// The reference that names no page or section.
+    NoPage(String),
+    /// An absolute page number outside the document.
+    OutOfRange(usize),
+    /// The range part whose start comes after its end.
+    Backwards(String),
+    /// Text over the length limit for the document, which the variant holds.
+    TooLong(usize),
+}
+
+impl From<PageRangeFault> for PageRangeError {
+    fn from(fault: PageRangeFault) -> Self {
+        match fault {
+            PageRangeFault::Bad(t) => Self::Bad(format!("bad page range `{t}`")),
+            PageRangeFault::NoPage(t) => Self::NoPage(format!("page `{t}` does not exist")),
+            PageRangeFault::OutOfRange(n) => Self::NoPage(format!("page {n} does not exist")),
+            PageRangeFault::Backwards(part) => Self::Backwards(format!("range `{part}` runs backwards")),
+            PageRangeFault::TooLong(limit) => Self::TooLong(limit),
+        }
+    }
+}
+
 /// The pages `text` names (0-based) in a document of `count` pages, in the order named, each once.
 /// Trimmed empty text or `all` (any case) is every page. `doc` gives the section names; without
 /// it, or with [`PageNumbering::Absolute`], pages are positions only.
 pub fn resolve_page_range(doc: Option<&Document>, text: &str, count: usize, numbering: PageNumbering) -> Result<Vec<usize>, PageRangeError> {
+    resolve_page_range_detailed(doc, text, count, numbering).map_err(PageRangeError::from)
+}
+
+/// [`resolve_page_range`] with a refusal that holds the input or limit, not a message.
+pub fn resolve_page_range_detailed(doc: Option<&Document>, text: &str, count: usize, numbering: PageNumbering) -> Result<Vec<usize>, PageRangeFault> {
     let names = Names::new(doc, count, numbering);
     let t = names.checked(text, count)?;
     if t.is_empty() || t.eq_ignore_ascii_case("all") {
         return Ok((0..count).collect());
     }
     if count == 0 {
-        return Err(PageRangeError::NoPage(format!("page `{t}` does not exist")));
+        return Err(PageRangeFault::NoPage(t.to_owned()));
     }
     // A lone `-` is every page by position, as callers have always read it; a section range
     // names a page on at least one side.
     if numbering == PageNumbering::Section
         && let Some(part) = t.split([',', ';']).map(str::trim).find(|p| *p == "-")
     {
-        return Err(PageRangeError::Bad(format!("bad page range `{part}`")));
+        return Err(PageRangeFault::Bad(part.to_owned()));
     }
     match names.resolver(count).select(Some(t), Subset::All, false) {
         // Only empty parts (`,,`): nothing named.
         Err(RangeError::NoPages) => Ok(Vec::new()),
-        r => r.map_err(|e| error(e, t)),
+        r => r.map_err(|e| fault(e, t)),
     }
 }
 
@@ -93,7 +129,7 @@ pub fn resolve_page_reference(
 ) -> Result<RangeInclusive<usize>, PageRangeError> {
     let names = Names::new(doc, count, numbering);
     let t = names.checked(text, count)?;
-    names.resolver(count).reference(t).map_err(|e| error(e, t))
+    names.resolver(count).reference(t).map_err(|e| PageRangeError::from(fault(e, t)))
 }
 
 /// The range text naming the 0-based `pages` of `doc` (any order, repeats allowed): sorted runs
@@ -188,10 +224,10 @@ impl Names {
     }
 
     /// `text` trimmed, unless it is over the length limit for a document of `count` pages.
-    fn checked<'t>(&self, text: &'t str, count: usize) -> Result<&'t str, PageRangeError> {
+    fn checked<'t>(&self, text: &'t str, count: usize) -> Result<&'t str, PageRangeFault> {
         let limit = self.max_chars(count);
         if text.chars().nth(limit).is_some() {
-            return Err(PageRangeError::TooLong(limit));
+            return Err(PageRangeFault::TooLong(limit));
         }
         Ok(text.trim())
     }
@@ -201,15 +237,15 @@ impl Names {
     }
 }
 
-/// craft-pages' refusal of range `text` in DesignCraft's words.
-fn error(e: RangeError, text: &str) -> PageRangeError {
+/// craft-pages' refusal of range `text`, as the input it names.
+fn fault(e: RangeError, text: &str) -> PageRangeFault {
     match e {
-        RangeError::NotAPage(t) => PageRangeError::NoPage(format!("page `{t}` does not exist")),
-        RangeError::OutOfRange(n, _) => PageRangeError::NoPage(format!("page {n} does not exist")),
-        RangeError::BadNumber(t) => PageRangeError::Bad(format!("bad page range `{t}`")),
-        RangeError::Backwards(part) => PageRangeError::Backwards(format!("range `{part}` runs backwards")),
-        RangeError::NoPages => PageRangeError::NoPage(format!("page `{text}` does not exist")),
-        _ => PageRangeError::Bad(format!("bad page range `{text}`")),
+        RangeError::NotAPage(t) => PageRangeFault::NoPage(t),
+        RangeError::OutOfRange(n, _) => PageRangeFault::OutOfRange(n),
+        RangeError::BadNumber(t) => PageRangeFault::Bad(t),
+        RangeError::Backwards(part) => PageRangeFault::Backwards(part),
+        RangeError::NoPages => PageRangeFault::NoPage(text.to_owned()),
+        _ => PageRangeFault::Bad(text.to_owned()),
     }
 }
 
@@ -273,6 +309,29 @@ mod tests {
         let text = format_page_range(&big, &every_other, PageNumbering::Absolute);
         assert!(text.chars().count() > long.chars().count(), "{} characters", text.chars().count());
         assert_eq!(resolve_page_range(Some(&big), &text, big.page_count(), PageNumbering::Absolute), Ok(every_other));
+    }
+
+    /// The public error keeps a finished message in each variant, as before; the detailed resolver
+    /// holds the input, and the two agree on every refusal.
+    #[test]
+    fn a_refusal_is_a_message_and_also_the_input_it_names() {
+        let d = sectioned();
+        let n = d.page_count();
+        let cases = [
+            ("0", "bad page range `0`"),
+            ("SecZ:1", "page `SecZ:1` does not exist"),
+            ("iv-ii", "range `iv-ii` runs backwards"),
+            ("-", "bad page range `-`"),
+        ];
+        for (text, message) in cases {
+            let e = resolve_page_range(Some(&d), text, n, PageNumbering::Section).unwrap_err();
+            assert_eq!(e.to_string(), message, "{text:?}");
+            let fault = resolve_page_range_detailed(Some(&d), text, n, PageNumbering::Section).unwrap_err();
+            assert_eq!(PageRangeError::from(fault), e, "{text:?}");
+        }
+        let out = resolve_page_range(None, "99", 3, PageNumbering::Absolute).unwrap_err();
+        assert_eq!(out, PageRangeError::NoPage("page 99 does not exist".into()));
+        assert_eq!(resolve_page_range_detailed(None, "99", 3, PageNumbering::Absolute), Err(PageRangeFault::OutOfRange(99)));
     }
 
     /// A page the page box names `ALL` is written so it reads back as that page alone, not as

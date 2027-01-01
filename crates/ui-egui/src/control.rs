@@ -712,6 +712,11 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d
                 }
                 "preferences" => crate::dialogs::preferences_dialog(app, fields),
+                // Bound to the document it opens in, as File › Export PDF (Interactive)… opens it.
+                crate::dialogs::INTERACTIVE_PDF_EXPORT => match crate::dialogs::interactive_pdf_export_dialog(app, fields) {
+                    Ok(d) => d,
+                    Err(e) => return err(e),
+                },
                 _ => crate::dialogs::Dialog::new(id, fields),
             };
             let v = serde_json::to_value(&d).unwrap_or_default();
