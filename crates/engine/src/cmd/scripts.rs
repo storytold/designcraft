@@ -16,6 +16,8 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
     // strands edits that can't be undone (#709).
     s.guard_save_all_histories();
     s.in_undo_step = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let before_disk_version = s.active().and_then(|d| d.disk_version.clone());
     let before = s.active().map(|d| {
         (
             d.uid,
@@ -45,8 +47,20 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             // state (a carried font scope or title), and syncing user dictionaries replaces it
             // without changing the saved file. The rollback restores the document from before
             // the script, so its saved snapshot comes back too. A save during the script changed
-            // the file on disk, which the rollback does not undo, so its snapshot stays.
-            if st.saved_mark == *saved_mark {
+            // the file on disk, which the rollback does not undo, so its snapshot stays. An own-file
+            // saveACopy also changes the disk baseline without a save; a revert then read that
+            // baseline, and the restored document stays dirty relative to it.
+            let disk_baseline_same = {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    st.disk_version == before_disk_version
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    true
+                }
+            };
+            if st.saved_mark == *saved_mark && disk_baseline_same {
                 st.saved_doc = Arc::clone(saved_doc);
             }
             st.page_removal_seq = *page_removal_seq;
@@ -200,6 +214,26 @@ mod tests {
         let st = s.doc().unwrap();
         assert_eq!(st.doc.spreads[0].items.len(), 0, "the script's edits are rolled back");
         assert!(st.is_dirty(), "the file kept the save the script made, so the restored document is dirty");
+    }
+
+    /// An own-file Save a Copy changes the file on disk. A later revert inside the script reads
+    /// that file, and a failed script restores the earlier document as dirty to that baseline.
+    #[test]
+    fn a_failed_script_after_an_own_file_copy_revert_leaves_the_restored_document_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.designcraft");
+        let save = json!({"path": path.to_string_lossy()}).to_string();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        let text = format!(
+            "frame.create {{\"rect\": [10, 10, 100, 100]}}\nfile.saveACopy {save}\nframe.create {{\"rect\": [20, 20, 60, 60]}}\nfile.revert {{}}\nnope.command"
+        );
+        let err = s.execute("script.run", &json!({"text": text})).unwrap_err();
+        assert!(err.to_string().contains("nope.command"), "{err}");
+        let st = s.doc().unwrap();
+        assert_eq!(st.doc.spreads[0].items.len(), 0, "the script's edits are rolled back");
+        assert!(st.is_dirty(), "the own-file copy changed the disk baseline, so the restored document is dirty");
     }
 
     #[test]
