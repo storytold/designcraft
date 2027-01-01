@@ -13,7 +13,7 @@ use craft_behavior::dock::{
     Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Location, MAX_DEPTH, MAX_PANELS, Node, PanelState, Permissions, SplitSize,
     Target, Workspace,
 };
-use craft_ui::contract::{Bind, BodyCx, PlainData, PressKeepsFocus, Tracked};
+use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
 use craft_ui::docking::{DockConfig, DockEvent, DockHeights, DockPanels, DockSizes, FloatSpace, FlyoutHeight, GroupAt, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use egui::{Rect, pos2, vec2};
@@ -1316,11 +1316,10 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // A floating window that holds the panel comes in front of the windows it overlaps: the dock's focus request raises
     // it, and moves key focus to its group.
     let focus = raised.clone().filter(|panel| workspace.layout().floating.iter().any(|window| window.contains(panel)));
-    let auto_collapse = app.ui.dock_auto_collapse;
+    // Auto-Collapse closes a flyout in the pass that finds the focus gone from it. The keyboard going back to the text
+    // that is edited is no such move, so that pass does without.
+    let auto_collapse = app.ui.dock_auto_collapse && !crate::canvas::comes_back(app, &ctx);
     let text_edited = app.session.wants_text();
-    // A flyout that Auto-Collapse closes as the focus leaves it stays open when the focus goes back to where it was as the
-    // flyout opened: to the canvas, unless the press on the icon took it from there.
-    let icon_keeps = auto_collapse && crate::canvas::press_keeps(app, &ctx);
     // The dock lays out in the interface language's direction (the dock at the end edge: the left in right-to-left
     // languages), with its words in that language.
     let rtl = crate::i18n::is_rtl(&app.ui.language);
@@ -1341,7 +1340,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             if let Some(panel) = focus {
                 area = area.focus(panel);
             }
-            craft_ui::runtime::env::with_values(ui, |values| _ = values.set(PressKeepsFocus::new(icon_keeps)), |ui| area.show(ui))
+            area.show(ui)
         },
     );
     // The dock's own change of the flyout (an icon click, Escape, Auto-Collapse) is written back; a panel body that
@@ -1496,19 +1495,15 @@ impl DockPanels<String> for PanelContent<'_> {
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         use craft_ui::contract::{Props as _, ShowContainer as _};
         let app = &mut *self.app;
-        // A drop-down in the panel takes its keys through the focus that its press gives it.
-        let takes = |values: &mut craft_ui::runtime::env::AppValues| _ = values.set(PressKeepsFocus::new(false));
-        craft_ui::runtime::env::with_values(ui, takes, |ui| {
-            if crate::dock::scrolls_itself(panel) {
-                crate::dock::panel_body(app, ui, panel);
-                return;
-            }
-            craft_ui::layout_components::Stack::new()
-                .id_salt(("shared-panel-body", panel.as_str()))
-                .fill_width()
-                .scroll(craft_ui::contract::Scroll::vertical())
-                .show(ui, |ui, _| crate::dock::panel_body(app, ui, panel));
-        });
+        if crate::dock::scrolls_itself(panel) {
+            crate::dock::panel_body(app, ui, panel);
+            return;
+        }
+        craft_ui::layout_components::Stack::new()
+            .id_salt(("shared-panel-body", panel.as_str()))
+            .fill_width()
+            .scroll(craft_ui::contract::Scroll::vertical())
+            .show(ui, |ui, _| crate::dock::panel_body(app, ui, panel));
     }
 
     /// The panels' own rows in their menu, ahead of the dock's: the Special Characters panel's List and Grid, and the

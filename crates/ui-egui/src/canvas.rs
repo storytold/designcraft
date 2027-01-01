@@ -54,7 +54,7 @@ use input::{context_menu, draw_cursor_badge, handle_input, pointer_elsewhere};
 #[cfg(test)]
 use input::{press_count, release_clicks};
 use page_decor::{dashed, draw_flattener_preview, draw_guides, shown_area};
-pub(crate) use panel_focus::{note_assistive_action, press_keeps};
+pub(crate) use panel_focus::{comes_back, note_assistive_action, press_keeps};
 use render::render_texture;
 pub use render::{DisplayKey, color_at};
 #[cfg(test)]
