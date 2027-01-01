@@ -128,7 +128,7 @@ impl Overset {
 /// The stories with a frame on a parent page, and those of the frames anchored in their text, with
 /// the parent pages (parent spread, page of it) they are on. Each page that shows a parent page
 /// composes them anew, with its own number and section marker.
-fn on_parents(d: &Document) -> HashMap<StoryId, BTreeSet<(usize, usize)>> {
+pub(super) fn on_parents(d: &Document) -> HashMap<StoryId, BTreeSet<(usize, usize)>> {
     let mut pending = Vec::new();
     for (pi, sp) in d.parents.iter().enumerate() {
         for top in &sp.items {

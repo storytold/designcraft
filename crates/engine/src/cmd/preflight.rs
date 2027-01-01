@@ -215,21 +215,38 @@ fn listed_chars(chars: &[char]) -> String {
     format!("{}{more}", listed.join(" "))
 }
 
-/// The document pages that draw `item`, an item on a parent page or in a group there: the pages
-/// based on its parent page that show parent items and don't override it. `None` for an item that
-/// is not on a parent page.
-fn parent_item_pages(d: &Document, item: ItemId) -> Option<Vec<usize>> {
-    let parent = parent_page_of(d, item)?;
-    let drawn = |page: &usize| {
-        d.page_loc(*page).is_some_and(|(si, pi)| {
-            d.shown_parent_items(SpreadRef::Doc(si), pi).iter().any(|shown| {
-                let mut found = false;
-                shown.item.walk(&mut |it| found |= it.id == item);
-                found
-            })
-        })
+/// Where `item`, an item on a parent page or in a group there, is drawn: for each document page that shows the object it is or
+/// is in, that page, which its text is composed for, the page the item's centre is on and every page it reaches (see
+/// [`pages_of`]). A group belongs to the page its own centre is on, so what is in it can be on the page beside, or, where
+/// there is none, off the sheet, which is not listed. A page that hides parent items or overrides the object doesn't show it.
+/// `None` for an item that is not on a parent page.
+fn parent_item_places(d: &Document, item: ItemId) -> Option<Vec<(usize, Option<usize>, Vec<usize>)>> {
+    let loc = d.find(item)?;
+    let SpreadRef::Parent(pi) = loc.spread else { return None };
+    let (it, parent) = (d.item(item)?, d.parent_xf(&loc));
+    let holds = |top: &Item| {
+        let mut found = false;
+        top.walk(&mut |it| found |= it.id == item);
+        found
     };
-    Some(pages_showing(d, parent).into_iter().filter(drawn).collect())
+    let top = d.parents.get(pi)?.items.iter().find(|top| holds(top))?.id;
+    // What is beyond the bleed and the slug is on no sheet.
+    let beside = std::array::from_fn(|side| d.settings.bleed[side].max(d.settings.slug[side]).max(0.0));
+    let place = |page: usize| {
+        let (si, pgi) = d.page_loc(page)?;
+        let dx = d.shown_parent_items(SpreadRef::Doc(si), pgi).into_iter().find(|shown| shown.item.id == top)?.dx;
+        let (sr, xf) = (SpreadRef::Doc(si), Affine::translate((dx, 0.0)) * parent);
+        let spread = d.spreads.get(si)?;
+        let (sheet, bounds) = (spread.outset_rect(beside).unwrap_or_else(|| spread.bounds()), xf.transform_rect_bbox(it.bounds()));
+        let on_sheet = bounds.x1 > sheet.x0 && bounds.x0 < sheet.x1 && bounds.y1 > sheet.y0 && bounds.y0 < sheet.y1;
+        on_sheet.then(|| (page, page_of(d, sr, it, xf), pages_of(d, sr, it, xf)))
+    };
+    Some((0..d.page_count()).filter_map(place).collect())
+}
+
+/// The document pages that show `item`, an item on a parent page or in a group there ([`parent_item_places`]).
+fn parent_item_pages(d: &Document, item: ItemId) -> Option<Vec<usize>> {
+    Some(parent_item_places(d, item)?.into_iter().map(|(page, ..)| page).collect())
 }
 
 /// Characters an export draws as the font's missing-glyph box, the ones preflight lists as
@@ -385,14 +402,6 @@ fn page_list(pages: &[usize]) -> String {
     }
 }
 
-/// The parent spread and the page of it a frame sits on, or `None` for a frame on a document page.
-fn parent_page_of(d: &Document, target: ItemId) -> Option<(usize, usize)> {
-    let loc = d.find(target)?;
-    let SpreadRef::Parent(pi) = loc.spread else { return None };
-    let bounds = d.parent_xf(&loc).transform_rect_bbox(d.item(target)?.bounds());
-    Some((pi, d.spread(loc.spread)?.page_at_x(bounds.center().x).unwrap_or(0)))
-}
-
 /// Document pages that draw parent page `pp` of parent spread `pi`, in document order.
 fn pages_showing(d: &Document, (pi, pp): (usize, usize)) -> Vec<usize> {
     (0..d.page_count())
@@ -417,24 +426,37 @@ pub(crate) fn drawn_text_frames(d: &Document, cache: &Cache) -> std::collections
 /// [`overset_warnings_in`] for the stories that `of` takes.
 pub(crate) fn overset_warnings_of(d: &Document, cache: &Cache, pages: Option<&[usize]>, of: impl Fn(&Story) -> bool) -> Vec<String> {
     let mut out = Vec::new();
+    let on_parents = overset::on_parents(d);
     for story in d.stories.values().filter(|story| of(story)) {
         let last = story.frames.last().copied();
+        // A sheet draws its spread's items without asking which page they are on, so a frame
+        // straddling two pages is drawn in part on both. Testing the centre page alone dropped
+        // the warning for a frame centred on a page the export leaves out while the part on an
+        // exported page went into the file (noted in review).
+        //
+        // The page named is one the export has: the centre page when that is exported, so an
+        // ordinary frame reads as before, otherwise the first exported page the frame reaches.
+        let named = |centre: Option<usize>, touched: &[usize]| match pages {
+            None => centre,
+            Some(sel) => centre.into_iter().chain(touched.iter().copied()).find(|p| sel.contains(p)),
+        };
         // A story on a parent page is composed once per page that shows it: its page number
         // markers and variables are that page's, so the same frame can fit on one page and
         // overset on another, and a parent page no exported page uses puts nothing in the file
         // to be missing. Composing it once with no page reported neither (noted in review). A page
-        // that overrides the frame draws a copy with a story of its own.
-        if let Some(showing) = last.and_then(|f| parent_item_pages(d, f)) {
-            let mut by_loss: BTreeMap<Overset, Vec<usize>> = BTreeMap::new();
-            for page in showing {
-                if pages.is_some_and(|sel| !sel.contains(&page)) {
-                    continue;
-                }
+        // that overrides the frame draws a copy with a story of its own. Text in a frame that is
+        // anchored in a parent page's text is where the frame around it is.
+        let host = last.filter(|_| on_parents.contains_key(&story.id)).and_then(|f| overset_location(d, cache, f)).map(|(host, ..)| host);
+        if let Some(places) = host.and_then(|host| parent_item_places(d, host)) {
+            let mut by_loss: BTreeMap<Overset, BTreeSet<usize>> = BTreeMap::new();
+            for (page, centre, touched) in places {
+                let Some(on) = named(centre, &touched) else { continue };
                 if let Some(lost) = Overset::of(d, story, &cache.get(d, story.id, Some(page))).filter(Overset::loses_text) {
-                    by_loss.entry(lost).or_default().push(page);
+                    by_loss.entry(lost).or_default().insert(on);
                 }
             }
-            out.extend(by_loss.into_iter().map(|(lost, ps)| lost.warning(Some(&page_list(&ps)), last)));
+            let list = |on: BTreeSet<usize>| page_list(&on.into_iter().collect::<Vec<_>>());
+            out.extend(by_loss.into_iter().map(|(lost, on)| lost.warning(Some(&list(on)), host)));
             continue;
         }
         let Some(lost) = Overset::of(d, story, &cache.get(d, story.id, None)).filter(Overset::loses_text) else { continue };
@@ -444,27 +466,12 @@ pub(crate) fn overset_warnings_of(d: &Document, cache: &Cache, pages: Option<&[u
             continue;
         }
         let location = last.and_then(|f| overset_location(d, cache, f));
-        let centre = location.as_ref().and_then(|(_, page, _)| *page);
-        let touched: &[usize] = location.as_ref().map(|(_, _, ps)| ps.as_slice()).unwrap_or_default();
-        // A sheet draws its spread's items without asking which page they are on, so a frame
-        // straddling two pages is drawn in part on both. Testing the centre page alone dropped
-        // the warning for a frame centred on a page the export leaves out while the part on an
-        // exported page went into the file (noted in review).
-        //
-        // The page named is one the export has: the centre page when that is exported, so an
-        // ordinary frame reads as before, otherwise the first exported page the frame reaches.
-        let page = match pages {
-            None => centre,
-            Some(sel) => {
-                let exported: Vec<usize> = touched.iter().copied().filter(|p| sel.contains(p)).collect();
-                match centre.filter(|p| sel.contains(p)).or_else(|| exported.first().copied()) {
-                    Some(p) => Some(p),
-                    // Nothing of this frame is on an exported page.
-                    None if centre.is_some() || !touched.is_empty() => continue,
-                    None => None,
-                }
-            }
-        };
+        let (centre, touched) = location.as_ref().map_or((None, [].as_slice()), |(_, page, ps)| (*page, ps.as_slice()));
+        let page = named(centre, touched);
+        // Nothing of this frame is on an exported page.
+        if page.is_none() && (centre.is_some() || !touched.is_empty()) {
+            continue;
+        }
         let item = location.as_ref().map(|(item, _, _)| *item).or(last);
         out.push(lost.warning(page.map(|p| format!("page {}", p + 1)).as_deref(), item));
     }

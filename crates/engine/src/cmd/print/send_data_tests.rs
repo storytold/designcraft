@@ -1028,3 +1028,59 @@ fn a_cut_value_is_said_only_where_it_prints() {
     assert!(others.len() == 1 && others[0].contains("pages 1, 3"), "{others:?}");
     assert_eq!(said(&printed(&mut s, json!({"pages": "2"})).1), Vec::<String>::new(), "the page with room");
 }
+
+/// Text that is cut on a parent page is reported on the pages it prints on, also in a group whose centre is on the facing page,
+/// and in a frame anchored in the text of another.
+#[test]
+fn cut_text_of_a_parent_page_is_reported_where_it_prints() {
+    let long = "A value that is much too long for the field it is in. ".repeat(3);
+    let parent = json!({"kind": "parent", "index": 0});
+    let said = |result: &Value| -> Vec<String> {
+        let warnings = result["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_owned());
+        warnings.filter(|w| w.contains("do not fit")).collect()
+    };
+    // Two frames as far from the spine on the left as on the right, apart and as a group; page 1 is a right page.
+    let on_left = |grouped: bool, field: bool, pages: Option<&str>| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 5, "facingPages": true})).unwrap();
+        let text = if field { "" } else { &long };
+        let left = json!({"rect": [20, 20, 40, 40], "spread": parent, "content": "text", "text": text});
+        let left = s.execute("frame.create", &left).unwrap()["id"].clone();
+        let right = s.execute("frame.create", &json!({"rect": [320, 20, 340, 40], "spread": parent})).unwrap()["id"].clone();
+        if field {
+            s.execute("form.set", &json!({"ids": [left], "kind": "textField", "value": long, "multiline": true})).unwrap();
+        }
+        if grouped {
+            s.execute("object.group", &json!({"ids": [left, right]})).unwrap();
+        }
+        let p = pages.map_or(json!({}), |pages| json!({"pages": pages}));
+        if field { said(&printed(&mut s, p).1) } else { said(&s.execute("file.exportPdf", &p).unwrap()) }
+    };
+    for field in [false, true] {
+        for (pages, on) in [(None, Some("pages 2, 4: ")), (Some("2"), Some("page 2: ")), (Some("1,4"), Some("page 4: ")), (Some("3"), None)] {
+            let apart = on_left(false, field, pages);
+            assert_eq!(apart.len(), usize::from(on.is_some()), "{pages:?}, field {field}: {apart:?}");
+            assert!(apart.iter().all(|w| w.starts_with(on.unwrap())), "{pages:?}, field {field}: {apart:?}");
+            assert_eq!(on_left(true, field, pages), apart, "in a group, {pages:?}, field {field}");
+        }
+    }
+    // Text that stands beside the page, in the slug, prints with it; farther out nothing prints.
+    for (x, on) in [(-30, 1), (-90, 0)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 1, "facingPages": false, "slug": 36})).unwrap();
+        s.execute("frame.create", &json!({"rect": [x, 20, x + 20, 40], "spread": parent, "content": "text", "text": long})).unwrap();
+        let cut = said(&s.execute("file.exportPdf", &json!({"slug": true})).unwrap());
+        assert_eq!(cut.len(), on, "{x}: {cut:?}");
+    }
+    // Page 2 has no parent page.
+    let mut s = session(2);
+    let host = s.execute("frame.create", &json!({"rect": [30, 10, 170, 70], "spread": parent, "content": "text", "text": "Name: "})).unwrap();
+    let inner = s.execute("frame.create", &json!({"rect": [10, 10, 16, 20]})).unwrap()["id"].clone();
+    s.execute("form.set", &json!({"ids": [inner], "kind": "textField", "value": long, "multiline": true})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 6})).unwrap();
+    s.execute("layout.pages.applyParent", &json!({"pages": [1], "parent": null})).unwrap();
+    for (pages, on) in [("1-2", Some("page 1: ")), ("1", Some("page 1: ")), ("2", None)] {
+        let cut = said(&printed(&mut s, json!({"pages": pages})).1);
+        assert!(cut.len() == usize::from(on.is_some()) && cut.iter().all(|w| w.starts_with(on.unwrap())), "pages {pages}: {cut:?}");
+    }
+}
