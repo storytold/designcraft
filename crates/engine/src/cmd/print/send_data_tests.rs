@@ -1130,6 +1130,20 @@ fn cut_text_is_reported_where_the_part_before_it_prints() {
     let got = exported(&mut s, "1");
     assert!(starts(&got, "page 1: "), "{got}");
 
+    // From the left page to the right one, apart: page 4 is a left page alone, and the text of page 2 goes on on page 3.
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 4, "facingPages": true})).unwrap();
+    let [first, last] = [[20, 20, 60, 40], [300, 20, 330, 40]].map(|rect| {
+        let text = if rect[0] == 20 { &long } else { "" };
+        s.execute("frame.create", &json!({"rect": rect, "spread": parent, "content": "text", "text": text})).unwrap()["id"].clone()
+    });
+    s.execute("text.thread", &json!({"from": first, "to": last})).unwrap();
+    for (pages, on) in [("4", "page 4: "), ("1-4", "pages 1, 3, 4: ")] {
+        let got = exported(&mut s, pages);
+        assert!(starts(&got, on), "{pages}: {got}");
+    }
+    assert_eq!(exported(&mut s, "2"), json!([]), "as on document pages");
+
     // A page much narrower than its parent page ends before the last column.
     let mut s = session(2);
     let [first, last] = [[10, 20, 40, 40], [140, 20, 170, 40]].map(|rect| {
@@ -1172,4 +1186,22 @@ fn cut_text_is_reported_where_the_part_before_it_prints() {
     let got = exported(&mut s, "1");
     assert!(starts(&got, "page 1: "), "{got}");
     assert_eq!(exported(&mut s, "3"), json!([]), "nothing of the cell is there");
+    // As a header row it repeats, with the same cut text, on the pages the table runs on to.
+    s.edit(|d, _| {
+        let story = d.story_mut(id).unwrap();
+        let cell = story.tables.values().next().unwrap().cells[0].clone();
+        let whole = 0..story.text.chars().next().unwrap().len_utf8();
+        story.delete(whole);
+        let mut table = designcraft_doc::Table::new(1, 5, 1, 1, 0, 100.0);
+        table.rows[0].height = 14.0;
+        table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        table.cells[0] = cell;
+        story.insert_table(0, table);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    for page in ["1", "3"] {
+        let got = exported(&mut s, page);
+        assert!(starts(&got, &format!("page {page}: ")), "{got}");
+    }
 }
