@@ -29,7 +29,7 @@ use context::{
     context_parse,
 };
 pub use context::{ContextMenu, ContextPlace, context_menu};
-pub(crate) use export::{export_epub, export_images, export_pdf, image_labels, print_booklet};
+pub(crate) use export::{export_epub, export_images, export_interactive_pdf, export_pdf, image_labels, print_booklet};
 pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;

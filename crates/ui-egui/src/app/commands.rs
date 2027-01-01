@@ -230,6 +230,12 @@ impl DesignApp {
                         self.status(e);
                     }
                 }
+                UiRequest::Dialog { id, params } if id == dialogs::INTERACTIVE_PDF_EXPORT => {
+                    match dialogs::interactive_pdf_export_dialog(self, params) {
+                        Ok(d) => dialogs::replace_dialog(self, d),
+                        Err(e) => self.status(e),
+                    }
+                }
                 UiRequest::Dialog { id, params } => dialogs::replace_dialog(self, dialogs::Dialog::new(&id, params)),
                 UiRequest::View { params } => canvas::apply_view_request(self, &params),
                 UiRequest::Pick { purpose, params } => {

@@ -623,19 +623,37 @@ pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String
     export_pdf_named(app, p, true)
 }
 
-/// As [`export_pdf`], but `remember_name` says whether the name this export reads and writes is
-/// the one the document's next *Export PDF…* proposes (#2712). The interactive PDF export keeps
-/// its own naming: it neither reads nor writes that memory.
-pub(super) fn export_pdf_named(app: &mut DesignApp, p: &Value, remember_name: bool) -> Result<Value, String> {
+/// File › Export PDF (Interactive)… once its options are chosen: export with `p` as given. Without
+/// a path the save dialog proposes the name Export PDF… does: `title`, else the name the document's
+/// last PDF export saved under (#2712), else the document's name. The interactive write itself
+/// leaves that remembered name alone.
+pub(crate) fn export_interactive_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    if p.get("path").and_then(Value::as_str).is_none() {
+        let name = proposed_pdf_name(app, p, true)?;
+        return ask_then_export(app, &name, p.clone(), |app, q| export_pdf_named(app, q, false));
+    }
+    export_pdf_named(app, p, false)
+}
+
+/// The file name a PDF export without a path proposes: a supplied title, as it does in the dialog;
+/// else, when `remembered`, the name the document's last export saved under, unchanged (#2712);
+/// else the document's own name.
+fn proposed_pdf_name(app: &DesignApp, p: &Value, remembered: bool) -> Result<String, String> {
     let st = app.session.active().ok_or("no document")?;
+    Ok(match p.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+        Some(title) => format!("{title}.pdf"),
+        None if remembered => app.pdf_export_name().map_or_else(|| format!("{}.pdf", st.doc.title), str::to_owned),
+        None => format!("{}.pdf", st.doc.title),
+    })
+}
+
+/// As [`export_pdf`], but `remember_name` says whether the name this export reads and writes is
+/// the one the document's next *Export PDF…* proposes (#2712). The interactive PDF export never
+/// writes that memory.
+pub(super) fn export_pdf_named(app: &mut DesignApp, p: &Value, remember_name: bool) -> Result<Value, String> {
+    app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
-        // A supplied title names the file, as it does in the dialog; else the name the document's
-        // last export saved under, unchanged (#2712); else the document's own name.
-        let name = match p.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-            Some(title) => format!("{title}.pdf"),
-            None if remember_name => app.pdf_export_name().map_or_else(|| format!("{}.pdf", st.doc.title), str::to_owned),
-            None => format!("{}.pdf", st.doc.title),
-        };
+        let name = proposed_pdf_name(app, p, remember_name)?;
         return ask_then_export(app, &name, p.clone(), move |app, q| export_pdf_named(app, q, remember_name));
     };
     let mut params = if p.is_object() { p.clone() } else { json!({}) };
