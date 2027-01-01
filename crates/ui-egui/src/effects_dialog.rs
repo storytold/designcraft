@@ -258,7 +258,7 @@ const EDITED: &str = "_edited";
 /// Records that the user edited `path` (`["fx", "dropShadow", "size"]`, `["opacity"]`) on the
 /// shown level. Only a draft with opened values keeps the record; one without them (Object Style
 /// Options' shape) is sent whole.
-fn mark_edited(d: &mut Dialog, path: &[&str]) {
+pub(crate) fn mark_edited(d: &mut Dialog, path: &[&str]) {
     if path.is_empty() || !d.fields.contains_key(OPENED) {
         return;
     }
