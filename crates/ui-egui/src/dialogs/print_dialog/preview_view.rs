@@ -99,7 +99,7 @@ impl Zoom {
     }
 }
 
-/// What of a zoomed sheet is seen.
+/// What of the sheet is seen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Seen {
     /// Screen pixels to a point of the paper.
@@ -117,7 +117,7 @@ pub(super) struct Used {
     pub(super) zoom: Option<Zoom>,
     /// Screen pixels to a point of the paper in the standard view of the whole sheet.
     pub(super) pixels: Option<f32>,
-    /// What the standard view shows while it is zoomed in.
+    /// What the standard view shows.
     pub(super) seen: Option<Seen>,
 }
 
@@ -249,7 +249,7 @@ fn picture(ui: &mut Ui, lang: &str, model: &PreviewModel, pictures: &[Shown], (v
     }
     let pixels = ui.ctx().pixels_per_point();
     used.pixels = Some(frame.placed(Zoom::default()).scale * pixels);
-    used.seen = (!zoom.is_whole()).then(|| Seen { pixels: place.scale * pixels, paper: place.on_paper(painter.clip_rect()) });
+    used.seen = Some(Seen { pixels: place.scale * pixels, paper: place.on_paper(painter.clip_rect()) });
     paint_sheet(&painter, &place, model, pictures, &tokens);
     if let Some(text) = &model.message {
         let on = place.rect(Rect::from_min_size(Pos2::ZERO, model.paper)).shrink(INSET);
@@ -500,6 +500,11 @@ impl OnSheet {
             down = -down;
         }
         OnSheet { origin, across, down }
+    }
+
+    /// How many times the page's `size` its width and its height are.
+    pub(super) fn enlarged(&self, size: Vec2) -> Vec2 {
+        vec2(self.across.length(), self.down.length()) / size
     }
 
     /// The part of the page, as shares of its sides, that is under `sheet`.

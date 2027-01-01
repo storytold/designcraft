@@ -47,6 +47,10 @@ const PICTURE_STEP: u32 = 64;
 const TILED_SIDE: u32 = 128;
 const MOST_TILED_SIDE: u32 = 1 << 16;
 
+/// The most pixels of the part of a page that is seen, in tiles: those of 32 tiles. Only a page much more enlarged along one side
+/// than along the other would take more, as it has the pixels of the one along both.
+const MOST_TILED_PIXELS: f32 = (1 << 23) as f32;
+
 /// The least time between two announcements, in seconds.
 const PAUSE: f64 = 0.5;
 
@@ -72,13 +76,13 @@ pub(super) struct Preview {
     ready: Vec<Shown>,
     view: View,
     zoom: Zoom,
-    /// The sheet shown last, by its number, and its paper.
-    sheet: Option<(usize, Vec2)>,
+    /// The sheet shown last: the document and the parameters it was made from, without its number, and its paper.
+    sheet: Option<(((u64, u64), Value), Vec2)>,
     /// What was done with it in this pass.
     used: Used,
     /// Screen pixels to a point of the paper, as the whole sheet was drawn last.
     pixels: Option<f32>,
-    /// What was seen of the sheet last, while it is zoomed in.
+    /// What was seen of the sheet last.
     seen: Option<Seen>,
     said: Said,
 }
@@ -140,13 +144,14 @@ impl Preview {
         if let Some(drawn) = &self.drawn {
             let of = Pages { doc: &drawn.doc, cache: &app.session.cache, version: drawn.version };
             for page in &model.pages {
-                let side = picture_side(page.at, self.pixels);
+                let side = picture_side(Enlarged::of(page, drawn, model), self.pixels);
                 let whole = self.pictures.get(of, drawn.page(page.position), side, model.gray);
                 self.ready.push(Shown { whole, tiles: Vec::new() });
             }
             for (page, shown) in model.pages.iter().zip(&mut self.ready) {
                 let Some(seen) = &self.seen else { break };
-                if let Some(side) = tiled_side(page.at, seen.pixels, picture_side(page.at, self.pixels)) {
+                let enlarged = Enlarged::of(page, drawn, model);
+                if let Some(side) = tiled_side(enlarged, page.at, seen, picture_side(enlarged, self.pixels)) {
                     let part = OnSheet::new(page.at, model).of_page(seen.paper);
                     shown.tiles = self.pictures.tiles(of, drawn.page(page.position), side, part, model.gray);
                 }
@@ -266,10 +271,16 @@ impl Preview {
             self.draw_from(app, &source);
             // A number past the last sheet is the last one.
             d.fields.insert(SHEET.into(), json!(model.number));
-            // Another paper under the same sheet comes from the settings or the document, not from the pager.
-            if self.sheet.replace((model.number, model.paper)).is_some_and(|(number, paper)| number == model.number && paper != model.paper) {
+            // The pager changes the paper too, as a sheet may be as large as its page or lie across, and keeps the zoom.
+            let mut job = (source.doc, source.params.clone());
+            job.1["previewSheet"] = Value::Null;
+            if let Some((before, paper)) = &self.sheet
+                && *before != job
+                && *paper != model.paper
+            {
                 self.zoom = Zoom::default();
             }
+            self.sheet = Some((job, model.paper));
         }
         self.shown = Some((source, model));
     }
@@ -288,21 +299,50 @@ impl Preview {
     }
 }
 
-/// How many pixels the longer side of the picture of a page at `at` takes when a point is drawn as `pixels`; the most when
-/// that isn't known.
-fn picture_side(at: Rect, pixels: Option<f32>) -> u32 {
+/// The size of a page, and how many times larger its width and its height are on the sheet.
+#[derive(Clone, Copy, Debug)]
+struct Enlarged {
+    size: Vec2,
+    by: Vec2,
+}
+
+impl Enlarged {
+    fn of(page: &PlacedPage, drawn: &Drawn, model: &PreviewModel) -> Self {
+        let size = drawn.doc.page(drawn.page(page.position)).map(|page| vec2(page.width as f32, page.height as f32));
+        let size = size.unwrap_or(page.at.size()).max(Vec2::splat(f32::EPSILON));
+        Enlarged { size, by: OnSheet::new(page.at, model).enlarged(size) }
+    }
+
+    /// How many pixels the longer side of the page's picture takes to be sharp when a point of the paper is drawn as `pixels`. A
+    /// picture has one resolution along both sides, so it is that of the side enlarged more.
+    fn sharp_side(self, pixels: f32) -> f32 {
+        self.size.max_elem() * self.by.max_elem() * pixels
+    }
+
+    /// How many it takes when `seen`, a part of the page on the sheet, takes [`MOST_TILED_PIXELS`].
+    fn most_side(self, seen: Vec2) -> f32 {
+        self.size.max_elem() * (MOST_TILED_PIXELS * self.by.x * self.by.y / (seen.x * seen.y).max(f32::EPSILON)).sqrt()
+    }
+}
+
+/// How many pixels the longer side of the picture of `page` takes when a point is drawn as `pixels`; the most when that isn't
+/// known.
+fn picture_side(page: Enlarged, pixels: Option<f32>) -> u32 {
     let Some(pixels) = pixels else { return PICTURE_SIDE };
     // The cast stops at the ends of the integer's range.
-    let side = (at.width().max(at.height()) * pixels).ceil() as u32;
+    let side = page.sharp_side(pixels).ceil() as u32;
     side.div_ceil(PICTURE_STEP).saturating_mul(PICTURE_STEP).clamp(PICTURE_STEP, PICTURE_SIDE)
 }
 
-/// How many pixels the longer side of a page at `at` takes to be sharp when a point is drawn as `pixels`; `None` when its
-/// picture of `has` pixels is enough.
-fn tiled_side(at: Rect, pixels: f32, has: u32) -> Option<u32> {
-    let side = at.width().max(at.height()) * pixels;
-    let steps = ((side / TILED_SIDE as f32).log2() * 2.0).ceil().max(0.0);
-    (side > has as f32).then(|| ((TILED_SIDE as f32 * (steps / 2.0).exp2()).ceil() as u32).min(MOST_TILED_SIDE))
+/// How many pixels the longer side of `page`, which lies at `at`, takes to be sharp where it is `seen`, as far as the limits
+/// allow; `None` when its picture of `has` pixels is enough or the sharpest there can be.
+fn tiled_side(page: Enlarged, at: Rect, seen: &Seen, has: u32) -> Option<u32> {
+    let steps = |side: f32| (side / TILED_SIDE as f32).log2() * 2.0;
+    let sharp = page.sharp_side(seen.pixels);
+    let most = page.most_side(seen.paper.size().min(at.size()));
+    let steps = steps(sharp).ceil().min(steps(most).floor()).max(0.0);
+    let side = ((TILED_SIDE as f32 * (steps / 2.0).exp2()).ceil() as u32).min(MOST_TILED_SIDE);
+    (sharp > has as f32 && side > has).then_some(side)
 }
 
 /// Whether a sheet fits its paper.

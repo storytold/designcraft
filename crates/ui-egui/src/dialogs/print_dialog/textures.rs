@@ -144,6 +144,12 @@ impl PageTextures {
         tiles
     }
 
+    /// Whether everything the last pass asked for is there.
+    #[cfg(test)]
+    pub(crate) fn at_rest(&self) -> bool {
+        self.wanted.is_empty() && !self.drawing
+    }
+
     /// The picture kept at `at`, which this pass shows.
     fn show(&mut self, at: usize) -> PagePicture {
         let kept = Kept { shown: self.pass, ..self.kept.remove(at) };

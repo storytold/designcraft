@@ -428,6 +428,39 @@ fn the_picture_zooms() {
     assert!(says(&h, "No preview:") && off(&h) == [true; 3]);
 }
 
+/// Another paper ends the zoom, also where the job then has fewer sheets than the number shown. The pager doesn't, although the
+/// next page may lie on paper of another size.
+#[test]
+fn a_zoom_ends_with_another_paper_and_not_with_another_sheet() {
+    const BUTTON: &[Role] = &[Role::Button];
+    let mut app = kit::app(1, false);
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    set(&mut h, "paperSize", json!("paper:a5"));
+    set(&mut h, "scaling", json!("exact"));
+    set(&mut h, "tile", json!("auto"));
+    kit::click(&mut h, BUTTON, "Next", 0);
+    kit::click(&mut h, BUTTON, "Zoom In", 0);
+    assert!(says(&h, "sheet 2 of") && zoom(&h).is_some(), "{:?}", picture(&h));
+    set(&mut h, "paperSize", json!("paper:a3"));
+    assert!(says(&h, "sheet 1 of 1") && zoom(&h).is_none(), "{:?}", picture(&h));
+
+    let mut app = kit::app(2, false);
+    app.run("layout.pageSize", json!({"pages": [2], "width": 700, "height": 300})).unwrap();
+    crate::dialogs::open_print(&mut app);
+    let mut h = kit::harness(app);
+    // No paper is known, so each sheet is as large as its page; on a known one, the second lies across.
+    for paper in ["", "paper:a4"] {
+        set(&mut h, SHEET, json!(1));
+        set(&mut h, "paperSize", json!(paper));
+        kit::click(&mut h, BUTTON, "Show Whole Sheet", 0);
+        kit::click(&mut h, BUTTON, "Zoom In", 0);
+        assert!(zoom(&h).is_some());
+        kit::click(&mut h, BUTTON, "Next", 0);
+        assert!(says(&h, "sheet 2 of 2") && zoom(&h).is_some(), "{paper:?}: {:?}", picture(&h));
+    }
+}
+
 /// Enter and Space, pressed again and again on any button under the picture or on Refresh, never print: at its limit the button
 /// keeps the focus and is announced as out of use.
 #[test]
@@ -542,4 +575,89 @@ fn the_part_of_a_turned_page() {
         let found = OnSheet::new(at, &model).of_page(seen);
         assert!(found.min.distance(part.min) < 1e-3 && found.max.distance(part.max) < 1e-3, "{quarters} {flipped:?}: {found}");
     }
+}
+
+/// The pictures are as sharp as the screen along both sides of a page, also where its width and its height print at different
+/// scales and where it lies across. A page that is stretched far takes no more than so many pixels.
+#[test]
+fn the_pictures_are_sharp_along_both_sides() {
+    const PIXELS: f32 = 2.0;
+    let mut app = kit::app(1, false);
+    app.run("layout.pageSize", json!({"pages": [1], "width": 150, "height": 900})).unwrap();
+    crate::dialogs::open_print(&mut app);
+    let mut d = app.ui.dialog.take().unwrap();
+    let ctx = egui::Context::default();
+    app.install_framework(&ctx);
+    crate::theme::install_fonts(&ctx, "en");
+    crate::theme::apply(&ctx, &crate::theme::default_tokens());
+    let mut failed = Vec::new();
+    for (width, height) in [(100, 100), (30, 30), (1000, 100), (100, 1000), (250, 50), (1000, 1)] {
+        for orientation in ["portrait", "landscape"] {
+            for zoomed in [false, true] {
+                for (key, value) in [
+                    ("paperSize", json!("paper:a4")),
+                    ("scaling", json!("exact")),
+                    ("constrain", json!(false)),
+                    ("scaleWidth", json!(width)),
+                    ("scaleHeight", json!(height)),
+                    ("orientation", json!(orientation)),
+                ] {
+                    d.set_field(key, value);
+                }
+                let mut preview = Preview::default();
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
+                    if zoomed && let Some((_, model)) = &preview.shown {
+                        let area = Rect::from_min_size(Pos2::ZERO, model.paper);
+                        let frame = view::Frame { area, room: Rect::from_min_size(Pos2::ZERO, Vec2::splat(192.0)) };
+                        preview.zoom = frame.zoomed(Zoom::default(), 3.0, frame.room.center());
+                    }
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 800.0))),
+                        max_texture_side: Some(8192),
+                        ..Default::default()
+                    };
+                    raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(PIXELS);
+                    let (pictures, seen) = (preview.ready.len(), preview.seen);
+                    ctx.run_ui(raw, |ui| {
+                        let ctx = ui.ctx().clone();
+                        preview.update_in(&mut app, &ctx, &mut d);
+                        preview.show(ui, "en", None);
+                        preview.take_from(&ctx, &mut d);
+                    })
+                    .textures_delta
+                    .clear();
+                    if pictures > 0 && seen == preview.seen && preview.pictures.at_rest() {
+                        break;
+                    }
+                    assert!(std::time::Instant::now() < end, "{width} × {height} {orientation}: the pictures are never drawn");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                let (_, model) = preview.shown.as_ref().unwrap();
+                let (page, shown) = (&model.pages[0], &preview.ready[0]);
+                let PagePicture::Ready(whole) = shown.whole else { panic!("{:?}", shown.whole) };
+                let size = |texture| ctx.tex_manager().read().meta(texture).map(|meta| meta.size).unwrap();
+                let unit = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                let mut parts: Vec<(Rect, [usize; 2])> = shown.tiles.iter().map(|tile| (tile.part, size(tile.texture))).collect();
+                let taken: usize = parts.iter().map(|(_, [w, h])| w * h).sum();
+                if parts.is_empty() {
+                    parts.push((unit, size(whole)));
+                }
+                // The page's width runs down on a sheet that lies across.
+                let on_sheet = if model.quarters % 2 == 1 { vec2(page.at.height(), page.at.width()) } else { page.at.size() };
+                let needed = if zoomed { preview.seen.map(|seen| seen.pixels) } else { preview.pixels }.unwrap();
+                let least = parts.iter().flat_map(|(part, [w, h])| [*w as f32 / part.width() / on_sheet.x, *h as f32 / part.height() / on_sheet.y]);
+                let sharp = least.fold(f32::INFINITY, f32::min) / needed;
+                let case = format!("{width} × {height} {orientation}, zoomed {zoomed}");
+                // Past the limit a picture may be less sharp.
+                let limited = height == 1;
+                if !limited && sharp < 0.97 {
+                    failed.push(format!("{case}: {sharp} of the pixels the screen has"));
+                }
+                assert!(taken <= 64 * 512 * 512, "{case}: {} tiles take {taken} pixels", shown.tiles.len());
+                assert!((width, height) != (30, 30) || zoomed || shown.tiles.is_empty(), "{case}: one picture is enough");
+            }
+        }
+    }
+    assert!(failed.is_empty(), "blurred:\n{}", failed.join("\n"));
 }

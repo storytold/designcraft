@@ -774,7 +774,7 @@ fn labelled_text(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, after: Opt
     named_text(ui, d, key, label, label, after);
 }
 
-/// [`labelled_text`] with a `name` for screen readers that says more than its caption.
+/// [`labelled_text`] with a `name` for screen readers that starts with its caption and says more.
 fn named_text(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, name: &str, after: Option<&str>) {
     Row::new().id_salt(("preferences_text_row", key.to_owned())).show(ui, |ui, _| {
         Field::new(label.to_owned()).id_salt(("preferences_text_field", key.to_owned())).show(ui, |ui, _| text_field(ui, d, key, name));
@@ -1167,8 +1167,8 @@ fn advanced_type(ui: &mut Ui, d: &mut Dialog, lang: &str) {
             Row::new().id_salt(("preferences_advanced", k)).show(ui, |ui, _| {
                 Text::new(tr(l)).show(ui);
                 for f in ["Size", "Position"] {
-                    // Each field is named by its row and its column: "Superscript: Size".
-                    let name = format!("{} {}", tr(l), tr(f));
+                    // Each field is named by its caption and then its row: "Size Superscript".
+                    let name = format!("{} {}", tr(f), tr(l).trim_end_matches([':', '：']).trim_end());
                     named_text(ui, d, &format!("adv.{k}{f}"), &tr(f), &name, Some("%"));
                 }
             });
@@ -1264,7 +1264,10 @@ fn units(ui: &mut Ui, d: &mut Dialog, lang: &str) {
 mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT as _, Queryable},
+    };
 
     type Window = Harness<'static, DesignApp>;
 
@@ -1451,6 +1454,18 @@ mod tests {
             event(&mut h, Event::PointerMoved(egui::pos2(x, heading.center().y)));
             steps(&mut h, 1);
             x -= 4.0;
+        }
+    }
+
+    /// Voice control finds a field by the caption it shows, so its name starts with it; the row it is in tells two fields of
+    /// one caption apart.
+    #[test]
+    fn the_advanced_type_fields_are_named_by_their_caption_first() {
+        let h = open(with_preferences("advancedType"));
+        let names: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.accesskit_node().label()).collect();
+        for caption in ["Size", "Position"] {
+            let named: Vec<&String> = names.iter().filter(|name| name.starts_with(caption)).collect();
+            assert!(matches!(named[..], [one, other] if one != other), "{caption}: {names:?}");
         }
     }
 
