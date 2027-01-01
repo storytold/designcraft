@@ -99,10 +99,10 @@ pub(super) fn to_bytes_with_preview(d: &Document, cache: &crate::Cache) -> Resul
 /// DesignCraft's own format with its first-page picture (Preferences › File Handling › Save
 /// documents as). An IDML save that would lose content IDML can't hold (editorial notes,
 /// endnotes, hyphenation exceptions, broken cell style links, the document's colour profiles, stored output
-/// settings, settings of inks without a swatch, removed words, Compose Using, embedded presets, the trap presets assigned to pages) is refused unless `allow_loss`: the
+/// settings, settings of inks without a swatch, removed words, Compose Using, embedded presets, the trap presets assigned to pages, explicit radial gradient proportions) is refused unless `allow_loss`: the
 /// save marks the document saved and drops its recovery copy, so the loss would be silent and for good. Also → the warnings an IDML export
 /// gives (images written as links past the embedded-image limit, Bounding Box crops of PDFs that
-/// can't be read, and hyphenation exceptions, embedded presets and trap preset assignments and broken cell style links that are not written).
+/// can't be read, and hyphenation exceptions, embedded presets and trap preset assignments and broken cell style links and explicit radial gradient proportions that are not written).
 pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss: bool) -> Result<(Vec<u8>, Vec<String>)> {
     match crate::SaveFormat::of_path(path) {
         crate::SaveFormat::Idml => {
@@ -117,6 +117,7 @@ pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss
                     (lost.removed_words, "removed word(s)"),
                     (lost.presets, "embedded preset(s)"),
                     (lost.trap_assignments, "page(s) with a trap preset assigned"),
+                    (lost.radial_gradient_aspects, "explicit radial gradient proportion(s)"),
                 ];
                 let mut kinds: Vec<String> = counted.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
                 if lost.color_profiles {

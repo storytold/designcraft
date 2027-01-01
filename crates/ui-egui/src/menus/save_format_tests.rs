@@ -220,6 +220,30 @@ fn an_idml_save_that_would_lose_notes_asks_first() {
     assert!(!copy.exists());
 }
 
+/// The loss guard must also present the radial-gradient warning before saving a pasted shape,
+/// not just let the engine reject the Save Anyway path.
+#[test]
+fn an_idml_save_that_would_lose_radial_proportions_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="100" cy="50" r="30">
+            <stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/>
+        </radialGradient></defs><rect width="200" height="100" fill="url(#r)"/>
+    </svg>"##;
+    app.run("edit.pasteSvg", json!({"svg": svg})).unwrap();
+    let path = dir.path().join("Radial.idml");
+    app.run("app.saveDialog", json!({"path": path.to_string_lossy()})).unwrap();
+    let dialog = app.ui.dialog.as_ref().expect("the IDML loss question");
+    assert_eq!(dialog.id, "idmlLoss");
+    assert_eq!(dialog.fields["radialGradientAspects"], 1);
+    assert!(!path.exists());
+    crate::dialogs::cancel(&mut app);
+    assert!(!path.exists());
+    assert!(app.session.active().unwrap().is_dirty());
+}
+
 /// In a browser, the download asks the same question; Save as DesignCraft… downloads DesignCraft's
 /// format.
 #[test]

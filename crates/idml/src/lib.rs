@@ -104,6 +104,9 @@ pub struct Unwritten {
     pub presets: usize,
     /// Pages assigned a trap preset, or `[No Trap Preset]`: not written, so every page uses `[Default]`.
     pub trap_assignments: usize,
+    /// Explicit proportions of radial gradient fills and strokes on items or object styles:
+    /// IDML writes no such independent proportion, so a reopened gradient uses the item's box.
+    pub radial_gradient_aspects: usize,
 }
 
 impl Unwritten {
@@ -117,6 +120,7 @@ impl Unwritten {
 /// stories (not in table cells or footnotes), so the stories are all there is to count; the
 /// tables include those nested in cells and footnotes. Hyphenation exceptions, colour profiles,
 /// stored output settings, ink settings, removed words, Compose Using, presets and their assignment to pages belong to the document.
+/// Explicit radial gradient proportions can belong to any placed item or object style.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     let document_default = || {
         d.placed_items()
@@ -136,6 +140,7 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
         compose_using: !d.settings.compose_using.is_both(),
         presets: d.presets.0.values().map(Vec::len).sum(),
         trap_assignments: unwritten_trap_assignments(d),
+        radial_gradient_aspects: unwritten_radial_gradient_aspects(d),
         ..Unwritten::default()
     };
     d.stories.values().fold(all, |u, st| Unwritten {
@@ -144,6 +149,40 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
         broken_cell_links: u.broken_cell_links.saturating_add(broken_cell_links(&d.styles, st)),
         ..u
     })
+}
+
+/// Count the explicit, usable ellipse proportions of radial gradients, including those kept in
+/// object styles (even if no item currently uses the style). Ordinary box-relative gradients and
+/// stale proportions on a non-radial swatch do not lose an active radial setting.
+fn unwritten_radial_gradient_aspects(d: &designcraft_doc::Document) -> usize {
+    let radial = d
+        .swatches
+        .iter()
+        .filter_map(|swatch| match &swatch.value {
+            designcraft_color::SwatchValue::Gradient { gradient } if gradient.kind == designcraft_color::GradientKind::Radial => {
+                Some(swatch.name.as_str())
+            }
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    if radial.is_empty() {
+        return 0;
+    }
+    let lost = |swatch: &str, aspect: Option<f64>| aspect.is_some_and(designcraft_doc::Fill::is_usable_radial_aspect) && radial.contains(swatch);
+    let items = d
+        .placed_items()
+        .iter()
+        .map(|it| usize::from(lost(&it.fill.swatch, it.fill.radial_aspect)) + usize::from(lost(&it.stroke.swatch, it.stroke.radial_aspect)))
+        .sum::<usize>();
+    items
+        + d.styles
+            .object
+            .iter()
+            .map(|style| {
+                usize::from(style.fill.as_ref().is_some_and(|f| lost(&f.swatch, f.radial_aspect)))
+                    + usize::from(style.stroke.as_ref().is_some_and(|s| lost(&s.swatch, s.radial_aspect)))
+            })
+            .sum::<usize>()
 }
 
 /// How many trap preset assignments the IDML writer leaves out: one for each document page that has

@@ -159,7 +159,7 @@ pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Resul
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
 /// endnotes, hyphenation exceptions, broken cell style links, stored output settings, removed words,
-/// embedded presets, Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// embedded presets, explicit radial gradient proportions, Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -183,6 +183,7 @@ pub(super) fn guard_idml_loss(
             "removedWords",
             "presets",
             "trapAssignments",
+            "radialGradientAspects",
         ]
         .into_iter()
         .any(|k| count(k) > 0)

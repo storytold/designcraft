@@ -125,12 +125,12 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     document_with(&mut s, "Has a note");
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "presets": 0, "trapAssignments": 0, "composeUsing": false})
+        json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "presets": 0, "trapAssignments": 0, "radialGradientAspects": 0, "composeUsing": false})
     );
     s.execute("note.new", &json!({"text": "Check this"})).unwrap();
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "presets": 0, "trapAssignments": 0, "composeUsing": false})
+        json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "presets": 0, "trapAssignments": 0, "radialGradientAspects": 0, "composeUsing": false})
     );
 
     let path = dir.join("Notes.idml");
@@ -151,7 +151,7 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     s.execute("endnote.insert", &json!({"text": "An endnote."})).unwrap();
     assert_eq!(
         s.execute("file.idmlLosses", &json!({})).unwrap(),
-        json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "presets": 0, "trapAssignments": 0, "composeUsing": false})
+        json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "presets": 0, "trapAssignments": 0, "radialGradientAspects": 0, "composeUsing": false})
     );
     assert!(s.execute("file.save", &json!({})).is_err());
     assert!(s.doc().unwrap().is_dirty());
@@ -171,6 +171,66 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     assert!(e.to_string().contains("output settings") && !e.to_string().contains("editorial"), "names only the losses it has: {e}");
     assert!(!settings.exists(), "nothing written");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pasted gradient keeps its proportions independently of its object's box. IDML cannot
+/// preserve the explicit proportion, so export warns and saving requires consent (#5037).
+#[test]
+fn explicit_radial_gradient_proportions_are_reported_as_an_idml_loss() {
+    let dir = temp_dir("radial-proportions");
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <defs>
+            <radialGradient id="r" gradientUnits="userSpaceOnUse" cx="100" cy="50" r="40">
+                <stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/>
+            </radialGradient>
+        </defs>
+        <rect x="5" y="5" width="190" height="90" fill="url(#r)" stroke="url(#r)" stroke-width="2"/>
+    </svg>"##;
+    let warned = |v: &serde_json::Value| v["warnings"].to_string().contains("radial gradient");
+    let clean = s.execute("file.exportIdml", &json!({})).unwrap();
+    assert!(!warned(&clean));
+    let pasted = s.execute("edit.pasteSvg", &json!({"svg": svg})).unwrap();
+    let id = designcraft_doc::ItemId(pasted["ids"][0].as_u64().unwrap());
+    let it = s.doc().unwrap().doc.item(id).unwrap();
+    assert_eq!(it.fill.radial_aspect, Some(1.0));
+    assert_eq!(it.stroke.radial_aspect, Some(1.0));
+    // The current IDML round trip actually loses both separately stored proportions.
+    let exported = s.execute("file.exportIdml", &json!({})).unwrap();
+    let bytes = super::bytes::base64_decode(exported["base64"].as_str().unwrap());
+    let back = designcraft_idml::import_idml(&bytes).unwrap();
+    let back = back.placed_items().into_iter().find(|it| it.fill.gradient_vector.is_some()).unwrap();
+    assert!(back.fill.radial_aspect.is_none() && back.stroke.radial_aspect.is_none());
+    assert!(warned(&exported), "must report the loss, {}", exported["warnings"]);
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap()["radialGradientAspects"], 2);
+    for (cmd, name) in [("file.saveAs", "Art.idml"), ("file.saveACopy", "Copy.idml")] {
+        let path = dir.join(name);
+        let e = s.execute(cmd, &json!({"path": path.to_string_lossy()})).unwrap_err().to_string();
+        assert!(e.starts_with(super::bytes::LOSSY_IDML_SAVE) && e.contains("radial gradient"), "{cmd}: {e}");
+        assert!(!path.exists(), "{cmd}: nothing written");
+    }
+    assert!(s.doc().unwrap().is_dirty() && s.doc().unwrap().path.is_none());
+    let path = dir.join("Allowed.idml");
+    let copy = s.execute("file.saveACopy", &json!({"path": path.to_string_lossy(), "allowLoss": true})).unwrap();
+    assert!(warned(&copy) && path.exists());
+    let it = s.doc().unwrap().doc.item(id).unwrap();
+    assert_eq!((it.fill.radial_aspect, it.stroke.radial_aspect), (Some(1.0), Some(1.0)));
+    // A style captured from the selection keeps its own copies of those proportions, even after
+    // the item itself is changed to ordinary box-relative gradients.
+    s.execute("style.object.create", &json!({"name": "Pasted art", "fromSelection": true})).unwrap();
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap()["radialGradientAspects"], 4);
+    for target in ["fill", "stroke"] {
+        s.execute("object.gradient", &json!({"ids": [id.0], "target": target, "from": [50, 50], "to": [100, 50]})).unwrap();
+    }
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap()["radialGradientAspects"], 2, "only the style retains explicit proportions");
+    s.execute("style.object.delete", &json!({"name": "Pasted art"})).unwrap();
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap()["radialGradientAspects"], 0);
+    assert!(!warned(&s.execute("file.exportIdml", &json!({})).unwrap()));
+    let ordinary = dir.join("Ordinary.idml");
+    s.execute("file.saveACopy", &json!({"path": ordinary.to_string_lossy()})).unwrap();
+    assert!(ordinary.exists(), "ordinary gradients need no loss confirmation");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// IDML export writes no user hyphenation exceptions, so a document holding only those would
