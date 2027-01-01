@@ -67,9 +67,8 @@ fn four(v: &Value) -> Option<[f64; 4]> {
     list.try_into().ok()
 }
 
-/// Prepares the new draft `d` of a job on `doc` (`None`: on several documents). Remembered measures are shown in the
-/// draft's unit; a bare number among them is in points.
-pub(crate) fn open(d: &mut Dialog, doc: Option<&Document>) {
+/// Notes in the draft `d` the document its job is on (`None`: several documents), whose bleed and slug the rows show.
+pub(crate) fn bind(d: &mut Dialog, doc: Option<&Document>) {
     match doc {
         Some(doc) => {
             let st = &doc.settings;
@@ -79,6 +78,12 @@ pub(crate) fn open(d: &mut Dialog, doc: Option<&Document>) {
             d.fields.remove(DOCUMENT);
         }
     }
+}
+
+/// Prepares the new draft `d` of a job on `doc`, as [`bind`] takes it. Remembered measures are shown in the draft's unit; a
+/// bare number among them is in points.
+pub(crate) fn open(d: &mut Dialog, doc: Option<&Document>) {
+    bind(d, doc);
     let sides = ["bleed", "slug"].into_iter().flat_map(|group| SIDES.map(|side| format!("{group}{side}")));
     for key in sides.chain(["marksOffset".to_owned()]) {
         match d.pt(&key).filter(|points| points.is_finite()) {

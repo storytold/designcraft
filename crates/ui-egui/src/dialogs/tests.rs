@@ -4367,3 +4367,66 @@ fn insert_rows_and_sort_dialogs_are_refused_after_their_document_is_edited() {
     assert!(confirm(&mut app).is_err());
     assert!(app.ui.dialog.is_none() && app.ui.status.contains("changed"), "the closed dialog's reason is on the status line: {}", app.ui.status);
 }
+
+/// A dialog opened over the control channel reads its lengths as the one the menu opens: text without a unit is in the
+/// document's, a number is points.
+#[test]
+fn lengths_over_the_channel_are_read_as_in_the_menus_dialog() {
+    let dialogs: [(&str, fn(&mut DesignApp), &[&str]); 6] = [
+        ("pdfExport", open_pdf_export, &["marksOffset", "bleedTop", "slugTop"]),
+        ("createGuides", open_create_guides, &["rowGutter", "columnGutter"]),
+        ("marginsAndColumns", open_margins_and_columns, &["marginTop", "gutter"]),
+        ("documentSetup", open_document_setup, &["width", "marginTop", "bleedTop", "slugTop"]),
+        ("adjustLayout", open_adjust_layout, &["width", "marginTop", "bleedTop"]),
+        (crate::object_style_dialog::ID, crate::object_style_dialog::open_new, &["gutter"]),
+    ];
+    let mut wrong = Vec::new();
+    for unit in ["inches", "points", "millimeters"] {
+        for (id, open, keys) in dialogs {
+            for value in [json!("2"), json!("6 pt"), json!("0.25 in"), json!(6)] {
+                let mut app = table_layout_kit::app(2, true);
+                app.run("document.preferences", json!({"horizontalUnits": unit})).unwrap();
+                let given: Value = keys.iter().map(|key| ((*key).to_owned(), value.clone())).collect::<Map<_, _>>().into();
+                open(&mut app);
+                let mut menu = app.ui.dialog.take().unwrap_or_else(|| panic!("the menu opens {id}"));
+                menu.fields.extend(given.as_object().cloned().unwrap());
+                assert_eq!(ctl(&mut app, "ui.dialog.open", json!({"id": id, "fields": given}))["ok"], true, "{id}");
+                let channel = app.ui.dialog.take().unwrap();
+                for key in keys {
+                    if menu.m(key).is_none() || channel.m(key) != menu.m(key) {
+                        wrong.push(format!("{id} {key} {value} in {unit}: {:?}, the menu's {:?}", channel.m(key), menu.m(key)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Export PDF and the book's export, opened over the control channel, ask for the marks, bleed and slug the menu's would: a
+/// side that isn't given is the document's.
+#[test]
+fn an_export_over_the_channel_has_the_marks_bleed_and_slug_of_the_menus() {
+    for book in [false, true] {
+        let mut app = table_layout_kit::app(2, true);
+        app.run("document.preferences", json!({"horizontalUnits": "inches"})).unwrap();
+        app.run("layout.documentSetup", json!({"bleed": [9, 9, 9, 9], "slug": [18, 27, 36, 45]})).unwrap();
+        let given =
+            json!({"book": book, "marksCrop": true, "marksOffset": "0.5", "bleed": false, "bleedTop": "0.25", "slug": true, "slugBottom": "1"});
+        if book {
+            open_book_pdf_export(&mut app)
+        } else {
+            open_pdf_export(&mut app)
+        }
+        let mut menu = app.ui.dialog.take().unwrap();
+        menu.fields.extend(given.as_object().cloned().unwrap());
+        assert_eq!(ctl(&mut app, "ui.dialog.open", json!({"id": "pdfExport", "fields": given}))["ok"], true);
+        let channel = app.ui.dialog.take().unwrap();
+        let asked = |d: &Dialog| {
+            let params = pdf_export_params(d);
+            ["marks", "bleed", "slug"].map(|key| params[key].clone())
+        };
+        assert_eq!(asked(&channel), asked(&menu), "book: {book}");
+        assert!(asked(&channel)[1][0].as_f64().is_some_and(|top| (top - 18.0).abs() < 1e-6), "a quarter of an inch: {:?}", asked(&channel));
+    }
+}

@@ -6,7 +6,7 @@
 //! [`PRINT_SECTIONS`] and one file here; a new one needs both and nothing else.
 
 use craft_ui::patterns::form_dialogs::{Param, ParamKind};
-use designcraft_engine::cmd::{DEFAULT_PRINT_BITMAP_RESOLUTION, DEFAULT_PRINT_PLATE_RESOLUTION};
+use designcraft_engine::cmd::{DEFAULT_PRINT_BITMAP_RESOLUTION, DEFAULT_PRINT_PLATE_RESOLUTION, check_print_types};
 use serde_json::{Map, Value, json};
 
 use super::print_controls::PaperDraft;
@@ -432,9 +432,13 @@ pub(crate) fn print_seed(d: &mut Dialog, params: &Value) {
 }
 
 /// The parameters of the job the draft stands for in the active document, whose page names a typed
-/// range may use.
+/// range may use. A carried setting of the wrong type counts as left out, as it does where the document's settings are used: the
+/// command refuses it from the job itself.
 fn job_params(app: &DesignApp, d: &Dialog) -> Value {
     let mut params = print_params(d);
+    if let (Some(Value::Object(carried)), Some(params)) = (d.fields.get(CARRIED), params.as_object_mut()) {
+        params.retain(|key, value| !carried.contains_key(key) || check_print_types(&json!({ key: value })).is_ok());
+    }
     params["pageNumbering"] = page_numbering_param(app);
     general::settle_params(app, d, &mut params);
     params

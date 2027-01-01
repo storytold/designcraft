@@ -10,9 +10,9 @@ use designcraft_geom::{Rect, format_measure};
 use designcraft_pdf::{BlankCheck, PdfError, PdfOptions, page_sheets};
 use serde_json::{Value, json};
 
-use super::bool_opt;
 use super::color::ColorMode;
 use super::order::{JobPages, PageOrder};
+use super::{bool_opt, given};
 use crate::cmd::{bad, export, export_batch, str_param};
 use crate::{Result, Session};
 
@@ -34,9 +34,13 @@ const ALL_BLANK_OR_HIDDEN: &str = "no pages to print: every page in the range is
 /// Said when one job holds pages of several sizes.
 pub(super) const SIZES_DIFFER: &str = "The pages differ in size; the printer's scaling is applied to each";
 
-/// The parameters a print of the active document runs with for `given`: stored settings and page names resolved. A range that
-/// names no page is refused here; what else is wrong with one is left to the command that reads it.
+/// The parameters a print of the active document runs with for `given`: stored settings and page names resolved. A given
+/// parameter of the wrong type and a range that names no page are refused here; what else is wrong with one is left to the
+/// command that reads it.
 pub(super) fn params(s: &Session, given: &Value) -> Result<Value> {
+    given::check_print_types(given)?;
+    // The layout makes no PDF, which is what reads it otherwise.
+    crate::flattener::resolve(s, PRINT, given.get("flatten"))?;
     if str_param(given, "pages").is_some_and(|text| text.contains(';')) {
         return Err(bad(PRINT, SEPARATOR));
     }

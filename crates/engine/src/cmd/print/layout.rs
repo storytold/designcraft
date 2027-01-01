@@ -456,7 +456,7 @@ fn output_mode(colors: &ColorPlan) -> &'static str {
 /// `None` when nothing says. Without `paperSize` this asks the printer, and may wait for it.
 pub(super) fn paper(id: &str, p: &Value) -> Result<Option<PrintPaper>> {
     let positive = |size: &[f64; 2]| size.iter().all(|n| *n > 0.0);
-    let size = numbers(id, p, "paperSize", positive, "`paperSize` must be [width, height] in points")?;
+    let size = numbers(id, p, "paperSize", positive, PAPER_SIZE)?;
     let margins = given_margins(id, p)?;
     let paper = match size {
         Some([width, height]) => Some(PrintPaper { width, height, label: None, margins }),
@@ -474,7 +474,17 @@ pub(super) fn paper(id: &str, p: &Value) -> Result<Option<PrintPaper>> {
 /// `imageable`, the unprintable edges the caller knows of.
 pub(super) fn given_margins(id: &str, p: &Value) -> Result<Option<Margins>> {
     let edges = |edges: &Margins| edges.iter().all(|n| *n >= 0.0);
-    numbers(id, p, "imageable", edges, "`imageable` must be the unprintable margins [left, top, right, bottom] in points")
+    numbers(id, p, "imageable", edges, IMAGEABLE)
+}
+
+const PAPER_SIZE: &str = "`paperSize` must be [width, height] in points";
+const IMAGEABLE: &str = "`imageable` must be the unprintable margins [left, top, right, bottom] in points";
+
+/// Refuses a `paperSize` or `imageable` that isn't such a list, also where the job's own paper leaves them without an effect.
+pub(super) fn check_paper_types(id: &str, p: &Value) -> Result<()> {
+    numbers::<2>(id, p, "paperSize", |_| true, PAPER_SIZE)?;
+    numbers::<4>(id, p, "imageable", |_| true, IMAGEABLE)?;
+    Ok(())
 }
 
 /// `N` finite numbers in the parameter `key` that are `valid`, `None` without the key; anything else is refused with

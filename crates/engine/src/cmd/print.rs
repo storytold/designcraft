@@ -4,6 +4,7 @@ use super::{CommandSpec, cmd, has_doc};
 
 pub(crate) mod bitmap;
 pub(crate) mod color;
+pub(crate) mod given;
 pub(crate) mod graphics;
 #[cfg(not(target_arch = "wasm32"))]
 mod grayscale;

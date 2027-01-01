@@ -588,6 +588,40 @@ fn ink_settings_apply_to_plates_only() {
     assert!(super::refusal(&d).is_none());
 }
 
+/// A number that can't be used turns Print off while the ink list shows it, and only then.
+#[test]
+fn only_numbers_in_the_ink_list_hold_print_back() {
+    let (gone, cyan) = (json!({"ink": "Gone", "frequency": "5"}), json!({"ink": "Cyan", "frequency": "80"}));
+    for (inks, on) in [
+        (json!([gone]), true),
+        (json!([{"ink": "Gone", "angle": "steep"}]), true),
+        (json!([gone, cyan]), true),
+        (json!([{"ink": "Cyan", "frequency": "5"}]), false),
+        (json!([{"ink": "cyan", "angle": "steep"}]), false),
+        (json!([gone, {"ink": "Black", "frequency": "5"}]), false),
+    ] {
+        let mut app = kit::app(1, false);
+        let d = super::draft(&mut app, json!({"colorMode": "separations", "section": "output", "inks": inks}));
+        app.ui.dialog = Some(d);
+        let h = kit::harness(app);
+        assert_eq!(h.get_by_role_and_label(Role::Button, "Print").accesskit_node().is_disabled(), !on, "{inks}");
+    }
+}
+
+/// A stored setting of the wrong type that the dialog has no control for doesn't stop the job, and stays as stored.
+#[test]
+fn a_stored_setting_of_the_wrong_type_does_not_stop_the_job() {
+    let mut app = kit::app(1, false);
+    store_unchecked(&mut app, &json!({"tagged": "yes", "spreads": "yes", "standard": 5}));
+    crate::dialogs::open_print(&mut app);
+    let params = super::job_params(&app, app.ui.dialog.as_ref().unwrap());
+    app.session.execute("file.printSummary", &params).unwrap();
+    set(&mut app, "copies", json!(5));
+    save(&mut app).unwrap();
+    let kept = stored(&mut app);
+    assert_eq!((&kept["copies"], &kept["tagged"]), (&json!(5), &json!("yes")));
+}
+
 /// Tabs until the ink list's first row has the focus.
 fn tab_to_the_inks(h: &mut egui_kittest::Harness<'_, DesignApp>) {
     for _ in 0..60 {

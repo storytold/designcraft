@@ -145,6 +145,11 @@ fn entry_for<'a>(entries: &'a mut Vec<Entry>, ink: &Ink, list: &[Ink]) -> &'a mu
     &mut entries[at]
 }
 
+/// What `entries` set for `ink` of `list`, as its row shows it.
+fn shown_for<'a>(entries: &'a [Entry], ink: &Ink, list: &[Ink]) -> Option<&'a Entry> {
+    entries.iter().find(|entry| entry.is_for(ink, list))
+}
+
 /// The inks with a plate of their own.
 fn list(d: &Dialog) -> Vec<Ink> {
     let inks: Vec<Ink> = d.fields.get(LIST).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
@@ -395,7 +400,9 @@ fn inks_row(lang: &str, d: &Dialog) -> Param {
         };
         let before = own.clone();
         let (response, entered) = ink_table(&lang, ui, fields, &list, &mut own, proof);
-        let unparsed = !proof && own.iter().any(|entry| !frequency_fits(&entry.frequency) || !angle_fits(&entry.angle));
+        // Only a number that a row shows: nothing would say why another one turns Print off.
+        let mut rows = list.iter().filter_map(|ink| shown_for(&own, ink, &list));
+        let unparsed = !proof && rows.any(|entry| !frequency_fits(&entry.frequency) || !angle_fits(&entry.angle));
         context.unparsed(unparsed);
         if entered && !unparsed {
             context.request_action(PRINT_NOW);
@@ -446,8 +453,7 @@ fn ink_table(lang: &str, ui: &mut egui::Ui, fields: &mut DialogFields, list: &[I
         ColumnSpec::new(ANGLE, text("Angle (°)"), ColumnWidth::Content),
     ];
     // Each ink with what the job sets for it.
-    let shown: Vec<(&Ink, Entry)> =
-        list.iter().map(|ink| (ink, own.iter().find(|entry| entry.is_for(ink, list)).cloned().unwrap_or_default())).collect();
+    let shown: Vec<(&Ink, Entry)> = list.iter().map(|ink| (ink, shown_for(own, ink, list).cloned().unwrap_or_default())).collect();
     let rows = Rows(shown.iter().map(|(ink, entry)| (ink.name.clone(), entry.print.unwrap_or(ink.print))).collect());
     let selected = fields.int(SELECTED).and_then(|at| usize::try_from(at).ok()).unwrap_or(0).min(list.len().saturating_sub(1));
     let (print_name, frequency_name, angle_name) = (text("Print plate: {row}"), text("Frequency: {ink}"), text("Angle: {ink}"));

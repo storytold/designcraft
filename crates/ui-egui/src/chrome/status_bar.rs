@@ -44,6 +44,7 @@ mod framework {
     use craft_ui_widgets::text::{NumberField, NumberPick, TextField};
     use designcraft_doc::presets::same_name;
     use designcraft_engine::cmd::preflight::{resolved, working_name};
+    use designcraft_engine::presets::Source;
 
     /// Zoom percentage bounds, matching `canvas::view`'s `0.05..=40.0` clamp.
     const ZOOM_MIN_PERCENT: f64 = 5.0;
@@ -239,7 +240,7 @@ mod framework {
         let profile = resolved(&app.session);
         let profile_caption = if profile.unreadable.is_some() {
             tr("{name} (the document's own can't be read) ▾").replace("{name}", &profile.name)
-        } else if same_name(&profile.name, &working_name(&app.session)) {
+        } else if profile.source != Source::Document && same_name(&profile.name, &working_name(&app.session)) {
             tr("{name} (working) ▾").replace("{name}", &profile.name)
         } else {
             format!("{} ▾", profile.name)

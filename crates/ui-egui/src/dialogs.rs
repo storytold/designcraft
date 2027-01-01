@@ -1876,11 +1876,19 @@ pub fn open_pdf_export(app: &mut DesignApp) {
             }
         }
     }
-    let mut d = Dialog::new("pdfExport", fields);
-    d.unit = doc_unit(app);
+    let mut d = ruler_dialog(app, "pdfExport", fields);
     marks_bleed::open(&mut d, app.session.active().map(|st| &*st.doc));
     d.announce_status = announce;
     app.ui.dialog = Some(d);
+}
+
+/// The Export PDF dialog for `ui.dialog.open`, for the active document or with `book` for the open book. Its lengths are read as
+/// typed in the menu's dialog; a field that `fields` leaves out has the default, not what the last export had.
+pub(crate) fn pdf_export_dialog(app: &DesignApp, fields: Value) -> Dialog {
+    let mut d = ruler_dialog(app, "pdfExport", fields);
+    let doc = app.session.active().map(|st| &*st.doc).filter(|_| !d.b("book"));
+    marks_bleed::bind(&mut d, doc);
+    d
 }
 
 /// The pages of each of the book's documents, as the Book panel lists them (an unreadable document counts none; the
@@ -3080,10 +3088,15 @@ pub fn open_contact_sheet(app: &mut DesignApp) {
     app.ui.dialog = Some(contact_sheet_dialog(app, json!({})));
 }
 
-/// The Place Contact Sheet dialog with `fields`, its bare numbers in the document's ruler unit,
-/// for the menu and for `ui.dialog.open` alike.
+/// The Place Contact Sheet dialog with `fields`, as `ui.dialog.open` makes it too.
 pub fn contact_sheet_dialog(app: &DesignApp, fields: Value) -> Dialog {
-    let mut d = Dialog::new("contactSheet", fields);
+    ruler_dialog(app, "contactSheet", fields)
+}
+
+/// The dialog `id` with `fields`, its bare numbers in the document's ruler unit, as every menu opens a dialog that takes
+/// lengths.
+pub(crate) fn ruler_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+    let mut d = Dialog::new(id, fields);
     d.unit = doc_unit(app);
     d
 }
