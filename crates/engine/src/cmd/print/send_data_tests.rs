@@ -1029,58 +1029,82 @@ fn a_cut_value_is_said_only_where_it_prints() {
     assert_eq!(said(&printed(&mut s, json!({"pages": "2"})).1), Vec::<String>::new(), "the page with room");
 }
 
-/// Text that is cut on a parent page is reported on the pages it prints on, also in a group whose centre is on the facing page,
-/// and in a frame anchored in the text of another.
+/// Cut text and missing glyphs of a parent page are reported on the pages that show them, also in a group whose centre is on
+/// the facing page, and in a frame anchored in the text of another; beside a page, they count as on a document page.
 #[test]
 fn cut_text_of_a_parent_page_is_reported_where_it_prints() {
     let long = "A value that is much too long for the field it is in. ".repeat(3);
     let parent = json!({"kind": "parent", "index": 0});
     let said = |result: &Value| -> Vec<String> {
         let warnings = result["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_owned());
-        warnings.filter(|w| w.contains("do not fit")).collect()
+        warnings.filter(|w| w.contains("do not fit") || w.contains("missing-glyph")).collect()
+    };
+    let of_pages = |pages: Option<&str>| pages.map_or(json!({}), |pages| json!({"pages": pages}));
+    let check = |what: &str, got: &[String], on: Option<&str>| {
+        assert!(got.len() == usize::from(on.is_some()) && got.iter().all(|w| w.starts_with(on.unwrap())), "{what}, expected {on:?}: {got:?}");
     };
     // Two frames as far from the spine on the left as on the right, apart and as a group; page 1 is a right page.
-    let on_left = |grouped: bool, field: bool, pages: Option<&str>| {
+    for (kind, grouped) in ["text", "field", "glyph"].into_iter().flat_map(|kind| [(kind, false), (kind, true)]) {
         let mut s = Session::new();
         s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 5, "facingPages": true})).unwrap();
-        let text = if field { "" } else { &long };
+        let text = match kind {
+            "text" => &long,
+            "glyph" => "\u{F0B00}",
+            _ => "",
+        };
         let left = json!({"rect": [20, 20, 40, 40], "spread": parent, "content": "text", "text": text});
         let left = s.execute("frame.create", &left).unwrap()["id"].clone();
         let right = s.execute("frame.create", &json!({"rect": [320, 20, 340, 40], "spread": parent})).unwrap()["id"].clone();
-        if field {
+        if kind == "field" {
             s.execute("form.set", &json!({"ids": [left], "kind": "textField", "value": long, "multiline": true})).unwrap();
         }
         if grouped {
             s.execute("object.group", &json!({"ids": [left, right]})).unwrap();
         }
-        let p = pages.map_or(json!({}), |pages| json!({"pages": pages}));
-        if field { said(&printed(&mut s, p).1) } else { said(&s.execute("file.exportPdf", &p).unwrap()) }
-    };
-    for field in [false, true] {
-        for (pages, on) in [(None, Some("pages 2, 4: ")), (Some("2"), Some("page 2: ")), (Some("1,4"), Some("page 4: ")), (Some("3"), None)] {
-            let apart = on_left(false, field, pages);
-            assert_eq!(apart.len(), usize::from(on.is_some()), "{pages:?}, field {field}: {apart:?}");
-            assert!(apart.iter().all(|w| w.starts_with(on.unwrap())), "{pages:?}, field {field}: {apart:?}");
-            assert_eq!(on_left(true, field, pages), apart, "in a group, {pages:?}, field {field}");
+        for (pages, on) in
+            [(None, Some("pages 2, 4: ")), (Some("1"), None), (Some("2"), Some("page 2: ")), (Some("1,4"), Some("page 4: ")), (Some("3"), None)]
+        {
+            let p = of_pages(pages);
+            let got = if kind == "field" { said(&printed(&mut s, p).1) } else { said(&s.execute("file.exportPdf", &p).unwrap()) };
+            check(&format!("{kind}, grouped {grouped}, pages {pages:?}"), &got, on);
         }
     }
-    // Text that stands beside the page, in the slug, prints with it; farther out nothing prints.
-    for (x, on) in [(-30, 1), (-90, 0)] {
-        let mut s = Session::new();
-        s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 1, "facingPages": false, "slug": 36})).unwrap();
-        s.execute("frame.create", &json!({"rect": [x, 20, x + 20, 40], "spread": parent, "content": "text", "text": long})).unwrap();
-        let cut = said(&s.execute("file.exportPdf", &json!({"slug": true})).unwrap());
-        assert_eq!(cut.len(), on, "{x}: {cut:?}");
-    }
-    // Page 2 has no parent page.
-    let mut s = session(2);
-    let host = s.execute("frame.create", &json!({"rect": [30, 10, 170, 70], "spread": parent, "content": "text", "text": "Name: "})).unwrap();
-    let inner = s.execute("frame.create", &json!({"rect": [10, 10, 16, 20]})).unwrap()["id"].clone();
-    s.execute("form.set", &json!({"ids": [inner], "kind": "textField", "value": long, "multiline": true})).unwrap();
-    s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 6})).unwrap();
-    s.execute("layout.pages.applyParent", &json!({"pages": [1], "parent": null})).unwrap();
-    for (pages, on) in [("1-2", Some("page 1: ")), ("1", Some("page 1: ")), ("2", None)] {
-        let cut = said(&printed(&mut s, json!({"pages": pages})).1);
-        assert!(cut.len() == usize::from(on.is_some()) && cut.iter().all(|w| w.starts_with(on.unwrap())), "pages {pages}: {cut:?}");
+    for spread in [&parent, &json!(0)] {
+        // Beside the page, where the export's own bleed can print it.
+        let mut s = session(2);
+        s.execute("frame.create", &json!({"rect": [-18, 20, -2, 40], "spread": spread, "content": "text", "text": long})).unwrap();
+        check(&format!("beside {spread}"), &said(&s.execute("file.exportPdf", &json!({"bleed": 20, "pages": "1"})).unwrap()), Some("page 1: "));
+        // A thread whose last frame is on the pasteboard: its first frame prints the start of a text that goes on.
+        let mut s = session(2);
+        let [first, last] = [[20, 20, 50, 40], [-160, 20, -130, 40]].map(|rect| {
+            let frame = json!({"rect": rect, "spread": spread, "content": "text", "text": if rect[0] > 0 { &long } else { "" }});
+            s.execute("frame.create", &frame).unwrap()["id"].clone()
+        });
+        s.execute("text.thread", &json!({"from": first, "to": last})).unwrap();
+        check(&format!("thread on {spread}"), &said(&s.execute("file.exportPdf", &json!({"pages": "1"})).unwrap()), Some("page 1: "));
+        // A frame anchored in text, with room for the anchor and without. Page 2 has no parent page.
+        for (field, height, before) in [(true, 60, "Name: "), (false, 60, "Name: "), (false, 14, "Name: \n\n\n\n")] {
+            let mut s = session(2);
+            let host = json!({"rect": [30, 10, 170, 10 + height], "spread": spread, "content": "text", "text": before});
+            let host = s.execute("frame.create", &host).unwrap();
+            let inner = json!({"rect": [10, 10, 16, 20], "content": "text", "text": if field { "" } else { &long }});
+            let inner = s.execute("frame.create", &inner).unwrap()["id"].clone();
+            if field {
+                s.execute("form.set", &json!({"ids": [inner], "kind": "textField", "value": long, "multiline": true})).unwrap();
+            }
+            s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": before.len()})).unwrap();
+            s.execute("layout.pages.applyParent", &json!({"pages": [1], "parent": null})).unwrap();
+            for (pages, on) in [("1-2", Some("page 1: ")), ("1", Some("page 1: ")), ("2", None)] {
+                let p = of_pages(Some(pages));
+                let got = if field { said(&printed(&mut s, p).1) } else { said(&s.execute("file.exportPdf", &p).unwrap()) };
+                let what = format!("anchored on {spread}, field {field}, height {height}, pages {pages}");
+                // The host without room reports its own text too.
+                if height == 14 && on.is_some() {
+                    assert!(got.len() == 2 && got.iter().all(|w| w.starts_with("page 1: ")), "{what}: {got:?}");
+                } else {
+                    check(&what, &got, on);
+                }
+            }
+        }
     }
 }
