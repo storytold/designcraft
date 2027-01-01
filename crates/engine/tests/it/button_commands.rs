@@ -988,6 +988,47 @@ fn form_commands_that_name_a_gone_id_change_nothing() {
     }
 }
 
+/// A record preview can hold objects in text that the template doesn't have. A command that names one is refused and the
+/// preview stays; one that names an object in the template's text ends the preview and changes that object.
+#[test]
+fn a_command_refused_an_object_only_the_record_preview_has_leaves_the_preview() {
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPYYqPxHwAE2AIYBVnQbwAAAABJRU5ErkJggg==";
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("pixel.png"), designcraft_engine::cmd::base64_decode(PIXEL)).unwrap();
+    std::fs::write(temp.path().join("cards.csv"), "Name,@Photo\nAda,pixel.png\n").unwrap();
+    let in_text = |d: &designcraft_doc::Document| -> Vec<u64> { d.anchored_items().iter().map(|(_, it)| it.id.0).collect() };
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("data.source.select", &json!({"path": temp.path().join("cards.csv")})).unwrap();
+    let host = json!({"rect": [72, 200, 400, 600], "content": "text", "text": "<<Photo>>"});
+    let story = s.execute("frame.create", &host).unwrap()["story"].as_u64().unwrap();
+    let field = frame(&mut s, 72.0);
+    s.execute("form.set", &json!({"ids": [field], "kind": "textField", "value": "Ada"})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [field], "story": story, "pos": 0})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.execute("data.preview", &json!({"record": 1})).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(in_text(st.preview_stash.as_ref().unwrap()), [field], "the template's text holds the field alone");
+    let placed: Vec<u64> = in_text(&st.doc).into_iter().filter(|id| *id != field).collect();
+    assert_eq!(placed.len(), 1, "the record places its image in the text: {placed:?}");
+
+    for (cmd, params) in [
+        ("form.set", json!({"ids": placed, "kind": "textField"})),
+        ("form.clear", json!({"ids": placed})),
+        ("button.set", json!({"ids": placed, "action": "nextPage"})),
+    ] {
+        let refused = s.execute(cmd, &params);
+        assert!(refused.is_err(), "{cmd}: {refused:?}");
+        assert!(s.doc().unwrap().preview_stash.is_some(), "{cmd}: the preview stays");
+    }
+
+    s.execute("form.set", &json!({"ids": [field], "kind": "textField", "value": "Grace"})).unwrap();
+    let st = s.doc().unwrap();
+    assert!(st.preview_stash.is_none(), "an edit ends the preview");
+    assert_eq!(in_text(&st.doc), [field], "the template is back");
+    assert_eq!(form_fields(&s, &[field])[0].value, "Grace");
+}
+
 /// Fields of one name are one field in a PDF, so a default name is one that no other field has, wherever that field is.
 #[test]
 fn a_default_field_name_is_free_on_parent_pages_and_in_text_too() {
