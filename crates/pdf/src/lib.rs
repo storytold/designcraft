@@ -79,7 +79,7 @@ pub use export::{
     BlankCheck, BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, Face, GrayPage,
     GuideLine, MAX_BOOKLET_PARTS, Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Sheet as PageSheet, Stamp, check_colors, drawn_children,
     drawn_graphics, export_booklet, export_pdf, export_pdf_with_report, gray_pdf, is_monochrome, item_exported, layer_exported, merge_pdfs,
-    page_guide_lines, page_sheets, plan_booklet, print_color, sheet_spreads, sheets, shown_parent_items, write_booklet,
+    page_guide_lines, page_sheets, plan_booklet, print_color, sheet_spreads, sheets, shown_parent_items, with_white_paper, write_booklet,
 };
 pub use marks::{MarkShapes, ink_name, ink_name_room, mark_shapes, mark_warnings, print_margins};
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
@@ -476,6 +476,9 @@ pub enum PdfError {
     /// A page side past the longest a PDF page has, 14,400 pt.
     #[error("the page with its bleed, slug and marks is larger than 200 in")]
     PageTooLarge,
+    /// A picture made for the export, of artwork the PDF can't hold as it is, doesn't decode.
+    #[error("artwork exported as a picture, for its transparency, effects or hidden layers, could not be read back; try a lower resolution")]
+    UnreadablePicture,
 }
 
 pub type Result<T> = std::result::Result<T, PdfError>;

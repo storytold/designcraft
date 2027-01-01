@@ -14,15 +14,26 @@ fn rendered_colour(d: &designcraft_doc::Document) -> Option<designcraft_doc::Ima
 
 /// Transparency Flattener: each object involving transparency becomes an opaque image of its
 /// area as it looks over what's beneath it (so the rest stays vector); spreads whose parent items
-/// involve transparency become one image each, of all that `sheets`, the output pages, show of them: bleed and
-/// slug too, which hold nothing else then. One for the spread, as the bleed of a page lies over the page beside it.
-/// Works on a copy of the document made for export.
+/// involve transparency become an image each, of all that `sheets`, the output pages, show of them: bleed and
+/// slug too, which hold nothing else then. One for the spread, as the bleed of a page lies over the page beside it, cut into
+/// several where it is too large for one. Works on a copy of the document made for export. Fails when an image can't be made.
 pub(super) fn flatten(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     ppi: f64,
     sheets: &[designcraft_pdf::PageSheet],
-) -> Flattened {
+) -> Result<Flattened> {
+    flatten_within(d, cache, ppi, sheets, Budget::PDF)
+}
+
+/// [`flatten`] with the spread's images in `budget`.
+fn flatten_within(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    ppi: f64,
+    sheets: &[designcraft_pdf::PageSheet],
+    budget: Budget,
+) -> Result<Flattened> {
     use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape, SpreadRef};
     let mut out = d.clone();
     let mut n = 0;
@@ -67,6 +78,9 @@ pub(super) fn flatten(
             it.stroke.weight = 0.0;
             it
         };
+    // White where nothing prints. The page itself isn't drawn, as the PDF doesn't draw it: in its [Paper] color it would end at
+    // the trim, beside a white bleed.
+    let opts = designcraft_render::RenderOptions { printing_only: true, paper: false, background: Some([255; 4]), ..Default::default() };
     for (si, sp) in d.spreads.iter().enumerate() {
         let plan = crate::flattener::plan_spread(d, si, ppi);
         if plan.whole {
@@ -79,19 +93,27 @@ pub(super) fn flatten(
             // stacking order can't change what composites. If nothing can print, leave the
             // spread alone: the normal export pipeline already emits an empty page.
             let Some(lid) = out.layers.iter().find(|layer| designcraft_pdf::layer_exported(layer)).map(|layer| layer.id) else { continue };
-            let opts = designcraft_render::RenderOptions { printing_only: true, background: Some([255; 4]), ..Default::default() };
-            let scale = k.min(largest_scale(area));
-            let Some(img) = rr.render_spread_area(d, cache, si, area, scale, &opts) else { continue };
-            if scale < k {
-                lowered = Some(lowered.map_or(scale * 72.0, |ppi| ppi.min(scale * 72.0)));
+            let unmade = || {
+                let page = d.page_name(d.first_page_of_spread(si));
+                EngineError::Other(format!("the flattened picture of the spread of page {page} could not be made; try a lower resolution"))
+            };
+            let cut = Cut::new(area, k, budget).ok_or_else(unmade)?;
+            if cut.scale < k {
+                lowered = Some(lowered.map_or(cut.scale * 72.0, |ppi| ppi.min(cut.scale * 72.0)));
+            }
+            let mut pictures = Vec::new();
+            for part in cut.parts(area) {
+                let img = rr.render_spread_area(d, cache, si, part, cut.scale, &opts).ok_or_else(unmade)?;
+                pictures.push(image_item(&mut out, part, img, lid));
             }
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
             osp.items.clear();
             for pg in &mut osp.pages {
                 pg.show_parent_items = false;
             }
-            let it = image_item(&mut out, area, img, lid);
-            let _ = out.insert_item(SpreadRef::Doc(si), it, None);
+            for picture in pictures {
+                out.insert_item(SpreadRef::Doc(si), picture, None).map_err(|e| EngineError::Other(e.to_string()))?;
+            }
             n += 1;
             continue;
         }
@@ -103,7 +125,6 @@ pub(super) fn flatten(
             let mut below = d.clone();
             std::sync::Arc::make_mut(&mut below.spreads[si]).items.truncate(idx + 1);
             let view = designcraft_geom::Affine::scale(k) * designcraft_geom::Affine::translate((-reach.x0, -reach.y0));
-            let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
             let img = rr.render(
                 &below,
                 cache,
@@ -127,16 +148,86 @@ pub(super) fn flatten(
             n += 1;
         }
     }
-    Flattened { doc: out, regions: n, covered, lowered }
+    Ok(Flattened { doc: out, regions: n, covered, lowered })
 }
 
-/// The most pixels per point the renderer draws `area` at.
-fn largest_scale(area: designcraft_geom::Rect) -> f64 {
-    // Sides are rounded to whole pixels, which mustn't take the image over a limit.
-    const ROUNDING: f64 = 0.999;
-    let by_area = (designcraft_render::MAX_PAGE_PIXELS as f64 / area.area().max(1e-9)).sqrt();
-    let by_side = f64::from(designcraft_render::MAX_SIDE) / area.width().max(area.height()).max(1e-9);
-    by_area.min(by_side) * ROUNDING
+/// What the images of one spread may take.
+#[derive(Clone, Copy)]
+struct Budget {
+    /// The most pixels of an image.
+    pixels: f64,
+    /// The most images. A spread that would need more is drawn at a lower resolution.
+    images: u32,
+}
+
+impl Budget {
+    /// Two A3 pages at 1200 ppi take three images.
+    const PDF: Self = Self { pixels: crate::flattener::MAX_PICTURE_PIXELS as f64, images: 8 };
+}
+
+/// How the image of a spread is cut into images that overlap.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    /// Pixels per point.
+    scale: f64,
+    /// The whole image, in pixels.
+    size: [f64; 2],
+    /// Images across and down.
+    count: [u32; 2],
+    /// The pixels from the start of an image to that of the next, across and down.
+    step: [f64; 2],
+    /// The pixels two images share.
+    overlap: f64,
+}
+
+impl Cut {
+    /// How far, in points, two images lie over each other. Where images only meet, a viewer that smooths their edges shows a
+    /// light line between them; over a tenth of an inch it can't, down to a display at a tenth of the page's size.
+    const OVERLAP: f64 = 7.2;
+
+    /// The fewest images of `area` in `budget`, at `scale` pixels per point or the most that `budget` has room for.
+    fn new(area: designcraft_geom::Rect, scale: f64, budget: Budget) -> Option<Self> {
+        let side = f64::from(designcraft_render::MAX_SIDE);
+        let images = f64::from(budget.images);
+        let most = (budget.pixels * images / area.area()).sqrt().min(side * images / area.width().max(area.height()));
+        let mut scale = scale.min(most);
+        for _ in 0..100 {
+            if let Some(cut) = Self::at(area, scale, budget, side) {
+                return Some(cut);
+            }
+            scale *= 0.97;
+        }
+        None
+    }
+
+    fn at(area: designcraft_geom::Rect, scale: f64, budget: Budget, side: f64) -> Option<Self> {
+        let size = [area.width(), area.height()].map(|length| (length * scale).round().max(1.0));
+        let overlap = (Self::OVERLAP * scale).ceil();
+        (1..=budget.images).find_map(|images| {
+            (1..=images).rev().filter(|across| images.is_multiple_of(*across)).find_map(|across| {
+                let count = [across, images / across];
+                let step = [0, 1].map(|i| if count[i] == 1 { size[i] } else { ((size[i] - overlap) / f64::from(count[i])).ceil() });
+                let image = [0, 1].map(|i| if count[i] == 1 { size[i] } else { step[i] + overlap });
+                let fits = image.iter().all(|length| *length <= side) && image[0] * image[1] <= budget.pixels;
+                (fits && step.iter().all(|step| *step >= 1.0)).then_some(Self { scale, size, count, step, overlap })
+            })
+        })
+    }
+
+    /// The parts of `area` the images show. Each starts and ends between two pixels of the whole image, so the pixels two of
+    /// them share are the same.
+    fn parts(self, area: designcraft_geom::Rect) -> impl Iterator<Item = designcraft_geom::Rect> {
+        let Self { size, count, step, overlap, .. } = self;
+        let along = move |i: usize, at: u32| {
+            let from = f64::from(at) * step[i];
+            let to = if at + 1 == count[i] { size[i] } else { from + step[i] + overlap };
+            (from / size[i], to / size[i])
+        };
+        (0..count[1]).flat_map(move |row| (0..count[0]).map(move |column| (along(0, column), along(1, row)))).map(move |((x0, x1), (y0, y1))| {
+            let (x, y) = (|at: f64| area.x0 + at * area.width(), |at: f64| area.y0 + at * area.height());
+            designcraft_geom::Rect::new(x(x0), y(y0), x(x1), y(y1))
+        })
+    }
 }
 
 /// What [`flatten`] made of a document.
@@ -549,6 +640,7 @@ pub(super) fn rasterize_where(
 
 /// The most pixels in one object's image.
 const MAX_EFFECT_PIXELS: f64 = 60_000_000.0;
+const _: () = assert!(MAX_EFFECT_PIXELS <= crate::flattener::MAX_PICTURE_PIXELS as f64);
 
 fn rasterize_where_with_links(
     d: &designcraft_doc::Document,
@@ -869,15 +961,89 @@ pub(super) fn rasterize_layered(d: &designcraft_doc::Document) -> Result<(Option
 #[cfg(test)]
 mod size_tests {
     use designcraft_geom::Rect;
+    use serde_json::json;
 
-    /// A spread too large for the renderer is drawn at the scale that fits, whatever its shape and after rounding.
+    use super::{Budget, Cut, flatten_within};
+    use crate::Session;
+
+    /// The images of a spread cover all of it, whatever its shape, and each is one the renderer draws and the PDF writer
+    /// reads, after rounding too.
     #[test]
     fn the_image_of_any_spread_fits_the_renderer() {
-        for (w, h) in [(14400.0, 14400.0), (14400.0, 0.5), (14400.3, 101.7), (1224.5, 792.25), (1e-3, 14400.0)] {
-            let scale = super::largest_scale(Rect::new(-10.0, -10.0, w - 10.0, h - 10.0));
-            let [w, h] = [w, h].map(|side: f64| (side * scale).round().max(1.0));
-            assert!(w.max(h) <= f64::from(designcraft_render::MAX_SIDE) && w * h <= designcraft_render::MAX_PAGE_PIXELS as f64, "{w}×{h}");
+        for (w, h) in [(14400.0, 14400.0), (14400.0, 0.5), (14400.3, 101.7), (1224.5, 792.25), (1198.6, 859.9), (1e-3, 14400.0)] {
+            let area = Rect::new(-10.0, -10.0, w - 10.0, h - 10.0);
+            for asked in [0.5, 1200.0 / 72.0] {
+                let cut = Cut::new(area, asked, Budget::PDF).unwrap();
+                let parts: Vec<Rect> = cut.parts(area).collect();
+                let what = format!("{w} × {h} at {asked}: {cut:?}, {parts:?}");
+                assert!(cut.scale == asked || parts.len() > 1 && w * h * asked * asked > 1e9, "{what}");
+                assert!(parts.len() <= 8 && parts.iter().copied().reduce(|a, b| a.union(b)) == Some(area), "{what}");
+                for part in &parts {
+                    let [w, h] = [part.width(), part.height()].map(|side| (side * cut.scale).round().max(1.0));
+                    assert!(w.max(h) <= f64::from(designcraft_render::MAX_SIDE), "{what}");
+                    assert!(w * h <= designcraft_images::MAX_DECODED_PIXELS as f64, "{what}");
+                }
+            }
         }
+    }
+
+    /// A spread over the budget prints as one within it does: in several images with no seam, or at a lower resolution, and
+    /// never as an empty page.
+    #[test]
+    fn a_spread_over_the_budget_is_cut_into_images_that_print() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 120, "height": 160, "bleed": 9})).unwrap();
+        for (rect, swatch, opacity) in
+            [([-20, 20, 260, 70], "C=100 M=0 Y=0 K=0", 0.5), ([-20, 50, 260, 60], "[Black]", 1.0), ([40, -20, 200, 180], "C=0 M=0 Y=100 K=0", 0.4)]
+        {
+            let spread = json!({"kind": "parent", "index": 0});
+            let id = s.execute("frame.create", &json!({"spread": spread, "rect": rect, "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("object.fill", &json!({"swatch": swatch})).unwrap();
+            s.execute("object.opacity", &json!({"opacity": opacity, "blend": "multiply"})).unwrap();
+            s.edit(|d, _| {
+                let effects = &mut d.item_mut(designcraft_doc::ItemId(id)).unwrap().effects;
+                (effects.drop_shadow.on, effects.gradient_feather.on) = (true, opacity < 0.45);
+                Ok(json!(null))
+            })
+            .unwrap();
+        }
+        let d = s.active().unwrap().doc.clone();
+        for spreads in [false, true] {
+            let opts = designcraft_pdf::PdfOptions { pages: Some(vec![1, 2]), bleed: true, spreads, ..Default::default() };
+            let sheets = designcraft_pdf::page_sheets(&d, &opts).unwrap();
+            // 258 × 178 pt at 2 pixels a point: 183,696 pixels.
+            let print = |pixels: f64, images: u32| {
+                let flat = flatten_within(&d, &s.cache, 144.0, &sheets, Budget { pixels, images }).unwrap();
+                let pictures = flat.doc.spreads[1].items.len();
+                let report = designcraft_pdf::export_pdf_with_report(&flat.doc, &s.cache, &opts).unwrap();
+                assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+                let pages: Vec<Vec<[u8; 3]>> = (0..sheets.len())
+                    // Drawn smaller and larger than the images are.
+                    .flat_map(|page| [150, 700].map(|side| designcraft_render::render_pdf_page(&report.bytes, page, side).unwrap()))
+                    .map(|image| image.data().iter().map(|p| [255 - p.a + p.r, 255 - p.a + p.g, 255 - p.a + p.b]).collect())
+                    .collect();
+                (pages, pictures, flat.lowered)
+            };
+            let (whole, one, _) = print(1e6, 1);
+            assert_eq!(one, 1);
+            assert!(whole.iter().all(|page| page.iter().filter(|p| p.iter().any(|c| *c < 200)).count() > page.len() / 8), "the artwork shows");
+            for (pixels, images, lower) in [(1e5, 8, false), (4e4, 8, false), (3e4, 9, false), (1e5, 1, true), (1e4, 4, true)] {
+                let (cut, pictures, lowered) = print(pixels, images);
+                let what = format!("spreads {spreads}, {images} images of {pixels}: {pictures} pictures, {lowered:?} ppi");
+                assert_eq!((pictures > 1, lowered.is_some()), (images > 1, lower), "{what}");
+                for (at, (whole, cut)) in whole.iter().zip(&cut).enumerate() {
+                    // A page drawn smaller than the images takes the edges of the artwork from other pixels of them.
+                    let near = if at % 2 == 0 { 32 } else { 12 };
+                    let apart = |(a, b): (&[u8; 3], &[u8; 3])| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > near);
+                    let far = whole.iter().zip(cut).filter(|pixels| apart(*pixels)).count();
+                    let allowed = if lower { whole.len() / 10 } else { 0 };
+                    assert!(far <= allowed, "{what}, drawing {at}: {far} pixels differ");
+                }
+            }
+        }
+        let none =
+            flatten_within(&d, &s.cache, 144.0, &designcraft_pdf::page_sheets(&d, &Default::default()).unwrap(), Budget { pixels: 0.0, images: 1 });
+        assert!(none.err().unwrap().to_string().contains("lower resolution"), "no picture is no silent empty page");
     }
 }
 

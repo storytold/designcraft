@@ -53,6 +53,7 @@ pub use booklet::{
 };
 pub use color_check::check_colors;
 use common::TagEntry;
+pub use common::with_white_paper;
 pub(crate) use common::{norm, q, registration, regular, solid_fill, tf, to_path};
 use graphics::CoverageImage;
 pub use grayscale::{GrayPage, gray_pdf};
@@ -124,7 +125,7 @@ pub(crate) struct Exporter<'a> {
     pub(crate) show_groups: HashMap<designcraft_doc::ItemId, krilla::optional_content::OcgId>,
     #[cfg(test)]
     pdf_preparations: usize,
-    layer_error: Option<PdfError>,
+    graphic_error: Option<PdfError>,
     /// The PDF version written; placed PDFs must not be newer.
     version: PdfVersion,
     /// Placed PDFs too new to embed in this version ("name is PDF 2.0"): the export fails.

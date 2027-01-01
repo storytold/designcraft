@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use designcraft_engine::{Session, cmd::base64_decode};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn artwork(parent: bool) -> Session {
     let mut s = Session::new();
@@ -223,4 +223,53 @@ fn ordinary_printable_artwork_keeps_its_pdf_appearance_when_flattening_is_reques
     let ordinary = exported(&mut s, false);
     assert!(dark(&ordinary, [40, 110, 140, 190]) > 0);
     assert_same_print(&exported(&mut s, true), &ordinary, "opaque artwork needs no flattening and must keep printing");
+}
+
+/// A picture the flattener makes holds the ink of the page and no more, as the live PDF does: a [Paper] with a color of its
+/// own shows on the screen and prints none, neither as the page nor in an object.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_colored_paper_prints_in_no_picture() {
+    for parent in [true, false] {
+        for effect in [false, true] {
+            let export = |cream: bool, flatten: Value| {
+                let mut s = Session::new();
+                s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 120, "height": 120, "bleed": 9})).unwrap();
+                let spread = json!({"kind": if parent { "parent" } else { "doc" }, "index": 0});
+                for (rect, swatch, blend) in [
+                    ([10, 10, 60, 60], "[Black]", "normal"),
+                    ([30, 30, 110, 50], "[Paper]", "normal"),
+                    ([20, 70, 100, 110], "C=0 M=100 Y=0 K=0", "screen"),
+                ] {
+                    let id = s.execute("frame.create", &json!({"spread": spread, "rect": rect, "content": "unassigned"})).unwrap()["id"].clone();
+                    s.execute("object.fill", &json!({"swatch": swatch})).unwrap();
+                    s.execute("object.opacity", &json!({"opacity": 0.9, "blend": blend})).unwrap();
+                    if effect {
+                        let st = s.doc_mut().unwrap();
+                        let it = Arc::make_mut(&mut st.doc).item_mut(designcraft_doc::ItemId(id.as_u64().unwrap())).unwrap();
+                        it.effects.outer_glow.on = true;
+                        st.bump_revision();
+                    }
+                }
+                if cream {
+                    let st = s.doc_mut().unwrap();
+                    let paper = Arc::make_mut(&mut st.doc).swatches.iter_mut().find(|s| s.name == "[Paper]").unwrap();
+                    paper.value = designcraft_doc::color::SwatchValue::Paper { color: designcraft_doc::color::Color::rgb(1.0, 0.85, 0.6) };
+                    st.bump_revision();
+                }
+                let out = s.execute("file.exportPdf", &json!({"bleed": true, "flatten": flatten})).unwrap();
+                let image = designcraft_render::render_pdf_page(&base64_decode(out["base64"].as_str().unwrap()), 0, 276).unwrap();
+                image.data().iter().map(|p| [255 - p.a + p.r, 255 - p.a + p.g, 255 - p.a + p.b]).collect::<Vec<_>>()
+            };
+            for flatten in [json!(false), json!("medium")] {
+                let (white, cream) = (export(false, flatten.clone()), export(true, flatten.clone()));
+                assert!(white == cream, "parent {parent}, effect {effect}, flatten {flatten}");
+                // At 2 pixels a point, with 9 pt of bleed: paper, and the object that blends with nothing but it.
+                let at = |x: usize, y: usize| white[(y + 9) * 2 * 276 + (x + 9) * 2];
+                assert_eq!(at(3, 64), [255; 3], "no ink");
+                let [r, g, b] = at(60, 100);
+                assert!(r > 150 && g < 120 && b > 80, "{:?} shows over blank paper", [r, g, b]);
+            }
+        }
+    }
 }

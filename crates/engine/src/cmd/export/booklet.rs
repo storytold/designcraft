@@ -5,7 +5,7 @@ use designcraft_doc::page_range::resolve_page_range;
 use designcraft_doc::{Document, OutputKind};
 use designcraft_pdf::{
     Binding, BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, ConflictCode, ConflictLevel, Face, MAX_BOOKLET_PARTS, PdfError,
-    PdfOptions, plan_booklet, with_printed_fields, write_booklet,
+    PdfOptions, plan_booklet, with_printed_fields, with_white_paper, write_booklet,
 };
 
 use super::hidden::with_skipped;
@@ -422,6 +422,8 @@ fn print_booklet_with(
     let st = s.doc()?;
     let printed = with_printed_fields(&st.doc);
     let doc = printed.as_ref().unwrap_or(&st.doc);
+    let white = with_white_paper(doc, rq.opts.pdf.standard);
+    let doc = white.as_ref().unwrap_or(doc);
     let plan = plan(doc, &s.cache, &rq)?;
     if let Some(refusal) = plan.refusal() {
         return Err(bad(ID, refusal.message.clone()));

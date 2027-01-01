@@ -129,7 +129,7 @@ fn write_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions, pla
         show_groups: HashMap::new(),
         #[cfg(test)]
         pdf_preparations: 0,
-        layer_error: None,
+        graphic_error: None,
         // krilla's default.
         version: PdfVersion::Pdf17,
         too_new: Vec::new(),
@@ -221,7 +221,7 @@ fn write_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions, pla
         page.finish();
     }
     ex.check_placed_versions()?;
-    if let Some(error) = ex.layer_error {
+    if let Some(error) = ex.graphic_error {
         return Err(error);
     }
     let mut bytes = writer.finish().map_err(PdfError::from)?;

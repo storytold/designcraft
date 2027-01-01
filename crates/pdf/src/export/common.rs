@@ -120,7 +120,7 @@ impl Exporter<'_> {
 
     /// A print document, or a PDF/X file (whose output intent is CMYK).
     pub(crate) fn for_print(&self) -> bool {
-        self.doc.settings.intent == designcraft_doc::Intent::Print || self.opts.standard.is_pdfx()
+        prints_in_ink(self.doc, self.opts.standard)
     }
 
     /// Whether a paint overprints: its own attribute, or 100% [Black] when Preferences ›
@@ -207,4 +207,23 @@ impl Exporter<'_> {
         }
         device(c, self.color_out())
     }
+}
+
+/// A print document, or one written to `standard` when that is a PDF/X (whose output intent is CMYK).
+fn prints_in_ink(doc: &Document, standard: Standard) -> bool {
+    doc.settings.intent == designcraft_doc::Intent::Print || standard.is_pdfx()
+}
+
+/// `doc` for a PDF of `standard`: the colour [Paper] has on the screen prints no ink, so it is white here, also in the
+/// pictures made for the PDF and in gradients. `None` when that changes nothing. A web document keeps the colour in its objects.
+pub fn with_white_paper(doc: &Document, standard: Standard) -> Option<Document> {
+    let colored = |swatch: &designcraft_color::Swatch| matches!(swatch.value, SwatchValue::Paper { color } if color != Color::WHITE);
+    if !prints_in_ink(doc, standard) || !doc.swatches.iter().any(colored) {
+        return None;
+    }
+    let mut out = doc.clone();
+    for swatch in out.swatches.iter_mut().filter(|swatch| colored(swatch)) {
+        swatch.value = SwatchValue::Paper { color: Color::WHITE };
+    }
+    Some(out)
 }

@@ -17,6 +17,14 @@ pub use presets::{PRESETS, builtin, preset_ppi, resolve};
 /// transparency.
 pub(crate) const MAX_REGION_PIXELS: u64 = 80_000_000;
 
+/// The most pixels of a picture the flattener makes: the smallest limit on its way into the PDF, where the renderer draws
+/// it and the PDF writer decodes it. An object's picture is well within it.
+pub(crate) const MAX_PICTURE_PIXELS: u64 = {
+    let (drawn, decoded) = (designcraft_render::MAX_PAGE_PIXELS, designcraft_images::MAX_DECODED_PIXELS);
+    if drawn < decoded { drawn } else { decoded }
+};
+const _: () = assert!(MAX_REGION_PIXELS <= MAX_PICTURE_PIXELS);
+
 /// The one resolution the renderer's flattener takes from `settings`: the gradient resolution,
 /// since its pictures hold gradients and flat artwork alike.
 pub(crate) fn renderer_ppi(settings: &FlattenerSettings) -> f64 {
@@ -26,7 +34,7 @@ pub(crate) fn renderer_ppi(settings: &FlattenerSettings) -> f64 {
 /// What the flattener does to one document spread.
 #[derive(Clone, Debug, Default)]
 pub struct SpreadPlan {
-    /// Parent items showing on the spread involve transparency: it becomes one image, bleed and slug included.
+    /// Parent items showing on the spread involve transparency: all of it becomes an image, bleed and slug included.
     pub whole: bool,
     /// Otherwise, bottom to top: the index in the spread's items of each object involving
     /// transparency that becomes an image, and the area of the image (spread coordinates).

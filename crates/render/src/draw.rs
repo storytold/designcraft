@@ -186,10 +186,10 @@ impl Renderer {
             }
             return;
         }
-        // Blend modes blend with the objects below, not with the paper (as in InDesign and in PDF,
+        // Blend modes blend with the objects below, not with the paper or the canvas (as in InDesign and in PDF,
         // where the page's group starts transparent): a Color Dodge or Screen object over blank paper
         // shows as it is. So the items are drawn in their own group, laid over the paper once.
-        let isolate = f.opts.paper && spread_blends(doc, sp);
+        let isolate = (f.opts.paper || f.opts.background.is_some()) && spread_blends(doc, sp);
         if isolate {
             ctx.push_layer(None, None, None, None, None);
         }

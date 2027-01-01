@@ -362,6 +362,8 @@ pub(crate) fn print_pdf(
     // Before the passes below draw any graphic into an image.
     let placeholders = opts.placeholder_graphics.then(|| d.with_placeholder_graphics());
     let d = placeholders.as_ref().unwrap_or(d);
+    let white = designcraft_pdf::with_white_paper(d, opts.standard);
+    let d = white.as_ref().unwrap_or(d);
     // PDF/X-1a: craft-prepress flattens the PDF in its inks, at the settings' resolution.
     let x1a = opts.standard == Standard::PdfX1a;
     let ppi = flatten_with.map(crate::flattener::renderer_ppi);
@@ -372,7 +374,7 @@ pub(crate) fn print_pdf(
     let flattened = match ppi.filter(|_| !x1a) {
         Some(ppi) => {
             let sheets = designcraft_pdf::page_sheets(d, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
-            Some(flatten(d, cache, ppi, &sheets))
+            Some(flatten(d, cache, ppi, &sheets)?)
         }
         None => None,
     };

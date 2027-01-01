@@ -546,7 +546,7 @@ fn export_with_form_fields(
         show_groups: HashMap::new(),
         #[cfg(test)]
         pdf_preparations: 0,
-        layer_error: None,
+        graphic_error: None,
         version,
         too_new: Vec::new(),
         svgs: HashMap::new(),
@@ -644,7 +644,7 @@ fn export_with_form_fields(
         left_out_warning(doc, &sheets, opts, buttons_interactive(opts)).into_iter().collect()
     };
     ex.check_placed_versions()?;
-    if let Some(error) = ex.layer_error {
+    if let Some(error) = ex.graphic_error {
         return Err(error);
     }
     let mut bytes = writer.finish().map_err(PdfError::from)?;
