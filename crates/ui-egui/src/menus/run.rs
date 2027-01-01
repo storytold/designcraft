@@ -75,8 +75,8 @@ fn toggle_tabs_panel(app: &mut DesignApp) {
     }
 }
 
-/// Is the file at `path` a workbook: by its name (`.xlsx`, `.xls`, `.ods`), or, for a name that says nothing about its
-/// format, by its content, as the importer tells?
+/// Is the file at `path` a workbook: by its name (`.xlsx`, `.xlsm`, `.xls`, `.ods`), or, for a name that says nothing
+/// about its format, by its content, as the importer tells?
 fn is_spreadsheet_path(app: &DesignApp, path: &str) -> bool {
     if designcraft_textimport::is_spreadsheet(path, &[]) {
         return true;

@@ -834,7 +834,7 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
         "dtd" => &[OpenFilter { name: "DTD", extensions: &["dtd"] }],
         "library" => &[OpenFilter { name: "Object Library", extensions: &["dclib"] }],
         "relink" => &[OpenFilter { name: "Graphics", extensions: GRAPHICS }],
-        "dataMerge" => &[OpenFilter { name: "Data source (CSV, TSV, text, Excel)", extensions: &["csv", "tsv", "tab", "txt", "xlsx"] }],
+        "dataMerge" => &[OpenFilter { name: "Data source (CSV, TSV, text, Excel)", extensions: &["csv", "tsv", "tab", "txt", "xlsx", "xlsm"] }],
         "place" => &[
             OpenFilter {
                 name: "Graphics and text",
@@ -858,6 +858,7 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                     "md",
                     "markdown",
                     "xlsx",
+                    "xlsm",
                     "xls",
                     "ods",
                     "idml",
@@ -873,7 +874,10 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
                 ],
             },
             OpenFilter { name: "Graphics", extensions: GRAPHICS },
-            OpenFilter { name: "Text (Word, RTF, plain, Excel, ODS)", extensions: &["docx", "rtf", "txt", "md", "markdown", "xlsx", "xls", "ods"] },
+            OpenFilter {
+                name: "Text (Word, RTF, plain, Excel, ODS)",
+                extensions: &["docx", "rtf", "txt", "md", "markdown", "xlsx", "xlsm", "xls", "ods"],
+            },
             OpenFilter { name: "Video and sound", extensions: &["mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg"] },
         ],
         // A document the Book panel adds, or a document to load styles from: a book is not one.
@@ -1076,7 +1080,7 @@ mod tests {
     #[test]
     fn data_merge_open_dialog_lists_table_extensions() {
         let exts: Vec<&str> = open_filters("dataMerge").iter().flat_map(|filter| filter.extensions.iter().copied()).collect();
-        for ext in ["csv", "tsv", "tab", "txt", "xlsx"] {
+        for ext in ["csv", "tsv", "tab", "txt", "xlsx", "xlsm"] {
             assert!(exts.contains(&ext), "{ext} is missing from the dataMerge dialog: {exts:?}");
         }
         assert!(!exts.iter().any(|ext| *ext == "designcraft" || *ext == "idml"), "dataMerge must not fall through to the document filters: {exts:?}");
@@ -1088,8 +1092,13 @@ mod tests {
             place.iter().find(|filter| filter.name.starts_with("Text")).is_some_and(|filter| filter.extensions.contains(&"ods")),
             "ods is missing from the Text Place filter"
         );
-        assert!(place.first().is_some_and(|filter| filter.extensions.contains(&"xls")));
-        assert!(place.iter().any(|filter| filter.name.contains("Excel") && filter.extensions.contains(&"xls")));
+        for ext in ["xls", "xlsm"] {
+            assert!(place.first().is_some_and(|filter| filter.extensions.contains(&ext)), "{ext} is missing from the first Place filter");
+            assert!(
+                place.iter().any(|filter| filter.name.contains("Excel") && filter.extensions.contains(&ext)),
+                "{ext} is missing from the Text Place filter"
+            );
+        }
         let documents = open_filters("");
         for ext in ["designcraft", "idml", "indd", "indt"] {
             assert!(documents.first().is_some_and(|filter| filter.extensions.contains(&ext)), "{ext} is missing from the first Open filter");

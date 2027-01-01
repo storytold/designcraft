@@ -1,6 +1,7 @@
-//! Excel workbooks (`.xlsx`) → a story: the worksheet and cells the Spreadsheet Import Options
-//! choose, values as the spreadsheet shows them, with the cells' looks and pictures when asked.
-//! Data merge uses [`records`], which keeps empty cells and can name a sheet.
+//! Excel workbooks (`.xlsx`, and `.xlsm`, whose macro part is never opened) → a story: the
+//! worksheet and cells the Spreadsheet Import Options choose, values as the spreadsheet shows them,
+//! with the cells' looks and pictures when asked. Data merge uses [`records`], which keeps the empty
+//! cells of its rows and can name a sheet.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -21,6 +22,10 @@ pub(crate) fn display(value: craft_xlsx::Value) -> String {
     }
 }
 
+/// The cells of a worksheet with their shown text, for [`records`]. A blank cell is kept, and
+/// counted against `max_cells`, only while its row can still be the header row (no cell of an
+/// earlier row read yet): formulas filled down a whole column leave a million blank cells that say
+/// nothing about a record.
 fn sheet_cells(
     bytes: &[u8],
     wanted: Option<&str>,
@@ -39,20 +44,26 @@ fn sheet_cells(
     let mut cells = Vec::new();
     let mut text_bytes = 0usize;
     let mut cut = false;
+    let mut first_row = usize::MAX;
     let result = package.sheet(entry, |row| {
         for cell in row.cells {
+            let (r, c) = (cell.at.row as usize, cell.at.col as usize);
+            first_row = first_row.min(r);
             let value = match cell.value {
                 // A value that doesn't read as its type says (`inf`, `n/a` in a number cell) is
                 // shown as written, as the importer did before the shared reader.
                 craft_xlsx::CellValue::Invalid(raw) => raw,
                 value => display(value.resolve(&strings, date_1904)),
             };
+            if value.is_empty() && r > first_row {
+                continue;
+            }
             text_bytes = text_bytes.saturating_add(value.len());
             if cells.len() >= max_cells || text_bytes > max_text_bytes {
                 cut = true;
                 return Err(craft_xlsx::Error::TooLarge("worksheet text or cell limit reached".into()));
             }
-            cells.push((cell.at.row as usize, cell.at.col as usize, value));
+            cells.push((r, c, value));
         }
         Ok(())
     });
@@ -116,10 +127,15 @@ const MAX_RECORD_TEXT_BYTES: usize = 256 << 20;
 const MAX_RECORD_CELLS: usize = 2 * crate::DATA_MERGE_MAX_ROWS * crate::DATA_MERGE_MAX_COLS;
 
 pub fn records(bytes: &[u8], sheet: Option<&str>) -> Result<Vec<Vec<String>>, ImportError> {
-    let (cells, cut, _) = sheet_cells(bytes, sheet, MAX_RECORD_CELLS, MAX_RECORD_TEXT_BYTES)?;
+    records_within(bytes, sheet, MAX_RECORD_CELLS)
+}
+
+/// [`records`] of at most `max_cells` cells.
+fn records_within(bytes: &[u8], sheet: Option<&str>, max_cells: usize) -> Result<Vec<Vec<String>>, ImportError> {
+    let (cells, cut, _) = sheet_cells(bytes, sheet, max_cells, MAX_RECORD_TEXT_BYTES)?;
     if cut {
         return Err(ImportError::Corrupt(format!(
-            "the sheet holds more than {} MB of text or {MAX_RECORD_CELLS} cells; the limit for a data source",
+            "the sheet holds more than {} MB of text or {max_cells} cells; the limit for a data source",
             MAX_RECORD_TEXT_BYTES >> 20
         )));
     }
@@ -774,11 +790,12 @@ mod tests {
         assert!(imp.warnings.iter().any(|w| w.contains("not read")), "and the cut is reported: {:?}", imp.warnings);
     }
 
+    /// The parts are stored uncompressed, so a test can find a part's bytes in the archive.
     fn sheets(parts: &[(&str, &str)]) -> Vec<u8> {
         let mut buf = std::io::Cursor::new(Vec::new());
         {
             let mut z = zip::ZipWriter::new(&mut buf);
-            let o = zip::write::SimpleFileOptions::default();
+            let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
             for (name, body) in parts {
                 z.start_file(*name, o).unwrap();
                 z.write_all(body.as_bytes()).unwrap();
@@ -786,6 +803,120 @@ mod tests {
             z.finish().unwrap();
         }
         buf.into_inner()
+    }
+
+    const MACRO_PART: &str = "test bytes in the place of a macro project";
+
+    /// A one-sheet workbook with `sheet` inside its `<worksheet>`: an `.xlsx`, or with `macros` the
+    /// `.xlsm` of the same cells. [`MACRO_PART`] was written for these tests; it is not a macro project.
+    fn one_sheet(sheet: &str, macros: bool) -> Vec<u8> {
+        const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const PKG: &str = "http://schemas.openxmlformats.org/package/2006";
+        const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        const SHEET: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+        let (kind, vba_type, vba_rel) = if macros {
+            (
+                "application/vnd.ms-excel.sheet.macroEnabled.main+xml".to_string(),
+                r#"<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>"#,
+                r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>"#,
+            )
+        } else {
+            (format!("{SHEET}.sheet.main+xml"), "", "")
+        };
+        let types = format!(
+            r#"<Types xmlns="{PKG}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="{kind}"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{SHEET}.worksheet+xml"/>{vba_type}</Types>"#
+        );
+        let root = format!(
+            r#"<Relationships xmlns="{PKG}/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+        );
+        let workbook =
+            format!(r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets><sheet name="People" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
+        let rels = format!(
+            r#"<Relationships xmlns="{PKG}/relationships"><Relationship Id="rId1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/>{vba_rel}</Relationships>"#
+        );
+        let sheet = format!(r#"<worksheet xmlns="{MAIN}">{sheet}</worksheet>"#);
+        let mut parts = vec![
+            ("[Content_Types].xml", types.as_str()),
+            ("_rels/.rels", root.as_str()),
+            ("xl/workbook.xml", workbook.as_str()),
+            ("xl/_rels/workbook.xml.rels", rels.as_str()),
+            ("xl/worksheets/sheet1.xml", sheet.as_str()),
+        ];
+        if macros {
+            parts.push(("xl/vbaProject.bin", MACRO_PART));
+        }
+        sheets(&parts)
+    }
+
+    const PEOPLE: &str = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Ada</t></is></c><c r="B2"><v>12.5</v></c></row><row r="3"><c r="A3" t="str"><f>A2</f><v>Ada</v></c><c r="B3" t="b"><v>1</v></c></row></sheetData>"#;
+
+    /// An `.xlsm` is the `.xlsx` package with a macro project beside the sheets: the same cells
+    /// give the same table, sheet list and data source grid.
+    #[test]
+    fn a_macro_enabled_workbook_reads_as_the_xlsx_of_its_cells() {
+        let (plain, macros) = (one_sheet(PEOPLE, false), one_sheet(PEOPLE, true));
+        let (want, got) = (crate::import("b.xlsx", &plain).unwrap(), crate::import("b.xlsm", &macros).unwrap());
+        assert_eq!(want.story.tables.len(), 1, "the workbook is placed as a table");
+        assert_eq!(got.story, want.story);
+        assert_eq!(got.warnings, want.warnings);
+        assert_eq!(crate::sheets("B.XLSM", &macros).unwrap(), crate::sheets("b.xlsx", &plain).unwrap());
+        assert!(crate::is_spreadsheet("b.xlsm", &[]), "the name alone tells");
+        assert_eq!(records(&macros, None).unwrap(), records(&plain, None).unwrap());
+    }
+
+    /// The macro part is never opened: a workbook whose macro part can't be read imports whole.
+    #[test]
+    fn the_macro_part_of_a_workbook_is_never_opened() {
+        let whole = one_sheet(PEOPLE, true);
+        let mut damaged = whole.clone();
+        let at = damaged.windows(MACRO_PART.len()).position(|w| w == MACRO_PART.as_bytes()).expect("the part is stored as written");
+        damaged[at] ^= 1;
+        let macro_part = |bytes: &[u8]| open(bytes).unwrap().opc().read("xl/vbaProject.bin").map(|part| part.is_some());
+        assert_eq!(macro_part(&whole).ok(), Some(true));
+        assert!(macro_part(&damaged).is_err(), "reading the damaged part fails");
+
+        assert_eq!(crate::import("b.xlsm", &damaged).unwrap().story, crate::import("b.xlsm", &whole).unwrap().story);
+        assert_eq!(crate::sheets("b.xlsm", &damaged).unwrap(), crate::sheets("b.xlsm", &whole).unwrap());
+        assert_eq!(records(&damaged, None).unwrap(), records(&whole, None).unwrap());
+    }
+
+    /// Formulas filled down whole columns leave blank cells to the last row of the grid: the
+    /// sheet still gives its filled rows alone, as records and as a placed table.
+    #[test]
+    fn blank_cells_to_the_bottom_of_the_grid_add_no_rows() {
+        let blank = |r: u32| format!(r#"<row r="{r}"><c r="A{r}" t="str"><f>""</f><v></v></c><c r="DT{r}"/></row>"#);
+        let filled = PEOPLE.trim_start_matches("<sheetData>").trim_end_matches("</sheetData>");
+        let blanks: String = [4, 5, 900_000, 1_048_571].map(blank).concat();
+        let whole_grid = format!(r#"<dimension ref="A1:DT1048571"/><sheetData>{filled}{blanks}</sheetData>"#);
+        let (long, short) = (one_sheet(&whole_grid, true), one_sheet(PEOPLE, true));
+        assert_eq!(records(&long, None).unwrap(), records(&short, None).unwrap());
+        assert_eq!(crate::import("b.xlsm", &long).unwrap().story, crate::import("b.xlsm", &short).unwrap().story);
+    }
+
+    /// The data source cell cap counts the cells that say something, not the blank ones.
+    #[test]
+    fn blank_cells_do_not_count_against_the_record_cap() {
+        let filled = PEOPLE.trim_start_matches("<sheetData>").trim_end_matches("</sheetData>");
+        let want = records(&one_sheet(PEOPLE, false), None).unwrap();
+        let cap = want.iter().flatten().filter(|text| !text.is_empty()).count();
+        let blanks: String = (4..4 + 3 * cap).map(|r| format!(r#"<row r="{r}"><c r="A{r}" t="str"><f>""</f><v></v></c></row>"#)).collect();
+        let book = one_sheet(&format!("<sheetData>{filled}{blanks}</sheetData>"), false);
+        assert_eq!(records_within(&book, None, cap).unwrap(), want, "{} blank cells under a cap of {cap}", 3 * cap);
+        assert!(records_within(&book, None, cap - 1).is_err(), "filled cells past the cap are still refused");
+    }
+
+    /// Blank cells of the header row stay: they hold their column and give an empty field name,
+    /// wherever the file lists the row.
+    #[test]
+    fn blank_header_cells_keep_their_columns() {
+        let header = r#"<row r="2"><c r="A2"/><c r="B2" t="inlineStr"><is><t>Name</t></is></c><c r="C2" t="str"><f>""</f><v></v></c></row>"#;
+        let data = r#"<row r="3"><c r="A3"><v>1</v></c><c r="B3"/><c r="C3"><v>3</v></c><c r="D3"/><c r="E3"><v>5</v></c></row><row r="4"><c r="A4"/></row>"#;
+        let grid = |rows: &str| records(&one_sheet(&format!("<sheetData>{rows}</sheetData>"), false), None).unwrap();
+        let want = vec![vec!["", "Name", ""], vec!["1", "", "3", "5"]];
+        assert_eq!(grid(&format!("{header}{data}")), want);
+        assert_eq!(grid(&format!("{data}{header}")), want, "the header row is the topmost one, not the first listed");
+        let all_blank = grid(r#"<row r="1"><c r="A1"/><c r="B1"/></row><row r="2"><c r="A2"><v>1</v></c></row>"#);
+        assert_eq!(all_blank, vec![vec!["", ""], vec!["1", ""]], "a blank topmost row is still the header");
     }
 
     #[test]

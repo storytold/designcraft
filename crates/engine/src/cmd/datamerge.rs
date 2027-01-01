@@ -914,10 +914,12 @@ fn take_file(p: &Value) -> std::result::Result<(Vec<u8>, String, Option<String>)
 }
 
 fn parse_file(bytes: &[u8], name: &str, delimiter: Option<Delimiter>, sheet: Option<&str>) -> std::result::Result<Table, String> {
-    if craft_file_formats::detect(name, &[]) == Some(craft_file_formats::Format::LegacyExcel) {
-        return Err("legacy Excel .xls/.xlsm workbooks are not supported".into());
+    // The registry files `.xlsm` with `.xls`, but it is an `.xlsx` package.
+    let xlsm = designcraft_textimport::is_xlsm(name);
+    if !xlsm && craft_file_formats::detect(name, &[]) == Some(craft_file_formats::Format::LegacyExcel) {
+        return Err("Data Merge does not read legacy Excel .xls workbooks: save the workbook as .xlsx".into());
     }
-    if craft_file_formats::detect(name, bytes) == Some(craft_file_formats::Format::Xlsx) {
+    if xlsm || craft_file_formats::detect(name, bytes) == Some(craft_file_formats::Format::Xlsx) {
         let grid = designcraft_textimport::xlsx_records(bytes, sheet).map_err(|e| e.to_string())?;
         return table_from_grid(grid, Delimiter::Comma);
     }

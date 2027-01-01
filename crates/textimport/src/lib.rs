@@ -75,7 +75,7 @@ pub use designcraft_doc::{SheetAlign, SheetImport, SheetTable};
 /// What a workbook offers the Spreadsheet Import Options (`place.sheets`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SheetsInfo {
-    /// `xlsx`, `xls` or `ods`.
+    /// `xlsx` (an `.xlsm` too), `xls` or `ods`.
     pub format: &'static str,
     /// The worksheets in workbook order (chart and dialog sheets left out).
     pub sheets: Vec<SheetInfo>,
@@ -125,9 +125,21 @@ fn is_ods_name(name: &str) -> bool {
     std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ods"))
 }
 
-/// `craft_file_formats::Format::LegacyExcel` covers both `.xls` and `.xlsm`; only `.xls` is BIFF8.
+fn has_extension(name: &str, wanted: &str) -> bool {
+    name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(wanted))
+}
+
+/// `craft_file_formats::Format::LegacyExcel` covers both `.xls` and `.xlsm`; only `.xls` is BIFF8
+/// (see [`is_xlsm`]).
 fn is_xls_extension(name: &str) -> bool {
-    name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xls"))
+    has_extension(name, "xls")
+}
+
+/// Is `name` a macro-enabled workbook (`.xlsm`)? It is the `.xlsx` package with a macro project
+/// beside the sheets. The shared registry files the extension with the legacy workbooks; the
+/// `.xlsx` reader reads it and never opens the macro part.
+pub fn is_xlsm(name: &str) -> bool {
+    has_extension(name, "xlsm")
 }
 
 /// Text files this crate reads, by extension.
@@ -135,6 +147,7 @@ pub fn is_text_file(name: &str) -> bool {
     is_ods_name(name)
         || markdown::is_markdown(name)
         || is_xls_extension(name)
+        || is_xlsm(name)
         || matches!(
             craft_file_formats::detect(name, &[]),
             Some(
@@ -165,12 +178,13 @@ fn workbook_format(name: &str, bytes: &[u8]) -> Option<Workbook> {
     match craft_file_formats::detect(name, bytes) {
         Some(craft_file_formats::Format::Xlsx) => Some(Workbook::Xlsx),
         Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => Some(Workbook::Xls),
+        Some(craft_file_formats::Format::LegacyExcel) if is_xlsm(name) => Some(Workbook::Xlsx),
         None if craft_xls::is_xls(bytes) => Some(Workbook::Xls),
         _ => None,
     }
 }
 
-/// Is `bytes` a workbook (`.xlsx`, `.xls`, `.ods`), by name or, as [`import`] does, by content?
+/// Is `bytes` a workbook (`.xlsx`, `.xlsm`, `.xls`, `.ods`), by name or, as [`import`] does, by content?
 pub fn is_spreadsheet(name: &str, bytes: &[u8]) -> bool {
     workbook_format(name, bytes).is_some()
 }
@@ -247,7 +261,7 @@ mod tests {
         assert_eq!(i.story.text, "One\nTwo\nThree");
         assert_eq!(i.story.paras.len(), 3);
         assert!(is_text_file("Report.DOCX") && !is_text_file("a.png"));
-        assert!(is_text_file("Budget.XLS") && !is_text_file("Macros.xlsm"));
+        assert!(is_text_file("Budget.XLS") && is_text_file("Macros.XLSM"));
         assert!(matches!(import("x.doc", b"\xD0\xCF"), Err(ImportError::Unsupported(_))));
     }
 
