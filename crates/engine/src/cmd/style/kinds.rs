@@ -1,7 +1,9 @@
 //! What the style commands share across the five kinds: the `kind` and group path params, and the
 //! one rename every kind's styles go through.
 
-use designcraft_doc::{Document, StyleKind, check_group_path, group_of, leaf_of};
+use std::sync::Arc;
+
+use designcraft_doc::{Document, Story, StyleKind, check_group_path, group_of, leaf_of};
 
 use super::{Result, Session, Value, bad};
 
@@ -100,7 +102,11 @@ pub(crate) fn rename_style_of(doc: &mut Document, kind: StyleKind, from: &str, t
         st.export_tags.insert(key(to), tag);
     }
     super::refs::one_entry_each(doc, kind, &std::iter::once((from, to)).collect(), false);
+    let mut linked: Vec<Arc<Story>> = doc.stories.values().filter(|st| st.file_link.is_some()).cloned().collect();
     super::refs::walk(doc, kind, from, &mut |_, r| *r = Some(to.to_string()));
+    super::refs::map_linked_files(doc, kind, from, to);
+    linked.retain(|old| doc.stories.get(&old.id).is_some_and(|now| !Arc::ptr_eq(now, old)));
+    crate::cmd::links::keep_unedited(doc, &linked);
     Ok(())
 }
 

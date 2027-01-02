@@ -915,6 +915,7 @@ pub(super) fn delete_text_style(
         *r = Some(repl.to_string());
         sites.push(site.clone());
     });
+    super::refs::forget_in_linked_files(d, !para, name);
     // New text needs a paragraph style (as `style.setDefault` holds), so the default doesn't follow to the plain one.
     if para && d.styles.default_paragraph == designcraft_doc::NO_PARA_STYLE {
         d.styles_mut().default_paragraph = designcraft_doc::BASIC_PARAGRAPH.into();

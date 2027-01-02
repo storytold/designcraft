@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use designcraft_doc::{
-    CharacterStyle, Content, Document, PageOwners, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, StyleKind, TextDirection,
-    TextFileLink, TextSel,
+    CharacterStyle, Content, Document, OwnStyles, PageOwners, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, StyleKind,
+    TextDirection, TextFileLink, TextSel,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -64,13 +64,15 @@ impl Conflict {
 struct StyleMaps {
     para: BTreeMap<String, String>,
     chars: BTreeMap<String, String>,
+    /// The file's styles that no map names.
+    own: OwnStyles,
 }
 
 impl StyleMaps {
     /// The maps with only the targets the document has in their kind: a style mapped to anything else is imported.
     fn new(d: &Document, para: &BTreeMap<String, String>, chars: &BTreeMap<String, String>) -> Self {
         let live = |kind, map| super::style::refs::live_map(&d.styles, kind, map);
-        StyleMaps { para: live(StyleKind::Paragraph, para), chars: live(StyleKind::Character, chars) }
+        StyleMaps { para: live(StyleKind::Paragraph, para), chars: live(StyleKind::Character, chars), own: OwnStyles::default() }
     }
 }
 
@@ -87,7 +89,7 @@ fn auto_rename(map: &mut BTreeMap<String, String>, imported: &[designcraft_texti
 }
 
 /// Map imported style names (`styleMap`) and resolve name clashes in the import before it lands.
-/// Returns `maps` with the names Auto Rename chose.
+/// Returns `maps` with the names Auto Rename chose and the styles that keep their own.
 fn map_styles(d: &Document, imp: &mut designcraft_textimport::Imported, maps: &StyleMaps, conflict: Conflict) -> StyleMaps {
     let mut rename = maps.clone();
     if conflict == Conflict::AutoRename {
@@ -95,6 +97,10 @@ fn map_styles(d: &Document, imp: &mut designcraft_textimport::Imported, maps: &S
         auto_rename(&mut rename.para, &imp.para_styles, st.paragraph.len(), |n| st.para(n).is_some());
         auto_rename(&mut rename.chars, &imp.char_styles, st.character.len(), |n| st.char_style(n).is_some());
     }
+    let own = |styles: &[designcraft_textimport::ImportedStyle], map: &BTreeMap<String, String>| {
+        styles.iter().map(|s| &s.name).filter(|name| !map.contains_key(*name)).cloned().collect()
+    };
+    rename.own = OwnStyles { paragraph: own(&imp.para_styles, &rename.para), character: own(&imp.char_styles, &rename.chars) };
     // Mapped styles aren't imported; renamed ones come in under their new name.
     for (styles, mapped, rename) in [(&mut imp.para_styles, &maps.para, &rename.para), (&mut imp.char_styles, &maps.chars, &rename.chars)] {
         styles.retain(|s| !mapped.contains_key(&s.name));
@@ -244,6 +250,7 @@ fn text_link(
         style_conflicts: conflict.name().into(),
         remove_styles: remove,
         story_hash: super::links::story_hash(story),
+        own_styles: Some(Box::new(maps.own)),
         ..Default::default()
     };
     link.set_mapped(maps.para, maps.chars);
