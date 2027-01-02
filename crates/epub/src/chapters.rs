@@ -2,6 +2,7 @@ use super::css::{export_mapping, para_classes};
 use super::html::Block;
 #[cfg(test)]
 use super::markup::xml_text;
+use super::story_writer::with_variable_values;
 use super::*;
 use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets};
 
@@ -89,10 +90,11 @@ pub(crate) fn heading_level(tag: &str) -> Option<u8> {
 
 /// Table of contents entries (target, label, level): the `h1`–`h3` paragraphs of the stories in
 /// reading order, or, in a document without headings, each story's first paragraph (level 1).
+/// A label shows what the body does: variables as their values, no story markers.
 pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, String, u8)> {
     let pc = para_classes(&doc.styles);
     let label = |t: &str| -> String {
-        let shown = t.chars().filter(|c| !('\u{E000}'..='\u{E0FF}').contains(c)).map(|c| if c == '\t' { ' ' } else { c });
+        let shown = designcraft_doc::without_markers(t).map(|c| if c == '\t' { ' ' } else { c });
         shown.take(80).collect::<String>().trim().to_string()
     };
     let starts = doc.number_starts();
@@ -121,6 +123,7 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
                 continue;
             }
             let text = xrefs.visible_text(&targets, &spans, r.clone(), &|| &starts, &mut left);
+            let text = with_variable_values(doc, &text, &mut left);
             if label(&text).is_empty() {
                 continue;
             }

@@ -111,6 +111,26 @@ fn fixed_epub_text_skips_inactive_states() {
     assert!(p1.contains("Active words") && !p1.contains("Inactive words"), "{p1}");
 }
 
+/// Fixed-layout page text leaves out story markers only: a private-use character that was typed
+/// (an icon font's, say) is text (#4631).
+#[test]
+fn fixed_epub_text_keeps_typed_private_use_characters() {
+    let typed = "Icons \u{E200}\u{F000}\u{F8FF} here";
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": typed})).unwrap();
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    // A footnote reference right between the typed characters.
+    let at = typed.find('\u{F000}').unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "Source"})).unwrap();
+    assert!(s.doc().unwrap().doc.story(sid).unwrap().text.contains(designcraft_doc::FOOTNOTE_REF));
+    let r = s.execute("file.exportFixedEpub", &json!({})).unwrap();
+    let p1 = read(&mut unzip(r["base64"].as_str().unwrap()), "OEBPS/page1.xhtml");
+    assert!(p1.contains(typed), "{p1:?}");
+    assert!(!p1.contains(designcraft_doc::is_story_marker), "{p1:?}");
+}
+
 /// #775: the fallback follows the font's class, and embedFonts packages the stylesheet's fonts
 /// (and reports those it can't).
 #[test]

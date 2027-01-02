@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -651,28 +652,23 @@ fn dir_attr(rtl: bool, inherited: bool) -> &'static str {
     }
 }
 
-/// Run text with variables replaced by their values; `left` is what the export may still write
-/// of them (a value that doesn't fit is left out).
-fn run_text(doc: &Document, raw: &str, left: &mut usize) -> String {
-    if raw.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
-        let sub: String = raw
-            .chars()
-            .map(|c| match designcraft_doc::vars::var_index(c) {
-                Some(i) => {
-                    let v = doc.variable_value(i, None).unwrap_or_default();
-                    if v.len() > *left {
-                        return String::new();
-                    }
-                    *left -= v.len();
-                    v
-                }
-                None => c.to_string(),
-            })
-            .collect();
-        story_markup(&sub)
-    } else {
-        story_markup(raw)
+/// `raw` with variables replaced by their values; `left` is what the export may still write of
+/// them (a value that doesn't fit is left out).
+pub(crate) fn with_variable_values<'t>(doc: &Document, raw: &'t str, left: &mut usize) -> Cow<'t, str> {
+    if !raw.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
+        return Cow::Borrowed(raw);
     }
+    raw.chars()
+        .map(|c| match designcraft_doc::vars::var_index(c) {
+            Some(i) => within(doc.variable_value(i, None).unwrap_or_default(), left),
+            None => c.to_string(),
+        })
+        .collect()
+}
+
+/// The markup of run text, its variables as [`with_variable_values`] gives them.
+fn run_text(doc: &Document, raw: &str, left: &mut usize) -> String {
+    story_markup(&with_variable_values(doc, raw, left))
 }
 
 /// One story as XHTML: paragraphs, tables, and each footnote after the paragraph that refers to

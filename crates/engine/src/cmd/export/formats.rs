@@ -249,8 +249,8 @@ fn page_text(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, 
             for l in &ft.lines {
                 let r = l.range.start.min(st.text.len())..l.range.end.min(st.text.len());
                 // The line's text as it shows: hidden conditional text and deletions left out.
-                let t: String =
-                    designcraft_doc::Document::visible_text(st, &spans, r).chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect();
+                let t = designcraft_doc::Document::visible_text(st, &spans, r);
+                let t: String = designcraft_doc::without_markers(&t).collect();
                 if !t.trim().is_empty() {
                     out.push_str(t.trim_end_matches('\n'));
                     out.push('\n');
