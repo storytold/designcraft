@@ -68,26 +68,8 @@ impl<'r> Importer<'r> {
     }
 
     pub(super) fn effects_from_model(&mut self, settings: &craft_idml::model::TransparencySetting, raw: &El, fx: &mut Effects) {
-        if let Some(ds) = settings.drop_shadow.as_ref().filter(|ds| ds.mode.as_deref() == Some("Drop")) {
-            let x = ds.x_offset.unwrap_or(4.95);
-            let y = ds.y_offset.unwrap_or(4.95);
-            let def = DropShadow::default();
-            fx.drop_shadow = DropShadow {
-                on: true,
-                color: ds.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
-                opacity: ds.opacity.map(|o| (o / 100.0) as f32).unwrap_or(def.opacity),
-                angle: names_angle(x, y),
-                distance: x.hypot(y),
-                size: ds.size.unwrap_or(def.size),
-                spread: ds.spread.unwrap_or(def.spread),
-                global_light: false,
-                // InDesign leaves out its default, Multiply; earlier DesignCraft exports omit the
-                // attribute (and write no xmp:CreatorTool) for shadows that rendered as Normal.
-                mode: ds
-                    .blend_mode
-                    .as_deref()
-                    .map_or(if self.indesign_creator { def.mode } else { designcraft_color::BlendMode::Normal }, names::blend_in),
-            };
+        if let Some(ds) = settings.drop_shadow.as_ref() {
+            fx.drop_shadow = self.drop_shadow_from_model(ds, raw.find("DropShadowSetting"));
         }
         if let Some(f) = settings.feather.as_ref().filter(|f| f.mode.as_deref().is_some_and(|m| m != "None")) {
             fx.feather = f.width.unwrap_or(9.0);
@@ -230,8 +212,9 @@ impl<'r> Importer<'r> {
         let stack = craft_idml::model::ObjectStyleStack::from_styles(&styles, reference.as_deref(), false);
         // Frames take these effects from the style's settings; the style itself keeps only its
         // drop shadow and feather.
-        if let Some(t) = stack.merged_child(&craft_idml::El::new("ObjectStyle"), "TransparencySetting") {
-            let s = craft_idml::model::TransparencySetting::from_el(&t);
+        let merged = stack.merged_child(&craft_idml::El::new("ObjectStyle"), "TransparencySetting");
+        if let Some(t) = &merged {
+            let s = craft_idml::model::TransparencySetting::from_el(t);
             let applied = [
                 ("Inner Shadow", s.inner_shadow.is_some_and(|v| v.applied)),
                 ("Outer Glow", s.outer_glow.is_some_and(|v| v.applied)),
@@ -245,10 +228,52 @@ impl<'r> Importer<'r> {
                 self.warnings.push(format!("object style {name}: {} are kept on its frames but not in the style", lost.join(", ")));
             }
         }
-        let t = stack.enabled_shadow_feather()?;
-        let t = crate::xml::from_craft(t);
+        let cat = stack.merged_child(&craft_idml::El::new("ObjectStyle"), "ObjectStyleObjectEffectsCategorySettings").map(crate::xml::from_craft);
+        let cat_enabled = |attr: &str| cat.as_ref().and_then(|c| c.boolean(attr)).unwrap_or(true);
+        let merged_el = merged.map(crate::xml::from_craft);
+        let enabled_sf = stack.enabled_shadow_feather().map(crate::xml::from_craft);
+        let had_enabled_sf = enabled_sf.is_some();
+        let mut t = enabled_sf.unwrap_or_else(|| El::new("TransparencySetting"));
+        let has_non_none_ds = stack.styles().iter().any(|s| {
+            craft_idml::model::Values::of(s).self_id() != Some("ObjectStyle/$ID/[None]")
+                && s.find("TransparencySetting").and_then(|ts| ts.find("DropShadowSetting")).is_some()
+        });
+        if let Some(merged) = merged_el.as_ref() {
+            for (name, enabled) in [("DropShadowSetting", cat_enabled("EnableDropShadow")), ("FeatherSetting", cat_enabled("EnableFeather"))] {
+                if let Some(src) = merged.find(name) {
+                    if let Some(dst) = t.find_mut(name) {
+                        *dst = src.clone();
+                    } else if enabled {
+                        let is_on = if name == "DropShadowSetting" {
+                            src.prop("Mode").is_some_and(|m| m.trim() == "Drop") || (has_non_none_ds && self.has_non_default_dormant_drop_shadow(src))
+                        } else {
+                            src.prop("Mode").is_some_and(|m| !matches!(m.trim(), "" | "None"))
+                        };
+                        if is_on {
+                            t.push(src.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if !had_enabled_sf && t.children.is_empty() {
+            return None;
+        }
         let mut fx = Effects::default();
         self.effects_in(&t, &mut fx);
+        if fx.drop_shadow.global_light || fx.drop_shadow.distance.abs() <= 1e-6 {
+            let levels: Vec<El> = stack.styles().iter().cloned().map(crate::xml::from_craft).collect();
+            let level_refs: Vec<&El> = std::iter::once(e).chain(levels.iter()).collect();
+            if let Some(angle) = drop_shadow_local_angle_in(&level_refs) {
+                fx.drop_shadow.angle = angle;
+            } else if fx.drop_shadow.global_light
+                && !self.has_global_light_angle
+                && t.find("DropShadowSetting").is_some_and(|d| d.get("XOffset").is_some() || d.get("YOffset").is_some())
+                && (fx.drop_shadow.angle - self.settings.global_light).abs() > 1e-3
+            {
+                fx.drop_shadow.global_light = false;
+            }
+        }
         Some(fx)
     }
 
@@ -308,6 +333,40 @@ impl<'r> Importer<'r> {
         s.gap_overprint = model.gap_overprint == Some(true);
         s
     }
+
+    fn drop_shadow_from_model(&mut self, ds: &craft_idml::model::DropShadowValues, ds_el: Option<&El>) -> DropShadow {
+        let on = ds.mode.as_deref() == Some("Drop");
+        let default_mode = if on && !self.indesign_creator { designcraft_color::BlendMode::Normal } else { DropShadow::default().mode };
+        let def = DropShadow::default();
+        let color = ds.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color.clone(), |c| self.swatch_ref(c));
+        drop_shadow_from_parts(ds, ds_el, color, default_mode)
+    }
+
+    fn has_non_default_dormant_drop_shadow(&self, ds_el: &El) -> bool {
+        let wrapper = crate::xml::to_craft(&El::new("TransparencySetting").child(ds_el.clone()));
+        let settings = craft_idml::model::TransparencySetting::from_el(&wrapper);
+        let Some(ds_val) = settings.drop_shadow.as_ref() else {
+            return false;
+        };
+        let def = DropShadow::default();
+        let color = ds_val
+            .color
+            .as_deref()
+            .filter(|c| !c.is_empty() && *c != "n")
+            .map_or_else(|| def.color.clone(), |c| self.swatch_names.get(c).cloned().unwrap_or_default());
+        let ds = drop_shadow_from_parts(ds_val, Some(ds_el), color, def.mode);
+        ds.color != def.color
+            || ds.opacity != def.opacity
+            || ds.angle != def.angle
+            || ds.distance != def.distance
+            || ds.size != def.size
+            || ds.spread != def.spread
+            || ds.mode != def.mode
+            || ds.global_light != def.global_light
+            || ds.noise != def.noise
+            || ds.knocked_out != def.knocked_out
+            || ds.honor_other_effects != def.honor_other_effects
+    }
 }
 
 /// A `GradientFeatherSetting`. The model holds two opacity stops at the ends of the gradient: the
@@ -333,6 +392,69 @@ fn gradient_feather_in(g: &craft_idml::model::GradientFeatherValues) -> Gradient
         _ => None,
     };
     GradientFeather { on: true, radial: g.radial, angle, start: first.1 as f32, end: last.1 as f32, vector }
+}
+
+fn drop_shadow_from_parts(
+    ds: &craft_idml::model::DropShadowValues,
+    ds_el: Option<&El>,
+    color: String,
+    default_mode: designcraft_color::BlendMode,
+) -> DropShadow {
+    let def = DropShadow::default();
+    let on = ds.mode.as_deref() == Some("Drop");
+    let (angle, distance) = match (ds.x_offset, ds.y_offset) {
+        (None, None) if !on => (def.angle, def.distance),
+        _ => {
+            let x = ds.x_offset.unwrap_or(4.95);
+            let y = ds.y_offset.unwrap_or(4.95);
+            let mut angle = names_angle(x, y);
+            let mut distance = x.hypot(y);
+            if !on {
+                if (angle - def.angle).abs() < 1e-6 {
+                    angle = def.angle;
+                }
+                if (distance - def.distance).abs() < 1e-6 {
+                    distance = def.distance;
+                }
+            }
+            (angle, distance)
+        }
+    };
+    let mut out = DropShadow {
+        on,
+        color,
+        opacity: ds.opacity.map(|o| (o / 100.0) as f32).unwrap_or(def.opacity),
+        angle,
+        distance,
+        size: ds.size.unwrap_or(def.size),
+        spread: ds.spread.unwrap_or(def.spread),
+        // InDesign leaves out its default, Multiply; earlier DesignCraft exports omit the
+        // attribute (and write no xmp:CreatorTool) for shadows that rendered as Normal.
+        mode: ds.blend_mode.as_deref().map_or(default_mode, names::blend_in),
+        ..def
+    };
+    read_drop_shadow_extra(ds_el, &mut out);
+    out
+}
+
+fn read_drop_shadow_extra(ds_el: Option<&El>, ds: &mut DropShadow) {
+    let def = DropShadow::default();
+    ds.global_light = ds_el.and_then(|e| e.boolean("UseGlobalLight")).unwrap_or(def.global_light);
+    ds.noise = finite(ds_el.and_then(|e| e.num("Noise"))).map_or(def.noise, |n| n.clamp(0.0, 100.0));
+    ds.knocked_out = ds_el.and_then(|e| e.boolean("KnockedOut")).unwrap_or(def.knocked_out);
+    ds.honor_other_effects = ds_el.and_then(|e| e.boolean("HonorOtherEffects")).unwrap_or(def.honor_other_effects);
+}
+
+pub(super) fn drop_shadow_local_angle_in(levels: &[&El]) -> Option<f64> {
+    levels.iter().find_map(|e| {
+        e.find_all("Properties")
+            .flat_map(|p| p.find_all("Label"))
+            .flat_map(|l| l.find_all("KeyValuePair"))
+            .find(|kv| kv.get("Key") == Some(names::DROP_SHADOW_LOCAL_ANGLE_LABEL))
+            .and_then(|kv| kv.get("Value"))
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|a| a.is_finite())
+    })
 }
 
 fn names_angle(x: f64, y: f64) -> f64 {

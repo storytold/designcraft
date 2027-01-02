@@ -136,6 +136,9 @@ impl<'a> Ex<'a> {
                 el.set("AppliedParagraphStyle", names::style_self("ParagraphStyle", PARA_BUILTINS, ps));
                 el.set("ApplyNextParagraphStyle", bool_s(os.apply_next_style));
             }
+            if let Some(e) = &os.effects {
+                props.extend(super::common::drop_shadow_local_angle_label(&e.drop_shadow));
+            }
             let mut el = with_props(el, props);
             if let Some(anchored) = &os.anchored_options
                 && let Some(settings_attrs) = &anchored.settings

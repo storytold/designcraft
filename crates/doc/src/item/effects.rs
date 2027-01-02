@@ -17,6 +17,23 @@ pub struct DropShadow {
     /// effects had modes reads Normal, as they were drawn then.
     #[serde(default = "normal_blend")]
     pub mode: BlendMode,
+    /// IDML `Noise` percentage (0–100), kept for round trips.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub noise: f64,
+    /// IDML `KnockedOut` (default `true`: shadow is knocked out behind the object), kept for round trips.
+    #[serde(skip_serializing_if = "is_true")]
+    pub knocked_out: bool,
+    /// IDML `HonorOtherEffects` (default `false`), kept for round trips.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub honor_other_effects: bool,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// The blend of an effect saved before effects had one.
@@ -36,6 +53,9 @@ impl Default for DropShadow {
             size: 5.0,
             spread: 0.0,
             global_light: false,
+            noise: 0.0,
+            knocked_out: true,
+            honor_other_effects: false,
         }
     }
 }
@@ -307,6 +327,7 @@ impl Effects {
         ds.distance = len("dropShadow.distance", ds.distance)?;
         ds.size = len("dropShadow.size", ds.size)?;
         ds.spread = pct("dropShadow.spread", ds.spread)?;
+        ds.noise = pct("dropShadow.noise", ds.noise)?;
         self.feather = len("feather", self.feather)?;
         // As IDML import reads it, so a round trip keeps it.
         self.feather_options.choke = pct("featherOptions.choke", self.feather_options.choke)?;
