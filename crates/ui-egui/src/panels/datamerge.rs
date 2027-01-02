@@ -471,6 +471,10 @@ mod framework {
             if controls.check(ui, "link-images", tr(&lang, "Link images"), &mut link_images) {
                 commands.push(("data.options", json!({"linkImages": link_images})));
             }
+            let mut skip_empty = options.remove_blank_lines;
+            if controls.check(ui, "skip-empty-paragraphs", tr(&lang, "Skip paragraphs with only empty fields"), &mut skip_empty) {
+                commands.push(("data.options", json!({"removeBlankLines": skip_empty})));
+            }
             let limit = options.limit.unwrap_or(0) as f64;
             if let Some(limit) = controls.number(ui, "limit", tr(&lang, "Limit"), limit, NumberSpec::count(0.0..=100_000.0)).value {
                 let limit = limit as u32;
@@ -956,6 +960,10 @@ mod ui223_datamerge_workflow_tests {
         assert_eq!(payload(&h, "data.options"), json!({"center": !center}));
         click(&mut h, "Checkbox", "Link images");
         assert_eq!(payload(&h, "data.options"), json!({"linkImages": !link}));
+        let skip = options(&h).remove_blank_lines;
+        click(&mut h, "Checkbox", "Skip paragraphs with only empty fields");
+        assert_eq!(payload(&h, "data.options"), json!({"removeBlankLines": !skip}));
+        assert_eq!(options(&h).remove_blank_lines, !skip);
         number(&mut h, "Limit", 0, "100001");
         assert_eq!(options(&h).limit, Some(100_000));
         number(&mut h, "Limit", 0, "0");

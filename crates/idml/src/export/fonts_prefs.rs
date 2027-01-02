@@ -163,6 +163,12 @@ impl<'a> Ex<'a> {
             craft_idml::model::StoryPreference { optical_margin_alignment: false, optical_margin_size: 12.0, vertical: false, right_to_left: false }
                 .to_el(),
         ));
+        // Only when it is on: a file without the element reads as off.
+        if d.data_merge.options.remove_blank_lines {
+            let mut data_merge_option = El::new("DataMergeOption");
+            data_merge_option.set("RemoveBlankLines", true);
+            root.push(data_merge_option);
+        }
         document(&root)
     }
 }

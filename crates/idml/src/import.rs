@@ -238,6 +238,7 @@ struct Importer<'r> {
     /// Whether the file has already been told its tables ran out of cells between them.
     table_budget_spent: bool,
     settings: DocSettings,
+    data_merge: designcraft_doc::DataMerge,
     default_margins: Option<(Margins, Columns)>,
     swatches: Vec<Swatch>,
     /// Swatch Self → our swatch name.
@@ -376,6 +377,7 @@ impl<'r> Importer<'r> {
             table_warnings: 0,
             table_budget_spent: false,
             settings: DocSettings::default(),
+            data_merge: Default::default(),
             default_margins: None,
             swatches: specials,
             swatch_names,
@@ -512,6 +514,9 @@ impl<'r> Importer<'r> {
                     {
                         self.settings.pasteboard = (v[0], v[1]);
                     }
+                }
+                TopKind::Other if e.name == "DataMergeOption" => {
+                    self.data_merge.options.remove_blank_lines = xsd_true(e.get("RemoveBlankLines"));
                 }
                 _ => {}
             }
@@ -943,7 +948,7 @@ impl<'r> Importer<'r> {
             sections: std::mem::take(&mut self.sections),
             assets: std::mem::take(&mut self.assets),
             hyperlinks: self.hyperlink_list(),
-            data_merge: Default::default(),
+            data_merge: std::mem::take(&mut self.data_merge),
             bookmarks: vec![],
             user_words: vec![],
             removed_words: vec![],

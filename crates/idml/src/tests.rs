@@ -605,6 +605,16 @@ fn export_writes_the_document_story_preference() {
     assert!(prefs.contains(r#"<StoryPreference OpticalMarginAlignment="false" OpticalMarginSize="12" FrameType="TextFrameType" StoryOrientation="Horizontal" StoryDirection="LeftToRightDirection"/>"#), "{prefs}");
 }
 
+/// The merge option goes out and comes back; a document without it exports no element for it.
+#[test]
+fn the_merge_option_for_empty_field_paragraphs_round_trips() {
+    let mut d = import_idml_with(&fixture(), &|_| None).unwrap();
+    assert!(!zip_text(&export_idml(&d), "Resources/Preferences.xml").contains("DataMergeOption"));
+    d.data_merge.options.remove_blank_lines = true;
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert!(back.data_merge.options.remove_blank_lines);
+}
+
 /// Page items, frames, tables and preferences an IDML file leaves unset are InDesign's defaults
 /// for a new document.
 #[test]

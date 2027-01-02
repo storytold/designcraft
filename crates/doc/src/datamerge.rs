@@ -219,6 +219,9 @@ pub struct MergeOptions {
     pub center: bool,
     #[serde(default = "yes")]
     pub link_images: bool,
+    /// Leave out a paragraph that holds only fields, all of them empty for the record.
+    #[serde(default)]
+    pub remove_blank_lines: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
@@ -259,6 +262,7 @@ impl Default for MergeOptions {
             fitting: fit_prop(),
             center: false,
             link_images: true,
+            remove_blank_lines: false,
             limit: None,
         }
     }

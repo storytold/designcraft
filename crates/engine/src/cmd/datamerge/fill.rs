@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -180,6 +181,8 @@ struct Rep {
     text: String,
     /// An inline image that takes the range's place; `text` is then its object mark.
     object: Option<AnchoredObject>,
+    /// The record's cell is blank. An image that is not found has no `text` either, but is not blank.
+    blank: bool,
 }
 
 /// An image field at a text range: the placed image goes into the text in the marker's place.
@@ -269,16 +272,20 @@ pub fn fill_row(
             PlaceholderAnchor::Item { .. } => plan_item(doc, maps, ph, cell, record, sources, &mut pending),
         }
     }
-    let Pending { mut reps, mut images, links, parent, mut report } = pending;
+    let Pending { mut reps, mut images, mut links, parent, mut report } = pending;
     typed_reps(doc, fields, row, maps, &placeholders, &mut reps, &mut images);
     for InlineImage { story, start, end, field } in images {
         let cell = cell_of(fields, row, &field);
         let object = inline_image(doc, story, &field, cell, record, sources, &mut report);
         let text = if object.is_some() { OBJECT_MARK.to_string() } else { String::new() };
-        reps.push(Rep { story, start, end, text, object });
+        reps.push(Rep { story, start, end, text, object, blank: is_blank(cell) });
+    }
+    let drop_blank = sources.options.remove_blank_lines;
+    if drop_blank {
+        drop_blank_paras(doc, &mut reps, &mut links);
     }
     apply_reps(doc, &reps);
-    fill_nested_markers(doc, fields, row, maps);
+    fill_nested_markers(doc, fields, row, maps, drop_blank);
     for (anchor, dest, field) in links {
         let anchor = match anchor {
             PlaceholderAnchor::Text { story, start, end } => {
@@ -312,7 +319,9 @@ fn plan_text(
         return;
     };
     match ph.role {
-        PlaceholderRole::Text => pending.reps.push(Rep { story: mapped, start, end, text: merged_text(cell).into_owned(), object: None }),
+        PlaceholderRole::Text => {
+            pending.reps.push(Rep { story: mapped, start, end, text: merged_text(cell).into_owned(), object: None, blank: is_blank(cell) });
+        }
         PlaceholderRole::Image => pending.images.push(InlineImage { story: mapped, start, end, field: ph.field.clone() }),
         PlaceholderRole::Hyperlink => {
             if let Some(dest) = classify_link(cell) {
@@ -383,7 +392,8 @@ fn typed_reps(
                 images.push(InlineImage { story: mapped, start, end, field: name });
                 continue;
             }
-            reps.push(Rep { story: mapped, start, end, text: merged_text(cell_of(fields, row, &name)).into_owned(), object: None });
+            let cell = cell_of(fields, row, &name);
+            reps.push(Rep { story: mapped, start, end, text: merged_text(cell).into_owned(), object: None, blank: is_blank(cell) });
         }
     }
 }
@@ -397,7 +407,7 @@ pub(super) const MAX_NESTED_DEPTH: usize = 32;
 /// Those texts are stories inside their story, which no placeholder can name and `typed_reps`
 /// doesn't read, so a field in a table was left as its marker (#2315). A story, table or note is
 /// copied only when something inside it holds a marker of a known field.
-fn fill_nested_markers(doc: &mut designcraft_doc::Document, fields: &[DataField], row: &[String], maps: &Maps) {
+fn fill_nested_markers(doc: &mut designcraft_doc::Document, fields: &[DataField], row: &[String], maps: &Maps, drop_blank: bool) {
     let mut mapped: Vec<StoryId> = maps.stories.values().copied().collect();
     mapped.sort();
     mapped.dedup();
@@ -406,7 +416,7 @@ fn fill_nested_markers(doc: &mut designcraft_doc::Document, fields: &[DataField]
             continue;
         }
         let Some(st) = doc.story_mut(sid) else { continue };
-        fill_inner(st, fields, row, 0);
+        fill_inner(st, fields, row, drop_blank, 0);
     }
 }
 
@@ -433,7 +443,7 @@ fn inner_has(st: &Story, fields: &[DataField], depth: usize) -> bool {
 }
 
 /// Fill the known fields' markers in the texts inside `st`, not in its own text.
-fn fill_inner(st: &mut Story, fields: &[DataField], row: &[String], depth: usize) {
+fn fill_inner(st: &mut Story, fields: &[DataField], row: &[String], drop_blank: bool, depth: usize) {
     if depth >= MAX_NESTED_DEPTH {
         return;
     }
@@ -441,16 +451,16 @@ fn fill_inner(st: &mut Story, fields: &[DataField], row: &[String], depth: usize
     for t in st.tables.values_mut() {
         if t.cells.iter().any(|c| holds(&c.text)) {
             for c in &mut Arc::make_mut(t).cells {
-                fill_own(&mut c.text, fields, row);
-                fill_inner(&mut c.text, fields, row, depth + 1);
+                fill_own(&mut c.text, fields, row, drop_blank);
+                fill_inner(&mut c.text, fields, row, drop_blank, depth + 1);
             }
         }
     }
     for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
         if holds(&n.text) {
             let n = Arc::make_mut(n);
-            fill_own(&mut n.text, fields, row);
-            fill_inner(&mut n.text, fields, row, depth + 1);
+            fill_own(&mut n.text, fields, row, drop_blank);
+            fill_inner(&mut n.text, fields, row, drop_blank, depth + 1);
         }
     }
 }
@@ -475,10 +485,19 @@ pub(super) fn count_nested_markers(st: &Story, counts: &mut HashMap<String, usiz
         count(&note.text);
     }
 }
-/// Replace the markers of known fields in `st`'s own text with the record's values.
-fn fill_own(st: &mut Story, fields: &[DataField], row: &[String]) {
-    let found: Vec<(usize, usize, String)> =
-        find_markers(&st.text).into_iter().filter(|(_, _, name)| fields.iter().any(|f| f.name == *name)).collect();
+/// Replace the markers of known fields in `st`'s own text with the record's values. With
+/// `drop_blank`, the paragraphs the record leaves blank are taken out first.
+fn fill_own(st: &mut Story, fields: &[DataField], row: &[String], drop_blank: bool) {
+    let known = |st: &Story| -> Vec<(usize, usize, String)> {
+        find_markers(&st.text).into_iter().filter(|(_, _, name)| fields.iter().any(|f| f.name == *name)).collect()
+    };
+    let mut found = known(st);
+    if drop_blank {
+        let spans = found.iter().map(|(start, end, name)| (*start..*end, is_blank(cell_of(fields, row, name)))).collect();
+        if !cut_blank_paras(st, spans).is_empty() {
+            found = known(st);
+        }
+    }
     for (start, end, name) in found.into_iter().rev() {
         st.replace(start..end, &merged_text(cell_of(fields, row, &name)));
     }
@@ -537,6 +556,120 @@ fn apply_reps(doc: &mut designcraft_doc::Document, reps: &[Rep]) {
             }
         }
     }
+}
+
+/// Whether a cell has nothing to show: it is empty or only white space, line breaks included.
+fn is_blank(cell: &str) -> bool {
+    cell.chars().all(char::is_whitespace)
+}
+
+/// Neighbouring paragraphs taken out of a text, in the offsets of the text before any cut.
+struct Cut {
+    /// From the start of the first paragraph to the end of the last, without its return.
+    paras: Range<usize>,
+    /// What was deleted: `paras` with the return after it, or the one before it at the end of the text.
+    deleted: Range<usize>,
+}
+
+/// Take the paragraphs this record leaves blank out of the stories before they are filled: the
+/// replacements, the links and the document's hyperlinks all hold the template's offsets here.
+fn drop_blank_paras(doc: &mut designcraft_doc::Document, reps: &mut Vec<Rep>, links: &mut Vec<(PlaceholderAnchor, HyperlinkDest, String)>) {
+    let mut stories: Vec<StoryId> = reps.iter().filter(|r| r.blank).map(|r| r.story).collect();
+    stories.sort();
+    stories.dedup();
+    // The first record fills the template's own stories, and the later records still read the
+    // template's offsets from the placeholders: those must not move with the first record's text.
+    let placeholders = std::mem::take(&mut doc.data_merge.placeholders);
+    for sid in stories {
+        let Some(st) = doc.story_mut(sid) else { continue };
+        let fields = reps.iter().filter(|r| r.story == sid).map(|r| (r.start..r.end, r.blank)).collect();
+        // Last first, so the offsets before each cut still hold.
+        for Cut { paras, deleted } in cut_blank_paras(st, fields).into_iter().rev() {
+            doc.adjust_text_ranges(sid, deleted.clone(), 0);
+            reps.retain(|r| r.story != sid || r.start < paras.start || r.end > paras.end);
+            for r in reps.iter_mut().filter(|r| r.story == sid && r.start >= deleted.end) {
+                r.start = r.start.saturating_sub(deleted.len());
+                r.end = r.end.saturating_sub(deleted.len());
+            }
+            links.retain_mut(|(anchor, _, _)| {
+                let PlaceholderAnchor::Text { story, start, end } = anchor else { return true };
+                if *story != sid {
+                    return true;
+                }
+                // A link over nothing but dropped text goes with it.
+                let Some(moved) = designcraft_doc::Document::remap_range(deleted.clone(), 0, *start, *end) else { return false };
+                (*start, *end) = moved;
+                true
+            });
+        }
+    }
+    doc.data_merge.placeholders = placeholders;
+}
+
+/// Delete the paragraphs of `st` that hold at least one of `fields` (its range, and whether its
+/// value is blank), none of them with a value, and only white space beside them. Neighbours go in
+/// one deletion, and the paragraphs that stay keep their formats. Returns the cuts in text order.
+fn cut_blank_paras(st: &mut Story, mut fields: Vec<(Range<usize>, bool)>) -> Vec<Cut> {
+    let text = st.text.as_str();
+    fields.retain(|(r, _)| text.get(r.clone()).is_some());
+    fields.sort_by_key(|(r, _)| (r.start, r.end));
+    let mut fields = fields.into_iter().peekable();
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    // Whether each paragraph of the story goes.
+    let mut dropped: Vec<bool> = Vec::with_capacity(st.paras.len());
+    let (mut start, mut at) = (0, 0);
+    let (mut has_field, mut blank, mut inner_returns) = (false, true, 0);
+    loop {
+        let gap_end = fields.peek().map_or(text.len(), |(r, _)| r.start.max(at));
+        let gap = text.get(at..gap_end).unwrap_or_default();
+        let (beside, rest) = gap.split_once('\n').map_or((gap, None), |(a, b)| (a, Some(b)));
+        blank &= is_blank(beside);
+        if rest.is_none()
+            && let Some((r, empty)) = fields.next()
+        {
+            has_field = true;
+            blank &= empty;
+            // A column name can hold a line break, and so can its marker: that is one template paragraph.
+            inner_returns += text.get(at..r.end).map_or(0, |t| t.matches('\n').count());
+            at = at.max(r.end);
+            continue;
+        }
+        let end = at.saturating_add(beside.len());
+        let goes = has_field && blank;
+        dropped.extend(std::iter::repeat_n(goes, inner_returns + 1));
+        if goes {
+            match runs.last_mut() {
+                Some(last) if last.end.saturating_add(1) == start => last.end = end,
+                _ => runs.push(start..end),
+            }
+        }
+        if rest.is_none() {
+            break;
+        }
+        at = end.saturating_add(1);
+        start = at;
+        (has_field, blank, inner_returns) = (false, true, 0);
+    }
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let len = text.len();
+    let cuts: Vec<Cut> = runs
+        .into_iter()
+        .map(|paras| {
+            // The run's own return goes with it, so the paragraph before keeps its return as it is
+            // formatted. At the end of the text there is none: the one before goes instead.
+            let deleted = if paras.end < len { paras.start..paras.end.saturating_add(1) } else { paras.start.saturating_sub(1)..paras.end };
+            Cut { paras, deleted }
+        })
+        .collect();
+    // A deletion gives the paragraph after it the format of the first one deleted: put back their own.
+    let kept = st.paras.iter().zip(&dropped).filter(|(_, goes)| !**goes).map(|(p, _)| p.clone()).collect();
+    for cut in cuts.iter().rev() {
+        st.delete(cut.deleted.clone());
+    }
+    st.set_para_formats(kept);
+    cuts
 }
 
 fn adjust_range(story: StoryId, start: usize, end: usize, reps: &[Rep]) -> (usize, usize) {
