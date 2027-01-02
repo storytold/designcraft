@@ -266,7 +266,9 @@ fn escape_after_a_document_switch_takes_the_cancelled_move_out_of_transform_agai
     s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
     s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
     s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
-    assert!(!s.transforms.0.is_empty(), "the drag's move is recorded for Transform Again");
+    let open = s.doc().unwrap().interaction.as_ref().unwrap();
+    assert!(!open.provisional_transforms.is_empty(), "the drag's move is held for Transform Again until it commits");
+    assert!(s.transforms.0.is_empty());
     s.execute("file.new", &json!({"pages": 1})).unwrap();
     s.execute("frame.create", &json!({"rect": [100, 100, 300, 200]})).unwrap();
     assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());

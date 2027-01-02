@@ -391,13 +391,47 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The Flex Layout container directly holding `id`, if any.
+pub(crate) fn parent_container(d: &Document, id: ItemId) -> Option<ItemId> {
+    let loc = d.find(id)?;
+    let (_, parent) = loc.path.split_last()?;
+    if parent.is_empty() {
+        return None;
+    }
+    let parent_loc = designcraft_doc::ItemLoc { spread: loc.spread, path: parent.to_vec() };
+    d.item_at(&parent_loc).filter(|c| c.flex.is_some()).map(|c| c.id)
+}
+
+/// The `(flex_child, flex_container)` enclosing `id` through zero or more plain groups, if any.
+/// Stops at non-group containers (such as Paste Into clipping frames), whose bounds do not
+/// follow their children's positions.
+pub(crate) fn ancestor_container(d: &Document, id: ItemId) -> Option<(ItemId, ItemId)> {
+    let loc = d.find(id)?;
+    let mut child_path = loc.path.as_slice();
+    while let Some((_, parent_path)) = child_path.split_last() {
+        if parent_path.is_empty() {
+            return None;
+        }
+        let parent_loc = designcraft_doc::ItemLoc { spread: loc.spread, path: parent_path.to_vec() };
+        let parent = d.item_at(&parent_loc)?;
+        if parent.flex.is_some() {
+            let child_loc = designcraft_doc::ItemLoc { spread: loc.spread, path: child_path.to_vec() };
+            return Some((d.item_at(&child_loc)?.id, parent.id));
+        }
+        if !parent.is_group() {
+            return None;
+        }
+        child_path = parent_path;
+    }
+    None
+}
+
 /// An object moved inside a container goes to the place it was dropped on: before the nearest
 /// object if it lies before that one's centre along the main axis, else after it.
 pub(crate) fn drop_in_container(d: &mut Document, id: ItemId) {
     let Some(loc) = d.find(id) else { return };
-    let Some((&at, parent)) = loc.path.split_last() else { return };
-    let parent_loc = designcraft_doc::ItemLoc { spread: loc.spread, path: parent.to_vec() };
-    let Some(cid) = d.item_at(&parent_loc).filter(|c| c.flex.is_some()).map(|c| c.id) else { return };
+    let Some((&at, _)) = loc.path.split_last() else { return };
+    let Some(cid) = parent_container(d, id) else { return };
     let Some(c) = d.item_mut(cid) else { return };
     let Some(f) = c.flex.clone() else { return };
     let Content::Group { items } = &mut c.content else { return };
