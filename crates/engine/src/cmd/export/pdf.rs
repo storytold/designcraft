@@ -1,4 +1,6 @@
-use super::flatten::{flatten, interactive_effects_kept, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
+use super::flatten::{
+    flatten, interactive_effects_kept, rasterize_effects, rasterize_layered, shadow_masks, shows_parent_links, transparent, undecodable_in_effects,
+};
 use super::formats::write_file;
 use super::hidden::{visible_options, with_skipped};
 use super::marks_bleed::{bleed_param, marks_param, slug_param};
@@ -371,8 +373,14 @@ pub(crate) fn print_pdf(
     }
     let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
     // A spread whose parent items have transparency becomes a picture of each page, which holds nothing beside the page.
-    let whole = |ppi: f64| designcraft_pdf::sheet_spreads(d, &opts).into_iter().any(|si| crate::flattener::plan_spread(d, si, ppi).whole);
-    let slug_lost = !x1a && opts.slug != designcraft_pdf::Slug::Off && ppi.is_some_and(whole);
+    let whole: Vec<usize> = match ppi {
+        Some(ppi) if !x1a => {
+            designcraft_pdf::sheet_spreads(d, &opts).into_iter().filter(|si| crate::flattener::plan_spread(d, *si, ppi).whole).collect()
+        }
+        _ => Vec::new(),
+    };
+    let slug_lost = opts.slug != designcraft_pdf::Slug::Off && !whole.is_empty();
+    let parent_links_lost = shows_parent_links(d, &whole);
     let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
@@ -398,6 +406,9 @@ pub(crate) fn print_pdf(
     }
     if slug_lost {
         r.warnings.push("What lies in the slug area is left out on spreads that the transparency flattener turned into pictures".into());
+    }
+    if parent_links_lost {
+        r.warnings.push("Hyperlinks on parent items are left out on spreads that the transparency flattener turned into pictures".into());
     }
     // Transparency Blend Space: the page group of pages with transparency. CMYK print output
     // gets its CMYK page groups from the writer.

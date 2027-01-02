@@ -1076,6 +1076,106 @@ fn stand_ins_carry_no_layer_choice_of_their_placed_graphic() {
     }
 }
 
+/// The PDF, its hyperlink rectangles and its warnings.
+fn pdf_links(s: &mut Session, params: serde_json::Value) -> (Vec<String>, String) {
+    let r = s.execute("file.exportPdf", &params).unwrap();
+    let pdf = super::super::file::base64_decode(r["base64"].as_str().unwrap());
+    let text = String::from_utf8_lossy(&pdf).into_owned();
+    let links = text
+        .match_indices("/Subtype/Link")
+        .filter_map(|(i, _)| {
+            let rect = &text[i..][text[i..].find("/Rect")?..];
+            Some(rect[..=rect.find(']')?].to_string())
+        })
+        .collect();
+    (links, r["warnings"].to_string())
+}
+
+/// storytold/designcraft#5280: an object the flattener turns into a picture keeps its links, where
+/// they were.
+#[test]
+fn flattened_objects_keep_their_links() {
+    for (on_text, command, look) in [
+        (false, "object.opacity", json!({"opacity": 0.5})),
+        (true, "object.opacity", json!({"opacity": 0.5})),
+        (true, "object.feather", json!({"width": 2})),
+    ] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 72, "height": 72})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60], "content": "text", "text": "Link", "caret": false})).unwrap();
+        let id = r["id"].clone();
+        if on_text {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 4})).unwrap();
+            s.execute("hyperlink.create", &json!({"url": "https://example.com"})).unwrap();
+        } else {
+            s.execute("hyperlink.create", &json!({"url": "https://example.com", "ids": [id]})).unwrap();
+        }
+        let (plain, _) = pdf_links(&mut s, json!({}));
+        assert_eq!(plain.len(), 1);
+        let mut look = look;
+        look["ids"] = json!([id]);
+        s.execute(command, &look).unwrap();
+        let (links, warnings) = pdf_links(&mut s, json!({"flatten": "low"}));
+        assert!(warnings.contains("1 region(s) rasterised"), "{warnings}");
+        assert!(!warnings.contains("soft effects"), "the stand-in is not drawn again: {warnings}");
+        assert_eq!(links, plain, "{command} on_text={on_text}");
+    }
+}
+
+/// storytold/designcraft#5280: so does a frame anchored in the text of an object with a soft effect.
+#[test]
+fn a_linked_frame_anchored_in_a_rasterized_frame_keeps_its_link() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 200, "height": 200})).unwrap();
+    let host = s.execute("frame.create", &json!({"rect": [10, 10, 190, 190], "content": "text", "text": "Host", "caret": false})).unwrap();
+    let inner = s.execute("frame.create", &json!({"rect": [20, 20, 80, 50], "content": "text", "text": "Link", "caret": false})).unwrap();
+    s.execute("text.select", &json!({"story": inner["story"], "anchor": 0, "focus": 4})).unwrap();
+    s.execute("hyperlink.create", &json!({"url": "https://example.com"})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [inner["id"]], "story": host["story"], "pos": 2})).unwrap();
+    let (plain, _) = pdf_links(&mut s, json!({}));
+    assert_eq!(plain.len(), 1);
+    s.execute("object.feather", &json!({"ids": [host["id"]], "width": 2})).unwrap();
+    for params in [json!({}), json!({"flatten": "low"})] {
+        assert_eq!(pdf_links(&mut s, params.clone()).0, plain, "{params}");
+    }
+}
+
+/// storytold/designcraft#2288: and a cross-reference, which is a link in the PDF too.
+#[test]
+fn a_cross_reference_in_a_rasterized_or_flattened_frame_keeps_its_link() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 200, "height": 200})).unwrap();
+    let id = s.execute("frame.create", &json!({"rect": [10, 10, 190, 190], "content": "text", "caret": true})).unwrap()["id"].clone();
+    s.execute("text.insert", &json!({"text": "Start\nSee ", "raw": true})).unwrap();
+    s.execute("xref.insert", &json!({"paragraph": "Start"})).unwrap();
+    let (plain, _) = pdf_links(&mut s, json!({}));
+    assert!(!plain.is_empty());
+    s.execute("object.feather", &json!({"ids": [id], "width": 2})).unwrap();
+    for params in [json!({}), json!({"flatten": "low"})] {
+        assert_eq!(pdf_links(&mut s, params.clone()).0, plain, "{params}");
+    }
+}
+
+/// A spread whose parent item has transparency is a picture of each page. Links on its own objects
+/// stay; those on parent items can't, and the export says so.
+#[test]
+fn a_spread_flattened_whole_keeps_its_links_and_names_lost_parent_links() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 72, "height": 72})).unwrap();
+    let own = s.execute("frame.create", &json!({"rect": [10, 10, 30, 30], "content": "text", "text": "Link", "caret": false})).unwrap();
+    s.execute("hyperlink.create", &json!({"url": "https://example.com", "ids": [own["id"]]})).unwrap();
+    let plain = pdf_links(&mut s, json!({})).0;
+    let parent = s.execute("frame.create", &json!({"rect": [112, 40, 132, 60], "spread": {"kind": "parent", "index": 0}})).unwrap();
+    s.execute("object.opacity", &json!({"ids": [parent["id"]], "opacity": 0.5})).unwrap();
+    let (links, warnings) = pdf_links(&mut s, json!({"flatten": "low"}));
+    assert_eq!(links, plain);
+    assert!(warnings.contains("1 region(s) rasterised") && !warnings.contains("parent items"), "{warnings}");
+    s.execute("hyperlink.create", &json!({"url": "https://example.com", "ids": [parent["id"]]})).unwrap();
+    let (links, warnings) = pdf_links(&mut s, json!({"flatten": "low"}));
+    assert_eq!(links, plain);
+    assert!(warnings.contains("Hyperlinks on parent items"), "{warnings}");
+}
+
 #[test]
 fn rasterized_links_keep_exactly_one_wrapping_stand_in() {
     let (mut s, id) = linked_effect_frame();
