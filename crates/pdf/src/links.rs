@@ -258,10 +258,14 @@ fn linkable_tocs(doc: &Document) -> impl Iterator<Item = (&Toc, &Story)> {
 }
 
 /// The entries of a table of contents: the index and text range of each one's paragraph, and the
-/// page it points at. `None` when the story no longer has one paragraph for each entry under the
-/// title: it was edited since the last update, and pairing them could link a line to another
-/// entry's page.
+/// page it points at. `None` when the text under the title was edited since the last update, as
+/// pairing its lines could link one to another entry's page: it is not the text the update wrote,
+/// or no longer has one paragraph for each entry. Only the paragraphs are counted for a table from
+/// a file saved before the text's fingerprint was stored.
 fn toc_entries(toc: &Toc, story: &Story) -> Option<Vec<(usize, std::ops::Range<usize>, usize)>> {
+    if toc.entry_text.is_some_and(|written| written != toc.entries_fingerprint(story)) {
+        return None;
+    }
     let title = usize::from(!toc.title.is_empty());
     let paras = story.para_ranges();
     (paras.len() == title + toc.entry_pages.len())

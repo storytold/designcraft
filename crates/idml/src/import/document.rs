@@ -382,6 +382,7 @@ impl<'r> Importer<'r> {
                 create_bookmarks: t.create_bookmarks,
                 // The file doesn't say where the entries point; the next update does.
                 entry_pages: Vec::new(),
+                entry_text: None,
             });
         }
         self.warnings.extend(warnings);

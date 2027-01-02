@@ -1508,6 +1508,7 @@ mod delete_tests {
                 title_style: Some("Table Body".into()),
                 create_bookmarks: false,
                 entry_pages: vec![],
+                entry_text: None,
             }];
             d.toc_styles = vec![designcraft_doc::TocStyle {
                 name: "Saved".into(),

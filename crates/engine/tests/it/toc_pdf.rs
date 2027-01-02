@@ -175,6 +175,92 @@ fn a_toc_edited_by_hand_exports_without_links_and_with_a_warning() {
     assert!(!pdf.warnings.contains(warning), "{}", pdf.warnings);
 }
 
+/// The paragraphs of the first table of contents.
+fn toc_lines(s: &Session) -> Vec<String> {
+    doc(s).story(doc(s).tocs[0].story).unwrap().text.split('\n').map(str::to_string).collect()
+}
+
+/// Type `text` over the table of contents from the line starting with `from` up to the line
+/// starting with `to`.
+fn type_over(s: &mut Session, from: &str, to: &str, text: &str) {
+    let story = doc(s).story(doc(s).tocs[0].story).unwrap();
+    let line = |start: &str| story.text.find(&format!("\n{start}")).unwrap() + 1;
+    let select = json!({"story": story.id.0, "anchor": line(from), "focus": line(to)});
+    s.execute("text.select", &select).unwrap();
+    s.execute("text.insert", &json!({"text": text})).unwrap();
+}
+
+/// The export links none of the table's lines and says why; updating the table links them again.
+fn assert_unlinked_until_updated(s: &mut Session, frames: &[ItemId]) {
+    let warning = "table of contents was edited";
+    let pdf = export(s, json!({}));
+    assert_eq!(pdf.links(0), Vec::<usize>::new(), "the lines no longer pair with the entries");
+    assert!(pdf.warnings.contains(warning), "{}", pdf.warnings);
+    s.execute("toc.update", &json!({})).unwrap();
+    let pdf = export(s, json!({}));
+    assert_eq!(pdf.links(0), heading_pages(s, frames));
+    assert!(!pdf.warnings.contains(warning), "{}", pdf.warnings);
+}
+
+/// Two lines that changed places would link to each other's pages, though there are as many lines
+/// as entries.
+#[test]
+fn a_toc_with_two_lines_swapped_by_hand_exports_without_links_and_with_a_warning() {
+    let (mut s, frames) = with_toc("Contents");
+    let before = toc_lines(&s);
+    let (beta, gamma) = (&before[2], &before[3]);
+    let pages = heading_pages(&s, &frames);
+    assert_ne!(pages[1], pages[2], "the two lines point at different pages");
+    type_over(&mut s, "Beta", "Delta", &format!("{gamma}\n{beta}\n"));
+    let after = toc_lines(&s);
+    assert_eq!((&after[2], &after[3], after.len()), (gamma, beta, before.len()));
+    assert_unlinked_until_updated(&mut s, &frames);
+}
+
+/// One line deleted and another added below it: the lines between them moved up to the places of
+/// other entries, and there are still as many lines as entries.
+#[test]
+fn a_toc_with_a_line_deleted_and_one_added_exports_without_links_and_with_a_warning() {
+    let (mut s, frames) = with_toc("Contents");
+    let before = toc_lines(&s);
+    type_over(&mut s, "Beta", "Gamma", "");
+    let story = doc(&s).story(doc(&s).tocs[0].story).unwrap();
+    let (id, end) = (story.id.0, story.len());
+    s.execute("text.select", &json!({"story": id, "anchor": end, "focus": end})).unwrap();
+    s.execute("text.insert", &json!({"text": "\nAdded by hand"})).unwrap();
+    let after = toc_lines(&s);
+    assert_eq!((&after[2], after[4].as_str(), after.len()), (&before[3], "Added by hand", before.len()));
+    assert_unlinked_until_updated(&mut s, &frames);
+}
+
+/// A table from a file with no fingerprint of its text can't be seen to be edited, but is linked
+/// as long as it has a line for each entry.
+#[test]
+fn a_toc_saved_without_a_fingerprint_keeps_its_links() {
+    let (mut s, frames) = with_toc("Contents");
+    Arc::make_mut(&mut s.doc_mut().unwrap().doc).tocs[0].entry_text = None;
+    let pdf = export(&mut s, json!({}));
+    assert_eq!(pdf.links(0), heading_pages(&s, &frames));
+    assert!(!pdf.warnings.contains("table of contents"), "{}", pdf.warnings);
+}
+
+/// Formatting an entry does not edit its text, so the table keeps its links.
+#[test]
+fn formatting_a_toc_entry_keeps_the_links() {
+    let (mut s, frames) = with_toc("Contents");
+    let before = doc(&s).story(doc(&s).tocs[0].story).unwrap().clone();
+    let at = before.text.find("Beta").unwrap();
+    s.execute("text.select", &json!({"story": before.id.0, "anchor": at, "focus": at + 2})).unwrap();
+    s.execute("type.char", &json!({"size": 9})).unwrap();
+    s.execute("type.para", &json!({"spaceBefore": 6})).unwrap();
+    let after = doc(&s).story(before.id).unwrap();
+    assert_eq!(after.text, before.text);
+    assert!(after.chars != before.chars && after.paras != before.paras, "both were formatted");
+    let pdf = export(&mut s, json!({}));
+    assert_eq!(pdf.links(0), heading_pages(&s, &frames));
+    assert!(!pdf.warnings.contains("table of contents"), "{}", pdf.warnings);
+}
+
 /// An effect the export draws as an image of the whole frame takes no links away: the entries
 /// link to the same pages, where the frame is and not over the glow around it.
 #[test]

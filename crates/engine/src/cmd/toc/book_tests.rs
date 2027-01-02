@@ -464,6 +464,30 @@ fn a_second_entire_book_table_is_refused_and_a_local_one_updates_beside_it() {
     assert!(!d.toc_of_story(local).unwrap().entry_pages.is_empty());
 }
 
+/// The fingerprint of the entries' text goes with the pages they point at: generating and updating
+/// a local table store it, and a book-wide table has neither.
+#[test]
+fn only_a_local_table_stores_the_fingerprint_of_its_entries() {
+    let mut f = Fixture::new().unwrap();
+    f.session.execute("toc.generate", &f.params()).unwrap();
+    f.session.execute("toc.generate", &json!({"styles": ["Local Head"], "title": "Here", "replace": false, "page": 2})).unwrap();
+    let stored = |f: &Fixture| {
+        let d = &f.session.doc().unwrap().doc;
+        let book = d.tocs.iter().find(|t| t.scope == TocScope::EntireBook).unwrap();
+        assert_eq!(book.entry_text, None);
+        let local = d.tocs.iter().find(|t| t.scope == TocScope::CurrentDocument).unwrap();
+        assert!(!local.entry_pages.is_empty());
+        assert_eq!(local.entry_text, Some(local.entries_fingerprint(d.story(local.story).unwrap())));
+        local.entry_text
+    };
+    let generated = stored(&f);
+    let source = *f.session.doc().unwrap().doc.stories.keys().next().unwrap();
+    f.session.execute("story.replaceRange", &json!({"story": source.0, "start": 0, "end": 5, "text": "Renamed"})).unwrap();
+    f.session.execute("edit.deselectAll", &json!({})).unwrap();
+    f.session.execute("toc.update", &json!({})).unwrap();
+    assert_ne!(stored(&f), generated, "the update wrote other text");
+}
+
 /// Regenerating replaces a table of the requested scope only: a local table never takes over the book-wide one,
 /// nor the other way round.
 #[test]

@@ -849,6 +849,32 @@ fn toc_scope_legacy_defaults_native_roundtrip_and_required_version() {
     assert_eq!(required_version(&d), 2, "a local TOC does not require a new reader");
 }
 
+/// The fingerprint of a table of contents' entries round-trips with the pages they point at. A file
+/// with the pages and no fingerprint still opens, and storing one needs no newer reader.
+#[test]
+fn toc_entry_fingerprint_is_optional_and_needs_no_newer_reader() {
+    use designcraft_doc::Toc;
+    let mut d = Document::new(&NewDocument::default());
+    let rect = Rect::new(36.0, 36.0, 300.0, 400.0);
+    let (_, story) = d.add_text_frame(SpreadRef::Doc(0), rect, d.default_layer(), "Contents\nHead\t1", ParaFormat::default()).unwrap();
+    let without = json!({"story": story.0, "title": "Contents", "entries": [{"style": "Head", "level": 1}], "entryPages": [0]});
+    let toc: Toc = serde_json::from_value(without).unwrap();
+    assert!(serde_json::to_value(&toc).unwrap().get("entryText").is_none());
+    d.tocs = vec![toc];
+    let version = required_version(&d);
+    let back = load(&save(&d).unwrap()).unwrap();
+    assert_eq!((back.tocs[0].entry_pages.as_slice(), back.tocs[0].entry_text), ([0].as_slice(), None));
+
+    // Every bit of it is kept, also past what a floating-point number holds.
+    for fingerprint in [d.tocs[0].entries_fingerprint(d.story(story).unwrap()), u64::MAX] {
+        d.tocs[0].entry_text = Some(fingerprint);
+        assert_eq!(required_version(&d), version);
+        let back = load(&save(&d).unwrap()).unwrap();
+        assert_eq!(back.tocs, d.tocs);
+        assert_eq!(back.tocs[0].entries_fingerprint(back.story(story).unwrap()), d.tocs[0].entries_fingerprint(d.story(story).unwrap()));
+    }
+}
+
 /// Every item id in `d` (spreads, parents, anchored), in walk order.
 fn all_item_ids(d: &Document) -> Vec<u64> {
     let mut ids = Vec::new();
@@ -1081,6 +1107,7 @@ fn entire_book_toc_survives_duplicate_frame_ids_on_load() {
         style: None,
         create_bookmarks: false,
         entry_pages: vec![],
+        entry_text: None,
         entries: vec![TocEntry::new("Head", 1)],
         title: "Contents".into(),
         page_numbers: true,

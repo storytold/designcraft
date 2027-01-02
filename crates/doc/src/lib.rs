@@ -1829,6 +1829,37 @@ pub struct Toc {
     /// file saved before this was stored or from an interchange file, until it is next updated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entry_pages: Vec<usize>,
+    /// A fingerprint of the text of the entry paragraphs as of the last update
+    /// ([`Toc::entries_fingerprint`]), written with `entry_pages`. An exported PDF links the entries
+    /// only while the story still has it: lines swapped or retyped by hand would otherwise link to
+    /// other entries' pages.
+    ///
+    /// `None` for a table with no `entry_pages`, and for one from a file saved before this was
+    /// stored, until it is next updated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_text: Option<u64>,
+}
+
+/// The offset basis and prime of 64-bit FNV-1a ([`fnv1a_64`]).
+const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// 64-bit FNV-1a of `bytes`. Written out here because [`Toc::entry_text`] saves it in files: it has
+/// to be the same on every platform and in every build, which the standard library's hashers don't
+/// promise.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(FNV1A_64_OFFSET_BASIS, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(FNV1A_64_PRIME))
+}
+
+impl Toc {
+    /// A fingerprint of the text of the table's entries in `story`, the table's story: everything
+    /// after the title's paragraph, so each heading's text, the separator and the page number.
+    /// Neither the title nor any formatting is part of it. Updating the table stores it in
+    /// `entry_text`, and the PDF export compares it with that.
+    pub fn entries_fingerprint(&self, story: &Story) -> u64 {
+        let entries = if self.title.is_empty() { story.text.as_str() } else { story.text.split_once('\n').map_or("", |(_, entries)| entries) };
+        fnv1a_64(entries.as_bytes())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

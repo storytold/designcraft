@@ -447,7 +447,8 @@ fn ensure_styles(d: &mut Document, levels: u8, width: f64) {
 
 /// Rewrite the TOC story; returns the number of entries. `found` is the Book's headings of an
 /// Entire Book table, in Book order; `None` collects those of `d`. The table in `Document::tocs`
-/// with this story takes the pages its entries point at (`Toc::entry_pages`).
+/// with this story takes the pages its entries point at (`Toc::entry_pages`) and the
+/// fingerprint of their text (`Toc::entry_text`).
 pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Option<Vec<Found>>) -> Result<usize> {
     if toc.scope == TocScope::EntireBook && toc.create_bookmarks {
         return Err(bad("toc.update", NO_BOOK_BOOKMARKS));
@@ -524,8 +525,11 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
         }
     }
     d.prune_story_text_ranges(toc.story);
+    // Of the story as it is now, which is what the export compares it with.
+    let entry_text = d.story(toc.story).filter(|_| !entry_pages.is_empty()).map(|st| toc.entries_fingerprint(st));
     if let Some(t) = d.tocs.iter_mut().find(|t| t.story == toc.story) {
         t.entry_pages = entry_pages;
+        t.entry_text = entry_text;
     }
     Ok(found.len())
 }
@@ -812,6 +816,7 @@ fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Val
             title_style: settings.title_style.clone(),
             create_bookmarks,
             entry_pages: Vec::new(),
+            entry_text: None,
         };
         // In the document first: `fill` records there where the entries point.
         match target {
