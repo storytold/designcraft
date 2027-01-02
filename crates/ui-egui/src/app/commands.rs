@@ -148,7 +148,7 @@ impl DesignApp {
             // Under control it goes to the control clipboard, never the user's.
             Ok(v) if matches!(id, "edit.copy" | "edit.cut") => self.copy_to_control_clipboard(v),
             // Pages brought from another document report, as a paste does, what came without its shortcut;
-            // a new table reports that it doesn't show.
+            // a new table reports that it doesn't show, a table of contents that its numbers didn't settle.
             Ok(v)
                 if matches!(
                     id,
@@ -161,6 +161,8 @@ impl DesignApp {
                         | "layout.pages.copyFromDocument"
                         | "table.insert"
                         | "table.convertFromText"
+                        | "toc.generate"
+                        | "toc.update"
                 ) =>
             {
                 self.paste_notice(dropped, v.get("warnings"))

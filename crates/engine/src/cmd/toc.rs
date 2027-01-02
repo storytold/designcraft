@@ -3,9 +3,10 @@
 //! chosen per style. Update Table of Contents regenerates the same story after edits.
 
 use designcraft_compose::{CaretScan, ComposeOptions, caret_ascending, compose_story};
+use designcraft_doc::generated::ListLabels;
 use designcraft_doc::{
-    Align, Document, NO_CHAR_STYLE, ParaAttrs, ParaFormat, ParagraphStyle, SpreadRef, StoryId, TabAlign, TabStop, Toc, TocEntry, TocPageNumber,
-    TocScope, TocStyle,
+    Align, Document, ListType, NO_CHAR_STYLE, ParaAttrs, ParaFormat, ParagraphStyle, SpreadRef, StoryId, TabAlign, TabStop, Toc, TocEntry,
+    TocPageNumber, TocScope, TocStyle,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table of Contents…",
             ["Layout"],
             None,
-            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents of the same scope made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins; a new Entire Book table with no `rect` takes that page's empty primary text frame instead), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}; an Entire Book table also returns tocs: [{story, entries}], passes, fresh, pendingSave (the TOC document must be saved) and history, and is refused, as book.refreshToc is, when the book file is missing, was changed by another session or can't be compared",
+            "{style?: saved TOC style to start from (the other params override its settings; `entries`/`styles` may then be left out), entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, scope?: \"currentDocument\"|\"entireBook\" (Book order; bounded stabilization for Generate/Update; one Entire Book table per book), createBookmarks?: bool (generate PDF bookmarks, Current Document only: Entire Book destinations span documents; keeps the setting of the style, else of the table it regenerates, when omitted, which is off for a new table), allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder), replace?: true (regenerate in place the table of contents of the same scope made from the same TOC style, or without `style` from no style: the one the selection is in, else the first; false, or no such table, makes a new frame), page?: 1-based page for a new frame (its margins; a new Entire Book table with no `rect` takes that page's empty primary text frame instead), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}; an Entire Book table also returns tocs: [{story, entries}], passes, fresh, pendingSave (the TOC document must be saved) and history, and is refused, as book.refreshToc is, when the book file is missing, was changed by another session or can't be compared; warnings: [text] when headings and numbered table lines keep changing each other's numbers",
             has_doc,
             generate
         ),
@@ -30,7 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Update Table of Contents",
             ["Layout"],
             None,
-            "{allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder)} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization, which also returns passes, fresh, pendingSave and history, and is refused, as book.refreshToc is, when the book file is missing, was changed by another session or can't be compared) → {story, entries (of the first), tocs: [{story, entries}]}",
+            "{allowOutside?: bool (Entire Book: may rewrite chapters outside the book's folder, see book.outsideFolder)} — regenerate the table of contents the selection is in, else every table of contents (an Entire Book one through bounded Book stabilization, which also returns passes, fresh, pendingSave and history, and is refused, as book.refreshToc is, when the book file is missing, was changed by another session or can't be compared) → {story, entries (of the first), tocs: [{story, entries}], warnings?: [text], as toc.generate}",
             has_toc,
             update
         ),
@@ -343,7 +344,7 @@ fn sort_entries(found: Vec<Found>, entries: &[TocEntry]) -> Vec<Found> {
     let sorted = |b: &Vec<Found>| b.first().and_then(|h| entries.get(h.entry)).is_some_and(|e| e.sort);
     let slots: Vec<usize> = (0..blocks.len()).filter(|&i| sorted(&blocks[i])).collect();
     let mut moved: Vec<Vec<Found>> = slots.iter().map(|&i| std::mem::take(&mut blocks[i])).collect();
-    let key = |b: &Vec<Found>| b.first().map(|h| (h.text.to_lowercase(), h.text.clone())).unwrap_or_default();
+    let key = |b: &Vec<Found>| b.first().map(|h| (h.heading.to_lowercase(), h.heading.clone())).unwrap_or_default();
     moved.sort_by_cached_key(key);
     for (i, b) in slots.into_iter().zip(moved) {
         blocks[i] = b;
@@ -351,20 +352,36 @@ fn sort_entries(found: Vec<Found>, entries: &[TocEntry]) -> Vec<Found> {
     blocks.into_iter().flatten().collect()
 }
 
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Found {
     document: Option<String>,
     source: (StoryId, usize),
     pub level: u8,
+    /// The heading as the document shows it, its number included.
     pub text: String,
+    /// The heading without its number, which entries are sorted by.
+    #[serde(skip)]
+    heading: String,
     pub page: String,
     entry: usize,
     key: (usize, i64, i64),
 }
 
+/// `s` on one line, its tabs as spaces, without other story markers.
+fn entry_text(s: &str) -> String {
+    let spaced = |c| if matches!(c, '\t' | '\u{2028}' | designcraft_doc::RIGHT_INDENT_TAB) { ' ' } else { c };
+    let shown = s.chars().map(spaced).filter(|c| !designcraft_doc::is_story_marker(*c));
+    shown.collect::<String>().trim().to_string()
+}
+
+fn is_numbered(d: &Document, paragraph: &ParaFormat) -> bool {
+    d.styles.resolve_para(paragraph).0.list_type == ListType::Numbers
+}
+
 /// Paragraphs in `entries` styles across the document, in page order.
 pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Found> {
     let mut out = Vec::new();
+    let starts = std::cell::OnceCell::new();
     for (sid, st) in &d.stories {
         if skip.contains(sid) || !st.paras.iter().any(|f| entries.iter().any(|e| e.style == f.style)) {
             continue;
@@ -372,15 +389,14 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
         let cs = compose_story(d, *sid, &ComposeOptions::default());
         // Paragraphs come in story order, so each caret search resumes where the last one ended.
         let mut scan = CaretScan::default();
-        for (pi, r) in st.para_ranges().into_iter().enumerate() {
-            let Some((ei, e)) = entries.iter().enumerate().find(|(_, e)| e.style == st.paras[pi].style) else { continue };
-            let text: String = st.text[r.clone()]
-                .chars()
-                .filter(|c| !designcraft_doc::is_story_marker(*c))
-                .map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c })
-                .collect();
-            let text = text.trim().to_string();
-            if text.is_empty() {
+        let ranges = st.para_ranges();
+        let mut labels = ListLabels::new(d, st, &ranges);
+        for (pi, r) in ranges.iter().enumerate() {
+            let entry = entries.iter().enumerate().find(|(_, e)| e.style == st.paras[pi].style);
+            let number = labels.next(pi, r, entry.is_some_and(|_| is_numbered(d, &st.paras[pi])), &|| starts.get_or_init(|| d.number_starts()));
+            let Some((ei, e)) = entry else { continue };
+            let heading = entry_text(&st.text[r.clone()]);
+            if heading.is_empty() {
                 continue;
             }
             // Overset paragraphs have no page and are left out (as InDesign does).
@@ -400,7 +416,8 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
                 document: None,
                 source: (*sid, pi),
                 level: e.level,
-                text,
+                text: entry_text(&(number.unwrap_or_default() + &heading)),
+                heading,
                 entry: ei,
                 page: d.page_name(abs),
                 key: (abs, ((b.y0 + baseline) * 10.0) as i64, ((b.x0 + x) * 10.0) as i64),
@@ -447,11 +464,42 @@ fn ensure_styles(d: &mut Document, levels: u8, width: f64) {
 
 /// Rewrite the TOC story; returns the number of entries. `found` is the Book's headings of an
 /// Entire Book table, in Book order; `None` collects those of `d`.
-pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Option<Vec<Found>>) -> Result<usize> {
+pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Option<Vec<Found>>) -> Result<Written> {
+    prepare(d, toc, width)?;
+    match found {
+        Some(found) => Ok(Written { entries: vec![write_table(d, toc, found)?], settled: true }),
+        None => write_together(d, &[toc]),
+    }
+}
+
+/// What `write_together` did.
+pub(super) struct Written {
+    /// The number of entries of each table.
+    entries: Vec<usize>,
+    /// Whether the headings stayed as listed after the last write.
+    settled: bool,
+}
+
+impl Written {
+    /// The number of entries of all the tables.
+    pub(super) fn total(&self) -> usize {
+        self.entries.iter().sum()
+    }
+}
+
+/// Say in `result` when the headings didn't stay as listed.
+fn report_unsettled(result: &mut Value, settled: bool) {
+    if !settled {
+        result["warnings"] =
+            json!(["The table of contents may not match its headings: their numbers and its numbered lines keep changing each other"]);
+    }
+}
+
+/// Make the styles `toc` needs, and check those it names.
+fn prepare(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<()> {
     if toc.scope == TocScope::EntireBook && toc.create_bookmarks {
         return Err(bad("toc.update", NO_BOOK_BOOKMARKS));
     }
-    let found = found.unwrap_or_else(|| collect(d, &toc.entries, &toc_stories(d)));
     let levels = toc.entries.iter().map(|e| e.level).max().unwrap_or(1);
     let width = width.unwrap_or_else(|| {
         d.story(toc.story).and_then(|st| st.frames.first()).and_then(|f| d.item(*f)).map(|i| i.text_area().width()).unwrap_or(300.0)
@@ -463,6 +511,52 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
     for name in toc.entries.iter().flat_map(|e| [e.page_number_style.as_deref(), e.separator_style.as_deref()]).flatten() {
         char_style_exists(d, name, "toc.generate")?;
     }
+    Ok(())
+}
+
+/// Write `tables` with the headings of `d`. Numbered lines of a table count in a list shared with the
+/// headings: while one has them, before or after it is written, every table is written again until the
+/// headings stay as listed.
+fn write_together(d: &mut Document, tables: &[&Toc]) -> Result<Written> {
+    // Headings that go in and out of overset text with their numbers would never settle.
+    const MAX_ROUNDS: usize = 5;
+    // A new table isn't in `tocs` yet, and its own title is no heading.
+    let mut skip = toc_stories(d);
+    skip.extend(tables.iter().map(|t| t.story));
+    let numbers_lines = |d: &Document| {
+        let stories = tables.iter().filter_map(|t| d.story(t.story));
+        stories.flat_map(|st| &st.paras).any(|f| is_numbered(d, f))
+    };
+    let mut numbered = numbers_lines(d);
+    let mut listed: Vec<Vec<Found>> = Vec::new();
+    let mut settled = false;
+    for _ in 0..MAX_ROUNDS {
+        settled = true;
+        for (i, toc) in tables.iter().enumerate() {
+            let found = collect(d, &toc.entries, &skip);
+            if listed.get(i) == Some(&found) {
+                continue;
+            }
+            write_table(d, toc, found.clone())?;
+            settled = false;
+            match listed.get_mut(i) {
+                Some(last) => *last = found,
+                None => listed.push(found),
+            }
+        }
+        numbered |= numbers_lines(d);
+        settled |= !numbered;
+        if settled {
+            break;
+        }
+    }
+    // The last round may have settled them.
+    settled = settled || tables.iter().zip(&listed).all(|(toc, last)| collect(d, &toc.entries, &skip) == *last);
+    Ok(Written { entries: listed.iter().map(Vec::len).collect(), settled })
+}
+
+/// Write the title and the entries of `found` into the story of `toc`; returns the number of entries.
+fn write_table(d: &mut Document, toc: &Toc, found: Vec<Found>) -> Result<usize> {
     let found = if toc.scope == TocScope::CurrentDocument { sort_entries(found, &toc.entries) } else { found };
     let mut text = String::new();
     let mut styles = Vec::new();
@@ -485,21 +579,25 @@ pub(super) fn fill(d: &mut Document, toc: &Toc, width: Option<f64>, found: Optio
                 spans.push((start..text.len(), style.to_string()));
             }
         };
+        let style = e.entry_style.clone().unwrap_or_else(|| format!("TOC Level {}", f.level.max(1)));
+        // A numbered entry style numbers the line itself.
+        let numbered = d.styles.resolve_para_style(&style).0.list_type == ListType::Numbers;
+        let entry = if numbered { &f.heading } else { &f.text };
         let (number, between) = (e.page_number_style.as_deref(), e.separator_style.as_deref());
         match e.page_number {
             TocPageNumber::After if toc.page_numbers => {
-                text.push_str(&f.text);
+                text.push_str(entry);
                 push(&mut text, sep, between);
                 push(&mut text, &f.page, number);
             }
             TocPageNumber::Before if toc.page_numbers => {
                 push(&mut text, &f.page, number);
                 push(&mut text, sep, between);
-                text.push_str(&f.text);
+                text.push_str(entry);
             }
-            _ => text.push_str(&f.text),
+            _ => text.push_str(entry),
         }
-        styles.push(e.entry_style.clone().unwrap_or_else(|| format!("TOC Level {}", f.level.max(1))));
+        styles.push(style);
     }
     {
         let st = d.story_mut(toc.story).ok_or(designcraft_doc::DocError::NoStory(toc.story))?;
@@ -605,17 +703,26 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         book.iter().map(|t| json!({"story": t.story.0, "reason": "Entire Book needs an open Book that lists this document"})).collect();
     let found = tocs.iter().map(|t| book_found(s, t.scope, &t.entries)).collect::<Result<Vec<_>>>()?;
     s.edit(|d, _| {
-        let mut done = Vec::new();
+        let mut entries = std::collections::BTreeMap::new();
+        let mut local = Vec::new();
         for (toc, found) in tocs.iter().zip(found) {
-            let n = fill(d, toc, None, found)?;
-            done.push(json!({"story": toc.story.0, "entries": n}));
+            if found.is_some() {
+                entries.insert(toc.story, fill(d, toc, None, found)?.total());
+            } else {
+                prepare(d, toc, None)?;
+                local.push(toc);
+            }
         }
+        let written = write_together(d, &local)?;
+        entries.extend(local.iter().map(|t| t.story).zip(written.entries));
+        let done: Vec<_> = tocs.iter().map(|t| json!({"story": t.story.0, "entries": entries.get(&t.story)})).collect();
         let first = done.first().cloned().ok_or_else(|| bad("toc.update", "no table of contents"))?;
         refresh_bookmarks(d);
         let mut result = json!({"story": first["story"], "entries": first["entries"], "tocs": done});
         if !skipped.is_empty() {
             result["skipped"] = Value::Array(skipped);
         }
+        report_unsettled(&mut result, written.settled);
         Ok(result)
     })
 }
@@ -803,14 +910,16 @@ fn generate_impl(s: &mut Session, p: &Value, configure_only: bool) -> Result<Val
             title_style: settings.title_style.clone(),
             create_bookmarks,
         };
-        let n = if configure_only { 0 } else { fill(d, &toc, width, found)? };
+        let written = if configure_only { Written { entries: vec![0], settled: true } } else { fill(d, &toc, width, found)? };
         match target {
             Some(i) => d.tocs[i] = toc,
             None => d.tocs.push(toc),
         }
         one_book_toc(d, "toc.generate")?;
         refresh_bookmarks(d);
-        Ok(json!({"story": story.0, "entries": n}))
+        let mut result = json!({"story": story.0, "entries": written.total()});
+        report_unsettled(&mut result, written.settled);
+        Ok(result)
     })
 }
 
@@ -845,6 +954,178 @@ mod tests {
         let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
         assert!(text.contains("Thoughts on the Grid"), "{text}");
         s.doc().unwrap().doc.check().unwrap();
+    }
+
+    /// The lines of the table of contents, without their page numbers.
+    fn listed(s: &Session) -> Vec<String> {
+        let d = &s.doc().unwrap().doc;
+        d.story(d.tocs[0].story).unwrap().text.lines().map(|l| l.split('\t').next().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn toc_entries_keep_the_numbers_of_their_headings() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        for (name, para) in [
+            ("Chapter", json!({"listType": "numbers", "numberExpression": "^#.^t", "listName": "Headings"})),
+            ("Section", json!({"listType": "numbers", "numberExpression": "^1.^#.^y", "listName": "Headings", "listLevel": 2})),
+            ("Appendix", json!({})),
+            ("Note", json!({"listType": "bullets"})),
+        ] {
+            s.execute("style.paragraph.create", &json!({"name": name, "para": para})).unwrap();
+        }
+        let headings =
+            [("Chapter", "Zebra"), ("Section", "Lines"), ("Section", "Dots"), ("Appendix", "Sources"), ("Note", "Tip"), ("Chapter", "Ant")];
+        let text = headings.map(|(_, t)| t).join("\n");
+        let story = s.execute("frame.create", &json!({"rect": [36, 36, 400, 500], "content": "text", "text": text})).unwrap()["story"].clone();
+        let mut at = 0;
+        for (style, text) in headings {
+            s.execute("text.select", &json!({"story": story, "anchor": at, "focus": at})).unwrap();
+            s.execute("style.paragraph.apply", &json!({"name": style})).unwrap();
+            at += text.len() + 1;
+        }
+        let entries = |sort: bool| {
+            json!([{"style": "Chapter", "level": 1, "sort": sort}, {"style": "Section", "level": 2},
+                {"style": "Appendix", "level": 1, "sort": sort}, {"style": "Note", "level": 1, "sort": sort}])
+        };
+        s.execute("toc.generate", &json!({"entries": entries(false), "title": "", "page": 1, "createBookmarks": true})).unwrap();
+        assert_eq!(listed(&s), ["1. Zebra", "1.1. Lines", "1.2. Dots", "Sources", "Tip", "2. Ant"]);
+        let marks = &s.doc().unwrap().doc.bookmarks;
+        assert_eq!((marks[0].name.as_str(), marks[0].children[1].name.as_str()), ("1. Zebra", "1.2. Dots"));
+
+        // A heading gone: the numbers after it change.
+        s.execute("text.select", &json!({"story": story, "anchor": 6, "focus": 12})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        s.execute("toc.update", &json!({})).unwrap();
+        assert_eq!(listed(&s)[..2], ["1. Zebra", "1.1. Dots"]);
+
+        // Sorted by the words, not by the numbers.
+        s.execute("toc.generate", &json!({"entries": entries(true), "title": "", "page": 1})).unwrap();
+        assert_eq!(listed(&s), ["2. Ant", "Sources", "Tip", "1. Zebra", "1.1. Dots"]);
+
+        // An entry style with numbers of its own adds them when the line is drawn.
+        s.execute("toc.generate", &json!({"entries": [{"style": "Chapter", "entryStyle": "Chapter"}], "title": "", "page": 1})).unwrap();
+        assert_eq!(listed(&s), ["Zebra", "Ant"]);
+    }
+
+    /// A title numbered in the headings' own list takes a number, and the entries have the numbers after it.
+    #[test]
+    fn a_numbered_title_moves_the_numbers_of_the_entries_on() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        s.execute("list.define", &json!({"name": "Headings", "continueAcrossStories": true})).unwrap();
+        let numbered = json!({"listType": "numbers", "numberExpression": "^#.^t", "listName": "Headings"});
+        s.execute("style.paragraph.create", &json!({"name": "Chapter", "para": numbered})).unwrap();
+        let story =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [36, 36, 400, 500], "content": "text", "text": "Ant\nBee"})).unwrap()["story"]
+                .clone();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 7})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Chapter"})).unwrap();
+        let entries = json!([{"style": "Chapter", "level": 1}]);
+        s.execute("toc.generate", &json!({"entries": entries, "title": "Contents", "titleStyle": "Chapter", "page": 1, "createBookmarks": true}))
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(listed(&s), ["Contents", "2. Ant", "3. Bee"]);
+            let marks: Vec<_> = s.doc().unwrap().doc.bookmarks.iter().map(|b| b.name.clone()).collect();
+            assert_eq!(marks, ["2. Ant", "3. Bee"], "the bookmarks agree with the table");
+            s.execute("toc.update", &json!({})).unwrap();
+        }
+    }
+
+    /// A document whose headings, numbered in one list with the "Chapter" lines of any table, are on its last page.
+    fn numbered_headings(headings: &[&str]) -> (Session, Value) {
+        numbered_headings_in([36.0, 36.0, 400.0, 500.0], headings)
+    }
+
+    fn numbered_headings_in(rect: [f64; 4], headings: &[&str]) -> (Session, Value) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+        s.execute("list.define", &json!({"name": "Headings", "continueAcrossStories": true})).unwrap();
+        let numbered = json!({"listType": "numbers", "numberExpression": "^#.^t", "listName": "Headings"});
+        s.execute("style.paragraph.create", &json!({"name": "Chapter", "para": numbered})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Plain"})).unwrap();
+        let text = headings.join("\n");
+        let made = s.execute("frame.create", &json!({"spread": 2, "rect": rect, "content": "text", "text": text})).unwrap();
+        let story = made["story"].clone();
+        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": text.len()})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Chapter"})).unwrap();
+        (s, story)
+    }
+
+    fn lines_of(s: &Session, table: usize) -> Vec<String> {
+        let d = &s.doc().unwrap().doc;
+        d.story(d.tocs[table].story).unwrap().text.lines().map(|l| l.split('\t').next().unwrap().to_string()).collect()
+    }
+
+    /// Two tables, the second with lines in the headings' list: both list the numbers the headings end up with.
+    #[test]
+    fn a_table_with_numbered_lines_renumbers_the_entries_of_the_one_before_it() {
+        let (mut s, story) = numbered_headings(&["Ant", "Bee", "Cat"]);
+        for (page, entry_style) in [(1, "Plain"), (2, "Chapter")] {
+            let entries = json!([{"style": "Chapter", "level": 1, "entryStyle": entry_style}]);
+            s.execute("toc.generate", &json!({"entries": entries, "title": "", "page": page, "replace": false})).unwrap();
+        }
+        for headings in [3, 2] {
+            s.execute("edit.deselectAll", &json!({})).unwrap();
+            let done = s.execute("toc.update", &json!({})).unwrap();
+            assert_eq!(done["tocs"].as_array().unwrap().iter().map(|t| t["entries"].as_u64()).collect::<Vec<_>>(), [Some(headings); 2]);
+            // The headings come after as many numbered lines of the second table.
+            let names = ["Ant", "Bee", "Cat"].iter().take(headings as usize);
+            let expected: Vec<_> = names.enumerate().map(|(i, name)| format!("{}. {name}", headings as usize + i + 1)).collect();
+            assert_eq!(lines_of(&s, 0), expected);
+            s.execute("text.select", &json!({"story": story, "anchor": 7, "focus": 11})).unwrap();
+            s.execute("text.delete", &json!({})).unwrap();
+        }
+    }
+
+    /// A title that no longer has a number gives it back to the headings, and the entries follow.
+    #[test]
+    fn a_title_that_loses_its_number_renumbers_the_entries() {
+        let (mut s, _) = numbered_headings(&["Ant", "Bee"]);
+        let entries = json!([{"style": "Chapter", "level": 1}]);
+        for (title_style, numbers) in [("Chapter", ["2. Ant", "3. Bee"]), ("Plain", ["1. Ant", "2. Bee"]), ("Chapter", ["2. Ant", "3. Bee"])] {
+            let p = json!({"entries": entries, "title": "Contents", "titleStyle": title_style, "page": 1, "replace": true, "createBookmarks": true});
+            s.execute("toc.generate", &p).unwrap();
+            assert_eq!(lines_of(&s, 0)[1..], numbers, "{title_style}");
+            let marks: Vec<_> = s.doc().unwrap().doc.bookmarks.iter().map(|b| b.name.clone()).collect();
+            assert_eq!(marks, numbers, "{title_style}: the bookmarks agree with the table");
+        }
+    }
+
+    /// Two headings with Roman numbers in a frame of `width` and two lines: the first takes both of them
+    /// when its number is too wide, which leaves the second overset.
+    fn headings_in_two_lines(width: f64) -> Session {
+        let (mut s, _) = numbered_headings_in([36.0, 36.0, 36.0 + width, 136.0], &["Zebra", "Bee"]);
+        let numbers = json!({"numberExpression": "^#. ", "numberStyle": "upperRoman"});
+        s.execute("style.paragraph.edit", &json!({"name": "Chapter", "chars": {"size": 40}, "para": numbers})).unwrap();
+        s
+    }
+
+    /// The number that a title gives back leaves room for the second heading, which is then listed.
+    #[test]
+    fn a_heading_that_fits_once_the_numbers_settle_is_listed() {
+        let mut s = headings_in_two_lines(144.0);
+        for (title_style, expected) in [("Chapter", vec!["II. Zebra"]), ("Plain", vec!["I. Zebra", "II. Bee"])] {
+            let entries = json!([{"style": "Chapter", "level": 1}]);
+            let r = s.execute("toc.generate", &json!({"entries": entries, "title": "Contents", "titleStyle": title_style, "page": 1})).unwrap();
+            assert_eq!(
+                (lines_of(&s, 0)[1..].to_vec(), r.get("warnings")),
+                (expected.iter().map(ToString::to_string).collect(), None),
+                "{title_style}"
+            );
+        }
+    }
+
+    /// The table's own lines are numbered: with the second heading listed it no longer fits, without it it does.
+    #[test]
+    fn a_table_that_never_settles_says_so() {
+        let mut s = headings_in_two_lines(158.0);
+        let entries = json!([{"style": "Chapter", "level": 1, "entryStyle": "Chapter"}]);
+        let made = s.execute("toc.generate", &json!({"entries": entries, "title": "Contents", "titleStyle": "Plain", "page": 1})).unwrap();
+        let updated = s.execute("toc.update", &json!({})).unwrap();
+        for r in [made, updated] {
+            assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("may not match its headings")), "{r}");
+        }
     }
 
     fn sample_with_toc_page() -> (Session, usize) {
