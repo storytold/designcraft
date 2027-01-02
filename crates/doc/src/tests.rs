@@ -1090,6 +1090,59 @@ fn cells_cut_from_text_take_what_its_marks_hold() {
     assert_eq!((topics(&left), topics(&right)), (vec!["Left topic".into()], vec!["Right topic".into()]));
 }
 
+/// An anchor moved into a table's cell or a note keeps its id, so the story's next anchor takes
+/// another one, however deep the cell is among those lookups reach.
+#[test]
+fn a_new_anchor_takes_no_id_held_inside_the_storys_tables_and_notes() {
+    use crate::table::{TABLE_LOOKUP_DEPTH, Table};
+    const SID: StoryId = StoryId(7);
+    // Text of the story with `n` anchors, the last of which has the highest id.
+    let text = |n: usize| {
+        let mut st = Story::with_text(SID, "Topic", ParaFormat::default());
+        let last = (0..n).map(|k| st.insert_anchor(st.len(), &format!("Anchor {k}"))).last().unwrap();
+        (st, last)
+    };
+    // `src` cut into the one cell of a table, as Convert Text to Table does, above table `inner`.
+    let table = |id: usize, src: &Story, inner: Option<Table>| {
+        let mut t = Table::from_strings(id as u64, &[vec![src.text.clone()]], 80.0, &ParaFormat::default(), &CharFormat::default());
+        t.adopt_marks(&src.extract(0..src.len()));
+        if let Some(inner) = inner {
+            let cell = &mut t.cells[0].text;
+            cell.insert_table(cell.len(), inner);
+        }
+        t
+    };
+    // `t`, which has id `depth`, in the cell of a table in the cell of a table, `depth` deep.
+    let nested = |t: Table, depth: usize| (1..depth).rev().fold(t, |t, id| table(id, &Story::new(SID), Some(t)));
+    let next_after = |t: Table| {
+        let mut st = Story::new(SID);
+        st.insert_table(0, t);
+        let made = st.insert_anchor(st.len(), "New");
+        st.check().unwrap();
+        made
+    };
+
+    let (src, held) = text(1);
+    for depth in [1, 2, TABLE_LOOKUP_DEPTH] {
+        assert_ne!(next_after(nested(table(depth, &src, None), depth)), held, "{depth} deep");
+    }
+    // One level deeper is past every lookup; the anchor at the last level still counts.
+    let past = table(TABLE_LOOKUP_DEPTH + 1, &text(3).0, None);
+    assert!(next_after(nested(table(TABLE_LOOKUP_DEPTH, &src, Some(past)), TABLE_LOOKUP_DEPTH)) > held);
+
+    for endnote in [false, true] {
+        let mut st = Story::with_text(SID, "Body", ParaFormat::default());
+        if endnote {
+            st.insert_endnote(0, "", ParaFormat::default()).unwrap();
+        } else {
+            st.insert_note(0, "", ParaFormat::default()).unwrap();
+        }
+        let notes = if endnote { &mut st.endnotes } else { &mut st.notes };
+        std::sync::Arc::make_mut(&mut notes[0]).text = src.clone();
+        assert_ne!(st.insert_anchor(st.len(), "New"), held, "endnote: {endnote}");
+    }
+}
+
 /// A device or namespace prefix reaches another host (`\??\UNC\h\s`) or a system device; a drive letter
 /// without a root names a folder the path doesn't. Local paths of every other form stay accepted.
 #[test]

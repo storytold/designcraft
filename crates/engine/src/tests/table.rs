@@ -871,6 +871,47 @@ fn a_destination_in_text_turned_to_a_table_keeps_the_id_references_name() {
     assert_eq!(s.doc().unwrap().doc.story(results).unwrap().xrefs[0].target, anchors[0].id);
 }
 
+/// The cell's anchor keeps its id, so the story's next anchor may not take that id: a reference to
+/// the first would show where the second is.
+#[test]
+fn an_anchor_made_after_text_turned_to_a_table_takes_an_id_of_its_own() {
+    let (mut s, topic, results) = topic_and_results();
+    let at = "Topic\t".len();
+    s.execute("text.select", &json!({"story": topic.0, "anchor": at, "focus": at})).unwrap();
+    let first = s.execute("anchor.create", &json!({"name": "Destination"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": results.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("xref.insert", &json!({"anchor": first, "format": "Page Number"})).unwrap();
+    let shown = |s: &Session| {
+        let d = s.doc().unwrap().doc.clone();
+        designcraft_compose::xref::xref_text(&d, &d.story(results).unwrap().xrefs[0], Some(&s.cache.xref_index(&d)))
+    };
+    let anchors = s.doc().unwrap().doc.story(topic).unwrap().anchors.clone();
+    let shown_in_text = shown(&s);
+
+    convert_story_to_table(&mut s, topic);
+    let shown_in_table = shown(&s);
+    let end = s.doc().unwrap().doc.story(topic).unwrap().len();
+    s.execute("text.select", &json!({"story": topic.0, "anchor": end, "focus": end})).unwrap();
+    let second = s.execute("anchor.create", &json!({"name": "Later"})).unwrap()["id"].as_u64().unwrap();
+    check(&s);
+
+    assert_ne!(second, first, "the cell's anchor holds the first id");
+    let d = s.doc().unwrap().doc.clone();
+    let mut ids = Vec::new();
+    d.story(topic).unwrap().for_each_text(&mut |st| ids.extend(st.anchors.iter().map(|a| a.id)));
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "{ids:?}");
+    assert!(d.find_anchor(second).is_some());
+    assert_ne!(d.find_anchor(first), d.find_anchor(second), "the first id does not find the new anchor");
+    assert_eq!(shown(&s), shown_in_table, "the reference shows what it did before the new anchor");
+
+    for _ in 0..2 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().doc.story(topic).unwrap().anchors, anchors);
+    assert_eq!(shown(&s), shown_in_text);
+}
+
 /// InDesign's Convert Text to Table and Convert Table to Text separators: tab, comma, paragraph or
 /// any characters; with one separator for both, rows of Number of Columns cells; a Table Style.
 #[test]
