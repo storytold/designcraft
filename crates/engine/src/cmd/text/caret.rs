@@ -971,17 +971,26 @@ mod vertical_caret_tests {
     #[test]
     fn next_paragraph_by_word_follows_the_vertical_line() {
         let mut s = Session::new();
-        let sid = story(&mut s, true);
-        let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+        s.execute("file.new", &json!({})).unwrap();
+        // A word ends at the space (byte 9); the paragraph ends at the return (byte 19).
+        let text = "一二三 四五六\n七八九 十";
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 200, 400], "content": "text", "text": text, "vertical": true})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
         let c = '一'.len_utf8();
-        s.execute("text.select", &json!({"story": sid.0, "anchor": 3 * c, "focus": 3 * c})).unwrap();
+        let (word_end, para_end) = (9, 20);
+        assert_eq!(super::next_word(text, c), word_end);
+        assert_eq!(super::para_bounds(text, c).1 + 1, para_end);
+        let select = |s: &mut Session| s.execute("text.select", &json!({"story": sid.0, "anchor": c, "focus": c})).unwrap();
         // With `word` (Ctrl/Cmd+Shift+Down), the move is the vertical Down by words, extending.
-        assert_eq!(mv(&mut s, "nextParagraph", true, true), super::next_word(&text, 3 * c));
+        select(&mut s);
+        assert_eq!(mv(&mut s, "nextParagraph", true, true), word_end);
         let t = s.doc().unwrap().selection.text.unwrap();
-        assert_eq!((t.anchor, t.focus), (3 * c, super::next_word(&text, 3 * c)));
+        assert_eq!((t.anchor, t.focus), (c, word_end));
         // Without `word`, it is still the next paragraph boundary.
-        s.execute("text.select", &json!({"story": sid.0, "anchor": 3 * c, "focus": 3 * c})).unwrap();
-        assert_eq!(mv(&mut s, "nextParagraph", true, false), text.len());
+        select(&mut s);
+        assert_eq!(mv(&mut s, "nextParagraph", true, false), para_end);
+        let t = s.doc().unwrap().selection.text.unwrap();
+        assert_eq!((t.anchor, t.focus), (c, para_end));
     }
 
     #[test]
