@@ -331,11 +331,14 @@ pub fn cjk_break_between(a: char, b: char) -> bool {
 }
 
 fn is_cjk(c: char) -> bool {
-    crate::upright_in_vertical(c) || matches!(c as u32, 0x3000..=0x303F)
+    // The tone letters of Kana Extended-B stand upright, but break as letters do (UAX #14 gives
+    // them the class of ordinary letters).
+    (crate::upright_in_vertical(c) && !matches!(c as u32, 0x1AFF0..=0x1AFFF)) || matches!(c as u32, 0x3000..=0x303F)
 }
 
 fn kinsoku_allows(a: char, b: char) -> bool {
-    const NO_START: &str = "、。，．・：；？！ー）」』】〕〉》｝］〙〗ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ々〻ゝゞヽヾ!),.:;?]}";
+    // The last nine are the small kana of the supplementary plane (U+1B132 small ko to U+1B167 small n).
+    const NO_START: &str = "、。，．・：；？！ー）」』】〕〉》｝］〙〗ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ々〻ゝゞヽヾ!),.:;?]}\u{1B132}\u{1B150}\u{1B151}\u{1B152}\u{1B155}\u{1B164}\u{1B165}\u{1B166}\u{1B167}";
     const NO_END: &str = "（「『【〔〈《｛［〘〖([{";
     !NO_START.contains(b) && !NO_END.contains(a)
 }
