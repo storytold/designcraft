@@ -27,6 +27,7 @@ impl DesignApp {
         self.session.refresh_outlines_after_image_loads();
         self.drain_control(ctx);
         canvas::hidden::settle_pass(self);
+        self.announce_history_trim();
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_copy();

@@ -16,6 +16,7 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
     // strands edits that can't be undone (#709).
     s.guard_save_all_histories();
     s.in_undo_step = false;
+    let history_pushed = s.active().is_some_and(|d| d.history_pushed);
     let before = s.active().map(|d| {
         (
             d.uid,
@@ -38,6 +39,7 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             st.doc = Arc::clone(doc);
             st.selection = selection.clone();
             st.history = history.clone();
+            st.history_pushed = history_pushed;
             st.page_removal_seq = *page_removal_seq;
             st.page_removed_floor = *page_removed_floor;
             st.page_removed_at = Arc::clone(page_removed_at);

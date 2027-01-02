@@ -63,6 +63,7 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
         super::rulers::keep_zero_point(&st.doc, &mut doc);
         super::file::keep_font_scope(&st.doc, &mut doc);
         super::file::keep_title(&st.doc, &mut doc);
+        st.acct_sync();
         let Some(e) = st.history.undo.pop() else {
             return Err(bad("edit.undo", "nothing to undo"));
         };
@@ -76,6 +77,7 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
             pasteboard_bounds: st.pasteboard_bounds.clone(),
         });
         st.doc = doc;
+        st.acct_after_undo(std::sync::Arc::as_ptr(&e.doc) as usize);
         if let Some(rt) = st.button_runtime.as_mut() {
             rt.forget_missing(&st.doc);
         }
@@ -105,6 +107,7 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
         super::rulers::keep_zero_point(&st.doc, &mut doc);
         super::file::keep_font_scope(&st.doc, &mut doc);
         super::file::keep_title(&st.doc, &mut doc);
+        st.acct_sync();
         let Some(e) = st.history.redo.pop() else {
             return Err(bad("edit.redo", "nothing to redo"));
         };
@@ -118,6 +121,7 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
             pasteboard_bounds: st.pasteboard_bounds.clone(),
         });
         st.doc = doc;
+        st.acct_after_redo(std::sync::Arc::as_ptr(&e.doc) as usize);
         if let Some(rt) = st.button_runtime.as_mut() {
             rt.forget_missing(&st.doc);
         }

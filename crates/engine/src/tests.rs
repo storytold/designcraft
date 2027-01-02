@@ -4,6 +4,7 @@ use super::*;
 
 mod autosize;
 mod file_guard;
+mod history_budget;
 mod idml;
 mod ime;
 mod linked_paths;
