@@ -471,6 +471,8 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = match (vertical_text, dir.as_str()) {
         (true, "down") => "right",
         (true, "up") => "left",
+        // Ctrl/Cmd+Shift+Down keeps extending by word along the line, as Ctrl/Cmd+Shift+Up does.
+        (true, "nextParagraph") if word => "right",
         (true, "left") => "down",
         (true, "right") => "up",
         (_, d) => d,
@@ -964,6 +966,22 @@ mod vertical_caret_tests {
         // By words: Alt+Down is the vertical Alt+Right.
         let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
         assert_eq!(mv(&mut s, "down", false, true), super::next_word(&text, 3 * c));
+    }
+
+    #[test]
+    fn next_paragraph_by_word_follows_the_vertical_line() {
+        let mut s = Session::new();
+        let sid = story(&mut s, true);
+        let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+        let c = '一'.len_utf8();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 3 * c, "focus": 3 * c})).unwrap();
+        // With `word` (Ctrl/Cmd+Shift+Down), the move is the vertical Down by words, extending.
+        assert_eq!(mv(&mut s, "nextParagraph", true, true), super::next_word(&text, 3 * c));
+        let t = s.doc().unwrap().selection.text.unwrap();
+        assert_eq!((t.anchor, t.focus), (3 * c, super::next_word(&text, 3 * c)));
+        // Without `word`, it is still the next paragraph boundary.
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 3 * c, "focus": 3 * c})).unwrap();
+        assert_eq!(mv(&mut s, "nextParagraph", true, false), text.len());
     }
 
     #[test]
