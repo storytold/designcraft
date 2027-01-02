@@ -186,10 +186,10 @@ impl Renderer {
             }
             return;
         }
-        // Blend modes blend with the objects below, not with the paper (as in InDesign and in PDF,
+        // Blend modes blend with the objects below, not with the paper or the canvas (as in InDesign and in PDF,
         // where the page's group starts transparent): a Color Dodge or Screen object over blank paper
         // shows as it is. So the items are drawn in their own group, laid over the paper once.
-        let isolate = f.opts.paper && spread_blends(doc, sp);
+        let isolate = (f.opts.paper || f.opts.background.is_some()) && spread_blends(doc, sp);
         if isolate {
             ctx.push_layer(None, None, None, None, None);
         }
@@ -274,6 +274,14 @@ impl Renderer {
             }
             self.draw_item(ctx, f, c, xf, page);
         }
+        self.draw_mark(ctx, f, it, xf, page);
+    }
+
+    /// The object drawn over `it` in a copy made for output ([`Item::mark`]).
+    fn draw_mark(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, xf: Affine, page: ShownOn) {
+        if let Some(mark) = &it.mark {
+            self.draw_item(ctx, f, mark, xf, page);
+        }
     }
 
     fn draw_item_inner(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, parent: Affine, page: ShownOn) {
@@ -349,6 +357,7 @@ impl Renderer {
             && f.doc.is_placeholder(g)
         {
             draw_crossed_frame(ctx, f, xf, bp, g.clip_region());
+            self.draw_mark(ctx, f, it, xf, page);
             return;
         }
         // Content.
@@ -399,6 +408,7 @@ impl Renderer {
             }
             _ => {}
         }
+        self.draw_mark(ctx, f, it, xf, page);
         // Form fields (screen only; PDF viewers draw their own): a tint, a check mark.
         if let Some(ff) = &it.form_field
             && !f.opts.printing_only
@@ -410,7 +420,7 @@ impl Renderer {
             ctx.set_paint(screen_color([60, 110, 220], 200));
             ctx.set_stroke(kurbo::Stroke::new(0.75));
             ctx.stroke_path(&r.to_path(0.1));
-            if ff.kind == designcraft_doc::FieldKind::CheckBox && !ff.value.is_empty() && ff.value != "Off" {
+            if ff.is_checked() {
                 let (w, h) = (r.width(), r.height());
                 let mut c = BezPath::new();
                 c.move_to((r.x0 + w * 0.22, r.y0 + h * 0.48));

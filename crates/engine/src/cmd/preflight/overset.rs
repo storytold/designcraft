@@ -128,7 +128,7 @@ impl Overset {
 /// The stories with a frame on a parent page, and those of the frames anchored in their text, with
 /// the parent pages (parent spread, page of it) they are on. Each page that shows a parent page
 /// composes them anew, with its own number and section marker.
-fn on_parents(d: &Document) -> HashMap<StoryId, BTreeSet<(usize, usize)>> {
+pub(super) fn on_parents(d: &Document) -> HashMap<StoryId, BTreeSet<(usize, usize)>> {
     let mut pending = Vec::new();
     for (pi, sp) in d.parents.iter().enumerate() {
         for top in &sp.items {
@@ -290,7 +290,7 @@ impl Shown {
 /// The frames that show each table cell and note, at any depth, of the stories that have frames:
 /// several for a repeated header or footer row. A text no frame has room for has the frame of what
 /// it is in, or its story's last.
-fn all_hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, Vec<ItemId>> {
+pub(super) fn all_hosts(d: &Document, cache: &Cache) -> HashMap<*const Story, Vec<ItemId>> {
     let mut hosts: HashMap<*const Story, Vec<ItemId>> = HashMap::new();
     let endnotes = d.endnote_story.and_then(|id| d.story(id)).and_then(|s| s.frames.first()).copied();
     for story in d.stories.values() {

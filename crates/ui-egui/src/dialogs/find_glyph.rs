@@ -130,9 +130,10 @@ pub(super) fn glyph_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang:
     let scope = crate::panels::font_scope(app);
     let find_choices = FontChoices { families: pairs(find_families), used: used.clone(), find: true };
     let change_choices = FontChoices { families: pairs(installed), used, find: false };
+    let mut entered = false;
     for (key, title, choices) in [(FIND, "Find Glyph", &find_choices), (CHANGE, "Change Glyph", &change_choices)] {
         FieldGroup::new(tr(title)).id_salt(("find_glyph_group", key)).show(ui, |ui, _| {
-            glyph_group(ui, d, key, choices, &db, scope, lang);
+            entered |= glyph_group(ui, d, key, choices, &db, scope, lang);
         });
     }
     FieldGroup::new(tr("Search")).id_salt("find_glyph_search").show(ui, |ui, _| {
@@ -156,7 +157,7 @@ pub(super) fn glyph_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang:
     };
     let mut status = None;
     Row::new().id_salt("find_glyph_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find Next")).id_salt("find_glyph_next").enabled(find_ready).show(ui).clicked() {
+        if Button::new(tr("Find Next")).id_salt("find_glyph_next").enabled(find_ready).show(ui).clicked() || (entered && find_ready) {
             status = Some(next_status(app.run("find.next", params.clone())));
         }
         if Button::new(tr("Change")).id_salt("find_glyph_change").enabled(change_ready && selected).show(ui).clicked() {
@@ -180,8 +181,16 @@ pub(super) fn glyph_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang:
 }
 
 /// One glyph group: Font Family, Font Style, the Glyph field with its Unicode value and the chooser, and the ID picker
-/// with the glyph ID field.
-fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db: &designcraft_fonts::ScopedFonts<'_>, scope: u32, lang: &str) {
+/// with the glyph ID field. Whether Enter was pressed in one of its text fields.
+fn glyph_group(
+    ui: &mut Ui,
+    d: &mut Dialog,
+    key: &str,
+    choices: &FontChoices,
+    db: &designcraft_fonts::ScopedFonts<'_>,
+    scope: u32,
+    lang: &str,
+) -> bool {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let family = get(d, key, "family");
     let style = get(d, key, "style");
@@ -221,6 +230,7 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
     let chooser_id = ui.make_persistent_id(("find_glyph_chooser", key));
     let was_open = ui.data(|m| m.get_temp::<bool>(chooser_id)).unwrap_or(false);
     let mut picked = None;
+    let mut entered = false;
     let glyph_label = tr("Glyph:");
     Field::new(glyph_label.clone())
         .id_salt(("find_glyph_field", key.to_owned()))
@@ -230,7 +240,9 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
                 let out = TextField::new(glyph_label.clone(), Bind::given(glyph.clone()))
                     .id_salt(("find_glyph_char", key.to_owned()))
                     .limit(None::<usize>)
+                    .submits()
                     .show(ui);
+                entered |= out.submitted;
                 if let Some(next) = out.events.committed().filter(|next| **next != glyph).cloned() {
                     let typed = typed_glyph(&next);
                     set(d, key, "char", json!(typed.map_or(next, String::from)));
@@ -279,7 +291,8 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
         let gid = d.fields.get(key).and_then(|g| g.get("gid")).and_then(Value::as_u64).map(|g| g.to_string()).unwrap_or_default();
         let gid_label = tr("Glyph ID:");
         field(ui, &gid_label, &format!("{key}.gid"), |ui| {
-            let out = TextField::new(gid_label.clone(), Bind::given(gid.clone())).id_salt(("find_glyph_gid", key.to_owned())).show(ui);
+            let out = TextField::new(gid_label.clone(), Bind::given(gid.clone())).id_salt(("find_glyph_gid", key.to_owned())).submits().show(ui);
+            entered |= out.submitted;
             if let Some(next) = out.events.landed().filter(|next| **next != gid).cloned() {
                 match next.trim().parse::<u32>() {
                     Ok(n) => {
@@ -293,4 +306,5 @@ fn glyph_group(ui: &mut Ui, d: &mut Dialog, key: &str, choices: &FontChoices, db
             }
         });
     }
+    entered
 }

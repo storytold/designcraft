@@ -378,8 +378,12 @@ pub fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
         })
 }
 
-/// The largest decoded raster, in RGBA bytes: 256 Mpx, a 300 ppi scan of an A0 sheet fits.
-const MAX_RGBA_BYTES: u64 = 1 << 30;
+/// The most pixels of a raster that is decoded: 256 Mpx, a 300 ppi scan of an A0 sheet fits. Who makes a picture to be
+/// read again, as the transparency flattener does, keeps it within this.
+pub const MAX_DECODED_PIXELS: u64 = 1 << 28;
+
+/// [`MAX_DECODED_PIXELS`] as RGBA.
+const MAX_RGBA_BYTES: u64 = 4 * MAX_DECODED_PIXELS;
 
 /// Whether a raster's header gives it more pixels than [`decode_rgba`] decodes.
 pub fn too_large_to_decode(bytes: &[u8]) -> bool {

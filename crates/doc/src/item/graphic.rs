@@ -289,6 +289,13 @@ pub struct FormField {
     pub font_size: f64,
 }
 
+impl FormField {
+    /// Whether this is a check box that is on.
+    pub fn is_checked(&self) -> bool {
+        self.kind == FieldKind::CheckBox && !self.value.is_empty() && self.value != "Off"
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldKind {

@@ -118,6 +118,16 @@ impl Exporter<'_> {
         }
     }
 
+    /// Says that `asset` is left out of the PDF as no image could be read from it. A picture the export made itself stands for
+    /// artwork of the document, which would be missing without it: the export fails.
+    fn skip_unreadable(&mut self, asset: &designcraft_doc::Asset) {
+        if asset.role == designcraft_doc::AssetRole::Rendered {
+            self.graphic_error.get_or_insert(PdfError::UnreadablePicture);
+        } else {
+            self.warn(format!("image `{}` could not be decoded and was skipped", asset.name));
+        }
+    }
+
     /// Count one more image written unconverted with an intent of its own, in the export's one
     /// warning about them.
     fn count_own_intent(&mut self) {
@@ -149,7 +159,7 @@ impl Exporter<'_> {
         // sized for), so equal previews share one.
         let data = if designcraft_images::is_eps(&source) {
             let Some((proxy, _)) = designcraft_images::eps_proxy(&source) else {
-                self.warn(format!("image `{}` could not be decoded and was skipped", asset.name));
+                self.skip_unreadable(&asset);
                 if stored {
                     self.images.insert(id, None);
                 }
@@ -235,7 +245,7 @@ impl Exporter<'_> {
                 let at = asset.link.as_deref().map(|l| format!(" ({l})")).unwrap_or_default();
                 self.warn(format!("image `{}` is missing{at} and was skipped", asset.name));
             } else {
-                self.warn(format!("image `{}` could not be decoded and was skipped", asset.name));
+                self.skip_unreadable(&asset);
             }
         }
         if let Some(image) = &img {
@@ -420,7 +430,7 @@ impl Exporter<'_> {
                             PdfError::Write(message) => message,
                             other => other.to_string(),
                         };
-                        self.layer_error.get_or_insert(PdfError::Write(format!("{}: {message}", asset.name)));
+                        self.graphic_error.get_or_insert(PdfError::Write(format!("{}: {message}", asset.name)));
                         return true;
                     }
                 }

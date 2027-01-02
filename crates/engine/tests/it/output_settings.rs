@@ -180,3 +180,38 @@ fn kept_members_stay_as_stored() {
     s.execute("document.outputSettings", &json!({"kind": "print", "settings": whole, "keep": ["standard"]})).unwrap();
     assert_eq!(stored(&mut s, "print"), json!({"standard": "PDF/X-4", "output": to_srgb, "colorManagement": {"handling": "printer"}}));
 }
+
+/// `flatten: true` is refused wherever it is given. Stored with a document, where a file can hold it, it is 300 ppi, so the
+/// document still prints and exports with its settings.
+#[test]
+fn a_stored_flatten_of_true_is_300_ppi() {
+    use designcraft_doc::{OutputKind, OutputParams};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "width": 120, "height": 120})).unwrap();
+    let id = s.execute("frame.create", &json!({"rect": [20, 20, 90, 90]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"ids": [id], "swatch": "[Black]"})).unwrap();
+    s.execute("object.opacity", &json!({"ids": [id], "opacity": 0.5})).unwrap();
+    for kind in ["print", "pdfExport"] {
+        assert!(s.execute("document.outputSettings", &json!({"kind": kind, "settings": {"flatten": true}})).is_err(), "{kind}");
+    }
+    let jobs = ["file.print", "file.printSummary", "file.printLayout", "file.exportPdf"];
+    for command in jobs {
+        assert!(s.execute(command, &json!({"flatten": true, "dryRun": true})).is_err(), "{command}");
+    }
+    s.edit(|doc, _| {
+        for kind in [OutputKind::Print, OutputKind::PdfExport] {
+            doc.settings.output.set(kind, Some(OutputParams(json!({"flatten": true}).as_object().unwrap().clone())));
+        }
+        Ok(())
+    })
+    .unwrap();
+    for command in jobs {
+        let run = s.execute(command, &json!({"useDocumentSettings": true, "dryRun": true}));
+        assert!(run.is_ok(), "{command}: {run:?}");
+        assert!(s.execute(command, &json!({"useDocumentSettings": true, "flatten": true, "dryRun": true})).is_err(), "{command}");
+    }
+    assert!(pdf(&mut s, json!({"useDocumentSettings": true})) == pdf(&mut s, json!({"flatten": 300})));
+    for kind in ["print", "pdfExport"] {
+        assert_eq!(stored(&mut s, kind), json!({"flatten": 300}), "{kind}");
+    }
+}

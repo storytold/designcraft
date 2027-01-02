@@ -168,13 +168,18 @@ pub(crate) fn own_windows(app: &DesignApp) -> bool {
 /// `dialog` in an OS window of its own when `own` ([`own_windows`]): a window that can leave the main window, where the
 /// platform has such windows, and the dialog's layer inside the main window otherwise (the web build, a full-screen
 /// window, a maximized one on Wayland). The window opens at the dialog's content size; a `resizable` one can then be
-/// enlarged, never made smaller than that.
+/// enlarged, never made smaller than that. Where the OS draws the window's title bar (macOS), that bar is the dialog's
+/// title row; the layer, and a window without a system title bar, show the dialog's own.
 pub(crate) fn in_own_window(dialog: craft_ui_panels::dialog::Dialog<'_>, own: bool, resizable: bool) -> craft_ui_panels::dialog::Dialog<'_> {
-    match (own, resizable) {
-        (true, true) => dialog.resizable(true).viewport(),
-        (true, false) => dialog.viewport(),
-        (false, _) => dialog,
+    use craft_ui::runtime::windows::WindowSpec;
+    use craft_ui_widgets::contract::Pad;
+    if !own {
+        return dialog;
     }
+    let dialog = if resizable { dialog.resizable(true) } else { dialog };
+    // The framework leaves its title row out only for a mount with an explicit spec. `fills_os_window` also drops the
+    // padding around the body, so the dialog's own padding is set again after it.
+    dialog.viewport_with(WindowSpec::dialog()).fills_os_window().pad(Pad::Dialog)
 }
 
 /// The most a tall form's scrolling body takes of a dialog's height, so the form scrolls inside the dialog's window.
@@ -489,11 +494,24 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
 #[cfg(test)]
 mod tests {
     use crate::DesignApp;
-    use std::cell::RefCell;
+    use craft_host::target::Os;
+    use std::cell::{Cell, RefCell};
 
     thread_local! {
         /// The child viewports whose passes ran in the frame, and the events the next child pass gets.
         static CHILDREN: RefCell<(Vec<egui::ViewportId>, Vec<egui::Event>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+        /// Whether the next child pass gets a press of the close box of its window's title bar.
+        static CLOSE_BOX: Cell<bool> = const { Cell::new(false) };
+        /// The texts the last child pass painted, and where.
+        static PAINTED: RefCell<Vec<(String, egui::Pos2)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+            egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.pos)),
+            _ => {}
+        }
     }
 
     /// The facts of every window, which each pass gets, as eframe gives them: the dialog's window `child`, once it opened,
@@ -510,15 +528,19 @@ mod tests {
     }
 
     /// Runs Paragraph Style Options in a context that embeds viewports or opens OS windows (`embed`), as eframe does on the
-    /// web and on the desktop. Returns whether the dialog ran in a window of its own, and whether Escape pressed in the
-    /// window it is in closed it.
-    fn style_options(embed: bool) -> (bool, bool) {
+    /// web and on the desktop, with the windows of `os`. Returns whether the dialog ran in a window of its own, and whether
+    /// it closed on Escape pressed in the window it is in or, with `close_box`, on the close box of its window.
+    fn style_options(embed: bool, os: Os, close_box: bool) -> (bool, bool) {
+        CHILDREN.with(|c| c.borrow_mut().0.clear());
         let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         app.ui.language = "en".to_owned();
         app.run("file.new", serde_json::json!({})).unwrap();
         app.run("style.paragraph.create", serde_json::json!({"name": "Body"})).unwrap();
         crate::dialogs::open_style_options(&mut app, true, "Body");
         let ctx = egui::Context::default();
+        let shell = craft_host::target::ShellInfo::default().os(os);
+        craft_ui_widgets::install(&ctx, craft_ui_widgets::InstallSpec::new(shell, std::sync::Arc::new(craft_window_sdk::system::SystemWindows)))
+            .expect("the runtime is installed once");
         app.install_framework(&ctx);
         ctx.set_embed_viewports(embed);
         // A renderer like eframe's: each child viewport's pass runs inside its parent's, at a size of its own.
@@ -532,8 +554,17 @@ mod tests {
             let rect = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(900.0, 800.0));
             let mut raw = egui::RawInput { viewport_id: this, screen_rect: Some(rect), max_texture_side: Some(8192), events, ..Default::default() };
             raw.viewports = windows(Some(this));
+            if CLOSE_BOX.take()
+                && let Some(window) = raw.viewports.get_mut(&this)
+            {
+                window.events.push(egui::ViewportEvent::Close);
+            }
             let mut cb = viewport.viewport_ui_cb;
-            ctx.run_ui(raw, |ui| cb(ui)).drop_without_applying_deltas();
+            let output = ctx.run_ui(raw, |ui| cb(ui));
+            let mut painted = Vec::new();
+            output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut painted));
+            PAINTED.set(painted);
+            output.drop_without_applying_deltas();
         });
         let frame = |app: &mut DesignApp, time: f64, events: Vec<egui::Event>| {
             let mut raw = egui::RawInput {
@@ -555,11 +586,14 @@ mod tests {
             frame(&mut app, f64::from(at) * 0.05, Vec::new());
         }
         let own_window = CHILDREN.with(|c| !c.borrow().0.is_empty());
+        CLOSE_BOX.set(close_box);
         // Escape goes to the window the dialog is in: its own, or the main window.
         let escape: Vec<egui::Event> = [true, false]
             .map(|pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE })
             .into();
-        let main_window_keys = if own_window {
+        let main_window_keys = if close_box {
+            Vec::new()
+        } else if own_window {
             CHILDREN.with(|c| c.borrow_mut().1 = escape);
             Vec::new()
         } else {
@@ -574,11 +608,33 @@ mod tests {
 
     #[test]
     fn a_dialog_opens_in_a_window_of_its_own_where_there_are_os_windows() {
-        let (own_window, closed) = style_options(false);
+        let os = craft_host::target::ShellInfo::default().os;
+        let (own_window, closed) = style_options(false, os, false);
         assert!(own_window, "Paragraph Style Options runs in a child viewport");
         assert!(closed, "Escape in the dialog's own window cancels it");
-        CHILDREN.with(|c| c.borrow_mut().0.clear());
-        let (own_window, closed) = style_options(true);
+        let (own_window, closed) = style_options(true, os, false);
         assert!(!own_window && closed, "where viewports are embedded, the dialog is in the main window and Escape there cancels it");
+    }
+
+    /// Where the OS draws the title bar (macOS), the dialog draws no title row of its own under it, its content keeps the
+    /// dialog's padding, and the bar's close box cancels the dialog.
+    #[test]
+    fn a_dialog_under_a_system_title_bar_has_no_title_row_of_its_own() {
+        // The title row, and the left edge of the rest.
+        let drawn = || {
+            let painted = PAINTED.take();
+            let titled = painted.iter().any(|(text, _)| text == "Paragraph Style Options");
+            let left = painted.iter().filter(|(text, _)| text != "Paragraph Style Options").map(|(_, at)| at.x).fold(f32::INFINITY, f32::min);
+            (titled, left)
+        };
+        let (own_window, closed) = style_options(false, Os::Linux, true);
+        assert!(own_window && closed, "the close box cancels the dialog");
+        let (titled, left) = drawn();
+        assert!(titled, "a window without a system title bar shows the dialog's title row");
+        let (own_window, closed) = style_options(false, Os::Mac, true);
+        assert!(own_window && closed, "the close box of the system's title bar cancels the dialog");
+        let (mac_titled, mac_left) = drawn();
+        assert!(!mac_titled, "the system's title bar is the only title row");
+        assert!((mac_left - left).abs() < 1.0, "the content keeps its padding: {mac_left} and {left}");
     }
 }

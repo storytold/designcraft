@@ -1417,7 +1417,7 @@ mod image_content_cache_tests {
             has_optional_content: false,
             show_groups: HashMap::new(),
             pdf_preparations: 0,
-            layer_error: None,
+            graphic_error: None,
             version: PdfVersion::Pdf17,
             too_new: Vec::new(),
             svgs: HashMap::new(),
@@ -1475,7 +1475,7 @@ mod image_content_cache_tests {
                 color: None,
             };
             ex.graphic_unclipped(&mut surface, &graphic, hidden.as_deref());
-            assert!(ex.layer_error.is_none());
+            assert!(ex.graphic_error.is_none());
             assert_eq!(ex.pdf_preparations, count, "count actual preparations, not writer resource deduplication");
         }
         assert_eq!(ex.variants.len(), 3);

@@ -693,17 +693,11 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     Ok(d) => d,
                     Err(e) => return err(e),
                 },
-                "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
+                "pdfExport" => crate::dialogs::pdf_export_dialog(app, fields),
                 "print" => crate::dialogs::print_dialog::draft(app, fields),
                 "printBooklet" => crate::dialogs::print_booklet_dialog(app, fields),
                 "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
                 "newParent" | "parentOptions" => crate::dialogs::parent_dialog(app, id, fields),
-                "fittingOptions" => {
-                    let mut d = crate::dialogs::Dialog::new(id, fields);
-                    d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);
-                    d.vertical_unit = Some(d.unit);
-                    d
-                }
                 // The Table Style starts on the document's default table style, as the menu opens them.
                 "insertTable" | "convertTextToTable" => crate::dialogs::default_style_dialog(app, id, &fields),
                 "deleteObjectStyle" => {
@@ -717,7 +711,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     Ok(d) => d,
                     Err(e) => return err(e),
                 },
-                _ => crate::dialogs::Dialog::new(id, fields),
+                _ => crate::dialogs::ruler_dialog(app, id, fields),
             };
             let v = serde_json::to_value(&d).unwrap_or_default();
             app.ui.dialog = Some(d);

@@ -31,7 +31,7 @@ pub struct Sheet {
 
 impl Sheet {
     /// The part that page content is drawn in: the slug area when it is included, else the bleed.
-    pub(crate) fn shown(&self) -> Rect {
+    pub fn shown(&self) -> Rect {
         self.slug.unwrap_or(self.bleed)
     }
 
@@ -490,7 +490,7 @@ pub(super) fn color_output(opts: &ColorRequest, cms: &designcraft_color::cms::Cm
     Ok(ColorOutput { to_cmyk, x1a_process, base: krilla::SerializeSettings { pdfx_version, ..settings }, cmyk_icc: Some(icc) })
 }
 
-/// `hide_field_text`: leave a form-field frame's text out of the page for its widget (unless `PdfOptions::field_text`), and draw it
+/// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
 /// instead when the fields can't be added (the export is redone once without this). The redo
 /// also writes buttons as links, without push-button fields or show/hide groups.
 fn export_with_form_fields(
@@ -526,7 +526,7 @@ fn export_with_form_fields(
         cache,
         composed: HashMap::new(),
         opts,
-        field_items: if hide_field_text && opts.form_fields && !opts.field_text && form_fields_exported(opts.standard) {
+        field_items: if hide_field_text && opts.form_fields && form_fields_exported(opts.standard) {
             crate::forms::field_items(doc, &sheets)
         } else {
             Default::default()
@@ -546,7 +546,7 @@ fn export_with_form_fields(
         show_groups: HashMap::new(),
         #[cfg(test)]
         pdf_preparations: 0,
-        layer_error: None,
+        graphic_error: None,
         version,
         too_new: Vec::new(),
         svgs: HashMap::new(),
@@ -644,7 +644,7 @@ fn export_with_form_fields(
         left_out_warning(doc, &sheets, opts, buttons_interactive(opts)).into_iter().collect()
     };
     ex.check_placed_versions()?;
-    if let Some(error) = ex.layer_error {
+    if let Some(error) = ex.graphic_error {
         return Err(error);
     }
     let mut bytes = writer.finish().map_err(PdfError::from)?;

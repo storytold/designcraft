@@ -17,6 +17,7 @@ use super::paper::{Ask, SheetKeys, Sheets};
 use super::selection::{self, Jobs};
 use super::separation::{JobInk, Pages};
 use super::{PageOrder, bitmap, bool_opt, build_job, groups, run, scope};
+use crate::cmd::preflight::Gate;
 use crate::cmd::{export, str_param};
 use crate::{EngineError, Result, Session};
 
@@ -83,7 +84,8 @@ pub(super) struct SummaryCx<'a> {
     /// How many sheets of paper they take, where that needs no answer of the printer, and what the user should know of them,
     /// when the engine makes them.
     pub(super) laid: Option<(Option<usize>, Vec<String>)>,
-    /// The pages of the job that has the most, with `pagesPerJob`.
+    /// The pages of the job that has the most, with `pagesPerJob`; the limit itself where the printer's answer decides which
+    /// pages share a sheet of paper.
     pub(super) largest_group: Option<usize>,
 }
 
@@ -116,6 +118,7 @@ const COUNT_UNKNOWN: &str = "The number of sheets of paper isn't given: it depen
 /// same order, so what that command refuses is refused here with its message.
 pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
     let p = &selection::params(s, given)?;
+    Gate::read("file.print", p)?;
     let doc = &selection::printed_document(&s.doc()?.doc, p)?;
     let colors = ColorPlan::parse("file.print", p)?;
     let keys = &SheetKeys::parse("file.print", p)?;
@@ -131,12 +134,11 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
     export::check_pdf_options(s, "file.exportPdf", &applied, doc.page_count())?;
     let flatten = crate::flattener::resolve(s, "file.exportPdf", applied.get("flatten"))?;
     designcraft_pdf::check_colors(doc, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
-    let two_sided = groups::two_sided(&job);
-    let parts = || {
-        let jobs = jobs.list.iter().cloned();
-        jobs.flat_map(|(title, pages)| groups::split(doc, title, pages, checked.per_job, opts.spreads, two_sided))
-    };
-    let largest_group = checked.per_job.and_then(|_| parts().map(|(_, pages)| pages.map_or(doc.page_count(), |pages| pages.len())).max());
+    let sharing = groups::Sharing { keys, sheets: on_paper.as_ref(), opts: &opts, film: checked.separation.film };
+    let parts: Vec<_> = jobs.list.iter().cloned().flat_map(|(title, pages)| sharing.split(doc, title, pages, checked.per_job)).collect();
+    let largest = || parts.iter().map(|(_, pages)| pages.as_ref().map_or(doc.page_count(), Vec::len)).max();
+    let sharing_known = !keys.tiles_share_paper() || on_paper.as_ref().is_some_and(Sheets::count_known);
+    let largest_group = checked.per_job.and_then(|limit| if sharing_known { largest() } else { Some(limit) });
     let ink_doc = color::with_all_spots(doc, colors.all_spots(doc));
     let inks = &checked.separation.inks("file.print", &ink_doc)?;
     let mut sheets = Vec::new();
@@ -146,10 +148,10 @@ pub(super) fn print_summary(s: &mut Session, given: &Value) -> Result<Value> {
     }
     checked.separation.check_pages("file.print", inks, &sheets)?;
     let mut laid = None;
-    if let Some(on_paper) = on_paper {
+    if let Some(on_paper) = &on_paper {
         let (mut count, mut warnings) = (0, Vec::new());
-        for (_, pages) in parts() {
-            let opts = PdfOptions { pages, ..opts.clone() };
+        for (_, pages) in &parts {
+            let opts = PdfOptions { pages: pages.clone(), ..opts.clone() };
             let exported = page_sheets(doc, &opts).map_or(0, |pages| pages.len());
             let printed = checked.separation.most_plates(inks, exported);
             let plan = on_paper.lay_out(doc, &opts, checked.separation.film, printed.as_deref())?.plan;

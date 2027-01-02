@@ -6,8 +6,10 @@ use designcraft_doc::{Columns, Document, Fill, Item, ItemId, Margins, Shape, Spr
 use designcraft_geom::{Rect, shapes};
 use serde_json::{Value, json};
 
+use super::paper::SheetKeys;
 use super::run::print_with;
 use super::selection::{params, printed_document, visible_jobs};
+use super::separation::Film;
 use super::{PageOrder, groups};
 use crate::Session;
 use crate::cmd::export;
@@ -299,8 +301,10 @@ fn jobs_hold_the_pages_a_model_picks() {
             let first = d.page_count() - pages.len();
             let opts = export::options(&p, d.page_count()).unwrap();
             let order = PageOrder::parse("file.print", &p, spreads).unwrap();
+            let keys = SheetKeys::parse("file.print", &p).unwrap();
+            let sharing = groups::Sharing { keys: &keys, sheets: None, opts: &opts, film: Film::default() };
             let got = visible_jobs(d, &s.cache, &p, &opts, &order).ok().map(|made| {
-                let parts = made.list.into_iter().flat_map(|(title, pages)| groups::split(d, title, pages, case.per_job, spreads, false));
+                let parts = made.list.into_iter().flat_map(|(title, pages)| sharing.split(d, title, pages, case.per_job));
                 let jobs = parts
                     .map(|(_, printed)| {
                         let printed: Vec<usize> = match printed {

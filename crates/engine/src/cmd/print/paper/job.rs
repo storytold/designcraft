@@ -95,6 +95,18 @@ impl<'a> Sheets<'a> {
         Ok(Laid { pages, boxes, plan, stock })
     }
 
+    /// On how many sides of paper each page `opts` exports of `doc` goes; `None` when they can't go on paper.
+    pub(in crate::cmd::print) fn sides(&self, doc: &Document, opts: &PdfOptions, film: Film) -> Option<Vec<usize>> {
+        let laid = self.lay_out(doc, opts, film, None).ok()?;
+        let mut sides = vec![0; laid.pages.len()];
+        for cell in laid.plan.sheets.iter().flat_map(|sheet| &sheet.cells) {
+            if let Some(sides) = sides.get_mut(cell.page) {
+                *sides += 1;
+            }
+        }
+        Some(sides)
+    }
+
     /// The sheets `plan` makes of the job's paper, and that paper with the printer's answer about it. The printer can be asked
     /// about a custom size only once the sheets are planned, so they are planned again with the margins it has on that size.
     /// Automatic sides then grow by them, which is another size: the margins only ever widen, and after [`GROWTHS`] sizes, or

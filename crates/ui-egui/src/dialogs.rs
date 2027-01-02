@@ -1886,11 +1886,19 @@ pub fn open_pdf_export(app: &mut DesignApp) {
             }
         }
     }
-    let mut d = Dialog::new("pdfExport", fields);
-    d.unit = doc_unit(app);
+    let mut d = ruler_dialog(app, "pdfExport", fields);
     marks_bleed::open(&mut d, app.session.active().map(|st| &*st.doc));
     d.announce_status = announce;
     app.ui.dialog = Some(d);
+}
+
+/// The Export PDF dialog for `ui.dialog.open`, for the active document or with `book` for the open book. Its lengths are read as
+/// typed in the menu's dialog; a field that `fields` leaves out has the default, not what the last export had.
+pub(crate) fn pdf_export_dialog(app: &DesignApp, fields: Value) -> Dialog {
+    let mut d = ruler_dialog(app, "pdfExport", fields);
+    let doc = app.session.active().map(|st| &*st.doc).filter(|_| !d.b("book"));
+    marks_bleed::bind(&mut d, doc);
+    d
 }
 
 /// The pages of each of the book's documents, as the Book panel lists them (an unreadable document counts none; the
@@ -3330,10 +3338,15 @@ pub fn open_contact_sheet(app: &mut DesignApp) {
     app.ui.dialog = Some(contact_sheet_dialog(app, json!({})));
 }
 
-/// The Place Contact Sheet dialog with `fields`, its bare numbers in the document's ruler unit,
-/// for the menu and for `ui.dialog.open` alike.
+/// The Place Contact Sheet dialog with `fields`, as `ui.dialog.open` makes it too.
 pub fn contact_sheet_dialog(app: &DesignApp, fields: Value) -> Dialog {
-    let mut d = Dialog::new("contactSheet", fields);
+    ruler_dialog(app, "contactSheet", fields)
+}
+
+/// The dialog `id` with `fields`, whose text without a unit is in the document's horizontal ruler unit, as in most dialogs that
+/// take lengths. One with another unit, such as New Document or the Rectangle dialog, has a function of its own.
+pub(crate) fn ruler_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+    let mut d = Dialog::new(id, fields);
     d.unit = doc_unit(app);
     d
 }
@@ -4006,11 +4019,13 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
 }
 
 /// Whether the dialog's footer has a Cancel button: an alert, and the profile alert of an open (the document is already
-/// open, so OK is all it offers; Escape keeps its defaults), have OK only.
+/// open, so OK is all it offers; Escape keeps its defaults), have OK only, and Find/Change, whose buttons act at once, has
+/// Done only.
 pub(crate) fn has_cancel(d: &Dialog) -> bool {
     match d.id.as_str() {
         "alert" => false,
         "profileAlert" => colormgmt_forms::asks_paste(d),
+        "findChange" => false,
         id if link_forms::is_link_dialog(id) => false,
         _ => true,
     }
@@ -4035,6 +4050,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         trap_assign_form::ID => crate::i18n::tr(&app.ui.language, "Assign").to_string(),
         "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
+        "findChange" => crate::i18n::tr(&app.ui.language, "Done").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
         crate::package_dialog::ID => crate::i18n::tr(&app.ui.language, "Package…").to_string(),
@@ -5116,10 +5132,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "colorPicker" if !d.b("edited") => Ok(Value::Null),
         "colorPicker" => {
             let color = if d.s("model") == "cmyk" {
-                let [c, m, y, k] = nums::<4>(&d, "cmyk").ok_or("no colour")?.map(|v| v / 100.0);
+                let [c, m, y, k] = nums::<4>(&d, "cmyk").ok_or("no color")?.map(|v| v / 100.0);
                 json!({"model": "cmyk", "c": c, "m": m, "y": y, "k": k})
             } else {
-                let [r, g, b] = nums::<3>(&d, "rgb").ok_or("no colour")?.map(|v| v / 255.0);
+                let [r, g, b] = nums::<3>(&d, "rgb").ok_or("no color")?.map(|v| v / 255.0);
                 json!({"model": "rgb", "r": r, "g": g, "b": b})
             };
             let mut params = json!({"color": color, "target": d.s("target"), "text": d.b("text")});
@@ -5912,19 +5928,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "findChange" => {
-            // OK changes all; Object has no change of its own here, nor Glyph until its Change Glyph is complete.
-            let result = match find_mode(&d) {
-                "object" => Ok(Value::Null),
-                "glyph" if !find_glyph::complete(d.fields.get(find_glyph::CHANGE)) => Ok(Value::Null),
-                _ => app.run("find.change", find_change_params(&d)),
-            };
-            // Confirmation consumes retained bounds before closing, even on an error.
             app.session.reset_find_scope();
-            // The dialog closes, so what the Change left alone because of a table goes in the status line.
-            if let Some(line) = result.as_ref().ok().and_then(|r| find_forms::closing_status(&app.ui.language, r)) {
-                app.status(line);
-            }
-            result
+            Ok(Value::Null)
         }
         CORNER_OPTIONS => {
             // The preview goes from its document; the corners change once, as one undo step. The

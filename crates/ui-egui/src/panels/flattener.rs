@@ -111,7 +111,7 @@ fn summary(app: &DesignApp, ctx: &egui::Context, lang: &str) -> Option<String> {
     let p = spread_preview(ctx, doc, si, ppi);
     let ppi = format!("{ppi:.0}");
     Some(if p.whole {
-        tr(lang, "Each page of this spread becomes one image at {ppi} ppi: parent items on it involve transparency.").replace("{ppi}", &ppi)
+        tr(lang, "This spread becomes one image at {ppi} ppi: parent items on it involve transparency.").replace("{ppi}", &ppi)
     } else if p.is_empty() {
         tr(lang, "Nothing on this spread is rasterized.").to_owned()
     } else {

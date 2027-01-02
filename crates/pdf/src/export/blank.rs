@@ -48,6 +48,9 @@ impl<'a> BlankCheck<'a> {
             return false;
         }
         let xf = parent * it.xf;
+        if it.mark.as_ref().is_some_and(|mark| self.paints(mark, xf, page, clip, shown, depth + 1)) {
+            return true;
+        }
         if !it.has_nested_items() && !it.children().is_empty() {
             return drawn_children(it).any(|child| self.paints(child, xf, page, clip, shown, depth + 1));
         }

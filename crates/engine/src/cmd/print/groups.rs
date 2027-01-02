@@ -3,8 +3,11 @@
 use std::ops::RangeInclusive;
 
 use designcraft_doc::Document;
+use designcraft_pdf::PdfOptions;
 use serde_json::Value;
 
+use super::paper::{SheetKeys, Sheets};
+use super::separation::Film;
 use super::{bitmap, build_job, color::ColorMode};
 use crate::Result;
 use crate::cmd::bad;
@@ -62,12 +65,6 @@ pub(super) fn two_sided(job: &craft_print::Job) -> bool {
     matches!(job.duplex, Some(craft_print::Duplex::LongEdge | craft_print::Duplex::ShortEdge))
 }
 
-/// The limit [`split`] fills jobs to for `limit`: single pages printed on both sides stay in pairs. A spread counts all its
-/// pages, so spreads can fill any limit.
-fn fill_limit(limit: usize, two_sided: bool, spreads: bool) -> usize {
-    if two_sided && !spreads { (limit & !1).max(2) } else { limit }
-}
-
 /// The pages of `pages` (0-based, in print order) on each PDF page: one, or with `spreads` those of
 /// one spread, which prints once, where the first of them comes.
 pub(super) fn sheets(d: &Document, pages: &[usize], spreads: bool) -> Vec<Vec<usize>> {
@@ -86,43 +83,113 @@ pub(super) fn sheets(d: &Document, pages: &[usize], spreads: bool) -> Vec<Vec<us
     out
 }
 
-/// The jobs that print `pages` with at most `per_job` pages each, in print order, titled after
-/// `title` and the pages they hold; a spread stays whole, and with `two_sided` so do the two pages or
-/// spreads on the sides of one sheet of paper, also when they alone have more pages. One job, as
-/// given, when all fit.
-pub(super) fn split(
-    d: &Document,
-    title: String,
-    pages: Option<Vec<usize>>,
-    per_job: Option<usize>,
-    spreads: bool,
-    two_sided: bool,
-) -> Vec<(String, Option<Vec<usize>>)> {
-    let Some(limit) = per_job else { return vec![(title, pages)] };
-    let limit = fill_limit(limit, two_sided, spreads);
-    let all = pages.clone().unwrap_or_else(|| (0..d.page_count()).collect());
+/// What decides which pages of a job share a sheet of paper.
+pub(super) struct Sharing<'a> {
+    pub(super) keys: &'a SheetKeys,
+    /// The sheets the engine makes, `None` when it makes none or the paper isn't known.
+    pub(super) sheets: Option<&'a Sheets<'a>>,
+    pub(super) opts: &'a PdfOptions,
+    pub(super) film: Film,
+}
+
+impl Sharing<'_> {
+    /// The jobs that print `pages` with at most `per_job` pages each, in print order, titled after `title` and the pages
+    /// they hold. A spread stays whole, and so does a sheet of paper, with the thumbnails or tiles on it and with both its
+    /// sides, also when it alone has more pages; the last back of a job can stay blank. The job as given when that is one.
+    pub(super) fn split(&self, d: &Document, title: String, pages: Option<Vec<usize>>, per_job: Option<usize>) -> Vec<(String, Option<Vec<usize>>)> {
+        let Some(limit) = per_job else { return vec![(title, pages)] };
+        let all = pages.clone().unwrap_or_else(|| (0..d.page_count()).collect());
+        let printed = sheets(d, &all, self.opts.spreads);
+        let groups = match self.sheets.filter(|_| self.keys.tiles_share_paper()) {
+            Some(paper) => {
+                tiled_groups(&printed, limit, |pages| paper.sides(d, &PdfOptions { pages: Some(pages.concat()), ..self.opts.clone() }, self.film))
+            }
+            None => even_groups(&printed, limit, self.keys.pages_per_paper(), self.opts.spreads),
+        };
+        if groups.len() < 2 {
+            return vec![(title, pages)];
+        }
+        let name = |page: Option<&usize>| page.map(|&page| d.page_name(page)).unwrap_or_default();
+        groups
+            .into_iter()
+            .map(|group| {
+                let range = match group.len() {
+                    1 => format!("page {}", name(group.first())),
+                    _ => format!("pages {} to {}", name(group.first()), name(group.last())),
+                };
+                (format!("{title} ({range})"), Some(group))
+            })
+            .collect()
+    }
+}
+
+/// The groups of a job each of whose sheets of paper takes `per_paper` of its `printed` pages. Single pages are counted in
+/// whole sheets, so the limit is rounded down to whole ones, at least one. A spread counts all its pages, so spreads can fill any
+/// limit.
+fn even_groups(printed: &[Vec<usize>], limit: usize, per_paper: usize, spreads: bool) -> Vec<Vec<usize>> {
+    let limit = if spreads { limit } else { (limit - limit % per_paper).max(per_paper) };
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    for sides in sheets(d, &all, spreads).chunks(if two_sided { 2 } else { 1 }) {
-        let sheet = sides.concat();
+    for on_paper in printed.chunks(per_paper) {
+        let on_paper = on_paper.concat();
         match groups.last_mut() {
-            Some(group) if group.len() + sheet.len() <= limit => group.extend(sheet),
-            _ => groups.push(sheet),
+            Some(group) if group.len() + on_paper.len() <= limit => group.extend(on_paper),
+            _ => groups.push(on_paper),
         }
     }
-    if groups.len() < 2 {
-        return vec![(title, pages)];
-    }
-    let name = |page: Option<&usize>| page.map(|&page| d.page_name(page)).unwrap_or_default();
     groups
-        .into_iter()
-        .map(|group| {
-            let range = match group.len() {
-                1 => format!("page {}", name(group.first())),
-                _ => format!("pages {} to {}", name(group.first()), name(group.last())),
-            };
-            (format!("{title} ({range})"), Some(group))
+}
+
+/// The groups of a job whose tiles are on both sides of the paper. `sides` says on how many sides each page of a job goes.
+/// That depends on the other pages of the job too: the first one can decide how the paper stands, the largest one its size.
+fn tiled_groups(mut printed: &[Vec<usize>], limit: usize, sides: impl Fn(&[Vec<usize>]) -> Option<Vec<usize>>) -> Vec<Vec<usize>> {
+    let mut groups = Vec::new();
+    while !printed.is_empty() {
+        let (group, rest) = printed.split_at(tiled_end(printed, limit, &sides).clamp(1, printed.len()));
+        groups.push(group.concat());
+        printed = rest;
+    }
+    groups
+}
+
+/// How many pages, or spreads when those print, past the limit a job may hold to end on the back of its last sheet of paper.
+const PAST_LIMIT: usize = 4;
+
+/// How many of the pages `printed` the next job holds: the most within `limit` that end on the back of a sheet of paper, else
+/// the fewest just beyond it. Where none of those ends on a back, the job ends at the limit and leaves the last back blank: a
+/// sheet then holds less, but none is parted. A job with more sheets than one can have would be refused, so it takes fewer
+/// pages.
+fn tiled_end(printed: &[Vec<usize>], limit: usize, sides: &impl Fn(&[Vec<usize>]) -> Option<Vec<usize>>) -> usize {
+    let on_sides = |end: usize| printed.get(..end).and_then(sides);
+    let counts = printed.iter().scan(0, |held, page| {
+        *held += page.len();
+        Some(*held)
+    });
+    let mut most = counts.take_while(|held| *held <= limit).count().max(1);
+    let taken = loop {
+        match on_sides(most) {
+            Some(taken) => break taken,
+            // A page that can't be planned by itself is refused, with the reason, when its job is made.
+            None if most == 1 => return 1,
+            None => most /= 2,
+        }
+    };
+    if most == printed.len() {
+        return most;
+    }
+    let on_back = |end: usize| on_sides(end).is_some_and(|taken| taken.iter().sum::<usize>().is_multiple_of(2));
+    let mut ends: Vec<usize> = taken
+        .iter()
+        .enumerate()
+        .scan(0, |side, (page, sides)| {
+            *side += sides;
+            Some((page + 1, *side))
         })
-        .collect()
+        .filter(|(_, side)| side.is_multiple_of(2))
+        .map(|(end, _)| end)
+        .collect();
+    ends.reverse();
+    let within = ends.into_iter().find(|&end| end == most || on_back(end));
+    within.or_else(|| (most + 1..=most.saturating_add(PAST_LIMIT).min(printed.len())).find(|&end| on_back(end))).unwrap_or(most)
 }
 
 /// `title` as far as every queue shows it when `reserved` more ASCII characters follow: Windows keeps 100 characters of a
@@ -166,6 +233,7 @@ pub(super) fn size_warning(bytes: usize, jobs: usize) -> Option<String> {
 mod tests {
     use super::*;
     use designcraft_doc::build::NewDocument;
+    use serde_json::json;
 
     /// Windows shows 100 characters of a title and CUPS 255 bytes: the job's number is within both, whatever the title's
     /// length and alphabet, and titles that differ within them stay.
@@ -202,16 +270,22 @@ mod tests {
             let d = Document::new(&NewDocument { pages: 11, facing_pages, ..Default::default() });
             let forward: Vec<usize> = (0..11).collect();
             for pages in [forward.clone(), forward.iter().rev().copied().collect(), vec![4, 1, 9, 2], vec![7]] {
-                for spreads in [false, true] {
-                    for (limit, two_sided) in (1..=12).flat_map(|limit| [(limit, false), (limit, true)]) {
-                        let jobs = split(&d, "T".into(), Some(pages.clone()), Some(limit), spreads, two_sided);
+                for (spreads, two_sided, on_side) in [false, true].into_iter().flat_map(|spreads| {
+                    [(false, 1), (true, 1), (false, 2), (true, 2), (false, 4), (true, 4)].map(|(two_sided, on_side)| (spreads, two_sided, on_side))
+                }) {
+                    let thumbnails = (on_side > 1).then(|| json!({"perSheet": on_side}));
+                    let duplex = if two_sided { "longEdge" } else { "off" };
+                    let keys = SheetKeys::parse("file.print", &json!({"duplex": duplex, "thumbnails": thumbnails})).unwrap();
+                    let opts = PdfOptions { spreads, ..Default::default() };
+                    let sharing = Sharing { keys: &keys, sheets: None, opts: &opts, film: Film::default() };
+                    let on_paper = on_side * if two_sided { 2 } else { 1 };
+                    for limit in 1..=12 {
+                        let jobs = sharing.split(&d, "T".into(), Some(pages.clone()), Some(limit));
                         let sent: Vec<usize> = jobs.iter().flat_map(|(_, group)| group.clone().unwrap()).collect();
-                        let context = format!("{pages:?} spreads {spreads} limit {limit} two-sided {two_sided}: {jobs:?}");
-                        if two_sided {
-                            // Every job but the last ends with the back of a sheet, so no page moves to another side.
-                            let sides = |group: &Option<Vec<usize>>| sheets(&d, group.as_ref().unwrap(), spreads).len();
-                            assert!(jobs.iter().rev().skip(1).all(|(_, group)| sides(group) % 2 == 0), "{context}");
-                        }
+                        let context = format!("{pages:?} spreads {spreads} limit {limit} two-sided {two_sided}, {on_side} a side: {jobs:?}");
+                        // Every job but the last fills its sheets of paper, so no page moves to another place.
+                        let printed = |group: &Option<Vec<usize>>| sheets(&d, group.as_ref().unwrap(), spreads).len();
+                        assert!(jobs.iter().rev().skip(1).all(|(_, group)| printed(group) % on_paper == 0), "{context}");
                         if spreads {
                             // A spread is on one sheet, so in one job, and all pages are sent.
                             let (mut sorted, mut want) = (sent.clone(), pages.clone());
@@ -224,7 +298,7 @@ mod tests {
                             }
                         } else {
                             assert_eq!(sent, pages, "{context}");
-                            let most = if two_sided { (limit - limit % 2).max(2) } else { limit };
+                            let most = (limit - limit % on_paper).max(on_paper);
                             assert!(jobs.iter().all(|(_, group)| group.as_ref().unwrap().len() <= most), "{context}");
                             assert_eq!(jobs.len(), pages.len().div_ceil(most), "{context}");
                         }

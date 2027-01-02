@@ -517,8 +517,8 @@ mod framework {
     use craft_ui_widgets::choice::Segmented;
     use craft_ui_widgets::contract::{
         ActivateOn, Bind, CollectionEvent, Common, Component, Cx, DropKind, DropOperation, DropPlace, Entry, Input, LeastHeight, ListDrag, MeasureCx,
-        NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowCollection as _,
-        ShowContainer as _, Sizing, TooltipSpec, Trigger,
+        NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, PressKeepsFocus, Props as _, Remember as _, Role, Show as _,
+        ShowCollection as _, ShowContainer as _, Sizing, TooltipSpec, Trigger,
     };
     use craft_ui_widgets::display::{Divider, Elide, Icon, Shade, Text};
     use craft_ui_widgets::layout_components::Row;
@@ -527,7 +527,7 @@ mod framework {
     use craft_ui_widgets::pickers::Select;
     use craft_ui_widgets::primitives::{ContentPainterCx, Glyph, IconSpec, PaintShape, StrokeWidth};
     use craft_ui_widgets::runtime::drag::{DragPreview, DropMark, DropTarget};
-    use craft_ui_widgets::runtime::env::{Env, Label, UnitKind};
+    use craft_ui_widgets::runtime::env::{Env, Label, UnitKind, with_values};
     use craft_ui_widgets::runtime::focus::KeyUse;
     use craft_ui_widgets::style::{ComponentStyle, DataColor, FocusLook, GlyphRole, StyleColor, StyleCx, UiTokens};
     use craft_ui_widgets::text::NumberField;
@@ -965,7 +965,8 @@ mod framework {
         let held = names.before(ui, area, list_id);
         let before = app.ui.lists.swatches.of(identity).bound().clone();
         let picked_any = !before.items.is_empty();
-        let mut out = multi(List::<RowKey>::new(tr(&lang, "Swatches").to_owned()).id(list_id), &names)
+        let keeps = PressKeepsFocus::new(crate::canvas::press_keeps(app, ui.ctx()) && !crate::panel_docking::floats(app, "swatches"));
+        let list = multi(List::<RowKey>::new(tr(&lang, "Swatches").to_owned()).id(list_id), &names)
             .activate(ActivateOn::Click)
             .tree(true)
             .natural_height(true)
@@ -979,26 +980,32 @@ mod framework {
             .drag_payload(|drag: &ListDrag<RowKey>| drag.grabbed.swatch().map(|name| SwatchDrag(name.to_owned())))
             .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Onto, |_, _| true))
             .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Between, |_, _| true))
-            .selection(Bind::bound(app.ui.lists.swatches.of(identity).bound()))
-            .show_items(ui, &rows, &mut |_, icx| {
-                let Some(data) = rows.0.get(icx.at) else { return ListRow::spacer() };
-                let name = match &data.key {
-                    RowKey::Swatch { name, .. } | RowKey::Group(name) => name.clone(),
-                };
-                let row = ListRow::new(name).depth(data.key.depth()).state(icx.row.clone());
-                match &data.kind {
-                    RowKind::Swatch { chip: (color, gradient), marks, note } => {
-                        let (color, gradient) = (*color, *gradient);
-                        let row = row.lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| {
-                            let well = Rect::from_center_size(slot.center(), Vec2::splat(slot.width().min(slot.height())));
-                            crate::widgets::paint_chip(&cx.painter, well, color, gradient);
-                        });
-                        let row = if note.is_empty() { row } else { row.trailing(note.clone()) };
-                        with_marks(row, &lang, *marks)
+            .selection(Bind::bound(app.ui.lists.swatches.of(identity).bound()));
+        let mut out = with_values(
+            ui,
+            |values| _ = values.set(keeps),
+            |ui| {
+                list.show_items(ui, &rows, &mut |_, icx| {
+                    let Some(data) = rows.0.get(icx.at) else { return ListRow::spacer() };
+                    let name = match &data.key {
+                        RowKey::Swatch { name, .. } | RowKey::Group(name) => name.clone(),
+                    };
+                    let row = ListRow::new(name).depth(data.key.depth()).state(icx.row.clone());
+                    match &data.kind {
+                        RowKind::Swatch { chip: (color, gradient), marks, note } => {
+                            let (color, gradient) = (*color, *gradient);
+                            let row = row.lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| {
+                                let well = Rect::from_center_size(slot.center(), Vec2::splat(slot.width().min(slot.height())));
+                                crate::widgets::paint_chip(&cx.painter, well, color, gradient);
+                            });
+                            let row = if note.is_empty() { row } else { row.trailing(note.clone()) };
+                            with_marks(row, &lang, *marks)
+                        }
+                        RowKind::Group { open } => row.group(*open).icon(IconSpec::glyph(&FOLDER)),
                     }
-                    RowKind::Group { open } => row.group(*open).icon(IconSpec::glyph(&FOLDER)),
-                }
-            });
+                })
+            },
+        );
         ui.data_mut(|d| d.insert_temp(area_id, out.response.rect));
         {
             let picked = app.ui.lists.swatches.of(identity);
@@ -1588,7 +1595,7 @@ mod framework {
         let sw = doc.swatch(&name).cloned();
         let Some(c) = doc.resolve_color(&name, 1.0) else {
             // The hint names what is on screen: the wheel or the spectrum ramp.
-            let hint = if app.ui.color_panel_wheel { "[None] — choose a colour on the wheel." } else { "[None] — choose a colour on the ramp." };
+            let hint = if app.ui.color_panel_wheel { "Choose a color on the wheel." } else { "Choose a color on the ramp." };
             Text::new(tr(&lang, hint).to_owned()).shade(Shade::Muted).show(ui);
             spectrum_or_wheel(app, ui, target, None);
             return;

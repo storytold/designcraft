@@ -81,6 +81,7 @@ pub use print::color::{
     DOUBLE_CONVERSION as PRINT_DOUBLE_CONVERSION, PageColors as PrintPageColors, Pictures as PrintPictures, SentColors as PrintSentColors,
     check_print_colors, print_sent_colors,
 };
+pub use print::given::check_print_types;
 pub use print::graphics::check_print_graphics;
 pub use print::groups::check_print_parts;
 #[cfg(not(target_arch = "wasm32"))]

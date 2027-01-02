@@ -759,8 +759,11 @@ fn check(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str) {
 /// A text field named `label` over the text `key`: the draft holds what is typed, and OK reads and checks it.
 fn text_field(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str) {
     let current = d.s(key);
-    let out =
-        TextField::new(label.to_owned(), Bind::given(current.clone())).id_salt(("preferences_text", key.to_owned())).limit(None::<usize>).show(ui);
+    let out = TextField::new(label.to_owned(), Bind::given(current.clone()))
+        .keeps_name(true)
+        .id_salt(("preferences_text", key.to_owned()))
+        .limit(None::<usize>)
+        .show(ui);
     if let Some(next) = edited(out.events, current) {
         d.fields.insert(key.into(), Value::String(next));
     }
@@ -768,8 +771,13 @@ fn text_field(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str) {
 
 /// [`text_field`] with its caption before it and `after` (a unit) after it, on one row.
 fn labelled_text(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, after: Option<&str>) {
+    named_text(ui, d, key, label, label, after);
+}
+
+/// [`labelled_text`] with a `name` for screen readers that starts with its caption and says more.
+fn named_text(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, name: &str, after: Option<&str>) {
     Row::new().id_salt(("preferences_text_row", key.to_owned())).show(ui, |ui, _| {
-        Field::new(label.to_owned()).id_salt(("preferences_text_field", key.to_owned())).show(ui, |ui, _| text_field(ui, d, key, label));
+        Field::new(label.to_owned()).id_salt(("preferences_text_field", key.to_owned())).show(ui, |ui, _| text_field(ui, d, key, name));
         if let Some(after) = after {
             Text::new(after.to_owned()).show(ui);
         }
@@ -867,12 +875,13 @@ fn number(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, range: Range, dec
     });
 }
 
-/// A colour field over the `[r, g, b]` key: the colour, and its hex digits to type.
+/// A colour field named `label` over the `[r, g, b]` key: its caption, the colour, and its hex digits to type.
 fn color(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str) {
     let rgb: [u8; 3] = d.fields.get(key).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or([128, 128, 128]);
     let current = Rgba::rgb(rgb[0], rgb[1], rgb[2]);
     Row::new().id_salt(("preferences_color_row", key.to_owned())).show(ui, |ui, _| {
         let well = Srgba::rgb(f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0);
+        Text::new(label.to_owned()).shade(Shade::Muted).show(ui);
         Swatch::new(label.to_owned(), well).id_salt(("preferences_color_well", key.to_owned())).show(ui);
         Field::new(label.to_owned()).side(HexField::hash_label()).id_salt(("preferences_color_field", key.to_owned())).show(ui, |ui, _| {
             let out = HexField::hex(label.to_owned(), Bind::given(current)).id_salt(("preferences_color", key.to_owned())).show(ui);
@@ -1158,9 +1167,9 @@ fn advanced_type(ui: &mut Ui, d: &mut Dialog, lang: &str) {
             Row::new().id_salt(("preferences_advanced", k)).show(ui, |ui, _| {
                 Text::new(tr(l)).show(ui);
                 for f in ["Size", "Position"] {
-                    // Each field is named by its row and its column: "Superscript: Size".
-                    let name = format!("{} {}", tr(l), tr(f));
-                    labelled_text(ui, d, &format!("adv.{k}{f}"), &name, Some("%"));
+                    // Each field is named by its caption and then its row: "Size Superscript".
+                    let name = format!("{} {}", tr(f), tr(l).trim_end_matches([':', '：']).trim_end());
+                    named_text(ui, d, &format!("adv.{k}{f}"), &tr(f), &name, Some("%"));
                 }
             });
         }
@@ -1255,7 +1264,10 @@ fn units(ui: &mut Ui, d: &mut Dialog, lang: &str) {
 mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT as _, Queryable},
+    };
 
     type Window = Harness<'static, DesignApp>;
 
@@ -1442,6 +1454,18 @@ mod tests {
             event(&mut h, Event::PointerMoved(egui::pos2(x, heading.center().y)));
             steps(&mut h, 1);
             x -= 4.0;
+        }
+    }
+
+    /// Voice control finds a field by the caption it shows, so its name starts with it; the row it is in tells two fields of
+    /// one caption apart.
+    #[test]
+    fn the_advanced_type_fields_are_named_by_their_caption_first() {
+        let h = open(with_preferences("advancedType"));
+        let names: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|node| node.accesskit_node().label()).collect();
+        for caption in ["Size", "Position"] {
+            let named: Vec<&String> = names.iter().filter(|name| name.starts_with(caption)).collect();
+            assert!(matches!(named[..], [one, other] if one != other), "{caption}: {names:?}");
         }
     }
 

@@ -10,9 +10,9 @@ use designcraft_geom::{Rect, format_measure};
 use designcraft_pdf::{BlankCheck, PdfError, PdfOptions, page_sheets};
 use serde_json::{Value, json};
 
-use super::bool_opt;
 use super::color::ColorMode;
 use super::order::{JobPages, PageOrder};
+use super::{bool_opt, given};
 use crate::cmd::{bad, export, export_batch, str_param};
 use crate::{Result, Session};
 
@@ -34,9 +34,13 @@ const ALL_BLANK_OR_HIDDEN: &str = "no pages to print: every page in the range is
 /// Said when one job holds pages of several sizes.
 pub(super) const SIZES_DIFFER: &str = "The pages differ in size; the printer's scaling is applied to each";
 
-/// The parameters a print of the active document runs with for `given`: stored settings and page names resolved. A range that
-/// names no page is refused here; what else is wrong with one is left to the command that reads it.
+/// The parameters a print of the active document runs with for `given`: stored settings and page names resolved. A given
+/// parameter of the wrong type and a range that names no page are refused here; what else is wrong with one is left to the
+/// command that reads it.
 pub(super) fn params(s: &Session, given: &Value) -> Result<Value> {
+    given::check_print_types(given)?;
+    // The layout makes no PDF, which is what reads it otherwise.
+    crate::flattener::resolve(s, PRINT, given.get("flatten"))?;
     if str_param(given, "pages").is_some_and(|text| text.contains(';')) {
         return Err(bad(PRINT, SEPARATOR));
     }
@@ -47,9 +51,14 @@ pub(super) fn params(s: &Session, given: &Value) -> Result<Value> {
     Ok(p)
 }
 
-/// The document `p` prints from: `doc`, or with `parentPages` a copy with those parent pages after its own
-/// ([`Document::with_parent_pages`]), which are then the pages to print.
+/// The document `p` prints from: `doc` with its form fields as artwork ([`designcraft_pdf::with_printed_fields`]), and with
+/// `parentPages` those parent pages after its own ([`Document::with_parent_pages`]), which are then the pages to print.
 pub(super) fn printed_document(doc: &Arc<Document>, p: &Value) -> Result<Arc<Document>> {
+    let laid = with_parents(doc, p)?;
+    Ok(designcraft_pdf::with_printed_fields(&laid).map_or(laid, Arc::new))
+}
+
+fn with_parents(doc: &Arc<Document>, p: &Value) -> Result<Arc<Document>> {
     let Some(parents) = parent_spreads(doc, p)? else { return Ok(doc.clone()) };
     let range = p.get("pages").is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|text| !text.trim().is_empty()));
     if range {

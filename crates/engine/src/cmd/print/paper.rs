@@ -262,6 +262,16 @@ impl SheetKeys {
         matches!(self.tile, Tile::Auto { .. } | Tile::Justified { .. })
     }
 
+    /// Whether the tiles of two pages can be on the two sides of one sheet of paper.
+    pub(super) fn tiles_share_paper(&self) -> bool {
+        self.tiled() && self.two_sided
+    }
+
+    /// How many pages one sheet of paper takes, on both sides when both print, where no page takes several.
+    pub(super) fn pages_per_paper(&self) -> usize {
+        usize::from(self.thumbnails.unwrap_or(1)) * if self.two_sided { 2 } else { 1 }
+    }
+
     /// Whether the job's pages go on sheets the engine makes. Without them the job is the PDF of its pages.
     pub(super) fn active(&self) -> bool {
         self.paper != PaperKey::Printer
@@ -411,9 +421,22 @@ pub fn check_print_paper(p: &Value) -> Result<()> {
     SheetKeys::parse("file.print", p).map(|_| ())
 }
 
-/// Makes stored settings `base` ready for the job's own keys `given` to merge over them: a stored setting that a given one
-/// rules out gives way to it. Keys of `given` that rule each other out stay, for the command to refuse.
+/// Whether the job's own keys `given` over the stored settings `base` make plates, each of which needs a sheet of its own.
+fn makes_plates(base: &Map<String, Value>, given: &Map<String, Value>) -> bool {
+    let merged = ["colorMode", "grayscale", "separationsOutput"].into_iter().filter_map(|key| {
+        let value = given.get(key).or_else(|| base.get(key))?;
+        Some((key.to_owned(), value.clone()))
+    });
+    let merged = Value::Object(merged.collect());
+    let separates = ColorMode::resolve("file.print", &merged).is_ok_and(|mode| mode == ColorMode::Separations);
+    separates && asks_for_proof("file.print", &merged).is_ok_and(|proof| !proof)
+}
+
+/// Makes stored settings `base`, whose colour mode is settled, ready for the job's own keys `given` to merge over them: a
+/// stored setting that a given one rules out gives way to it, and only then. Keys of `given` that rule each other out stay,
+/// for the command to refuse.
 pub(crate) fn settle_stored(base: &mut Map<String, Value>, given: &Map<String, Value>) {
+    let plates = makes_plates(base, given);
     let given = |key: &str| given.get(key).filter(|v| !v.is_null());
     if given("scale").is_some() {
         base.remove("scaling");
@@ -431,7 +454,7 @@ pub(crate) fn settle_stored(base: &mut Map<String, Value>, given: &Map<String, V
         base.remove("scale");
         base.remove("tile");
     }
-    if given("colorMode").is_some_and(|mode| mode == "separations") {
+    if plates {
         base.remove("thumbnails");
     }
     // Another size has none of the stored size's sides.

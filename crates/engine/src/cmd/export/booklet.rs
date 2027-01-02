@@ -5,7 +5,7 @@ use designcraft_doc::page_range::resolve_page_range;
 use designcraft_doc::{Document, OutputKind};
 use designcraft_pdf::{
     Binding, BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, ConflictCode, ConflictLevel, Face, MAX_BOOKLET_PARTS, PdfError,
-    PdfOptions, plan_booklet, write_booklet,
+    PdfOptions, plan_booklet, with_printed_fields, with_white_paper, write_booklet,
 };
 
 use super::hidden::with_skipped;
@@ -335,7 +335,7 @@ pub(super) fn booklet_plan(s: &mut Session, p: &Value) -> Result<Value> {
     let planned = || {
         let rq = request(s, p)?;
         let st = s.doc()?;
-        let mut plan = plan(&st.doc, &s.cache, &rq)?;
+        let mut plan = plan(with_printed_fields(&st.doc).as_ref().unwrap_or(&st.doc), &s.cache, &rq)?;
         if rq.print {
             job(&rq, &plan, st.doc.title.clone())?;
             if cfg!(target_arch = "wasm32") {
@@ -420,7 +420,11 @@ fn print_booklet_with(
 ) -> Result<Value> {
     let rq = request(s, p)?;
     let st = s.doc()?;
-    let plan = plan(&st.doc, &s.cache, &rq)?;
+    let printed = with_printed_fields(&st.doc);
+    let doc = printed.as_ref().unwrap_or(&st.doc);
+    let white = with_white_paper(doc, rq.opts.pdf.standard);
+    let doc = white.as_ref().unwrap_or(doc);
+    let plan = plan(doc, &s.cache, &rq)?;
     if let Some(refusal) = plan.refusal() {
         return Err(bad(ID, refusal.message.clone()));
     }
@@ -432,8 +436,10 @@ fn print_booklet_with(
     #[cfg(not(target_arch = "wasm32"))]
     let dry_run = rq.print && bool_opt(ID, &rq.params, "dryRun", false)?;
     let written =
-        write_booklet(&crate::cmd::interchange::with_pdf_boxes(&st.doc), &s.cache, &rq.opts, &plan).map_err(|e| EngineError::Other(e.to_string()))?;
+        write_booklet(&crate::cmd::interchange::with_pdf_boxes(doc), &s.cache, &rq.opts, &plan).map_err(|e| EngineError::Other(e.to_string()))?;
     let mut warnings = written.warnings;
+    let pages = doc.visible_pages(rq.opts.parts.as_ref().map(|parts| parts.concat()).as_deref()).0;
+    warnings.extend(super::cut_value_warnings(&st.doc, doc, &s.cache, &rq.opts.pdf, Some(&pages)));
     warnings.extend(plan.conflicts.iter().filter(|c| c.level != ConflictLevel::Error).map(|c| c.message.clone()));
     let booklet = json!({
         "sheets": written.pages,

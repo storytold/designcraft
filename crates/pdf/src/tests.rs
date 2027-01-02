@@ -532,6 +532,21 @@ fn an_image_past_the_decode_budget_is_skipped_with_a_warning() {
     }
 }
 
+/// A picture the export made itself stands for artwork of the document: without it the page would print empty, so the
+/// export fails.
+#[test]
+fn an_unreadable_picture_of_artwork_fails_the_export() {
+    for data in [blank_png(16_385), b"no picture".to_vec()] {
+        let mut d = doc_with_text("still here");
+        place(&mut d, data, (64, 64));
+        for asset in d.assets.values_mut() {
+            std::sync::Arc::make_mut(asset).role = designcraft_doc::AssetRole::Rendered;
+        }
+        let refused = export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).map(|r| r.warnings).unwrap_err().to_string();
+        assert!(refused.contains("resolution"), "{refused}");
+    }
+}
+
 /// Every image XObject in a PDF: its /ColorSpace name (`?` when not a name) and decoded samples.
 pub(crate) fn image_xobjects(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     use craft_pdf::syntax::object::Name;

@@ -76,9 +76,9 @@ enum Step {
     Open(Then),
     /// Open several: run `then` with the files chosen.
     OpenMany(ThenMany),
-    /// Save: `ext` is added to a name typed without it, then `then` runs, after the replace-file
-    /// question when the added extension names a file that exists. `cancelled` runs on Cancel.
-    Save { ext: Option<String>, then: Then, cancelled: Option<Cancelled> },
+    /// Save: `ext`, or the extension of the one of several `formats` picked, is added to a name typed without it, then `then`
+    /// runs, after the replace-file question when that names a file that exists. `cancelled` runs on Cancel.
+    Save { ext: Option<String>, formats: Vec<String>, then: Then, cancelled: Option<Cancelled> },
     /// The replace-file question about `path`: Yes runs `then` with it, No runs `cancelled`.
     Replace { path: String, then: Then, cancelled: Option<Cancelled> },
     /// A question with an `accept` button, an optional `discard` button and Cancel: `accept` runs `then` with
@@ -296,7 +296,7 @@ impl DesignApp {
     }
 
     /// As [`DesignApp::ask_save`], for a file in one of several formats, each a name and its extension: the
-    /// extension of the file chosen tells which.
+    /// extension of the file `then` runs with tells which.
     #[track_caller]
     pub(crate) fn ask_save_as(
         &mut self,
@@ -354,7 +354,8 @@ impl DesignApp {
             if let Some(ext) = ext.as_ref().filter(|_| formats.is_empty()) {
                 dialog = dialog.filter(ext.to_ascii_uppercase(), &[ext.as_str()]);
             }
-            self.ask_file(dialog, bound, Step::Save { ext, then, cancelled });
+            let formats = formats.iter().map(|(_, ext)| (*ext).to_owned()).collect();
+            self.ask_file(dialog, bound, Step::Save { ext, formats, then, cancelled });
             Ok(Value::Null)
         }
         #[cfg(target_arch = "wasm32")]
@@ -617,11 +618,11 @@ impl DesignApp {
                     }
                 }
                 // A Save panel answers `Saved`; `Paths` is what a dialog answered by an override may still give.
-                (Step::Save { ext, then, cancelled }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
-                    let picked = match answer {
-                        Answer::Saved { path, .. } => Some(path),
-                        Answer::Paths(paths) => paths.into_iter().next(),
-                        _ => None,
+                (Step::Save { ext, formats, then, cancelled }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
+                    let (picked, format) = match answer {
+                        Answer::Saved { path, filter } => (Some(path), filter.and_then(|at| formats.get(at))),
+                        Answer::Paths(paths) => (paths.into_iter().next(), None),
+                        _ => (None, None),
                     };
                     let Some(picked) = picked else {
                         if let Some(cancelled) = cancelled {
@@ -638,7 +639,10 @@ impl DesignApp {
                         }
                         continue;
                     }
-                    let path = picked_save_path(picked.clone(), ext.as_deref());
+                    let path = match format {
+                        Some(format) => picked_format_path(picked.clone(), ext.as_deref(), format, &formats),
+                        None => picked_save_path(picked.clone(), ext.as_deref()),
+                    };
                     if path != picked && path.exists() {
                         self.ask_replace(key, dialog, path, then, cancelled);
                     } else {
@@ -921,7 +925,33 @@ fn picked_save_path(picked: std::path::PathBuf, ext: Option<&str>) -> std::path:
         }
         return crate::menus::run::with_save_extension(&picked.to_string_lossy(), ext).into();
     }
-    if picked.extension().is_some() || picked.file_name().is_none() {
+    if picked.extension().is_some() {
+        return picked;
+    }
+    with_extension_added(picked, ext)
+}
+
+/// The file a save dialog for several `formats` writes when its answer says that `format` was picked, each an extension. A
+/// name that ends as another of them keeps it, but not the ending `suggested`, which the dialog put there itself; anything
+/// else after a dot belongs to the name ("Issue 3.1").
+#[cfg(not(target_arch = "wasm32"))]
+fn picked_format_path(picked: std::path::PathBuf, suggested: Option<&str>, format: &str, formats: &[String]) -> std::path::PathBuf {
+    let ends = |ext: &str| picked.extension().is_some_and(|own| own.eq_ignore_ascii_case(ext));
+    if ends(format) {
+        return picked;
+    }
+    if suggested.is_some_and(ends) {
+        return picked.with_extension(format);
+    }
+    if formats.iter().any(|other| ends(other)) {
+        return picked;
+    }
+    with_extension_added(picked, format)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_extension_added(picked: std::path::PathBuf, ext: &str) -> std::path::PathBuf {
+    if picked.file_name().is_none() {
         return picked;
     }
     let mut s = picked.into_os_string();
@@ -1118,6 +1148,39 @@ mod tests {
         assert_eq!(save("/d/Brochure", "Untitled.pdf"), PathBuf::from("/d/Brochure.pdf"));
         assert_eq!(save("/d/Brochure.txt", "Untitled.rtf"), PathBuf::from("/d/Brochure.txt"), "another export format is kept");
         assert_eq!(save("/d/Package", "Untitled 1.2 Folder"), PathBuf::from("/d/Package"), "a folder has no extension");
+    }
+
+    /// Save Report writes the format picked in the Save panel, whose answer may be a name without its extension; a name that
+    /// ends as another format says which one is wanted.
+    #[test]
+    fn a_report_is_saved_in_the_format_picked() {
+        let (text, pdf) = (Some(0), Some(1));
+        for (suggested, answered, filter, written) in [
+            ("txt", "report", pdf, "report.pdf"),
+            ("txt", "report", text, "report.txt"),
+            ("txt", "report", None, "report.txt"),
+            ("txt", "report", Some(9), "report.txt"),
+            ("pdf", "report", text, "report.txt"),
+            ("pdf", "report", None, "report.pdf"),
+            ("txt", "report 1.2", pdf, "report 1.2.pdf"),
+            ("txt", "report.txt", pdf, "report.pdf"),
+            ("txt", "report.PDF", text, "report.PDF"),
+            ("txt", "report.pdf", None, "report.pdf"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            app.services.write = Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string())));
+            let path = dir.path().join(answered);
+            app.answer_dialogs(move |_| craft_dialogs::Answer::Saved { path: path.clone(), filter });
+            app.run("file.new", serde_json::json!({})).unwrap();
+            app.run(crate::panels::preflight::REPORT_COMMAND, serde_json::json!({"format": suggested})).unwrap();
+            app.settle_dialogs();
+            let case = format!("{answered}, {filter:?} picked, {suggested} suggested");
+            let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|file| file.unwrap().file_name()).collect();
+            assert_eq!(files, [written], "{case}");
+            let bytes = std::fs::read(dir.path().join(written)).unwrap();
+            assert_eq!(bytes.starts_with(b"%PDF"), written.to_lowercase().ends_with("pdf"), "{case}");
+        }
     }
 
     /// #1653: the save dialog opens in the folder the suggestion names, unless it is gone.

@@ -116,7 +116,7 @@ fn a_graphic_layer_cell_alone_still_requires_the_new_native_reader() {
 
 #[test]
 fn pdf_layer_warning_survives_soft_effects_and_flattening() {
-    for flatten in [false, true] {
+    for flatten in [json!(false), json!(300)] {
         let doc = designcraft_idml::import_idml(&fixture()).unwrap();
         let id = doc.spreads[0].items.iter().find(|i| i.graphic().is_some()).unwrap().id.0;
         let mut session = Session::new();

@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use designcraft_compose::Cache;
 use designcraft_doc::{Document, Item, ItemId, Spread, SpreadRef};
-use designcraft_geom::{Affine, Rect};
+use designcraft_geom::{Affine, Rect, Shape as _};
 use designcraft_pdf::{drawn_children, item_exported};
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,8 @@ pub struct Scope {
     /// parent page objects on pages that all hide them.
     pub non_printing: bool,
     /// Objects that touch no page of their spread; one against the edge of a page touches it. An object
-    /// in [Registration] is reported wherever the export prints it, in the bleed and by its shadow too.
+    /// in [Registration] is reported wherever the export prints it, in the bleed and by its arrowheads,
+    /// shadows and glows too.
     pub pasteboard: bool,
 }
 
@@ -119,12 +120,40 @@ pub(super) fn with_stroke(it: &Item, parent: Affine) -> Rect {
     parent.transform_rect_bbox(it.bounds()).inflate(reach, reach)
 }
 
-/// Whether the object, its stroke and drop shadow included, reaches a page of `sp` or its bleed: the
-/// export draws no more.
-pub(super) fn reaches_output(d: &Document, sp: &Spread, it: &Item, parent: Affine) -> bool {
-    let shadow = &it.effects.drop_shadow;
-    let grow = if shadow.on { shadow.distance.abs() + shadow.size.abs() } else { 0.0 };
-    let bounds = with_stroke(it, parent).inflate(grow, grow);
+/// The bounds of what the export paints for the object without its effects: its path, its stroke and its
+/// arrowheads, or a group's objects.
+pub(super) fn body(it: &Item, parent: Affine) -> Rect {
+    extent(it, parent, false)
+}
+
+/// [`body`] with the shadows and glows of the object, of its fill, stroke, text and graphic, and of what is in
+/// a group, as far as the renderer draws them.
+pub(super) fn painted(it: &Item, parent: Affine) -> Rect {
+    extent(it, parent, true)
+}
+
+fn extent(it: &Item, parent: Affine, effects: bool) -> Rect {
+    let xf = parent * it.xf;
+    let body = if drawn::paints_itself(it) {
+        arrowheads(it, xf).fold(with_stroke(it, parent), |a, b| a.union(b))
+    } else {
+        it.children().iter().map(|c| extent(c, xf, effects)).reduce(|a, b| a.union(b)).unwrap_or_default()
+    };
+    let grow = if effects { designcraft_render::effect_outset_through(it, xf) } else { 0.0 };
+    body.inflate(grow, grow)
+}
+
+/// The bounds of each arrowhead of the object's stroke. They are many times as wide as the stroke.
+fn arrowheads(it: &Item, xf: Affine) -> impl Iterator<Item = Rect> {
+    let drawn = (!it.stroke.is_none()).then(|| designcraft_doc::arrow::apply(&it.path.to_bezpath(), &it.stroke, it.path.is_closed())).flatten();
+    drawn.into_iter().flat_map(|(_, heads)| heads).map(move |head| {
+        let line = head.outline.unwrap_or(0.0) / 2.0 * scales(xf).1;
+        (xf * head.path).bounding_box().inflate(line, line)
+    })
+}
+
+/// Whether `bounds` reach a page of `sp` or its bleed: the export draws no more.
+pub(super) fn reaches_output(d: &Document, sp: &Spread, bounds: Rect) -> bool {
     let bleed = sp.bleed_rect(d.settings.bleed);
     sp.pages.iter().map(designcraft_doc::Page::bounds).chain(bleed).any(|area| overlap(bounds, area))
 }

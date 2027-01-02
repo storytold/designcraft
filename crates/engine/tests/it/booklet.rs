@@ -72,6 +72,18 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1.0
 }
 
+/// A booklet holds no form fields: its sheets show the check mark of a check box that is on.
+#[test]
+fn a_booklet_shows_the_state_of_check_boxes() {
+    for (value, marked) in [("", false), ("On", true)] {
+        let mut s = document(2, json!({"facingPages": false}));
+        let id = s.execute("frame.create", &json!({"rect": [50, 100, 150, 200]})).unwrap()["id"].clone();
+        s.execute("form.set", &json!({"ids": [id], "kind": "checkBox", "value": value})).unwrap();
+        let drawn = sheets(&mut s, json!({})).iter().any(|(_, runs)| !runs.is_empty());
+        assert_eq!(drawn, marked, "{value:?}");
+    }
+}
+
 #[test]
 fn the_plan_is_what_the_booklet_writes() {
     let mut s = document(8, json!({}));

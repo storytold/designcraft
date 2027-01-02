@@ -326,7 +326,7 @@ fn resolve(
         }
         (None, true) => match stored {
             Stored::Book => return Err(bad(id, "useDocumentSettings needs one document; a book has several")),
-            Stored::Document(s, doc) => match doc.settings.output.get(kind) {
+            Stored::Document(s, doc) => match self::stored(doc, kind) {
                 Some(settings) => stored_base(s, kind, id, &settings.0, given)?,
                 None => Map::new(),
             },
@@ -340,6 +340,16 @@ fn resolve(
         }
     }
     Ok(Value::Object(merged))
+}
+
+/// The settings of `kind` stored with `doc`, as commands and dialogs read them. A file can hold `flatten: true`, which no
+/// command takes: it stands for 300 ppi.
+pub(super) fn stored(doc: &Document, kind: OutputKind) -> Option<OutputParams> {
+    let mut settings = doc.settings.output.get(kind)?.clone();
+    if let Some(flatten @ Value::Bool(true)) = settings.0.get_mut("flatten") {
+        *flatten = serde_json::json!(300);
+    }
+    Some(settings)
 }
 
 /// The document's stored settings of `kind`, as the base `given`'s keys merge over. They are checked

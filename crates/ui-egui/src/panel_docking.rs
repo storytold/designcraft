@@ -14,7 +14,9 @@ use craft_behavior::dock::{
     Target, Workspace,
 };
 use craft_ui::contract::{Bind, BodyCx, PlainData, Tracked};
-use craft_ui::docking::{DockConfig, DockEvent, DockHeights, DockPanels, DockSizes, FloatSpace, FlyoutHeight, GroupAt, PanelSpec, PanelSpecs};
+use craft_ui::docking::{
+    DockConfig, DockEvent, DockHeights, DockPanels, DockSizes, FloatSpace, FlyoutHeight, GroupAt, PanelSpec, PanelSpecs, SourceKind,
+};
 use craft_ui::patterns::dock::DockArea;
 use egui::{Rect, pos2, vec2};
 use serde_json::{Value, json};
@@ -55,6 +57,15 @@ fn drawn_key() -> egui::Id {
 struct Drawn {
     space: Option<FloatSpace<String>>,
     viewports: Vec<egui::ViewportId>,
+    /// The layers of the floating windows inside the main window.
+    windows: Vec<egui::LayerId>,
+}
+
+/// The layer that the dock area `dock` draws its floating window `window` in. The framework reports no layer, so this is the
+/// id it makes for one.
+fn window_layer(dock: egui::Id, window: u64) -> egui::LayerId {
+    let shown = dock.with(("floating", window)).with("window");
+    egui::LayerId::new(egui::Order::Middle, craft_ui::runtime::memory::sub(shown, "area"))
 }
 
 /// The viewports of the floating windows in OS windows of their own in the last pass. Where egui embeds viewports
@@ -373,6 +384,24 @@ pub(crate) fn showing(app: &DesignApp, panel: &str) -> bool {
 /// Is `panel` in a dock column collapsed to icons?
 fn in_iconic_column(layout: &Layout<String>, panel: &str) -> bool {
     dock_columns(layout).iter().any(|c| c.iconic && c.groups.iter().any(|g| g.panels.iter().any(|p| p == panel)))
+}
+
+/// Whether the flyout of an iconic column is open.
+pub(crate) fn any_flyout_open(app: &DesignApp) -> bool {
+    app.ui.docking_flyout.as_deref().is_some_and(|panel| flyout_open(app, panel))
+}
+
+/// Whether `panel` is in a floating window.
+pub(crate) fn floats(app: &DesignApp, panel: &str) -> bool {
+    layout_of(app).floating.iter().any(|window| window.panels().any(|held| held == panel))
+}
+
+/// Whether the point `at` of the main window is in a floating panel's window drawn inside it: whether the top layer there is
+/// that of one. Flyouts, floating panels and the Contextual Task Bar stand in one order, any in front. The rect that the layout
+/// keeps of a window may lie elsewhere: the dock draws the window moved into its bounds.
+pub(crate) fn in_floating_window(ctx: &egui::Context, at: egui::Pos2) -> bool {
+    let Some(top) = ctx.layer_id_at(at) else { return false };
+    ctx.data(|data| data.get_temp::<Drawn>(drawn_key())).is_some_and(|drawn| drawn.windows.contains(&top))
 }
 
 /// Every dock column, from each dock's window edge inwards.
@@ -842,6 +871,12 @@ impl Transaction {
         app.ui.floating.clear();
         release_closed(app, &closed);
         if let Some(panel) = reveal {
+            if flyout.is_some() {
+                let frame = app.egui_ctx.as_ref().map_or(0, crate::canvas::main_frame);
+                app.panel_focus.command_opened_flyout(frame);
+            } else if floats(app, &panel) {
+                app.panel_focus.command_gave_keyboard();
+            }
             app.ui.hidden_panels = 0;
             app.ui.docking_opened = Some(panel.clone());
             app.ui.docking_raise = Some(panel);
@@ -1297,7 +1332,10 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // A floating window that holds the panel comes in front of the windows it overlaps: the dock's focus request raises
     // it, and moves key focus to its group.
     let focus = raised.clone().filter(|panel| workspace.layout().floating.iter().any(|window| window.contains(panel)));
-    let auto_collapse = app.ui.dock_auto_collapse;
+    // Auto-Collapse closes a flyout in the pass that finds the focus gone from it. The keyboard going back to the text
+    // that is edited is no such move, so that pass does without.
+    let auto_collapse = app.ui.dock_auto_collapse && !crate::canvas::comes_back(app, &ctx);
+    let text_edited = app.session.wants_text();
     // The dock lays out in the interface language's direction (the dock at the end edge: the left in right-to-left
     // languages), with its words in that language.
     let rtl = crate::i18n::is_rtl(&app.ui.language);
@@ -1310,8 +1348,8 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         },
         |ui| {
             let mut content = PanelContent { app: &mut *app };
-            let mut area =
-                DockArea::new(AREA, Bind::given(Arc::clone(&workspace)), &*specs, &mut content, dock_config()).flyout(Bind::bound(&mut flyout));
+            let config = dock_config().flyout_pointer_keeps_focus(text_edited);
+            let mut area = DockArea::new(AREA, Bind::given(Arc::clone(&workspace)), &*specs, &mut content, config).flyout(Bind::bound(&mut flyout));
             if auto_collapse {
                 area = area.auto_collapse();
             }
@@ -1328,12 +1366,21 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     if flyout != offered {
         app.ui.docking_flyout = flyout;
     }
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            drawn_key(),
-            Drawn { space: output.float_space.clone(), viewports: output.windows.iter().map(|(_, viewport)| *viewport).collect() },
-        )
-    });
+    let drawn = Drawn {
+        space: output.float_space.clone(),
+        viewports: output.windows.iter().map(|(_, viewport)| *viewport).collect(),
+        windows: output
+            .sources
+            .iter()
+            .filter(|source| source.viewport == egui::ViewportId::ROOT)
+            .filter_map(|source| {
+                let SourceKind::WindowGrip(panel) = &source.kind else { return None };
+                let window = workspace.layout().floating.iter().find(|window| window.contains(panel))?;
+                Some(window_layer(output.response.id, window.id))
+            })
+            .collect(),
+    };
+    ui.ctx().data_mut(|data| data.insert_temp(drawn_key(), drawn));
     for event in output.events {
         // The bound flyout above already took the changes the other events report.
         if event == DockEvent::ToggleAutoCollapse {
@@ -1472,11 +1519,11 @@ impl DockPanels<String> for PanelContent<'_> {
     /// panel and the Story Editor scroll their own parts.
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         use craft_ui::contract::{Props as _, ShowContainer as _};
+        let app = &mut *self.app;
         if crate::dock::scrolls_itself(panel) {
-            crate::dock::panel_body(self.app, ui, panel);
+            crate::dock::panel_body(app, ui, panel);
             return;
         }
-        let app = &mut *self.app;
         craft_ui::layout_components::Stack::new()
             .id_salt(("shared-panel-body", panel.as_str()))
             .fill_width()

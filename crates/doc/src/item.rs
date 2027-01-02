@@ -157,6 +157,11 @@ pub struct Item {
     /// Unassigned clears it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub graphic_type: bool,
+    /// Only in the copy of a document made for output: an object drawn over this one's content, in its inner space and
+    /// with its opacity, such as the check mark of a printed form field. It belongs to the drawing of this object, which
+    /// keeps its id, wrap and anchoring: no walk over the document's objects meets it, and no file holds it.
+    #[serde(skip)]
+    pub mark: Option<Arc<Item>>,
 }
 
 fn identity() -> Affine {
@@ -216,6 +221,7 @@ impl Item {
             knockout: false,
             flex: None,
             graphic_type: false,
+            mark: None,
         }
     }
 

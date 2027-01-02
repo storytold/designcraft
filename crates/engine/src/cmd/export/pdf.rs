@@ -217,6 +217,33 @@ pub(crate) fn content_warnings(d: &designcraft_doc::Document, cache: &designcraf
     Ok(out)
 }
 
+/// The values of form fields that a print of `pages` of `printed`, the copy of `doc` in which they are text, cuts off: in the
+/// words of [`content_warnings`], as no one sees it before the page is printed. Only fields that the print draws count, on the
+/// document's own pages: a parent page that prints has no page number to name. Other overset text shows on the canvas.
+pub(crate) fn cut_value_warnings(
+    doc: &designcraft_doc::Document,
+    printed: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    opts: &PdfOptions,
+    pages: Option<&[usize]>,
+) -> Vec<String> {
+    let is_value = |story: &designcraft_doc::Story| doc.story(story.id).is_none_or(|own| own.text != story.text);
+    if !printed.stories.values().any(|story| is_value(story)) {
+        return Vec::new();
+    }
+    let d = &*opts.scope.document(printed);
+    let mut pages = match pages {
+        Some(pages) if opts.spreads => with_their_spreads(d, pages),
+        Some(pages) => pages.to_vec(),
+        None => (0..d.page_count()).collect(),
+    };
+    pages.retain(|page| *page < doc.page_count());
+    let drawn = crate::cmd::preflight::drawn_text_frames(d, cache);
+    crate::cmd::preflight::overset_warnings_of(d, cache, Some(&pages), |story| {
+        is_value(story) && story.frames.last().is_some_and(|frame| drawn.contains(frame))
+    })
+}
+
 /// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
 /// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
 fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {
@@ -362,6 +389,8 @@ pub(crate) fn print_pdf(
     // Before the passes below draw any graphic into an image.
     let placeholders = opts.placeholder_graphics.then(|| d.with_placeholder_graphics());
     let d = placeholders.as_ref().unwrap_or(d);
+    let white = designcraft_pdf::with_white_paper(d, opts.standard);
+    let d = white.as_ref().unwrap_or(d);
     // PDF/X-1a: craft-prepress flattens the PDF in its inks, at the settings' resolution.
     let x1a = opts.standard == Standard::PdfX1a;
     let ppi = flatten_with.map(crate::flattener::renderer_ppi);
@@ -369,12 +398,15 @@ pub(crate) fn print_pdf(
     if x1a {
         opts.flatten_dpi = ppi.unwrap_or(X1A_FLATTEN_PPI) as f32;
     }
-    let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
-    // A spread whose parent items have transparency becomes a picture of each page, which holds nothing beside the page.
-    let whole = |ppi: f64| designcraft_pdf::sheet_spreads(d, &opts).into_iter().any(|si| crate::flattener::plan_spread(d, si, ppi).whole);
-    let slug_lost = !x1a && opts.slug != designcraft_pdf::Slug::Off && ppi.is_some_and(whole);
-    let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
-    let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
+    let flattened = match ppi.filter(|_| !x1a) {
+        Some(ppi) => {
+            let sheets = designcraft_pdf::page_sheets(d, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            Some(flatten(d, cache, ppi, &sheets)?)
+        }
+        None => None,
+    };
+    let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.covered);
+    let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.doc);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
     let shadows = if x1a || opts.ink_shadows { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
@@ -395,9 +427,6 @@ pub(crate) fn print_pdf(
         && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING)
     {
         r.warnings.push(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into());
-    }
-    if slug_lost {
-        r.warnings.push("What lies in the slug area is left out on spreads that the transparency flattener turned into pictures".into());
     }
     // Transparency Blend Space: the page group of pages with transparency. CMYK print output
     // gets its CMYK page groups from the writer.
@@ -435,12 +464,15 @@ pub(crate) fn print_pdf(
         r.of_settings.push(images.clone());
         r.warnings.push(images);
     }
-    if let Some((_, n, _)) = &flattened
-        && *n > 0
+    if let Some(super::flatten::Flattened { regions, lowered, .. }) = &flattened
+        && *regions > 0
     {
-        let flattened = format!("transparency flattened: {n} region(s) rasterised");
+        let flattened = format!("transparency flattened: {regions} region(s) rasterised");
         r.of_settings.push(flattened.clone());
         r.warnings.push(flattened);
+        if let Some(ppi) = lowered {
+            r.warnings.push(format!("a flattened spread is too large for the resolution asked for: it is rasterised at {ppi:.0} ppi"));
+        }
     }
     Ok(r)
 }

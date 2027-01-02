@@ -25,6 +25,7 @@ mod input;
 mod locked_rows;
 pub(crate) mod marks;
 mod page_decor;
+mod panel_focus;
 mod place_cursor;
 mod render;
 mod rulers;
@@ -48,11 +49,12 @@ pub(crate) use hidden::{out_of_sight, shows_hidden_spreads};
 use ime::ime_canvas_pass;
 pub(crate) use ime::{CanvasIme, ime_observe};
 pub(crate) use input::{TableSelection, announce_table_change_later, forwarded_keys, table_selection};
-pub use input::{begin_frame, context_menu_open, drop_frame};
+pub use input::{begin_frame, begin_window, context_menu_open, drop_frame};
 use input::{context_menu, draw_cursor_badge, handle_input, pointer_elsewhere};
 #[cfg(test)]
 use input::{press_count, release_clicks};
 use page_decor::{dashed, draw_flattener_preview, draw_guides, shown_area};
+pub(crate) use panel_focus::{PanelFocus, comes_back, hold_keys, main_frame, note_input, press_keeps};
 use render::render_texture;
 pub use render::{DisplayKey, color_at};
 #[cfg(test)]
@@ -253,6 +255,11 @@ fn key_target(viewport: egui::ViewportId) -> egui::Id {
 /// Where the canvas of a pane was drawn the pass before: its response id, to tell whether it holds egui focus.
 const CANVAS_LAST: &str = "canvas_last_response";
 
+/// Whether `id` is the canvas of one of the two panes, as last drawn.
+fn is_canvas(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|data| (0..2u8).any(|pane| data.get_temp::<egui::Id>(egui::Id::unique(CANVAS_LAST).with(pane)) == Some(id)))
+}
+
 /// The canvas is the window's default key target, as the page is in InDesign: with nothing else holding egui focus at the
 /// end of the pass, the canvas takes it. The craft UI runtime's key stage leaves Escape, Tab and the clipboard events in
 /// egui's input while egui focus is on an app widget (`FocusedRecord::foreign`), but strips them for the framework when
@@ -260,24 +267,21 @@ const CANVAS_LAST: &str = "canvas_last_response";
 /// dispatcher) cannot read. The end of the pass, not the canvas's own place in it: a framework focus move (Tab to the next
 /// stop) gives its focus when that stop registers, which can be after the canvas is drawn, and it must not lose it to the
 /// canvas. Not while a dialog, Quick Apply, the About window or an open framework popup or menu takes the keys; the
-/// focus a click gave stays where it is. Each viewport's pass takes its own canvas: the root window's at the end of its
-/// pass, New Window's at the end of its own.
-pub(crate) fn take_key_focus(app: &DesignApp, ctx: &egui::Context) {
+/// focus a click gave stays where it is, except while text is edited (`panel_focus`). Each viewport's pass takes its own
+/// canvas: the root window's at the end of its pass, New Window's at the end of its own.
+pub(crate) fn take_key_focus(app: &mut DesignApp, ctx: &egui::Context) {
     use craft_ui_widgets::runtime::overlay::{OpenFilter, any_open};
     // `egui::Id` has no `Default`, so `remove_temp` cannot take it: read it, then remove it.
     let key = key_target(ctx.viewport_id());
     let Some(canvas) = ctx.data(|data| data.get_temp::<egui::Id>(key)) else { return };
     ctx.data_mut(|data| data.remove::<egui::Id>(key));
-    if ctx.memory(|memory| memory.focused().is_some())
-        || app.ui.dialog.is_some()
-        || app.hidden_spreads.alert_open()
-        || app.ui.palette.is_some()
-        || app.ui.about
-        || any_open(ctx, OpenFilter::Keys)
-    {
-        return;
+    let gives_back = panel_focus::gives_back(app, ctx);
+    if gives_back || ctx.memory(|memory| memory.focused().is_none()) && !crate::panel_docking::modal_open(app) && !any_open(ctx, OpenFilter::Keys) {
+        ctx.memory_mut(|memory| memory.request_focus_with_filter(canvas, input::KEYS));
     }
-    ctx.memory_mut(|memory| memory.request_focus(canvas));
+    // A click in a panel takes the focus from the canvas only for a control that asks for it.
+    let surrender = if app.session.wants_text() { egui::SurrenderFocusOn::Never } else { egui::SurrenderFocusOn::default() };
+    ctx.memory_mut(|memory| memory.set_focus_surrender(canvas, surrender));
 }
 
 /// View ▸ Show Link Badges: each placed graphic's link status in its corner.

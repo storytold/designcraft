@@ -275,7 +275,7 @@ impl Frame {
 
     /// Which sides of `printed` (on this sheet) are cut off, in words.
     fn cut_sides(&self, printed: Rect) -> Option<String> {
-        let area = self.area;
+        let area = self.content_area();
         let sides = [
             ("left", printed.x0 < area.x0 - TOLERANCE),
             ("right", printed.x1 > area.x1 + TOLERANCE),
@@ -396,7 +396,7 @@ impl Planner<'_> {
         single(frame, index, page, Affine::translate(at) * Affine::scale(placed.scale), plan)
     }
 
-    /// `page` at its scale and position, cut at the area of the sheet that prints.
+    /// `page` at its scale and position, cut at the area pages stand in.
     fn placed(&self, frame: &Frame, index: usize, page: &PageBox, [x, y]: [f64; 2], plan: &mut SheetPlan) -> PaperSheet {
         let area = frame.content_area();
         let content = [page.size[0] * x, page.size[1] * y];
@@ -526,7 +526,7 @@ fn single(frame: &Frame, index: usize, page: &PageBox, matrix: Affine, plan: &mu
     if let Some(cut) = frame.cut_sides(printed) {
         plan.warn(cut);
     }
-    frame.finish(vec![Cell { page: index, matrix, clip: frame.area, tile: None, outline: None }], None)
+    frame.finish(vec![Cell { page: index, matrix, clip: frame.content_area(), tile: None, outline: None }], None)
 }
 
 /// Whether the page is wider than tall.

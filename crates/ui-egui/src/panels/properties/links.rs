@@ -507,18 +507,13 @@ fn info_lines(app: &mut DesignApp) -> Vec<String> {
     }
 }
 
-/// The Info panel's last line: how long the canvas took to render.
-fn render_line(app: &DesignApp) -> String {
-    format!("{} {:.1} ms", crate::i18n::tr(&app.ui.language, "Render"), app.perf.render_ms)
-}
-
 /// The Links and Info panels on the craft UI framework: the same rows and actions as the native bodies above,
 /// every control and label a framework component. The action buttons and issue rows were already the framework's
 /// (`link_button`).
 mod framework {
     use super::{
         DesignApp, StatusTone, THUMB, Tokens, Value, block, info_lines, json, link_actions, link_button, link_rows, paint_storage, proxy_thumb,
-        render_line, status_look, sub, use_info, vec2,
+        status_look, sub, use_info, vec2,
     };
     use craft_behavior::Proposal;
     use craft_theme::variant::Tone;
@@ -798,7 +793,6 @@ mod framework {
         for line in info_lines(app) {
             Text::new(line).show(ui);
         }
-        Text::new(render_line(app)).shade(Shade::Muted).show(ui);
     }
 }
 

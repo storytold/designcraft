@@ -315,7 +315,7 @@ fn the_layout_counts_the_sheets_of_the_job() {
 }
 
 /// What `file.print` refuses of any one parameter, and of any two together, the layout refuses for the same reason: it makes
-/// the same checks in the same order.
+/// the same checks in the same order. The Summary refuses it too, and for the same reason when only one is wrong.
 #[test]
 fn the_layout_refuses_what_the_job_refuses() {
     let wrong = [
@@ -354,6 +354,27 @@ fn the_layout_refuses_what_the_job_refuses() {
         json!({"flip": "sideways"}),
         json!({"plateResolution": 1}),
         json!({"separationsOutput": "film"}),
+        json!({"preflight": "strict"}),
+    ];
+    // Read where the ones above are, so in no order of their own.
+    let others = [
+        json!({"preset": "None of these"}),
+        json!({"useDocumentSettings": "yes"}),
+        json!({"media": "A4", "paper": {"size": "a5", "width": 5}}),
+        json!({"pageNumbering": "roman"}),
+        json!({"reverseOrder": "yes"}),
+        json!({"layers": "some"}),
+        json!({"nonPrinting": "yes"}),
+        json!({"guides": {"margins": true}}),
+        json!({"grayscale": "yes"}),
+        json!({"allSpotsToProcess": "yes"}),
+        json!({"negative": "yes"}),
+        json!({"simulateOverprint": "yes"}),
+        json!({"compression": {"color": "best"}}),
+        json!({"output": {"conversion": "some"}}),
+        json!({"standard": "x9"}),
+        json!({"slug": "much"}),
+        json!({"paper": {"size": "a4"}, "imageable": [1, 2]}),
     ];
     let mut s = session((300.0, 200.0), 3, false);
     let reason = |result: crate::Result<Value>| match result {
@@ -362,15 +383,17 @@ fn the_layout_refuses_what_the_job_refuses() {
         Err(e) => Some(e.to_string()),
     };
     let mut refused = 0;
-    for (at, one) in wrong.iter().enumerate() {
-        for other in &wrong[at..] {
-            let mut p = json!({"dryRun": true});
-            p.as_object_mut().unwrap().extend(one.as_object().unwrap().clone());
-            p.as_object_mut().unwrap().extend(other.as_object().unwrap().clone());
-            let job = reason(s.execute("file.print", &p));
-            assert_eq!(reason(s.execute("file.printLayout", &p)), job, "{p}");
-            refused += usize::from(job.is_some());
-        }
+    let pairs = wrong.iter().enumerate().flat_map(|(at, one)| wrong[at..].iter().map(move |other| (one, other)));
+    for (one, other) in pairs.chain(others.iter().map(|one| (one, one))) {
+        let mut p = json!({"dryRun": true});
+        p.as_object_mut().unwrap().extend(one.as_object().unwrap().clone());
+        p.as_object_mut().unwrap().extend(other.as_object().unwrap().clone());
+        let job = reason(s.execute("file.print", &p));
+        assert_eq!(reason(s.execute("file.printLayout", &p)), job, "{p}");
+        refused += usize::from(job.is_some());
+        let summary = reason(s.execute("file.printSummary", &p));
+        assert_eq!(summary.is_some(), job.is_some(), "the Summary of {p}: {summary:?}");
+        assert!(one != other || (job.is_some() && summary == job), "the Summary of {p}: {summary:?}, the job {job:?}");
     }
     assert!(refused > wrong.len() * wrong.len() / 3, "{refused}");
 }
@@ -551,6 +574,24 @@ fn the_layout_is_the_sheets_the_job_sends() {
     assert!(tiles > 50 && thumbnails > 10, "{tiles} {thumbnails}");
 }
 
+/// What lies on the strip that a custom paper keeps blank is listed as cut off, as it doesn't print.
+#[test]
+fn the_offset_strip_is_listed_as_cut_off() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 612, "height": 400, "pages": 1, "facingPages": false})).unwrap();
+    let paper = json!({"size": "custom", "width": 300, "offset": 40});
+    let p = json!({"paper": paper, "scaling": "exact", "position": "center"});
+    let (pdfs, layout) = (sent(&mut s, &p), s.execute("file.printLayout", &p).unwrap());
+    let (_, drawn) = &placements(&pdfs[0])[0];
+    let (whole, shown) = (drawn[0].0, drawn[0].1);
+    assert!(whole.x0 < 0.0 && shown.x0 > 39.9, "{drawn:?}");
+    let overflow = rects(&layout["sheets"][0]["overflow"]);
+    for x in [-5.0, 20.0, 39.0, 41.0, 200.0, 301.0] {
+        let at = Point::new(x, whole.center().y);
+        assert_eq!(overflow.iter().any(|r| r.contains(at)), !shown.contains(at), "at {x}: {layout}");
+    }
+}
+
 /// The marks a layout lists stand around the page inside the room it gives them, at the scale the page prints at; a sheet
 /// without marks and thumbnails list none.
 #[test]
@@ -588,4 +629,34 @@ fn the_marks_are_listed_where_they_print() {
     assert!((widths[0].0 - widths[1].0 * 2.0).abs() < 0.001 && (widths[0].1 - widths[1].1 * 2.0).abs() < 0.001, "{widths:?}");
     assert!(shapes(json!({}))["markShapes"].is_null());
     assert!(shapes(json!({"marks": true, "scaling": null, "thumbnails": {"perSheet": 2}}))["markShapes"].is_null());
+}
+
+/// The preview draws a [Paper] with a color of its own as the print has it: white on the page, in objects and in gradients of a
+/// print document, and of any written to a PDF/X standard. A web document keeps the color in its objects.
+#[test]
+fn the_preview_draws_paper_as_the_print_does() {
+    let preview = |intent: &str, cream: bool, params: &Value| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 90, "height": 40, "pages": 1, "facingPages": false, "intent": intent})).unwrap();
+        let stops = json!([{"swatch": "[Black]", "location": 0}, {"swatch": "[Paper]", "location": 100}]);
+        s.execute("swatch.create", &json!({"name": "Fade", "gradient": {"stops": stops}})).unwrap();
+        for (x, swatch) in [(5, "[Paper]"), (50, "Fade")] {
+            let id = s.execute("frame.create", &json!({"rect": [x, 5, x + 35, 35]})).unwrap()["id"].clone();
+            s.execute("object.fill", &json!({"ids": [id], "swatch": swatch})).unwrap();
+        }
+        if cream {
+            s.execute("swatch.options", &json!({"name": "[Paper]", "color": "#ffd999"})).unwrap();
+        }
+        let doc = super::layout::drawn_document(&s.doc().unwrap().doc, params).unwrap();
+        let options = designcraft_render::RenderOptions { printing_only: true, proxies: true, ..Default::default() };
+        designcraft_render::Renderer::new().render_page(&doc, &designcraft_compose::Cache::new(), 0, 1.0, false, &options).unwrap().pixels
+    };
+    for (intent, params, white) in [
+        ("print", json!({}), true),
+        ("print", json!({"colorMode": "rgb"}), true),
+        ("web", json!({"standard": "x4"}), true),
+        ("web", json!({}), false),
+    ] {
+        assert_eq!(preview(intent, true, &params) == preview(intent, false, &params), white, "{intent}, {params}");
+    }
 }

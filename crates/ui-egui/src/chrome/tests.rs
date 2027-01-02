@@ -177,6 +177,34 @@ fn status_bar_rect<S>(h: &egui_kittest::Harness<'static, S>) -> egui::Rect {
         .expect("the status bar is shown at the bottom of the window")
 }
 
+/// The status bar calls a profile the working one only when it is that profile, not the document's own of the same name.
+#[test]
+fn status_bar_tells_the_working_profile_from_the_documents_of_that_name() {
+    let painted = |h: &egui_kittest::Harness<'static, test_window::Window>, text: &str| {
+        fn has(shape: &egui::Shape, text: &str) -> bool {
+            match shape {
+                egui::Shape::Text(shape) => shape.galley.text() == text,
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has(shape, text)),
+                _ => false,
+            }
+        }
+        h.output().shapes.iter().any(|clipped| has(&clipped.shape, text))
+    };
+    let mut app = app();
+    app.run("file.new", serde_json::json!({})).unwrap();
+    let house = |on: bool| serde_json::json!({"kind": "preflight", "name": "House", "settings": {"text": {"overset": {"on": on}}}, "replace": true});
+    app.run("preset.save", house(false)).unwrap();
+    app.run("preflight.options", serde_json::json!({"workingProfile": "House"})).unwrap();
+    app.run("preflight.embed", serde_json::json!({"name": "House"})).unwrap();
+    app.run("preset.save", house(true)).unwrap();
+    let mut h = test_window::open(app, vec2(1200.0, 700.0));
+    for (chosen, working) in [(serde_json::json!(null), true), (serde_json::json!("House"), false)] {
+        h.state_mut().app.run("preflight.setProfile", serde_json::json!({"name": chosen})).unwrap();
+        h.run_steps(3);
+        assert_eq!((painted(&h, "House (working) ▾"), painted(&h, "House ▾")), (working, !working), "{chosen}");
+    }
+}
+
 /// The status bar's preflight count is a menu; its Preflight Panel entry shows the panel.
 #[test]
 fn status_bar_error_count_opens_the_preflight_panel() {

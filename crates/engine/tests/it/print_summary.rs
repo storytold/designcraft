@@ -116,13 +116,13 @@ fn the_summary_checks_what_the_pdf_checks() {
         ("flatten", json!("nope"), None),
         ("flatten", json!(5), None),
         ("flatten", json!([]), None),
+        ("flatten", json!(true), None),
         ("flatten", json!({"lineArtPpi": "x"}), None),
         ("view", json!("nope"), None),
         ("pageLayout", json!("nope"), None),
         ("flatten", json!(false), Some("None")),
         ("flatten", json!("HIGH"), Some("High Resolution")),
         ("flatten", json!(150), Some("150 ppi")),
-        ("flatten", json!(true), Some("300 ppi")),
     ] {
         let mut p = json!({});
         p[key] = value;
@@ -291,4 +291,137 @@ fn flattener_settings_without_effect_are_said() {
             assert_eq!(warnings.contains("`gradientPpi`"), said, "{command} {params}: {warnings}");
         }
     }
+}
+
+/// Runs `command` with `p`, a print as a dry run.
+fn run(s: &mut Session, command: &str, p: &Value) -> Result<Value, String> {
+    let mut p = p.clone();
+    if command == "file.print" && p.get("dryRun").is_none_or(Value::is_null) {
+        p["dryRun"] = json!(true);
+    }
+    s.execute(command, &p).map_err(|e| e.to_string())
+}
+
+const PRINTS: [&str; 3] = ["file.print", "file.printLayout", "file.printSummary"];
+
+/// The job, its layout and its Summary refuse a parameter of the wrong type by its name, and take null for one left out.
+#[test]
+fn a_parameter_of_the_wrong_type_is_refused_by_name() {
+    let values = [("bool", json!(true)), ("number", json!(1)), ("text", json!("yes")), ("list", json!(["x"])), ("object", json!({"x": 1}))];
+    let takes: [(&[&str], &[&str]); 9] = [
+        (
+            &["bool"],
+            &[
+                "allSpotsToProcess",
+                "asBitmap",
+                "bookmarksPanel",
+                "collate",
+                "compressImages",
+                "dryRun",
+                "fullScreen",
+                "grayscale",
+                "negative",
+                "nonPrinting",
+                "printBlankPages",
+                "reverseOrder",
+                "separateJobs",
+                "separateSizes",
+                "simulateOverprint",
+                "spreads",
+                "tagged",
+                "textAsBlack",
+                "useDocumentSettings",
+            ],
+        ),
+        (
+            &["text"],
+            &[
+                "author",
+                "colorMode",
+                "duplex",
+                "flip",
+                "fonts",
+                "layers",
+                "media",
+                "orientation",
+                "pageLayout",
+                "pageNumbering",
+                "position",
+                "preflight",
+                "preset",
+                "printer",
+                "scaling",
+                "sendData",
+                "separationsOutput",
+                "sequence",
+                "standard",
+                "title",
+                "view",
+            ],
+        ),
+        (&["number"], &["advanceSeconds", "bitmapResolution", "copies", "created", "outputResolution", "pagesPerJob", "plateResolution"]),
+        (&["list"], &["imageable", "inks", "layouts", "paperSize", "tileZeroPoint"]),
+        (&["object"], &["colorManagement", "compression", "driverOptions", "output", "paper", "scale", "thumbnails", "tile"]),
+        (&["bool", "object"], &["guides", "marks"]),
+        (&["bool", "list"], &["parentPages"]),
+        (&["bool", "number", "list"], &["bleed", "slug"]),
+        (&["bool", "number", "text", "object"], &["flatten"]),
+    ];
+    let mut cases: Vec<(String, Value)> = vec![
+        ("pages".into(), json!({"pages": true})),
+        // Parameters that another one leaves without an effect.
+        ("paperSize".into(), json!({"paper": {"size": "a4"}, "paperSize": ["wide", "high"]})),
+        ("imageable".into(), json!({"paper": {"size": "a4"}, "imageable": ["none", 0, 0, 0]})),
+        ("marks.crop".into(), json!({"marks": {"crop": "yes"}})),
+        ("guides.rulers".into(), json!({"guides": {"rulers": 1}})),
+        ("colorManagement.preserveRgb".into(), json!({"colorManagement": {"preserveRgb": "yes"}})),
+        ("compression.color.ppi".into(), json!({"compression": {"color": {"ppi": "fine"}}})),
+        ("output.conversion".into(), json!({"output": {"conversion": 5}})),
+        ("flatten".into(), json!({"flatten": {"lineArtPpi": "fine"}})),
+    ];
+    let mut nulls = json!({"pages": null});
+    for (types, keys) in takes {
+        for key in keys {
+            nulls[key] = Value::Null;
+            for (_, value) in values.iter().filter(|(ty, _)| !types.contains(ty)) {
+                let mut p = json!({});
+                p[key] = value.clone();
+                if *key == "dryRun" {
+                    // A job that no printer gets, whatever is made of `dryRun`.
+                    p["pages"] = json!("99");
+                }
+                cases.push(((*key).to_owned(), p));
+            }
+        }
+    }
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let mut wrong = Vec::new();
+    for command in PRINTS {
+        for (key, p) in &cases {
+            let answer = run(&mut s, command, p);
+            if !answer.as_ref().is_err_and(|why| why.contains(&format!("`{key}`"))) {
+                wrong.push(format!("{command} {p}: {}", answer.map_or_else(|why| why, |_| "taken".to_owned())));
+            }
+        }
+        let (bare, with_nulls) = (run(&mut s, command, &json!({})).unwrap(), run(&mut s, command, &nulls));
+        assert_eq!(with_nulls.map(|answer| answer["warnings"].clone()), Ok(bare["warnings"].clone()), "{command}");
+    }
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), cases.len() * PRINTS.len(), wrong.join("\n"));
+}
+
+/// Settings of the wrong type that a document has stored count as left out, so the document prints; the job's own are refused.
+#[test]
+fn stored_settings_of_the_wrong_type_still_print() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3})).unwrap();
+    let settings = json!({"spreads": "yes", "compressImages": 1, "tagged": "yes", "standard": 5, "copies": 2});
+    s.execute("document.outputSettings", &json!({"kind": "print", "settings": settings})).unwrap();
+    for command in PRINTS {
+        run(&mut s, command, &json!({"useDocumentSettings": true})).unwrap();
+        let why = run(&mut s, command, &json!({"useDocumentSettings": true, "spreads": "yes"})).unwrap_err();
+        assert!(why.contains("`spreads`"), "{command}: {why}");
+    }
+    let job = run(&mut s, "file.print", &json!({"useDocumentSettings": true})).unwrap();
+    assert_eq!((&job["pages"], &job["copies"]), (&json!(3), &json!(2)));
 }

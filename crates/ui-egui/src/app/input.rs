@@ -210,6 +210,12 @@ impl DesignApp {
                 *event = egui::Event::PointerGone;
             }
         }
+        self.add_synthetic_input(ctx, raw);
+        crate::canvas::note_input(self, ctx, raw);
+    }
+
+    /// Adds the next batch of synthetic events to `raw`, once the one before it is applied.
+    fn add_synthetic_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.discard_stale_injected_batch(raw);
         // A batch acknowledged by the previous pass keeps its private provenance through that
         // pass's end hook (the clipboard guard), and is cleared at the next host iteration.
@@ -221,6 +227,10 @@ impl DesignApp {
         // While the previous batch is still unapplied (it lives in eframe's pending raw input),
         // inject nothing more: one pointer step per UI pass, not per hidden logic tick.
         if self.synthetic_injected {
+            return;
+        }
+        // Synthetic keys wait as the user's do, in their own queue.
+        if crate::canvas::hold_keys(self, ctx, raw, self.synthetic_queued()) {
             return;
         }
         let private = !self.control_synthetic.is_empty();
@@ -257,34 +267,44 @@ impl DesignApp {
     }
 
     /// Poll from the first real UI pass, under the host's normal UI/watchdog guard. Resolve menu
-    /// choices before refreshing their IDs, then execute them once synthetic input has settled.
+    /// choices before refreshing their IDs, then execute them once the synthetic input before them and the user's keys that wait
+    /// have settled. With nothing waiting they run at once, before the keys that came in the same frame.
     /// Event arrival already blocks logic deliveries, so a deferred action keeps its ordering
     /// without executing native dialogs or menu commands from a hidden logic-only tick.
     pub fn poll_native_actions(&mut self, ctx: &egui::Context, mut next: impl FnMut() -> Option<(String, Value)>) {
         // Clear before draining: a notification arriving during the drain stays set for the
         // next pass, even when its channel send races the final empty receive.
         self.native_events_pending.swap(false, std::sync::atomic::Ordering::AcqRel);
-        while let Some((id, params)) = next() {
-            self.native_actions.push_back((id, params));
+        while let Some(command) = next() {
+            self.panel_focus.command_came(command, self.synthetic_queued());
         }
         self.apply_native_actions(ctx);
     }
 
+    fn synthetic_queued(&self) -> bool {
+        !self.control_synthetic.is_empty() || !self.synthetic.is_empty()
+    }
+
     /// True while an injected batch, control synthetic event or ordinary synthetic event remains queued.
     pub(super) fn synthetic_input_pending(&self) -> bool {
-        self.synthetic_injected || !self.control_synthetic.is_empty() || !self.synthetic.is_empty()
+        self.synthetic_injected || self.synthetic_queued()
     }
 
     /// True when synthetic input, a queued native action or a pending native-event notification remains.
     pub(super) fn host_order_pending(&self) -> bool {
-        self.synthetic_input_pending() || !self.native_actions.is_empty() || self.native_events_pending.load(std::sync::atomic::Ordering::Acquire)
+        self.synthetic_input_pending() || self.panel_focus.commands_wait() || self.native_events_pending.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Execute queued native actions only after synthetic input settles, and request another repaint while host work remains.
+    /// Execute each queued native action after the synthetic input and the waiting keys that came before it, and request another
+    /// repaint while host work remains.
     fn apply_native_actions(&mut self, ctx: &egui::Context) {
-        while !self.synthetic_input_pending() {
-            let Some((id, params)) = self.native_actions.pop_front() else { break };
+        while !self.synthetic_injected
+            && let Some((id, params)) = self.panel_focus.next_command()
+        {
             menus::activate_native(self, ctx, &id, &params);
+            if self.synthetic_queued() {
+                self.panel_focus.command_made_events();
+            }
         }
         if self.host_order_pending() {
             ctx.request_repaint();

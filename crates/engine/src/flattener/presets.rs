@@ -37,7 +37,6 @@ pub fn resolve(_s: &Session, cmd: &str, value: Option<&Value>) -> Result<Option<
     let from_ppi = |ppi: f64| Some((format!("{ppi} ppi"), FlattenerSettings::from_ppi(ppi)));
     Ok(match value {
         None | Some(Value::Null | Value::Bool(false)) => None,
-        Some(Value::Bool(true)) => from_ppi(300.0),
         Some(Value::String(name)) => {
             let (label, s) = builtin(name).ok_or_else(|| {
                 let known = BUILTINS.map(|(id, _, _)| format!("`{id}`")).join(", ");

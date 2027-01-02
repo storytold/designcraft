@@ -473,6 +473,7 @@ impl Exporter<'_> {
         if clip.is_some() {
             s.pop();
         }
+        self.draw_mark(s, it, Some(xf), false);
         if !it.stroke.is_none()
             && let Some(p) = &path
         {
@@ -498,6 +499,7 @@ impl Exporter<'_> {
             }
         }
         self.tag_through = through;
+        self.draw_mark(s, it, Some(xf), through);
         for _ in 0..pushes {
             s.pop();
         }
@@ -530,20 +532,47 @@ impl Exporter<'_> {
         }
         // A text frame's anchored objects are drawn under its text when they can be.
         let drawn = self.draw_leaf_content(s, it, xf, bp, path, page);
+        let mut objects_later = it.is_text_frame() && !drawn;
+        // A mark lies over them and belongs to the object, whose opacity applies to all of it at once.
+        if objects_later && it.mark.is_some() && xf.determinant().abs() > 1e-12 {
+            s.push_transform(&tf(xf.inverse()));
+            self.later_objects(s, it, xf, page);
+            s.pop();
+            objects_later = false;
+        }
+        self.draw_mark(s, it, None, frame_art);
         self.draw_leaf_stroke(s, it, bp, path, frame_art);
         s.pop();
         for _ in 0..pushes {
             s.pop();
         }
-        if let Content::Text(tfr) = &it.content
-            && !drawn
-        {
-            let cs = self.composed(tfr.story, page);
-            if let Some(ft) = cs.frame(it.id) {
-                let n = Self::push_level(s, &it.levels.text);
-                self.frame_objects(s, ft, tfr.story, xf * self.doc.text_local(it), page);
-                Self::pop_n(s, n);
-            }
+        if objects_later {
+            self.later_objects(s, it, xf, page);
+        }
+    }
+
+    /// The objects anchored in the text frame `it` that weren't drawn with its text, on a surface in the page's space.
+    fn later_objects(&mut self, s: &mut Surface, it: &Item, xf: Affine, page: Option<usize>) {
+        let Some(tfr) = it.text_frame() else { return };
+        let cs = self.composed(tfr.story, page);
+        if let Some(ft) = cs.frame(it.id) {
+            let n = Self::push_level(s, &it.levels.text);
+            self.frame_objects(s, ft, tfr.story, xf * self.doc.text_local(it), page);
+            Self::pop_n(s, n);
+        }
+    }
+
+    /// The object drawn over `it` in a copy made for output ([`Item::mark`]): a stroked path. `xf`: from `it`'s space
+    /// to the page, `None` when the surface is in that space. `artifact`: what is around the mark is tagged part by part.
+    fn draw_mark(&mut self, s: &mut Surface, it: &Item, xf: Option<Affine>, artifact: bool) {
+        let Some(mark) = &it.mark else { return };
+        if let Some(xf) = xf {
+            s.push_transform(&tf(xf));
+        }
+        let bp = mark.path.to_bezpath();
+        self.draw_leaf_stroke(s, mark, &bp, to_path(&bp).as_ref(), artifact);
+        if xf.is_some() {
+            s.pop();
         }
     }
 
@@ -563,6 +592,7 @@ impl Exporter<'_> {
             s.pop();
         }
         self.crossed_frame(s, xf, bp, g.clip_region());
+        self.draw_mark(s, it, Some(xf), false);
         if frame_art {
             s.end_tagged();
         }

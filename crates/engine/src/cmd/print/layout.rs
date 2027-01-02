@@ -16,6 +16,7 @@ use super::paper::{Ask, Laid, SHEETS_AS_PAGES, SheetKeys, Sheets};
 use super::selection::{self, JobList};
 use super::separation::Film;
 use super::{PageOrder, build_job, groups, run, scope};
+use crate::cmd::preflight::Gate;
 use crate::cmd::{bad, export, str_param};
 use crate::{EngineError, Result, Session};
 
@@ -94,11 +95,16 @@ impl PrintPaper {
     }
 }
 
-/// The document whose pages a print with the parameters `p` draws, for a preview of them: `doc`, or a copy with the parent
-/// pages laid after its own ([`Document::laid_parent_pages`]) or with the layers and non-printing objects that print shown.
-/// Guides that print are not in it.
+/// The document whose pages a print with the parameters `p` draws, for a preview of them: `doc`, or a copy with its form
+/// fields as artwork ([`designcraft_pdf::with_printed_fields`]), with the parent pages laid after its own
+/// ([`Document::laid_parent_pages`]), with [Paper] in the white that the job's PDF has for it
+/// ([`designcraft_pdf::with_white_paper`]) or with the layers and non-printing objects that print shown. Guides that print are
+/// not in it.
 pub fn drawn_document(doc: &Arc<Document>, p: &Value) -> Result<Arc<Document>> {
     let printed = selection::printed_document(doc, p)?;
+    let applied = ColorPlan::parse("file.print", p)?.apply(p);
+    let standard = export::options_for("file.print", &applied, printed.page_count())?.standard;
+    let printed = designcraft_pdf::with_white_paper(&printed, standard).map_or(printed, Arc::new);
     let scoped = match scope::scope("file.print", p)?.document(&printed) {
         Cow::Borrowed(_) => None,
         Cow::Owned(scoped) => Some(Arc::new(scoped)),
@@ -117,6 +123,7 @@ pub(super) fn print_layout(s: &mut Session, given: &Value) -> Result<Value> {
 
 fn layout(s: &Session, given: &Value) -> Result<Value> {
     let p = &selection::params(s, given)?;
+    Gate::read("file.print", p)?;
     let colors = ColorPlan::parse("file.print", p)?;
     let p = &colors.apply(p);
     let keys = SheetKeys::parse("file.print", p)?;
@@ -148,9 +155,8 @@ fn layout(s: &Session, given: &Value) -> Result<Value> {
     let mut out = match sheets {
         Some(sheets) => {
             let mut laid = Vec::new();
-            for (_, pages) in
-                jobs.list.into_iter().flat_map(|(title, pages)| groups::split(doc, title, pages, per_job, opts.spreads, groups::two_sided(&job)))
-            {
+            let sharing = groups::Sharing { keys: &keys, sheets: Some(&sheets), opts: &opts, film };
+            for (_, pages) in jobs.list.into_iter().flat_map(|(title, pages)| sharing.split(doc, title, pages, per_job)) {
                 laid.push(sheets.lay_out(doc, &PdfOptions { pages, ..opts.clone() }, film, None)?);
             }
             planned(doc, p, &opts, &sheets, &laid)?
@@ -268,7 +274,7 @@ fn planned_entry(of: (&Document, &PdfOptions), job: &Laid, at: usize, sheet: &Pa
     let to_sheet = cell.matrix * page_box.turned_over() * Affine::translate(-page.media.origin().to_vec2());
     // A tile is meant to show a part of the page.
     let whole = Rect::new(0.0, 0.0, sheet.size[0], sheet.size[1]);
-    let (mut entry, _) = sheet_entry(of, page, to_sheet, sheet.grid.is_none().then_some((whole, sheet.area)));
+    let (mut entry, _) = sheet_entry(of, page, to_sheet, sheet.grid.is_none().then_some((whole, cell.clip)));
     let [a, b, c, d, ..] = cell.matrix.as_coeffs();
     entry["scale"] = json!(a.hypot(b));
     entry["scaleHeight"] = json!(c.hypot(d));
@@ -455,7 +461,7 @@ fn output_mode(colors: &ColorPlan) -> &'static str {
 /// `None` when nothing says. Without `paperSize` this asks the printer, and may wait for it.
 pub(super) fn paper(id: &str, p: &Value) -> Result<Option<PrintPaper>> {
     let positive = |size: &[f64; 2]| size.iter().all(|n| *n > 0.0);
-    let size = numbers(id, p, "paperSize", positive, "`paperSize` must be [width, height] in points")?;
+    let size = numbers(id, p, "paperSize", positive, PAPER_SIZE)?;
     let margins = given_margins(id, p)?;
     let paper = match size {
         Some([width, height]) => Some(PrintPaper { width, height, label: None, margins }),
@@ -473,7 +479,17 @@ pub(super) fn paper(id: &str, p: &Value) -> Result<Option<PrintPaper>> {
 /// `imageable`, the unprintable edges the caller knows of.
 pub(super) fn given_margins(id: &str, p: &Value) -> Result<Option<Margins>> {
     let edges = |edges: &Margins| edges.iter().all(|n| *n >= 0.0);
-    numbers(id, p, "imageable", edges, "`imageable` must be the unprintable margins [left, top, right, bottom] in points")
+    numbers(id, p, "imageable", edges, IMAGEABLE)
+}
+
+const PAPER_SIZE: &str = "`paperSize` must be [width, height] in points";
+const IMAGEABLE: &str = "`imageable` must be the unprintable margins [left, top, right, bottom] in points";
+
+/// Refuses a `paperSize` or `imageable` that isn't such a list, also where the job's own paper leaves them without an effect.
+pub(super) fn check_paper_types(id: &str, p: &Value) -> Result<()> {
+    numbers::<2>(id, p, "paperSize", |_| true, PAPER_SIZE)?;
+    numbers::<4>(id, p, "imageable", |_| true, IMAGEABLE)?;
+    Ok(())
 }
 
 /// `N` finite numbers in the parameter `key` that are `valid`, `None` without the key; anything else is refused with
