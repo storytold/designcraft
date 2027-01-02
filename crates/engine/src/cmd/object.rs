@@ -4186,6 +4186,19 @@ fn each_edited_object(d: &mut Document, parents: bool, mut f: impl FnMut(&mut It
     }
 }
 
+/// Takes `frame` out of the story `sid` it shows. The story keeps its text, which flows into the
+/// frames left in the thread; it goes with its last frame. The caller gives `frame` its new content.
+pub(crate) fn leave_story(d: &mut Document, sid: StoryId, frame: ItemId) {
+    let last = d.story(sid).is_none_or(|st| st.frames.len() == 1);
+    if let Some(st) = d.story_mut(sid) {
+        st.frames.retain(|f| *f != frame);
+    }
+    if last {
+        d.stories.remove(&sid);
+        d.story_element_to_item(sid, frame);
+    }
+}
+
 fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p)?;
     let t = str_param(p, "type").unwrap_or("unassigned").to_string();
@@ -4204,14 +4217,7 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 ("graphic" | "unassigned", Some(Content::Text(tf))) => {
-                    let empty = d.story(tf.story).map(|s| s.frames.len() == 1).unwrap_or(true);
-                    if let Some(st) = d.story_mut(tf.story) {
-                        st.frames.retain(|f| f != id);
-                    }
-                    if empty {
-                        d.stories.remove(&tf.story);
-                        d.story_element_to_item(tf.story, *id);
-                    }
+                    leave_story(d, tf.story, *id);
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
                         it.levels.text = Default::default();
