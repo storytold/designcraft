@@ -375,11 +375,7 @@ impl Document {
             st.rev = st.rev.wrapping_add(1);
         }
         self.remap_thread_story_refs(ts, fs, offset);
-        for f in &after {
-            if let Some(t) = self.item_mut(*f).and_then(Item::text_frame_mut) {
-                t.story = fs;
-            }
-        }
+        self.point_frames_at(&after, fs);
         if !before.is_empty() {
             let nid = StoryId(self.alloc());
             let mut ns = Story::new(nid);
@@ -388,14 +384,23 @@ impl Document {
             ns.direction = direction;
             ns.optical_margin = optical_margin;
             ns.frame_grid = frame_grid;
-            for f in &before {
-                if let Some(t) = self.item_mut(*f).and_then(Item::text_frame_mut) {
-                    t.story = nid;
-                }
-            }
+            self.point_frames_at(&before, nid);
             self.stories.insert(nid, Arc::new(ns));
         }
         Ok(())
+    }
+
+    /// Make `frames` show `story`. A frame of a thread can also be anchored in text, not only lie on a spread.
+    fn point_frames_at(&mut self, frames: &[ItemId], story: StoryId) {
+        let frames: std::collections::HashSet<ItemId> = frames.iter().copied().collect();
+        self.update_placed_items(
+            |it| frames.contains(&it.id),
+            |it| {
+                if let Some(t) = it.text_frame_mut() {
+                    t.story = story;
+                }
+            },
+        );
     }
 
     /// [`Document::thread`], except that an empty `from` alone in its story, threaded in front of
@@ -585,17 +590,13 @@ impl Document {
         }
         let nid = StoryId(self.alloc());
         let mut ns = Story::new(nid);
-        ns.frames = tail.clone();
+        self.point_frames_at(&tail, nid);
+        ns.frames = tail;
         ns.vertical = vertical;
         ns.direction = direction;
         ns.optical_margin = optical_margin;
         ns.frame_grid = frame_grid;
         self.stories.insert(nid, Arc::new(ns));
-        for f in tail {
-            if let Some(t) = self.item_mut(f).and_then(Item::text_frame_mut) {
-                t.story = nid;
-            }
-        }
         Ok(())
     }
 
