@@ -324,7 +324,7 @@ impl Headless {
                 self.exec(&id, &params)
             }
             "engine.commands" => Ok(serde_json::to_value(self.session.commands()).unwrap_or_default()),
-            "document.inspect" => self.exec("document.inspect", &json!({})),
+            "document.inspect" => self.exec("document.inspect", p),
             "ui.tool.select" => self.exec("tool.select", &json!({"tool": s(p, "tool").unwrap_or("")})),
             "ui.tool.list" => Ok(serde_json::to_value(TOOL_GROUPS).unwrap_or_default()),
             "ui.pointer" => self.pointer(p),

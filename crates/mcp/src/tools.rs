@@ -159,8 +159,15 @@ pub fn tool_definitions() -> Vec<Value> {
             "Inspect document",
             "Summary of the active document: settings, pages (index, name, bounds, margins, columns), spreads with items (id, kind, \
              bounds, fill, stroke, story), stories (id, frames, length in UTF-8 bytes, overset, preview), layers, \
-             paragraph/character styles, swatches, selection, active tool.",
-            empty(),
+             paragraph/character styles, swatches, selection, active tool. Pass `page` (0-based) and/or `ids` to return only matching \
+             pages, items and their stories.",
+            obj(
+                json!({
+                    "page": int("0-based page index; returns only that page, its items and their stories"),
+                    "ids": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Item ids; returns only matching items and their stories"},
+                }),
+                &[],
+            ),
             true,
         ),
         tool(
@@ -632,7 +639,7 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<ToolResult, Str
             j(exec(b, cmd, params)?)
         }
         "batch" => batch(b, a),
-        "inspect_document" => j(b.call("document.inspect", json!({}))?),
+        "inspect_document" => j(b.call("document.inspect", pick(a, &["page", "ids"]))?),
         "get_story" => j(exec(b, "story.get", pick(a, &["story", "frame"]))?),
         "set_story_text" => {
             let text = a.get("text").and_then(Value::as_str).ok_or("missing string argument `text`")?.to_string();
