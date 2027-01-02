@@ -196,6 +196,18 @@ fn walk_mut(it: &mut Item, f: &mut dyn FnMut(&mut Item)) {
     }
 }
 
+impl Story {
+    /// Runs `f` on every object anchored in this text, its table cells and its notes, and on the members of groups.
+    pub fn for_each_anchored_item_mut(&mut self, f: &mut dyn FnMut(&mut Item)) {
+        items_mut(self, 0, f);
+    }
+
+    /// Does this text, its table cells or its notes hold anchored objects?
+    pub fn has_anchored_items(&self) -> bool {
+        has_items(self)
+    }
+}
+
 /// Does `st` (or a footnote or cell in it) hold anchored objects?
 pub(crate) fn has_items(st: &Story) -> bool {
     if !st.objects.is_empty() {
@@ -531,7 +543,8 @@ impl Document {
     /// Could the edit from `old` to this document have left anchored items for
     /// [`Document::fix_anchored_text_frames`] to repair? Only a story that was added, removed or
     /// changed can: one that holds anchored items whose ids or stories changed, or whose thread
-    /// changed (a frame deleted or copied). Typing, formatting and moving frames don't, so the
+    /// changed (a frame deleted or copied), or a new one whose frames are not on a spread (anchored, or
+    /// left out of the text that was to hold them). Typing, formatting and moving frames don't, so the
     /// repair, which walks every story, doesn't run for them. Story by story: unchanged stories
     /// share their allocation.
     pub fn anchored_items_changed_since(&self, old: &Document) -> bool {
@@ -542,16 +555,17 @@ impl Document {
             out
         };
         let self_has_anchored = self.has_anchored_items();
+        let on_pages = std::cell::OnceCell::new();
         self.stories.any_diff(&old.stories, |_, cur, prev| match (cur, prev) {
             (Some(st), Some(before)) => before.frames != st.frames || anchored(before) != anchored(st),
-            (Some(st), None) => has_items(st),
+            (Some(st), None) => has_items(st) || st.frames.iter().any(|f| !on_pages.get_or_init(|| self.page_items()).contains(f)),
             (None, Some(st)) => has_items(st) || self_has_anchored,
             (None, None) => false,
         })
     }
 
-    /// Ids of the items on spreads and parents, and of the items anchored in stories.
-    fn live_items(&self) -> HashSet<ItemId> {
+    /// Ids of the items on spreads and parents.
+    fn page_items(&self) -> HashSet<ItemId> {
         let mut live = HashSet::new();
         for sp in self.spreads.iter().chain(&self.parents) {
             for it in &sp.items {
@@ -560,6 +574,12 @@ impl Document {
                 });
             }
         }
+        live
+    }
+
+    /// Ids of the items on spreads and parents, and of the items anchored in stories.
+    fn live_items(&self) -> HashSet<ItemId> {
+        let mut live = self.page_items();
         for st in self.stories.values() {
             items(st, 0, &mut |i| {
                 live.insert(i.id);
@@ -580,14 +600,7 @@ impl Document {
         // ids must not poison the allocator (in particular, u64::MAX must not make alloc overflow).
         self.next_id = self.next_id.max(self.live_items().iter().map(|id| id.0).filter(|id| *id <= crate::MAX_NEXT_ID).max().unwrap_or(0));
         // Fresh ids for copies: items on spreads keep theirs, then the first in story order.
-        let mut seen = HashSet::new();
-        for sp in self.spreads.iter().chain(&self.parents) {
-            for it in &sp.items {
-                it.walk(&mut |i| {
-                    seen.insert(i.id);
-                });
-            }
-        }
+        let mut seen = self.page_items();
         let sids: Vec<StoryId> = self.stories.keys().copied().collect();
         for sid in &sids {
             let Some(st) = self.stories.get(sid) else { continue };
@@ -1072,6 +1085,14 @@ mod tests {
         let lid = plain.default_layer();
         plain.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 40.0), lid, "New", ParaFormat::default()).unwrap();
         assert!(!plain.anchored_items_changed_since(&before));
+        // A story whose frame did not come into the document with it.
+        let id = StoryId(plain.alloc());
+        let mut orphan = Story::new(id);
+        orphan.frames.push(ItemId(plain.alloc()));
+        plain.stories.insert(id, Arc::new(orphan));
+        assert!(plain.anchored_items_changed_since(&before), "a story without its frame");
+        assert!(plain.fix_anchored_text_frames() > 0);
+        plain.check().unwrap();
     }
 
     #[test]

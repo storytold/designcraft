@@ -21,6 +21,10 @@ impl CellRange {
     pub fn contains(&self, r: usize, c: usize) -> bool {
         r >= self.r0 && r <= self.r1 && c >= self.c0 && c <= self.c1
     }
+    /// Its cells as (row, column), row by row.
+    pub fn cells(self) -> impl Iterator<Item = (usize, usize)> {
+        (self.r0..=self.r1).flat_map(move |r| (self.c0..=self.c1).map(move |c| (r, c)))
+    }
 }
 
 impl Table {

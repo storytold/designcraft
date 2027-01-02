@@ -1,6 +1,7 @@
 //! Edit → Find/Change: plain text and GREP (regular expressions) with InDesign's metacharacters,
 //! a Find Format and a Change Format, scoped to the document, a story or the selection.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
@@ -1089,6 +1090,19 @@ fn fit_clip(d: &Document, sid: StoryId, cell: Option<CellAddr>, sl: &Story) -> R
     Ok((None, 0))
 }
 
+/// The end of a Change that put the formatted clipboard copy into `stories`: its anchored objects take the layers of the
+/// frames that show them. `before` is the document without the Change; `adopted` says that the copy came into `d`.
+fn settle_clip(d: &mut Document, cache: &designcraft_compose::Cache, before: &Document, adopted: bool, stories: BTreeSet<StoryId>) {
+    if adopted {
+        // Copies put twice into one story share the stories their text frames show, and a target that takes no tables
+        // leaves the stories of theirs without a frame.
+        d.fix_anchored_text_frames();
+    }
+    for sid in stories {
+        super::object::put_new_on_layers(d, cache, sid, &super::object::anchored_in(before, sid));
+    }
+}
+
 /// What a target's text lives in besides its story (a footnote or a table), or an anchored item
 /// in it, which may show a story of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1373,6 +1387,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
     let whole = context.domain != Domain::Selection;
     let unedited = s.doc()?.doc.clone();
+    let cache = Arc::clone(&s.cache);
     let (done, changed, removed) = s.edit(|d, sel| {
         let styles = d.styles.clone();
         let mut done = Outcome::default();
@@ -1380,7 +1395,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         let mut changed = None;
         // The formatted clipboard copy, adopted into this document before its first insert.
         let mut slice = slice.map(|(sl, source)| (sl, Some(source)));
-        let mut clipped = false;
+        // The stories the copy went into.
+        let mut clipped_stories = BTreeSet::new();
         // What the edits of this Change removed: each target is taken from the document as it
         // now is, and one in a removed story, note or table is gone.
         let mut removed = Removed::default();
@@ -1422,13 +1438,16 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             let captions = if format_only { Vec::new() } else { captions(story) };
             let matches = found_edits.len();
             let clips_here = found_edits.iter().any(|(_, e)| !e.clip_at.is_empty());
-            if clips_here
-                && let Some((sl, source)) = slice.as_mut()
-                && let Some(source) = source.take()
-            {
-                super::edit::adopt_text(d, sl, &source, super::edit::copied_tables(&cut_out))?;
-            }
             let in_note = cell.is_some_and(|c| c.footnote_id().is_some());
+            if clips_here && let Some((sl, source)) = slice.as_mut() {
+                if let Some(source) = source.take() {
+                    super::edit::adopt_text(d, sl, &source, super::edit::copied_tables(&cut_out), None)?;
+                } else if !in_note {
+                    // The story before this one shows the copied text frames now: these get stories of their own.
+                    let stories = d.anchored_stories(sl);
+                    d.adopt_anchored(sl, &|id| stories.get(&id).cloned());
+                }
+            }
             let (fitted, as_text) = match slice.as_ref().filter(|_| clips_here) {
                 Some((sl, _)) => fit_clip(d, sid, cell, sl)?,
                 None => (None, 0),
@@ -1479,7 +1498,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 let changed = start..start + len;
                 if !e.clip_at.is_empty() {
-                    clipped = true;
+                    clipped_stories.insert(sid);
                     left_out |= in_note && fitted.as_ref().zip(slice.as_ref()).is_some_and(|(f, (sl, _))| f.text.len() < sl.text.len());
                     done.tables_as_text = done.tables_as_text.saturating_add(as_text.saturating_mul(e.clip_at.len()));
                 }
@@ -1535,7 +1554,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 break;
             }
         }
-        done.left_out = clipped && left_out;
+        done.left_out = left_out && !clipped_stories.is_empty();
+        let adopted = slice.is_some_and(|(_, source)| source.is_none());
+        settle_clip(d, &cache, &unedited, adopted, clipped_stories);
         Ok((done, changed, removed))
     })?;
     if done.count == 0 {

@@ -126,7 +126,8 @@ pub(crate) fn track_source(doc: &designcraft_doc::Document, table: &designcraft_
 
 /// Copied tracks `table` pasted into `d`: their cells' content adopted as a text paste's is
 /// ([`adopt_text`]), so graphics, anchored objects, styles and swatches come over with fresh ids.
-/// Also returns `src`'s styles with their swatches named as here, which the cells come from.
+/// Also returns `src`'s styles with their swatches named as here, which the cells come from. The
+/// caller puts the objects on layers once the tracks are in.
 pub(crate) fn adopt_tracks(
     d: &mut designcraft_doc::Document,
     table: designcraft_doc::Table,
@@ -134,7 +135,7 @@ pub(crate) fn adopt_tracks(
 ) -> Result<(designcraft_doc::Table, Arc<designcraft_doc::Styles>)> {
     let id = table.id;
     let mut slice = track_slice(table);
-    let from = adopt_text(d, &mut slice, src, CopiedTables::Cells)?;
+    let from = adopt_text(d, &mut slice, src, CopiedTables::Cells, None)?;
     let table = slice.tables.remove(&id).map(Arc::unwrap_or_clone).unwrap_or_else(|| designcraft_doc::Table::new(id, 1, 1, 0, 0, 0.0));
     Ok((table, from))
 }
@@ -236,12 +237,15 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
 /// styles, swatches and text variables it names that `d` lacks. Its tables land on the styles
 /// here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here:
-/// what cells of `slice` that the caller settles come from.
+/// what cells of `slice` that the caller settles come from. Its anchored objects go on `layer`;
+/// with `None` the caller puts them on layers once they have landed
+/// ([`put_new_on_layers`](super::object::put_new_on_layers)).
 pub(crate) fn adopt_text(
     d: &mut designcraft_doc::Document,
     slice: &mut designcraft_doc::Story,
     src: &designcraft_doc::Document,
     top: CopiedTables,
+    layer: Option<designcraft_doc::LayerId>,
 ) -> Result<Arc<designcraft_doc::Styles>> {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
@@ -255,6 +259,9 @@ pub(crate) fn adopt_text(
     designcraft_doc::remap_story_assets(slice, &map);
     let landing = TableLanding::begin(d, src, &Copied { slice: Some(slice), ..Default::default() });
     d.adopt_anchored_from(slice, src);
+    if let Some(layer) = layer {
+        super::object::put_text_on_layer(d, slice, layer);
+    }
     let mut adopted = d.adopt_text_styles_and_swatches(src, slice)?;
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
     let stories: Vec<designcraft_doc::StoryId> = d.anchored_stories(slice).into_keys().collect();
@@ -309,7 +316,9 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 return Err(super::bad("edit.paste", "this cell holds a graphic; convert it to a text cell first"));
             }
             let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
+            let cache = Arc::clone(&s.cache);
             return s.edit(|d, sel| {
+                let before = super::object::anchored_in(d, t.story);
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let del = r.start.min(st.len())..r.end.min(st.len());
@@ -325,11 +334,6 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, &mut ids, from) {
                     return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
                 }
-                for item in &mut fresh {
-                    if d.layer(item.layer).is_none() {
-                        item.layer = d.default_layer();
-                    }
-                }
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
                 let mut adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh)?;
@@ -339,6 +343,8 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 let end = super::anchored::anchor_items(d, t.story, t.cell, r.start, fresh, &Default::default())?;
                 // Once anchored, the copies can take their retargeted button actions.
                 super::object::retarget_pasted_buttons(d, &items, &copies, &ids, &stories, &mut copy);
+                // They are part of the text now, so they take the layer of its frame.
+                super::object::put_new_on_layers(d, &cache, t.story, &before);
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
                 // A caret, as after a text paste: Delete must not clear a cell selected before.
                 sel.cells = None;
@@ -384,8 +390,10 @@ fn paste_slice(
 ) -> Result<Value> {
     let tables_as_text = slice_for_story(&s.doc()?.doc, t.story, &mut slice);
     check_paste_depth(&s.doc()?.doc, t.story, t.cell, &slice, "edit.paste")?;
+    let cache = Arc::clone(&s.cache);
     s.edit(|d, sel| {
-        adopt_text(d, &mut slice, source, tables)?;
+        let anchored = super::object::anchored_in(d, t.story);
+        adopt_text(d, &mut slice, source, tables, None)?;
         let (end, r, at, slice_len, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
@@ -436,6 +444,7 @@ fn paste_slice(
             }
         }
         fresh_pasted_tables(d, t.story, t.cell, &before)?;
+        super::object::put_new_on_layers(d, &cache, t.story, &anchored);
         sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
         // The paste went in at the caret, as typing does: the cells are no longer selected, so the
         // next Backspace edits text instead of clearing them.
@@ -731,7 +740,7 @@ fn paste_text_frame(
         };
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;
         if let Some((mut sl, source)) = slice {
-            adopt_text(d, &mut sl, &source, copied_tables(&cut_out))?;
+            adopt_text(d, &mut sl, &source, copied_tables(&cut_out), Some(lid))?;
             let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             st.insert_story(0, &sl);
             // A first paragraph that captions a pasted table follows that table to its new id. Into
@@ -1121,6 +1130,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
+                let ids = super::object::by_layer(&clip, ids);
+                let layer = s.doc()?.active_layer;
                 let copied_from = copy_from(s);
                 let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
                 s.edit(|d, sel| {
@@ -1128,6 +1139,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let dx = d.spread(to).map_or(0.0, |sp| paste_origin(sp) - from);
                     let at = designcraft_geom::Vec2::new(dx + off, off);
                     let new = super::object::duplicate_from_sharing_names_across(d, &clip, &ids, to, at, &mut copy, copied_from)?;
+                    super::object::put_on_layer(d, &new, layer);
                     *sel = Selection::items(new.clone());
                     Ok(super::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &copy))
                 })
@@ -1482,6 +1494,8 @@ mod cells_paste_tests;
 #[cfg(test)]
 mod object_cut_clipboard_tests;
 #[cfg(test)]
+mod paste_layer_tests;
+#[cfg(test)]
 mod text_clipboard_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1507,6 +1521,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(super::bad("edit.pasteInto", "the clipboard holds no objects"));
     }
+    let ids = super::object::by_layer(&clip, ids);
     let clip = match clip_in_profiles(s, p, clip, "edit.pasteInto")? {
         Ok(clip) => clip,
         Err(question) => return Ok(question),
@@ -1523,6 +1538,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         // Copies on the frame's spread (stories and images come along), then nested in the frame.
         let at = designcraft_geom::Vec2::ZERO;
         let new = super::object::duplicate_from_sharing_names_across(d, &clip, &ids, loc.spread, at, &mut copy, copied_from)?;
+        super::object::put_on_layer(d, &new, frame.layer);
         let mut kids = Vec::new();
         for id in &new {
             kids.push(d.remove_item_keep_story(*id)?);
