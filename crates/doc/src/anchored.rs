@@ -363,24 +363,37 @@ fn repair_scope_ids(st: &mut Story, seen: &mut HashSet<ItemId>, next: &mut u64, 
     changed
 }
 
+/// Does `st`, or a note, endnote or table cell below it, hold the anchored object `id`? Read-only.
+fn holds_anchored(st: &Story, id: ItemId, depth: usize) -> bool {
+    if st.objects.iter().any(|obj| obj.item.id == id) {
+        return true;
+    }
+    depth < NESTING
+        && (st.notes.iter().chain(&st.endnotes).any(|n| holds_anchored(&n.text, id, depth + 1))
+            || st.tables.values().any(|t| t.cells.iter().any(|c| holds_anchored(&c.text, id, depth + 1))))
+}
+
 /// Find the owning text scope, preserving cache invalidation through all containing stories.
+/// Only the stories on the path to the owner are unshared and get a new revision.
 fn anchored_scope_mut(st: &mut Story, id: ItemId, depth: usize) -> Option<&mut Story> {
+    if !holds_anchored(st, id, depth) {
+        return None;
+    }
     st.rev = st.rev.wrapping_add(1);
     if st.objects.iter().any(|obj| obj.item.id == id) {
         return Some(st);
     }
-    if depth >= NESTING {
-        return None;
-    }
     for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
-        if let Some(scope) = anchored_scope_mut(&mut Arc::make_mut(note).text, id, depth + 1) {
-            return Some(scope);
+        if holds_anchored(&note.text, id, depth + 1) {
+            return anchored_scope_mut(&mut Arc::make_mut(note).text, id, depth + 1);
         }
     }
     for table in st.tables.values_mut() {
-        for cell in &mut Arc::make_mut(table).cells {
-            if let Some(scope) = anchored_scope_mut(&mut cell.text, id, depth + 1) {
-                return Some(scope);
+        if table.cells.iter().any(|c| holds_anchored(&c.text, id, depth + 1)) {
+            for cell in &mut Arc::make_mut(table).cells {
+                if holds_anchored(&cell.text, id, depth + 1) {
+                    return anchored_scope_mut(&mut cell.text, id, depth + 1);
+                }
             }
         }
     }
@@ -722,6 +735,27 @@ mod tests {
         let n = h.len();
         h.insert_object(n, AnchoredObject::new(it, AnchorPosition::default()));
         (sid, fid)
+    }
+
+    #[test]
+    fn finding_the_owning_scope_keeps_untouched_notes_shared() {
+        let (mut d, host) = doc();
+        let lid = d.default_layer();
+        let id = ItemId(d.alloc());
+        let st = d.story_mut(host).unwrap();
+        st.insert_note(0, "A", ParaFormat::default()).unwrap();
+        st.insert_note(0, "B", ParaFormat::default()).unwrap();
+        assert_eq!(st.notes.len(), 2);
+        let item = Item::new(id, lid, crate::item::Shape::Rectangle, Default::default());
+        // The owner sits in the second note, so the search passes the first one on its way.
+        Arc::make_mut(&mut st.notes[1]).text.insert_object(0, AnchoredObject::new(item, AnchorPosition::default()));
+        let before = d.clone();
+        assert!(d.anchored_scope_mut(id).is_some());
+        let (old, new) = (&before.stories[&host], &d.stories[&host]);
+        assert!(!Arc::ptr_eq(&old.notes[1], &new.notes[1]));
+        assert_ne!(old.notes[1].text.rev, new.notes[1].text.rev);
+        assert!(Arc::ptr_eq(&old.notes[0], &new.notes[0]));
+        assert_eq!(old.notes[0].text.rev, new.notes[0].text.rev);
     }
 
     #[test]
