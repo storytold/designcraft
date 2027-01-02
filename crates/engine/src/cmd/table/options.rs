@@ -219,7 +219,7 @@ fn release_local(t: &mut Table, what: &Release) {
     }
 }
 
-/// An enum parameter by its serde name; an unknown value errors with the accepted names.
+/// An enum parameter by its serde name, or a bool; an unknown value errors with the accepted names.
 fn enum_param<T: serde::de::DeserializeOwned>(p: &Value, key: &str, accepted: &str) -> Result<Option<T>> {
     match p.get(key).filter(|v| !v.is_null()) {
         None => Ok(None),
@@ -304,6 +304,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let header_break: Option<Break> = enum_param(p, "headerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let footer_break: Option<Break> = enum_param(p, "footerBreak", "everyColumn, oncePerFrame or oncePerPage")?;
     let stroke_order: Option<StrokeOrder> = enum_param(p, "strokeOrder", "bestJoins, rowsInFront, columnsInFront or legacy")?;
+    let fit_to_frame: Option<bool> = enum_param(p, "fitToFrame", "true or false")?;
     let header_side: Option<HeaderSide> = enum_param(p, "headerColumnsSide", "left or right")?;
     let header_cols = count_param(p, "headerColumns", 0, MAX_COLUMNS)?;
     // A table imported or grown past the caps keeps its size: counts up to it are allowed.
@@ -382,6 +383,9 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(b) = p.get("skipLastFooter").and_then(Value::as_bool) {
             o.skip_last_footer = b;
+        }
+        if let Some(b) = fit_to_frame {
+            o.fit_to_frame = b;
         }
         if let Some(v) = stroke_order {
             o.stroke_order = v;

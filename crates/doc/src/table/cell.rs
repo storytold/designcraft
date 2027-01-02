@@ -499,6 +499,10 @@ pub struct TableOptions {
     /// Where the paragraphs flagged with `ParaFormat::caption_of` sit relative to the anchor paragraph.
     #[serde(skip_serializing_if = "CaptionPosition::is_after")]
     pub caption_position: CaptionPosition,
+    /// Fit to Frame Width (DesignCraft only; IDML has no equivalent): the columns are drawn scaled in proportion to
+    /// fill the text column, wider or narrower, so the table follows its frame. The widths set are the proportions.
+    #[serde(skip_serializing_if = "is_false")]
+    pub fit_to_frame: bool,
 }
 
 /// Which continuation fragments of a table repeat its header or footer rows.
@@ -606,6 +610,7 @@ impl Default for TableOptions {
             header_cols_side: HeaderSide::Left,
             stroke_order: StrokeOrder::BestJoins,
             caption_position: CaptionPosition::After,
+            fit_to_frame: false,
         }
     }
 }
