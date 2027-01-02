@@ -326,7 +326,8 @@ impl Tool for EyedropperTool {
             return vec![];
         }
         let selected = !cx.selection.items.is_empty() || cx.selection.text.is_some() || cx.selection.cells.is_some();
-        let hit = cx.hit(ev.pos);
+        // With text selected a click reads text, also in a cell drawn past its frame's outline.
+        let hit = if cx.selection.text.is_some() { cx.hit_text(ev.pos) } else { cx.hit(ev.pos) };
         // A placed image under the pointer is sampled (its layer may be locked: sampling changes nothing).
         if selected && let Some((sr, at)) = image_under(cx, ev.pos) {
             // Where the image shows no opaque pixel, the engine matches the clicked object instead.
@@ -340,14 +341,14 @@ impl Tool for EyedropperTool {
             }
             return vec![Action::Exec("color.sample".into(), p)];
         }
-        let Some((_, id)) = hit else { return vec![] };
+        let Some(under @ (_, id)) = hit else { return vec![] };
         if !selected {
             return vec![Action::Exec("selection.set".into(), json!({"ids": [id.0]}))];
         }
         // With text selected, clicking text picks up its formatting (InDesign's Eyedropper).
         // A text frame inside a group counts too.
         if cx.selection.text.is_some()
-            && let Some((fsr, frame)) = cx.hit_text_frame(ev.pos)
+            && let Some((fsr, frame)) = cx.text_frame_of(under, ev.pos)
         {
             let p = cx.layout.to_spread(fsr, ev.pos);
             return vec![Action::Exec("type.pickUpFormat".into(), json!({"frame": frame.0, "point": [p.x, p.y]}))];

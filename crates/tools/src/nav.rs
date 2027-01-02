@@ -321,8 +321,9 @@ struct CellDrop {
 /// visible and unlocked, on a visible unlocked layer, as is every group holding it (as
 /// `place.drop` requires).
 fn cell_drop_at(cx: &ToolContext, p: Point) -> Option<CellDrop> {
-    let (_, top) = cx.hit(p)?;
-    let (_, id) = cx.hit_text_frame(p)?;
+    let under = cx.hit_text(p)?;
+    let top = under.1;
+    let (_, id) = cx.text_frame_of(under, p)?;
     let unavailable = |it: &designcraft_doc::Item| it.hidden || it.locked || cx.doc.layer(it.layer).is_some_and(|l| !l.visible || l.locked);
     if cx.doc.item(top).is_none_or(unavailable) {
         return None;

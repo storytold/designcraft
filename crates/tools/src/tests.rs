@@ -3936,6 +3936,165 @@ fn overflowing_table_border_and_corner_start_resizes() {
     assert_ne!(previewed(&drag(&d, border_in)), "table.resizeBorder");
 }
 
+/// A 3 × 3 table, 360 pt wide, in a text frame 200 pt wide and `height` pt tall with transform
+/// `xf`: the last column lies past the frame's right edge.
+fn wide_table(height: f64, xf: Affine) -> (Document, ItemId, designcraft_doc::StoryId) {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let frame = Rect::new(100.0, 100.0, 300.0, 100.0 + height);
+    let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), frame, layer, "", ParaFormat::default()).unwrap();
+    let tid = d.alloc();
+    d.story_mut(sid).unwrap().insert_table(0, designcraft_doc::Table::new(tid, 3, 3, 0, 0, 360.0));
+    d.item_mut(id).unwrap().xf = xf;
+    (d, id, sid)
+}
+
+/// The middle of cell (`row`, `col`) of the table [`wide_table`] makes, on the canvas.
+fn cell_center(cx: &ToolContext, id: ItemId, row: usize, col: usize) -> Point {
+    let it = cx.item(id).unwrap();
+    let cs = cx.cache.get(cx.doc, it.text_frame().unwrap().story, None);
+    cx.item_canvas_xf(id).unwrap() * cx.doc.text_xf(it) * cs.frames[0].tables[0].cell(row, col).unwrap().rect.center()
+}
+
+/// The command and the frame of the one command in `a`.
+fn on_frame(a: &[Action]) -> (&str, Option<u64>) {
+    match a {
+        [Action::Exec(cmd, p)] => (cmd, p["frame"].as_u64()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// #4744: a cell drawn past its text frame's outline takes the Type tool's presses as one inside
+/// the frame does, however the frame is turned or sheared. Past the table nothing is hit.
+#[test]
+fn type_tool_presses_reach_cells_drawn_past_the_frame() {
+    let about = Point::new(200.0, 250.0);
+    let sheared = Affine::translate(about.to_vec2()) * Affine::new([1.0, 0.0, 0.4, 1.0, 0.0, 0.0]) * Affine::translate(-about.to_vec2());
+    for xf in [Affine::IDENTITY, Affine::rotate_about(0.5, about), sheared] {
+        let (d, id, story) = wide_table(300.0, xf);
+        let caret = designcraft_doc::TextSel { story, anchor: 0, focus: 0, frame: Some(id), cell: None };
+        let (s, c, l) = (Selection::text(caret), Cache::new(), CanvasLayout::new(&d, false));
+        let cx = ctx(&d, &s, &c, &l);
+        let p = cell_center(&cx, id, 1, 2);
+        assert!(cx.hit(p).is_none(), "the cell lies outside the frame: {p:?}");
+        let press = |n: u8| PointerEvent::new(PointerKind::Down, p.x, p.y).with_clicks(n);
+        let mut t = create("type");
+        let a = t.pointer(&cx, &press(1));
+        assert_eq!(on_frame(&a), ("text.placeCaret", Some(id.0)));
+        // A drag from the cell selects text; it draws no frame.
+        let to = cell_center(&cx, id, 0, 2);
+        assert_eq!(on_frame(&t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y))), ("text.extendTo", Some(id.0)));
+        assert_eq!(on_frame(&t.pointer(&cx, &PointerEvent::new(PointerKind::Up, to.x, to.y))), ("text.release", Some(id.0)));
+        for n in [2, 3] {
+            assert_eq!(on_frame(&t.pointer(&cx, &press(n))), ("text.selectAt", Some(id.0)), "{n} clicks");
+        }
+        let shift = Mods { shift: true, ..Mods::default() };
+        assert_eq!(on_frame(&t.pointer(&cx, &press(1).with_mods(shift))), ("text.extendTo", Some(id.0)));
+        assert_eq!(t.cursor(&cx, p, Mods::default()), Cursor::Text);
+
+        // As far past the table's end as the last column is from the middle one: no cell there.
+        let past = p + (p - cell_center(&cx, id, 1, 1));
+        let mut t = create("type");
+        assert_eq!(click(&mut t, &cx, past, Mods::default()), vec![Action::Exec("edit.deselectAll".into(), serde_json::json!({}))]);
+        assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, past.x, past.y)).is_empty());
+        let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, past.x + 40.0, past.y + 40.0));
+        assert!(matches!(a.last(), Some(Action::Preview(cmd, _)) if cmd == "frame.create"), "{a:?}");
+    }
+}
+
+/// A cell past the frame's outline stacks as the frame does: what lies in front of the frame
+/// takes the press, what lies behind it doesn't, and a table that isn't shown or is on a locked
+/// layer isn't hit.
+#[test]
+fn a_cell_past_the_frame_keeps_the_frames_stacking_and_layer() {
+    let (mut d, id, _) = wide_table(300.0, Affine::IDENTITY);
+    let layer = d.default_layer();
+    let p = {
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+        l.slots[0].to_spread(cell_center(&ctx(&d, &s, &c, &l), id, 1, 2))
+    };
+    let over = Rect::new(p.x - 5.0, p.y - 5.0, p.x + 5.0, p.y + 5.0);
+    let press = |d: &Document| {
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(d, false));
+        let cx = ctx(d, &s, &c, &l);
+        let at = l.to_canvas(SpreadRef::Doc(0), p);
+        let a = create("type").pointer(&cx, &PointerEvent::new(PointerKind::Down, at.x, at.y));
+        (!a.is_empty()).then(|| on_frame(&a).1).flatten()
+    };
+    let (behind, _) = d.add_text_frame(SpreadRef::Doc(0), over, layer, "", ParaFormat::default()).unwrap();
+    let items = &mut Arc::make_mut(&mut d.spreads[0]).items;
+    let back = items.pop().unwrap();
+    items.insert(0, back);
+    assert_eq!(press(&d), Some(id.0), "in front of the frame behind it");
+    d.item_mut(id).unwrap().hidden = true;
+    assert_eq!(press(&d), Some(behind.0), "a hidden frame's table takes no press");
+    d.item_mut(id).unwrap().hidden = false;
+    d.item_mut(behind).unwrap().hidden = true;
+    let (front, _) = d.add_text_frame(SpreadRef::Doc(0), over, layer, "", ParaFormat::default()).unwrap();
+    assert_eq!(press(&d), Some(front.0), "behind the frame in front of it");
+    d.item_mut(front).unwrap().hidden = true;
+    let image = add_rect(&mut d, over);
+    d.item_mut(image).unwrap().graphic_type = true;
+    d.item_mut(image).unwrap().locked = true;
+    assert_eq!(press(&d), None, "a locked object in front keeps the press from the cell, as inside the frame");
+    d.item_mut(image).unwrap().hidden = true;
+    assert_eq!(press(&d), Some(id.0));
+    d.layer_mut(layer).unwrap().visible = false;
+    assert_eq!(press(&d), None, "hidden layer");
+    d.layer_mut(layer).unwrap().visible = true;
+    d.layer_mut(layer).unwrap().locked = true;
+    assert_eq!(press(&d), None, "locked layer");
+}
+
+/// Rows that don't fit their frame are overset, not drawn below it, so nothing is hit there. In a
+/// vertical frame the table's far columns are drawn below the bottom edge, and are hit.
+#[test]
+fn only_cells_that_are_drawn_below_the_frame_are_hit() {
+    let (d, id, story) = wide_table(25.0, Affine::IDENTITY);
+    let caret = designcraft_doc::TextSel { story, anchor: 0, focus: 0, frame: Some(id), cell: None };
+    let (s, c, l) = (Selection::text(caret), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let cs = c.get(&d, story, None);
+    let rows = &cs.frames[0].tables[0].rows;
+    assert!(rows.len() < 3 && cs.is_overset(), "the last rows don't fit: {rows:?}");
+    let first = cell_center(&cx, id, 0, 2);
+    // Where the last row would be, had it been drawn.
+    let below = Point::new(first.x, first.y + 2.0 * (rows[0].2 - rows[0].1));
+    assert_eq!(click(&mut create("type"), &cx, below, Mods::default()), vec![Action::Exec("edit.deselectAll".into(), serde_json::json!({}))]);
+
+    let (mut d, id, story) = wide_table(200.0, Affine::IDENTITY);
+    d.story_mut(story).unwrap().vertical = true;
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let p = cell_center(&cx, id, 0, 2);
+    assert!(l.slots[0].to_spread(p).y > 310.0, "below the frame: {p:?}");
+    assert_eq!(on_frame(&create("type").pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y))), ("text.placeCaret", Some(id.0)));
+}
+
+/// The other tools that ask for the text or the cell under the pointer find a cell drawn past its
+/// frame too: the Eyedropper with text selected, and the loaded place cursor.
+#[test]
+fn eyedropper_and_place_cursor_reach_cells_drawn_past_the_frame() {
+    let (mut d, id, _) = wide_table(300.0, Affine::IDENTITY);
+    let layer = d.default_layer();
+    let (_, body) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 450.0, 300.0, 500.0), layer, "Body", ParaFormat::default()).unwrap();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let text = Selection::text(designcraft_doc::TextSel { story: body, anchor: 0, focus: 4, frame: None, cell: None });
+    let cx = ctx(&d, &text, &c, &l);
+    let p = cell_center(&cx, id, 1, 2);
+    let a = create("eyedropper").pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y));
+    assert_eq!(on_frame(&a), ("type.pickUpFormat", Some(id.0)));
+    // With nothing selected it picks an object, which the overflowing cells don't belong to.
+    let none = Selection::default();
+    let mut cx = ctx(&d, &none, &c, &l);
+    assert!(create("eyedropper").pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y)).is_empty());
+
+    cx.loaded = Some((40.0, 20.0));
+    let a = click(&mut create("placeGun"), &cx, p, Mods::default());
+    let [Action::Exec(cmd, v)] = a.as_slice() else { panic!("{a:?}") };
+    assert_eq!((cmd.as_str(), v["row"].as_u64(), v["col"].as_u64()), ("place.drop", Some(1), Some(2)));
+}
+
 /// Marquee selection selects horizontal and vertical zero-thickness lines inside the pasteboard,
 /// while rejecting anchors on the pasteboard boundary for a disjoint marquee outside it and
 /// ignoring guides placed outside the spread's pasteboard.

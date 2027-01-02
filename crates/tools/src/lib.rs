@@ -37,7 +37,7 @@ pub use catalog::{SPLIT_IN_TWO_COLUMNS, TOOL_GROUPS, ToolInfo, tool_info};
 pub use layout::{CanvasLayout, SpreadSlot};
 pub use nav::ZoomTool;
 /// The exact text an IME commit types (see [`Tool::ime_commit`]).
-pub use text::{ime_commit_text, text_caret};
+pub use text::{ime_commit_text, text_caret, text_item_at};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mods {
@@ -268,6 +268,15 @@ impl ToolContext<'_> {
         self.doc.hit_stack(sr, sp, tol).next().map(|id| (sr, id))
     }
 
+    /// The frontmost item under a canvas point for reaching the text or table cell there:
+    /// [`Self::hit`], and also a text frame where its table is drawn past its outline
+    /// ([`text_item_at`]).
+    pub fn hit_text(&self, p: Point) -> Option<(SpreadRef, ItemId)> {
+        let tol = self.tol(4.0);
+        let (sr, sp) = self.layout.spread_containing(p, tol)?;
+        text_item_at(self.doc, self.cache, sr, sp, tol).map(|id| (sr, id))
+    }
+
     /// The items under a point, frontmost first, on document and parent spreads alike: the
     /// stack [`Self::hit`] takes the first of ([`designcraft_doc::Document::hit_stack`]). Empty off
     /// the spreads' pasteboards.
@@ -281,7 +290,11 @@ impl ToolContext<'_> {
     /// group, so a loaded text cursor over a text frame in a group found nothing to thread into
     /// (gaps 27); InDesign threads into it.
     pub fn hit_text_frame(&self, p: Point) -> Option<(SpreadRef, ItemId)> {
-        let (sr, id) = self.hit(p)?;
+        self.text_frame_of(self.hit(p)?, p)
+    }
+
+    /// The text frame `hit` is, or the frontmost one in it (a group) under `p`.
+    pub(crate) fn text_frame_of(&self, (sr, id): (SpreadRef, ItemId), p: Point) -> Option<(SpreadRef, ItemId)> {
         let it = self.doc.item(id)?;
         if it.is_text_frame() {
             return Some((sr, id));
