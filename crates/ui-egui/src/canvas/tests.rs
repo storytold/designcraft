@@ -3303,6 +3303,7 @@ fn assert_text_selection_shortcuts(boundary_modifiers: egui::Modifiers) {
 
     assert_eq!(press(&mut app, Key::ArrowDown, boundary_modifiers), (1, first.len() + 1));
     assert_eq!(press(&mut app, Key::ArrowDown, boundary_modifiers), (1, first.len() + second.len() + 2));
+    text_selection(&mut app, &story, 1, 1);
     assert_eq!(press(&mut app, Key::End, boundary_modifiers), (1, text.len()));
     assert_eq!(press(&mut app, Key::ArrowLeft, Modifiers::NONE), (1, 1), "an unmodified arrow collapses the selection");
 }
