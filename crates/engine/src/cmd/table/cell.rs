@@ -1,7 +1,8 @@
-use super::target::{clamp_selection, target};
+use super::sizing::KeepEdit;
+use super::target::{Tgt, clamp_selection, target};
 use super::{
     CellRange, CellStroke, DiagonalLines, Document, Result, RowHeightMode, Session, StrokeType, Table, Value, VerticalJustification, bad, compose,
-    json, ok, str_param,
+    json, str_param,
 };
 use designcraft_doc::StartParagraph;
 
@@ -181,7 +182,9 @@ impl RowEdit {
         Ok(RowEdit { height, mode, max_height, keep_with_next: bool_in(v, "keepWithNext", cmd)?, start })
     }
 
-    fn apply(&self, row: &mut designcraft_doc::Row) {
+    /// Sets the height options, which every kind of row takes. Keep Options go through
+    /// [`RowEdit::keep_edit`].
+    fn apply_heights(&self, row: &mut designcraft_doc::Row) {
         if let Some(h) = self.height {
             row.height = h;
         }
@@ -191,12 +194,15 @@ impl RowEdit {
         if let Some(m) = self.max_height {
             row.max_height = m;
         }
-        if let Some(k) = self.keep_with_next {
-            row.keep_with_next = k;
+    }
+
+    /// The Keep Options edit for the rows of `g`, if this edit names one. It is refused where
+    /// `table.setKeepOptions` refuses it.
+    fn keep_edit(&self, doc: &Document, g: &Tgt, cmd: &str) -> Result<Option<KeepEdit>> {
+        if self.start.is_none() && self.keep_with_next.is_none() {
+            return Ok(None);
         }
-        if let Some(s) = self.start {
-            row.start = s;
-        }
+        KeepEdit::plan(doc, g, self.start, self.keep_with_next, cmd).map(Some)
     }
 }
 
@@ -416,11 +422,10 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => Some(RowEdit::parse(v, ID)?),
         None => None,
     };
-    if rows.as_ref().is_some_and(|r| r.start.is_some_and(|v| v != StartParagraph::Anywhere))
-        && !doc.story(g.story).is_some_and(|st| st.takes_row_start(g.table))
-    {
-        return Err(bad(ID, super::sizing::NESTED_START_ROW));
-    }
+    let keep_options = match &rows {
+        Some(edit) => edit.keep_edit(doc, &g, ID)?,
+        None => None,
+    };
     let column_width = column_width_in(p, ID)?;
     let vj = match str_param(p, "vj").or_else(|| str_param(p, "verticalJustification")) {
         Some("top") => Some(VerticalJustification::Top),
@@ -561,19 +566,24 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
         mirror_edited_cell_edges(t, rg, (nr, nc, rtl), stroke.as_ref(), &edited, &owners);
         // Row and column options apply to the grid rows and columns of the target range.
         if let Some(edit) = &rows {
-            t.rows.iter_mut().take(rg.r1.saturating_add(1)).skip(rg.r0).for_each(|row| edit.apply(row));
+            t.rows.iter_mut().take(rg.r1.saturating_add(1)).skip(rg.r0).for_each(|row| edit.apply_heights(row));
+        }
+        if let Some(edit) = &keep_options {
+            edit.apply(t);
         }
         if let Some(w) = column_width {
             t.columns.iter_mut().take(rg.c1.saturating_add(1)).skip(rg.c0).for_each(|col| col.width = w);
         }
     };
+    // The rows that took no Start Row or Keep with Next Row are reported as `table.setKeepOptions` does.
+    let reply = keep_options.as_ref().map_or(Value::Null, KeepEdit::reply);
     // When every value already matches the target cells, the document is left as it is and no
     // undo step is recorded.
     let current = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let mut edited_table = Table::clone(current);
     apply(&mut edited_table);
     if edited_table == *current {
-        return ok();
+        return Ok(reply);
     }
     // The edited copy takes the table's place, so the table is not copied a second time.
     s.edit(|d, sel| {
@@ -581,7 +591,7 @@ pub(super) fn set_cell(s: &mut Session, p: &Value) -> Result<Value> {
         let t = st.tables.get_mut(&g.table).ok_or_else(|| bad(ID, "no table"))?;
         *t = std::sync::Arc::new(edited_table);
         clamp_selection(d, sel);
-        ok()
+        Ok(reply)
     })
 }
 
@@ -964,7 +974,7 @@ mod set_cell_tests {
                 let cell = std::sync::Arc::make_mut(t).cell_mut(0, 0).ok_or_else(|| bad("test", "no cell"))?;
                 cell.text.format_chars(0..2, |f| f.over.font_family = Some("Source Serif 4".into()));
             }
-            ok()
+            Ok(())
         })
         .unwrap();
         let cell_text = |s: &Session| {
@@ -1000,7 +1010,7 @@ mod set_cell_tests {
                 let cell = std::sync::Arc::make_mut(t).cell_mut(1, 0).ok_or_else(|| bad("test", "no cell"))?;
                 cell.strokes[0].weight = 5.0;
             }
-            ok()
+            Ok(())
         })
         .unwrap();
         let drawn = |s: &Session| {

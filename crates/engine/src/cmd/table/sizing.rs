@@ -1,5 +1,5 @@
 use super::target::{Tgt, edit_table, target};
-use super::{CellRange, Result, RowHeightMode, RowKind, Session, Table, Value, bad, compose, json, ok, str_param};
+use super::{CellRange, Document, Result, RowHeightMode, RowKind, Session, Table, Value, bad, compose, json, ok, str_param};
 use designcraft_doc::{Row, StartParagraph};
 
 pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
@@ -86,63 +86,115 @@ pub(crate) fn start_caret_row(s: &mut Session, start: StartParagraph) -> Option<
 }
 
 /// The error for a Start Row on a table that can't take one ([`designcraft_doc::Story::takes_row_start`]).
-pub(crate) const NESTED_START_ROW: &str = "Start Row applies to tables in a story's text";
+const NESTED_START_ROW: &str = "Start Row applies to tables in a story's text";
 
-/// Set Start Row and Keep with Next Row on the body rows of the target range. Header and footer
-/// rows repeat in every fragment, so they are skipped (`skipped`); so is a row inside cells merged
-/// across rows for Start Row (`merged`), since the merged rows move as one. A Start Row on a
-/// nested table is refused (clearing one with `anywhere` is allowed). Rows that already match are left alone, and nothing is edited when
-/// none differs. `start` in the result is the Start Row this call set on some row.
-fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: Option<bool>, cmd: &str) -> Result<Value> {
-    let (r0, r1) = (g.range.r0, g.range.r1);
-    let groups = {
-        let story = s.doc()?.doc.story(g.story).ok_or_else(|| bad(cmd, "no table"))?;
+/// Start Row and Keep with Next Row for the rows of a target range: the one rule every command
+/// that sets them follows (`table.setKeepOptions`, `table.setCell` and a typed break character).
+///
+/// Only body rows take them. Header and footer rows repeat in every fragment, so they are skipped
+/// (`skipped`); so is a row inside cells merged across rows for Start Row (`merged`), since the
+/// merged rows move as one. A target that leaves nothing to set is refused, and so is a Start Row
+/// on a nested table (clearing one with `anywhere` is allowed).
+pub(super) struct KeepEdit {
+    rows: (usize, usize),
+    start: Option<StartParagraph>,
+    keep: Option<bool>,
+    /// Whether each row of the table starts a row group, and so takes a Start Row.
+    groups: Vec<bool>,
+    changed: usize,
+    skipped: usize,
+    merged: usize,
+    /// Whether the edit sets a new Start Row on some row.
+    starts: bool,
+}
+
+impl KeepEdit {
+    /// The edit for the rows of `g`, or the refusal when none of them takes it.
+    pub(super) fn plan(doc: &Document, g: &Tgt, start: Option<StartParagraph>, keep: Option<bool>, cmd: &str) -> Result<KeepEdit> {
+        let story = doc.story(g.story).ok_or_else(|| bad(cmd, "no table"))?;
         let t = story.find_table(g.table).ok_or_else(|| bad(cmd, "no table"))?;
         if start.is_some_and(|v| v != StartParagraph::Anywhere) && !story.takes_row_start(g.table) {
             return Err(bad(cmd, NESTED_START_ROW));
         }
-        t.row_group_starts()
-    };
-    let start_at = |r: usize| start.filter(|_| groups.get(r).copied().unwrap_or(false));
-    let start_differs = |r: usize, row: &Row| start_at(r).is_some_and(|v| row.start != v);
-    let differs = |r: usize, row: &Row| row.kind == RowKind::Body && (start_differs(r, row) || keep.is_some_and(|v| row.keep_with_next != v));
-    let (body, applies, merged, changed, starts) = {
-        let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(cmd, "no table"))?;
-        let rows = || (r0..=r1).zip(&t.rows[r0..=r1]).filter(|(_, row)| row.kind == RowKind::Body);
-        let applies = rows().filter(|&(r, _)| keep.is_some() || start_at(r).is_some()).count();
-        let merged = rows().filter(|&(r, _)| start.is_some() && start_at(r).is_none()).count();
-        let starts = rows().any(|(r, row)| start_differs(r, row));
-        (rows().count(), applies, merged, rows().filter(|&(r, row)| differs(r, row)).count(), starts)
-    };
-    if body == 0 {
-        return Err(bad(cmd, "Start Row applies to body rows"));
-    }
-    if applies == 0 {
-        return Err(bad(cmd, "Start Row can't be set on a row inside cells merged across rows"));
-    }
-    if changed > 0 {
-        edit_table(s, g, cmd, |t| {
-            for (r, row) in (r0..=r1).zip(t.rows[r0..=r1].iter_mut()) {
-                if !differs(r, &*row) {
-                    continue;
-                }
-                if let Some(v) = start_at(r) {
-                    row.start = v;
-                }
-                if let Some(v) = keep {
-                    row.keep_with_next = v;
-                }
+        let rows = (g.range.r0, g.range.r1);
+        let mut edit = KeepEdit { rows, start, keep, groups: t.row_group_starts(), changed: 0, skipped: 0, merged: 0, starts: false };
+        let (mut body, mut applies) = (0usize, 0usize);
+        for (r, row) in t.rows.iter().enumerate().take(rows.1.saturating_add(1)).skip(rows.0) {
+            if row.kind != RowKind::Body {
+                edit.skipped += 1;
+                continue;
             }
+            body += 1;
+            let start_here = edit.start_at(r);
+            applies += usize::from(keep.is_some() || start_here.is_some());
+            edit.merged += usize::from(start.is_some() && start_here.is_none());
+            edit.changed += usize::from(edit.differs(r, row));
+            edit.starts |= start_here.is_some_and(|v| row.start != v);
+        }
+        if body == 0 {
+            let msg = match (start.is_some(), keep.is_some()) {
+                (true, true) => "Start Row and Keep with Next Row apply to body rows",
+                (false, true) => "Keep with Next Row applies to body rows",
+                _ => "Start Row applies to body rows",
+            };
+            return Err(bad(cmd, msg));
+        }
+        // Only a Start Row asked for alone gets here: every body row takes Keep with Next Row.
+        if applies == 0 {
+            return Err(bad(cmd, "Start Row can't be set on a row inside cells merged across rows"));
+        }
+        Ok(edit)
+    }
+
+    /// The Start Row row `r` takes, if it takes one.
+    fn start_at(&self, r: usize) -> Option<StartParagraph> {
+        self.start.filter(|_| self.groups.get(r).copied().unwrap_or(false))
+    }
+
+    /// Whether the edit changes `row`, row `r` of the table.
+    fn differs(&self, r: usize, row: &Row) -> bool {
+        row.kind == RowKind::Body && (self.start_at(r).is_some_and(|v| row.start != v) || self.keep.is_some_and(|v| row.keep_with_next != v))
+    }
+
+    /// Set the options on the rows of `t`, the table the edit was planned for, that take them.
+    /// Rows that already match are left alone.
+    pub(super) fn apply(&self, t: &mut Table) {
+        for (r, row) in t.rows.iter_mut().enumerate().take(self.rows.1.saturating_add(1)).skip(self.rows.0) {
+            if !self.differs(r, row) {
+                continue;
+            }
+            if let Some(v) = self.start_at(r) {
+                row.start = v;
+            }
+            if let Some(v) = self.keep {
+                row.keep_with_next = v;
+            }
+        }
+    }
+
+    /// What the edit does, for the command's result. `start` is the Start Row it sets: none when
+    /// every target row already had it, or is inside cells merged across rows. The window
+    /// announces a Start Row change only with it.
+    pub(super) fn reply(&self) -> Value {
+        let mut out = json!({"rows": [self.rows.0, self.rows.1], "changed": self.changed, "skipped": self.skipped, "merged": self.merged});
+        if self.starts {
+            out["start"] = json!(self.start);
+        }
+        out
+    }
+}
+
+/// Set Start Row and Keep with Next Row on the target rows that take them ([`KeepEdit`]). Nothing
+/// is edited when no row differs.
+fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: Option<bool>, cmd: &str) -> Result<Value> {
+    let edit = KeepEdit::plan(&s.doc()?.doc, g, start, keep, cmd)?;
+    if edit.changed > 0 {
+        edit_table(s, g, cmd, |t| {
+            edit.apply(t);
             Ok(())
         })?;
     }
-    let mut out = json!({"rows": [r0, r1], "changed": changed, "skipped": r1 - r0 + 1 - body, "merged": merged});
-    // The Start Row this call set: none when every target row already had it, or is inside cells
-    // merged across rows. The window announces a Start Row change only with it.
-    if starts {
-        out["start"] = json!(start);
-    }
-    Ok(out)
+    Ok(edit.reply())
 }
 
 pub(super) fn set_col_width(s: &mut Session, p: &Value) -> Result<Value> {

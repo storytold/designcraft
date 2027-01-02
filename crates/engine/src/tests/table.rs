@@ -1837,6 +1837,118 @@ fn a_row_inside_a_row_merge_takes_keep_with_next_but_no_start_row() {
     assert_eq!(r["start"], "nextPage", "{r}");
 }
 
+/// A story table with every kind of row: 0 header, 1 body, 2 and 3 merged in the first column,
+/// 4 body, 5 footer. With `stored`, every row already has a Start Row and Keep with Next Row, as
+/// a file can give them.
+fn table_with_every_row_kind(stored: bool) -> (Session, u64, u64) {
+    let (mut s, sid, _) = session_with_frame();
+    let made = s.execute("table.insert", &json!({"rows": 4, "cols": 2, "headerRows": 1, "footerRows": 1})).unwrap();
+    let tid = made["table"].as_u64().unwrap();
+    s.execute("table.select", &json!({"rows": [2, 3], "cols": [0, 0]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    if stored {
+        s.edit(|d, _| {
+            for row in &mut d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap().rows {
+                row.start = doc::StartParagraph::NextPage;
+                row.keep_with_next = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    (s, sid, tid)
+}
+
+/// `table.setCell` with `rowOptions` start and keepWithNext stores, skips, refuses and reports
+/// what `table.setKeepOptions` does, for every kind of row.
+#[test]
+fn set_cell_follows_the_keep_options_rule_on_every_kind_of_row() {
+    let ranges = [[0, 0], [1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [0, 1], [2, 3], [3, 5], [0, 5]];
+    let edits = [
+        json!({"start": "nextFrame"}),
+        json!({"keepWithNext": true}),
+        json!({"start": "nextFrame", "keepWithNext": true}),
+        json!({"start": "anywhere", "keepWithNext": false}),
+    ];
+    let mut refused = 0;
+    for stored in [false, true] {
+        for rows in ranges {
+            for edit in &edits {
+                let run = |id: &str, options: &serde_json::Value| {
+                    let (mut s, sid, tid) = table_with_every_row_kind(stored);
+                    let mut p = options.clone();
+                    p["table"] = json!(tid);
+                    p["rows"] = json!(rows);
+                    let reply = s.execute(id, &p).map_err(|e| e.to_string().replace(id, ""));
+                    (reply, table_for(&s, sid, tid).rows.clone())
+                };
+                let keep = run("table.setKeepOptions", edit);
+                let cell = run("table.setCell", &json!({"rowOptions": edit}));
+                assert_eq!(cell, keep, "rows {rows:?} {edit} stored {stored}");
+                refused += usize::from(cell.0.is_err());
+            }
+        }
+    }
+    assert!(refused > 0, "some of these targets take no Keep Options");
+}
+
+/// The height options of `rowOptions` still reach header, footer and merged rows, also in a call
+/// whose Start Row skips them, and the reply counts the rows it skipped.
+#[test]
+fn set_cell_row_heights_reach_the_rows_a_start_row_skips() {
+    let heights = json!({"height": 41, "mode": "exactly", "maxHeight": 90});
+    let has_heights = |r: &doc::Row| r.height == 41.0 && r.mode == doc::RowHeightMode::Exactly && r.max_height == 90.0;
+    for row in 0..6 {
+        let (mut s, sid, tid) = table_with_every_row_kind(false);
+        let r = s.execute("table.setCell", &json!({"table": tid, "row": row, "rowOptions": heights})).unwrap();
+        assert!(r.is_null(), "no Keep Options to report: {r}");
+        let t = table_for(&s, sid, tid);
+        assert!(t.rows.iter().enumerate().all(|(i, r)| has_heights(r) == (i == row)), "row {row}");
+    }
+
+    let (mut s, sid, tid) = table_with_every_row_kind(false);
+    let before = table_for(&s, sid, tid).clone();
+    let mut options = heights;
+    options["start"] = json!("nextFrame");
+    let r = s.execute("table.setCell", &json!({"table": tid, "rows": [0, 5], "rowOptions": options})).unwrap();
+    assert_eq!((&r["skipped"], &r["merged"], &r["changed"]), (&json!(2), &json!(1), &json!(3)), "{r}");
+    let t = table_for(&s, sid, tid);
+    assert!(t.rows.iter().all(has_heights));
+    let started: Vec<usize> = (0..6).filter(|&i| t.rows[i].start == doc::StartParagraph::NextFrame).collect();
+    assert_eq!(started, [1, 2, 4], "the body rows that start a row group");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(*table_for(&s, sid, tid), before, "one undo step");
+
+    // A refused Start Row leaves the call's other edits out too.
+    for row in [0, 3, 5] {
+        let p = json!({"table": tid, "row": row, "fill": "[Black]", "rowOptions": options});
+        assert!(s.execute("table.setCell", &p).is_err(), "row {row}");
+        assert_eq!(*table_for(&s, sid, tid), before, "row {row}");
+    }
+}
+
+/// On header and footer rows alone, both commands refuse Keep Options by naming the options the
+/// call asked for and no other.
+#[test]
+fn refused_keep_options_name_only_what_was_asked_for() {
+    let (mut s, _, tid) = table_with_every_row_kind(false);
+    for row in [0, 5] {
+        for (edit, start, keep) in [
+            (json!({"start": "nextFrame"}), true, false),
+            (json!({"keepWithNext": true}), false, true),
+            (json!({"start": "nextFrame", "keepWithNext": true}), true, true),
+        ] {
+            let mut direct = edit.clone();
+            direct["table"] = json!(tid);
+            direct["row"] = json!(row);
+            for (id, p) in [("table.setKeepOptions", direct), ("table.setCell", json!({"table": tid, "row": row, "rowOptions": edit}))] {
+                let e = s.execute(id, &p).unwrap_err().to_string();
+                assert_eq!((e.contains("Start Row"), e.contains("Keep with Next Row")), (start, keep), "{id} {p}: {e}");
+            }
+        }
+    }
+}
+
 #[test]
 fn keep_options_refuse_junk() {
     let (mut s, sid, _) = session_with_frame();
