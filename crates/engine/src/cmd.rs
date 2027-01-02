@@ -44,9 +44,11 @@ pub mod library;
 mod linked;
 mod links;
 pub mod native_links;
+/// Edit › Edit Original and Links › Reveal in Finder: the linked files of the selected graphics.
 pub use links::{
-    FILES_PER_ROOT, LinkListChecks, MissingLink, MissingSearch, default_search_roots, list_document_links, preview_document_links,
-    remember_link_files, search_missing,
+    FILES_PER_ROOT, LinkListChecks, MissingLink, MissingSearch, Original as LinkOriginal, Reveal as LinkReveal, can_edit_original,
+    default_search_roots, list_document_links, originals as link_originals, preview_document_links, remember_link_files,
+    reveal_target as link_reveal_target, search_missing,
 };
 mod liquid;
 mod lists;

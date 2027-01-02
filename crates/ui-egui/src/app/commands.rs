@@ -224,6 +224,12 @@ impl DesignApp {
                     let d = dialogs::frame_size_dialog(self, params);
                     dialogs::replace_dialog(self, d);
                 }
+                // Alt-double-click on a placed graphic: Edit Original, not a dialog.
+                UiRequest::Dialog { id, params } if id == designcraft_tools::select::EDIT_ORIGINAL => {
+                    if let Err(e) = self.run(crate::edit_original::EDIT_ORIGINAL, params) {
+                        self.status(e);
+                    }
+                }
                 UiRequest::Dialog { id, params } if id == dialogs::INTERACTIVE_PDF_EXPORT => {
                     match dialogs::interactive_pdf_export_dialog(self, params) {
                         Ok(d) => dialogs::replace_dialog(self, d),

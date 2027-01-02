@@ -90,6 +90,14 @@ pub struct Tokens {
     pub good: Color32,
     /// Drop shadows under floating chrome.
     pub shadow: Color32,
+    /// Canvas link badges: a graphic whose file changed (an amber triangle with a dark `!`) or
+    /// is missing (a red octagon with a white `?`).
+    pub link_modified: Color32,
+    pub link_modified_ink: Color32,
+    pub link_missing: Color32,
+    pub link_missing_ink: Color32,
+    /// The outline of a canvas link badge.
+    pub link_badge_edge: Color32,
 }
 
 /// The readout's InDesign grey and its text, which stay in every theme but in high contrast.
@@ -156,6 +164,11 @@ impl Tokens {
             bad: c(C::StatusBadSolid),
             good: c(C::StatusGoodSolid),
             shadow: c(C::SurfaceShadow),
+            link_modified: Color32::from_rgb(0xf5, 0xa6, 0x23),
+            link_modified_ink: Color32::from_rgb(0x1e, 0x1e, 0x1e),
+            link_missing: Color32::from_rgb(0xe0, 0x24, 0x24),
+            link_missing_ink: Color32::WHITE,
+            link_badge_edge: Color32::from_black_alpha(140),
         }
     }
 }
