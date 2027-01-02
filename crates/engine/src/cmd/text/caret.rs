@@ -5,6 +5,7 @@ use super::{
     CellAddr, Content, ItemId, Point, Result, Selection, Session, StoryId, TextSel, Value, bad, bool_or, compose, floor_char_boundary, id_param,
     json, ok, point_param, str_param,
 };
+use crate::cmd::edit::text_links;
 
 pub(crate) fn story_of(s: &Session, p: &Value) -> Option<StoryId> {
     let st = s.active()?;
@@ -394,39 +395,52 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         // A copy is a slice of the story put back into it, made fit as any inserted slice is.
         let mut piece = None;
-        let mut tables_as_text = 0;
+        let mut tables_as_text = Vec::new();
+        let mut copied = None;
         if copy {
             let mut p = d.text_story(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?.extract(r.clone());
+            let mut source = d.clone();
+            source.hyperlinks.extend(text_links::on_slice(d, sid, &r, &p));
+            let adopted = text_links::adopt(d, &mut p, &source);
+            copied = Some((source, adopted));
             tables_as_text = crate::cmd::edit::slice_for_story(d, sid, &mut p);
             piece = Some(p);
         }
-        let (piece_len, at, before, report) = {
+        let (piece_len, moved, returns, before, report, piece) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             let before = crate::cmd::edit::anchored_table_ids(st);
-            let (piece_len, moved, report) = if let Some(piece) = piece {
-                let end = st.insert_story(b, &piece);
-                (piece.text.len(), b..end, None)
+            let (piece_len, moved, returns, report) = if let Some(piece) = &piece {
+                let (end, returns) = st.insert_story_with_returns(b, piece);
+                (piece.text.len(), b..end, returns, None)
             } else {
                 // A move keeps the markers' payloads: anchors keep their ids, objects their captions.
                 // Its tables are inserted again under ids free only in the receiving text.
                 let piece_len = st.slice(r.clone()).len();
                 let report = st.move_text_reporting(r.clone(), b);
-                (piece_len, report.range.clone(), Some(report))
+                (piece_len, report.range.clone(), Vec::new(), Some(report))
             };
             sel.text = Some(TextSel { story: sid, anchor: moved.start, focus: moved.end, frame: Some(frame), cell });
-            (piece_len, moved.start, before, report)
+            (piece_len, moved, returns, before, report, piece)
         };
-        if cell.is_none() {
-            match &report {
-                None => d.adjust_text_ranges(sid, at..at, piece_len),
-                Some(m) => d.moved_text_ranges(sid, r, m),
-            }
+        let at = moved.start;
+        if cell.is_none()
+            && let Some(m) = &report
+        {
+            d.moved_text_ranges(sid, r, m);
+        }
+        if let (Some((source, adopted)), Some(slice)) = (&copied, &piece) {
+            let placed = cell.is_none().then(|| {
+                let edit = text_links::Edit { replaced: at..at, deleted: Vec::new(), at, len: slice.text.len(), returns };
+                let met = text_links::follow(d, sid, &edit);
+                text_links::Placed { slice, story: sid, edit, met, lead: 0, tables: &tables_as_text }
+            });
+            text_links::paste(d, source, adopted, placed, crate::cmd::object::CopyFrom::SameDocument);
         }
         // Copied and moved tables get ids free in the whole story's tree, not only in the
         // receiving text.
         crate::cmd::edit::fresh_pasted_tables(d, sid, cell, &before)?;
         let mut result = json!({"moved": piece_len, "at": at});
-        crate::cmd::edit::report_tables_as_text(&mut result, tables_as_text);
+        crate::cmd::edit::report_tables_as_text(&mut result, tables_as_text.len());
         Ok(result)
     })
 }

@@ -643,7 +643,7 @@ impl Story {
     /// [`Story::delete`], returning the byte offsets (in the text after the deletion, before the
     /// returns, ascending) where the table fix-up inserted paragraph returns: a merged paragraph
     /// holding two table anchors is split again before the later one.
-    pub(crate) fn delete_with_returns(&mut self, range: std::ops::Range<usize>) -> Vec<usize> {
+    pub fn delete_with_returns(&mut self, range: std::ops::Range<usize>) -> Vec<usize> {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));
         let b = floor_char_boundary(&self.text, range.end.min(self.text.len())).max(a);
         if a == b {

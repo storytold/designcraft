@@ -429,11 +429,13 @@ impl Document {
 
     /// [`Document::adopt_anchored`] for text copied from document `src`: the copies of the
     /// stories its anchored text frames show also take the assets they place along from `src`
-    /// (or reuse the same file here), since `src`'s asset ids may name other files here.
-    pub fn adopt_anchored_from(&mut self, st: &mut Story, src: &Document) {
-        let mut ids = HashMap::new();
-        self.adopt(&mut |f| items_mut(st, 0, f), &|id| src.stories.get(&id).cloned(), Some(src), &mut Vec::new(), &mut HashMap::new(), &mut ids);
+    /// (or reuse the same file here), since `src`'s asset ids may name other files here. Returns the
+    /// copy of each item and of each story.
+    pub fn adopt_anchored_from(&mut self, st: &mut Story, src: &Document) -> (HashMap<ItemId, ItemId>, HashMap<StoryId, StoryId>) {
+        let (mut ids, mut copies) = (HashMap::new(), HashMap::new());
+        self.adopt(&mut |f| items_mut(st, 0, f), &|id| src.stories.get(&id).cloned(), Some(src), &mut Vec::new(), &mut copies, &mut ids);
         remap_adopted_captions(st, &ids, 0);
+        (ids, copies)
     }
 
     /// `visit` runs a function on every copied item. `path`: the stories being copied (a frame
@@ -479,6 +481,9 @@ impl Document {
                     let mut copy = (*s).clone();
                     copy.id = id;
                     copy.frames.clear();
+                    for (k, a) in (1..).zip(copy.anchors.iter_mut()) {
+                        Arc::make_mut(a).id = (id.0 << 24) + k;
+                    }
                     if let Some(from) = assets {
                         // The graphics it places, under this document's ids.
                         let mut map = HashMap::new();

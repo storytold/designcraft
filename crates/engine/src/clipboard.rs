@@ -131,6 +131,10 @@ pub fn text_from_objects_bundle(bytes: &[u8]) -> Option<TextClip> {
 /// styles, swatches and placed graphics come from.
 pub type TextClip = (Arc<designcraft_doc::Story>, String, Arc<Document>);
 
+/// The slice of a [`TextClip`] copied in this session and the document it was copied in, as
+/// [`ClipSnapshot::source`] names it.
+pub(crate) type TextClipOrigin = (std::sync::Weak<designcraft_doc::Story>, (u64, u64));
+
 /// What a copy made in this process leaves with the system clipboard, by which Paste knows the
 /// clipboard still holds that copy: an object copy's snapshot, a text copy's slice (the
 /// [`TextClip`]'s), or a copy of whole rows or columns (the [`TrackCopy`]'s table).
@@ -185,6 +189,8 @@ pub struct TrackCopy {
     pub kind: TrackKind,
     pub table: Arc<designcraft_doc::Table>,
     pub source: Arc<Document>,
+    /// The document the copy was made in, as [`ClipSnapshot::source`] names it.
+    pub origin: (u64, u64),
     /// The region style names each cell of `table` had where it was copied from, row by row
     /// ([`designcraft_doc::Styles::region_names`]).
     pub regions: Arc<Vec<Vec<String>>>,

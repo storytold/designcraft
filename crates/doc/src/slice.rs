@@ -48,9 +48,16 @@ impl Story {
     /// pasted paragraph merges into the paragraph at `pos` (it keeps that paragraph's format, as
     /// in InDesign), later paragraphs keep their own formats. Returns the end of the insertion.
     pub fn insert_story(&mut self, pos: usize, src: &Story) -> usize {
+        self.insert_story_with_returns(pos, src).0
+    }
+
+    /// [`Story::insert_story`], also returning the byte offsets (in the text with `src` in it,
+    /// before the returns, ascending) where the table fix-up inserted paragraph returns: inside
+    /// the pasted text, or past it when the paste comes before a table in its paragraph.
+    pub fn insert_story_with_returns(&mut self, pos: usize, src: &Story) -> (usize, Vec<usize>) {
         let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
         if src.text.is_empty() {
-            return pos;
+            return (pos, Vec::new());
         }
         let fragment = crate::anchored::prepare_anchored_fragment(self, src);
         let src = fragment.as_ref().unwrap_or(src);
@@ -108,10 +115,10 @@ impl Story {
                 p.caption_of = p.caption_of.and_then(|id| ids.get(&id).copied());
             }
         }
-        let splits = self.fix_tables_with(&claims);
+        let returns = self.fix_tables_with(&claims);
         self.rev = self.rev.wrapping_add(1);
         // Past any return the fix-up put inside the pasted text.
-        end + splits.iter().filter(|&&s| s < end).count()
+        (end + returns.iter().filter(|&&r| r < end).count(), returns)
     }
 
     /// [`Story::insert_story`] for text moved inside this story: `src` was extracted from it and
