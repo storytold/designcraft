@@ -124,7 +124,7 @@ pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(StyleKind, String)]) ->
 
 /// [`drop_taken`] for the paragraph and character styles a paste or a copy of objects brought in from another
 /// document, in the document's list order.
-pub(crate) fn drop_adopted_taken(d: &mut designcraft_doc::Document, adopted: &designcraft_doc::AdoptedStyles) {
+pub(crate) fn drop_adopted_taken(d: &mut designcraft_doc::Document, adopted: &designcraft_doc::AdoptedStyles) -> Vec<String> {
     let st = &d.styles;
     let claiming: Vec<(StyleKind, String)> = st
         .paragraph
@@ -138,9 +138,7 @@ pub(crate) fn drop_adopted_taken(d: &mut designcraft_doc::Document, adopted: &de
                 .map(|c| (StyleKind::Character, c.name.clone())),
         )
         .collect();
-    if !claiming.is_empty() {
-        drop_taken(d.styles_mut(), &claiming);
-    }
+    if claiming.is_empty() { Vec::new() } else { drop_taken(d.styles_mut(), &claiming) }
 }
 
 #[cfg(test)]

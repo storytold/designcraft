@@ -51,7 +51,8 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let (story, table) = (g.story, g.table);
     let frame = s.doc()?.selection.text.filter(|t| t.story == story).and_then(|t| t.frame);
     s.edit(|d, sel| {
-        let (mut src, from) = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source)?;
+        let mut dropped = Vec::new();
+        let (mut src, from) = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source, &mut dropped)?;
         // The copied cells' chains where they were copied from.
         let chains = from.copied_chains(&copy.regions, &src.cells);
         d.fresh_cell_table_ids(story, &mut src);
@@ -67,6 +68,8 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
             text: Some(TextSel { story, anchor: 0, focus: 0, frame, cell: Some(CellAddr { table, row, col }) }),
             ..Default::default()
         };
-        Ok(json!({"pasted": n, "kind": if cols { "columns" } else { "rows" }, "turned": turned}))
+        let mut result = json!({"pasted": n, "kind": if cols { "columns" } else { "rows" }, "turned": turned});
+        crate::cmd::edit::add_warnings(&mut result, &dropped);
+        Ok(result)
     })
 }

@@ -161,6 +161,10 @@ impl DesignApp {
                         | "layout.pages.copyFromDocument"
                         | "table.insert"
                         | "table.convertFromText"
+                        | "table.pasteBefore"
+                        | "table.pasteAfter"
+                        | "library.place"
+                        | "snippet.place"
                 ) =>
             {
                 self.paste_notice(dropped, v.get("warnings"))

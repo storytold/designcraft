@@ -106,7 +106,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error; a footnote reference, anchored object, note, table anchor or variable marker goes in only kept from the match through a group, once and in order, and stays where it is with what it carries (a table anchor in a paragraph of its own: text next to it starts a new one, and a return that gives it its paragraph stays); a match that is only a table (its anchor, or an edge of its paragraph such as ^ or $) is skipped unless the Change only formats; one in change's own text or from a group outside the match is an error, and the clipboard text leaves markers out), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored; a story marker character in glyph or changeGlyph is an error), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, tablesSkipped?: n (matches skipped because they are only a table), returnsKept?: n (matches left as they were because their return gives a table its own paragraph, or because a copied table would part a table from its caption; neither is in count), clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out), tablesAsText?: n and warnings (the copy went into type on a path with n tables as their text)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error; a footnote reference, anchored object, note, table anchor or variable marker goes in only kept from the match through a group, once and in order, and stays where it is with what it carries (a table anchor in a paragraph of its own: text next to it starts a new one, and a return that gives it its paragraph stays); a match that is only a table (its anchor, or an edge of its paragraph such as ^ or $) is skipped unless the Change only formats; one in change's own text or from a group outside the match is an error, and the clipboard text leaves markers out), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored; a story marker character in glyph or changeGlyph is an error), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, tablesSkipped?: n (matches skipped because they are only a table), returnsKept?: n (matches left as they were because their return gives a table its own paragraph, or because a copied table would part a table from its caption; neither is in count), clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out), tablesAsText?: n and warnings (the copy went into type on a path with n tables as their text; warnings also name the shortcuts of incoming styles that were not kept)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
@@ -959,6 +959,8 @@ struct Outcome {
     left_out: bool,
     /// Tables the clipboard copies brought into type on a path as their text.
     tables_as_text: usize,
+    /// A sentence for each shortcut of a style the clipboard copy brought that was not kept.
+    dropped_shortcuts: Vec<String>,
 }
 
 impl Outcome {
@@ -973,6 +975,7 @@ impl Outcome {
             out["clipboardObjectsLeftOut"] = json!(true);
         }
         super::edit::report_tables_as_text(&mut out, self.tables_as_text);
+        super::edit::add_warnings(&mut out, &self.dropped_shortcuts);
         out
     }
 
@@ -984,6 +987,12 @@ impl Outcome {
         self.returns_kept = self.returns_kept.saturating_add(n("returnsKept"));
         self.left_out |= r.get("clipboardObjectsLeftOut").and_then(Value::as_bool).unwrap_or(false);
         self.tables_as_text = self.tables_as_text.saturating_add(n("tablesAsText"));
+        let tables = super::edit::tables_as_text_warning(n("tablesAsText"));
+        for warning in r.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            if warning != tables && !self.dropped_shortcuts.iter().any(|known| known == warning) {
+                self.dropped_shortcuts.push(warning.to_owned());
+            }
+        }
     }
 }
 
@@ -1373,7 +1382,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
     let whole = context.domain != Domain::Selection;
     let unedited = s.doc()?.doc.clone();
-    let (done, changed, removed) = s.edit(|d, sel| {
+    let (mut done, changed, removed) = s.edit(|d, sel| {
         let styles = d.styles.clone();
         let mut done = Outcome::default();
         let mut built = 0usize;
@@ -1426,7 +1435,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 && let Some((sl, source)) = slice.as_mut()
                 && let Some(source) = source.take()
             {
-                super::edit::adopt_text(d, sl, &source, super::edit::copied_tables(&cut_out))?;
+                super::edit::adopt_text(d, sl, &source, super::edit::copied_tables(&cut_out), &mut done.dropped_shortcuts)?;
             }
             let in_note = cell.is_some_and(|c| c.footnote_id().is_some());
             let (fitted, as_text) = match slice.as_ref().filter(|_| clips_here) {
@@ -1539,8 +1548,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         Ok((done, changed, removed))
     })?;
     if done.count == 0 {
-        // Nothing was edited: no undo step.
+        // Nothing was edited: no undo step, and no style came in.
         s.doc_mut()?.doc = unedited;
+        done.dropped_shortcuts.clear();
     }
     // Change: Find Next goes on after the changed text, in the search's domain.
     if let (Some((sid, cell, old)), Some(len)) = (&found, changed) {

@@ -98,7 +98,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Item",
             [],
             None,
-            "{index, spread?, x?, y?} — at its original position unless x/y (top-left) are given",
+            "{index, spread?, x?, y?} — at its original position unless x/y (top-left) are given → as `snippet.place`",
             has_doc,
             |s, p| {
                 let lib = s.library.as_ref().ok_or_else(|| bad("library.place", "no library open"))?;
@@ -140,7 +140,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place",
             [],
             None,
-            "{index? (0), spread?, x?, y?, keep?: bool (stay on the conveyor)} — the Content Placer: the collected object at x/y (top-left)",
+            "{index? (0), spread?, x?, y?, keep?: bool (stay on the conveyor)} — the Content Placer: the collected object at x/y (top-left) → as `snippet.place`",
             has_doc,
             |s, p| {
                 let i = p.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;

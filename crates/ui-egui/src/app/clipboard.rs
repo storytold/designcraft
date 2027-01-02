@@ -1557,6 +1557,30 @@ mod tests {
         assert!(app.ui.status_announce.as_deref().is_some_and(|said| said.contains(warning)), "{r}");
     }
 
+    /// #4907: Paste, and Paste Before and After for copied rows, show and say the shortcut of an
+    /// incoming style that another style here has.
+    #[test]
+    fn a_paste_shows_the_shortcut_a_style_came_without() {
+        let (mut app, _clip) = app_over(None);
+        let row_of_new_table = |app: &mut DesignApp, style: &str| {
+            app.session.execute("style.cell.create", &json!({"name": style, "shortcut": "Ctrl+Alt+2"})).unwrap();
+            app.session.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+            app.session.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+            app.session.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+        };
+        row_of_new_table(&mut app, "Shaded");
+        app.session.execute("style.cell.apply", &json!({"name": "Shaded"})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        for id in ["edit.paste", "table.pasteBefore", "table.pasteAfter"] {
+            app.session.execute("file.new", &json!({"pages": 1})).unwrap();
+            row_of_new_table(&mut app, "Holder");
+            app.run(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let said = app.ui.status_announce.take().unwrap_or_default();
+            assert!(said.contains("Shaded") && app.ui.status == said, "{id}: {said:?}, {:?}", app.ui.status);
+        }
+    }
+
     #[test]
     fn paste_with_cells_selected_routes_foreign_text_to_the_cells() {
         let html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>";

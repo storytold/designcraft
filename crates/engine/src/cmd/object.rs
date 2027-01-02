@@ -1374,8 +1374,6 @@ pub(super) struct CopiedItems {
     pub(super) items: Vec<ItemId>,
     /// Each copied story of the source, with its copy.
     pub(super) stories: HashMap<StoryId, StoryId>,
-    /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
-    pub(super) dropped: Vec<String>,
     /// Each hidden swatch of the source that came under a new name, with its name here.
     pub(super) swatches: std::collections::BTreeMap<String, String>,
 }
@@ -1437,10 +1435,10 @@ fn duplicate_placed_with_story_map(
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
     let mut adopted = dst.adopt_styles_and_swatches(src, &out)?;
-    super::style::drop_adopted_taken_shortcuts(dst, &adopted);
-    let dropped = std::mem::take(&mut landing.dropped);
+    field_names.dropped_shortcuts.append(&mut landing.dropped);
+    field_names.dropped_shortcuts.extend(super::style::drop_adopted_taken_shortcuts(dst, &adopted));
     landing.settle(dst, &mut adopted, None, story_map.values().copied());
-    Ok(CopiedItems { items: out, stories: story_map, dropped, swatches: adopted.swatches })
+    Ok(CopiedItems { items: out, stories: story_map, swatches: adopted.swatches })
 }
 
 /// Give `dst` copies of the hyperlinks of `src` on the objects `items` maps and in the stories `stories` maps,
@@ -1529,6 +1527,8 @@ pub(in crate::cmd) struct CopiedFieldNames {
     taken: Option<HashSet<String>>,
     renamed: HashMap<String, String>,
     buttons: CopiedButtons,
+    /// A sentence for each shortcut of a style that came with the copies that was not kept.
+    pub(in crate::cmd) dropped_shortcuts: Vec<String>,
 }
 
 impl CopiedFieldNames {
@@ -1544,11 +1544,13 @@ impl CopiedFieldNames {
     }
 }
 
-/// `result` with `droppedActions` when the copies lost button actions.
+/// `result` with `droppedActions` when the copies lost button actions, and a warning for each
+/// style shortcut that was not kept.
 pub(in crate::cmd) fn with_dropped_actions(mut result: Value, copy: &CopiedFieldNames) -> Value {
     if let Some(fields) = result.as_object_mut().filter(|_| copy.dropped_actions() > 0) {
         fields.insert("droppedActions".into(), json!(copy.dropped_actions()));
     }
+    super::edit::add_warnings(&mut result, &copy.dropped_shortcuts);
     result
 }
 
