@@ -277,9 +277,56 @@ pub(crate) fn with_test_turkish_catalog(catalog: Option<&'static SharedCatalog>,
     f();
 }
 
-/// Looks up a label in lazily cached language tables, using the shared table where supported.
-/// Unknown languages and missing keys keep the source text; `tr` also handles blank entries.
+/// `craft-i18n` catalogs (`CRAFT_I18N`) for the languages with built-in tables, loaded on first
+/// use. They fill only the strings a built-in table has no translation for: a built-in
+/// translation always wins, so nothing the interface already shows changes. Swedish and Turkish
+/// read `craft-i18n` directly and are not listed.
+fn filler(lang: &str) -> Option<&'static SharedCatalog> {
+    #[cfg(test)]
+    if let Some(override_cat) = TEST_FILLER.with(std::cell::Cell::get) {
+        return override_cat.filter(|(code, _)| *code == lang).map(|(_, cat)| cat).filter(|cat| cat.is_loaded());
+    }
+    static FILLERS: OnceLock<HashMap<&'static str, OnceLock<SharedCatalog>>> = OnceLock::new();
+    let fillers = FILLERS.get_or_init(|| {
+        LANGUAGES.iter().map(|(code, _)| *code).filter(|code| !code.is_empty() && *code != "sv").map(|code| (code, OnceLock::new())).collect()
+    });
+    let (code, cell) = fillers.get_key_value(lang)?;
+    let cat = cell.get_or_init(|| SharedCatalog::new(CRAFT_I18N, code));
+    cat.is_loaded().then_some(cat)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_FILLER: std::cell::Cell<Option<Option<(&'static str, &'static SharedCatalog)>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_filler(filler: Option<(&'static str, &'static SharedCatalog)>, f: impl FnOnce()) {
+    struct Reset(Option<Option<(&'static str, &'static SharedCatalog)>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_FILLER.with(|cell| cell.set(self.0));
+        }
+    }
+    let prev = TEST_FILLER.with(|cell| cell.replace(Some(filler)));
+    let _reset = Reset(prev);
+    f();
+}
+
+/// Looks up a label in the built-in tables, then in the `craft-i18n` catalog for strings those
+/// tables don't translate. Unknown languages and missing keys keep the source text.
 fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
+    let text = builtin_lookup(lang, s);
+    // A blank row is a translation nobody has written yet.
+    if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+        return text;
+    }
+    filler(lang).and_then(|cat| cat.get(s)).or(text).unwrap_or(s)
+}
+
+/// Looks up a label in lazily cached language tables, using the shared table where supported.
+/// `None` for unknown languages and missing keys; a blank row comes back as it is.
+fn builtin_lookup<'a>(lang: &str, s: &'a str) -> Option<&'a str> {
     static GERMAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static JAPANESE: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static TRANSLATIONS: OnceLock<HashMap<&str, [&str; 5]>> = OnceLock::new();
@@ -295,61 +342,61 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     static GEORGIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static HUNGARIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     if lang == "hu" {
-        return HUNGARIAN.get_or_init(|| hu::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return HUNGARIAN.get_or_init(|| hu::TABLE.iter().copied().collect()).get(s).copied();
     }
     if lang == "ar" {
-        return ARABIC.get_or_init(|| ar::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return ARABIC.get_or_init(|| ar::TABLE.iter().copied().collect()).get(s).copied();
     }
     if lang == "he" {
-        return HEBREW.get_or_init(|| he::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return HEBREW.get_or_init(|| he::TABLE.iter().copied().collect()).get(s).copied();
     }
     // The German and Japanese tables cover the whole interface; the shared table's German and Japanese
     // columns are the fallback for keys added there after them.
     if lang == "de"
         && let Some(text) = GERMAN.get_or_init(|| de::TABLE.iter().copied().collect()).get(s).copied().filter(|text| !text.trim().is_empty())
     {
-        return text;
+        return Some(text);
     }
     if lang == "ja"
         && let Some(text) = JAPANESE.get_or_init(|| ja::TABLE.iter().copied().collect()).get(s).copied().filter(|text| !text.trim().is_empty())
     {
-        return text;
+        return Some(text);
     }
     // `fr::TABLE` holds the strings the shared table has no row for.
     if lang == "fr"
         && let Some(text) = FRENCH.get_or_init(|| fr::TABLE.iter().copied().collect()).get(s).copied().filter(|text| !text.trim().is_empty())
     {
-        return text;
+        return Some(text);
     }
     if lang == "pt-br" {
-        return PORTUGUESE_BR.get_or_init(|| pt_br::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return PORTUGUESE_BR.get_or_init(|| pt_br::TABLE.iter().copied().collect()).get(s).copied();
     }
     if lang == "it" {
-        return ITALIAN.get_or_init(|| it::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return ITALIAN.get_or_init(|| it::TABLE.iter().copied().collect()).get(s).copied();
     }
     if lang == "pl" {
-        return POLISH.get_or_init(|| pl::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return POLISH.get_or_init(|| pl::TABLE.iter().copied().collect()).get(s).copied();
     }
     if lang == "ka" {
-        return GEORGIAN.get_or_init(|| ka::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return GEORGIAN.get_or_init(|| ka::TABLE.iter().copied().collect()).get(s).copied();
     }
     if lang == "sv" {
-        return swedish_catalog().get(s).unwrap_or(s);
+        return swedish_catalog().get(s);
     }
     if lang == "tr" {
-        return active_turkish_catalog().and_then(|c| c.get(s)).unwrap_or(s);
+        return active_turkish_catalog().and_then(|c| c.get(s));
     }
     if lang == "uk" {
-        return UKRAINIAN.get_or_init(|| uk::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return UKRAINIAN.get_or_init(|| uk::TABLE.iter().copied().collect()).get(s).copied();
     }
     if lang == "ru" {
-        return RUSSIAN.get_or_init(|| ru::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return RUSSIAN.get_or_init(|| ru::TABLE.iter().copied().collect()).get(s).copied();
     }
     if lang == "cs" {
-        return CZECH.get_or_init(|| cs::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
+        return CZECH.get_or_init(|| cs::TABLE.iter().copied().collect()).get(s).copied();
     }
-    let Some(c) = column(lang) else { return s };
-    TRANSLATIONS.get_or_init(|| TABLE.iter().copied().collect()).get(s).and_then(|row| row.get(c)).copied().unwrap_or(s)
+    let c = column(lang)?;
+    TRANSLATIONS.get_or_init(|| TABLE.iter().copied().collect()).get(s).and_then(|row| row.get(c)).copied()
 }
 
 /// Context-sensitive captions in the shared table's languages (columns as in [`TABLE`]).
@@ -640,6 +687,31 @@ mod turkish_tests {
             assert_eq!(tr("tr", "Type"), "Yazı");
             assert_eq!(tr_context("tr", "Number:", "count"), "Sayı:");
         });
+    }
+}
+
+#[cfg(test)]
+mod filler_tests {
+    use super::*;
+
+    #[test]
+    fn craft_i18n_fills_only_strings_the_built_in_table_lacks() {
+        // "File" has a built-in Hebrew row; the second string has none in any table.
+        const MISSING: &str = "A string no built-in table translates";
+        assert_eq!(tr("he", MISSING), MISSING);
+        let built_in = tr("he", "File");
+        assert_ne!(built_in, "File");
+        static EMBEDDED: &[(&str, &str, &str)] = &[("he", "\tFile\tשונה\n", "\tA string no built-in table translates\tמחרוזת\n")];
+        static CAT: OnceLock<SharedCatalog> = OnceLock::new();
+        let cat = CAT.get_or_init(|| SharedCatalog::new(EMBEDDED, "he"));
+        with_test_filler(Some(("he", cat)), || {
+            // The gap is filled from craft-i18n, and the built-in translation still wins.
+            assert_eq!(tr("he", MISSING), "מחרוזת");
+            assert_eq!(tr("he", "File"), built_in);
+            // Another language doesn't read the Hebrew catalog.
+            assert_eq!(tr("de", MISSING), MISSING);
+        });
+        with_test_filler(None, || assert_eq!(tr("he", MISSING), MISSING));
     }
 }
 
