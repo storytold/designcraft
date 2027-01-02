@@ -1666,6 +1666,19 @@ fn xmp_app(x_res: &str, y_res: &str, unit: u8) -> Vec<u8> {
     seg
 }
 
+/// Little-endian BigTIFF with one Orientation entry.
+fn bigtiff_bytes_with_orientation(orientation: u16) -> Vec<u8> {
+    let mut t = vec![b'I', b'I', 43, 0, 8, 0, 0, 0];
+    t.extend_from_slice(&16u64.to_le_bytes());
+    t.extend_from_slice(&1u64.to_le_bytes());
+    t.extend_from_slice(&0x0112u16.to_le_bytes());
+    t.extend_from_slice(&3u16.to_le_bytes());
+    t.extend_from_slice(&1u64.to_le_bytes());
+    t.extend_from_slice(&u64::from(orientation).to_le_bytes());
+    t.extend_from_slice(&0u64.to_le_bytes());
+    t
+}
+
 /// Little-endian TIFF with Orientation, XResolution, YResolution, and ResolutionUnit.
 fn tiff_bytes_with_orientation(x: (u32, u32), y: (u32, u32), unit: u16, orientation: u16) -> Vec<u8> {
     let mut t = vec![b'I', b'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00];
@@ -1772,6 +1785,8 @@ fn png_from_rgba_parity_and_guards() {
 fn tiff_exif_orientation_and_progressive_jpeg_probes() {
     let tiff = tiff_bytes_with_orientation((300, 1), (150, 1), 2, 6);
     assert_eq!(raster_resolution(&tiff), Some((150.0, 300.0)));
+    assert_eq!(orientation(&bigtiff_bytes_with_orientation(6)), 6, "BigTIFF orientation is read");
+    assert_eq!(orientation(&bigtiff_bytes_with_orientation(1)), 1, "BigTIFF upright orientation");
 
     let prog = progressive_jpeg(16, 8, 3);
     assert_eq!(pixel_size(&prog), Some((16, 8)));
