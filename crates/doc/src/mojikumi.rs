@@ -35,6 +35,7 @@ pub struct Rules<'a> {
     base: Base,
     rows: &'a [MojikumiAki],
     assumed_base: bool,
+    fixed_ideograph_digit_spacing: bool,
 }
 /// The built-in set `name` names (with or without IDML's `$ID/`).
 fn preset(name: &str) -> Option<Base> {
@@ -80,7 +81,7 @@ impl<'a> Rules<'a> {
                 return Err("invalid spacing range or priority".into());
             }
         }
-        Ok(Some(Self { base: base_set, rows, assumed_base }))
+        Ok(Some(Self { base: base_set, rows, assumed_base, fixed_ideograph_digit_spacing: base.trim_start_matches("$ID/") == "SimpChineseDefault" }))
     }
 
     /// True when the table names no base set and the default one was used.
@@ -182,6 +183,12 @@ impl<'a> Rules<'a> {
         // digit (cl-19 / cl-24 in Table 1). A custom table's row for the pair is applied first.
         if (left == 8 && right == 25) || (left == 25 && right == 9) {
             return Aki::default();
+        }
+        // Simplified Chinese fixes the ideograph/half-width digit gap at its
+        // natural quarter em. Justification can open the intervening ideographs
+        // instead. CLREQ §6.3 allows a fixed Han/Western spacing style.
+        if self.fixed_ideograph_digit_spacing && matches!((left, right), (12, 25) | (25, 12)) {
+            return Aki::fixed(0.25);
         }
         let roman = |c| matches!(c, 18 | 25);
         let ideograph = |c| matches!(c, 3 | 7..=9 | 11 | 12 | 24 | 33);
@@ -285,6 +292,46 @@ mod tests {
         assert_eq!(wide, 24);
         assert_eq!(rules.pair(yen, wide).desired, 0.0, "￥９");
         assert_eq!(rules.pair(wide, percent).desired, 0.0, "９％");
+    }
+
+    #[test]
+    fn simplified_chinese_digit_spacing_leaves_other_presets_and_custom_rows_elastic() {
+        let mut styles = Styles::default();
+        styles.mojikumi_tables.push(MojikumiTable {
+            name: "Flexible".into(),
+            based_on: "$ID/SimpChineseDefault".into(),
+            overrides: vec![MojikumiAki {
+                target_class: 12,
+                side_class: 25,
+                after: true,
+                minimum: 0.0,
+                desired: 0.25,
+                maximum: 0.5,
+                priority: 2,
+                ..Default::default()
+            }],
+        });
+        let rule = |name| Rules::resolve(&styles, name).unwrap().unwrap();
+        for name in ["LineEndAllOneHalfEmEnum", "LineEndAllOneEmEnum", "TradChineseDefault"] {
+            for (left, right) in [(12, 25), (25, 12)] {
+                let aki = rule(name).pair(left, right);
+                assert!(aki.min < aki.desired && aki.desired < aki.max, "{name}");
+            }
+        }
+        for name in ["SimpChineseDefault", "$ID/SimpChineseDefault"] {
+            for (left, right) in [(12, 25), (25, 12)] {
+                let aki = rule(name).pair(left, right);
+                let natural = rule("TradChineseDefault").pair(left, right).desired;
+                assert_eq!((aki.min, aki.desired, aki.max), (natural, natural, natural), "{name}");
+            }
+        }
+        let custom = rule("MojikumiTable/Flexible");
+        let overridden = custom.pair(12, 25);
+        assert!(overridden.min < overridden.desired && overridden.desired < overridden.max);
+        let inherited = custom.pair(25, 12);
+        assert_eq!((inherited.min, inherited.max), (inherited.desired, inherited.desired));
+        let letters = rule("SimpChineseDefault").pair(12, 18);
+        assert!(letters.min < letters.desired && letters.desired < letters.max);
     }
 
     #[test]
