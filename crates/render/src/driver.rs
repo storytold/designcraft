@@ -148,12 +148,14 @@ impl Renderer {
         // (`opts.spread_clips`), or halfway to its neighbours when it has no explicit clip.
         let placed_bounds: Vec<Option<Rect>> =
             spreads.iter().map(|pl| doc.spread(pl.spread).map(|sp| pl.xf.transform_rect_bbox(sp.bounds()))).collect();
+        // Reversed so that the first clip wins when a spread is listed twice.
+        let spread_clips: HashMap<SpreadRef, Rect> = opts.spread_clips.iter().rev().copied().collect();
         let frames: Vec<(Frame, SpreadRef, Option<Rect>)> = spreads
             .iter()
             .enumerate()
             .filter_map(|(i, pl)| {
                 let sp = doc.spread(pl.spread)?;
-                let clip = opts.spread_clips.iter().find(|(r, _)| *r == pl.spread).map(|(_, c)| *c);
+                let clip = spread_clips.get(&pl.spread).copied();
                 let visible = pl.xf.inverse().transform_rect_bbox(canvas_visible);
                 let (in_view, band, visible) = if let Some(c) = clip {
                     let b = c.intersect(canvas_visible.inflate(1.0, 1.0));
@@ -162,7 +164,10 @@ impl Renderer {
                     (rect_overlaps(c, canvas_visible), Some(band), visible.intersect(spread_clip))
                 } else {
                     // Cull spreads far outside the viewport (pasteboard items may extend; allow a margin).
-                    (rect_overlaps(sp.bounds().inflate(2000.0, 2000.0), visible), spread_band(&placed_bounds, i, canvas_visible), visible)
+                    let in_view = rect_overlaps(sp.bounds().inflate(2000.0, 2000.0), visible);
+                    // The band looks at every spread: only for the few that are drawn.
+                    let band = in_view.then(|| spread_band(&placed_bounds, i, canvas_visible)).flatten();
+                    (in_view, band, visible)
                 };
                 in_view.then_some((Frame { doc, cache, view: view * pl.xf, visible, px, opts, mt }, pl.spread, band))
             })
