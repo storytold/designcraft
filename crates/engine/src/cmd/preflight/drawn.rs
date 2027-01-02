@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
-use designcraft_doc::{AnchoredObject, Content, Document, Item, SpreadRef};
+use designcraft_doc::{AnchoredObject, Content, Document, Item, SpreadRef, Story};
 use designcraft_geom::Affine;
 use designcraft_pdf::{drawn_children, item_exported, layer_exported, shown_parent_items};
 
@@ -58,6 +58,10 @@ pub(super) fn walk(d: &Document, cache: &Cache, f: &mut dyn FnMut(&Item, &Place)
 pub(super) fn walk_where(d: &Document, cache: &Cache, there: &dyn Fn(&Item, &Place) -> bool, f: &mut dyn FnMut(&Item, &Place)) {
     // This also stops an anchored object that would contain its own frame.
     let mut seen = HashSet::new();
+    // The text frames looked into, by the page their text was composed for. A text frame of a parent
+    // page whose text differs from page to page places its anchored objects page by page, so it is
+    // looked into again for each page that shows it, once for each.
+    let mut looked_into = HashSet::new();
     for (si, sp) in d.spreads.iter().enumerate() {
         let first = d.first_page_of_spread(si);
         let mut stack: Vec<(Node, Place)> = Vec::new();
@@ -76,25 +80,29 @@ pub(super) fn walk_where(d: &Document, cache: &Cache, there: &dyn Fn(&Item, &Pla
             if !item_exported(it) {
                 continue;
             }
-            if seen.contains(&it.id) {
-                // A group that was there on an earlier page can hold an object that comes with this one.
-                if place.sheet.is_some() {
-                    let inside = Place { parent: place.parent * it.xf, ..place };
-                    let children: Vec<_> = drawn_children(it).map(|c| (Node::Item(c.clone()), inside)).collect();
-                    stack.extend(children.into_iter().rev());
+            // Seen on an earlier page: `f` has had it.
+            let again = seen.contains(&it.id);
+            if !again {
+                if place.spread.is_some() {
+                    place.page = page_of(d, SpreadRef::Doc(si), it, place.parent);
                 }
-                continue;
-            }
-            if place.spread.is_some() {
-                place.page = page_of(d, SpreadRef::Doc(si), it, place.parent);
-            }
-            if there(it, &place) {
-                seen.insert(it.id);
-                f(it, &place);
+                if there(it, &place) {
+                    seen.insert(it.id);
+                    f(it, &place);
+                }
             }
             let inside = Place { parent: place.parent * it.xf, ..place };
-            let children: Vec<_> = drawn_children(it).map(|c| (Node::Item(c.clone()), inside)).collect();
-            if let Content::Text(tf) = &it.content {
+            // A group that was there on an earlier page can hold an object that comes with this one.
+            let children: Vec<_> =
+                if !again || place.sheet.is_some() { drawn_children(it).map(|c| (Node::Item(c.clone()), inside)).collect() } else { Vec::new() };
+            // A story with nothing anchored has nothing to find in its composition, which is then
+            // not made here: composing every story again made this walk, and the reports built on
+            // it, cost a second composition of each story in a long book.
+            if let Content::Text(tf) = &it.content
+                && let Some(story) = d.stories.get(&tf.story).filter(|st| has_anchored_content(st))
+                && (!again || (place.composed.is_some() && super::page_dependent(story)))
+                && looked_into.insert((it.id, place.composed))
+            {
                 let cs = cache.get(d, tf.story, place.composed);
                 let anchored = Place { spread: None, sheet: None, parent: inside.parent * d.text_local(it), ..place };
                 // The frame's anchored objects, and those in its footnotes and table cells.
@@ -108,6 +116,12 @@ pub(super) fn walk_where(d: &Document, cache: &Cache, there: &dyn Fn(&Item, &Pla
             stack.extend(children.into_iter().rev());
         }
     }
+}
+
+/// Whether `story` has anchored objects, footnotes, endnotes or tables: the only things a frame of
+/// it can place that are drawn apart from its text.
+fn has_anchored_content(story: &Story) -> bool {
+    !(story.objects.is_empty() && story.notes.is_empty() && story.endnotes.is_empty() && story.tables.is_empty())
 }
 
 /// Whether the export draws the fill and stroke of `it` itself: a group draws its objects only.

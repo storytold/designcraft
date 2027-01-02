@@ -120,6 +120,57 @@ pub(super) fn bleed_lr(side: PageSide, b: [f64; 4]) -> (f64, f64) {
     if side == PageSide::Left { (b[3], b[2]) } else { (b[2], b[3]) }
 }
 
+/// What each exported sheet draws, in spread space, for each document page it carries: the part of
+/// the sheet that is that page's. A sheet draws every item of its spread and keeps what falls in its
+/// slug area when it is included, else in its bleed rectangle (the trim rectangle when bleed is off),
+/// so an item reaches a page when it overlaps this. The rectangle runs the sheet's whole height, slug
+/// or bleed included, and the page's own width, with that amount added on a side that is the sheet's edge (both sides of a single page, the outer ones of
+/// a spread). A gap on a spread belongs to the page on its left. Empty when the options name pages
+/// the document does not have.
+pub fn page_reach(doc: &Document, opts: &PdfOptions) -> Vec<(usize, Rect)> {
+    let Ok(sheets) = page_sheets(doc, opts) else { return vec![] };
+    let mut out = Vec::new();
+    let mut next = 0;
+    let starts: Vec<_> = doc
+        .spreads
+        .iter()
+        .map(|spread| {
+            let first = next;
+            next += spread.pages.len();
+            first
+        })
+        .collect();
+    for sh in &sheets {
+        let first = starts[sh.spread];
+        let Some(sp) = doc.spreads.get(sh.spread) else { continue };
+        let start = out.len();
+        let shown = sh.shown();
+        for page in sh.pages.iter().copied() {
+            let Some(pg) = page.checked_sub(first).and_then(|i| sp.pages.get(i)) else { continue };
+            let x0 = if pg.x <= sh.trim.x0 { shown.x0 } else { pg.x };
+            let x1 = if pg.x + pg.width >= sh.trim.x1 { shown.x1 } else { pg.x + pg.width };
+            out.push((page, Rect::new(x0, shown.y0, x1, shown.y1)));
+        }
+        let sheet = &mut out[start..];
+        if sheet.len() > 1 {
+            // Reading order can run right to left. Sweep in physical order and
+            // keep the furthest edge so overlapping pages don't create false gaps.
+            sheet.sort_unstable_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+            let mut right = 0;
+            for i in 1..sheet.len() {
+                if sheet[right].1.x1 < sheet[i].1.x0 {
+                    sheet[right].1.x1 = sheet[i].1.x0;
+                }
+                if sheet[i].1.x1 > sheet[right].1.x1 {
+                    right = i;
+                }
+            }
+            sheet.sort_unstable_by_key(|(page, _)| *page);
+        }
+    }
+    out
+}
+
 /// The spread each exported PDF page shows (in page order).
 pub fn sheet_spreads(doc: &Document, opts: &PdfOptions) -> Vec<usize> {
     page_sheets(doc, opts).map(|v| v.iter().map(|s| s.spread).collect()).unwrap_or_default()
@@ -142,17 +193,20 @@ pub fn page_sheets(doc: &Document, opts: &PdfOptions) -> Result<Vec<Sheet>> {
     let b = used_bleed(doc, opts);
     let slug = opts.slug_amounts(doc);
     let mut out: Vec<Sheet> = Vec::new();
-    let mut seen_spreads: Vec<usize> = Vec::new();
+    // Selection order can be arbitrary. Index once instead of walking all
+    // preceding spreads again for each selected page.
+    let locations: Vec<_> = doc.spreads.iter().enumerate().flat_map(|(si, sp)| (0..sp.pages.len()).map(move |pi| (si, pi))).collect();
+    let mut seen_spreads = vec![false; doc.spreads.len()];
     for abs in pages {
-        let (si, pi) = doc.page_loc(abs).ok_or(PdfError::BadPage(abs.saturating_add(1)))?;
+        let (si, pi) = locations[abs];
         let sp: &Spread = &doc.spreads[si];
         // The sides of the pages at the left and right edges: inside and outside amounts follow them.
         let (pages, trim, left_side, right_side, label) = if opts.spreads {
-            if seen_spreads.contains(&si) {
+            if seen_spreads[si] {
                 continue;
             }
-            seen_spreads.push(si);
-            let first = doc.first_page_of_spread(si);
+            seen_spreads[si] = true;
+            let first = abs - pi;
             // The outer edges by position: a right-to-left spread lists its right page first.
             let outer = sp.outer_page_indices();
             let left = outer.and_then(|(l, _)| sp.pages.get(l)).map_or(PageSide::Single, |p| p.side);
@@ -649,6 +703,7 @@ fn export_with_form_fields(
     }
     let mut bytes = writer.finish().map_err(PdfError::from)?;
     let mut warnings = ex.warnings;
+    let widget_frames = ex.field_items;
     if ex.has_optional_content {
         bytes = crate::optional_content::register(&bytes)?;
     }
@@ -683,7 +738,7 @@ fn export_with_form_fields(
         }
     }
     warnings.dedup();
-    Ok(ExportReport { bytes, pages: sheets.len(), warnings, of_settings: Vec::new(), subset_fallbacks })
+    Ok(ExportReport { bytes, pages: sheets.len(), warnings, of_settings: Vec::new(), subset_fallbacks, widget_frames })
 }
 
 /// Each sheet's name and the names of the graphics placed on it, for PDF/X-1a's errors.

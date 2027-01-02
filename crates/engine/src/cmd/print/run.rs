@@ -182,6 +182,8 @@ pub(super) fn print_within(
             o.insert("pages".into(), json!(pages.iter().map(|p| p.saturating_add(1)).collect::<Vec<_>>()));
         }
         let mut pdf = colors.export(s, d, &params, opts.ink_name_room)?;
+        // The warnings Export PDF gives for it: text left out of the file, missing glyphs.
+        pdf.warnings.extend(export::content_warnings(d, &s.cache, &params, std::mem::take(&mut pdf.widget_frames))?);
         if send == SendData::None {
             let opts = export::options_for("file.print", &params, page_count)?;
             replaced += designcraft_pdf::drawn_graphics(d, &s.cache, &opts).map_err(|e| bad("file.print", e.to_string()))?;
@@ -279,7 +281,7 @@ pub(super) fn print_within(
     out["skippedBlank"] = json!(jobs.skipped_blank.iter().map(|&page| selection::position(d, page)).collect::<Vec<_>>());
     out["sizes"] = json!(jobs.sizes);
     out["bytes"] = json!(total_bytes);
-    out["warnings"] = json!(warnings.all);
+    out["warnings"] = json!(export::capped_keeping(warnings.all, &warnings.of_settings));
     out["settingWarnings"] = json!(warnings.of_settings);
     out["jobs"] = json!(titles);
     out["submissions"] = json!(submissions);
@@ -292,6 +294,8 @@ pub(super) fn print_within(
 #[derive(Default)]
 struct Warnings {
     all: Vec<String>,
+    /// The lines of `all`, to find one in: a document can give thousands.
+    listed: std::collections::HashSet<String>,
     /// Those that only say what the job's settings do, or what they ask of the user; the others are about what came of
     /// the job. The Summary has those it can tell without making the pages: not the objects with soft effects, the
     /// regions the flattener rasterised and the placed PDFs with hidden layers.
@@ -302,7 +306,7 @@ struct Warnings {
 impl Warnings {
     fn found(&mut self, warning: impl Into<String>) {
         let warning = warning.into();
-        if !self.all.contains(&warning) {
+        if self.listed.insert(warning.clone()) {
             self.all.push(warning);
         }
     }

@@ -68,7 +68,7 @@ pub(crate) use metadata::civil;
 pub(crate) use pipeline::export_pdf_with_cms;
 pub(crate) use pipeline::{MARK_LEN, exported_items, mark_start};
 pub use pipeline::{
-    Sheet, drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, page_sheets, print_color, sheet_spreads,
+    Sheet, drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, page_reach, page_sheets, print_color, sheet_spreads,
     shown_parent_items,
 };
 pub use raster_pdf::{Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Stamp};

@@ -291,7 +291,7 @@ fn issue(language: &str, word: &str, item: Option<ItemId>) -> Issue {
 }
 
 /// One issue per language in [`Found`]: of a word whose issue `stays` keeps, in a frame if there is one.
-pub(super) fn report(d: &Document, cache: &Cache, found: Found, stays: &dyn Fn(&mut Vec<Issue>), out: &mut Vec<Issue>) {
+pub(super) fn report(locs: &super::Locator, cache: &Cache, found: Found, stays: &dyn Fn(&mut Vec<Issue>), out: &mut Vec<Issue>) {
     for mut words in found.into_values() {
         words.sort_by_key(|w| (w.frame.is_none(), !w.certain));
         let mut issues: Vec<Issue> = words.iter().map(|w| issue(&w.language, &w.word, w.frame)).collect();
@@ -299,7 +299,7 @@ pub(super) fn report(d: &Document, cache: &Cache, found: Found, stays: &dyn Fn(&
             stays(&mut issues);
         }
         if let Some(mut issue) = issues.into_iter().next() {
-            issue.page = issue.item.and_then(|id| super::shown_page(d, cache, ItemId(id)));
+            issue.page = issue.item.and_then(|id| super::shown_page(locs, cache, ItemId(id)));
             out.push(issue);
         }
     }

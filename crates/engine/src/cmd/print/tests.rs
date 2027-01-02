@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::run::{print_with, print_with_backend};
-use crate::Session;
+use crate::{Result, Session};
 
 #[test]
 fn print_builds_the_spool_command() {
@@ -884,4 +884,79 @@ fn a_plain_print_is_the_exported_file() {
         })
         .unwrap();
     }
+}
+
+/// The PDF File › Print spools is missing the same text and has the same boxes as the one
+/// File › Export PDF writes, so Print says so too: a dry run is how a script finds out.
+#[test]
+fn print_warns_about_what_the_pdf_leaves_out() {
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with("DC Test Print Glyph Helper", &['न', 'म']).unwrap());
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+    let text = "First line is visible.\nSecond paragraph does not fit: this sentence carries the legal notice and must not vanish from the PDF without a warning.";
+    s.execute("frame.create", &json!({"rect": [20, 20, 280, 60], "content": "text", "text": text})).unwrap();
+    s.execute("frame.create", &json!({"rect": [20, 100, 280, 180], "content": "text", "text": "Hello नमन"})).unwrap();
+    let about = |r: &Value| -> Vec<String> { r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str().map(str::to_owned)).collect() };
+
+    let r = s.execute("file.print", &json!({"dryRun": true})).unwrap();
+    let w = about(&r);
+    assert!(w.iter().any(|w| w.contains("not in the export")), "overset text: {w:?}");
+    assert!(w.iter().any(|w| w.contains("missing-glyph")), "missing glyphs: {w:?}");
+    let exported = s.execute("file.exportPdf", &json!({})).unwrap();
+    assert_eq!(about(&r), about(&exported), "Print and Export PDF agree");
+
+    // The pages being printed are the ones reported on: page 2 holds neither frame.
+    let r = s.execute("file.print", &json!({"dryRun": true, "pages": "2"})).unwrap();
+    assert!(about(&r).is_empty(), "{r}");
+}
+
+/// `n` pages with one small frame each, every frame too small for its text.
+fn pages_of_overset_frames(n: usize) -> Result<Session> {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 400, "pages": n, "facingPages": false, "margins": 0}))?;
+    for page in 0..n {
+        let text = "Hello and a long long text that surely does not fit in this tiny frame at all, so it is overset.";
+        s.execute("frame.create", &json!({"spread": page, "rect": [10, 10, 120, 26], "content": "text", "text": text}))?;
+    }
+    Ok(s)
+}
+
+/// A document with thousands of overset frames must not return thousands of warnings: Print and
+/// Export PDF list the same first 200 and then one line with the rest, and a document just
+/// under the limit is listed whole.
+#[test]
+fn print_and_export_pdf_cap_the_warnings_alike() {
+    let list = |r: &Value| -> Vec<String> { r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_owned()).collect() };
+    let mut s = pages_of_overset_frames(250).unwrap();
+    let printed = list(&s.execute("file.print", &json!({"dryRun": true})).unwrap());
+    let exported = list(&s.execute("file.exportPdf", &json!({})).unwrap());
+    assert_eq!(printed.len(), 201, "{:?}", &printed[195..]);
+    assert_eq!(printed, exported);
+    assert!(printed[..200].iter().all(|w| w.contains("not in the export")));
+    assert_eq!(printed[200], "and 50 more warnings");
+    // The lines kept are the first ones, in page order.
+    assert!(printed[0].starts_with("page 1:") && printed[199].starts_with("page 200:"), "{:?}", (&printed[0], &printed[199]));
+
+    let mut s = pages_of_overset_frames(200).unwrap();
+    let printed = list(&s.execute("file.print", &json!({"dryRun": true})).unwrap());
+    assert_eq!(printed.len(), 200);
+    assert_eq!(printed, list(&s.execute("file.exportPdf", &json!({})).unwrap()));
+    assert!(printed.iter().all(|w| w.contains("not in the export")), "no trailer under the cap");
+}
+
+/// A warning every job gives is listed once, where the first job put it.
+#[test]
+fn print_lists_a_warning_every_job_gives_once_in_first_seen_order() {
+    let mut s = pages_of_overset_frames(3).unwrap();
+    s.execute("layout.createAlternate", &json!({"name": "Wide", "width": 900, "height": 600})).unwrap();
+    let id = s.execute("frame.create", &json!({"spread": 0, "rect": [150, 100, 250, 200]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"ids": [id], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [id], "on": true, "distance": 8, "size": 6})).unwrap();
+    let r = s.execute("file.print", &json!({"dryRun": true, "standard": "x4", "layouts": [], "separateJobs": true})).unwrap();
+    assert_eq!(r["jobs"].as_array().unwrap().len(), 2, "{r}");
+    let w: Vec<&str> = r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+    assert_eq!(w.iter().filter(|w| w.contains("soft effects")).count(), 1, "{w:?}");
+    assert!(w[0].contains("soft effects"), "the first job's own warning comes first: {w:?}");
+    let (first, second) = (w.iter().position(|w| w.starts_with("page 1:")), w.iter().position(|w| w.starts_with("page 4:")));
+    assert!(first.is_some() && second.is_some() && first < second, "each job's lines, in job order: {w:?}");
 }

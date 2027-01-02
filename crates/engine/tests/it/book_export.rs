@@ -75,6 +75,40 @@ fn text_a_chapter_has_no_room_for_is_warned_about_with_its_file() {
     assert!(overset(&export(&mut s, json!({"pages": "1-3,5"})).0).is_empty());
 }
 
+/// The widget annotations in the file itself.
+fn widgets(pdf: &[u8]) -> usize {
+    use hayro_syntax::object::{Array, Dict, Name};
+    let parsed = hayro_syntax::Pdf::new(pdf.to_vec()).unwrap();
+    parsed
+        .pages()
+        .iter()
+        .filter_map(|page| page.raw().get::<Array>(b"Annots"))
+        .map(|a| a.iter::<Dict>().filter(|d| d.get::<Name>(b"Subtype").is_some_and(|n| n.as_ref() == b"Widget")).count())
+        .sum()
+}
+
+/// A form field's widget stands in for its frame's text only in a file that has the widget: merging chapters drops it.
+#[test]
+fn overset_text_in_a_form_field_is_warned_about_when_the_merge_drops_the_widget() {
+    let (d, mut s) = book();
+    let path = d.path().join("b.designcraft").to_string_lossy().to_string();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [72, 300, 140, 320], "content": "text", "text": "far too much text ".repeat(40)})).unwrap();
+    s.execute("form.set", &json!({"ids": [frame["id"]], "name": "Field", "kind": "textField"})).unwrap();
+    s.execute("file.save", &json!({})).unwrap();
+    s.execute("file.close", &json!({})).unwrap();
+    let overset = |r: &Value| -> Vec<String> {
+        r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("do not fit")).map(str::to_string).collect()
+    };
+    // Page 4 is the second chapter's first page: exported alone, the chapter's PDF keeps its widget.
+    let (r, pdf) = export(&mut s, json!({"pages": "4"}));
+    assert_eq!((widgets(&pdf), overset(&r)), (1, vec![]));
+    let (r, pdf) = export(&mut s, json!({}));
+    assert_eq!(widgets(&pdf), 0);
+    let merged = overset(&r);
+    assert!(merged.len() == 1 && merged[0].contains("b.designcraft"), "{merged:?}");
+}
+
 #[test]
 fn a_standard_is_kept_for_one_chapter_and_refused_for_a_merge() {
     let (d, mut s) = book();

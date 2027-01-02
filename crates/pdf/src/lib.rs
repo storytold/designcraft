@@ -78,7 +78,7 @@ pub use export::{
     BlankCheck, BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, Face, GrayPage,
     GuideLine, MAX_BOOKLET_PARTS, Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Sheet as PageSheet, Stamp, check_colors, drawn_children,
     drawn_graphics, export_booklet, export_pdf, export_pdf_with_report, gray_pdf, is_monochrome, item_exported, layer_exported, merge_pdfs,
-    page_guide_lines, page_sheets, plan_booklet, print_color, sheet_spreads, sheets, shown_parent_items, write_booklet,
+    page_guide_lines, page_reach, page_sheets, plan_booklet, print_color, sheet_spreads, sheets, shown_parent_items, write_booklet,
 };
 pub use marks::{MarkShapes, ink_name, ink_name_room, mark_shapes, mark_warnings, print_margins};
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
@@ -86,6 +86,12 @@ pub use pdfx1a::check_pdfx1a;
 pub use scope::{ExportScope, LayerSet, PrintedGuides};
 pub use text_black::text_as_black;
 pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions, first_page_ref};
+
+/// Whether the PDF item stack can draw an item at this one-based depth.
+/// Groups and items placed in text both nest beneath their enclosing item.
+pub fn item_depth_allowed(depth: usize) -> bool {
+    depth <= 64
+}
 
 /// PDF standard to target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -463,6 +469,8 @@ pub struct ExportReport {
     /// The fonts [`PdfOptions::font_subset_percent`] asked to embed whole that kept their subset:
     /// their licence, a collection, a variable font or colour glyphs don't allow it.
     pub subset_fallbacks: Vec<String>,
+    /// Text frames omitted from the page content because this PDF drew their widgets.
+    pub widget_frames: std::collections::HashSet<designcraft_doc::ItemId>,
 }
 
 #[derive(Clone, Debug, thiserror::Error, PartialEq)]

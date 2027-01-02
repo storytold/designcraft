@@ -231,5 +231,12 @@ fn write_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions, pla
     let mut warnings = ex.warnings;
     bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), &cms, Standard::None, &mut warnings)?;
     warnings.dedup();
-    Ok(ExportReport { bytes, pages: plan.spreads.len(), warnings, of_settings: Vec::new(), subset_fallbacks: Vec::new() })
+    Ok(ExportReport {
+        bytes,
+        pages: plan.spreads.len(),
+        warnings,
+        of_settings: Vec::new(),
+        subset_fallbacks: Vec::new(),
+        widget_frames: Default::default(),
+    })
 }
