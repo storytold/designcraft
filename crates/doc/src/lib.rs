@@ -49,6 +49,7 @@ pub mod selection;
 mod slice;
 pub mod stories;
 pub mod story;
+mod stroke_style_refs;
 pub mod structure;
 pub mod styles;
 mod swatch_refs;
@@ -95,6 +96,7 @@ pub use page_label::{LabelSource, PageLabel};
 pub use selection::*;
 pub use stories::StoryMap;
 pub use story::*;
+pub use stroke_style_refs::StrokeStyleNames;
 pub use structure::{
     MAX_STRUCTURE_DEPTH, PRESET_TAGS, ParaRole, PresetTag, StructNode, StructRole, XmlContent, XmlElement, pdf_para_role, preset, struct_role,
 };

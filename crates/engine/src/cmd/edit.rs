@@ -234,8 +234,8 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// Copied text `slice` pasted into `d`: the graphics it places (from `src`, its
 /// [`text_source`]) under `d`'s ids, since `src`'s may name other files in another document;
 /// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
-/// styles, swatches and text variables it names that `d` lacks. Its tables land on the styles
-/// here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here:
+/// styles, stroke styles, swatches and text variables it names that `d` lacks. Its tables land on the
+/// styles here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here:
 /// what cells of `slice` that the caller settles come from.
 pub(crate) fn adopt_text(
     d: &mut designcraft_doc::Document,

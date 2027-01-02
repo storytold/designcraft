@@ -1,6 +1,6 @@
 //! Pages to and from another open document: the pages (size, margins, columns, guides) with their
-//! objects and what those need there: stories, graphics, swatches, styles, layers, parents and trap
-//! presets.
+//! objects and what those need there: stories, graphics, swatches, styles, stroke styles, layers,
+//! parents and trap presets.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Move Pages to Document…",
             ["Layout", "Pages"],
             None,
-            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers, parents and trap presets those use that the other document lacks (one of the same name there is used as it is; a page without a trap preset assigned follows the `[Default]` there; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
+            "{pages: [0-based page indices] | 1-based range string (\"1-3, 5\", \"all\"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, stroke styles, swatches, graphics, layers, parents and trap presets those use that the other document lacks (one of the same name there is used as it is; a page without a trap preset assigned follows the `[Default]` there; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document",
             has_other_document,
             move_to_document
         ),
@@ -527,8 +527,8 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], op: &mut Cop
 
 /// The styles the objects `roots` of `d` (copied from `src`) use, with their text, tables and
 /// anchored objects: the ones `d` has no style of that name for come from `src`, with the styles
-/// they are based on or name and the swatches those use. Table and cell styles came with the
-/// copies. `before`: the styles `d` had before those.
+/// they are based on or name and the swatches and stroke styles those use. Table and cell styles
+/// came with the copies. `before`: the styles `d` had before those.
 fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId], before: &Styles) -> Result<()> {
     let mut used = UsedStyles::default();
     let mut stories: Vec<StoryId> = Vec::new();
@@ -567,6 +567,7 @@ fn adopt_styles(d: &mut Document, src: &Document, roots: &[ItemId], before: &Sty
     let character: Vec<String> = used.character.into_iter().collect();
     crate::cmd::load_styles::adopt_used(d, src, &paragraph, &character, &[], &[], COPY)?;
     d.adopt_style_swatches(src, before);
+    d.adopt_stroke_styles_of_object_styles_since(src, before);
     // The conditions of the text, and of the paragraph and character styles that came with it.
     let mut conditions = used.conditions;
     let new_paragraph = d.styles.paragraph.iter().filter(|s| before.para(&s.name).is_none());
