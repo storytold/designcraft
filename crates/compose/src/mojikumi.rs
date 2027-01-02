@@ -26,6 +26,11 @@ pub struct Metrics {
     pub at_start: bool,
     pub explicit_before: bool,
     pub explicit_after: bool,
+    /// Grid tracking ([`grid_track`]): what the glyph's em grows by.
+    pub grid_aki: f64,
+    /// Grid tracking: how far a mark moved back to stay on its base. Taken back when a line break
+    /// parts the two and the mark is at the start of a line ([`edges`]).
+    pub to_base: f64,
 }
 
 fn eligible(g: &Glyph) -> bool {
@@ -38,10 +43,164 @@ fn eligible(g: &Glyph) -> bool {
 fn em(g: &Glyph) -> f64 {
     // A tate-chu-yoko group's em: its glyphs may be narrowed to fit it.
     if let Some([_, _, em]) = g.tcy {
-        return em;
+        return em + g.moji.grid_aki;
     }
-    // Actual scaled em, including vertical and composite-font scaling.
-    g.face.units_per_em() * if g.upright { g.sy } else { g.sx }
+    // Actual scaled em, including vertical and composite-font scaling, grown by grid tracking.
+    g.face.units_per_em() * if g.upright { g.sy } else { g.sx } + g.moji.grid_aki
+}
+
+/// The shaped clusters of `glyphs`, as index ranges: boundaries belong to clusters, not to
+/// individual glyphs. A tate-chu-yoko group is one cluster ([`crate::shape::collapse_tcy`] sets a
+/// run of marked glyphs as one group).
+fn clusters(glyphs: &[Glyph]) -> Vec<(usize, usize)> {
+    let mut clusters = Vec::new();
+    let mut start = 0;
+    while start < glyphs.len() {
+        let byte = glyphs[start].byte;
+        let tcy = glyphs[start].tcy.is_some();
+        let mut end = start + 1;
+        while end < glyphs.len() && (glyphs[end].byte == byte || (tcy && glyphs[end].tcy.is_some())) {
+            end += 1;
+        }
+        clusters.push((start, end));
+        start = end;
+    }
+    clusters
+}
+
+/// A glyph shaped without a width: a mark on its base. Its advance says nothing of that, since it
+/// carries the tracking after its cluster and, with that, the letter spacing.
+fn is_mark(g: &Glyph) -> bool {
+    g.moji.body == 0.0
+}
+
+/// A glyph's own width in its advance: without the tracking after it, the paragraph's desired
+/// letter spacing `letter_space` (a share of the space width, as [`crate::apply_desired_spacing`]
+/// adds it) and the mojikumi aki [`apply`] put after it, which are room between characters and no
+/// part of the one grid tracking grows.
+fn own_width(g: &Glyph, letter_space: f64) -> f64 {
+    if is_mark(g) {
+        return 0.0;
+    }
+    let spacing = if g.is_space() { 0.0 } else { letter_space * g.space };
+    (g.adv - g.track - spacing - g.moji.gap).max(0.0)
+}
+
+/// A character grid tracking grows: one set full-width. InDesign (observed black-box) grows kana,
+/// ideographs, full-width forms and the symbols a Japanese face sets full-width (※ … ① ★ ○ → Ⅱ),
+/// and leaves Latin letters, half-width kana and the dash U+2014. The symbols here are the ones
+/// mojikumi sets as ideographs, the leaders and the arrows.
+fn grid_tracked(c: char) -> bool {
+    crate::upright_in_vertical(c) || rules::class(c) == IDEOGRAPH || matches!(c, '…' | '‥' | '\u{2190}'..='\u{2193}')
+}
+
+/// Grid tracking in a frame grid (InDesign, observed black-box): each full-width CJK character's
+/// em grows by the grid's character aki `aki`, and its advance by the same share of it (a
+/// half-width bracket by half), with the glyph centred in the room. A tate-chu-yoko group is one
+/// character: its em grows once and its glyphs stay about one centre. Run after the desired
+/// spacing `letter_space` is in the advances and before [`apply`], so the mojikumi aki is measured
+/// in the grown em too (a 3 pt kana–Latin aki at 12 pt becomes 3.5 with a 2 pt aki);
+/// [`grid_edges`] after it.
+pub fn grid_track(glyphs: &mut [Glyph], aki: f64, letter_space: f64) {
+    if !aki.is_finite() || aki == 0.0 {
+        return;
+    }
+    for (start, end) in clusters(glyphs) {
+        let cluster = &mut glyphs[start..end];
+        if let Some([_, _, unit]) = cluster[0].tcy {
+            if !(unit > 0.0 && unit.is_finite() && cluster.iter().any(eligible)) {
+                continue;
+            }
+            // The group takes the room once, each glyph its advance's share of it (they share the
+            // em equally, and letter spacing can leave them unequal), and every glyph ends up
+            // moved by the same half of it: they turn about one centre, which stays in the middle
+            // of the cell.
+            // A negative aki may close cells up, never turn an advance backwards: not the em's,
+            // and not what spacing has left of the group's advance, nor of any glyph's in it.
+            let advance: f64 = cluster.iter().map(|g| g.adv).sum();
+            let aki = aki.max(-0.9 * unit.min(advance.max(0.0)));
+            let weight: f64 = cluster.iter().map(|g| g.adv.max(0.0)).sum();
+            let n = cluster.len() as f64;
+            let mut before = 0.0;
+            for g in cluster.iter_mut() {
+                let share = if weight > 0.0 { aki * g.adv.max(0.0) / weight } else { aki / n };
+                g.moji.grid_aki = aki;
+                g.adv += share;
+                g.dx += aki / 2.0 - before;
+                before += share;
+            }
+            cluster[0].moji.body += aki;
+            continue;
+        }
+        for i in 0..cluster.len() {
+            let g = &mut cluster[i];
+            let unit = em(g);
+            if !(eligible(g) && !is_mark(g) && grid_tracked(g.ch) && unit > 0.0 && unit.is_finite()) {
+                continue;
+            }
+            // A negative aki may close cells up, never turn an advance backwards: not the em's,
+            // and not what tracking has left of the advance: the character's with its marks' (the
+            // last of them carries the tracking), and its own, which is what grows. The em grows
+            // by what the width does.
+            let own = own_width(g, letter_space);
+            let advance = g.adv.min(g.adv + cluster[i + 1..].iter().take_while(|m| is_mark(m)).map(|m| m.adv).sum::<f64>());
+            let g = &mut cluster[i];
+            let least = -0.9 * unit.min(if own > 0.0 { advance.max(0.0) * unit / own } else { 0.0 });
+            let aki = aki.max(least);
+            let extra = aki * own / unit;
+            if !extra.is_finite() {
+                continue;
+            }
+            g.moji.grid_aki = aki;
+            g.adv += extra;
+            g.dx += extra / 2.0;
+            g.moji.body += extra;
+            // The marks on it stay on it, and are measured in its em where they carry the
+            // cluster's boundary ([`apply`] puts the trailing gap on the cluster's last glyph).
+            for mark in cluster[i + 1..].iter_mut().take_while(|m| is_mark(m)) {
+                mark.dx -= extra / 2.0;
+                mark.moji.to_base = extra / 2.0;
+                mark.moji.grid_aki = aki;
+            }
+        }
+    }
+}
+
+/// After [`apply`]: a grid-tracked character starting or ending a line gives back, on that side,
+/// half of what grid tracking added to its width as mojikumi set it (a bracket set half-width
+/// gives back half as much), so the line's first and last glyphs sit on its edges (on the first
+/// and last cell when the text is at the grid's size), as InDesign sets them.
+///
+/// The halves are a cluster's: the start is on its first glyph and the end on its last, where
+/// [`edges`] reads them. A mark after its base has the end as well as the base, since the breaker
+/// fits a line glyph by glyph and either may be the one it measures the line's end with.
+pub fn grid_edges(glyphs: &mut [Glyph], letter_space: f64) {
+    for (start, end) in clusters(glyphs) {
+        if glyphs[start].tcy.is_some() {
+            let own = glyphs[start].moji.grid_aki;
+            glyphs[start].moji.start -= own / 2.0;
+            glyphs[end - 1].moji.end -= own / 2.0;
+            continue;
+        }
+        // What grid tracking added to glyph `i`'s width; a mark has its base's em and no width
+        // of its own.
+        let own = |i: usize| {
+            let g = &glyphs[i];
+            let unit = em(g);
+            let own = own_width(g, letter_space) * g.moji.grid_aki / unit;
+            (g.moji.grid_aki != 0.0 && unit > 0.0 && !is_mark(g) && own.is_finite()).then_some(own)
+        };
+        // The cluster's first grown glyph has the half that falls before a line, its last the
+        // half after one.
+        let first = (start..end).find_map(own);
+        let last = (start..end).rev().find_map(|i| own(i).map(|o| (i, o)));
+        if let Some(first) = first {
+            glyphs[start].moji.start -= first / 2.0;
+        }
+        if let Some((i, last)) = last {
+            glyphs[i..end].iter_mut().for_each(|g| g.moji.end -= last / 2.0);
+        }
+    }
 }
 /// The character class a glyph is spaced as. A tate-chu-yoko group is one ideograph, whatever
 /// it holds (InDesign, observed: no aki between an ideograph and the digits of a group, and the
@@ -54,22 +213,8 @@ const IDEOGRAPH: i16 = 12;
 
 pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
     let Ok(Some(table)) = Rules::resolve(styles, name) else { return };
-    // Boundaries belong to shaped clusters, not individual glyphs. In particular
-    // the advance carrying a following gap must come after all attached marks.
-    let mut clusters = Vec::new();
-    let mut start = 0;
-    while start < glyphs.len() {
-        let byte = glyphs[start].byte;
-        // A tate-chu-yoko group is one cluster: [`crate::shape::collapse_tcy`] sets a run of
-        // marked glyphs as one group.
-        let tcy = glyphs[start].tcy.is_some();
-        let mut end = start + 1;
-        while end < glyphs.len() && (glyphs[end].byte == byte || (tcy && glyphs[end].tcy.is_some())) {
-            end += 1;
-        }
-        clusters.push((start, end));
-        start = end;
-    }
+    // In particular the advance carrying a following gap must come after all attached marks.
+    let clusters = clusters(glyphs);
     for &(start, end) in &clusters {
         let cluster = &mut glyphs[start..end];
         if !cluster.iter().any(eligible) {
@@ -133,6 +278,11 @@ pub fn edges(line: &mut [Glyph]) {
         g.moji.at_start = true;
         g.adv += g.moji.start;
         g.dx += g.moji.start;
+    }
+    // The marks a line break parted from their base start the line where they do without grid
+    // tracking.
+    for g in line.iter_mut().take_while(|g| is_mark(g)) {
+        g.dx += g.moji.to_base;
     }
     if let Some(g) = line.iter_mut().rev().find(|g| !crate::breaker::is_forced(g.ch)) {
         g.adv += g.moji.end;
