@@ -153,6 +153,8 @@ fn settings_without_a_control_are_named() {
 fn the_summary_refuses_the_cmyk_that_pdf_x1a_cannot_name() {
     use designcraft_color::cms::{COATED_FOGRA39, DocProfile, GENERIC_CMYK};
     let into = |name: &str| json!({"conversion": "destination", "destination": name});
+    // Tagging the document shown changes the colour settings the tests of this process share.
+    let _settings = designcraft_engine::colormgmt::lock_settings();
     let mut s = Session::new();
     s.execute("file.new", &json!({"width": 100, "height": 100})).unwrap();
     s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap();

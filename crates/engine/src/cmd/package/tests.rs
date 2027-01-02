@@ -738,3 +738,21 @@ fn a_package_reached_through_a_link_and_dot_dot_links_to_the_copies_it_wrote() {
     let links = s.execute("links.list", &json!({})).unwrap().to_string();
     assert!(!links.contains("missing"), "{links}");
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn packaging_does_not_replace_an_indesign_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let params = json!({"dir": dir.path(), "idml": true, "pdf": false});
+    s.execute("file.package", &params).unwrap();
+    let written = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "idml")).unwrap();
+    // An InDesign file under the name the package writes.
+    let mut signed = craft_indd::SIGNATURE.to_vec();
+    signed.resize(4096, 0);
+    std::fs::write(&written, &signed).unwrap();
+    let e = s.execute("file.package", &params).expect_err("an InDesign file must not be replaced").to_string();
+    assert!(e.contains("InDesign document"), "{e}");
+    assert_eq!(std::fs::read(&written).unwrap(), signed);
+}
