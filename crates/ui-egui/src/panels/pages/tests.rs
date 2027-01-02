@@ -1336,6 +1336,30 @@ mod framework_path {
         assert_eq!(crate::canvas::current_page(h.state()), Some(1));
     }
 
+    #[test]
+    fn explicit_page_jumps_select_only_the_destination_page() {
+        let mut h = open(app_with(7, true), vec2(300.0, 900.0));
+        click(&mut h, "Page 2");
+        assert!(selected(&h, "Page 2"));
+        h.state_mut().run("view.goToPage", json!({"page": "6"})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(crate::canvas::current_page(h.state()), Some(5));
+        assert!(selected(&h, "Page 6"));
+        assert!(!selected(&h, "Page 2") && !selected(&h, "Page 7"));
+
+        h.state_mut().run("view.nextPage", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![6]));
+        assert!(selected(&h, "Page 7") && !selected(&h, "Page 6"));
+
+        // Moving the viewport alone leaves the panel selection, and picking a spread still selects all its pages.
+        crate::canvas::go_to_page(h.state_mut(), 0);
+        steps(&mut h, 3);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![6]));
+        click(&mut h, "2–3");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 2]));
+    }
+
     /// Shift+click selects a range, Cmd/Ctrl+click toggles pages, and both the page context menu and footer trash act
     /// on the selected pages in one undo step.
     #[test]
