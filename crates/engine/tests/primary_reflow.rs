@@ -147,6 +147,70 @@ fn undoing_a_later_removal_keeps_the_earlier_one() {
 }
 
 #[test]
+fn primary_frame_resize_reflows_only_on_commit_in_one_undo_step() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "primaryTextFrame": true})).unwrap();
+    let sid = s.doc().unwrap().doc.settings.primary_story.unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("text.insert", &json!({"text": "A short line.\n".repeat(12)})).unwrap();
+    let original = s.doc().unwrap().doc.clone();
+    let first = original.story(sid).unwrap().frames[0];
+    let b = original.item(first).unwrap().bounds();
+    let full = [b.x0, b.y0, b.x1, b.y1];
+    let short = [b.x0, b.y0, b.x1, b.y0 + 48.0];
+    for (from, to) in [(full, short), (short, full)] {
+        let before = s.doc().unwrap().doc.clone();
+        s.begin_interaction("Resize").unwrap();
+        s.preview("transform.resize", json!({"ids": [first.0], "from": from, "to": to})).unwrap();
+        let preview = &s.doc().unwrap().doc;
+        assert_eq!(preview.page_count(), before.page_count());
+        assert_eq!(compose::compose_story(preview, sid, &Default::default()).is_overset(), to == short);
+        s.commit_interaction().unwrap();
+        let after = s.doc().unwrap().doc.clone();
+        if to == short {
+            assert!(after.page_count() > before.page_count());
+        } else {
+            assert_eq!(after.page_count(), original.page_count());
+        }
+        assert!(!compose::compose_story(&after, sid, &Default::default()).is_overset());
+        assert_eq!(after.story(sid).unwrap().text, original.story(sid).unwrap().text);
+        after.check().unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before));
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &after));
+    }
+
+    s.execute("prefs.set", &json!({"smartTextReflow": false})).unwrap();
+    s.begin_interaction("Resize").unwrap();
+    s.preview("transform.resize", json!({"ids": [first.0], "from": full, "to": short})).unwrap();
+    s.commit_interaction().unwrap();
+    assert!(compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default()).is_overset());
+}
+
+#[test]
+fn resize_deselects_a_removed_primary_frame_and_undo_restores_it() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "primaryTextFrame": true})).unwrap();
+    let doc = s.doc().unwrap().doc.clone();
+    let sid = doc.settings.primary_story.unwrap();
+    let last = *doc.story(sid).unwrap().frames.last().unwrap();
+    let b = doc.item(last).unwrap().bounds();
+    s.execute("selection.set", &json!({"ids": [last.0]})).unwrap();
+    s.begin_interaction("Resize").unwrap();
+    s.preview("transform.resize", json!({"from": [b.x0,b.y0,b.x1,b.y1], "to": [b.x0,b.y0,b.x1,b.y0+56.0]})).unwrap();
+    s.commit_interaction().unwrap();
+    assert_eq!(s.doc().unwrap().doc.page_count(), 1);
+    assert!(s.doc().unwrap().doc.item(last).is_none());
+    assert!(s.doc().unwrap().selection.is_empty());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().doc.item(last).is_some());
+    assert_eq!(s.doc().unwrap().selection.items, [last]);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().selection.is_empty());
+}
+
+#[test]
 fn overset_left_by_an_interaction_reflows_on_the_next_edit() {
     let (mut s, sid, _) = primary_chain();
     let before = s.doc().unwrap().doc.clone();
