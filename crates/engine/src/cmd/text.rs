@@ -666,7 +666,12 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
                 let msg = format!("range {a}..{b} must be UTF-8 byte offsets on character boundaries, start <= end; {what} is {n} bytes");
                 return Err(bad(CMD, msg));
             }
+            // A return at a table caption's outer end types past the caption, as in `text.insert`.
+            let caption = if a == b && text.contains('\n') { st.prepare_caption_typing(a) } else { None };
             st.replace(a..b, &text);
+            if let Some(c) = caption {
+                st.finish_caption_typing(c, a, &text);
+            }
             st.len()
         };
         // Hyperlinks and the other text ranges belong to the outer story, so a cell edit leaves them (as `text.insert`).

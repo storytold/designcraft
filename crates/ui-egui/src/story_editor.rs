@@ -1178,14 +1178,38 @@ fn caret_edges(galley: &egui::Galley, text: &str, caret: usize) -> (bool, bool) 
 
 /// The edit that turns `old` into `new` as one range replacement: the bytes of `old` between their common prefix and
 /// suffix, and what replaces them. `None` when they are equal.
-fn minimal_edit(old: &str, new: &str) -> Option<(usize, usize, String)> {
+///
+/// A return typed before a return, or a letter beside the same one, gives the same text at each of these places. The
+/// caret (in bytes, `before` the edit and `after` it) tells which one it was, and with it which paragraph or format the
+/// story copies. `moved` says that the caret went elsewhere between the two, before the edit. For an undo or redo of the
+/// field's last change, `before` is where that change left off and there is no `after`.
+fn minimal_edit(old: &str, new: &str, before: Option<usize>, after: Option<usize>, moved: bool) -> Option<(usize, usize, String)> {
     if old == new {
         return None;
     }
+    let shorter = old.len().min(new.len());
     let pre = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    let suf = old.bytes().rev().zip(new.bytes().rev()).take_while(|(a, b)| a == b).count();
+    if pre + suf > shorter {
+        let by = old.len().abs_diff(new.len());
+        let behind = if new.len() > old.len() { after.and_then(|c| c.checked_sub(by)) } else { after };
+        // An edit leaves the caret right after what it put in, or where it took text out. Undo puts back one that can be
+        // from an earlier place, so where the caret was comes first unless it moved.
+        let starts = if moved {
+            [behind, before, after]
+        } else if new.len() > old.len() {
+            [before, behind, after]
+        } else {
+            // A forward delete leaves the caret where it was; a backspace, or an undone insert, had it at the end.
+            [before.filter(|_| before == after), before.and_then(|c| c.checked_sub(by)), after]
+        };
+        let fits = |at: &usize| (shorter - suf..=pre).contains(at) && old.is_char_boundary(*at) && new.is_char_boundary(*at);
+        if let Some(at) = starts.into_iter().flatten().find(fits) {
+            return Some(if new.len() > old.len() { (at, at, new[at..at + by].to_owned()) } else { (at, at + by, String::new()) });
+        }
+    }
     let pre = (0..=pre).rev().find(|&i| old.is_char_boundary(i) && new.is_char_boundary(i)).unwrap_or(0);
-    let max_suf = old.len().min(new.len()) - pre;
-    let suf = old.bytes().rev().zip(new.bytes().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
+    let suf = suf.min(shorter - pre);
     let suf = (0..=suf).rev().find(|&k| old.is_char_boundary(old.len() - k) && new.is_char_boundary(new.len() - k)).unwrap_or(0);
     Some((pre, old.len() - suf, new[pre..new.len() - suf].to_string()))
 }
@@ -1404,7 +1428,9 @@ mod framework {
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::menu::Menu;
     use craft_ui_widgets::primitives::{TextKey, TextLayout, TextOptions, TextRun, Wrap};
+    use craft_ui_widgets::runtime::commands::EditCommand;
     use craft_ui_widgets::runtime::focus::{FocusRequest, KeepKeys, KeyUse};
+    use craft_ui_widgets::runtime::keys::intents_of;
     use craft_ui_widgets::style::{ComponentStyle, StyleCx, TypeRole};
     use egui::{FontId, Pos2, Rect, Response, Stroke, Vec2, pos2, vec2};
 
@@ -1445,11 +1471,108 @@ mod framework {
     }
 
     /// Whether the caret was on the text's first row and on its last, as the last pass laid the text out: an Up or
-    /// Down there leaves the field.
+    /// Down there leaves the field. And the byte the caret was at, from which the next pass's edit starts.
     #[derive(Clone, Default)]
     struct Edges {
         first: bool,
         last: bool,
+        caret: Option<usize>,
+    }
+
+    /// The last change a field made to its text, kept for the undo or redo that reverses it.
+    #[derive(Clone, Copy)]
+    struct LastChange {
+        /// The byte the change left off at: after what it put in, or where it took text out.
+        end: usize,
+        /// The caret after the pass that made it.
+        caret: Option<usize>,
+        /// It was an undo, so a redo reverses it; an undo reverses any other change.
+        undone: bool,
+    }
+
+    /// Whether the event moves the caret: a key or a press of the pointer.
+    fn moves_caret(event: &egui::Event) -> bool {
+        use egui::{Event, Key};
+        matches!(
+            event,
+            Event::PointerButton { pressed: true, .. }
+                | Event::Key {
+                    key: Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown,
+                    pressed: true,
+                    ..
+                }
+        )
+    }
+
+    /// Whether the event types or deletes. A paste, a cut and an input method's commit don't count: the field does those
+    /// before it reads any key, so the caret has not moved for them.
+    fn types(event: &egui::Event) -> bool {
+        use egui::{Event, Key};
+        matches!(event, Event::Text(_) | Event::Key { key: Key::Enter | Key::Backspace | Key::Delete, pressed: true, .. })
+    }
+
+    /// The caret `at` in `text` taken through the moves among `events`, or with `back` to where it was before them.
+    /// `None` when they don't tell: a move other than a plain Left or Right, or right-to-left text, where those go by
+    /// sight.
+    fn step_caret(text: &str, mut at: usize, events: &[egui::Event], back: bool) -> Option<usize> {
+        use egui::{Event, Key};
+        use unicode_bidi::BidiClass;
+        if text.chars().any(|c| matches!(unicode_bidi::bidi_class(c), BidiClass::R | BidiClass::AL)) {
+            return None;
+        }
+        let mut moves: Vec<_> = events.iter().filter(|event| moves_caret(event)).collect();
+        if back {
+            moves.reverse();
+        }
+        for event in moves {
+            let Event::Key { key: key @ (Key::ArrowLeft | Key::ArrowRight), modifiers, .. } = event else { return None };
+            if !modifiers.is_none() {
+                return None;
+            }
+            at = if (*key == Key::ArrowRight) != back {
+                at + text.get(at..)?.chars().next().map_or(0, char::len_utf8)
+            } else {
+                at - text.get(..at)?.chars().next_back().map_or(0, char::len_utf8)
+            };
+        }
+        Some(at)
+    }
+
+    /// What `minimal_edit` reads this pass's change of `old` into `new` by: the caret the edit started from, the caret it
+    /// left, and whether the caret went elsewhere between the two, before the edit. `before` and `after` are the field's
+    /// caret before and after the pass, `events` its raw input, since a field takes the keys it acts on out of the
+    /// events, `history` whether it undid or redid, and `last` the field's last change.
+    fn edit_carets(
+        events: &[egui::Event],
+        (old, new): (&str, &str),
+        before: Option<usize>,
+        after: Option<usize>,
+        (history, last): (Option<bool>, Option<LastChange>),
+    ) -> (Option<usize>, Option<usize>, bool) {
+        if let Some(undo) = history {
+            return match last {
+                // It reverses the last change, which was where that change left off, wherever the caret is now and
+                // whichever caret the field puts back.
+                Some(last) if last.undone != undo => (Some(last.end), None, false),
+                // It goes further back. The caret tells nothing about that once it has moved.
+                _ => (before.filter(|&at| last.is_none_or(|last| last.caret == Some(at))), after, false),
+            };
+        }
+        let Some(first) = events.iter().position(types) else { return (before, after, false) };
+        let (lead, rest) = events.split_at(first);
+        let moved = lead.iter().any(moves_caret);
+        // A move after the typing takes the caret away from where the edit left it.
+        if rest.iter().any(moves_caret) {
+            let start = if moved { before.and_then(|at| step_caret(old, at, lead, false)) } else { before };
+            if let Some(start) = start {
+                let forward = matches!(rest.first(), Some(egui::Event::Key { key: egui::Key::Delete, .. }));
+                return (Some(start), forward.then_some(start), false);
+            }
+            if let Some(end) = after.and_then(|at| step_caret(new, at, rest, true)) {
+                return (before, Some(end), true);
+            }
+        }
+        (before, after, moved)
     }
 
     /// What a field reports: the text's edit, the column width the bar was dragged to in this pass, whether Up (`false`)
@@ -1457,6 +1580,10 @@ mod framework {
     #[derive(Debug)]
     pub(super) struct StoryTextOutput {
         pub(super) edit: EditResponse<String>,
+        /// Where the caret was before this pass, in bytes.
+        pub(super) caret_before: Option<usize>,
+        /// `Some(true)` when this pass undid in the field, `Some(false)` when it redid.
+        pub(super) history: Option<bool>,
         pub(super) width: Option<f32>,
         pub(super) cross: Option<bool>,
         pub(super) focused: bool,
@@ -1556,6 +1683,8 @@ mod framework {
         fill: bool,
         /// The byte the caret is put at in this pass, when a focus move lands here.
         caret: Option<usize>,
+        caret_before: Option<usize>,
+        history: Option<bool>,
         width: Option<f32>,
         cross: Option<bool>,
     }
@@ -1611,6 +1740,16 @@ mod framework {
         }
 
         fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+            // Looked at here, before the text part takes its commands. The keys and the menu bar both end up as these,
+            // and the pass that runs one has no input that tells.
+            let mut intents = intents_of(cx.ui.ctx(), Some(cx.id), false);
+            while let Some(command) = intents.take_edit() {
+                match command {
+                    EditCommand::Undo => self.history = Some(true),
+                    EditCommand::Redo => self.history = Some(false),
+                    _ => {}
+                }
+            }
             let g = geometry(self.view, cx.content_rect, self.field.indent);
             if let Some(bar) = g.bar {
                 let _ = cx.part(BAR, bar).sense(Sense::DRAG).cursor(CursorIcon::ResizeHorizontal).drag_cursor(CursorIcon::ResizeHorizontal);
@@ -1644,6 +1783,7 @@ mod framework {
         /// pointer after the drag passes the narrowest or widest width.
         fn update(&mut self, cx: &mut Cx<'_, Self>) {
             let edges = cx.memory::<Edges>().clone();
+            self.caret_before = edges.caret;
             if cx.is_focused() {
                 let leaves = |mv: NavMove, mods: MoveMods| {
                     mods == MoveMods::PLAIN && ((mv == NavMove::Up && edges.first) || (mv == NavMove::Down && edges.last))
@@ -1654,9 +1794,9 @@ mod framework {
             let now = match (caret, cx.text(&text_key()).and_then(|outcome| outcome.layout.as_ref())) {
                 (Some(caret), Some(layout)) => {
                     let (first, last) = caret_edges(&layout.galley, layout.full(), caret);
-                    Edges { first, last }
+                    Edges { first, last, caret: Some(caret) }
                 }
-                _ => Edges::default(),
+                _ => Edges { caret, ..Edges::default() },
             };
             *cx.memory::<Edges>() = now;
             let Some(width) = self.view.style_width else { return };
@@ -1748,7 +1888,14 @@ mod framework {
         }
 
         fn finish(self, cx: Cx<'_, Self>) -> StoryTextOutput {
-            StoryTextOutput { edit: cx.edit_response(), width: self.width, cross: self.cross, focused: cx.is_focused() }
+            StoryTextOutput {
+                edit: cx.edit_response(),
+                caret_before: self.caret_before,
+                history: self.history,
+                width: self.width,
+                cross: self.cross,
+                focused: cx.is_focused(),
+            }
         }
     }
 
@@ -2049,11 +2196,22 @@ mod framework {
         let FieldSlot { salt, stop, divider, fill, fallback } = slot;
         let asked = pending.filter(|p| p.stop == stop).map(|p| p.caret);
         let caret = asked.flatten().map(|at| caret_byte(&field.text, at));
-        let mut text =
-            StoryText { common: Common::new(), value: Bind::given(field.text.clone()), view, field, divider, fill, caret, width: None, cross: None }
-                .label(field.name.clone())
-                .id_salt(salt)
-                .sizing(if fill { Sizing::Fill } else { Sizing::FillWidth });
+        let mut text = StoryText {
+            common: Common::new(),
+            value: Bind::given(field.text.clone()),
+            view,
+            field,
+            divider,
+            fill,
+            caret,
+            caret_before: None,
+            history: None,
+            width: None,
+            cross: None,
+        }
+        .label(field.name.clone())
+        .id_salt(salt)
+        .sizing(if fill { Sizing::Fill } else { Sizing::FillWidth });
         if field.read_only {
             text = text.read_only(true);
         }
@@ -2073,9 +2231,19 @@ mod framework {
         }
         if changes.edit.is_none()
             && !field.read_only
-            && let Some(edit) = output.edit.value().and_then(|text| minimal_edit(&field.text, text))
+            && let Some(text) = output.edit.value()
         {
-            changes.edit = Some(FieldEdit { cell: field.cell, range: field.range.clone(), edit });
+            let id = output.edit.response.id.with("story_editor_last_change");
+            let last = ui.data(|data| data.get_temp::<LastChange>(id));
+            let (before, after, moved) = ui.input(|input| {
+                let history = (output.history, last);
+                edit_carets(&input.raw.events, (&field.text, text), output.caret_before, output.edit.caret, history)
+            });
+            if let Some(edit) = minimal_edit(&field.text, text, before, after, moved) {
+                let change = LastChange { end: edit.0 + edit.2.len(), caret: output.edit.caret, undone: output.history == Some(true) };
+                ui.data_mut(|data| data.insert_temp(id, change));
+                changes.edit = Some(FieldEdit { cell: field.cell, range: field.range.clone(), edit });
+            }
         }
     }
 
@@ -2302,6 +2470,44 @@ mod tests {
     fn story_text(app: &DesignApp, doc: usize) -> String {
         let st = &app.session.documents()[doc];
         st.doc.stories.values().next().unwrap().text.clone()
+    }
+
+    #[test]
+    fn an_edit_that_fits_several_places_is_the_one_at_the_caret() {
+        let edit =
+            |moved: bool, old: &str, new: &str, before: usize, after: usize| super::minimal_edit(old, new, Some(before), Some(after), moved).unwrap();
+        // A return at the end of the first line, and one at the start of the second.
+        assert_eq!(edit(false, "One\nTwo", "One\n\nTwo", 3, 4), (3, 3, "\n".into()));
+        assert_eq!(edit(false, "One\nTwo", "One\n\nTwo", 4, 5), (4, 4, "\n".into()));
+        // The second again, and then the caret moved left.
+        assert_eq!(edit(false, "One\nTwo", "One\n\nTwo", 4, 4), (4, 4, "\n".into()));
+        // The first and the second l: backspace, then forward delete.
+        assert_eq!(edit(false, "all", "al", 2, 1), (1, 2, String::new()));
+        assert_eq!(edit(false, "all", "al", 3, 2), (2, 3, String::new()));
+        assert_eq!(edit(false, "all", "al", 1, 1), (1, 2, String::new()));
+        assert_eq!(edit(false, "all", "al", 2, 2), (2, 3, String::new()));
+        // After a move, wherever the caret was a pass ago.
+        for before in [0, 3, 4, 7] {
+            assert_eq!(edit(true, "One\nTwo", "One\n\nTwo", before, 4), (3, 3, "\n".into()), "from {before}");
+            assert_eq!(edit(true, "One\nTwo", "One\n\nTwo", before, 5), (4, 4, "\n".into()), "from {before}");
+            assert_eq!(edit(true, "all", "al", before, 1), (1, 2, String::new()), "from {before}");
+            assert_eq!(edit(true, "all", "al", before, 2), (2, 3, String::new()), "from {before}");
+        }
+        // Undone, also when the caret goes back to an earlier place.
+        for after in [3, 0, 7] {
+            assert_eq!(edit(false, "One\n\nTwo", "One\nTwo", 4, after), (3, 4, String::new()), "caret {after}");
+        }
+        // The forward delete undone.
+        assert_eq!(edit(false, "al", "all", 2, 2), (2, 2, "l".into()));
+        for moved in [true, false] {
+            // é and è share their first byte.
+            assert_eq!(edit(moved, "né", "nè", 3, 3), (1, 3, "è".into()));
+            // A caret away from the change, or none, does not widen the edit.
+            assert_eq!(edit(moved, "one two", "One two", 7, 7), (0, 1, "O".into()));
+            assert_eq!(edit(moved, "é", "é©", 0, 2), (2, 2, "©".into()));
+            assert_eq!(super::minimal_edit("One\nTwo", "One\n\nTwo", None, None, moved), Some((4, 4, "\n".into())));
+            assert_eq!(super::minimal_edit("same", "same", Some(1), Some(1), moved), None);
+        }
     }
 
     /// A wrapped paragraph takes several rows; the next paragraph's label goes to the row after them.
@@ -2875,6 +3081,192 @@ mod framework_tests {
         assert_eq!(after.len(), before.len() + 1, "one key, one replacement: {after:?}");
         let last = after.last().unwrap();
         assert_eq!((&last["start"], &last["end"], &last["text"]), (&json!(11), &json!(11), &json!("!")), "only the insert: {last}");
+    }
+
+    /// The editor open on `Call`, whose first l is bold, in the style Heading, and `last` in the style Body. The caret is
+    /// at the start of the first line.
+    fn open_two_styles() -> Window {
+        let mut h = open("Call\nlast", [72.0, 72.0, 300.0, 200.0], vec2(560.0, 420.0));
+        let app = h.state_mut();
+        let sid = app.session.active().unwrap().doc.stories.keys().next().unwrap().0;
+        for (name, at) in [("Heading", 0), ("Body", 5)] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+            app.run("text.select", json!({"story": sid, "anchor": at, "focus": at})).unwrap();
+            app.run("style.paragraph.apply", json!({"name": name})).unwrap();
+        }
+        app.run("text.select", json!({"story": sid, "anchor": 2, "focus": 3})).unwrap();
+        app.run("type.char", json!({"fontStyle": "Bold"})).unwrap();
+        for k in [Key::Tab, Key::ArrowUp, Key::Home] {
+            key(&mut h, k);
+            steps(&mut h, 2);
+        }
+        h
+    }
+
+    /// A return at the end of a paragraph copies that paragraph, not the one below, though the text is the same as with
+    /// a return at the start of the one below.
+    #[test]
+    fn a_return_at_the_end_of_a_paragraph_copies_that_paragraph() {
+        let mut h = open_two_styles();
+        key(&mut h, Key::End);
+        steps(&mut h, 2);
+        key(&mut h, Key::Enter);
+        steps(&mut h, 3);
+        let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+        assert_eq!(st.text, "Call\n\nlast");
+        assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Heading", "Heading", "Body"]);
+    }
+
+    /// Undo of that return takes out the same one, so the paragraph below keeps its style. The caret rests on the first
+    /// line before it, and undo puts it back there.
+    #[test]
+    fn an_undone_return_leaves_the_paragraph_below_as_it_was() {
+        let mut h = open_two_styles();
+        steps(&mut h, 40);
+        key(&mut h, Key::End);
+        key(&mut h, Key::Enter);
+        assert_eq!(story_text(&h), "Call\n\nlast");
+        for pressed in [true, false] {
+            event(&mut h, Event::Key { key: Key::Z, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
+        }
+        steps(&mut h, 3);
+        let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+        assert_eq!(st.text, "Call\nlast");
+        assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Heading", "Body"]);
+    }
+
+    /// The caret moved and a return typed, pasted or committed by an input method in one pass, in both orders: the return
+    /// is a copy of the paragraph it went into. A paste or a commit goes in before the caret moves, whichever came first.
+    #[test]
+    fn a_return_and_a_caret_move_in_one_pass_copy_the_right_paragraph() {
+        let press = |key: Key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let paste = || Event::Paste("\n".into());
+        let commit = || Event::Ime(egui::ImeEvent::Commit("\n".into()));
+        for (first, then, styles) in [
+            (press(Key::ArrowLeft), press(Key::Enter), ["Heading", "Heading", "Body"]),
+            (press(Key::Enter), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
+            (press(Key::ArrowLeft), paste(), ["Heading", "Body", "Body"]),
+            (paste(), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
+            (press(Key::ArrowLeft), commit(), ["Heading", "Body", "Body"]),
+            (commit(), press(Key::ArrowLeft), ["Heading", "Body", "Body"]),
+        ] {
+            let mut h = open_two_styles();
+            key(&mut h, Key::ArrowDown);
+            steps(&mut h, 2);
+            h.input_mut().events.push(first);
+            event(&mut h, then.clone());
+            steps(&mut h, 3);
+            let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+            assert_eq!(st.text, "Call\n\nlast", "{then:?}");
+            assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), styles, "{then:?}");
+        }
+    }
+
+    /// A letter typed between two of the same letter looks like the one before the caret.
+    #[test]
+    fn a_doubled_letter_looks_like_the_one_before_the_caret() {
+        // Also when the last move of the caret and the letter come in one pass.
+        for together in [false, true] {
+            let mut h = open_two_styles();
+            for _ in 0..2 {
+                key(&mut h, Key::ArrowRight);
+            }
+            steps(&mut h, 2);
+            let press = |key: Key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            if together {
+                h.input_mut().events.push(press(Key::ArrowRight));
+            } else {
+                key(&mut h, Key::ArrowRight);
+                steps(&mut h, 2);
+            }
+            // A text belongs to the press before it, so the letter's own comes first, as from a keyboard.
+            h.input_mut().events.push(press(Key::L));
+            event(&mut h, Event::Text("l".into()));
+            steps(&mut h, 3);
+            let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+            assert_eq!(st.text, "Calll\nlast");
+            let bold: Vec<bool> = (0..5).map(|i| st.format_after(i).over.font_style.as_deref() == Some("Bold")).collect();
+            assert_eq!(bold, [false, false, true, true, false], "in one pass: {together}");
+        }
+    }
+
+    /// Which of the first `count` characters of the story are bold.
+    fn bold(h: &Window, count: usize) -> Vec<bool> {
+        let st = h.state().session.active().unwrap().doc.stories.values().next().unwrap();
+        (0..count).map(|i| st.format_after(i).over.font_style.as_deref() == Some("Bold")).collect()
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// Undo and redo take out and put back the letter that was typed or deleted, not the same letter beside it, also
+    /// after the caret has moved and when the field puts back a caret from further back.
+    #[test]
+    fn undo_and_redo_after_a_caret_move_change_the_right_letter() {
+        let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+        // The caret rests at `rest`, goes on to `at` and types an l or deletes there, then moves left and undoes.
+        for (rest, at, edit, typed) in
+            [(4, 4, None, "Calll"), (2, 4, None, "Calll"), (4, 4, Some(Key::Backspace), "Cal"), (3, 3, Some(Key::Delete), "Cal")]
+        {
+            let mut h = open_two_styles();
+            for _ in 0..rest {
+                key(&mut h, Key::ArrowRight);
+            }
+            steps(&mut h, 40);
+            for _ in rest..at {
+                key(&mut h, Key::ArrowRight);
+            }
+            match edit {
+                Some(edit) => key(&mut h, edit),
+                None => {
+                    h.input_mut().events.push(press(Key::L, Modifiers::NONE));
+                    event(&mut h, Event::Text("l".into()));
+                }
+            }
+            steps(&mut h, 2);
+            assert_eq!(story_text(&h), format!("{typed}\nlast"));
+            let changed = bold(&h, typed.len());
+            for _ in 0..2 {
+                key(&mut h, Key::ArrowLeft);
+            }
+            steps(&mut h, 2);
+            event(&mut h, press(Key::Z, Modifiers::COMMAND));
+            steps(&mut h, 3);
+            assert_eq!(story_text(&h), "Call\nlast", "{edit:?} from {rest}");
+            // A deleted letter comes back looking like the one before it, the bold l.
+            assert_eq!(bold(&h, 4), [false, false, true, edit.is_some()], "undo of {edit:?} from {rest}");
+            event(&mut h, press(Key::Z, redo));
+            steps(&mut h, 3);
+            assert_eq!(story_text(&h), format!("{typed}\nlast"), "{edit:?} from {rest}");
+            assert_eq!(bold(&h, typed.len()), changed, "redo of {edit:?} from {rest}");
+        }
+    }
+
+    /// The caret moved, a letter typed or deleted, and the caret moved on, all in one pass: the story changes where the
+    /// caret was at the time.
+    #[test]
+    fn a_caret_move_after_the_edit_in_the_same_pass_keeps_its_place() {
+        let key_press = |key: Key| press(key, Modifiers::NONE);
+        let (left, right) = (key_press(Key::ArrowLeft), key_press(Key::ArrowRight));
+        let letter = [key_press(Key::L), Event::Text("l".into())];
+        // From byte 2, before the bold l.
+        for (events, text, expected) in [
+            (vec![right.clone(), letter[0].clone(), letter[1].clone(), left.clone(), left.clone()], "Calll", vec![false, false, true, true, false]),
+            (vec![key_press(Key::End), letter[0].clone(), letter[1].clone(), left.clone()], "Calll", vec![false, false, true, false, false]),
+            (vec![right.clone(), key_press(Key::Backspace), right.clone()], "Cal", vec![false, false, false]),
+            (vec![key_press(Key::Delete), left.clone()], "Cal", vec![false, false, false]),
+        ] {
+            let mut h = open_two_styles();
+            for _ in 0..2 {
+                key(&mut h, Key::ArrowRight);
+            }
+            steps(&mut h, 2);
+            h.input_mut().events.extend(events.clone());
+            steps(&mut h, 3);
+            assert_eq!(story_text(&h), format!("{text}\nlast"), "{events:?}");
+            assert_eq!(bold(&h, text.len()), expected, "{events:?}");
+        }
     }
 
     /// Each style name sits at the row its paragraph starts on: a paragraph that wraps over several rows puts the next
