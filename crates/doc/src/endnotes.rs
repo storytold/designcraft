@@ -92,7 +92,7 @@ impl Story {
     /// `None` if the story has no endnote for the new reference.
     pub fn insert_endnote(&mut self, pos: usize, text: &str, para: ParaFormat) -> Option<u64> {
         let pos = crate::story::floor_char_boundary(&self.text, pos);
-        let fmt = self.char_format_at(pos).clone();
+        let fmt = self.insert_format_at(pos).clone();
         let text = Story::with_text(StoryId(0), text, para);
         let k = self.insert_point_with::<EndnoteKind>(pos, fmt, |blank| Footnote { id: blank.id, text });
         self.endnotes.get(k).map(|n| n.id)

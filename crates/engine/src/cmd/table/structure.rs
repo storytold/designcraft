@@ -283,9 +283,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let st = d.text_story_mut(t.story, t.cell).ok_or_else(|| bad("table.insert", "no story"))?;
         // Cells start with the paragraph format at the caret.
         let pf = st.paras[st.para_at(t.range().start)].clone();
-        let cf = st.char_format_at(t.range().start).clone();
+        let cf = st.insert_format_at(t.range().start).clone();
         for c in &mut table.cells {
-            c.text.paras[0] = designcraft_doc::ParaFormat { table: None, caption_of: None, ..pf.clone() };
+            c.text.paras[0] = designcraft_doc::ParaFormat { table: None, caption_of: None, mark: None, ..pf.clone() };
             c.text.chars[0].format = cf.clone();
         }
         if let Some((ts, cells)) = &style {

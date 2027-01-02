@@ -324,9 +324,9 @@ pub(super) fn unlink_text_uses(d: &mut Document, para: bool, name: &str) {
             } else {
                 let paras: Vec<_> = st.paras.iter().map(|f| styles.resolve_para(f).1).collect();
                 let len = st.text.len();
-                for (r, pc) in st.para_ranges().into_iter().zip(&paras) {
+                for (pi, (r, pc)) in st.para_ranges().into_iter().zip(&paras).enumerate() {
                     // A paragraph's return belongs to it.
-                    st.format_chars(r.start..(r.end + 1).min(len), |f| {
+                    st.format_para_chars(pi, r.start..(r.end + 1).min(len), |f| {
                         if f.style == name {
                             unlink_run(&styles, pc, f);
                         }

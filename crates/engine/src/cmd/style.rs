@@ -110,7 +110,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!("style.paragraph.apply", "Apply Paragraph Style", [], None, "{name, clearOverrides?: bool}", has_text_or_frames, apply_para),
+        cmd!(
+            "style.paragraph.apply",
+            "Apply Paragraph Style",
+            [],
+            None,
+            "{name, clearOverrides?: bool, thenNextStyle?: bool (the first paragraph takes the style, each one after it the Next Style of the one before)}",
+            has_text_or_frames,
+            apply_para
+        ),
         cmd!(
             "style.character.apply",
             "Apply Character Style",

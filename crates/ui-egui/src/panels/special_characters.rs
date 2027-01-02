@@ -311,8 +311,9 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     ui.label(egui::RichText::new(crate::i18n::tr(&lang, "Click to select, double-click to insert at the text cursor")).small().color(t.text_dim));
     ui.add_space(8.0);
 
+    // A paragraph return goes in as the Return key's does, so the new paragraph takes the Next Style.
     if let Some(c) = pass.insert
-        && let Err(e) = app.run("text.insert", json!({"text": c.to_string(), "raw": true}))
+        && let Err(e) = app.run("text.insert", json!({"text": c.to_string(), "raw": c != '\n'}))
     {
         app.status_error("Special Characters", e);
     }

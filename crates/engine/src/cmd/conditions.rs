@@ -147,7 +147,7 @@ fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
         }
     };
     let has = |c: &Option<Vec<String>>| c.as_ref().is_some_and(|v| v.iter().any(|x| x == from));
-    let holds = |st: &Story| st.chars.iter().any(|r| has(&r.format.over.conditions)) || st.paras.iter().any(|p| has(&p.chars.conditions));
+    let holds = |st: &Story| st.formats().any(|f| has(&f.over.conditions)) || st.paras.iter().any(|p| has(&p.chars.conditions));
     let styles = Arc::clone(&d.styles);
     let fix_run = |f: &mut CharFormat, para: Option<&ParaFormat>| {
         if has(&f.over.conditions) {
@@ -176,6 +176,8 @@ fn rename_everywhere(d: &mut Document, from: &str, to: Option<&str>) {
                         .map(|(r, p)| (r.start..r.end.saturating_add(1).min(t.text.len()), p.clone()))
                         .collect();
                     t.format_pieces(&paras, |f, p| fix_run(f, Some(p)));
+                    let last = t.paras.last().cloned();
+                    t.format_end_mark(|f| fix_run(f, last.as_ref()));
                 }
                 // A paragraph's own overrides keep an emptied list: it hides its style's conditions.
                 for p in &mut t.paras {

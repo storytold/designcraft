@@ -19,6 +19,7 @@ impl<'r> Importer<'r> {
             runs: Vec::new(),
             fresh: true,
             last: CharFormat::default(),
+            empty: None,
             tables: Vec::new(),
             after_table: None,
             notes: Vec::new(),
@@ -30,7 +31,22 @@ impl<'r> Importer<'r> {
             literal_marks: 0,
         };
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, literal_marks, .. } = b;
+        let StoryBuilder {
+            text,
+            mut paras,
+            runs,
+            last,
+            empty,
+            tables: tbls,
+            notes,
+            anchors,
+            xrefs,
+            index_refs,
+            objects,
+            link_srcs,
+            literal_marks,
+            ..
+        } = b;
         if literal_marks > 0 {
             self.warnings.push(format!("{literal_marks} private-use character(s) that DesignCraft uses as text markers were left out of a story"));
         }
@@ -117,6 +133,9 @@ impl<'r> Importer<'r> {
             file_link: None,
         };
         st.fix_points();
+        if let Some(mark) = empty {
+            set_end_mark(&mut st, mark);
+        }
         // Drop anything inconsistent (e.g. a table sharing a paragraph with another).
         if st.check().is_err() {
             st.tables.retain(|_, _| false);
@@ -193,7 +212,7 @@ impl<'r> Importer<'r> {
         let mut chars = self.char_attrs(&c);
         // A paragraph range inside a tracked change is part of that change.
         chars.change = chars.change.or(cf.over.change);
-        let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None, caption_of: None };
+        let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None, caption_of: None, mark: None };
         if b.fresh
             && let Some(last) = b.paras.last_mut()
         {
@@ -218,7 +237,11 @@ impl<'r> Importer<'r> {
         let ncf = self.range_format(range.character_style(), &c, pchars, cf);
         let bt = range.paragraph_break_type();
         b.last = ncf.clone();
+        let start = b.text.len();
         self.walk_story_nodes(&range.children, b, pf, pchars, &ncf, bt);
+        if b.text.len() == start {
+            b.empty_range(&ncf);
+        }
     }
 
     fn table_node(&mut self, node: &craft_idml::model::TextNode, b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat) {
@@ -588,6 +611,8 @@ struct StoryBuilder {
     /// The current paragraph has no content yet (its format can still be set by a range).
     fresh: bool,
     last: CharFormat,
+    /// The format of an empty character range after all the text so far.
+    empty: Option<Box<CharFormat>>,
     /// Tables by anchor paragraph index, with the caption paragraph count each claims.
     tables: Vec<(usize, Table, usize)>,
     /// Content after a table anchor starts a new paragraph (with this format).
@@ -614,7 +639,32 @@ struct XrefSource {
     page: Option<String>,
 }
 
+/// Gives the story's empty last paragraph the format `mark` of an empty range after the last Return, unless its height and
+/// what is typed there have that format without it. Apart from `story_from_model`, which nested tables and notes recurse through, to keep its frame small.
+fn set_end_mark(st: &mut Story, mark: Box<CharFormat>) {
+    let same = |f: &CharFormat| f.style == mark.style && (CharAttrs { change: None, ..f.over.clone() }) == mark.over;
+    let start = st.text.rfind('\n').map_or(0, |i| i + 1);
+    if same(st.mark_format(st.text.len())) && same(st.insert_format_at(start)) {
+        return;
+    }
+    if let Some(p) = st.paras.last_mut() {
+        p.mark = Some(mark);
+    }
+    if st.end_mark().is_none()
+        && let Some(p) = st.paras.last_mut()
+    {
+        p.mark = None;
+    }
+}
+
 impl StoryBuilder {
+    /// Notes the format of a character range without text. A method, for the frame of `character_node`, which recurses.
+    fn empty_range(&mut self, format: &CharFormat) {
+        let mut mark = format.clone();
+        mark.over.change = None;
+        self.empty = Some(Box::new(mark));
+    }
+
     /// [`Self::push`] for text read from the file, which may hold our marker characters literally.
     fn push_literal(&mut self, s: &str, f: &CharFormat) {
         let kept: String = s.chars().filter(|&c| !is_payload_mark(c)).collect();
@@ -641,6 +691,7 @@ impl StoryBuilder {
         if s.is_empty() {
             return;
         }
+        self.empty = None;
         if let Some(pf) = self.after_table.take()
             && !s.starts_with('\n')
         {
