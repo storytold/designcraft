@@ -11,7 +11,8 @@ use crate::ComposedStory;
 
 const MAX_NESTING: usize = 32;
 
-fn story_any(st: &Story, depth: usize, f: &impl Fn(&Story) -> bool) -> bool {
+/// Does `f` hold for the story or any embedded table cell, footnote or endnote text?
+pub fn story_any(st: &Story, depth: usize, f: &impl Fn(&Story) -> bool) -> bool {
     if f(st) {
         return true;
     }
