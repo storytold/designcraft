@@ -308,6 +308,15 @@ impl Dialog {
         {
             self.clear_status();
         }
+        // Setting an Effects value through control is an edit even when it equals the
+        // first selected object's value; the other targets may differ.
+        if self.id == crate::effects_dialog::ID {
+            match key {
+                "fx" => crate::effects_dialog::mark_control_fx(self, &value),
+                "opacity" | "blend" => crate::effects_dialog::mark_edited(self, &[key]),
+                _ => {}
+            }
+        }
         // Cell Options keeps its Diagonal Lines values in `diagonal`: `lines` and `inFront` are only there, and
         // `diagonal.<key>` names its stroke keys, which share names with the Strokes and Fills keys.
         let diagonal_key = match key {

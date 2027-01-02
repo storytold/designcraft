@@ -258,7 +258,7 @@ const EDITED: &str = "_edited";
 /// Records that the user edited `path` (`["fx", "dropShadow", "size"]`, `["opacity"]`) on the
 /// shown level. Only a draft with opened values keeps the record; one without them (Object Style
 /// Options' shape) is sent whole.
-fn mark_edited(d: &mut Dialog, path: &[&str]) {
+pub(crate) fn mark_edited(d: &mut Dialog, path: &[&str]) {
     if path.is_empty() || !d.fields.contains_key(OPENED) {
         return;
     }
@@ -268,6 +268,35 @@ fn mark_edited(d: &mut Dialog, path: &[&str]) {
         && !all.contains(&key)
     {
         all.push(key);
+    }
+}
+
+/// Control callers can round-trip the complete `fx` draft or supply a partial patch. For a
+/// complete object, only its changed leaves are edits; for a partial object, each supplied leaf
+/// is an explicit edit, even when equal to the first object's value.
+pub(crate) fn mark_control_fx(d: &mut Dialog, value: &Value) {
+    fn leaves<'a>(value: &'a Value, current: &Value, opened: &Value, explicit: bool, path: &mut Vec<&'a str>, edits: &mut Vec<Vec<&'a str>>) {
+        if let Some(fields) = value.as_object() {
+            let explicit = explicit || opened.as_object().is_some_and(|all| all.keys().any(|k| !fields.contains_key(k)));
+            for (key, child) in fields {
+                path.push(key);
+                leaves(child, current.get(key).unwrap_or(&opened[key]), &opened[key], explicit, path, edits);
+                path.pop();
+            }
+        } else if explicit || value != current {
+            edits.push(path.clone());
+        }
+    }
+
+    if !value.is_object() {
+        return;
+    }
+    let level = d.fields.get("level").and_then(Value::as_str).unwrap_or("object");
+    let Some(opened) = d.fields.get(OPENED).and_then(|all| all.get(level)) else { return };
+    let mut edits = Vec::new();
+    leaves(value, d.fields.get("fx").unwrap_or(&opened["fx"]), &opened["fx"], false, &mut vec!["fx"], &mut edits);
+    for path in edits {
+        mark_edited(d, &path);
     }
 }
 
