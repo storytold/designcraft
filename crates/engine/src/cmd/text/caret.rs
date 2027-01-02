@@ -159,13 +159,14 @@ fn repeated_row_text(s: &Session, frame: ItemId, pt: Point) -> Option<&'static s
 
 impl Session {
     /// The lock text (English, to translate) when canvas point `p` is over a repeated header or
-    /// footer cell of the frontmost text frame there, at `zoom`. The canvas shows it as the Type
-    /// tool's tooltip with the not-allowed cursor.
+    /// footer cell of the frontmost text frame there, at `zoom`, also where the table is drawn past
+    /// the frame's outline. The canvas shows it as the Type tool's tooltip with the not-allowed
+    /// cursor.
     pub fn repeated_row_at(&self, p: Point, zoom: f64) -> Option<&'static str> {
         let st = self.active()?;
         let (sr, sp) = self.layout().spread_at(p)?;
         let tol = 4.0 / zoom.max(1e-6);
-        let id = st.doc.hit_stack(sr, sp, tol).next()?;
+        let id = designcraft_tools::text_item_at(&st.doc, &self.cache, sr, sp, tol)?;
         let it = st.doc.item(id)?;
         let frame = if it.is_text_frame() { id } else { designcraft_doc::hit_descendant(it, sp, tol, &|c| c.is_text_frame())? };
         repeated_row_text(self, frame, sp)

@@ -4129,3 +4129,126 @@ fn replace_range_refuses_a_graphic_cell_and_leaves_it_unchanged() {
     assert_eq!(s.doc().unwrap().revision, revision);
     assert!(table_for(&s, sid, tid) == &before);
 }
+
+/// A session with the Type tool and a 3 × 3 table of 120 pt columns in a 200 pt wide frame, each
+/// cell holding "two words": (session, story, frame, table). The last column is drawn past the frame.
+fn table_past_its_frame(rows: Value) -> (Session, u64, u64, u64) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 272, 400], "content": "text", "text": ""})).unwrap();
+    let (fid, sid) = (f["id"].as_u64().unwrap(), f["story"].as_u64().unwrap());
+    let tid = s.execute("table.insert", &rows).unwrap()["table"].as_u64().unwrap();
+    s.edit(|d, _| {
+        let t = d.story_mut(doc::StoryId(sid)).unwrap().table_mut(tid).unwrap();
+        for c in &mut t.columns {
+            c.width = 120.0;
+        }
+        for (r, c) in t.owners() {
+            t.cell_mut(r, c).unwrap().text.insert(0, "two words");
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.set_tool("type");
+    (s, sid, fid, tid)
+}
+
+/// The canvas point `dx` right of the start of the text in cell (`row`, `col`), as fragment `frag`
+/// of frame `frame` of the table's thread shows it.
+fn in_cell_text(s: &Session, sid: u64, (frame, frag): (usize, usize), (row, col): (usize, usize), dx: f64) -> designcraft_geom::Point {
+    let st = s.doc().unwrap();
+    let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+    let ft = &cs.frames[frame];
+    let loc = st.doc.find(ft.frame).unwrap();
+    let xf = s.layout().xf(loc.spread) * st.doc.text_xf(st.doc.item_at(&loc).unwrap());
+    let cell = ft.tables[frag].cells.iter().find(|c| (c.row, c.col) == (row, col)).unwrap();
+    let line = cell.text.frames[0].lines.first();
+    let inner = line.map_or(cell.rect.center(), |l| cell.text_xf() * designcraft_geom::Point::new(l.x0 + dx, l.baseline - 2.0));
+    xf * inner
+}
+
+/// #4744: presses with the Type tool on text in a cell drawn past its frame do in the document
+/// what they do in a cell inside the frame.
+#[test]
+fn type_tool_edits_and_selects_in_cells_drawn_past_the_frame() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind};
+    let v = crate::ViewInfo::at_zoom(1.0);
+    let (mut s, sid, fid, tid) = table_past_its_frame(json!({"rows": 3, "cols": 3}));
+    let at = |s: &Session, r: usize, c: usize, dx: f64| in_cell_text(s, sid, (0, 0), (r, c), dx);
+    let send = |s: &mut Session, kind: PointerKind, p: designcraft_geom::Point, clicks: u8, shift: bool| {
+        s.pointer(&PointerEvent::new(kind, p.x, p.y).with_clicks(clicks).with_mods(Mods { shift, ..Mods::default() }), v).unwrap();
+    };
+    let cell = |row, col| Some(doc::CellAddr { table: tid, row, col });
+    let text = |s: &Session| s.doc().unwrap().selection.text.expect("a caret or selected text");
+
+    let start = at(&s, 1, 2, 1.0);
+    assert!(s.layout().slots[0].to_spread(start).x > 280.0, "the text lies outside the frame");
+    send(&mut s, PointerKind::Down, start, 1, false);
+    send(&mut s, PointerKind::Up, start, 1, false);
+    let caret = text(&s);
+    assert_eq!((caret.frame.map(|f| f.0), caret.cell, caret.range()), (Some(fid), cell(1, 2), 0..0));
+
+    // Shift-click extends from the caret, in the same cell.
+    let further = at(&s, 1, 2, 30.0);
+    send(&mut s, PointerKind::Down, further, 1, true);
+    send(&mut s, PointerKind::Up, further, 1, true);
+    let extended = text(&s);
+    assert_eq!((extended.cell, extended.anchor), (cell(1, 2), 0));
+    assert!(extended.focus > 0);
+
+    // A double click selects the word, a triple click the line.
+    send(&mut s, PointerKind::Down, start, 2, false);
+    send(&mut s, PointerKind::Up, start, 2, false);
+    assert_eq!((text(&s).cell, text(&s).range()), (cell(1, 2), 0.."two".len()));
+    send(&mut s, PointerKind::Down, start, 3, false);
+    send(&mut s, PointerKind::Up, start, 3, false);
+    assert_eq!((text(&s).cell, text(&s).range()), (cell(1, 2), 0.."two words".len()));
+
+    // A drag inside the cell selects its text; one to or from another cell selects cells.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    send(&mut s, PointerKind::Down, start, 1, false);
+    send(&mut s, PointerKind::Drag, further, 1, false);
+    send(&mut s, PointerKind::Up, further, 1, false);
+    assert!(text(&s).cell == cell(1, 2) && !text(&s).range().is_empty());
+    for (from, to) in [((1, 0), (2, 2)), ((2, 2), (1, 0))] {
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        let (a, b) = (at(&s, from.0, from.1, 1.0), at(&s, to.0, to.1, 1.0));
+        send(&mut s, PointerKind::Down, a, 1, false);
+        send(&mut s, PointerKind::Drag, b, 1, false);
+        send(&mut s, PointerKind::Up, b, 1, false);
+        assert_eq!(s.doc().unwrap().selection.cells.map(|c| c.range), Some(doc::CellRange::new(1, 0, 2, 2)), "{from:?} to {to:?}");
+    }
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 1, "no press drew a frame");
+
+    // A graphic cell there has no text: a click selects the cell.
+    let png = designcraft_render::Rendered { width: 1, height: 1, pixels: vec![255, 0, 0, 255] }.to_png();
+    let graphic = json!({"story": sid, "table": tid, "row": 0, "col": 2, "base64": crate::cmd::base64_encode(&png), "name": "cell.png"});
+    s.execute("table.placeGraphic", &graphic).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.set_tool("type");
+    let p = at(&s, 0, 2, 1.0);
+    send(&mut s, PointerKind::Down, p, 1, false);
+    send(&mut s, PointerKind::Up, p, 1, false);
+    assert_eq!(s.doc().unwrap().selection.cells.map(|c| c.range), Some(doc::CellRange::cell(0, 2)));
+}
+
+/// A repeated header cell is locked where it is drawn past its frame too: a press there is
+/// refused with the text the canvas shows and announces from [`Session::repeated_row_at`].
+#[test]
+fn a_repeated_header_past_the_frame_says_that_it_is_locked() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let (mut s, sid, fid, _) = table_past_its_frame(json!({"rows": 40, "cols": 3, "headerRows": 1}));
+    let next = s.execute("frame.create", &json!({"rect": [72, 450, 272, 700], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.thread", &json!({"from": fid, "to": next})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.set_tool("type");
+    let inside = in_cell_text(&s, sid, (1, 0), (0, 0), 1.0);
+    let past = in_cell_text(&s, sid, (1, 0), (0, 2), 1.0);
+    assert!(s.layout().slots[0].to_spread(past).x > 280.0, "the header cell lies outside the frame");
+    let locked = s.repeated_row_at(inside, 1.0);
+    assert!(locked.is_some());
+    assert_eq!(s.repeated_row_at(past, 1.0), locked);
+    let refused = s.pointer(&PointerEvent::new(PointerKind::Down, past.x, past.y), crate::ViewInfo::at_zoom(1.0)).unwrap_err();
+    assert_eq!(Some(refused.to_string().as_str()), locked);
+}

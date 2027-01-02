@@ -14,7 +14,7 @@
 use std::ops::Range;
 
 use designcraft_compose as compose;
-use designcraft_doc::{ItemId, SpreadRef, StoryId, TextSel};
+use designcraft_doc::{Document, Item, ItemId, SpreadRef, StoryId, TextSel};
 use designcraft_geom::{Affine, Point, Rect, Vec2};
 use serde_json::json;
 
@@ -248,39 +248,47 @@ struct BorderDrag {
 fn table_part_at<T>(cx: &ToolContext, pos: Point, mut part: impl FnMut(&designcraft_doc::Item) -> Option<T>) -> Option<T> {
     let tol = cx.tol(4.0);
     let (sr, sp) = cx.layout.spread_containing(pos, tol)?;
-    let spread = cx.doc.spread(sr)?;
-    let is_parent = matches!(sr, SpreadRef::Parent(_));
-    let mut items: Vec<&designcraft_doc::Item> = spread.items.iter().map(std::sync::Arc::as_ref).collect();
-    items.sort_by_key(|it| cx.doc.layer_rank(it.layer));
-    for it in items.into_iter().rev() {
-        let layer = cx.doc.layer(it.layer);
-        if it.hidden || layer.is_some_and(|l| !l.visible || l.locked) || (is_parent && it.locked) {
-            continue;
-        }
+    for it in front_to_back(cx.doc, sr) {
         if let Some(found) = part(it) {
             return (!it.locked).then_some(found);
         }
-        if designcraft_doc::edit_hit(it, sp, tol) || over_table_body(cx, it, pos) {
+        if designcraft_doc::edit_hit(it, sp, tol) || over_table_body(cx.doc, cx.cache, it, sp) {
             return None;
         }
     }
     None
 }
 
-/// Whether canvas point `pos` lies on a table that text frame `it` lays out, inside the frame or
-/// overflowing it.
-fn over_table_body(cx: &ToolContext, it: &designcraft_doc::Item, pos: Point) -> bool {
+/// The top-level items of spread `sr` a press can reach, frontmost first as drawn: the ones
+/// [`Document::hit_stack`] tests.
+fn front_to_back(doc: &Document, sr: SpreadRef) -> impl Iterator<Item = &Item> {
+    let is_parent = matches!(sr, SpreadRef::Parent(_));
+    let mut items: Vec<&Item> = doc.spread(sr).map(|s| s.items.iter().map(std::sync::Arc::as_ref).collect()).unwrap_or_default();
+    items.sort_by_key(|it| doc.layer_rank(it.layer));
+    items.into_iter().rev().filter(move |it| !it.hidden && !(is_parent && it.locked) && !doc.layer(it.layer).is_some_and(|l| !l.visible || l.locked))
+}
+
+/// The frontmost top-level item at `p` (spread space) for reaching text and table cells: the
+/// first of [`Document::hit_stack`], except that a text frame also counts where a table it lays
+/// out is drawn past its outline, so a cell there answers as one inside the frame does.
+pub fn text_item_at(doc: &Document, cache: &compose::Cache, sr: SpreadRef, p: Point, tol: f64) -> Option<ItemId> {
+    front_to_back(doc, sr).find(|it| designcraft_doc::edit_hit(it, p, tol) || over_table_body(doc, cache, it, p)).map(|it| it.id)
+}
+
+/// Whether `p` (spread space) lies on a table that top-level text frame `it` lays out, inside the
+/// frame or overflowing it.
+fn over_table_body(doc: &Document, cache: &compose::Cache, it: &Item, p: Point) -> bool {
     let Some(sid) = it.text_frame().map(|tf| tf.story) else { return false };
-    if cx.doc.story(sid).is_none_or(|s| s.tables.is_empty()) {
+    if doc.story(sid).is_none_or(|s| s.tables.is_empty()) {
         return false;
     }
-    let Some(xf) = cx.item_canvas_xf(it.id).map(|x| x * cx.doc.text_xf(it)) else { return false };
+    let xf = doc.text_xf(it);
     let det = xf.determinant().abs();
     if !(det.is_finite() && det > 1e-12) {
         return false;
     }
-    let local = xf.inverse() * pos;
-    let cs = cx.cache.get(cx.doc, sid, None);
+    let local = xf.inverse() * p;
+    let cs = cache.get(doc, sid, None);
     cs.frames.iter().find(|f| f.frame == it.id).is_some_and(|f| f.tables.iter().any(|t| t.rect.contains(local)))
 }
 
@@ -682,8 +690,10 @@ impl TypeTool {
             return vec![];
         }
         // Text frames take the caret (locked ones too, as in InDesign); an empty frame
-        // becomes one, unless it's locked: then the press draws a new text frame over it.
-        if let Some((_, id)) = cx.hit(ev.pos)
+        // becomes one, unless it's locked: then the press draws a new text frame over it. A cell
+        // drawn past its frame's outline is the frame's text too (#4744).
+        let under = cx.hit_text(ev.pos);
+        if let Some((_, id)) = under
             && let Some(it) = cx.doc.item(id)
             && !matches!(it.content, designcraft_doc::Content::Graphic(_) | designcraft_doc::Content::Group { .. })
             && (it.is_text_frame() || !it.locked)
@@ -717,7 +727,7 @@ impl TypeTool {
             return vec![Action::Exec(cmd.into(), json!({"frame": id.0, "point": [sp.x, sp.y]}))];
         }
         // Nothing under the press: wait to see whether this is a click or a drag.
-        self.deselect = cx.hit(ev.pos).is_none();
+        self.deselect = under.is_none();
         vec![]
     }
 
