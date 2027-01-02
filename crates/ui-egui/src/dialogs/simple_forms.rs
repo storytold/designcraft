@@ -238,6 +238,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let preset_line = tr(app, "{} embedded preset(s)").replace("{}", &presets.to_string());
     let trap_assignments = count("trapAssignments");
     let assignment_line = tr(app, "{} page(s) with a trap preset assigned").replace("{}", &trap_assignments.to_string());
+    let radial_aspects = count("radialGradientAspects");
+    let radial_line = tr(app, "{} explicit radial gradient proportion(s): the gradients use the object's box when opened")
+        .replace("{}", &radial_aspects.to_string());
     let compose_using = d.fields.get("composeUsing").and_then(Value::as_bool).unwrap_or(false);
     let compose_line = tr(app, "The Compose Using setting: the file composes with both word lists");
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
@@ -271,6 +274,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         if trap_assignments > 0 {
             Text::new(format!("•  {assignment_line}")).shade(Shade::Muted).show(ui);
+        }
+        if radial_aspects > 0 {
+            Text::new(format!("•  {radial_line}")).shade(Shade::Muted).show(ui);
         }
         if compose_using {
             Text::new(format!("•  {compose_line}")).shade(Shade::Muted).show(ui);

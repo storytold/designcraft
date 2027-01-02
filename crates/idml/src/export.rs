@@ -74,7 +74,8 @@ pub fn export_idml_with(doc: &Document, opts: &ExportOptions) -> Vec<u8> {
 /// [`export_idml_with`] and its warnings: an image written as a link only because the export's
 /// embedded-image limit was reached is named in one, and so are the document's hyphenation
 /// exceptions, broken cell style links and embedded presets (not written to IDML) and next or previous
-/// page number markers (written as the current page number), so the package is not silently incomplete.
+/// page number markers (written as the current page number) and explicit radial gradient proportions,
+/// so the package is not silently incomplete.
 pub fn export_idml_report(doc: &Document, opts: &ExportOptions) -> (Vec<u8>, Vec<String>) {
     export_with_limit(doc, opts, MAX_EMBEDDED_BYTES)
 }
@@ -99,6 +100,12 @@ pub(crate) fn export_with_limit(doc: &Document, opts: &ExportOptions, embed_limi
         ex.warnings.push(format!(
             "the broken style link of {} table cell(s) is not written to IDML: the cells follow their table style again when the file is opened",
             lost.broken_cell_links
+        ));
+    }
+    if lost.radial_gradient_aspects > 0 {
+        ex.warnings.push(format!(
+            "{} explicit radial gradient proportion(s) are not written to IDML: radial gradients use the object's box when the file is opened",
+            lost.radial_gradient_aspects
         ));
     }
     let markers = ex.retyped_page_markers;
