@@ -200,15 +200,17 @@ fn threaded_story_anchored_roots_on_page(s: &Session, d: &Document, sid: StoryId
 
 /// Expand `out` with the stories of any text frames anchored inside the already-matched stories
 /// (including footnotes, endnotes, table cells, anchored groups, and nested anchored text frames).
-/// When `page_frames` is given, threaded stories only expand anchored objects placed on those frames.
-fn expand_anchored_stories(s: &Session, d: &Document, page_frames: Option<&HashSet<ItemId>>, out: &mut HashSet<StoryId>) {
+/// When `page_frames` is given, threaded stories only expand anchored objects placed on those
+/// frames, and any newly discovered anchored text frames are added to `page_frames` so mixed
+/// anchored/spread threaded stories see their anchored frames too.
+fn expand_anchored_stories(s: &Session, d: &Document, mut page_frames: Option<&mut HashSet<ItemId>>, out: &mut HashSet<StoryId>) {
     if !d.has_anchored_items() || out.is_empty() {
         return;
     }
     let mut queue: Vec<StoryId> = out.iter().copied().collect();
     while let Some(sid) = queue.pop() {
         let Some(root) = d.story(sid) else { continue };
-        let allowed = page_frames.and_then(|pf| threaded_story_anchored_roots_on_page(s, d, sid, pf));
+        let allowed = page_frames.as_deref().and_then(|pf| threaded_story_anchored_roots_on_page(s, d, sid, pf));
         visit_story_anchored_roots(root, |it| {
             if allowed.as_ref().is_some_and(|set| !set.contains(&it.id)) {
                 return;
@@ -217,7 +219,9 @@ fn expand_anchored_stories(s: &Session, d: &Document, page_frames: Option<&HashS
             while let Some(cur) = stack.pop() {
                 match &cur.content {
                     Content::Text(t) => {
-                        if out.insert(t.story) {
+                        let new_frame = page_frames.as_deref_mut().is_some_and(|pf| pf.insert(cur.id));
+                        let new_story = out.insert(t.story);
+                        if new_frame || new_story {
                             queue.push(t.story);
                         }
                     }
@@ -344,19 +348,27 @@ fn parse_page_filter(p: &Value, page_count: usize) -> Result<Option<usize>> {
 }
 
 fn parse_ids_filter(p: &Value) -> Result<Option<HashSet<ItemId>>> {
-    let Some(v) = p.get("ids") else {
-        return Ok(None);
-    };
-    if v.is_null() {
-        return Ok(None);
+    let ids_v = p.get("ids").filter(|v| !v.is_null());
+    let id_v = p.get("id").filter(|v| !v.is_null());
+    if ids_v.is_some() && id_v.is_some() {
+        return Err(bad("document.inspect", "pass either `ids` or `id`, not both"));
     }
-    let arr = v.as_array().ok_or_else(|| bad("document.inspect", "`ids` must be an array of item ids"))?;
-    let mut set = HashSet::with_capacity(arr.len());
-    for el in arr {
-        let id = el.as_u64().ok_or_else(|| bad("document.inspect", "`ids` entries must be non-negative integers"))?;
+    if let Some(v) = ids_v {
+        let arr = v.as_array().ok_or_else(|| bad("document.inspect", "`ids` must be an array of item ids"))?;
+        let mut set = HashSet::with_capacity(arr.len());
+        for el in arr {
+            let id = el.as_u64().ok_or_else(|| bad("document.inspect", "`ids` entries must be non-negative integers"))?;
+            set.insert(ItemId(id));
+        }
+        return Ok(Some(set));
+    }
+    if let Some(v) = id_v {
+        let id = v.as_u64().ok_or_else(|| bad("document.inspect", "`id` must be a non-negative integer"))?;
+        let mut set = HashSet::with_capacity(1);
         set.insert(ItemId(id));
+        return Ok(Some(set));
     }
-    Ok(Some(set))
+    Ok(None)
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -393,6 +405,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         let mut page_stories = HashSet::new();
         if d.has_anchored_items() {
             collect_page_text_frames(sp, target_pi, sp.items.iter(), Affine::IDENTITY, &mut page_frames, &mut page_stories);
+            expand_anchored_stories(s, d, Some(&mut page_frames), &mut page_stories);
         }
         let final_items: Vec<(&Item, Affine)> = if let Some(wanted) = &ids_filter {
             let mut out = Vec::new();
@@ -400,7 +413,6 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
             // A group can span facing pages even when its selected child does not.
             out.retain(|(it, xf)| item_on_page(sp, target_pi, it, *xf));
             if d.has_anchored_items() {
-                expand_anchored_stories(s, d, Some(&page_frames), &mut page_stories);
                 let mut owners: Vec<StoryId> = page_stories.into_iter().collect();
                 owners.sort_by_key(|sid| sid.0);
                 let mut matched_anchored = Vec::new();
@@ -470,7 +482,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     };
 
     if is_filtered {
-        expand_anchored_stories(s, d, page_frames_opt.as_ref(), &mut matched_story_ids);
+        expand_anchored_stories(s, d, page_frames_opt.as_mut(), &mut matched_story_ids);
     }
 
     let stories: Vec<Value> = d
@@ -963,6 +975,86 @@ mod tests {
         assert_eq!(p2_by_id["anchoredItems"][0]["id"], overset_note_id);
         assert_eq!(p2_by_id["stories"].as_array().unwrap().len(), 1);
         assert_eq!(p2_by_id["stories"][0]["id"], overset_note_story);
+    }
+
+    #[test]
+    fn single_item_id_alias_filters_and_validates() {
+        let (mut s, f0, f1, _f2) = multi_page_session(false);
+
+        // `check_params` accepts `id` for commands declaring `ids`; it must filter rather than return the whole document.
+        let by_id = s.execute("document.inspect", &json!({"id": f1})).unwrap();
+        let spreads = by_id["spreads"].as_array().unwrap();
+        assert_eq!(spreads.len(), 1);
+        let ids: Vec<u64> = spreads[0]["items"].as_array().unwrap().iter().map(|i| i["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, vec![f1]);
+        assert_eq!(by_id["stories"].as_array().unwrap().len(), 1);
+
+        // Combined page + id intersects both filters.
+        let wrong_page = s.execute("document.inspect", &json!({"page": 1, "id": f0})).unwrap();
+        assert!(wrong_page["spreads"][0]["items"].as_array().unwrap().is_empty());
+        assert!(wrong_page["stories"].as_array().unwrap().is_empty());
+
+        // Invalid `id` or passing both `id` and `ids` must return an error.
+        assert!(s.execute("document.inspect", &json!({"id": -1})).is_err());
+        assert!(s.execute("document.inspect", &json!({"id": "7"})).is_err());
+        assert!(s.execute("document.inspect", &json!({"id": f0, "ids": [f1]})).is_err());
+    }
+
+    #[test]
+    fn threaded_story_with_anchored_and_spread_frames_includes_nested_anchored_items() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "A4", "pages": 2, "facingPages": false})).unwrap();
+        let host = s.execute("frame.create", &json!({"spread": 0, "rect": [40, 40, 300, 260], "content": "text", "text": "Host body"})).unwrap();
+        let host_story = host["story"].as_u64().unwrap();
+        let other = s.execute("frame.create", &json!({"spread": 1, "rect": [40, 40, 240, 120], "content": "text", "text": "Other page"})).unwrap();
+        let other_story = other["story"].as_u64().unwrap();
+
+        // Story S threads anchored frame A (inside host on page 0) into spread frame B (also on page 0).
+        let a = s.execute("frame.create", &json!({"spread": 0, "rect": [40, 300, 200, 380], "content": "text", "text": "Alpha Beta"})).unwrap();
+        let a_id = a["id"].as_u64().unwrap();
+        let mixed_story = a["story"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"spread": 0, "rect": [320, 40, 500, 200], "content": "unassigned"})).unwrap();
+        let b_id = b["id"].as_u64().unwrap();
+        s.execute("text.thread", &json!({"from": a_id, "to": b_id})).unwrap();
+
+        // Anchor nested frame X inside A's text (start of mixed_story), then anchor A into host_story.
+        let nested = s.execute("frame.create", &json!({"spread": 0, "rect": [40, 400, 100, 430], "content": "text", "text": "Nested X"})).unwrap();
+        let nested_id = nested["id"].as_u64().unwrap();
+        let nested_story = nested["story"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [nested_id], "story": mixed_story, "pos": 0})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [a_id], "story": host_story, "pos": 0})).unwrap();
+
+        // Independently verify X is placed in anchored frame A (not spread frame B).
+        {
+            let d = &s.doc().unwrap().doc;
+            let cs = s.cache.get(d, StoryId(mixed_story), None);
+            assert!(cs.frame(ItemId(a_id)).unwrap().objects.iter().any(|o| o.object.item.id == ItemId(nested_id)));
+            assert!(cs.frame(ItemId(b_id)).unwrap().objects.is_empty());
+        }
+
+        // Page 0 must include nested_story (and nested_id when queried with page + ids).
+        let p0 = s.execute("document.inspect", &json!({"page": 0})).unwrap();
+        let mut p0_stories: Vec<u64> = p0["stories"].as_array().unwrap().iter().map(|st| st["id"].as_u64().unwrap()).collect();
+        p0_stories.sort();
+        let mut want = vec![host_story, mixed_story, nested_story];
+        want.sort();
+        assert_eq!(p0_stories, want);
+
+        let p0_by_id = s.execute("document.inspect", &json!({"page": 0, "ids": [nested_id]})).unwrap();
+        assert_eq!(p0_by_id["anchoredItems"].as_array().unwrap().len(), 1);
+        assert_eq!(p0_by_id["anchoredItems"][0]["id"], nested_id);
+        assert_eq!(p0_by_id["anchoredItems"][0]["hostStory"], mixed_story);
+        assert_eq!(p0_by_id["stories"].as_array().unwrap().len(), 1);
+        assert_eq!(p0_by_id["stories"][0]["id"], nested_story);
+
+        // Page 1 must exclude nested_id and nested_story.
+        let p1 = s.execute("document.inspect", &json!({"page": 1})).unwrap();
+        let p1_stories: Vec<u64> = p1["stories"].as_array().unwrap().iter().map(|st| st["id"].as_u64().unwrap()).collect();
+        assert_eq!(p1_stories, vec![other_story]);
+
+        let p1_by_id = s.execute("document.inspect", &json!({"page": 1, "ids": [nested_id]})).unwrap();
+        assert!(p1_by_id.get("anchoredItems").is_none());
+        assert!(p1_by_id["stories"].as_array().unwrap().is_empty());
     }
 
     #[test]
