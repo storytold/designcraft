@@ -64,13 +64,20 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         // marked glyphs as one group.
         let tcy = glyphs[start].tcy.is_some();
         let mut end = start + 1;
-        while end < glyphs.len() && (glyphs[end].byte == byte || (tcy && glyphs[end].tcy.is_some())) {
+        // A generated list prefix shares the paragraph-start byte with the first real glyph.
+        // It is not part of that text cluster and must not supply its spacing class.
+        let list_label = glyphs[start].list_label;
+        while end < glyphs.len() && glyphs[end].list_label == list_label && (glyphs[end].byte == byte || (tcy && glyphs[end].tcy.is_some())) {
             end += 1;
         }
         clusters.push((start, end));
         start = end;
     }
     for &(start, end) in &clusters {
+        // A list separator has no mojikumi pair to restore a trimmed punctuation blank.
+        // Keep the blank on both sides of the label-to-body boundary.
+        let starts_list_body = start > 0 && glyphs[start - 1].list_label && !glyphs[start].list_label;
+        let ends_list_label = glyphs[start].list_label && glyphs.get(end).is_some_and(|g| !g.list_label);
         let cluster = &mut glyphs[start..end];
         if !cluster.iter().any(eligible) {
             continue;
@@ -84,8 +91,8 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         // Tracking must not make a proportional or half-width glyph appear to
         // contain a removable half-em body. Shaping features already affect body.
         if body >= unit * 0.8 {
-            let before = if cluster[0].moji.explicit_before { 0.0 } else { rules::leading(class) * unit };
-            let after = if cluster[0].moji.explicit_after { 0.0 } else { rules::trailing(class) * unit };
+            let before = if starts_list_body || cluster[0].moji.explicit_before { 0.0 } else { rules::leading(class) * unit };
+            let after = if ends_list_label || cluster[0].moji.explicit_after { 0.0 } else { rules::trailing(class) * unit };
             let trim = before + after;
             if let Some(owner) = cluster.iter().position(|g| g.adv >= trim) {
                 cluster[0].moji.blank_before = before / unit.max(1e-9);
@@ -109,6 +116,8 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         let mut gap = Aki::default();
         if let Some(&(next, _)) = clusters.get(index + 1)
             && glyphs[next].moji.active
+            // The list separator determines the gap to the text, not a mojikumi pair.
+            && glyphs[next].list_label == glyphs[start].list_label
             && !glyphs[end - 1].moji.explicit_after
             && !glyphs[next].moji.explicit_before
         {
