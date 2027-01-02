@@ -9233,16 +9233,25 @@ mod copy_ids_tests {
             s.execute("selection.set", &json!({"ids": [f]})).unwrap();
             s
         }
-        let mut s = nested(super::MAX_COPY_DEPTH);
+        // A shallow nesting copies normally.
+        let mut s = nested(3);
         s.execute("edit.duplicate", &json!({})).unwrap();
-        let mut s = nested(super::MAX_COPY_DEPTH + 1);
-        let before = s.doc().unwrap().doc.clone();
+        assert_eq!(s.doc().unwrap().doc.stories.len(), 2, "the story is copied");
+        // Nested deeper than the text-variable scan reaches, the copy is refused.
+        let mut s = nested(super::MAX_COPY_DEPTH);
+        let state = |s: &crate::Session| {
+            let d = s.doc().unwrap();
+            (d.doc.clone(), d.history.undo.len())
+        };
+        let before = state(&s);
         let e = s.execute("edit.duplicate", &json!({})).unwrap_err().to_string();
-        assert!(e.contains("too deeply to copy"), "{e}");
-        assert_eq!(s.doc().unwrap().doc, before, "nothing is copied");
+        assert!(e.contains("nests tables or notes too deeply"), "{e}");
+        assert_eq!(state(&s), before, "nothing is copied and undo is unchanged");
         s.execute("edit.copy", &json!({})).unwrap();
-        assert!(s.execute("edit.paste", &json!({})).is_err());
-        assert_eq!(s.doc().unwrap().doc, before, "nothing is pasted");
+        let before = state(&s);
+        let e = s.execute("edit.paste", &json!({})).unwrap_err().to_string();
+        assert!(e.contains("nests tables or notes too deeply"), "{e}");
+        assert_eq!(state(&s), before, "nothing is pasted and undo is unchanged");
     }
 
     #[test]
@@ -9277,14 +9286,26 @@ mod copy_ids_tests {
             s.execute("selection.set", &json!({"ids": [f]})).unwrap();
             s
         }
-        let mut s = nested(super::MAX_COPY_DEPTH - 1);
+        // A shallow nesting copies normally.
+        let mut s = nested(2);
         s.execute("edit.duplicate", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.anchored_items().len(), 2, "the anchored object is copied");
-        let mut s = nested(super::MAX_COPY_DEPTH);
-        let before = s.doc().unwrap().doc.clone();
+        // Nested deeper than the text-variable scan reaches (but not deeper than the copy walks),
+        // the copy is refused rather than copied in part.
+        let mut s = nested(40);
+        let state = |s: &crate::Session| {
+            let d = s.doc().unwrap();
+            (d.doc.clone(), d.history.undo.len())
+        };
+        let before = state(&s);
         let e = s.execute("edit.duplicate", &json!({})).unwrap_err().to_string();
-        assert!(e.contains("too deeply to copy"), "{e}");
-        assert_eq!(s.doc().unwrap().doc, before, "nothing is copied");
+        assert!(e.contains("nests tables or notes too deeply"), "{e}");
+        assert_eq!(state(&s), before, "nothing is copied and undo is unchanged");
+        s.execute("edit.copy", &json!({})).unwrap();
+        let before = state(&s);
+        let e = s.execute("edit.paste", &json!({})).unwrap_err().to_string();
+        assert!(e.contains("nests tables or notes too deeply"), "{e}");
+        assert_eq!(state(&s), before, "nothing is pasted and undo is unchanged");
     }
 
     #[test]

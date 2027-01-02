@@ -128,6 +128,23 @@ pub(crate) fn used_variables(st: &Story, depth: usize, used: &mut BTreeSet<usize
     }
 }
 
+/// Like [`used_variables`], but an error when the story nests tables or notes deeper than the
+/// scan reaches: a marker the scan cannot see must not be left at its source index or get a
+/// pasted definition.
+pub(crate) fn used_variables_checked(st: &Story, depth: usize, used: &mut BTreeSet<usize>) -> Result<(), DocError> {
+    if depth > MAX_DEPTH {
+        return Err(DocError::Invalid("pasted text nests tables or notes too deeply".into()));
+    }
+    used.extend(st.text.chars().filter_map(var_index));
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        used_variables_checked(&c.text, depth + 1, used)?;
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        used_variables_checked(&n.text, depth + 1, used)?;
+    }
+    Ok(())
+}
+
 /// Gives the instances [`used_variables`] finds in `st` the variable indices `map` has for theirs.
 /// Tables and notes without one stay shared. Every instance is three bytes long, so text
 /// positions stay as they are.
@@ -354,9 +371,16 @@ impl Document {
     /// a map of the indices that differ: the variable this document has of the same name and type,
     /// else `src`'s definition, added. Where the name is taken by another type the definition gets
     /// a free name that no variable in `used` has, and a later paste finds it again. An index
-    /// `src` has no variable for gets one that this document has none for either. An error when
-    /// this document has no room for a definition.
-    pub(crate) fn adopt_variables(&mut self, src: &Document, used: &BTreeSet<usize>) -> Result<BTreeMap<usize, usize>, DocError> {
+    /// `src` has no variable for gets one that this document has none for either. `reserved`
+    /// holds indices named by markers in other stories that have no definition here; a new
+    /// definition must not land on one, or it would bind that marker. An error when this
+    /// document has no room for a definition.
+    pub(crate) fn adopt_variables(
+        &mut self,
+        src: &Document,
+        used: &BTreeSet<usize>,
+        reserved: &BTreeSet<usize>,
+    ) -> Result<BTreeMap<usize, usize>, DocError> {
         let wanted: Vec<(usize, &TextVariable)> = used.iter().filter_map(|&i| Some((i, src.text_variables.get(i)?))).collect();
         // What this document has, before any definition is added.
         let mut map: BTreeMap<usize, usize> = wanted.iter().filter_map(|&(i, v)| Some((i, self.variable_like(i, v)?))).collect();
@@ -366,6 +390,10 @@ impl Document {
             }
             if self.text_variables.len() >= VAR_MAX {
                 let msg = format!("the text variable \"{}\" can't come along: this document already has {VAR_MAX} text variables", v.name);
+                return Err(DocError::Invalid(msg));
+            }
+            if reserved.contains(&self.text_variables.len()) {
+                let msg = format!("the text variable \"{}\" can't come along: another story already uses its variable place", v.name);
                 return Err(DocError::Invalid(msg));
             }
             let taken = |n: &str| self.variable(n).is_some() || (n != v.name && wanted.iter().any(|(_, w)| w.name == n));

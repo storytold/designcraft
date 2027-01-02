@@ -503,10 +503,19 @@ impl Document {
         }
         let mut variables = BTreeSet::new();
         for st in slice.as_deref().into_iter().chain(seen.iter().filter_map(|sid| self.story(*sid))) {
-            vars::used_variables(st, 0, &mut variables);
+            vars::used_variables_checked(st, 0, &mut variables)?;
         }
         let own = self.text_variables.len();
-        let renumbered = self.adopt_variables(src, &variables)?;
+        let mut reserved = BTreeSet::new();
+        if !variables.is_empty() && own < vars::VAR_MAX {
+            for (sid, st) in &self.stories {
+                if !seen.contains(sid) {
+                    vars::used_variables_checked(st, 0, &mut reserved)?;
+                }
+            }
+            reserved.retain(|i| *i >= own);
+        }
+        let renumbered = self.adopt_variables(src, &variables, &reserved)?;
         if !renumbered.is_empty() {
             if let Some(st) = slice.as_deref_mut() {
                 vars::renumber_variables(st, &renumbered, 0);
