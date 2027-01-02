@@ -50,6 +50,38 @@ fn svg_viewbox_size(data: &[u8]) -> Option<(f64, f64)> {
     }
 }
 
+/// Convert an IDML `TextPath` into `PathType`, translating forward-arc-length brackets (`0` = first
+/// anchor) into `PathType`'s flipped run-direction distances when `FlipPathEffect="Flipped"`.
+fn idml_path_type(tp: &craft_idml::model::TextPath, path: &PathData, align: designcraft_doc::PathAlign) -> designcraft_doc::PathType {
+    let warp = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false);
+    let len = warp.length();
+    let flip = tp.flipped();
+    let end_limit = if warp.is_closed() { len } else { len - 0.01 };
+    let (start, end) = if flip && len.is_finite() && len > 0.0 {
+        let raw_start = tp.start_bracket().filter(|s| s.is_finite());
+        let mut start = raw_start.map_or(0.0, |s| (len - s.max(0.0).min(len)).max(0.0));
+        // On a closed path, StartBracket="0" is the seam (0 ≡ len): start at 0 so the flipped run
+        // goes backwards around the loop instead of collapsing to zero.
+        let seam_start = warp.is_closed() && raw_start.is_some_and(|s| s <= 0.0);
+        if seam_start {
+            start = 0.0;
+        }
+        let end = tp
+            .end_bracket()
+            .filter(|e| e.is_finite() && *e >= 0.0)
+            .map(|e| (len - e.min(len)).max(0.0))
+            .filter(|e| *e < end_limit && !(seam_start && *e <= 0.0));
+        (start, end)
+    } else {
+        let raw_start = tp.start_bracket().filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
+        let start = if len.is_finite() && len > 0.0 { raw_start.min(len) } else { raw_start };
+        // At (or past) the path's length it is the path's end: no end bracket.
+        let end = tp.end_bracket().filter(|e| e.is_finite() && *e >= 0.0).filter(|e| *e < end_limit);
+        (start, end)
+    };
+    designcraft_doc::PathType { start, end, flip, align }
+}
+
 impl<'r> Importer<'r> {
     pub(super) fn item(&mut self, e: &El, parent: Affine) -> Option<Item> {
         let model_item = craft_idml::model::PageItem::from_el(&crate::xml::to_craft(e))?;
@@ -180,19 +212,7 @@ impl<'r> Importer<'r> {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
                 let align = self.path_align(tp.alignment(), model_item.self_id().unwrap_or("an item"));
-                let options = TextFrameOptions {
-                    path: Some(designcraft_doc::PathType {
-                        start: tp.start_bracket().unwrap_or(0.0).max(0.0),
-                        // At (or past) the path's length it is the path's end: no end bracket.
-                        end: tp
-                            .end_bracket()
-                            .filter(|e| e.is_finite() && *e >= 0.0)
-                            .filter(|e| *e < designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false).length() - 0.01),
-                        flip: tp.flipped(),
-                        align,
-                    }),
-                    ..Default::default()
-                };
+                let options = TextFrameOptions { path: Some(idml_path_type(&tp, &it.path, align)), ..Default::default() };
                 it.content = Content::Text(TextFrame { story, options });
                 // A plain path (Polygon/GraphicLine) never reaches the TextFrame arm of
                 // read_content, so its thread is pushed here. A TextFrame is threaded there,

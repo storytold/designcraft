@@ -1610,7 +1610,7 @@ fn frame_wrap_exclusions(doc: &Document, sp: &designcraft_doc::Spread, item: &It
 fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc::TextFrame) -> (Rect, TextFrameOptions) {
     match &tf.options.path {
         Some(pt) => {
-            let len = designcraft_geom::warp::PathWarp::new(&item.path.to_bezpath(), false).length();
+            let warp = designcraft_geom::warp::PathWarp::new(&item.path.to_bezpath(), pt.flip);
             let size = st
                 .paras
                 .first()
@@ -1624,8 +1624,7 @@ fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc
                 // Keep the path identity: its synthetic area uses full line extents.
                 ..tf.options.clone()
             };
-            let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
-            (Rect::new(0.0, 0.0, (end - pt.start).max(1.0), size * 1.6), opts)
+            (Rect::new(0.0, 0.0, warp.span(pt.start, pt.end).max(1.0), size * 1.6), opts)
         }
         None => (item.text_area(), tf.options.clone()),
     }
@@ -9491,6 +9490,10 @@ mod tests;
 pub struct PathTextMap {
     warp: designcraft_geom::warp::PathWarp,
     start: f64,
+    /// Split point on `[0, start)` below which closed-path hits unwrap to `u + len`, covering
+    /// both wrapped spans (`end < start`) and intervals ending closer to the seam than `start`
+    /// (including `start > 0, end = None`).
+    wrap_split: Option<f64>,
     /// Line y that sits on the path (the alignment), and the line's baseline.
     on: f64,
     baseline: f64,
@@ -9506,6 +9509,26 @@ impl PathTextMap {
     /// The map of the composed frame `ft` laid on `path` (in frame space) with options `pt`.
     pub fn on_path(path: &designcraft_geom::BezPath, pt: &designcraft_doc::PathType, ft: &FrameText) -> Self {
         let warp = designcraft_geom::warp::PathWarp::new(path, pt.flip);
+        let len = warp.length();
+        let closed_finite = warp.is_closed() && len.is_finite() && len > 0.0 && pt.start.is_finite();
+        let start = if closed_finite {
+            let r = pt.start.rem_euclid(len);
+            if r >= len { 0.0 } else { r }
+        } else {
+            pt.start
+        };
+        let wrap_split = if closed_finite {
+            let end_u = pt.end.filter(|e| e.is_finite()).map_or(len, |e| e.max(0.0).min(len));
+            if end_u < start {
+                Some((end_u + start) / 2.0)
+            } else if start > len - end_u {
+                Some((start - (len - end_u)) / 2.0)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let (on, baseline) = match ft.lines.first() {
             Some(l) => (
                 match pt.align {
@@ -9518,7 +9541,7 @@ impl PathTextMap {
             ),
             None => (0.0, 0.0),
         };
-        PathTextMap { warp, start: pt.start, on, baseline }
+        PathTextMap { warp, start, wrap_split, on, baseline }
     }
 
     /// The transform that carries the composed line around line x `x` onto the path: x along the
@@ -9543,7 +9566,17 @@ impl PathTextMap {
     /// A point of the path space, on the composed line: how far along the path its nearest point
     /// is, at the baseline (for hit testing).
     pub fn to_line(&self, p: Point) -> Point {
-        Point::new(self.warp.nearest(p) - self.start, self.baseline)
+        let mut u = self.warp.nearest(p);
+        let len = self.warp.length();
+        if self.warp.is_closed() && len.is_finite() && len > 0.0 && u >= len {
+            u -= len;
+        }
+        if let Some(split) = self.wrap_split
+            && u <= split
+        {
+            u += len;
+        }
+        Point::new(u - self.start, self.baseline)
     }
 }
 

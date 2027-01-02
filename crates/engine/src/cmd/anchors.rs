@@ -222,10 +222,15 @@ fn delete_points(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // A subpath needs two points (three to stay closed).
             let (left, closed) = (sp.anchors.len(), sp.closed);
+            let mut opened = false;
             if left < 2 {
                 it.path.subpaths.remove(si);
             } else if closed && left < 3 {
                 sp.closed = false;
+                opened = true;
+            }
+            if opened {
+                unwrap_open_path_brackets(it);
             }
             as_path(&mut it.shape);
             if it.path.subpaths.is_empty() {
@@ -542,6 +547,19 @@ fn remove_anchor(path: &mut designcraft_geom::PathData, picked: &mut Vec<(ItemId
     Ok(removed_subpath)
 }
 
+/// When deleting anchors opens a closed path carrying wrapped path text (`end < start`),
+/// drop the wrapped end bracket so the text runs to the end of the now-open path instead of
+/// collapsing to zero width.
+fn unwrap_open_path_brackets(it: &mut designcraft_doc::Item) {
+    let warp = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false);
+    if !warp.is_closed()
+        && let Some(pt) = it.text_frame_mut().and_then(|tf| tf.options.path.as_mut())
+        && pt.end.is_some_and(|e| e < pt.start)
+    {
+        pt.end = None;
+    }
+}
+
 fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let (id, si, ai) = anchor_param(p, "path.deleteAnchor")?;
     let wrap = wrap_param(p, "path.deleteAnchor")?;
@@ -556,7 +574,11 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
         }
         path_editable(d, id, "path.deleteAnchor")?;
         let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-        remove_anchor(&mut it.path, &mut sel.anchors, id, si, ai)?;
+        let was_closed = it.path.subpaths.get(si).is_some_and(|sp| sp.closed);
+        let removed_subpath = remove_anchor(&mut it.path, &mut sel.anchors, id, si, ai)?;
+        if !removed_subpath && was_closed && it.path.subpaths.get(si).is_some_and(|sp| !sp.closed) {
+            unwrap_open_path_brackets(it);
+        }
         as_path(&mut it.shape);
         if it.path.subpaths.is_empty() {
             d.remove_item(id)?;
@@ -886,5 +908,29 @@ mod tests {
         let r = s.execute("path.deleteAnchor", &json!({"id": id.0, "anchor": 0})).unwrap();
         assert_eq!(r["deleted"], true);
         assert!(s.doc().unwrap().doc.item(id).is_none());
+    }
+
+    #[test]
+    fn deleting_anchors_that_open_a_closed_path_unwraps_path_text() {
+        for use_delete_points in [false, true] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let id = ItemId(s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap());
+            s.execute("path.deleteAnchor", &json!({"id": id.0, "subpath": 0, "anchor": 3})).unwrap();
+            s.execute("type.onPath", &json!({"id": id.0, "text": "Wrapped"})).unwrap();
+            s.execute("type.pathOptions", &json!({"id": id.0, "start": 50.0, "end": 10.0})).unwrap();
+            if use_delete_points {
+                s.execute("path.deletePoints", &json!({"points": [[id.0, 0, 2]]})).unwrap();
+            } else {
+                s.execute("path.deleteAnchor", &json!({"id": id.0, "subpath": 0, "anchor": 2})).unwrap();
+            }
+            let d = &s.doc().unwrap().doc;
+            let it = d.item(id).unwrap();
+            assert!(!it.path.is_closed(), "two points open the path");
+            let pt = it.text_frame().unwrap().options.path.as_ref().unwrap();
+            assert_eq!(pt.end, None, "wrapped end bracket is cleared (use_delete_points={use_delete_points})");
+            let warp = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), pt.flip);
+            assert!(warp.span(pt.start, pt.end) > 0.0, "now-open path retains positive span");
+        }
     }
 }
