@@ -1174,6 +1174,61 @@ fn a_spread_flattened_whole_keeps_its_links_and_names_lost_parent_links() {
     let (links, warnings) = pdf_links(&mut s, json!({"flatten": "low"}));
     assert_eq!(links, plain);
     assert!(warnings.contains("Hyperlinks on parent items"), "{warnings}");
+    // One that doesn't print has no link to lose.
+    s.execute("object.hide", &json!({"ids": [parent["id"]]})).unwrap();
+    let other = s.execute("frame.create", &json!({"rect": [80, 5, 90, 15], "spread": {"kind": "parent", "index": 0}})).unwrap();
+    s.execute("object.opacity", &json!({"ids": [other["id"]], "opacity": 0.5})).unwrap();
+    let (_, warnings) = pdf_links(&mut s, json!({"flatten": "low"}));
+    assert!(warnings.contains("1 region(s) rasterised") && !warnings.contains("parent items"), "{warnings}");
+}
+
+/// On a spread with two pages, only the exported page's parent items count.
+#[test]
+fn a_lost_parent_link_on_a_page_that_is_not_exported_is_not_named() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 72, "height": 72, "pages": 3, "facingPages": true})).unwrap();
+    // On the left page of the parent spread, so on page 2 and not on page 3.
+    let parent = s.execute("frame.create", &json!({"rect": [10, 10, 30, 30], "spread": {"kind": "parent", "index": 0}})).unwrap();
+    s.execute("object.opacity", &json!({"ids": [parent["id"]], "opacity": 0.5})).unwrap();
+    s.execute("hyperlink.create", &json!({"url": "https://example.com", "ids": [parent["id"]]})).unwrap();
+    for (params, lost) in [
+        (json!({"flatten": "low", "pages": "2"}), true),
+        (json!({"flatten": "low", "pages": "3"}), false),
+        (json!({"flatten": "low", "pages": "3", "spreads": true}), true),
+    ] {
+        let warnings = pdf_links(&mut s, params.clone()).1;
+        assert!(warnings.contains("rasterised"), "{params}: {warnings}");
+        assert_eq!(warnings.contains("Hyperlinks on parent items"), lost, "{params}: {warnings}");
+    }
+}
+
+/// Text that wraps around an object keeps its lines when the object becomes a picture, so a link
+/// in it stays on its words.
+#[test]
+fn a_link_beside_a_flattened_object_it_wraps_around_stays_in_place() {
+    for whole in [false, true] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 200, "height": 200})).unwrap();
+        let text = s
+            .execute("frame.create", &json!({"rect": [10, 10, 190, 190], "content": "text", "text": "One two three four Link", "caret": false}))
+            .unwrap();
+        s.execute("text.select", &json!({"story": text["story"], "anchor": 19, "focus": 23})).unwrap();
+        s.execute("hyperlink.create", &json!({"url": "https://example.com"})).unwrap();
+        let unwrapped = pdf_links(&mut s, json!({})).0;
+        let obstacle = s.execute("frame.create", &json!({"rect": [10, 10, 150, 60]})).unwrap();
+        s.execute("object.textWrap", &json!({"ids": [obstacle["id"]], "mode": "boundingBox", "offset": 3})).unwrap();
+        let plain = pdf_links(&mut s, json!({})).0;
+        assert_ne!(plain, unwrapped, "the text wraps");
+        let on = if whole {
+            s.execute("frame.create", &json!({"rect": [210, 150, 230, 170], "spread": {"kind": "parent", "index": 0}})).unwrap()
+        } else {
+            obstacle
+        };
+        s.execute("object.opacity", &json!({"ids": [on["id"]], "opacity": 0.5})).unwrap();
+        let (links, warnings) = pdf_links(&mut s, json!({"flatten": "low"}));
+        assert!(warnings.contains("1 region(s) rasterised"), "{warnings}");
+        assert_eq!(links, plain, "whole={whole}");
+    }
 }
 
 #[test]

@@ -380,7 +380,13 @@ pub(crate) fn print_pdf(
         _ => Vec::new(),
     };
     let slug_lost = opts.slug != designcraft_pdf::Slug::Off && !whole.is_empty();
-    let parent_links_lost = shows_parent_links(d, &whole);
+    let whole_pages: Vec<usize> = if whole.is_empty() {
+        Vec::new()
+    } else {
+        let sheets = designcraft_pdf::page_sheets(d, &opts).unwrap_or_default();
+        sheets.into_iter().filter(|sheet| whole.contains(&sheet.spread)).flat_map(|sheet| sheet.pages).collect()
+    };
+    let parent_links_lost = shows_parent_links(d, &whole_pages);
     let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
