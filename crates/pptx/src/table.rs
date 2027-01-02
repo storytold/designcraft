@@ -35,21 +35,116 @@ pub fn tables(ex: &mut Exporter, ft: &FrameText, m: Affine, k: f64, opacity: f32
     }
 }
 
-/// A table's stroke segments by where they lie, so the sides of each cell don't search them all.
+/// The tolerance (pt) within which a segment lies on a line.
+const ON_LINE: f64 = 0.75;
+
+/// One orientation's segments, by the line they lie on and the interval they cover.
+#[derive(Default)]
+struct Lines {
+    /// Per line bucket (`floor(line / ON_LINE)`): the segments on it.
+    buckets: std::collections::HashMap<i64, Bucket>,
+}
+
+/// The segments of one line bucket as an implicit interval tree: the entries sorted by interval
+/// start, the node of a range its middle entry, so a lookup skips every subtree whose intervals
+/// all end before the side starts (`reach`) or all start after it ends (the sort order). A long
+/// segment beside many short ones then costs the sides it doesn't touch nothing.
+struct Bucket {
+    /// (interval start, interval end, segment index), sorted by start.
+    entries: Vec<(f64, f64, usize)>,
+    /// The largest interval end in the subtree whose node is the entry at the same index.
+    reach: Vec<f64>,
+}
+
+impl Bucket {
+    fn build(entries: Vec<(f64, f64, usize)>) -> Self {
+        // The largest end in `lo..hi`, written into `reach` at the range's node.
+        fn fill(entries: &[(f64, f64, usize)], reach: &mut [f64], lo: usize, hi: usize) -> f64 {
+            if lo >= hi {
+                return f64::NEG_INFINITY;
+            }
+            let mid = lo + (hi - lo) / 2;
+            let most = entries.get(mid).map_or(f64::NEG_INFINITY, |e| e.1).max(fill(entries, reach, lo, mid)).max(fill(entries, reach, mid + 1, hi));
+            if let Some(slot) = reach.get_mut(mid) {
+                *slot = most;
+            }
+            most
+        }
+        let mut reach = vec![f64::NEG_INFINITY; entries.len()];
+        fill(&entries, &mut reach, 0, entries.len());
+        Bucket { entries, reach }
+    }
+
+    /// Pushes onto `out` the segment indices of the entries that start before `hi` and end after `lo`.
+    fn near(&self, lo: f64, hi: f64, out: &mut Vec<usize>) {
+        let mut ranges = vec![(0, self.entries.len())];
+        while let Some((l, h)) = ranges.pop() {
+            if l >= h {
+                continue;
+            }
+            let mid = l + (h - l) / 2;
+            let (Some(&(start, end, i)), Some(&reach)) = (self.entries.get(mid), self.reach.get(mid)) else { continue };
+            // Every interval of this subtree is over before `lo`.
+            if reach <= lo {
+                continue;
+            }
+            ranges.push((l, mid));
+            // The entries from the node on start at or after it: none of them overlaps once it starts past `hi`.
+            if start < hi {
+                if end > lo {
+                    out.push(i);
+                }
+                ranges.push((mid + 1, h));
+            }
+        }
+    }
+}
+
+impl Lines {
+    fn build(mut entries: Vec<(i64, f64, f64, usize)>) -> Self {
+        entries.sort_by(|p, q| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)));
+        let mut lists: std::collections::HashMap<i64, Vec<(f64, f64, usize)>> = std::collections::HashMap::new();
+        for (bucket, lo, hi, i) in entries {
+            lists.entry(bucket).or_default().push((lo, hi, i));
+        }
+        Lines { buckets: lists.into_iter().map(|(bucket, list)| (bucket, Bucket::build(list))).collect() }
+    }
+
+    /// The segments that can lie on `line` and overlap `lo..hi`, in no particular order.
+    fn near(&self, line: f64, lo: f64, hi: f64) -> Vec<usize> {
+        let bucket = (line / ON_LINE).floor() as i64;
+        let mut out = Vec::new();
+        for b in bucket.saturating_sub(1)..=bucket.saturating_add(1) {
+            if let Some(list) = self.buckets.get(&b) {
+                list.near(lo, hi, &mut out);
+            }
+        }
+        out
+    }
+}
+
+/// A table's stroke segments by the line they lie on and the interval they cover, so the sides of
+/// each cell don't search them all (cost per side ~ the segments that can touch it).
 struct EdgeIndex<'a> {
     strokes: &'a [StrokeSeg],
-    /// (x of the first end, index), for segments whose first end is finite; sorted by x.
-    by_x: Vec<(f64, usize)>,
-    by_y: Vec<(f64, usize)>,
+    vertical: Lines,
+    horizontal: Lines,
 }
 
 impl<'a> EdgeIndex<'a> {
     fn new(strokes: &'a [StrokeSeg]) -> Self {
-        let mut by_x: Vec<(f64, usize)> = strokes.iter().enumerate().filter(|(_, s)| s.a.x.is_finite()).map(|(i, s)| (s.a.x, i)).collect();
-        let mut by_y: Vec<(f64, usize)> = strokes.iter().enumerate().filter(|(_, s)| s.a.y.is_finite()).map(|(i, s)| (s.a.y, i)).collect();
-        by_x.sort_by(|p, q| p.0.total_cmp(&q.0));
-        by_y.sort_by(|p, q| p.0.total_cmp(&q.0));
-        EdgeIndex { strokes, by_x, by_y }
+        let (mut v, mut h) = (Vec::new(), Vec::new());
+        for (i, s) in strokes.iter().enumerate() {
+            let (ylo, yhi) = (s.a.y.min(s.b.y), s.a.y.max(s.b.y));
+            let (xlo, xhi) = (s.a.x.min(s.b.x), s.a.x.max(s.b.x));
+            if s.a.x.is_finite() && !ylo.is_nan() && !yhi.is_nan() {
+                v.push(((s.a.x / ON_LINE).floor() as i64, ylo, yhi, i));
+            }
+            if s.a.y.is_finite() && !xlo.is_nan() && !xhi.is_nan() {
+                h.push(((s.a.y / ON_LINE).floor() as i64, xlo, xhi, i));
+            }
+        }
+        EdgeIndex { strokes, vertical: Lines::build(v), horizontal: Lines::build(h) }
     }
 
     /// The stroke along one side of a cell (`a`-`b`), if the segments on that line cover most of it
@@ -57,20 +152,18 @@ impl<'a> EdgeIndex<'a> {
     fn stroke(&self, a: (f64, f64), b: (f64, f64)) -> Option<&'a StrokeSeg> {
         let vertical = (a.0 - b.0).abs() < 0.25;
         let (lo, hi) = if vertical { (a.1, b.1) } else { (a.0, b.0) };
-        let (list, line) = if vertical { (&self.by_x, a.0) } else { (&self.by_y, a.1) };
-        // Segments whose first end is within 0.75 of the line: the only ones that can be on it.
-        let from = list.partition_point(|(v, _)| line - *v >= 0.75);
-        let to = list.partition_point(|(v, _)| *v - line < 0.75);
-        let mut near: Vec<usize> = list.get(from..to).unwrap_or_default().iter().map(|(_, i)| *i).collect();
+        let (lines, line) = if vertical { (&self.vertical, a.0) } else { (&self.horizontal, a.1) };
+        let mut near = lines.near(line, lo.min(hi), lo.max(hi));
         // Back in the segments' own order: the first one on the line is the one that shows.
         near.sort_unstable();
+        near.dedup();
         let mut covered = 0.0;
         let mut first = None;
         for s in near.into_iter().filter_map(|i| self.strokes.get(i)) {
             let (on, s0, s1) = if vertical {
-                ((s.a.x - a.0).abs() < 0.75 && (s.b.x - a.0).abs() < 0.75, s.a.y.min(s.b.y), s.a.y.max(s.b.y))
+                ((s.a.x - a.0).abs() < ON_LINE && (s.b.x - a.0).abs() < ON_LINE, s.a.y.min(s.b.y), s.a.y.max(s.b.y))
             } else {
-                ((s.a.y - a.1).abs() < 0.75 && (s.b.y - a.1).abs() < 0.75, s.a.x.min(s.b.x), s.a.x.max(s.b.x))
+                ((s.a.y - a.1).abs() < ON_LINE && (s.b.y - a.1).abs() < ON_LINE, s.a.x.min(s.b.x), s.a.x.max(s.b.x))
             };
             let overlap = s1.min(hi) - s0.max(lo);
             if on && overlap > 0.0 {
@@ -258,4 +351,101 @@ fn table(ex: &mut Exporter, t: &TableFrag, m: Affine, k: f64, opacity: f32) {
         kind: craft_pptx::ShapeKind::Table(model),
         ..Default::default()
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use designcraft_doc::CellStroke;
+    use designcraft_geom::Point;
+
+    fn seg(a: (f64, f64), b: (f64, f64), weight: f64) -> StrokeSeg {
+        StrokeSeg { a: Point::new(a.0, a.1), b: Point::new(b.0, b.1), stroke: CellStroke { weight, ..CellStroke::default() } }
+    }
+
+    /// What the index replaced: every segment tested for every side.
+    fn scan(strokes: &[StrokeSeg], a: (f64, f64), b: (f64, f64)) -> Option<usize> {
+        let vertical = (a.0 - b.0).abs() < 0.25;
+        let (lo, hi) = if vertical { (a.1, b.1) } else { (a.0, b.0) };
+        let (mut covered, mut first) = (0.0, None);
+        for (i, s) in strokes.iter().enumerate() {
+            let (on, s0, s1) = if vertical {
+                ((s.a.x - a.0).abs() < 0.75 && (s.b.x - a.0).abs() < 0.75, s.a.y.min(s.b.y), s.a.y.max(s.b.y))
+            } else {
+                ((s.a.y - a.1).abs() < 0.75 && (s.b.y - a.1).abs() < 0.75, s.a.x.min(s.b.x), s.a.x.max(s.b.x))
+            };
+            let overlap = s1.min(hi) - s0.max(lo);
+            if on && overlap > 0.0 {
+                covered += overlap;
+                first.get_or_insert(i);
+            }
+        }
+        first.filter(|_| covered > 0.5 * (hi - lo))
+    }
+
+    #[test]
+    fn the_indexed_side_lookup_matches_a_full_scan_on_a_grid_with_pieces_and_a_long_stroke() {
+        let (rows, cols) = (12usize, 9usize);
+        let mut strokes = Vec::new();
+        // The table border drawn as one long stroke per side, the inner lines in pieces of one cell.
+        strokes.push(seg((0.0, 0.0), (cols as f64 * 40.0, 0.0), 2.0));
+        for r in 0..=rows {
+            for c in 0..cols {
+                strokes.push(seg((c as f64 * 40.0, r as f64 * 20.0), ((c + 1) as f64 * 40.0, r as f64 * 20.0 + 0.3), 1.0 + (r % 3) as f64));
+            }
+        }
+        for c in 0..=cols {
+            for r in 0..rows {
+                strokes.push(seg((c as f64 * 40.0, r as f64 * 20.0), (c as f64 * 40.0 - 0.2, (r + 1) as f64 * 20.0), 0.5 + (c % 2) as f64));
+            }
+        }
+        let index = EdgeIndex::new(&strokes);
+        for r in 0..rows {
+            for c in 0..cols {
+                let (x0, x1, y0, y1) = (c as f64 * 40.0, (c + 1) as f64 * 40.0, r as f64 * 20.0, (r + 1) as f64 * 20.0);
+                for (a, b) in [((x0, y0), (x1, y0)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1)), ((x1, y0), (x1, y1))] {
+                    let got = index.stroke(a, b).map(|s| s as *const StrokeSeg);
+                    let want = scan(&strokes, a, b).map(|i| &strokes[i] as *const StrokeSeg);
+                    assert_eq!(got, want, "side {a:?}-{b:?}");
+                }
+            }
+        }
+        // Sides a little off their stroke's line, so the stroke is in the bucket before or after theirs.
+        for d in [-0.7, -0.3, 0.3, 0.5] {
+            let (a, b) = ((80.0 + d, 20.0), (80.0 + d, 40.0));
+            let want = scan(&strokes, a, b).map(|i| &strokes[i] as *const StrokeSeg);
+            assert!(want.is_some(), "no stroke within the tolerance at {d}");
+            assert_eq!(index.stroke(a, b).map(|s| s as *const StrokeSeg), want, "side {a:?}-{b:?}");
+        }
+        // A side spanning several cells, and one with nothing on it.
+        let wide = ((0.0, 0.0), (80.0, 0.0));
+        assert_eq!(
+            index.stroke(wide.0, wide.1).map(|s| s as *const StrokeSeg),
+            scan(&strokes, wide.0, wide.1).map(|i| &strokes[i] as *const StrokeSeg)
+        );
+        assert!(index.stroke((1000.0, 0.0), (1000.0, 20.0)).is_none());
+    }
+
+    #[test]
+    fn a_side_looks_at_the_segments_near_it_not_the_whole_table() {
+        // 2000 pieces of one vertical line; a side at the far end must not touch the first ones.
+        let strokes: Vec<StrokeSeg> = (0..2000).map(|r| seg((0.0, r as f64 * 10.0), (0.0, (r + 1) as f64 * 10.0), 1.0)).collect();
+        let index = EdgeIndex::new(&strokes);
+        let near = index.vertical.near(0.0, 19_900.0, 20_000.0);
+        assert!(near.len() <= 12, "{} of 2000", near.len());
+    }
+
+    #[test]
+    fn a_long_stroke_on_a_line_does_not_make_every_side_there_look_at_every_piece() {
+        // One stroke along the whole line (a row pattern's) beside 2000 pieces of another boundary at
+        // the same y: a side near the end gets the long stroke and the pieces under it, not the rest.
+        let mut strokes = vec![seg((0.0, 0.0), (20_000.0, 0.0), 1.0)];
+        strokes.extend((0..2000).map(|c| seg((c as f64 * 10.0, 0.0), ((c + 1) as f64 * 10.0, 0.0), 1.0)));
+        let index = EdgeIndex::new(&strokes);
+        let near = index.horizontal.near(0.0, 19_900.0, 20_000.0);
+        assert!(near.contains(&0), "the long stroke overlaps the side");
+        assert!(near.len() <= 13, "{} of 2001", near.len());
+        let got = index.stroke((19_900.0, 0.0), (20_000.0, 0.0)).map(|s| s as *const StrokeSeg);
+        assert_eq!(got, scan(&strokes, (19_900.0, 0.0), (20_000.0, 0.0)).map(|i| &strokes[i] as *const StrokeSeg));
+    }
 }
