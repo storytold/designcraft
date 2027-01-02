@@ -110,8 +110,15 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, ID)?;
     let source = crate::cmd::file::read_source(p)?;
     let bytes = &source.bytes;
-    let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad(ID, designcraft_render::unreadable_reason(bytes)))?;
-    let (nw, nh) = designcraft_render::natural_size(bytes, 0).ok_or_else(|| bad(ID, "invalid image dimensions"))?;
+    let ((pw, ph), (nw, nh), svg_warning) = if designcraft_images::is_svg(bytes) {
+        let ((nw, nh), usage) =
+            designcraft_images::svg_natural_size_with_usage(bytes).ok_or_else(|| bad(ID, designcraft_render::unreadable_reason(bytes)))?;
+        ((nw.round().max(1.0) as u32, nh.round().max(1.0) as u32), (nw, nh), crate::cmd::file::omitted_svg_warning(&source.name, &usage))
+    } else {
+        let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad(ID, designcraft_render::unreadable_reason(bytes)))?;
+        let (nw, nh) = designcraft_render::natural_size(bytes, 0).ok_or_else(|| bad(ID, "invalid image dimensions"))?;
+        ((pw, ph), (nw, nh), None)
+    };
     let fit = match p.get("fit").and_then(Value::as_str) {
         Some("fill") => Fitting::FillProportionally,
         Some("none") => Fitting::None,
@@ -130,7 +137,7 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     // The colour policy applies as it does to file.place.
     let color = crate::cmd::file::policy_color(bytes);
     let pending = source.give(&mut asset, crate::cmd::file::document_of(s).as_deref());
-    let placed = s.edit(|d, sel| {
+    let mut placed = s.edit(|d, sel| {
         let fresh = designcraft_doc::AssetId(d.alloc());
         let aid = d.add_asset(designcraft_doc::Asset { id: fresh, ..asset });
         let st = d.story_mut(g.story).ok_or_else(|| bad(ID, "no story"))?;
@@ -140,6 +147,9 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
         clamp_selection(d, sel);
         Ok(json!({"asset": aid.0, "row": r, "col": c}))
     })?;
+    if let Some(warning) = svg_warning {
+        placed["warnings"] = json!([warning]);
+    }
     crate::cmd::file::prepare_placed(s, pending);
     Ok(placed)
 }

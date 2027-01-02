@@ -1036,6 +1036,29 @@ fn exports_through_a_command_report_bytes_and_warnings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn run_export_png_reports_omitted_nested_svg_warnings() {
+    let dir = written_dir("run_export_png_reports_omitted_nested_svg_warnings");
+    let broken = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml;base64,{}"/></svg>"#,
+        designcraft_engine::cmd::base64_encode(b"<svg xmlns='http://www.w3.org/2000/svg'><unclosed")
+    );
+    let svg = dir.join("diagram.svg");
+    std::fs::write(&svg, broken).unwrap();
+    let png = dir.join("out.png");
+    let place = serde_json::json!({"path": svg.to_string_lossy(), "x": 10, "y": 10, "width": 40});
+    let out = cli().args(["run", "--cmd", &format!("file.place={place}"), "--scale", "0.5", "--export", png.to_str().unwrap()]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stderr}");
+    let expected = "diagram.svg: left out SVG images inside the placed SVG that are damaged or, together, too large";
+    assert!(stderr.contains(&format!("warning: {expected}")), "{stderr}");
+    let lines = json_lines(&stdout);
+    let wrote_line = lines.iter().find(|l| l.get("wrote").is_some()).expect("wrote JSON line");
+    assert_eq!(wrote_line["warnings"], serde_json::json!([expected]), "{wrote_line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A command that writes a folder reports every file in it; one that writes nothing, only its result.
 #[test]
 fn a_folder_and_a_cmd_that_writes_nothing_report_as_they_should() {

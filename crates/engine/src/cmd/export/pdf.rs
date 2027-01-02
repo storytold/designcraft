@@ -1,4 +1,7 @@
-use super::flatten::{flatten, interactive_effects_kept, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
+use super::flatten::{
+    flatten, interactive_effects_kept, push_omitted_svg_warnings, rasterize_effects_with_omitted, rasterize_layered, shadow_masks, transparent,
+    undecodable_in_effects,
+};
 use super::formats::write_file;
 use super::hidden::{visible_options, with_skipped};
 use super::marks_bleed::{bleed_param, marks_param, slug_param};
@@ -378,7 +381,7 @@ pub(crate) fn print_pdf(
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
     let shadows = if x1a || opts.ink_shadows { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
-    let (fx_doc, fx_count) = rasterize_effects(base2, cache, &shadows, opts.placed_compression.as_ref());
+    let (fx_doc, fx_count, fx_omitted) = rasterize_effects_with_omitted(base2, cache, &shadows, opts.placed_compression.as_ref());
     let interactive_fx = interactive_effects_kept(base2, &shadows);
     let undecodable = if fx_count > 0 { undecodable_in_effects(base2, &shadows) } else { Vec::new() };
     opts.shadows = std::sync::Arc::new(shadows);
@@ -402,6 +405,10 @@ pub(crate) fn print_pdf(
     // Transparency Blend Space: the page group of pages with transparency. CMYK print output
     // gets its CMYK page groups from the writer.
     let spreads = designcraft_pdf::sheet_spreads(doc, opts);
+    if let Some((_, _, _, flat_omitted)) = &flattened {
+        push_omitted_svg_warnings(d, flat_omitted, &spreads, &mut r.warnings);
+    }
+    push_omitted_svg_warnings(base2, &fx_omitted, &spreads, &mut r.warnings);
     let blended: Vec<bool> = spreads.iter().map(|si| doc.spreads.get(*si).is_some_and(|sp| sp.items.iter().any(|it| transparent(it)))).collect();
     if !designcraft_pdf::print_color(doc, opts) && blended.iter().any(|b| *b) {
         // An RGB export (PDF/A, sRGB Output) blends in RGB whatever the document's blend space.
@@ -435,7 +442,7 @@ pub(crate) fn print_pdf(
         r.of_settings.push(images.clone());
         r.warnings.push(images);
     }
-    if let Some((_, n, _)) = &flattened
+    if let Some((_, n, _, _)) = &flattened
         && *n > 0
     {
         let flattened = format!("transparency flattened: {n} region(s) rasterised");

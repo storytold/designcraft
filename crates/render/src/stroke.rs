@@ -77,9 +77,9 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
 
 /// What a placed graphic draws.
 enum Drawn<'a> {
-    /// Pixels decoded from these bytes (the graphic's, or its proxy's), and whether those bytes
-    /// are a 1-bit (bitmap mode) raster.
-    Pixels(std::sync::Arc<vello_cpu::Pixmap>, &'a designcraft_doc::AssetData, bool),
+    /// Pixels decoded from these bytes (the graphic's, or its proxy's), together with its cached
+    /// image flags.
+    Pixels(std::sync::Arc<vello_cpu::Pixmap>, &'a designcraft_doc::AssetData, images::ImageFlags),
     /// Nothing decoded yet: a light box where it goes.
     Loading,
     Nothing,
@@ -90,23 +90,23 @@ enum Drawn<'a> {
 fn pixels<'a>(f: &Frame, want: &'a images::Want, proxy: Option<&'a designcraft_doc::AssetData>) -> Drawn<'a> {
     let (width_pt, on_screen) = (want.width_pt, want.on_screen);
     if !f.opts.defer_images {
-        if let Some((pm, bitmap)) = images::mip_with_bitmap_as(&want.bytes, want.page, width_pt, on_screen, &want.look) {
-            return Drawn::Pixels(pm, &want.bytes, bitmap);
+        if let Some((pm, flags)) = images::mip_with_flags_as(&want.bytes, want.page, width_pt, on_screen, &want.look) {
+            return Drawn::Pixels(pm, &want.bytes, flags);
         }
         return proxy
             .and_then(|p| {
-                let (pm, bitmap) = images::mip_with_bitmap_as(p, 0, width_pt, on_screen, &images::Look::display())?;
-                Some(Drawn::Pixels(pm, p, bitmap))
+                let (pm, flags) = images::mip_with_flags_as(p, 0, width_pt, on_screen, &images::Look::display())?;
+                Some(Drawn::Pixels(pm, p, flags))
             })
             .unwrap_or(Drawn::Nothing);
     }
     let loading = match images::mip_now_entry_as(&want.bytes, want.page, width_pt, on_screen, &want.look) {
-        images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))) => return Drawn::Pixels(pm, &want.bytes, bitmap),
+        images::MipEntry::Ready(pm, flags) | images::MipEntry::Pending(Some((pm, flags))) => return Drawn::Pixels(pm, &want.bytes, flags),
         images::MipEntry::Pending(None) => true,
         images::MipEntry::Failed => false,
     };
     match proxy.map(|p| (p, images::mip_now_entry_as(p, 0, width_pt, on_screen, &images::Look::display()))) {
-        Some((p, images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))))) => Drawn::Pixels(pm, p, bitmap),
+        Some((p, images::MipEntry::Ready(pm, flags) | images::MipEntry::Pending(Some((pm, flags))))) => Drawn::Pixels(pm, p, flags),
         Some((_, images::MipEntry::Pending(None))) => Drawn::Loading,
         _ if loading => Drawn::Loading,
         _ => Drawn::Nothing,
@@ -416,13 +416,16 @@ impl Renderer {
         {
             drawn = pixels(f, &original, None);
         }
-        let (pm, data, bitmap) = match drawn {
-            Drawn::Pixels(pm, data, bitmap) => (pm, data, bitmap),
+        let (pm, data, flags) = match drawn {
+            Drawn::Pixels(pm, data, flags) => (pm, data, flags),
             Drawn::Loading => return loading(ctx),
             Drawn::Nothing => return,
         };
+        if flags.svg_omitted {
+            self.record_omitted_svg(asset.id);
+        }
         // A coloured image is already in the plate's inks (its colours come from `color_of`).
-        let coloured = match colorize::colorized(f.doc, &g.fill, data, &pm, bitmap, !f.opts.defer_images) {
+        let coloured = match colorize::colorized(f.doc, &g.fill, data, &pm, flags.bitmap, !f.opts.defer_images) {
             Prepared::Ready(coloured) => coloured,
             Prepared::Pending | Prepared::Failed => return loading(ctx),
         };

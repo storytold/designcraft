@@ -668,7 +668,13 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(json!(v))
         }
         "app.graphicCell" => match p.get("path").and_then(Value::as_str) {
-            Some(path) => app.run("table.placeGraphic", json!({"path": path})),
+            Some(path) => {
+                let r = app.run("table.placeGraphic", json!({"path": path}));
+                if let Ok(done) = &r {
+                    app.show_warnings("Import Warnings", "", done);
+                }
+                r
+            }
             None => rerun_with_path(app, "place", id, p, "path"),
         },
         "effects.dialog" => crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency")).map(|()| Value::Null),

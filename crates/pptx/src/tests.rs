@@ -6,7 +6,7 @@ use std::sync::Arc;
 use designcraft_compose::Cache;
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::{
-    Asset, AssetId, Content, Document, Fill, Graphic, Item, ItemId, ParaFormat, Shape, SpreadRef, Stroke, StrokeType, TextFrameOptions,
+    Asset, AssetData, AssetId, Content, Document, Fill, Graphic, Item, ItemId, ParaFormat, Shape, SpreadRef, Stroke, StrokeType, TextFrameOptions,
 };
 use designcraft_geom::{Affine, Rect, shapes};
 
@@ -411,4 +411,40 @@ fn based_on_parent_items_follow_the_whole_chain() {
     page.overridden.clear();
     page.show_parent_items = false;
     assert_eq!(shown(&d), (false, true), "B's page hides its parent's items");
+}
+
+#[test]
+fn placed_svg_with_omitted_nested_svgs_warns_on_pptx_export() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let broken = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml,%3Csvg%3E%3Cunclosed"/></svg>"#;
+    let aid = AssetId(d.alloc());
+    d.add_asset(Asset {
+        id: aid,
+        name: "diagram.svg".into(),
+        mime: "image/svg+xml".into(),
+        data: AssetData::embedded(broken.as_bytes().to_vec()),
+        pixels: Some((20, 20)),
+        ..Default::default()
+    });
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(36.0, 36.0, 136.0, 136.0)));
+    it.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
+        layer_options: None,
+        asset: aid,
+        size: (15.0, 15.0),
+        xf: Affine::translate((36.0, 36.0)),
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+        color: None,
+    });
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let report = export_pptx(&d, &Cache::new(), &PptxOptions::default()).unwrap();
+    let expected = format!("diagram.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING);
+    assert!(report.warnings.contains(&expected), "{:?}", report.warnings);
 }

@@ -1010,7 +1010,10 @@ impl Renderer {
             let (dx, dy) = (shift.x.round(), shift.y.round());
             if (shift.x - dx).abs() < 1e-3 && (shift.y - dy).abs() < 1e-3 {
                 k.used = tick;
-                let (x0, y0, scale, image) = (k.x0 + dx, k.y0 + dy, k.scale, k.image.clone());
+                let (x0, y0, scale, image, omitted) = (k.x0 + dx, k.y0 + dy, k.scale, k.image.clone(), k.omitted_svgs.clone());
+                for id in omitted {
+                    self.record_omitted_svg(id);
+                }
                 place(ctx, x0, y0, scale, image);
                 return;
             }
@@ -1025,7 +1028,12 @@ impl Renderer {
         };
         // Text draws only the lines in view: here every line the effect takes in is.
         let visible = if story.is_some() { f.visible.union(reach) } else { f.visible };
+        let prev_omitted = std::mem::take(&mut self.omitted_svgs);
         let (image, deferred) = crate::images::deferring(|| self.draw_offscreen(&Frame { visible, ..*f }, &o, None, draw));
+        let omitted_svgs = std::mem::replace(&mut self.omitted_svgs, prev_omitted);
+        for &id in &omitted_svgs {
+            self.record_omitted_svg(id);
+        }
         let image = Arc::new(image);
         #[cfg(test)]
         {
@@ -1050,6 +1058,7 @@ impl Renderer {
             y0: o.y0,
             scale: o.scale,
             image,
+            omitted_svgs,
             used: tick,
         };
         self.kept.insert(f.doc, key, kept);
@@ -1122,6 +1131,7 @@ struct Kept {
     y0: f64,
     scale: f64,
     image: Arc<Pixmap>,
+    omitted_svgs: Vec<designcraft_doc::AssetId>,
     used: u64,
 }
 

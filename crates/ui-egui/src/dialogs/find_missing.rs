@@ -233,6 +233,7 @@ fn link(app: &mut DesignApp, asset: u64, path: PathBuf) {
             app.status(status);
             message(app, "");
             refresh(app);
+            app.show_warnings("Import Warnings", "", &result);
         }
         Err(e) => message(app, e),
     }

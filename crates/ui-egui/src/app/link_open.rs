@@ -352,11 +352,11 @@ impl DesignApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn relink_found(&mut self, search: &MissingSearch, ctx: &egui::Context, asker: &Asker) {
         let found: Vec<Value> = search.found.iter().map(|(asset, path)| json!({"asset": asset.0, "path": path.to_string_lossy()})).collect();
-        let count = if found.is_empty() {
-            0
+        let (count, result) = if found.is_empty() {
+            (0, None)
         } else {
             match run_for(asker, || crate::canvas::hidden::unattended(self, |app| app.run("links.findMissing", json!({"found": found})))) {
-                Ok(v) => v["relinked"].as_array().map_or(0, Vec::len),
+                Ok(v) => (v["relinked"].as_array().map_or(0, Vec::len), Some(v)),
                 Err(e) => {
                     self.status_error("Find Missing Links", e);
                     return;
@@ -366,6 +366,9 @@ impl DesignApp {
         let text = crate::i18n::tr(&self.ui.language, "Found {count} missing links near the document").replace("{count}", &count.to_string());
         self.status(text.clone());
         craft_ui_widgets::contract::announce(ctx, text, craft_ui_widgets::contract::Politeness::Polite);
+        if let Some(v) = result {
+            self.show_warnings("Import Warnings", "", &v);
+        }
     }
 
     /// The output dialog held by `linkCheckOutput` or `preflightCheckOutput` comes back when that dialog was closed

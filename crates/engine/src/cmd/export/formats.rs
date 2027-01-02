@@ -1,4 +1,4 @@
-use super::flatten::{rasterize_where, threaded_within};
+use super::flatten::{push_omitted_svg_warnings, rasterize_where_with_omitted, threaded_within};
 use super::hidden::{with_skipped, without_hidden};
 use super::pdf::pages_param;
 use super::{Arc, Cow, EngineError, Result, Session, Value, bad, json, str_param};
@@ -167,11 +167,16 @@ pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
     // Object Export Options › Rasterize, and what PowerPoint has no objects for (a threaded frame,
     // or an object holding one, stays as it is: a picture of it would drop the rest of its story).
     let auto = p.get("rasterize").and_then(Value::as_bool).unwrap_or(true);
-    let (raster, rasterized) = rasterize_where(&st.doc, &s.cache, 300.0, true, |it| {
+    let (raster, rasterized, raster_omitted) = rasterize_where_with_omitted(&st.doc, &s.cache, 300.0, true, |it| {
         !threaded_within(&st.doc, it, 0) && (it.export_options.rasterize || (auto && designcraft_pptx::needs_raster(&st.doc, it)))
     });
     let doc: &designcraft_doc::Document = raster.as_ref().unwrap_or(&st.doc);
     let mut r = designcraft_pptx::export_pptx(doc, &s.cache, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    let exported_spreads: Vec<usize> = match &opts.pages {
+        Some(pages) => pages.iter().filter_map(|p| st.doc.page_loc(*p).map(|(si, _)| si)).collect(),
+        None => (0..st.doc.spreads.len()).collect(),
+    };
+    push_omitted_svg_warnings(&st.doc, &raster_omitted, &exported_spreads, &mut r.warnings);
     if rasterized > 0 {
         r.warnings.push(format!("{rasterized} object(s) went in as images"));
     }
@@ -323,7 +328,8 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let (shown, _) = st.doc.visible_pages(None);
     let split = p.get("split").map(|v| epub_split_param("file.exportEpub", &st.doc, v)).transpose()?;
     // Object Export Options › Rasterize: those objects go in as images.
-    let (raster, _) = rasterize_where(&st.doc, &s.cache, 144.0, false, |it| it.export_options.rasterize && !threaded_within(&st.doc, it, 0));
+    let (raster, _, raster_omitted) =
+        rasterize_where_with_omitted(&st.doc, &s.cache, 144.0, false, |it| it.export_options.rasterize && !threaded_within(&st.doc, it, 0));
     let epub_doc: &designcraft_doc::Document = raster.as_ref().unwrap_or(&st.doc);
     let fixed = p.get("fixedLayout").and_then(Value::as_bool).unwrap_or(false);
     let want_cover = p.get("cover").and_then(Value::as_bool).unwrap_or(false);
@@ -332,13 +338,27 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let ropts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
     let target = if fixed { designcraft_doc::ExportTarget::EpubFixed } else { designcraft_doc::ExportTarget::Epub };
     let mut warnings: Vec<String> = crate::cmd::buttons::export_warnings(&st.doc, target);
+    let visible_spreads: Vec<usize> = shown.iter().filter_map(|p| st.doc.page_loc(*p).map(|(si, _)| si)).collect();
+    if !fixed {
+        push_omitted_svg_warnings(&st.doc, &raster_omitted, &visible_spreads, &mut warnings);
+    }
     let first = shown.first().copied().unwrap_or(0);
     // A cover image file (PNG or JPEG), else the first page rendered when `cover` asks for it.
     let cover = match p.get("coverImage").and_then(Value::as_str).filter(|_| !fixed) {
         Some(path) => {
             Some(crate::cmd::datamerge::read_path_capped(path, crate::cmd::datamerge::MAX_IMAGE_FILE_BYTES).map_err(crate::EngineError::Other)?)
         }
-        None => (want_cover && !fixed).then(|| rr.render_page(&st.doc, &s.cache, first, 2.0, false, &ropts).map(|img| img.to_png())).flatten(),
+        None => (want_cover && !fixed)
+            .then(|| {
+                let img = rr.render_page(&st.doc, &s.cache, first, 2.0, false, &ropts)?;
+                for w in rr.omitted_svg_warnings(&st.doc) {
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                }
+                Some(img.to_png())
+            })
+            .flatten(),
     };
     if let Some(c) = &cover
         && !(c.starts_with(b"\x89PNG") || c.starts_with(&[0xFF, 0xD8, 0xFF]))
@@ -376,6 +396,11 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(img) = rr.render_page(d, &s.cache, i, 2.0, false, &ropts) else {
                 continue;
             };
+            for w in rr.omitted_svg_warnings(d) {
+                if !warnings.contains(&w) {
+                    warnings.push(w);
+                }
+            }
             pages.push(designcraft_epub::FixedPage { png: img.to_png(), width: b.width(), height: b.height(), text: page_text(d, &s.cache, i) });
         }
         let bytes = designcraft_epub::export_fixed_epub(d, &pages, &opts).map_err(|e| crate::EngineError::Other(e.to_string()))?;
@@ -510,6 +535,50 @@ mod pptx_tests {
         s.execute("object.exportOptions", &json!({"ids": [r["id"]], "rasterize": true})).unwrap();
         let x = shapes(&mut s);
         assert!(x.contains("<p:pic>") && !x.contains("prst=\"ellipse\""), "{x}");
+    }
+
+    #[test]
+    fn pptx_and_fixed_epub_warn_when_a_placed_svg_omits_nested_svgs() {
+        let b64 = |bytes: &[u8]| crate::cmd::file::base64_encode(bytes);
+        let clean = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>"#;
+        let broken = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml;base64,{}"/></svg>"#,
+            b64(b"<svg xmlns='http://www.w3.org/2000/svg'><unclosed")
+        );
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 200, "height": 150})).unwrap();
+        let bad_item = s
+            .execute("file.place", &json!({"base64": b64(broken.as_bytes()), "name": "nested.svg", "spread": 0, "x": 10, "y": 10, "width": 40}))
+            .unwrap();
+        s.execute("file.place", &json!({"base64": b64(clean.as_bytes()), "name": "clean.svg", "spread": 1, "x": 10, "y": 10, "width": 40})).unwrap();
+
+        let expected = format!("nested.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING);
+        let count_warn =
+            |r: &serde_json::Value| r["warnings"].as_array().map_or(0, |w| w.iter().filter(|x| x.as_str() == Some(expected.as_str())).count());
+
+        let p2 = s.execute("file.exportPptx", &json!({"pages": [2]})).unwrap();
+        assert_eq!(count_warn(&p2), 0, "clean slide must not warn: {}", p2["warnings"]);
+
+        let p1 = s.execute("file.exportPptx", &json!({"pages": [1]})).unwrap();
+        assert_eq!(count_warn(&p1), 1, "PPTX export must warn once: {}", p1["warnings"]);
+
+        let epub = s.execute("file.exportFixedEpub", &json!({})).unwrap();
+        assert_eq!(count_warn(&epub), 1, "fixed-layout EPUB export must warn once: {}", epub["warnings"]);
+
+        // Rasterizing the frame through Object Export Options still preserves the warning on page 1 only.
+        s.execute("object.exportOptions", &json!({"ids": [bad_item["id"]], "rasterize": true})).unwrap();
+        let p1_raster = s.execute("file.exportPptx", &json!({"pages": [1]})).unwrap();
+        assert_eq!(count_warn(&p1_raster), 1, "rasterized PPTX frame must still warn: {}", p1_raster["warnings"]);
+        let p2_raster = s.execute("file.exportPptx", &json!({"pages": [2]})).unwrap();
+        assert_eq!(count_warn(&p2_raster), 0, "unexported rasterized spread must not warn: {}", p2_raster["warnings"]);
+
+        // Flattened PDF export also preserves the warning when transparency rasterizes the placed SVG.
+        s.execute("object.opacity", &json!({"ids": [bad_item["id"]], "opacity": 0.5})).unwrap();
+        let pdf_flat = s.execute("file.exportPdf", &json!({"pages": [1], "flatten": "low"})).unwrap();
+        assert_eq!(count_warn(&pdf_flat), 1, "flattened PDF must warn once: {}", pdf_flat["warnings"]);
+        let pdf_p2 = s.execute("file.exportPdf", &json!({"pages": [2], "flatten": "low"})).unwrap();
+        assert_eq!(count_warn(&pdf_p2), 0, "unexported flattened spread must not warn: {}", pdf_p2["warnings"]);
     }
 }
 

@@ -465,11 +465,12 @@ pub(crate) fn edited_linked_stories(app: &mut DesignApp, target: &Value) -> Vec<
     rows.iter().filter(|r| wanted(r) && r["status"] == "modified").filter_map(|r| r["name"].as_str().map(str::to_owned)).collect()
 }
 
-/// Run `links.update`; its first warning goes to the status bar.
+/// Run `links.update`; any warnings go to the status bar.
 pub(crate) fn run_update_links(app: &mut DesignApp, target: Value) -> Result<Value, String> {
     let r = app.run("links.update", target)?;
-    if let Some(w) = r["warnings"].as_array().and_then(|w| w.first()).and_then(Value::as_str) {
-        app.status(w.to_string());
+    let warnings: Vec<&str> = r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|w| !w.is_empty()).collect();
+    if !warnings.is_empty() {
+        app.status(warnings.join("; "));
     }
     Ok(r)
 }

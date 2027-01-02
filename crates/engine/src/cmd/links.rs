@@ -1437,33 +1437,40 @@ fn relinked_file(
     read: &Path,
     document: Option<&Path>,
     update: bool,
-) -> Result<(Arc<designcraft_doc::Asset>, (f64, f64))> {
+) -> Result<(Arc<designcraft_doc::Asset>, (f64, f64), Option<String>)> {
     // The size and time from before the read: a change during it is seen by the next check.
     let before = super::datamerge::fingerprint_of(read);
     let (bytes, px) = reload(read)?;
-    let (mut a, natural) = relinked_from(a, &bytes, px, &read.display().to_string(), update)?;
-    a.name = file_name(&read.to_string_lossy());
+    let name = file_name(&read.to_string_lossy());
+    let (mut a, natural, svg_omitted) = relinked_from(a, &bytes, px, &read.display().to_string(), update)?;
+    let warning = svg_omitted.then(|| format!("{name}: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING));
+    a.name = name;
     let file = FileLink::of(read, before);
     give_bytes(&mut a, bytes, Some(file), false, document);
-    Ok((Arc::new(a), natural))
+    Ok((Arc::new(a), natural, warning))
 }
 
 /// [`relinked_file`] without the natural size.
-fn relinked_asset(a: &designcraft_doc::Asset, read: &Path, document: Option<&Path>, update: bool) -> Result<Arc<designcraft_doc::Asset>> {
-    relinked_file(a, read, document, update).map(|(a, _)| a)
+fn relinked_asset(
+    a: &designcraft_doc::Asset,
+    read: &Path,
+    document: Option<&Path>,
+    update: bool,
+) -> Result<(Arc<designcraft_doc::Asset>, Option<String>)> {
+    relinked_file(a, read, document, update).map(|(a, _, w)| (a, w))
 }
 
 /// [`relinked_file`] from a file handed over as bytes with its name (the browser's file and
 /// folder pickers give no path). The bytes become the document's own copy. A file of the same
 /// name as the link keeps the link's record, so the document still knows the file on the computer
 /// the link came from; another name becomes the link.
-fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Result<(Arc<designcraft_doc::Asset>, (f64, f64))> {
+fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Result<(Arc<designcraft_doc::Asset>, (f64, f64), Option<String>)> {
     if designcraft_render::is_pdf(&bytes) {
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("links", format!("{name}: {e}")))?;
     }
     let px =
         designcraft_render::image_size(&bytes).ok_or_else(|| bad("links", format!("{name}: {}", designcraft_render::unreadable_reason(&bytes))))?;
-    let (mut a, natural) = relinked_from(a, &bytes, px, name, false)?;
+    let (mut a, natural, svg_omitted) = relinked_from(a, &bytes, px, name, false)?;
     let same = a.link.as_deref().is_some_and(|old| link_file_name(old).eq_ignore_ascii_case(name));
     if !same {
         a.set_link(Some(name.to_string()), None);
@@ -1475,12 +1482,13 @@ fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Res
     }
     // The link kept may come from another platform: named after its last part, either separator.
     a.name = a.link.as_deref().map_or_else(|| name.to_string(), |l| link_file_name(l).to_string());
+    let warning = svg_omitted.then(|| format!("{}: {}", a.name, designcraft_images::OMITTED_SVG_IMAGES_WARNING));
     a.proxy = None;
     a.link_hash = Some(crate::asset_io::content_hash(&bytes));
     a.storage = Storage::Embedded;
     a.auto_embedded = false;
     a.data = AssetData::embedded(Arc::new(bytes));
-    Ok((Arc::new(a), natural))
+    Ok((Arc::new(a), natural, warning))
 }
 
 /// The file name at the end of a link (either kind of separator).
@@ -1508,7 +1516,7 @@ fn relinked_from(
     px: (u32, u32),
     label: &str,
     update: bool,
-) -> Result<(designcraft_doc::Asset, (f64, f64))> {
+) -> Result<(designcraft_doc::Asset, (f64, f64), bool)> {
     let page = if designcraft_render::is_pdf(bytes) { a.page } else { 0 };
     let px = if page > 0 {
         designcraft_render::pdf_page_size(bytes, page as usize)
@@ -1529,9 +1537,16 @@ fn relinked_from(
         a.pdf_recorded_box = None;
     }
     let cropped = super::file::crop_pdf_from(&mut a, bytes);
-    let eps = designcraft_images::is_eps(bytes).then(|| designcraft_images::eps_size(bytes)).flatten();
-    let natural = cropped.unwrap_or_else(|| super::file::natural_size(bytes, eps, a.page, px));
-    Ok((a, natural))
+    let (natural, svg_omitted) = if cropped.is_none() && designcraft_images::is_svg(bytes) {
+        match designcraft_images::svg_natural_size_with_usage(bytes) {
+            Some((size, usage)) => (size, designcraft_images::omitted_svg_images(&usage) > 0),
+            None => ((px.0 as f64, px.1 as f64), false),
+        }
+    } else {
+        let eps = designcraft_images::is_eps(bytes).then(|| designcraft_images::eps_size(bytes)).flatten();
+        (cropped.unwrap_or_else(|| super::file::natural_size(bytes, eps, a.page, px)), false)
+    };
+    Ok((a, natural, svg_omitted))
 }
 
 /// The file Update reads `a`'s bytes from: the first of a linked or auto-embedded graphic's paths
@@ -1563,18 +1578,19 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     if let LinkSelector::Item(iid) = selector {
         // Validate the target and source asset before reading or allocating anything. A failed
         // item check must leave both the asset map and the document id counter untouched.
-        let (aid, only_use, fresh, natural) = {
+        let (aid, only_use, fresh, natural, warning) = {
             let st = s.doc()?;
             let it = placed_item(&st.doc, iid, "links.relink")?;
             let g = it.graphic().ok_or_else(|| bad("links.relink", "item is not a placed graphic"))?;
             let a = st.doc.assets.get(&g.asset).ok_or_else(|| bad("links.relink", "placed graphic refers to a missing asset"))?;
             let aid = g.asset;
             let only_use = st.doc.asset_ref_count(aid) == Some(1);
-            let (fresh, natural) = relinked_file(a, Path::new(&path), st.path.as_deref().map(Path::new), false)?;
-            (aid, only_use, fresh, natural)
+            let (fresh, natural, warning) = relinked_file(a, Path::new(&path), st.path.as_deref().map(Path::new), false)?;
+            (aid, only_use, fresh, natural, warning)
         };
         let flat = flat_raster(&fresh.mime);
         let others = if find_others { others::find_others(s, aid, Path::new(&path))? } else { None };
+        let mut warnings: Vec<String> = warning.into_iter().collect();
 
         let r = s.edit(|d, _| {
             // Revalidate before mutating: a stale placement target must not allocate or add an asset.
@@ -1618,10 +1634,16 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             if replacement_id != aid && !d.used_assets().contains(&aid) {
                 d.assets.remove(&aid);
             }
-            let mut r = json!({"name": name, "warnings": [], "item": iid.0, "asset": replacement_id.0});
+            let mut r = json!({"name": name, "warnings": warnings, "item": iid.0, "asset": replacement_id.0});
             if let Some(mut others) = others {
                 // A graphic already showing the new file took this placement; it isn't another.
                 others.found.retain(|(id, ..)| *id != replacement_id);
+                for (id, w) in &others.warnings {
+                    if *id != replacement_id && !warnings.contains(w) {
+                        warnings.push(w.clone());
+                    }
+                }
+                r["warnings"] = json!(warnings);
                 r["others"] = others_result(&others);
                 put_relinked(d, others.found, preserve, "links.relink")?;
             }
@@ -1638,10 +1660,18 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let a = st.doc.assets.get(&aid).ok_or_else(|| bad("links.relink", "no such graphic"))?;
     // Build the replacement before the edit: a file that cannot be read leaves the document as it was.
-    let (fresh, natural) = relinked_file(a, Path::new(&path), st.path.as_deref().map(Path::new), false)?;
+    let (fresh, natural, warning) = relinked_file(a, Path::new(&path), st.path.as_deref().map(Path::new), false)?;
     let others = if find_others { others::find_others(s, aid, Path::new(&path))? } else { None };
+    let mut warnings: Vec<String> = warning.into_iter().collect();
+    if let Some(others) = &others {
+        for (_, w) in &others.warnings {
+            if !warnings.contains(w) {
+                warnings.push(w.clone());
+            }
+        }
+    }
     let r = s.edit(|d, _| {
-        let mut r = json!({"name": fresh.name.clone(), "warnings": [], "asset": aid.0});
+        let mut r = json!({"name": fresh.name.clone(), "warnings": warnings, "asset": aid.0});
         let mut batch = vec![(aid, fresh, natural)];
         if let Some(others) = others {
             r["others"] = others_result(&others);
@@ -1805,10 +1835,18 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
     // A file that can't be loaded is skipped and reported; the others still relink.
     let mut fresh = Vec::new();
     let mut failed = Vec::new();
+    let mut warnings = Vec::new();
     for (aid, path) in todo {
         let a = d.assets.get(&aid).ok_or_else(|| bad("links.relinkFolder", "no such graphic"))?;
         match relinked_file(a, &path, document, false) {
-            Ok((asset, natural)) => fresh.push((aid, asset, natural)),
+            Ok((asset, natural, warning)) => {
+                if let Some(w) = warning
+                    && !warnings.contains(&w)
+                {
+                    warnings.push(w);
+                }
+                fresh.push((aid, asset, natural));
+            }
             Err(e) => {
                 let name = path.file_name().map_or_else(|| a.name.clone(), |n| n.to_string_lossy().to_string());
                 failed.push(json!({"name": name, "error": e.to_string()}));
@@ -1821,7 +1859,11 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         images.clear();
         designcraft_doc::asset_data::links_changed();
     }
-    Ok(json!({"relinked": n, "notFound": not_found, "failed": failed}))
+    let mut out = json!({"relinked": n, "notFound": not_found, "failed": failed});
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
+    Ok(out)
 }
 
 /// The most files one `links.relinkFiles` takes (a Links folder is rarely more than a few hundred).
@@ -1907,11 +1949,14 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
     // Every replacement is built before the edit: a bad file leaves the document as it was.
     let mut fresh = Vec::new();
     let mut used = vec![false; files.len()];
-    let (mut not_found, mut ambiguous, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut not_found, mut ambiguous, mut failed, mut warnings) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     if let Some(aid) = p.get("asset").and_then(Value::as_u64).map(AssetId) {
         let a = d.assets.get(&aid).ok_or_else(|| bad(ID, "no such graphic"))?;
         let ((name, _), b64) = files.first().zip(data.first()).ok_or_else(|| bad(ID, "no file"))?;
-        let (asset, natural) = relinked_bytes(a, name, super::base64_decode(b64))?;
+        let (asset, natural, warning) = relinked_bytes(a, name, super::base64_decode(b64))?;
+        if let Some(w) = warning {
+            warnings.push(w);
+        }
         fresh.push((aid, asset, natural));
         if let Some(u) = used.first_mut() {
             *u = true;
@@ -1939,7 +1984,14 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // A file that can't be read leaves its graphic missing and the others relinking.
             match relinked_bytes(a, name, super::base64_decode(b64)) {
-                Ok((fresh_asset, natural)) => fresh.push((aid, fresh_asset, natural)),
+                Ok((fresh_asset, natural, warning)) => {
+                    if let Some(w) = warning
+                        && !warnings.contains(&w)
+                    {
+                        warnings.push(w);
+                    }
+                    fresh.push((aid, fresh_asset, natural));
+                }
                 Err(e) => failed.push(json!({"name": name, "error": e.to_string()})),
             }
         }
@@ -1951,7 +2003,11 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
         s.link_checks.images.clear();
         designcraft_doc::asset_data::links_changed();
     }
-    Ok(json!({"relinked": n, "notFound": not_found, "ambiguous": ambiguous, "failed": failed, "unused": unused}))
+    let mut out = json!({"relinked": n, "notFound": not_found, "ambiguous": ambiguous, "failed": failed, "unused": unused});
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
+    Ok(out)
 }
 
 /// Unembed reads and writes files: not on the web.
@@ -2142,6 +2198,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     let mut fresh = Vec::new();
+    let mut asset_warnings = Vec::new();
     // The files are asked here, not the check the open of the document started: until that is in,
     // it says `checking`, and Update would do nothing to a file the Links panel shows as changed.
     for a in d
@@ -2151,7 +2208,13 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|a| image_status(a, document, images, None).0 == "modified")
     {
         if let Some(at) = update_source(a, document) {
-            fresh.push((a.id, relinked_asset(a, &at, document, true)?));
+            let (updated, warning) = relinked_asset(a, &at, document, true)?;
+            if let Some(w) = warning
+                && !asset_warnings.contains(&w)
+            {
+                asset_warnings.push(w);
+            }
+            fresh.push((a.id, updated));
         }
     }
     let mut fresh_texts = Vec::new();
@@ -2167,7 +2230,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         for (aid, a) in fresh {
             d.assets.insert(aid, a);
         }
-        let mut warnings = Vec::new();
+        let mut warnings = asset_warnings;
         for (sid, path, bytes, before) in &fresh_texts {
             warnings.extend(reimport(d, *sid, path, bytes, *before)?);
         }
@@ -3366,6 +3429,40 @@ mod relink_layer_options_tests {
         let err = s.execute("links.relinkFolder", &json!({"dir": dir.to_string_lossy(), "extension": "png", "missingOnly": false})).unwrap_err();
         assert!(err.to_string().contains("nests too deeply"), "{err}");
         assert_eq!(s.link_checks.len(), checks, "a refused folder relink keeps them too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relink_and_update_warn_when_an_svg_omits_nested_svgs() {
+        let dir = std::env::temp_dir().join(format!("dc-relink-svg-omitted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clean = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red"/></svg>"##;
+        let broken = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><image width="8" height="8" href="data:image/svg+xml;base64,{}"/></svg>"##,
+            crate::cmd::base64_encode(b"<svg xmlns='http://www.w3.org/2000/svg'><unclosed")
+        );
+        let first = dir.join("art.svg");
+        let second = dir.join("bad.svg");
+        std::fs::write(&first, clean).unwrap();
+        std::fs::write(&second, &broken).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let placed = s.execute("file.place", &json!({"path": first.to_string_lossy()})).unwrap();
+        assert!(placed.get("warnings").is_none(), "{placed}");
+        crate::cmd::native_links::wait(&mut s);
+        let aid = placed["asset"].as_u64().unwrap();
+
+        let relinked = s.execute("links.relink", &json!({"asset": aid, "path": second.to_string_lossy()})).unwrap();
+        assert_eq!(relinked["warnings"], json!([format!("bad.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING)]), "{relinked}");
+
+        // Relink back to clean art.svg, then modify art.svg on disk and update the link.
+        let clean_relink = s.execute("links.relink", &json!({"asset": aid, "path": first.to_string_lossy()})).unwrap();
+        assert_eq!(clean_relink["warnings"], json!([]), "{clean_relink}");
+        std::fs::write(&first, &broken).unwrap();
+        let updated = s.execute("links.update", &json!({"asset": aid})).unwrap();
+        assert_eq!(updated["warnings"], json!([format!("art.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING)]), "{updated}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

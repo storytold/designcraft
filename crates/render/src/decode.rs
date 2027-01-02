@@ -71,18 +71,25 @@ pub fn decode_pixmap_page(bytes: &[u8], page: u32) -> Option<Pixmap> {
 /// [`decode_pixmap_page`] with a raster's pixels (an EPS's proxy too) read as `read` says. PDF
 /// pages and SVGs ignore it.
 pub fn decode_pixmap_page_as(bytes: &[u8], page: u32, read: &ReadAs) -> Option<Pixmap> {
+    decode_pixmap_page_as_flagged(bytes, page, read).map(|(pm, _)| pm)
+}
+
+/// [`decode_pixmap_page_as`], together with whether an SVG left out damaged or over-limit embedded
+/// SVG data-URL images.
+pub(crate) fn decode_pixmap_page_as_flagged(bytes: &[u8], page: u32, read: &ReadAs) -> Option<(Pixmap, bool)> {
     // Documents retain the EPS source; only display its TIFF preview or placeholder.
     let proxy = if designcraft_images::is_eps(bytes) { Some(designcraft_images::eps_proxy(bytes)?.0) } else { None };
     let bytes = proxy.as_deref().unwrap_or(bytes);
     if is_pdf(bytes) {
-        return render_pdf_page(bytes, page as usize, VECTOR_SIDE);
+        return render_pdf_page(bytes, page as usize, VECTOR_SIDE).map(|pm| (pm, false));
     }
     if designcraft_images::is_svg(bytes) {
-        let (px, w, h) = designcraft_images::render_svg(bytes, VECTOR_SIDE)?;
-        return Some(Pixmap::from_parts(premul_pixels(px), w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16));
+        let (px, w, h, usage) = designcraft_images::render_svg_with_usage(bytes, VECTOR_SIDE)?;
+        let omitted = designcraft_images::omitted_svg_images(&usage) > 0;
+        return Some((Pixmap::from_parts(premul_pixels(px), w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16), omitted));
     }
     let img = designcraft_images::decode_rgba_as(bytes, read)?;
-    premultiplied(img.width(), img.height(), img.into_raw())
+    premultiplied(img.width(), img.height(), img.into_raw()).map(|pm| (pm, false))
 }
 
 /// [`decode_pixmap`] of a JPEG or TIFF at 1/2^`shrink` of its size, `shrink` 1 to

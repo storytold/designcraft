@@ -91,11 +91,14 @@ pub(super) fn export_png(app: &mut DesignApp, p: &Value) -> Result<Value, String
             &designcraft_render::RenderOptions { printing_only: true, rich_black: app.session.prefs.rich_black_output, ..Default::default() },
         )
         .ok_or("no such page")?;
+    let warnings = r.omitted_svg_warnings(&st.doc);
     let png = img.to_png();
-    match app.services.write.as_mut() {
-        Some(w) => w(&path, &png).map(|_| json!({"path": path, "width": img.width, "height": img.height})),
-        None => Err("no writer".into()),
-    }
+    let out = match app.services.write.as_mut() {
+        Some(w) => w(&path, &png).map(|_| json!({"path": path, "width": img.width, "height": img.height, "warnings": warnings}))?,
+        None => return Err("no writer".into()),
+    };
+    show_export_warnings(app, &path, &out);
+    Ok(out)
 }
 
 /// File › Export Images…: pages or spreads as image files through `file.exportPng` or

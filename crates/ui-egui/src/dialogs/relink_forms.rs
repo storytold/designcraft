@@ -218,6 +218,7 @@ pub(crate) fn relink_folder_status(app: &mut DesignApp, v: &Value) {
         msg.push_str(&tr(app, "; not found: {files}").replace("{files}", &not_found.join(", ")));
     }
     app.status(msg);
+    app.show_warnings("Import Warnings", "", v);
 }
 
 /// The status line after Relink… (`r` is the `links.relink` result): the graphic and, with
@@ -226,6 +227,7 @@ pub(crate) fn relink_folder_status(app: &mut DesignApp, v: &Value) {
 pub(crate) fn relink_status(app: &mut DesignApp, r: &Value) {
     let text = crate::dialogs::find_missing::relinked_status(&app.ui.language, r);
     app.status(text.clone());
+    app.show_warnings("Import Warnings", "", r);
     // Only the desktop's system file dialog ends the relink away from the window's focus; the
     // context is there once the first frame has run.
     #[cfg(not(target_arch = "wasm32"))]

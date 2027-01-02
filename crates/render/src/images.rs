@@ -27,7 +27,7 @@ use designcraft_doc::{AssetData, ImageColor, ImageProfile, SourceKey, Unavailabl
 use designcraft_images::colour::{Profile, ReadAs, SourceChoice};
 use vello_cpu::Pixmap;
 
-use crate::decode::{decode_pixmap_page_as, decode_pixmap_reduced_as, decode_sizes, drawn_pixels};
+use crate::decode::{decode_pixmap_page_as_flagged, decode_pixmap_reduced_as, decode_sizes, drawn_pixels};
 use crate::halve;
 
 /// How one placement reads its image's pixels (Object › Image Color Settings), and the hash of
@@ -147,10 +147,19 @@ const KEEP_FULL: usize = BUDGET / 8;
 /// spread of photos each with a coarser level cached doesn't fill the cache with full decodes.
 const MAX_KEPT_FULL: usize = 2;
 
+/// Properties remembered alongside a cached decoded pixmap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ImageFlags {
+    /// Whether the decoded source is a 1-bit (bitmap mode) raster.
+    pub bitmap: bool,
+    /// Whether the decoded SVG left out damaged or over-limit embedded SVG data-URL images.
+    pub svg_omitted: bool,
+}
+
 struct Entry {
     pm: Arc<Pixmap>,
     stamp: u64,
-    bitmap: bool,
+    flags: ImageFlags,
 }
 
 #[derive(Default)]
@@ -217,13 +226,13 @@ fn with<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
     f(c)
 }
 
-fn lookup_entry(key: (SourceKey, u32, u8)) -> Option<(Arc<Pixmap>, bool)> {
+fn lookup_entry(key: (SourceKey, u32, u8)) -> Option<(Arc<Pixmap>, ImageFlags)> {
     with(|c| {
         c.clock += 1;
         let clock = c.clock;
         c.map.get_mut(&key).map(|e| {
             e.stamp = clock;
-            (e.pm.clone(), e.bitmap)
+            (e.pm.clone(), e.flags)
         })
     })
 }
@@ -283,11 +292,11 @@ pub(crate) fn load_bytes(data: &AssetData, gate: bool) -> Option<Arc<Vec<u8>>> {
     }
 }
 
-/// Cache `pm` as `level` of the bytes `id` names, together with whether the source is a 1-bit
-/// bitmap raster (`bitmap`). `colour` is the [`designcraft_color::cms::generation`] read before
+/// Cache `pm` as `level` of the bytes `id` names, together with its [`ImageFlags`].
+/// `colour` is the [`designcraft_color::cms::generation`] read before
 /// the pixels were looked up or decoded: pixels converted under settings changed since are not
 /// kept (the next request decodes them again).
-fn store(id: SourceKey, page: u32, level: u8, pm: Arc<Pixmap>, colour: u64, bitmap: bool) {
+fn store(id: SourceKey, page: u32, level: u8, pm: Arc<Pixmap>, colour: u64, flags: ImageFlags) {
     with(|c| {
         if c.colour != colour {
             return;
@@ -295,7 +304,7 @@ fn store(id: SourceKey, page: u32, level: u8, pm: Arc<Pixmap>, colour: u64, bitm
         c.clock += 1;
         let key = (id, page, level);
         let n = size_of(&pm);
-        if let Some(old) = c.map.insert(key, Entry { pm, stamp: c.clock, bitmap }) {
+        if let Some(old) = c.map.insert(key, Entry { pm, stamp: c.clock, flags }) {
             c.bytes -= size_of(&old.pm);
         }
         c.bytes += n;
@@ -375,17 +384,17 @@ fn dims_now(data: &AssetData, id: SourceKey, page: u32) -> Option<(u32, u32)> {
 }
 
 /// Decode `bytes` (cached under `id`) at full resolution, read as `read` says, without caching
-/// the pixels (its size is remembered), together with whether `bytes` is a 1-bit bitmap raster; a
+/// the pixels (its size is remembered), together with its [`ImageFlags`]; a
 /// failure marks it bad.
-fn decode_full(id: SourceKey, bytes: &[u8], page: u32, read: &ReadAs) -> Option<(Arc<Pixmap>, bool)> {
+fn decode_full(id: SourceKey, bytes: &[u8], page: u32, read: &ReadAs) -> Option<(Arc<Pixmap>, ImageFlags)> {
     // Decode outside the lock: other threads keep drawing cached images meanwhile.
-    let pm = decode_pixmap_page_as(bytes, page, read);
+    let pm = decode_pixmap_page_as_flagged(bytes, page, read);
     log_decode(id);
     match pm {
-        Some(pm) => {
+        Some((pm, svg_omitted)) => {
             let bitmap = page == 0 && designcraft_images::is_bitmap(bytes);
             set_dims(id, page, (u32::from(pm.width()), u32::from(pm.height())), true);
-            Some((Arc::new(pm), bitmap))
+            Some((Arc::new(pm), ImageFlags { bitmap, svg_omitted }))
         }
         None => {
             with(|c| c.mark_bad((id, page)));
@@ -433,8 +442,8 @@ pub fn decoded_as(data: &AssetData, page: u32, look: &Look) -> Option<Arc<Pixmap
         return None;
     }
     let bytes = load_bytes(data, false)?;
-    let (pm, bitmap) = decode_full(id, &bytes, page, &look.read)?;
-    store(id, page, 0, pm.clone(), colour, bitmap);
+    let (pm, flags) = decode_full(id, &bytes, page, &look.read)?;
+    store(id, page, 0, pm.clone(), colour, flags);
     Some(pm)
 }
 
@@ -489,15 +498,15 @@ fn halve_to(mut pm: Arc<Pixmap>, from: u8, to: u8) -> Arc<Pixmap> {
 }
 
 /// Level `level` of the bytes `id` names from the cache: that level, or one built from the
-/// nearest finer cached level (no decode), together with its 1-bit bitmap flag.
-fn cached_level(id: SourceKey, page: u32, level: u8, colour: u64) -> Option<(Arc<Pixmap>, bool)> {
+/// nearest finer cached level (no decode), together with its [`ImageFlags`].
+fn cached_level(id: SourceKey, page: u32, level: u8, colour: u64) -> Option<(Arc<Pixmap>, ImageFlags)> {
     if let Some(entry) = lookup_entry((id, page, level)) {
         return Some(entry);
     }
-    let (from, (finer, bitmap)) = (0..level).rev().find_map(|l| lookup_entry((id, page, l)).map(|e| (l, e)))?;
+    let (from, (finer, flags)) = (0..level).rev().find_map(|l| lookup_entry((id, page, l)).map(|e| (l, e)))?;
     let pm = halve_to(finer, from, level);
-    store(id, page, level, pm.clone(), colour, bitmap);
-    Some((pm, bitmap))
+    store(id, page, level, pm.clone(), colour, flags);
+    Some((pm, flags))
 }
 
 /// The mip level of `data` closest above `on_screen` device pixels per point for a graphic
@@ -509,22 +518,22 @@ pub fn mip(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> Option
 
 /// [`mip`] as `look` reads it.
 pub fn mip_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: &Look) -> Option<Arc<Pixmap>> {
-    mip_with_bitmap_as(data, page, width_pt, on_screen, look).map(|(pm, _)| pm)
+    mip_with_flags_as(data, page, width_pt, on_screen, look).map(|(pm, _)| pm)
 }
 
-/// [`mip_as`], together with whether `data` is a 1-bit (bitmap mode) raster.
-pub(crate) fn mip_with_bitmap_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: &Look) -> Option<(Arc<Pixmap>, bool)> {
+/// [`mip_as`], together with its [`ImageFlags`].
+pub(crate) fn mip_with_flags_as(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, look: &Look) -> Option<(Arc<Pixmap>, ImageFlags)> {
     mip_gated(data, page, width_pt, on_screen, false, look)
 }
 
-/// [`mip_with_bitmap_as`]; with `gate`, a decode first waits at [`GATE`] for its peak bytes
+/// [`mip_with_flags_as`]; with `gate`, a decode first waits at [`GATE`] for its peak bytes
 /// ([`reserve`]), counted for the decode path it takes.
 ///
 /// The bytes are loaded only when the level isn't cached (nor a finer one to halve). Gated, a
 /// load of linked bytes waits at [`GATE`] for their size first, and the decode counts them too
 /// when the store didn't keep them (two reservations one after the other, never one inside the
 /// other: a decode holding one while waiting for another could wait for itself).
-fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: bool, look: &Look) -> Option<(Arc<Pixmap>, bool)> {
+fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: bool, look: &Look) -> Option<(Arc<Pixmap>, ImageFlags)> {
     let id = look.key(data.key());
     if is_bad(id, page) || unavailable_now(data.key()).is_some() {
         return None;
@@ -556,20 +565,20 @@ fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: b
         zoom_in = (level + 1..=MAX_LEVEL).any(|l| is_cached((id, page, l)));
     }
     let _reserved = gate.then(|| reserve((decode_sizes(&bytes, page).1.saturating_mul(3) / 2).saturating_add(held), id, None));
-    let (full, bitmap) = decode_full(id, &bytes, page, &look.read)?;
+    let (full, flags) = decode_full(id, &bytes, page, &look.read)?;
     let level = level_for((u32::from(full.width()), u32::from(full.height())), width_pt, on_screen);
     if level == 0 {
-        store(id, page, 0, full.clone(), colour, bitmap);
+        store(id, page, 0, full.clone(), colour, flags);
         drawn_full((id, page));
     } else if zoom_in && size_of(&full) <= KEEP_FULL {
-        store(id, page, 0, full.clone(), colour, bitmap);
+        store(id, page, 0, full.clone(), colour, flags);
         keep_full((id, page));
     }
     let pm = halve_to(full, 0, level);
     if level > 0 {
-        store(id, page, level, pm.clone(), colour, bitmap);
+        store(id, page, level, pm.clone(), colour, flags);
     }
-    Some((pm, bitmap))
+    Some((pm, flags))
 }
 
 /// The full decode of `key` is drawn, not kept for a zoom-in: another image's zoom-in doesn't
@@ -604,10 +613,10 @@ pub enum Mip {
     Failed,
 }
 
-/// [`Mip`] with the cached entry's 1-bit bitmap flag carried alongside the pixels.
+/// [`Mip`] with the cached entry's [`ImageFlags`] carried alongside the pixels.
 pub(crate) enum MipEntry {
-    Ready(Arc<Pixmap>, bool),
-    Pending(Option<(Arc<Pixmap>, bool)>),
+    Ready(Arc<Pixmap>, ImageFlags),
+    Pending(Option<(Arc<Pixmap>, ImageFlags)>),
     Failed,
 }
 
@@ -636,17 +645,17 @@ pub(crate) fn mip_now_entry_as(data: &AssetData, page: u32, width_pt: f64, on_sc
     // Linked bytes not in memory are left to the decode thread to load.
     let level = dims_now(data, id, page).map(|size| level_for(size, width_pt, on_screen));
     // Only the exact level: building it from a finer one is left to the decode thread too.
-    if let Some((l, (pm, bitmap))) = level.and_then(|l| lookup_entry((id, page, l)).map(|e| (l, e))) {
+    if let Some((l, (pm, flags))) = level.and_then(|l| lookup_entry((id, page, l)).map(|e| (l, e))) {
         if l == 0 {
             drawn_full((id, page));
         }
-        return MipEntry::Ready(pm, bitmap);
+        return MipEntry::Ready(pm, flags);
     }
     let want = Want { bytes: data.clone(), page, width_pt, on_screen, look: look.clone() };
     match background::queue(want, level) {
         background::Queued::Yes | background::Queued::Recent => {}
         background::Queued::InPlace => {
-            return mip_with_bitmap_as(data, page, width_pt, on_screen, look).map_or(MipEntry::Failed, |(pm, bitmap)| MipEntry::Ready(pm, bitmap));
+            return mip_with_flags_as(data, page, width_pt, on_screen, look).map_or(MipEntry::Failed, |(pm, flags)| MipEntry::Ready(pm, flags));
         }
     }
     DEFERRED.with(|d| d.set(true));
@@ -1377,7 +1386,7 @@ fn waited(id: SourceKey) {
 ///
 /// `gate`: wait at [`GATE`] for the decode's peak bytes, plus the encoded bytes it holds. `read`:
 /// how the pixels are read.
-fn reduced(id: SourceKey, bytes: &[u8], page: u32, level: u8, gate: Option<usize>, colour: u64, read: &ReadAs) -> Option<(Arc<Pixmap>, bool)> {
+fn reduced(id: SourceKey, bytes: &[u8], page: u32, level: u8, gate: Option<usize>, colour: u64, read: &ReadAs) -> Option<(Arc<Pixmap>, ImageFlags)> {
     if level == 0 || page != 0 {
         return None;
     }
@@ -1385,7 +1394,7 @@ fn reduced(id: SourceKey, bytes: &[u8], page: u32, level: u8, gate: Option<usize
         return None;
     }
     let shrink = level.min(designcraft_images::MAX_REDUCED_SHRINK);
-    let (mut pm, bitmap) = match lookup_entry((id, page, shrink)) {
+    let (mut pm, flags) = match lookup_entry((id, page, shrink)) {
         Some(entry) => entry,
         None => {
             // Cut to `halve`'s size (it rounds down, the decoder up), as the level a full
@@ -1400,11 +1409,11 @@ fn reduced(id: SourceKey, bytes: &[u8], page: u32, level: u8, gate: Option<usize
                 None => None,
             };
             let p = decode_pixmap_reduced_as(bytes, shrink, read)?;
-            let bitmap = designcraft_images::is_bitmap(bytes);
+            let flags = ImageFlags { bitmap: designcraft_images::is_bitmap(bytes), svg_omitted: false };
             log_decode(id);
             let p = Arc::new(crop(p, sw, sh)?);
-            store(id, page, shrink, p.clone(), colour, bitmap);
-            (p, bitmap)
+            store(id, page, shrink, p.clone(), colour, flags);
+            (p, flags)
         }
     };
     for l in shrink + 1..=level {
@@ -1412,12 +1421,12 @@ fn reduced(id: SourceKey, bytes: &[u8], page: u32, level: u8, gate: Option<usize
             Some(p) => p,
             None => {
                 let half = Arc::new(halve(&pm));
-                store(id, page, l, half.clone(), colour, bitmap);
+                store(id, page, l, half.clone(), colour, flags);
                 half
             }
         };
     }
-    Some((pm, bitmap))
+    Some((pm, flags))
 }
 
 /// The top-left `w` × `h` of `pm`; `None` when `pm` is smaller.
@@ -1645,7 +1654,7 @@ pub(crate) mod tests {
         let put = |c: &mut Cache, key: (SourceKey, u32, u8), side: u16| {
             let pm = Arc::new(Pixmap::new(side, side));
             c.bytes += size_of(&pm);
-            c.map.insert(key, Entry { pm, stamp: 0, bitmap: false });
+            c.map.insert(key, Entry { pm, stamp: 0, flags: ImageFlags::default() });
         };
         put(&mut c, (id, 0, 4), 16);
         put(&mut c, (id, 0, 6), 4);
@@ -2064,9 +2073,9 @@ pub(crate) mod tests {
         let id = bytes.key();
         let pm = Arc::new(Pixmap::new(64, 64));
         let old = designcraft_color::cms::generation().wrapping_sub(1);
-        store(bytes.key(), 0, 0, pm.clone(), old, false);
+        store(bytes.key(), 0, 0, pm.clone(), old, ImageFlags::default());
         assert!(!is_cached((id, 0, 0)), "converted before the settings changed");
-        store(bytes.key(), 0, 0, pm, designcraft_color::cms::generation(), false);
+        store(bytes.key(), 0, 0, pm, designcraft_color::cms::generation(), ImageFlags::default());
         assert!(is_cached((id, 0, 0)));
     }
 

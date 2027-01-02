@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-pub use craft_svg::tree::usvg;
+pub use craft_svg::tree::{ImageUsage, usvg};
 
 pub mod colour;
 mod eps;
@@ -305,8 +305,19 @@ fn svg_preflight(bytes: &[u8]) -> Option<()> {
     None
 }
 
-/// Parse SVG/SVGZ through craft-svg's bounded parser and data-only nested-image resolver.
-pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
+/// Warning text when embedded SVG data-URL images inside a placed SVG were left out because they
+/// were damaged or exceeded the shared embedded-SVG limits.
+pub const OMITTED_SVG_IMAGES_WARNING: &str = "left out SVG images inside the placed SVG that are damaged or, together, too large";
+
+/// How many embedded SVG data-URL images were left out of a parsed SVG because they were damaged
+/// or exceeded the shared limits.
+pub fn omitted_svg_images(usage: &ImageUsage) -> usize {
+    usage.invalid_svg_images.saturating_add(usage.svg_limit_images)
+}
+
+/// Parse SVG/SVGZ through craft-svg's bounded parser and data-only nested-image resolver,
+/// returning both the parsed tree and its embedded-image accounting.
+pub fn svg_tree_with_usage(bytes: &[u8]) -> Option<(usvg::Tree, ImageUsage)> {
     let xml = craft_svg::svgz::inflate(bytes, MAX_SVG_BYTES).ok()?;
     svg_preflight(&xml)?;
     let limits = craft_svg::tree::Limits {
@@ -319,9 +330,23 @@ pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
         embedded_depth: 4,
         ..Default::default()
     };
+    let resolver = craft_svg::tree::ImageResolver::new(limits);
     let mut options = svg_options();
-    options.image_href_resolver = craft_svg::tree::image_resolver(limits);
-    craft_svg::tree::parse(&xml, &limits, &options).ok()
+    options.image_href_resolver = resolver.resolver();
+    let tree = craft_svg::tree::parse(&xml, &limits, &options).ok()?;
+    Some((tree, resolver.usage()))
+}
+
+/// Parse SVG/SVGZ through craft-svg's bounded parser and data-only nested-image resolver.
+pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
+    svg_tree_with_usage(bytes).map(|(tree, _)| tree)
+}
+
+/// Natural size of an SVG in points together with its embedded-image accounting.
+pub fn svg_natural_size_with_usage(bytes: &[u8]) -> Option<((f64, f64), ImageUsage)> {
+    let (tree, usage) = svg_tree_with_usage(bytes)?;
+    let s = tree.size();
+    Some(((s.width() as f64 * PT_PER_PX, s.height() as f64 * PT_PER_PX), usage))
 }
 
 pub use paths::{PsdKnot, PsdSubpath, SavedPath, saved_paths};
@@ -686,14 +711,20 @@ pub fn decode_cmyk_tiff(bytes: &[u8]) -> Option<CmykRaster> {
     image.layout().is_cmyk().then(|| cmyk_raster(&image)).flatten()
 }
 
-/// An SVG rasterised so its longer side is `max_side` pixels: premultiplied RGBA8.
-pub fn render_svg(bytes: &[u8], max_side: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let tree = svg_tree(bytes)?;
+/// An SVG rasterised so its longer side is `max_side` pixels (premultiplied RGBA8), together with
+/// its embedded-image accounting.
+pub fn render_svg_with_usage(bytes: &[u8], max_side: u32) -> Option<(Vec<u8>, u32, u32, ImageUsage)> {
+    let (tree, usage) = svg_tree_with_usage(bytes)?;
     let s = tree.size();
     let k = max_side as f32 / s.width().max(s.height()).max(1e-3);
     let (w, h) = ((s.width() * k).round().max(1.0) as u32, (s.height() * k).round().max(1.0) as u32);
     let pm = craft_svg::tree::draw::render(&tree, craft_svg::tree::draw::tiny_skia::Transform::from_scale(k, k), w, h, 0, MAX_RGBA_BYTES).ok()?;
-    Some((pm.take(), w, h))
+    Some((pm.take(), w, h, usage))
+}
+
+/// An SVG rasterised so its longer side is `max_side` pixels: premultiplied RGBA8.
+pub fn render_svg(bytes: &[u8], max_side: u32) -> Option<(Vec<u8>, u32, u32)> {
+    render_svg_with_usage(bytes, max_side).map(|(px, w, h, _)| (px, w, h))
 }
 
 #[cfg(test)]

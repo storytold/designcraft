@@ -107,15 +107,23 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => 0,
     };
-    let (pw, ph) = match pdf_page {
-        0 => designcraft_render::image_size(&bytes).ok_or_else(|| unreadable("unsupported or corrupt image"))?,
-        n => designcraft_render::pdf_page_size(&bytes, n as usize)
-            .map(|(w, h)| (w.round().max(1.0) as u32, h.round().max(1.0) as u32))
-            .ok_or_else(|| unreadable("can't read that PDF page"))?,
+    let ((pw, ph), (nw, nh), svg_warning) = if pdf_page == 0 && designcraft_images::is_svg(&bytes) {
+        let ((nw, nh), usage) = designcraft_images::svg_natural_size_with_usage(&bytes).ok_or_else(|| unreadable("unsupported or corrupt image"))?;
+        let pw = nw.round().max(1.0) as u32;
+        let ph = nh.round().max(1.0) as u32;
+        ((pw, ph), (nw, nh), omitted_svg_warning(&name, &usage))
+    } else {
+        let (pw, ph) = match pdf_page {
+            0 => designcraft_render::image_size(&bytes).ok_or_else(|| unreadable("unsupported or corrupt image"))?,
+            n => designcraft_render::pdf_page_size(&bytes, n as usize)
+                .map(|(w, h)| (w.round().max(1.0) as u32, h.round().max(1.0) as u32))
+                .ok_or_else(|| unreadable("can't read that PDF page"))?,
+        };
+        // 72 ppi by default unless the file says otherwise; scale so it fits the page when huge. PDF pages
+        // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
+        let (nw, nh) = natural_size(&bytes, eps_size, pdf_page, (pw, ph));
+        ((pw, ph), (nw, nh), None)
     };
-    // 72 ppi by default unless the file says otherwise; scale so it fits the page when huge. PDF pages
-    // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
-    let (nw, nh) = natural_size(&bytes, eps_size, pdf_page, (pw, ph));
     // Image Import Options › Crop to: the graphic spans that box of the PDF page.
     let pdf_crop = match str_param(p, "pdfCrop") {
         Some(k) if is_pdf => PdfCrop::from_name(k)
@@ -156,11 +164,14 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     let px = p.get("x").and_then(Value::as_f64);
     let py = p.get("y").and_then(Value::as_f64);
     if target_frame.is_none() && px.is_none() && py.is_none() && load_cursor_param {
-        let r = load_cursor(s, asset, (bw, bh), append)?;
+        let mut r = load_cursor(s, asset, (bw, bh), append)?;
+        if let Some(warning) = svg_warning {
+            r["warnings"] = json!([warning]);
+        }
         prepare_placed(s, pending);
         return Ok(r);
     }
-    let r = s.edit(|d, sel| {
+    let mut r = s.edit(|d, sel| {
         let fresh = AssetId(d.alloc());
         let aid = d.add_asset(Asset { id: fresh, ..asset });
         // The width the whole page (or image) gets; the height follows the proportions.
@@ -217,6 +228,9 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         *sel = Selection::items(vec![id]);
         Ok(json!({"id": id.0, "asset": aid.0}))
     })?;
+    if let Some(warning) = svg_warning {
+        r["warnings"] = json!([warning]);
+    }
     prepare_placed(s, pending);
     Ok(r)
 }
@@ -539,6 +553,11 @@ pub(crate) fn validate_placement(size: (f64, f64), frame: Rect, xf: Affine, comm
     Ok(())
 }
 
+/// Warning line when an SVG omitted damaged or over-limit embedded SVG images.
+pub(crate) fn omitted_svg_warning(name: &str, usage: &designcraft_images::ImageUsage) -> Option<String> {
+    (designcraft_images::omitted_svg_images(usage) > 0).then(|| format!("{name}: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING))
+}
+
 /// Decode and validate the complete batch before replacing the placement cursor.
 pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
     let append = p.get("append").and_then(Value::as_bool) == Some(true);
@@ -547,8 +566,15 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("files").is_none() {
         let source = read_source(p)?;
         let bytes = &source.bytes;
-        let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", designcraft_render::unreadable_reason(bytes)))?;
-        let natural = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
+        let ((pw, ph), natural, svg_warning) = if designcraft_images::is_svg(bytes) {
+            let ((nw, nh), usage) = designcraft_images::svg_natural_size_with_usage(bytes)
+                .ok_or_else(|| bad("place.load", designcraft_render::unreadable_reason(bytes)))?;
+            ((nw.round().max(1.0) as u32, nh.round().max(1.0) as u32), (nw, nh), omitted_svg_warning(&source.name, &usage))
+        } else {
+            let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", designcraft_render::unreadable_reason(bytes)))?;
+            let natural = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
+            ((pw, ph), natural, None)
+        };
         let mut asset = Asset {
             name: source.name.clone(),
             mime: designcraft_render::image_mime(bytes).to_string(),
@@ -556,7 +582,10 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
             ..Default::default()
         };
         let pending = source.give(&mut asset, document.as_deref());
-        let r = load_cursor(s, asset, natural, append)?;
+        let mut r = load_cursor(s, asset, natural, append)?;
+        if let Some(warning) = svg_warning {
+            r["warnings"] = json!([warning]);
+        }
         prepare_placed(s, pending);
         return Ok(r);
     }
@@ -567,13 +596,24 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
     check_cursor_room(s, sources.len(), append, "place.load")?;
     let mut images = Vec::with_capacity(sources.len());
     let mut pending = Vec::new();
+    let mut warnings = Vec::new();
     for source in sources {
         let mut source = read_source(source)?;
         source.embed |= embed;
         let bytes = &source.bytes;
-        let (pw, ph) = designcraft_render::image_size(bytes)
-            .ok_or_else(|| bad("place.load", format!("{}: {}", designcraft_render::unreadable_reason(bytes), source.name)))?;
-        let size = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
+        let ((pw, ph), size) = if designcraft_images::is_svg(bytes) {
+            let ((nw, nh), usage) = designcraft_images::svg_natural_size_with_usage(bytes)
+                .ok_or_else(|| bad("place.load", format!("{}: {}", designcraft_render::unreadable_reason(bytes), source.name)))?;
+            if let Some(w) = omitted_svg_warning(&source.name, &usage) {
+                warnings.push(w);
+            }
+            ((nw.round().max(1.0) as u32, nh.round().max(1.0) as u32), (nw, nh))
+        } else {
+            let (pw, ph) = designcraft_render::image_size(bytes)
+                .ok_or_else(|| bad("place.load", format!("{}: {}", designcraft_render::unreadable_reason(bytes), source.name)))?;
+            let size = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
+            ((pw, ph), size)
+        };
         validate_placement(size, Rect::new(0.0, 0.0, size.0, size.1), Affine::IDENTITY, "place.load")?;
         let mut asset = Asset {
             name: source.name.clone(),
@@ -600,7 +640,11 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
         s.loaded = s.loaded_queue.pop_front();
     }
     s.set_tool("placeGun");
-    Ok(json!({"remaining": loaded_count(s), "loaded": true}))
+    let mut r = json!({"remaining": loaded_count(s), "loaded": true});
+    if !warnings.is_empty() {
+        r["warnings"] = json!(warnings);
+    }
+    Ok(r)
 }
 
 /// Most images the place cursor holds, and so most one `place.load` takes.
@@ -2240,5 +2284,47 @@ mod cell_drop_tests {
         assert!(text.graphic.is_none(), "the text cell stays a text cell");
         assert_eq!(text.text.objects.len(), 1, "the image is anchored in the text cell");
         assert!(text.text.text.contains("Caption"), "the cell's text is kept: {:?}", text.text.text);
+    }
+
+    #[test]
+    fn placing_svg_with_omitted_nested_svgs_reports_warning() {
+        let b64 = |bytes: &[u8]| super::super::base64_encode(bytes);
+        let child_ok = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="blue"/></svg>"#;
+        let clean = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml;base64,{}"/></svg>"#,
+            b64(child_ok.as_bytes())
+        );
+        let broken = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml;base64,{}"/></svg>"#,
+            b64(b"<svg xmlns='http://www.w3.org/2000/svg'><unclosed")
+        );
+        let chunk = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">{}</svg>"#, "<g/>".repeat(40_000));
+        let chunk_b64 = b64(chunk.as_bytes());
+        let over_limit = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"><image x="0" width="10" height="10" href="data:image/svg+xml;base64,{chunk_b64}"/><image x="10" width="10" height="10" href="data:image/svg+xml;base64,{chunk_b64}"/><image x="20" width="10" height="10" href="data:image/svg+xml;base64,{chunk_b64}"/></svg>"#
+        );
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+
+        let ok_place = s.execute("file.place", &json!({"base64": b64(clean.as_bytes()), "name": "clean.svg", "x": 10, "y": 10})).unwrap();
+        assert!(ok_place.get("warnings").is_none(), "clean SVG has no warning: {ok_place}");
+
+        let over = s.execute("file.place", &json!({"base64": b64(over_limit.as_bytes()), "name": "over-limit.svg", "x": 40, "y": 10})).unwrap();
+        assert_eq!(over["warnings"], json!([format!("over-limit.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING)]), "{over}");
+
+        let cursor = s.execute("file.place", &json!({"base64": b64(broken.as_bytes()), "name": "broken-child.svg", "loadCursor": true})).unwrap();
+        assert_eq!(cursor["warnings"], json!([format!("broken-child.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING)]), "{cursor}");
+
+        let single = s.execute("place.load", &json!({"base64": b64(broken.as_bytes()), "name": "single.svg"})).unwrap();
+        assert_eq!(single["warnings"], json!([format!("single.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING)]), "{single}");
+
+        let batch = s
+            .execute(
+                "place.load",
+                &json!({"files": [{"base64": b64(clean.as_bytes()), "name": "clean.svg"}, {"base64": b64(broken.as_bytes()), "name": "batch-bad.svg"}]}),
+            )
+            .unwrap();
+        assert_eq!(batch["warnings"], json!([format!("batch-bad.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING)]), "{batch}");
     }
 }

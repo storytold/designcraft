@@ -16,6 +16,7 @@ use crate::{Result, Session};
 pub(super) struct Others {
     pub(super) found: Vec<(AssetId, Arc<Asset>, (f64, f64))>,
     pub(super) not_found: Vec<String>,
+    pub(super) warnings: Vec<(AssetId, String)>,
 }
 
 /// The other missing graphics, found after the graphic `relinked` moves to the file at `new_path`;
@@ -47,7 +48,7 @@ fn find_others_with(s: &Session, relinked: AssetId, new_path: &Path, images: &mu
     let new_path = std::path::absolute(new_path).unwrap_or_else(|_| new_path.to_path_buf());
     let remap = first.link.as_deref().and_then(|old| derive_remap(old, &new_path.to_string_lossy()));
     let folder = new_path.parent();
-    let mut others = Others { found: Vec::new(), not_found: Vec::new() };
+    let mut others = Others { found: Vec::new(), not_found: Vec::new(), warnings: Vec::new() };
     for a in d.assets.values() {
         if a.id == relinked || !missing(a.as_ref()) {
             continue;
@@ -56,7 +57,12 @@ fn find_others_with(s: &Session, relinked: AssetId, new_path: &Path, images: &mu
         let moved = remap.as_ref().and_then(|r| r.apply(link)).and_then(|p| crate::io::document_path(&p, document).ok());
         let beside = folder.and_then(|f| folder_candidate(stored_file_name(link), f, None)).filter(|b| moved.as_ref() != Some(b));
         match moved.into_iter().chain(beside).find_map(|p| candidate(a, &p, document)) {
-            Some((fresh, natural)) => others.found.push((a.id, fresh, natural)),
+            Some((fresh, natural, warning)) => {
+                others.found.push((a.id, fresh, natural));
+                if let Some(w) = warning {
+                    others.warnings.push((a.id, w));
+                }
+            }
             None => others.not_found.push(a.name.clone()),
         }
     }
@@ -66,11 +72,11 @@ fn find_others_with(s: &Session, relinked: AssetId, new_path: &Path, images: &mu
 /// `a` relinked to the file at `path`, with its natural size, when that file may stand for `a`'s:
 /// a regular file this session may read that holds the bytes or the size `a` recorded
 /// ([`same_recorded_file`]; a same-named file with other contents is another graphic).
-fn candidate(a: &Asset, path: &Path, document: Option<&Path>) -> Option<(Arc<Asset>, (f64, f64))> {
+fn candidate(a: &Asset, path: &Path, document: Option<&Path>) -> Option<(Arc<Asset>, (f64, f64), Option<String>)> {
     crate::file_access::check_read(path).ok()?;
     if !crate::io::is_file(path) {
         return None;
     }
-    let (fresh, natural) = relinked_file(a, path, document, false).ok()?;
-    same_recorded_file(a, &fresh).then_some((fresh, natural))
+    let (fresh, natural, warning) = relinked_file(a, path, document, false).ok()?;
+    same_recorded_file(a, &fresh).then_some((fresh, natural, warning))
 }

@@ -34,6 +34,7 @@ pub(crate) struct CachedView {
     view: Affine,
     image: Rendered,
     stats: crate::FrameStats,
+    omitted_svgs: Vec<designcraft_doc::AssetId>,
     inputs: ViewInputs,
 }
 /// Rounds [`transparent_area`](Renderer::transparent_area) grows the blend area by joining touching objects.
@@ -67,6 +68,10 @@ impl CachedView {
     pub(crate) fn stats(&self) -> crate::FrameStats {
         self.stats
     }
+    pub(crate) fn omitted_svgs(&self) -> &[designcraft_doc::AssetId] {
+        &self.omitted_svgs
+    }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         doc: &Document,
         spreads: &[Placed],
@@ -74,6 +79,7 @@ impl CachedView {
         opts: &RenderOptions,
         image: &Rendered,
         stats: crate::FrameStats,
+        omitted_svgs: Vec<designcraft_doc::AssetId>,
         inputs: ViewInputs,
     ) -> Self {
         Self {
@@ -84,6 +90,7 @@ impl CachedView {
             view,
             image: image.clone(),
             stats,
+            omitted_svgs,
             inputs,
         }
     }

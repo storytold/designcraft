@@ -593,6 +593,35 @@ fn page_contract_rejects_supplied_invalid_values_without_writes() {
 }
 
 #[test]
+fn app_export_reports_omitted_nested_svg_warnings() {
+    let dir = std::env::temp_dir().join(format!("dc-mcp-svg-omitted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("page.png");
+    let path = out.to_string_lossy().into_owned();
+    let broken = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml;base64,{}"/></svg>"#,
+        designcraft_engine::cmd::base64_encode(b"<svg xmlns='http://www.w3.org/2000/svg'><unclosed")
+    );
+    let mut b = Headless::with_document();
+    let clean = b.call("app.export", json!({"path": path, "scale": 0.5})).unwrap();
+    assert_eq!(clean["warnings"], json!([]), "{clean}");
+    b.session
+        .execute(
+            "file.place",
+            &json!({"base64": designcraft_engine::cmd::base64_encode(broken.as_bytes()), "name": "diagram.svg", "x": 10, "y": 10, "width": 40}),
+        )
+        .unwrap();
+    let exported = b.call("app.export", json!({"path": path, "scale": 0.5})).unwrap();
+    assert_eq!(
+        exported["warnings"],
+        json!(["diagram.svg: left out SVG images inside the placed SVG that are damaged or, together, too large"]),
+        "{exported}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn explicit_typing_rejects_stale_selection_and_closed_document() {
     let mut b = Headless::with_document();
     let f = b.session.execute("frame.create", &json!({"rect":[36,36,300,200],"content":"text","text":"Hello"})).unwrap();

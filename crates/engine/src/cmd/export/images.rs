@@ -199,6 +199,7 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
     warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, Some(&shown)));
 
     let mut renderer = designcraft_render::Renderer::new();
+    let mut omitted_svgs = Vec::new();
     let mut out = Vec::new();
     let mut inline = 0;
     let numbered = targets.len() > 1;
@@ -214,6 +215,11 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
                     None => renderer.render_page_on(&st.doc, &s.cache, first, scale, bleed, &opts),
                 }
                 .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
+                for &aid in renderer.omitted_svg_assets() {
+                    if !omitted_svgs.contains(&aid) {
+                        omitted_svgs.push(aid);
+                    }
+                }
                 let bytes = match kind {
                     Kind::Png => img.to_png_as(color, Some(ppi)),
                     Kind::Jpeg => img.to_jpeg_as(quality, color, Some(ppi), &designcraft_color::cms::for_document(&st.doc.color_profiles)),
@@ -244,6 +250,14 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
             // The files before it stay on disk.
             Err(e) if path.is_some() && !out.is_empty() => return Err(bad(id, format!("{e}; the {} file(s) before it were written", out.len()))),
             Err(e) => return Err(e),
+        }
+    }
+    for aid in omitted_svgs {
+        if let Some(asset) = st.doc.assets.get(&aid) {
+            let w = format!("{}: {}", asset.name, designcraft_images::OMITTED_SVG_IMAGES_WARNING);
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
         }
     }
     let key = if path.is_some() { "files" } else { "images" };
@@ -593,5 +607,48 @@ mod tests {
         assert_eq!(file_name("dir/.png", "2", true), "dir/.png-2", "a name that is only an extension has no stem");
         #[cfg(unix)]
         assert_eq!(file_name("weird\\.png", "1", true), "weird\\-1.png", "a backslash is part of the name on Unix");
+    }
+
+    #[test]
+    fn image_exports_warn_when_a_placed_svg_omits_nested_svgs() {
+        let b64 = |bytes: &[u8]| crate::cmd::file::base64_encode(bytes);
+        let child_ok = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="green"/></svg>"#;
+        let clean = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image width="10" height="10" href="data:image/svg+xml;base64,{}"/></svg>"#,
+            b64(child_ok.as_bytes())
+        );
+        let chunk = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">{}</svg>"#, "<g/>".repeat(40_000));
+        let chunk_b64 = b64(chunk.as_bytes());
+        let over_limit = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"><image x="0" width="10" height="10" href="data:image/svg+xml;base64,{chunk_b64}"/><image x="10" width="10" height="10" href="data:image/svg+xml;base64,{chunk_b64}"/><image x="20" width="10" height="10" href="data:image/svg+xml;base64,{chunk_b64}"/></svg>"#
+        );
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 100, "height": 50})).unwrap();
+        let placed = s
+            .execute("file.place", &json!({"base64": b64(over_limit.as_bytes()), "name": "poster.svg", "spread": 0, "x": 5, "y": 5, "width": 30}))
+            .unwrap();
+        s.execute("file.place", &json!({"base64": b64(clean.as_bytes()), "name": "clean.svg", "spread": 1, "x": 5, "y": 5, "width": 20})).unwrap();
+
+        let expected = format!("poster.svg: {}", designcraft_images::OMITTED_SVG_IMAGES_WARNING);
+        let has_warn = |r: &serde_json::Value| r["warnings"].as_array().is_some_and(|w| w.iter().any(|x| x.as_str() == Some(expected.as_str())));
+
+        let page2 = s.execute("file.exportPng", &json!({"pages": [2], "ppi": 72})).unwrap();
+        assert!(!has_warn(&page2), "clean page 2 must not warn: {page2}");
+
+        let page1_first = s.execute("file.exportPng", &json!({"pages": [1], "ppi": 72})).unwrap();
+        assert!(has_warn(&page1_first), "PNG export must warn on page 1: {page1_first}");
+
+        // Second export hits the decoded image cache and must still report the omitted nested SVG.
+        let page1_cached = s.execute("file.exportPng", &json!({"pages": [1], "ppi": 72})).unwrap();
+        assert!(has_warn(&page1_cached), "cached PNG export must still warn: {page1_cached}");
+
+        let jpeg = s.execute("file.exportJpeg", &json!({"pages": [1], "ppi": 72})).unwrap();
+        assert!(has_warn(&jpeg), "JPEG export must warn on page 1: {jpeg}");
+
+        // A hidden placed SVG is not drawn and must not produce a warning.
+        s.execute("object.hide", &json!({"ids": [placed["id"]]})).unwrap();
+        let hidden = s.execute("file.exportPng", &json!({"pages": [1], "ppi": 72})).unwrap();
+        assert!(!has_warn(&hidden), "hidden SVG must not warn: {hidden}");
     }
 }
