@@ -115,7 +115,7 @@ external PDF/X certification.
 
 ## Data merge
 
-`data.source.select {path, sheet?}` links a CSV/TSV/`.xlsx` file to the document (`data.source.update` re-reads it,
+`data.source.select {path, sheet?}` links a CSV/TSV/`.xlsx`/`.xlsm` file to the document (`data.source.update` re-reads it,
 `data.source.remove` drops it); `data.fields` lists its fields. `data.placeholder.add {field, role?, story?, at?, end?, item?}`
 marks text or a frame as a field (`role`: text, image, qr, hyperlink). An image field (a `@` column) inserted at a text
 insertion point, or typed there as `<<name>>`, merges as an inline image at its natural size, scaled down to fit the

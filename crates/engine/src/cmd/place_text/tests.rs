@@ -971,3 +971,71 @@ fn a_placed_docx_table_takes_the_basic_table_cell_style() {
     check(&s, "changed");
     let _ = std::fs::remove_file(&path);
 }
+
+const MACRO_PART: &str = "test bytes in the place of a macro project";
+
+/// A one-sheet workbook of `rows`: an `.xlsx`, or with `macros` the `.xlsm` of the same cells.
+/// [`MACRO_PART`] was written for these tests; it is not a macro project.
+fn people_book(rows: &str, macros: bool) -> Vec<u8> {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const PKG: &str = "http://schemas.openxmlformats.org/package/2006";
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const SHEET: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+    let (kind, vba_type, vba_rel) = if macros {
+        (
+            "application/vnd.ms-excel.sheet.macroEnabled.main+xml".to_string(),
+            r#"<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>"#,
+            r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>"#,
+        )
+    } else {
+        (format!("{SHEET}.sheet.main+xml"), "", "")
+    };
+    let types = format!(
+        r#"<Types xmlns="{PKG}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="{kind}"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{SHEET}.worksheet+xml"/>{vba_type}</Types>"#
+    );
+    let root = format!(
+        r#"<Relationships xmlns="{PKG}/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    );
+    let workbook = format!(r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets><sheet name="People" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
+    let rels = format!(
+        r#"<Relationships xmlns="{PKG}/relationships"><Relationship Id="rId1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/>{vba_rel}</Relationships>"#
+    );
+    let sheet = format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{rows}</sheetData></worksheet>"#);
+    let mut parts = vec![
+        ("[Content_Types].xml", types.as_str()),
+        ("_rels/.rels", root.as_str()),
+        ("xl/workbook.xml", workbook.as_str()),
+        ("xl/_rels/workbook.xml.rels", rels.as_str()),
+        ("xl/worksheets/sheet1.xml", sheet.as_str()),
+    ];
+    if macros {
+        parts.push(("xl/vbaProject.bin", MACRO_PART));
+    }
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, body) in parts {
+        w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut w, body.as_bytes()).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// A macro-enabled workbook lists its sheets and is placed as the `.xlsx` of its cells is, and the
+/// document keeps nothing of the file.
+#[test]
+fn a_macro_enabled_workbook_places_as_the_xlsx_of_its_cells() {
+    let rows = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Ada</t></is></c><c r="B2"><v>12.5</v></c></row>"#;
+    let placed = |name: &str, macros: bool| {
+        let b64 = super::super::file::base64_encode(&people_book(rows, macros));
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let listed = s.execute("place.sheets", &json!({"base64": b64, "name": name})).unwrap();
+        let sheet = json!({"sheet": listed["sheets"][0]["name"], "table": "formatted"});
+        let r = s.execute("file.place", &json!({"base64": b64, "name": name, "sheet": sheet})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let story = d.story(StoryId(r["story"].as_u64().unwrap())).unwrap();
+        (listed, story.tables.values().map(|t| (**t).clone()).collect::<Vec<_>>(), d.assets.len())
+    };
+    let want = placed("people.xlsx", false);
+    assert_eq!((want.1.len(), want.2), (1, 0), "one table, and no asset");
+    assert_eq!(placed("people.xlsm", true), want);
+}

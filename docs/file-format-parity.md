@@ -1,6 +1,6 @@
 # File format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (IDML parent/copy override import and review fixes; IDML object styles retain anchored-object settings, #2920; IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show, #2829; IDML reads and writes alt text and decorative images from Object Export Options, #2974; native format 5 stores linked placed images as records with proxies; package PDF soft effects, hyperlinks and export warnings; PDF/X-4 visible unembedded font detection, #909; IDML liquid guide types, #872; .indd and .indt open through indd-utils; XLSX cached values preserve numeric precision and text; shared print spooler; Windows CI passes; content-indexed asset deduplication, #727) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2027-01-01 · **Change:** minor (Excel `.xlsm` workbooks place and merge like `.xlsx`, macros left out, #5203; IDML parent/copy override import and review fixes; IDML object styles retain anchored-object settings, #2920; IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show, #2829; IDML reads and writes alt text and decorative images from Object Export Options, #2974; native format 5 stores linked placed images as records with proxies; package PDF soft effects, hyperlinks and export warnings; PDF/X-4 visible unembedded font detection, #909; IDML liquid guide types, #872; .indd and .indt open through indd-utils; XLSX cached values preserve numeric precision and text; shared print spooler; Windows CI passes; content-indexed asset deduplication, #727) · **Target:** Adobe InDesign 2026 (21.6)
 
 Every format InDesign 2026 reads or writes, with DesignCraft's support, fidelity and tests. The
 InDesign list comes from its bundle's `Info.plist` (`CFBundleDocumentTypes`,
@@ -106,7 +106,7 @@ external PDF/X certification.
 | HEIC | `.heic` | ✓ | ✗ | | <1% |
 | Word | `.docx` | ✓ styles, footnotes, tables, track changes, options | ✓ styles by name, footnotes, tables, tabs, breaks, moved text (#257), bullets and numbering from `numbering.xml` (#626; levels become list levels, parent numbers in a label level references), style mapping and conflicts | `.doc` not supported (InDesign reads it) | 2% |
 | RTF | `.rtf` | ✓ | ✓ | | <1% |
-| Excel | `.xlsx`, `.xls` | ✓ | ~ `.xlsx` and `.xls` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; encrypted and BIFF5 `.xls` return an error | <1% |
+| Excel | `.xlsx`, `.xlsm`, `.xls` | ✓ | ~ `.xlsx`, `.xlsm` (macros left out) and `.xls` first sheet's used range | cached numbers keep their precision and formula strings stay text; no sheet/range options; encrypted and BIFF5 `.xls` return an error | <1% |
 | OpenDocument Spreadsheet | `.ods` | ✗ | ~ `.ods` first sheet's used range | cell values, repeated cells and merged cells; a sheet over 1000 columns, 10,000 rows or 100,000 cells is placed in part with a warning, and one too large to read returns an error; password-protected files return an error; no sheet/range options | <1% |
 | Plain text | `.txt` | ✓ | ✓ | | <1% |
 | Markdown | `.md`, `.markdown` | ✗ | ✓ through craft-markdown (WordCraft's reader): ATX and setext headings, emphasis, strikethrough, code, lists, block quotes and GitHub pipe tables become styles and tables, with the Word file's style mapping and conflicts (#77) | images other than `data:` URIs come in as their alt text, `data:` pictures are not imported (the import warns); link targets are dropped, the linked text stays (the import warns); tables past craft-markdown's size limits are cut (the import warns); thematic breaks (`---`) are dropped without a warning; footnotes stay text | <1% |
@@ -154,6 +154,7 @@ up to 30 points.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2027-01-01 | minor | Excel `.xlsm` workbooks are read like `.xlsx` for File > Place and Data Merge; the macro part is never opened (#5203). Scores unchanged. |
 | 2026-12-08 | minor | IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show (#2829). Scores unchanged. |
 | 2026-11-18 | minor | IDML reads and writes alt text: custom alt text and decorative images (tagged-PDF artifacts) from `ObjectExportOption`, on frames, groups, anchored objects and through object styles; metadata-sourced alt text imports as none with a warning; export writes the element only where set (#2974). Score unchanged |
 | 2026-11-17 | minor | IDML object styles retain the anchored-object options flag and setting attributes through editable import, export and re-import (#2920); item-level positioning coverage remains separate (#562) |

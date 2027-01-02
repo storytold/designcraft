@@ -137,7 +137,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"paragraph": imp.para_styles.iter().map(|x| &x.name).collect::<Vec<_>>(), "character": imp.char_styles.iter().map(|x| &x.name).collect::<Vec<_>>(), "conflicts": conflicts}))
         }),
         cmd!(query "place.sheets", "Spreadsheet Import Options: Sheets", [], None,
-        "{path | base64, name} → {format: xlsx|xls|ods, sheets: [{name, hidden, usedRange: \"A1:G15\" | null}], names: [{name, sheet: the sheet it is scoped to | null (workbook-wide), range: \"Sheet1!A1:G15\"}], formatting, pictures, hiddenCells} — the worksheets (chart and dialog sheets left out) and the range names that are one rectangular range (hidden names left out) of a workbook, for file.place's `sheet`; formatting, pictures and hiddenCells say what the format gives (false for .ods)",
+        "{path | base64, name} → {format: xlsx|xls|ods (.xlsm reports xlsx), sheets: [{name, hidden, usedRange: \"A1:G15\" | null}], names: [{name, sheet: the sheet it is scoped to | null (workbook-wide), range: \"Sheet1!A1:G15\"}], formatting, pictures, hiddenCells} — the worksheets (chart and dialog sheets left out) and the range names that are one rectangular range (hidden names left out) of a workbook, for file.place's `sheet`; formatting, pictures and hiddenCells say what the format gives (false for .ods)",
         has_doc, |_, p| {
             let source = read_source(p)?;
             if !designcraft_textimport::is_spreadsheet(&source.name, &source.bytes) {
