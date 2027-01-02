@@ -81,6 +81,23 @@ fn row_start_of(text: &str) -> Option<designcraft_doc::StartParagraph> {
     chars.next().is_none().then_some(start)
 }
 
+/// Start At belongs to one paragraph, and the others a return makes continue the list. It stays on
+/// the first part of the split paragraph, or on the last one where the first is left empty.
+fn keep_one_start_at(st: &mut designcraft_doc::Story, at: usize, text: &str) {
+    let returns = text.matches('\n').count();
+    if returns == 0 {
+        return;
+    }
+    let first = st.para_at(at);
+    let left_empty = text.starts_with('\n') && st.text.get(..at).is_some_and(|t| t.is_empty() || t.ends_with('\n'));
+    let keep = if left_empty { first + returns } else { first };
+    for (i, para) in st.paras.iter_mut().enumerate().skip(first).take(returns + 1) {
+        if i != keep && matches!(para.para.start_at, Some(Some(_))) {
+            para.para.start_at = None;
+        }
+    }
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
     let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
@@ -186,6 +203,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(c) = caption {
                 st.finish_caption_typing(c, at, &text);
             }
+            keep_one_start_at(st, at, &text);
             if let Some(after) = after_ref {
                 raise_after_note_ref(st, at, &text, after);
             }
@@ -210,6 +228,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(c) = caption {
             st.finish_caption_typing(c, r.start, &text);
         }
+        keep_one_start_at(st, r.start, &text);
         if let Some(f) = &typing
             && !text.is_empty()
         {
