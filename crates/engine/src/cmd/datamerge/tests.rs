@@ -2743,3 +2743,39 @@ fn a_table_between_left_out_paragraphs_keeps_its_cells() {
     assert_eq!(st.tables.len(), 1, "the table stays");
     assert_eq!(cell_texts(&s), ["Who", "Where"]);
 }
+
+/// An empty last paragraph has no return to hold its own size, so a spacer that ends up last takes
+/// the size of the return before it, as when the last paragraph is deleted by hand. Giving that
+/// return the spacer's size instead would move the heading's line, which must stay where it is.
+#[test]
+fn a_spacer_left_at_the_end_does_not_move_the_text_before_it() {
+    let merged = |remove: bool, by_hand: bool| {
+        let mut s = Session::new();
+        new_doc(&mut s, 1);
+        select_csv(&mut s, "A,B\n,x\n");
+        let made = text_frame(&mut s, [36.0, 36.0, 400.0, 400.0], "Lead\nHead\n\n<<A>>", None);
+        let sid = StoryId(made["story"].as_u64().unwrap());
+        s.edit(|d, _| {
+            let st = d.story_mut(sid).unwrap();
+            let spacer = st.para_ranges()[2].start;
+            st.format_chars(0..spacer, |c| c.over.size = Some(10.0));
+            st.format_chars(spacer..spacer + 1, |c| c.over.size = Some(24.0));
+            Ok(())
+        })
+        .unwrap();
+        exec(&mut s, "data.merge", json!({"removeBlankLines": remove}));
+        let sid = s.documents()[s.active_index().unwrap()].doc.stories.values().next().unwrap().id;
+        if by_hand {
+            let end = texts(&s)[0].len();
+            exec(&mut s, "text.select", json!({"story": sid, "anchor": end - 1, "focus": end}));
+            exec(&mut s, "text.delete", json!({}));
+        }
+        let doc = &s.documents()[s.active_index().unwrap()].doc;
+        let composed = designcraft_compose::compose_story(doc, sid, &Default::default());
+        composed.frames.iter().flat_map(|f| &f.lines).map(|l| l.baseline).collect::<Vec<_>>()
+    };
+    let (kept, removed, by_hand) = (merged(false, false), merged(true, false), merged(false, true));
+    assert_eq!(removed.len() + 1, kept.len(), "only the field's line goes, the spacer stays");
+    assert_eq!(removed[..2], kept[..2], "the text before the spacer stays where it was");
+    assert_eq!(removed, by_hand, "the same layout as deleting the last paragraph by hand");
+}
