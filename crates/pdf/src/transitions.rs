@@ -246,6 +246,19 @@ pub(crate) fn display_document_title(bytes: &[u8]) -> Option<Vec<u8>> {
     crate::optional_content::append(bytes, &[(root, catalog)], root).ok()
 }
 
+/// Put `language` (a BCP 47 tag) back as the catalog's `/Lang`, for a converter that wrote a fresh
+/// catalog without it. Everything else in the file stays as it is.
+pub(crate) fn catalog_language(bytes: &[u8], language: &str) -> Option<Vec<u8>> {
+    use craft_pdf::syntax::{Pdf, object::Dict};
+
+    let pdf = Pdf::new(bytes.to_vec()).ok()?;
+    let root = pdf.xref().root_id();
+    let catalog = pdf.xref().get::<Dict<'_>>(root)?;
+    let value = format!("({language})");
+    let catalog = crate::optional_content::edited(&catalog, &[(b"Lang", value.as_bytes())]).ok()?;
+    crate::optional_content::append(bytes, &[(root, catalog)], root).ok()
+}
+
 #[cfg(test)]
 mod bracket_tests {
     use super::{Xref, add_page_entries, bracketed};

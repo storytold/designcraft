@@ -150,6 +150,7 @@ fn write_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions, pla
         anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,
         para_tags: HashMap::new(),
+        languages: Default::default(),
     };
     let locate = |cell: Option<usize>| cell.and_then(|abs| doc.page_loc(abs));
     // Each page with the area of its document spread it draws, by printer spread and cell.
