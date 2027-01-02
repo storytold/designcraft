@@ -64,6 +64,8 @@ pub struct Spacing {
     /// The paragraph has CJK text, so the 禁則 priority biases its breaks. A Latin paragraph's
     /// breaks are left alone by the (default) push-in-first policy.
     pub kinsoku_cjk: bool,
+    /// The paragraph's em (points), the unit prioritize adjustment amount rates a line in.
+    pub em: f64,
 }
 
 impl Default for Spacing {
@@ -88,6 +90,7 @@ impl Default for Spacing {
             optical_size: None,
             korean_char_breaks: false,
             kinsoku_priority: 1,
+            em: 12.0,
             kinsoku_cjk: false,
         }
     }
@@ -98,6 +101,18 @@ impl Spacing {
     /// unavailable, so every line end is pushed out (and no line is compressed at its end).
     pub(crate) fn push_out_only(&self) -> bool {
         self.kinsoku_cjk && self.kinsoku_priority == 3
+    }
+    /// Prioritize adjustment amount (調整量優先) in justified text: a line is rated by how much it is closed up or
+    /// opened, whatever room its spacing has for either.
+    fn by_amount(&self) -> bool {
+        self.justify && self.kinsoku_cjk && self.kinsoku_priority == 0
+    }
+    /// The rating of a line `d` points short of its measure (over it, if negative), `r` by the room it has. Under
+    /// prioritize adjustment amount the smaller change wins, closing up by half an em before opening by one (InDesign,
+    /// observed). Rated against the room the line has, opening would nearly always win: every gap between ideographs can
+    /// open, few gaps can close. A last line (`last`) that is not justified opens nothing.
+    fn amount_ratio(&self, r: f64, d: f64, feasible: bool, last: bool) -> f64 {
+        if self.by_amount() && feasible && (d < 0.0 || !last || self.justify_last) { d / self.em } else { r }
     }
     /// Per-tier (word, letter, glyph) stretch and shrink of glyph `g` as a box, `next` being the
     /// glyph after it. As the line is set (`distribute`): a tate-chu-yoko glyph isn't scaled, and
@@ -436,6 +451,13 @@ fn overrun_word_break(a: &Glyph, b: &Glyph, sp: &Spacing) -> bool {
 /// it takes room at the line's end too.
 pub(crate) fn is_break_space(g: &Glyph) -> bool {
     g.is_space() && !g.no_break && g.break_after != Some(false)
+}
+
+/// Is the line that a forced break ends before glyph `next` set as a paragraph's last line? A forced line break keeps its
+/// line justified, also as the paragraph's last character (an empty line follows it); the paragraph's `end` and a column,
+/// frame or page break do not.
+fn ends_paragraph(glyphs: &[Glyph], next: usize, end: bool) -> bool {
+    end || next.checked_sub(1).and_then(|i| glyphs.get(i)).is_none_or(|g| g.ch != designcraft_doc::story::FORCED_LINE_BREAK)
 }
 
 pub fn is_forced(c: char) -> bool {
@@ -1108,11 +1130,12 @@ fn mojikumi_shrink_sums(glyphs: &[Glyph], items: &[Item], item_glyphs: &[usize])
 /// An overfull line (`dz` = what it overruns by, the shrink it has) takes the mojikumi squeeze between glyphs `span`
 /// (plus `edge`, what the line's two edges close up) at no cost, as in InDesign: a line that fits by squeezing within
 /// the table isn't a tight line. Not under push out first or only: InDesign ends the line before the character even
-/// where the line could close up to take it in. Not in a paragraph without CJK text either, whose breaks the kinsoku
+/// where the line could close up to take it in. Not in justified text under prioritize adjustment amount, which weighs
+/// the squeeze against opening the line. Not in a paragraph without CJK text either, whose breaks the kinsoku
 /// type leaves alone. Returns the new overrun and shrink. A line left overrunning by a rounding error fits exactly.
 fn free_squeeze_of_line(sp: &Spacing, dz: (f64, f64), sqp: &[f64], span: (usize, usize), edge: f64, fit_eps: f64) -> (f64, f64) {
     let (d, z0) = dz;
-    if d >= 0.0 || !sp.kinsoku_cjk || sp.kinsoku_priority >= 2 {
+    if d >= 0.0 || !sp.kinsoku_cjk || sp.kinsoku_priority >= 2 || sp.by_amount() {
         return (d, z0);
     }
     let last = sqp.len().saturating_sub(1);
@@ -1187,7 +1210,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // line start and at the line end) is taken first, at no cost: as in InDesign, a line
             // that fits by squeezing within the table isn't a tight line. Not under push out first
             // or only: InDesign ends the line before the character even where the line could close
-            // up to take it in.
+            // up to take it in. Nor for justified text under prioritize adjustment amount.
             let (d, z0) =
                 free_squeeze_of_line(sp, (d, z[0]), &sqp, (item_glyphs[n.pos], item_glyphs[b]), it.edge_elastic[1] + n.start_shrink, fit_eps);
             z[0] = z0;
@@ -1198,6 +1221,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
             let (mut r, feasible) = tiered_ratio(d, y, z, over);
             r = cjk_sums.rate_by_space_left(r, sp.justify, (d, target), item_glyphs[n.pos]..item_glyphs[b], n.pos == 0);
+            r = sp.amount_ratio(r, d, feasible, forced && ends_paragraph(glyphs, item_glyphs[b], b + 1 == m));
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).

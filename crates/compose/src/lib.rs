@@ -5302,6 +5302,7 @@ fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story, cjk: bool) -> Spac
         optical_size,
         korean_char_breaks: pp.korean_char_breaks,
         kinsoku_cjk: cjk,
+        em: base_size.max(1.0),
         // JIS X 4051 禁則処理: the empty value is InDesign's default and the UI's "Push In First",
         // and 調整量優先 (adjustment amount) is the breaker's minimum-adjustment mode 0.
         kinsoku_priority: match pp.kinsoku_type.as_str() {
