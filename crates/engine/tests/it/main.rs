@@ -21,6 +21,7 @@ mod color_profiles;
 mod combined_close_glyph;
 #[cfg(not(target_arch = "wasm32"))]
 mod compose_using;
+mod copied_stroke_styles;
 #[cfg(not(target_arch = "wasm32"))]
 mod distribute_locks;
 mod export_page_input;

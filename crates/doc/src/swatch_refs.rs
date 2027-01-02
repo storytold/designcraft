@@ -11,6 +11,7 @@ use designcraft_color::{Swatch, SwatchValue};
 use crate::attrs::{CharAttrs, ParaAttrs};
 use crate::item::{Fill, Item, Stroke, TextFrameOptions};
 use crate::story::Story;
+use crate::stroke_style_refs::StrokeStyleNames;
 use crate::styles::{AltFillsAttrs, AltStrokesAttrs, CellStrokeAttrs};
 use crate::table::{AltFills, AltStrokes, Cell, CellStroke, Table, TableOptions};
 use crate::{Document, ItemId, vars};
@@ -47,7 +48,7 @@ impl AdoptedStyles {
 
 /// How deep into groups the walks here go: past it a hostile document's nesting is left alone
 /// rather than exhausting the stack.
-const MAX_ITEM_DEPTH: u32 = 64;
+pub(crate) const MAX_ITEM_DEPTH: u32 = 64;
 
 /// The stories of the text frames in `it` and its members, as deep as [`Names::item`] goes, so the
 /// text that is visited belongs to the frames that are.
@@ -434,7 +435,8 @@ impl Document {
 
     /// Copy from `src` what `items` of this document (pasted from `src`) name and this document
     /// lacks: the paragraph and character styles of the text in their frames (with the styles those
-    /// are based on), and the swatches named in their fills, strokes and effects (on every level), as
+    /// are based on), the stroke styles the items, that text, its tables and the adopted styles are
+    /// drawn with, and the swatches named in their fills, strokes and effects (on every level), as
     /// their images' colour, in the text, tables and anchored objects of their frames, in the adopted
     /// styles, and the swatches those are built from (a tint's base, a gradient's stop swatches). A
     /// style or a visible swatch whose name this document has keeps this document's definition. A
@@ -524,16 +526,24 @@ impl Document {
             }
         }
         let adopted = self.adopt_styles(src, paras, chars);
+        let mut strokes = StrokeStyleNames::default();
+        items.iter().for_each(|it| strokes.item(it, 0));
+        for st in slice.as_deref().into_iter().chain(seen.iter().filter_map(|sid| self.story(*sid))) {
+            strokes.story(st, 0);
+        }
         {
             let styles = self.styles.clone();
             for p in styles.paragraph.iter().filter(|p| adopted.0.contains(&p.name)) {
                 n.para(&mut p.para.clone());
+                strokes.para(&p.para);
                 n.chars(&mut p.chars.clone());
             }
             for c in styles.character.iter().filter(|c| adopted.1.contains(&c.name)) {
                 n.chars(&mut c.chars.clone());
             }
         }
+        let missing = self.missing_stroke_styles(src, &strokes);
+        self.stroke_styles.extend(missing);
         // The swatches those are built from, from `src`.
         let mut renamed = std::collections::BTreeMap::new();
         let added = self.take_swatches(src, used.into_inner(), &mut renamed);

@@ -9,8 +9,8 @@ use designcraft_color::{Swatch, SwatchValue};
 use designcraft_doc::{
     AltFillsAttrs, AltStrokesAttrs, CellStroke, CellStrokeAttrs, CellStyle, CharAttrs, CharacterStyle, Document, Effects, MAX_GROUP_DEPTH,
     NO_CELL_STYLE, NO_CHAR_STYLE, NO_OBJECT_STYLE, NO_PARA_STYLE, NO_TABLE_STYLE, NumberedList, ObjectStyle, ParaAttrs, ParagraphStyle,
-    StrokeStyleDef, StrokeType, StyleKind, Styles, Table, TableStyle, group_of, leaf_of, resolve_cell_style, restyle_table, restyle_table_cells,
-    style_settings,
+    StrokeStyleDef, StrokeStyleNames, StyleKind, Styles, Table, TableStyle, group_of, leaf_of, resolve_cell_style, restyle_table,
+    restyle_table_cells, style_settings,
 };
 use serde_json::{Value, json};
 
@@ -245,40 +245,6 @@ fn para_swatches(p: &ParaAttrs) -> impl Iterator<Item = &String> {
         .chain(&p.shading_color)
         .chain(&p.border_color)
         .chain(&p.border_gap_color)
-}
-
-/// The stroke style of the document a stroke type names, if it names one.
-fn named_stroke(kind: &StrokeType) -> Option<&String> {
-    match kind {
-        StrokeType::Style { name } => Some(name),
-        _ => None,
-    }
-}
-
-/// The stroke styles a paragraph's rules and border are drawn with.
-fn para_stroke_styles(p: &ParaAttrs) -> impl Iterator<Item = &String> {
-    p.rule_above.iter().chain(&p.rule_below).map(|r| &r.kind).chain(&p.border_type).filter_map(named_stroke)
-}
-
-fn edge_stroke_style(e: &CellStrokeAttrs) -> Option<&String> {
-    e.kind.as_ref().and_then(named_stroke)
-}
-
-/// The stroke styles a cell style's edges are drawn with.
-fn cell_stroke_styles(c: &CellStyle) -> Vec<&String> {
-    let mut out: Vec<&String> = c.stroke.iter().filter_map(|s| named_stroke(&s.kind)).collect();
-    out.extend(c.strokes.iter().filter_map(edge_stroke_style));
-    out
-}
-
-/// The stroke styles a table style's border and alternating strokes are drawn with.
-fn table_stroke_styles(t: &TableStyle) -> Vec<&String> {
-    let mut out: Vec<&String> = t.border.iter().filter_map(|s| named_stroke(&s.kind)).collect();
-    out.extend(t.borders.iter().filter_map(edge_stroke_style));
-    for s in [&t.row_strokes, &t.column_strokes] {
-        out.extend([&s.first_stroke, &s.next_stroke].into_iter().filter_map(edge_stroke_style));
-    }
-    out
 }
 
 fn effect_swatches(e: &Effects) -> [&String; 7] {
@@ -814,11 +780,7 @@ fn merge(
 
     let swatches = missing_swatches(doc, src, std::mem::take(&mut m.swatches));
     // A stroke style the document already has keeps its definition, as a swatch does.
-    let stroke_styles: Vec<StrokeStyleDef> = {
-        let mut seen = HashSet::new();
-        let has = |n: &str| doc.stroke_styles.iter().any(|s| s.name == n);
-        src.stroke_styles.iter().filter(|s| m.stroke_styles.contains(&s.name) && !has(&s.name) && seen.insert(s.name.as_str())).cloned().collect()
-    };
+    let stroke_styles = doc.missing_stroke_styles(src, &m.stroke_styles);
     let lists: Vec<NumberedList> = {
         let mut seen = HashSet::new();
         let has = |n: &str| doc.settings.lists.iter().any(|l| l.name == n);
@@ -862,7 +824,7 @@ struct Merge<'a> {
     kinds: [Kind; 5],
     styles: Styles,
     swatches: HashSet<String>,
-    stroke_styles: HashSet<String>,
+    stroke_styles: StrokeStyleNames,
     lists: HashSet<String>,
     /// Font families the loaded text styles set, some of them composite fonts.
     fonts: BTreeSet<String>,
@@ -883,7 +845,7 @@ impl<'a> Merge<'a> {
             kinds,
             styles,
             swatches: HashSet::new(),
-            stroke_styles: HashSet::new(),
+            stroke_styles: StrokeStyleNames::default(),
             lists: HashSet::new(),
             fonts: BTreeSet::new(),
             mojikumi: BTreeSet::new(),
@@ -909,7 +871,7 @@ impl<'a> Merge<'a> {
             style.based_on.iter_mut().chain(&mut style.next_style).for_each(|n| para.follow(n));
             crate::cmd::style::refs::char_refs(&mut style.para).for_each(|n| chars.follow(n));
             self.swatches.extend(char_swatches(&style.chars).chain(para_swatches(&style.para)).cloned());
-            self.stroke_styles.extend(para_stroke_styles(&style.para).cloned());
+            self.stroke_styles.para(&style.para);
             self.lists.extend(style.para.list_name.iter().cloned());
             self.fonts.extend(style.chars.font_family.iter().cloned());
             self.mojikumi.extend(style.para.mojikumi.iter().cloned());
@@ -953,7 +915,7 @@ impl<'a> Merge<'a> {
             style.based_on.iter_mut().for_each(|n| objects.follow(n));
             style.paragraph_style.iter_mut().for_each(|n| para.follow(n));
             self.swatches.extend(object_swatches(&style).into_iter().cloned());
-            self.stroke_styles.extend(style.stroke.as_ref().and_then(|s| named_stroke(&s.kind)).cloned());
+            self.stroke_styles.object_style(&style);
             carry_export_tag(&src.styles, &mut self.styles, StyleKind::Object, &theirs.name, &style.name);
             if action == Action::Replace
                 && let Some(old) = self.styles.object_style(&style.name)
@@ -977,7 +939,7 @@ impl<'a> Merge<'a> {
             style.based_on.iter_mut().for_each(|n| cells.follow(n));
             style.paragraph_style.iter_mut().for_each(|n| para.follow(n));
             self.swatches.extend(cell_swatches(&style).into_iter().cloned());
-            self.stroke_styles.extend(cell_stroke_styles(&style).into_iter().cloned());
+            self.stroke_styles.cell_style(&style);
             carry_export_tag(&src.styles, &mut self.styles, StyleKind::Cell, &theirs.name, &style.name);
             let name = style.name.clone();
             self.loaded.push((StyleKind::Cell, name.clone()));
@@ -1000,7 +962,7 @@ impl<'a> Merge<'a> {
                 region.iter_mut().for_each(|n| cells.follow(n));
             }
             self.swatches.extend(table_swatches(&style).into_iter().cloned());
-            self.stroke_styles.extend(table_stroke_styles(&style).into_iter().cloned());
+            self.stroke_styles.table_style(&style);
             carry_export_tag(&src.styles, &mut self.styles, StyleKind::Table, &theirs.name, &style.name);
             let name = style.name.clone();
             self.loaded.push((StyleKind::Table, name.clone()));
