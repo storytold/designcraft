@@ -138,6 +138,9 @@ pub struct DocState {
     /// [`DocState::bump_revision`]).
     pub revision: u64,
     pub saved_revision: u64,
+    /// Counts saves of the document to its file. Other snapshot replacements, such as syncing
+    /// user dictionaries or undo carrying fonts, leave it alone.
+    pub saved_mark: u64,
     /// The document as last saved (dirty = the current document is a different allocation).
     pub saved_doc: Arc<Document>,
     pub active_layer: LayerId,
@@ -328,6 +331,7 @@ impl DocState {
             saved_stamp: None,
             revision,
             saved_revision: revision,
+            saved_mark: 0,
             active_layer,
             interaction: None,
             editing_parents: false,
@@ -510,6 +514,7 @@ impl DocState {
             saved_stamp: self.saved_stamp,
             revision: self.revision,
             saved_revision: self.saved_revision,
+            saved_mark: self.saved_mark,
             saved_doc: self.saved_doc.clone(),
             active_layer: self.active_layer,
             interaction: self.interaction.clone(),
@@ -1033,6 +1038,8 @@ pub struct Session {
     /// the session that queued it.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) recovery_owner: recovery::Owner,
+    /// Recovery entries whose removal failed transiently; retried by later top-level commands.
+    pub(crate) recovery_pending: Vec<(std::path::PathBuf, u64)>,
     /// Copied text with its formatting (a frameless story slice), its plain text, and what pasting
     /// it needs from its document: a copy holding only the stories its anchored text frames show
     /// (and theirs) and the graphics the text and those stories place.
@@ -1155,6 +1162,7 @@ impl Session {
             clip_origin: None,
             recovery_dir: None,
             recovery_owner: recovery::Owner::new(),
+            recovery_pending: Vec::new(),
             text_clipboard: None,
             copied_table: None,
             copied_tracks: None,
@@ -1518,6 +1526,9 @@ impl Session {
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        if self.script_depth == 0 {
+            crate::recovery::retry_pending_removals(self);
+        }
         let r = self.execute_command(id, params);
         // Undo, redo, Assign Profiles, opening and Color Settings all change the colour context.
         self.sync_color();
@@ -1588,7 +1599,22 @@ impl Session {
         {
             self.settle_tool_gesture()?;
         }
-        self.guarded(id, |s| s.execute_unguarded(id, params, spec))
+        // Only a top-level command cleans up the recovery checkpoint of a document it returns
+        // to the saved state. A script step may be rolled back by a later failing step, so the
+        // checkpoint waits until the whole outer command succeeds.
+        let before_cleanup = self.active().map(|d| (d.uid, d.is_dirty()));
+        let result = self.guarded(id, |s| s.execute_unguarded(id, params, spec));
+        if result.is_ok()
+            && self.script_depth == 0
+            && let Some((uid, true)) = before_cleanup
+            && self.active().is_some_and(|d| d.uid == uid && !d.is_dirty())
+        {
+            crate::recovery::discard_clean_checkpoints(self);
+        }
+        if self.script_depth == 0 {
+            crate::recovery::retry_pending_removals(self);
+        }
+        result
     }
 
     fn execute_unguarded(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>) -> Result<Value> {

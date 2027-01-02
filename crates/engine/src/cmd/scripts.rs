@@ -16,12 +16,16 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
     // strands edits that can't be undone (#709).
     s.guard_save_all_histories();
     s.in_undo_step = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let before_disk_version = s.active().and_then(|d| d.disk_version.clone());
     let before = s.active().map(|d| {
         (
             d.uid,
             d.doc.clone(),
             d.selection.clone(),
             d.history.clone(),
+            d.saved_doc.clone(),
+            d.saved_mark,
             d.page_removal_seq,
             d.page_removed_floor,
             Arc::clone(&d.page_removed_at),
@@ -30,7 +34,8 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
     });
     let report = s.run_script(&steps);
     if let Some(st) = s.active_mut()
-        && let Some((uid, doc, selection, history, page_removal_seq, page_removed_floor, page_removed_at, pasteboard_bounds)) = &before
+        && let Some((uid, doc, selection, history, saved_doc, saved_mark, page_removal_seq, page_removed_floor, page_removed_at, pasteboard_bounds)) =
+            &before
         && st.uid == *uid
     {
         if report.failed.is_some() {
@@ -38,6 +43,26 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             st.doc = Arc::clone(doc);
             st.selection = selection.clone();
             st.history = history.clone();
+            // Undo and redo can replace the saved snapshot with a snapshot of the same saved
+            // state (a carried font scope or title), and syncing user dictionaries replaces it
+            // without changing the saved file. The rollback restores the document from before
+            // the script, so its saved snapshot comes back too. A save during the script changed
+            // the file on disk, which the rollback does not undo, so its snapshot stays. An own-file
+            // saveACopy also changes the disk baseline without a save; a revert then read that
+            // baseline, and the restored document stays dirty relative to it.
+            let disk_baseline_same = {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    st.disk_version == before_disk_version
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    true
+                }
+            };
+            if st.saved_mark == *saved_mark && disk_baseline_same {
+                st.saved_doc = Arc::clone(saved_doc);
+            }
             st.page_removal_seq = *page_removal_seq;
             st.page_removed_floor = *page_removed_floor;
             st.page_removed_at = Arc::clone(page_removed_at);
@@ -89,6 +114,71 @@ mod tests {
         assert!(s.execute("script.run", &json!({"text": "nope.command"})).is_err());
     }
 
+    /// A step that loads a test font into the active document, for script text.
+    fn script_font(family: &str) -> String {
+        let font = crate::cmd::base64_encode(&designcraft_fonts::testing::font_with(family, &['H', 'e', 'l', 'o']).unwrap());
+        format!("font.loadDocumentFonts {{\"files\": [{{\"path\": \"Document Fonts/f.ttf\", \"base64\": \"{font}\"}}]}}")
+    }
+
+    /// A failed script that undoes back to the saved state with loaded document fonts restores
+    /// the saved snapshot of the document it puts back, so the document stays saved.
+    #[test]
+    fn a_failed_script_restores_the_saved_snapshot_of_a_font_carrying_undo() {
+        const FAMILY: &str = "Script Rollback Font Family";
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty(), "a new document is saved");
+        let text = format!("frame.create {{\"rect\": [10, 10, 100, 100]}}\n{}\nedit.undo\nnope.command", script_font(FAMILY));
+        let err = s.execute("script.run", &json!({"text": text})).unwrap_err();
+        assert!(err.to_string().contains("nope.command"), "{err}");
+        let st = s.doc().unwrap();
+        assert_eq!(st.doc.spreads[0].items.len(), 0, "the edit is rolled back");
+        assert!(!st.is_dirty(), "the rolled-back document is the saved state again");
+        assert!(std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc));
+    }
+
+    /// A failed script restores a dirty document; a later standalone undo back to the saved
+    /// state leaves it saved, even after the script loaded document fonts and undid.
+    #[test]
+    fn a_standalone_undo_after_a_failed_script_reaches_the_saved_state() {
+        const FAMILY: &str = "Script Undo Rollback Font Family";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.designcraft");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+        assert!(s.doc().unwrap().is_dirty());
+        let text = format!("{}\nedit.undo\nnope.command", script_font(FAMILY));
+        assert!(s.execute("script.run", &json!({"text": text})).is_err());
+        assert!(s.doc().unwrap().is_dirty(), "the failed script restores the dirty document");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty(), "undo back to the saved state leaves the document saved");
+    }
+
+    /// A failed script restores a dirty document; a later standalone redo back to the saved
+    /// state leaves it saved, even after the script loaded document fonts and redid.
+    #[test]
+    fn a_standalone_redo_after_a_failed_script_reaches_the_saved_state() {
+        const FAMILY: &str = "Script Redo Rollback Font Family";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.designcraft");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 100, 100]})).unwrap();
+        s.execute("frame.create", &json!({"rect": [20, 20, 60, 60]})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().is_dirty());
+        let text = format!("{}\nedit.redo\nnope.command", script_font(FAMILY));
+        assert!(s.execute("script.run", &json!({"text": text})).is_err());
+        assert!(s.doc().unwrap().is_dirty(), "the failed script restores the dirty document");
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty(), "redo back to the saved state leaves the document saved");
+    }
+
     /// A script that fails after a successful step leaves the document and its history exactly as
     /// they were: the half-run prefix is not stranded without an undo entry (#709).
     #[test]
@@ -105,6 +195,45 @@ mod tests {
         assert_eq!(count(&s), 1);
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(count(&s), 0);
+    }
+
+    /// A script that saves, edits again, reverts and then fails restores the document from
+    /// before the script, which is dirty relative to the file the script saved.
+    #[test]
+    fn a_failed_script_after_a_save_revert_leaves_the_restored_document_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.designcraft");
+        let save = json!({"path": path.to_string_lossy()}).to_string();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let text = format!(
+            "frame.create {{\"rect\": [10, 10, 100, 100]}}\nfile.save {save}\nframe.create {{\"rect\": [20, 20, 60, 60]}}\nfile.revert {{}}\nnope.command"
+        );
+        let err = s.execute("script.run", &json!({"text": text})).unwrap_err();
+        assert!(err.to_string().contains("nope.command"), "{err}");
+        let st = s.doc().unwrap();
+        assert_eq!(st.doc.spreads[0].items.len(), 0, "the script's edits are rolled back");
+        assert!(st.is_dirty(), "the file kept the save the script made, so the restored document is dirty");
+    }
+
+    /// An own-file Save a Copy changes the file on disk. A later revert inside the script reads
+    /// that file, and a failed script restores the earlier document as dirty to that baseline.
+    #[test]
+    fn a_failed_script_after_an_own_file_copy_revert_leaves_the_restored_document_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.designcraft");
+        let save = json!({"path": path.to_string_lossy()}).to_string();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+        let text = format!(
+            "frame.create {{\"rect\": [10, 10, 100, 100]}}\nfile.saveACopy {save}\nframe.create {{\"rect\": [20, 20, 60, 60]}}\nfile.revert {{}}\nnope.command"
+        );
+        let err = s.execute("script.run", &json!({"text": text})).unwrap_err();
+        assert!(err.to_string().contains("nope.command"), "{err}");
+        let st = s.doc().unwrap();
+        assert_eq!(st.doc.spreads[0].items.len(), 0, "the script's edits are rolled back");
+        assert!(st.is_dirty(), "the own-file copy changed the disk baseline, so the restored document is dirty");
     }
 
     #[test]

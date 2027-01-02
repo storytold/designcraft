@@ -496,19 +496,81 @@ fn read_entry_file(path: &Path) -> std::io::Result<Vec<u8>> {
 
 /// Remove a document's recovery entry (it was saved or closed). In a folder that is not this
 /// run's own, only an entry session `owner` wrote or recovered is removed.
-pub fn discard(dir: &Path, uid: u64, owner: u64) {
+/// Returns false when the entry still needs an ownership-checked retry.
+fn discard_owned(dir: &Path, uid: u64, owner: u64) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if validate_recovery_dir(dir).is_err() {
-        return;
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => {
+            if validate_recovery_dir(dir).is_err() {
+                return false;
+            }
+        }
+        // An absent folder holds no checkpoint, so cleanup is complete.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
     }
-    let Ok(access) = access(dir, false, owner) else { return };
+    let Ok(access) = access(dir, false, owner) else { return false };
     if !access.owns(uid) {
-        return;
+        return true;
+    }
+    #[cfg(any(test, feature = "testing"))]
+    if testing::removal_fails(dir, uid) {
+        return false;
     }
     let (d, m) = files(dir, uid);
-    let _ = std::fs::remove_file(d);
-    let _ = std::fs::remove_file(m);
-    access.forget(uid);
+    let mut removed = true;
+    for path in [d, m] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => removed = false,
+        }
+    }
+    if removed {
+        access.forget(uid);
+    }
+    removed
+}
+
+/// Remove a document's recovery entry (it was saved or closed). In a folder that is not this
+/// run's own, only an entry session `owner` wrote or recovered is removed.
+pub fn discard(dir: &Path, uid: u64, owner: u64) {
+    let _ = discard_owned(dir, uid, owner);
+}
+
+fn queue_pending_removal(s: &mut Session, dir: &Path, uid: u64) {
+    if !s.recovery_pending.iter().any(|(pending_dir, pending_uid)| *pending_uid == uid && same_directory(pending_dir, dir)) {
+        s.recovery_pending.push((dir.to_path_buf(), uid));
+    }
+}
+
+fn clear_pending_removal(s: &mut Session, dir: &Path, uid: u64) {
+    s.recovery_pending.retain(|(pending_dir, pending_uid)| !(*pending_uid == uid && same_directory(pending_dir, dir)));
+}
+
+/// Retry failed checkpoint removals while keeping the ownership checks of a fresh cleanup.
+pub(crate) fn retry_pending_removals(s: &mut Session) {
+    if s.recovery_pending.is_empty() {
+        return;
+    }
+    let owner = s.recovery_owner.0;
+    let pending = std::mem::take(&mut s.recovery_pending);
+    for (dir, uid) in pending {
+        // Never consume another live document's only source because an older uid matches.
+        if s.docs.iter().any(|doc| doc.recovery_entries.iter().any(|(entry_dir, entry_uid)| *entry_uid == uid && same_directory(entry_dir, &dir))) {
+            continue;
+        }
+        // A write by this session for the same entry is queued or published with its result not
+        // taken yet: wait for it. A landed write of a dirty document replaces this old checkpoint.
+        #[cfg(not(target_arch = "wasm32"))]
+        if worker::pending_folders(uid, owner).iter().any(|pending_dir| same_directory(pending_dir, &dir)) {
+            queue_pending_removal(s, &dir, uid);
+            continue;
+        }
+        if !discard_owned(&dir, uid, owner) {
+            queue_pending_removal(s, &dir, uid);
+        }
+    }
 }
 
 /// Consume this document's checkpoint provenance after Save/Close/Revert. A default-directory
@@ -517,8 +579,8 @@ pub(crate) fn discard_document(s: &mut Session, index: usize, default_dir: Optio
     let owner = s.recovery_owner.0;
     let Some(doc) = s.docs.get_mut(index) else { return };
     let uid = doc.uid;
-    // A completed Save/Close/Revert consumes the provenance, even when removal fails. A stale
-    // source uid must never become a future claim on another document's checkpoint.
+    // A completed Save/Close/Revert consumes the provenance. A stale source uid must never
+    // become a future claim on another document's checkpoint.
     let mut entries = std::mem::take(&mut doc.recovery_entries);
     // The checkpoints are going away, so what they held goes with them.
     doc.recovery_revisions.clear();
@@ -546,9 +608,22 @@ pub(crate) fn discard_document(s: &mut Session, index: usize, default_dir: Optio
             // point; another session's write of the same uid is its own.
             #[cfg(not(target_arch = "wasm32"))]
             worker::cancel_owned(&dir, uid, owner);
-            discard(&dir, uid, owner);
+            if !discard_owned(&dir, uid, owner) {
+                queue_pending_removal(s, &dir, uid);
+            }
         }
     }
+}
+
+/// A document that a command returned to its saved state has no unsaved work to recover: drop
+/// the checkpoints written while it was dirty, and stop background writes of them.
+pub(crate) fn discard_clean_checkpoints(s: &mut Session) {
+    let Some(index) = s.active_index() else { return };
+    if s.doc().is_ok_and(|st| !st.is_dirty()) {
+        let recovery_dir = s.recovery_dir.clone();
+        discard_document(s, index, recovery_dir.as_deref());
+    }
+    retry_pending_removals(s);
 }
 
 const MAX_RECOVERY_ENTRIES: usize = 16;
@@ -742,19 +817,22 @@ pub(crate) fn save_tracked(s: &mut Session, dir: &Path) -> Result<usize> {
             document.recovery_revisions.retain(|record| !same_directory(&record.dir, dir));
         }
         let Some(document) = s.docs.get(index) else { continue };
+        let uid = document.uid;
         // A background write of an older state this session queued must not land over this one,
         // and no other session's write of the uid is queued until it is done.
         #[cfg(not(target_arch = "wasm32"))]
-        let _now = worker::write_now(dir, document.uid, s.recovery_owner.0).ok_or_else(|| still_being_written(dir))?;
+        let _now = worker::write_now(dir, uid, s.recovery_owner.0).ok_or_else(|| still_being_written(dir))?;
         let entry = Snapshot::of(&access, dir, document);
         let written = write_snapshot(&entry, || false);
         // The primary is the recovery data; its metadata is optional. Track the primary before
         // returning a metadata error, so Save and Close remove the snapshot this run wrote.
-        if written.published
-            && let Some(document) = s.docs.get_mut(index)
-            && !has_checkpoint(document, dir)
-        {
-            document.recovery_entries.push((dir.to_path_buf(), document.uid));
+        if written.published {
+            clear_pending_removal(s, dir, uid);
+            if let Some(document) = s.docs.get_mut(index)
+                && !has_checkpoint(document, dir)
+            {
+                document.recovery_entries.push((dir.to_path_buf(), uid));
+            }
         }
         if let Some(e) = written.error {
             return Err(e);
@@ -1088,7 +1166,12 @@ pub(crate) fn start_tracked(s: &mut Session, dir: &Path) -> Result<usize> {
 #[cfg(not(target_arch = "wasm32"))]
 fn record_checkpoint(s: &mut Session, dir: PathBuf, uid: u64, revision: u64, stamps: Option<[FileStamp; 2]>) -> bool {
     let owner = s.recovery_owner.0;
-    match s.docs.iter_mut().find(|doc| doc.uid == uid) {
+    enum Outcome {
+        Recorded,
+        DiscardFailed,
+        Done,
+    }
+    let outcome = match s.docs.iter_mut().find(|doc| doc.uid == uid) {
         Some(doc) if doc.is_dirty() => {
             if !has_checkpoint(doc, &dir) {
                 doc.recovery_entries.push((dir.clone(), uid));
@@ -1096,15 +1179,30 @@ fn record_checkpoint(s: &mut Session, dir: PathBuf, uid: u64, revision: u64, sta
             // What the write held, by the stamps it took of its files: a document edited since
             // has another revision, so it is written again.
             record_written_revision(doc, &dir, revision, stamps);
-            true
+            Outcome::Recorded
         }
         // Saved, reverted or closed while being written: its snapshot must not come back after a
         // crash, and the timer writes only when a document is dirty, so nothing else would
         // remove it.
         Some(_) | None => {
-            discard(&dir, uid, owner);
+            if discard_owned(&dir, uid, owner) {
+                Outcome::Done
+            } else {
+                Outcome::DiscardFailed
+            }
+        }
+    };
+    match outcome {
+        Outcome::Recorded => {
+            // The fresh checkpoint replaces any older one that was waiting for removal.
+            clear_pending_removal(s, &dir, uid);
+            true
+        }
+        Outcome::DiscardFailed => {
+            queue_pending_removal(s, &dir, uid);
             false
         }
+        Outcome::Done => false,
     }
 }
 
@@ -1665,6 +1763,42 @@ pub mod testing {
             return true;
         }
         false
+    }
+
+    // Requests are kept per directory and UID, so tests running at the same time do not
+    // replace each other's request.
+    static FAIL_REMOVE: Mutex<Vec<(PathBuf, u64, u32)>> = Mutex::new(Vec::new());
+
+    /// Make the next removal attempt of `uid`'s entry in `dir` fail (once by default).
+    pub fn fail_next_remove(dir: &Path, uid: u64) {
+        fail_next_removes(dir, uid, 1);
+    }
+
+    /// Make the next `times` removal attempts of `uid`'s entry in `dir` fail.
+    pub fn fail_next_removes(dir: &Path, uid: u64, times: u32) {
+        let mut requests = FAIL_REMOVE.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.retain(|(failed_dir, failed_uid, _)| *failed_uid != uid || !super::same_directory(failed_dir, dir));
+        if times > 0 {
+            requests.push((dir.to_path_buf(), uid, times));
+        }
+    }
+
+    /// Whether this removal attempt of `dir`'s `uid` entry is one the test asked to fail.
+    pub(super) fn removal_fails(dir: &Path, uid: u64) -> bool {
+        let mut requests = FAIL_REMOVE.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(index) = requests.iter().position(|(failed_dir, failed_uid, _)| *failed_uid == uid && super::same_directory(failed_dir, dir)) else {
+            return false;
+        };
+        let left = &mut requests[index].2;
+        if *left == 0 {
+            requests.remove(index);
+            return false;
+        }
+        *left -= 1;
+        if *left == 0 {
+            requests.remove(index);
+        }
+        true
     }
 }
 

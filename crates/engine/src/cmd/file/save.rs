@@ -75,6 +75,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     }
     st.path = Some(path.clone());
     st.saved_revision = st.revision;
+    st.saved_mark = st.saved_mark.wrapping_add(1);
     st.saved_doc = st.doc.clone();
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -199,6 +200,7 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         }
         let links = crate::cmd::native_links::resolve(&mut d, Some(std::path::Path::new(&path)), true);
         let uid = s.doc()?.uid;
+        let saved_mark = s.doc()?.saved_mark;
         let recovery_dir = s.recovery_dir.clone();
         let index = s.active_index().ok_or(EngineError::NoDocument)?;
         let mut fresh = DocState::new(d, Some(path.clone()));
@@ -206,6 +208,8 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         fresh.saved_stamp = stamp;
         fresh.fonts = fonts;
         fresh.uid = uid;
+        // A revert does not erase how many saves the document's file has had.
+        fresh.saved_mark = saved_mark;
         // How the document is preflighted is no part of the edits a revert discards.
         fresh.preflight = s.doc()?.preflight.clone();
         // The file's ids may be below those this session handed out since it was saved.
