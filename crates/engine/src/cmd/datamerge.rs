@@ -404,7 +404,7 @@ fn append_copy(dst: &mut Document, src: &Document, start: usize, dst_starts: &[u
             copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(dst_x - src_x, 0.0), &mut maps)?;
         }
     }
-    retarget_record_buttons(dst, src, &maps);
+    relink_record(dst, src, &maps);
     Ok(maps)
 }
 
@@ -464,16 +464,22 @@ fn tile_records(dst: &mut Document, src: &Document, table: &Table, selected: &[u
             let Some(it) = src.item(*id) else { continue };
             copy_item(dst, src, it, SpreadRef::Doc(dsi), Vec2::new(hit.dx + dst_x - src_x, hit.dy), &mut maps)?;
         }
-        retarget_record_buttons(dst, src, &maps);
+        relink_record(dst, src, &maps);
         fill_at(dst, table, idx, sources, &maps, sink);
     }
     Ok(())
 }
 
-/// Point the button actions of one record's copies at that record's copies of the objects they name; an object the
-/// record didn't copy stays named.
-fn retarget_record_buttons(dst: &mut Document, src: &Document, maps: &Maps) {
-    crate::cmd::object::retarget_buttons_of_copies(dst, src, &maps.items, &maps.stories, &std::collections::HashMap::new());
+/// Connect one record's copies as a duplicate's are: they get copies of the template's hyperlinks, and their links,
+/// cross-references and button actions point at the record's own copies of the anchors and objects they name. A page, or
+/// an anchor or object the record didn't copy, stays named. Call it before the record is filled: the copied links hold
+/// the template's offsets, and anchors are paired with their copies by order in the unfilled text.
+fn relink_record(dst: &mut Document, src: &Document, maps: &Maps) {
+    use crate::cmd::object::{CopyFrom, copied_anchors, copy_hyperlinks, retarget_buttons_of_copies, retarget_copied_xrefs};
+    let anchors = copied_anchors(dst, src, &maps.stories);
+    retarget_copied_xrefs(dst, src, &maps.stories);
+    retarget_buttons_of_copies(dst, src, &maps.items, &maps.stories, &anchors);
+    copy_hyperlinks(dst, src, &maps.items, &maps.stories, &anchors, CopyFrom::SameDocument);
 }
 
 fn fill_at(doc: &mut Document, table: &Table, idx: usize, sources: &Sources, maps: &Maps, sink: &mut Sink) {

@@ -99,6 +99,7 @@ fn renumber_in(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Docum
                 let n = StoryId(dst.alloc());
                 let mut st = src.story(tf.story).cloned().unwrap_or_else(|| Story::new(n));
                 st.id = n;
+                crate::cmd::object::renumber_anchors(&mut st);
                 let mut assets = HashMap::new();
                 for a in designcraft_doc::story_asset_refs(&st) {
                     if let Some(na) = dst.adopt_asset(src, a)
