@@ -191,7 +191,6 @@ pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSp
         writer.split = split.clone();
     }
     let mut body = String::new();
-    let mut toc = toc_entries(doc, &order);
     // `Document::item` searches every spread: one pre-order index for all the placed graphics.
     let items = item_index(doc, &order);
     for (k, b) in order.iter().enumerate() {
@@ -224,6 +223,7 @@ pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSp
             }
         }
     }
+    let mut toc = toc_entries(doc, &order, &writer.chapter_ids);
     let endnotes = writer.endnotes_section();
     if !endnotes.is_empty() {
         let heading = &doc.endnote_options.heading;

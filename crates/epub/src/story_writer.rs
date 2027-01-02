@@ -122,6 +122,8 @@ pub(crate) struct StoryWriter<'a, 'f> {
     heading_ids: Option<String>,
     /// Where EPUB content files start (see [`starts_chapter`]).
     pub(crate) split: EpubSplit,
+    /// Anchors written at actual single-style chapter starts, even for non-heading elements.
+    pub(crate) chapter_ids: BTreeSet<String>,
     /// Per story (by address): the byte offsets of its footnote and endnote references, so a note's
     /// index is a search, not a count over the text before it.
     note_refs: std::collections::HashMap<usize, (Vec<usize>, Vec<usize>)>,
@@ -155,6 +157,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             no_alt: Vec::new(),
             heading_ids: None,
             split: doc.settings.epub_split.clone(),
+            chapter_ids: BTreeSet::new(),
             note_refs: std::collections::HashMap::new(),
             generated_bytes: MAX_GENERATED_BYTES,
             targets: XrefTargets::new(doc),
@@ -188,6 +191,20 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let mut out = String::new();
         self.paragraphs(st, 0, "", &mut out);
         out
+    }
+
+    /// Navigation targets are top-level headings and actual single-style chapter starts.
+    fn paragraph_id(&mut self, depth: usize, pi: usize, tag: &str, chapter_start: bool) -> String {
+        let single_style_start = chapter_start && matches!(self.split, EpubSplit::Style(_));
+        let Some(prefix) = &self.heading_ids else { return String::new() };
+        if depth != 0 || (!single_style_start && heading_level(tag).is_none()) {
+            return String::new();
+        }
+        let id = format!("{prefix}-p{pi}");
+        if single_style_start {
+            self.chapter_ids.insert(id.clone());
+        }
+        format!(" id=\"{id}\"")
     }
 
     /// `st`'s paragraphs. `lead` (a note's number) starts the first paragraph.
@@ -244,7 +261,8 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 let rtl = props.direction == designcraft_doc::TextDirection::RightToLeft;
                 // Chapter files start only at top-level paragraphs, after any open list or
                 // preformatted block is closed, so each file stays balanced.
-                if depth == 0 && !in_caption && self.heading_ids.is_some() && starts_chapter(&self.split, &doc.styles, &pf.style) {
+                let chapter_start = depth == 0 && !in_caption && self.heading_ids.is_some() && starts_chapter(&self.split, &doc.styles, &pf.style);
+                if chapter_start {
                     close_blocks(&mut list, &mut pre, out);
                     out.push_str(CHAPTER_MARK);
                 }
@@ -264,10 +282,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 if continues_pre {
                     out.push('\n');
                 } else {
-                    let id = match &self.heading_ids {
-                        Some(prefix) if depth == 0 && heading_level(tag).is_some() => format!(" id=\"{prefix}-p{pi}\""),
-                        _ => String::new(),
-                    };
+                    let id = self.paragraph_id(depth, pi, tag, chapter_start);
                     let mut value = String::new();
                     if list_tag == Some("ol") {
                         let n = number.unwrap_or(next_value);

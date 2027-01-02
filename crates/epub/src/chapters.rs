@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::css::{export_mapping, para_classes};
 use super::html::Block;
 #[cfg(test)]
@@ -87,9 +89,9 @@ pub(crate) fn heading_level(tag: &str) -> Option<u8> {
     tag.strip_prefix('h').and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=6).contains(n))
 }
 
-/// Table of contents entries (target, label, level): the `h1`–`h3` paragraphs of the stories in
-/// reading order, or, in a document without headings, each story's first paragraph (level 1).
-pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, String, u8)> {
+/// Table of contents entries (target, label, level): the `h1`–`h3` paragraphs and actual
+/// single-style chapter starts in reading order, or, without either, each story's first paragraph (level 1).
+pub(crate) fn toc_entries(doc: &Document, order: &[Block], chapter_ids: &BTreeSet<String>) -> Vec<(String, String, u8)> {
     let pc = para_classes(&doc.styles);
     let label = |t: &str| -> String {
         let shown = t.chars().filter(|c| !('\u{E000}'..='\u{E0FF}').contains(c)).map(|c| if c == '\t' { ' ' } else { c });
@@ -115,16 +117,23 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
         for (pi, r) in ranges.iter().enumerate() {
             let Some(pf) = st.paras.get(pi) else { continue };
             let (tag, _) = export_mapping(&doc.styles, &pf.style, false, &pc);
-            let level = heading_level(tag).filter(|l| *l <= 3);
+            let chapter_start = !chapter_ids.is_empty() && chapter_ids.contains(&format!("s{k}-p{pi}"));
+            let level = heading_level(tag).filter(|l| *l <= 3).or(chapter_start.then_some(1));
             let number = labels.next(pi, r, first || level.is_some(), &|| &starts);
             if !first && level.is_none() {
                 continue;
             }
             let text = xrefs.visible_text(&targets, &spans, r.clone(), &|| &starts, &mut left);
-            if label(&text).is_empty() {
+            // A split chapter can have only a generated label (for example, a numbered
+            // paragraph with its entire title hidden by a condition). Keep the heading-only
+            // and first-paragraph fallback rules for other paragraphs.
+            if !chapter_start && label(&text).is_empty() {
                 continue;
             }
             let text = label(&(number.unwrap_or_default() + &text));
+            if chapter_start && text.is_empty() {
+                continue;
+            }
             if first {
                 firsts.push((format!("s{k}"), text.clone(), 1));
                 first = false;
