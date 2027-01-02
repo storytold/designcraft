@@ -7,12 +7,11 @@
 //! or none when all were chosen.
 
 use designcraft_doc::{StoryId, StrokeType};
-use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
+use egui::{Pos2, Rect, Ui, pos2};
 use serde_json::{Value, json};
 
 use crate::DesignApp;
 use crate::i18n::tr;
-use crate::widgets::{NumField, caption};
 
 /// Edge names of the proxy lines, in proxy order; `table.setCell` takes them as `stroke.edges`.
 pub const EDGE_NAMES: [&str; 6] = ["top", "bottom", "left", "right", "innerHorizontal", "innerVertical"];
@@ -175,13 +174,6 @@ fn type_label(lang: &str, v: &Value) -> String {
     }
 }
 
-// CELL_STROKE_TYPE_APPLICATION_BEGIN
-fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str) -> Option<Value> {
-    let (rect, _) = ui.allocate_exact_size(vec2(140.0, 20.0), Sense::hover());
-    type_select(app, ui, id, v, lang, Some(rect), StrokeOwner::Cells(None))
-}
-// CELL_STROKE_TYPE_APPLICATION_END
-
 /// What a stroke field edits: the selected cells' edges (else the whole of the given story's table, when there is
 /// one), or a stroke the table keeps (a Table Options pattern), which needs no cell selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -265,43 +257,6 @@ pub(crate) fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lan
 /// The document's stroke style names, offered after the built-in types.
 fn stroke_style_names(app: &DesignApp) -> Vec<String> {
     app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default()
-}
-
-/// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v`
-/// (`table.getCellStroke` keys; null shows as mixed). Returns the attribute the user changed.
-pub fn stroke_fields(app: &mut DesignApp, ui: &mut Ui, id: &str, v: &Value) -> Option<(&'static str, Value)> {
-    let lang = app.ui.language.clone();
-    let mut out = None;
-    let percent = |key: &str| v[key].as_f64().map(|t| (t * 100.0).round());
-    egui::Grid::new((id, "cell_stroke")).num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
-        caption(ui, tr(&lang, "Weight:"));
-        let wid = format!("{id}_weight");
-        if let Some(w) = NumField::points(&wid, v["weight"].as_f64(), 3).width(86.0).spinner().presets(WEIGHTS).range(0.0, 1000.0).show(ui) {
-            out = Some(("weight", json!(w)));
-        }
-        ui.end_row();
-        caption(ui, tr(&lang, "Type:"));
-        if let Some(value) = stroke_type_choice(app, ui, id, v, &lang) {
-            out = Some(("type", value));
-        }
-        ui.end_row();
-        for (label, key, tint_label, tint_key) in [("Color:", "color", "Tint:", "tint"), ("Gap Color:", "gapColor", "Gap Tint:", "gapTint")] {
-            caption(ui, tr(&lang, label));
-            let mut picked = None;
-            super::swatch_picker(app, ui, &format!("{id}_{key}"), v[key].as_str().map(str::to_string), |_, n| picked = Some(n));
-            if let Some(n) = picked {
-                out = Some((key, json!(n)));
-            }
-            ui.end_row();
-            caption(ui, tr(&lang, tint_label));
-            let tid = format!("{id}_{tint_key}");
-            if let Some(t) = NumField::number(&tid, percent(tint_key), "%", 0).width(60.0).range(0.0, 100.0).show(ui) {
-                out = Some((tint_key, json!(t / 100.0)));
-            }
-            ui.end_row();
-        }
-    });
-    out
 }
 
 /// The shown stroke attributes of `edges` of the target cells (null where they differ).
@@ -646,7 +601,7 @@ pub(crate) mod framework {
     }
 
     /// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v` (`table.getCellStroke`
-    /// keys; null shows as mixed), as the native [`stroke_fields`](super::stroke_fields), plus Overprint Stroke and
+    /// keys; null shows as mixed), plus Overprint Stroke and
     /// Overprint Gap when `v` has an `overprint` key (the caller opts in). The gap fields are disabled while the type
     /// is solid, which draws no gap. Its Type edits the selected cells, else the whole of `whole` (story, table) when
     /// given. Returns the attribute the user changed.
@@ -735,6 +690,7 @@ pub(crate) fn line_test_points(r: Rect) -> [(usize, [Pos2; 2]); 6] {
 
 #[cfg(test)]
 mod tests {
+    use egui::vec2;
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
@@ -955,7 +911,7 @@ mod tests {
 mod type_style_sdk_tests {
     use super::*;
     use designcraft_engine::{DocState, HistoryEntry};
-    use egui::{Event, Key, Modifiers, PointerButton};
+    use egui::{Event, Key, Modifiers, PointerButton, vec2};
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
