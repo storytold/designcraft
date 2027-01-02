@@ -967,6 +967,25 @@ impl Document {
         });
     }
 
+    /// Deletes `range` of `story`'s text, or of the text of its `cell`, and carries the document's
+    /// text ranges along. They index the story's own text, so a cell's deletion moves none.
+    pub fn delete_text(&mut self, story: StoryId, cell: Option<crate::CellAddr>, range: std::ops::Range<usize>) -> Result<()> {
+        let cut = self.text_story_mut(story, cell).ok_or(DocError::NoStory(story))?.delete_reporting(range);
+        if cell.is_none() {
+            self.cut_text_ranges(story, &cut, 0);
+        }
+        Ok(())
+    }
+
+    /// [`Document::adjust_text_ranges`] for `cut`, a deletion from `story`'s own text, where
+    /// `ins_len` bytes then went in its place: also shifts the ranges past the paragraph returns
+    /// the deletion inserted.
+    pub fn cut_text_ranges(&mut self, story: StoryId, cut: &crate::TextCut, ins_len: usize) {
+        for (range, len) in cut.changes(ins_len) {
+            self.adjust_text_ranges(story, range, len);
+        }
+    }
+
     /// [`Document::move_text_ranges`] for a [`crate::Story::move_text_reporting`] of `from`:
     /// also shifts the ranges past the paragraph returns the move's delete inserted. A move that
     /// changed nothing (its range is `from`) leaves the ranges as they are.

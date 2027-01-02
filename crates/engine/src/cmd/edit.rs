@@ -310,13 +310,8 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
             }
             let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
             return s.edit(|d, sel| {
-                let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
-                let del = r.start.min(st.len())..r.end.min(st.len());
-                st.delete(del.clone());
-                if t.cell.is_none() {
-                    d.adjust_text_ranges(t.story, del, 0);
-                }
+                d.delete_text(t.story, t.cell, r.clone())?;
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
                 let mut ids = std::collections::HashMap::new();
@@ -386,11 +381,11 @@ fn paste_slice(
     check_paste_depth(&s.doc()?.doc, t.story, t.cell, &slice, "edit.paste")?;
     s.edit(|d, sel| {
         adopt_text(d, &mut slice, source, tables)?;
-        let (end, r, at, slice_len, before) = {
+        let (end, cut, at, slice_len, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(st.len())..r.end.min(st.len());
-            st.delete(r.clone());
+            let cut = st.delete_reporting(r.clone());
             // The tables still anchored once the selection is gone: a deleted table's id may
             // be handed to a pasted one.
             let before = anchored_table_ids(st);
@@ -425,13 +420,13 @@ fn paste_slice(
             if pasted.strip_suffix('\n').is_some_and(|t| t.ends_with(TABLE_ANCHOR)) && st.table_at(end - 1).is_some() {
                 end -= 1;
             }
-            (end, r, at, slice.text.len(), before)
+            (end, cut, at, slice.text.len(), before)
         };
         if t.cell.is_none() {
-            if at == r.start {
-                d.adjust_text_ranges(t.story, r, slice_len);
+            if at == cut.range.start {
+                d.cut_text_ranges(t.story, &cut, slice_len);
             } else {
-                d.adjust_text_ranges(t.story, r, 0);
+                d.cut_text_ranges(t.story, &cut, 0);
                 d.adjust_text_ranges(t.story, at..at, slice_len);
             }
         }

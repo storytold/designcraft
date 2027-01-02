@@ -658,7 +658,7 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(c) = cell {
             check_cell(d, sid, c)?;
         }
-        let len = {
+        let (len, cut) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             let n = st.len();
             if a > b || b > n || !st.text.is_char_boundary(a) || !st.text.is_char_boundary(b) {
@@ -666,12 +666,12 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
                 let msg = format!("range {a}..{b} must be UTF-8 byte offsets on character boundaries, start <= end; {what} is {n} bytes");
                 return Err(bad(CMD, msg));
             }
-            st.replace(a..b, &text);
-            st.len()
+            let cut = st.replace_reporting(a..b, &text);
+            (st.len(), cut)
         };
         // Hyperlinks and the other text ranges belong to the outer story, so a cell edit leaves them (as `text.insert`).
         if cell.is_none() {
-            d.adjust_text_ranges(sid, a..b, text.len());
+            d.cut_text_ranges(sid, &cut, text.len());
         }
         // A selection in the edited text keeps its characters: past the range it shifts by the change in length, inside
         // the range it goes to the end of the new text.

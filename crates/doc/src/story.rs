@@ -134,6 +134,36 @@ impl Default for CharFormat {
     }
 }
 
+/// What a deletion ([`Story::delete_reporting`]) did to the text, in the terms
+/// [`crate::Document::cut_text_ranges`] needs to carry the document's text ranges along.
+#[must_use = "the document's text ranges follow the deletion: pass it to `Document::cut_text_ranges`"]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextCut {
+    /// The bytes deleted, in the text before the deletion.
+    pub range: std::ops::Range<usize>,
+    /// Byte offsets, ascending, in the text after the deletion and before these returns, where the
+    /// table fix-up inserted paragraph returns.
+    pub returns: Vec<usize>,
+}
+
+impl TextCut {
+    /// The edits, each a range and the length of what replaced it, that made the text what it is
+    /// once `ins_len` bytes went in where the deleted ones were. Each is in the text the ones
+    /// before it left.
+    pub fn changes(&self, ins_len: usize) -> impl Iterator<Item = (std::ops::Range<usize>, usize)> + '_ {
+        std::iter::once((self.range.clone(), ins_len)).chain(self.returned(ins_len))
+    }
+
+    /// The [`TextCut::changes`] the returns made: text put in at the cut goes before a return there.
+    pub fn returned(&self, ins_len: usize) -> impl Iterator<Item = (std::ops::Range<usize>, usize)> + '_ {
+        // Highest first, so each offset is still where the return went in.
+        self.returns.iter().rev().map(move |&r| {
+            let at = if r < self.range.start { r } else { r + ins_len };
+            (at..at, 1)
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharRun {
@@ -636,18 +666,21 @@ impl Story {
     }
 
     /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's format.
+    ///
+    /// For text the document's hyperlinks and placeholders may point into, use
+    /// [`crate::Document::delete_text`] or [`Story::delete_reporting`], which carry them along.
     pub fn delete(&mut self, range: std::ops::Range<usize>) {
-        self.delete_with_returns(range);
+        let _ = self.delete_reporting(range);
     }
 
-    /// [`Story::delete`], returning the byte offsets (in the text after the deletion, before the
-    /// returns, ascending) where the table fix-up inserted paragraph returns: a merged paragraph
-    /// holding two table anchors is split again before the later one.
-    pub(crate) fn delete_with_returns(&mut self, range: std::ops::Range<usize>) -> Vec<usize> {
+    /// [`Story::delete`], also telling what left the text and where the table fix-up inserted
+    /// paragraph returns: a merged paragraph holding two table anchors is split again before the
+    /// later one.
+    pub fn delete_reporting(&mut self, range: std::ops::Range<usize>) -> TextCut {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));
         let b = floor_char_boundary(&self.text, range.end.min(self.text.len())).max(a);
         if a == b {
-            return Vec::new();
+            return TextCut { range: a..b, returns: Vec::new() };
         }
         self.points_deleted(a, b);
         let pi = self.para_at(a);
@@ -680,14 +713,20 @@ impl Story {
         self.normalize();
         let returns = self.fix_tables_with(&claims);
         self.rev = self.rev.wrapping_add(1);
-        returns
+        TextCut { range: a..b, returns }
     }
 
     /// Replace a range with text (delete + insert using the format at the start of the range).
     pub fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let _ = self.replace_reporting(range, text);
+    }
+
+    /// [`Story::replace`], also telling what its deletion did, as [`Story::delete_reporting`].
+    pub fn replace_reporting(&mut self, range: std::ops::Range<usize>, text: &str) -> TextCut {
         let fmt = if range.start < range.end { self.format_after(range.start).clone() } else { self.insert_format_at(range.start).clone() };
-        self.delete(range.clone());
+        let cut = self.delete_reporting(range.clone());
         self.insert_with(range.start, text, fmt);
+        cut
     }
 
     /// Format of the character *starting* at `pos`.

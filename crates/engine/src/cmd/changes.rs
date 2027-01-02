@@ -1,14 +1,14 @@
 //! Type › Track Changes: record edits as inserted / deleted text; accept or reject them.
 
-use designcraft_doc::{ChangeMark, Document, Selection, Story, StoryId};
+use designcraft_doc::{ChangeMark, Document, Selection, Story, StoryId, TextCut};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, cmd, has_doc};
 use crate::{Result, Session};
 
-/// Returns the new start of text after `r` and the list of physically removed byte ranges (in original offsets, last first)
-/// so callers can reconcile document-level text ranges.
-pub(crate) fn mark_deleted_reporting(st: &mut Story, r: std::ops::Range<usize>) -> (usize, Vec<std::ops::Range<usize>>) {
+/// Returns the new start of text after `r` and the deletions made (in original offsets, last first)
+/// so callers can reconcile document-level text ranges ([`Document::cut_text_ranges`]).
+pub(crate) fn mark_deleted_reporting(st: &mut Story, r: std::ops::Range<usize>) -> (usize, Vec<TextCut>) {
     if r.is_empty() {
         return (r.start, Vec::new());
     }
@@ -20,10 +20,13 @@ pub(crate) fn mark_deleted_reporting(st: &mut Story, r: std::ops::Range<usize>) 
         .collect();
     let mut end = r.end;
     ins.sort_by_key(|x| std::cmp::Reverse(x.start));
-    let removed = ins.clone();
+    let mut removed = Vec::with_capacity(ins.len());
     for x in ins {
-        st.delete(x.clone());
-        end -= x.len();
+        let cut = st.delete_reporting(x);
+        end -= cut.range.len();
+        // A return put back between two tables of the range is in it.
+        end += cut.returns.iter().filter(|&&at| at < end).count();
+        removed.push(cut);
     }
     if end > r.start {
         st.format_chars(r.start..end, |f| f.over.change = Some(ChangeMark::Deleted));
@@ -56,10 +59,9 @@ fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) ->
         (ranges(st, remove), ranges(st, keep).len())
     };
     let n = removed.len() + keep_count;
+    let mut cuts = Vec::with_capacity(removed.len());
     if let Some(st) = d.story_mut(sid) {
-        for r in &removed {
-            st.delete(r.clone());
-        }
+        cuts.extend(removed.into_iter().map(|r| st.delete_reporting(r)));
         let len = st.len();
         st.format_chars(0..len, |f| {
             if f.over.change.is_some() {
@@ -67,9 +69,9 @@ fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) ->
             }
         });
     }
-    for r in removed {
-        super::notes::follow_delete(sel, sid, r.clone());
-        d.adjust_text_ranges(sid, r, 0);
+    for cut in cuts {
+        super::notes::follow_delete(sel, sid, cut.range.clone());
+        d.cut_text_ranges(sid, &cut, 0);
     }
     n
 }
@@ -89,16 +91,11 @@ fn one(s: &mut Session, p: &Value, accept: bool) -> Result<Value> {
         };
         // Accepting a deletion or rejecting an insertion removes the text; otherwise it stays, unmarked.
         let delete = (mark == ChangeMark::Deleted) == accept;
-        if let Some(st) = d.story_mut(sid) {
-            if delete {
-                st.delete(r.clone());
-            } else {
-                st.format_chars(r.clone(), |f| f.over.change = None);
-            }
-        }
         if delete {
             super::notes::follow_delete(sel, sid, r.clone());
-            d.adjust_text_ranges(sid, r.clone(), 0);
+            d.delete_text(sid, None, r.clone())?;
+        } else if let Some(st) = d.story_mut(sid) {
+            st.format_chars(r.clone(), |f| f.over.change = None);
         }
         if let Some(t) = &mut sel.text
             && t.story == sid
@@ -185,6 +182,21 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    /// Text typed and deleted again between two tables leaves a return, which is in the deleted range.
+    #[test]
+    fn a_return_put_back_between_deleted_tables_is_in_the_deleted_range() {
+        use designcraft_doc::{ChangeMark, Story, StoryId, TABLE_ANCHOR, Table};
+        let mut st = Story::with_text(StoryId(1), "\ntyped\n\ntail", Default::default());
+        for (id, at) in [(2, "\ntyped\n".len()), (1, 0)] {
+            st.insert_table(at, Table::new(id, 1, 1, 0, 0, 100.0));
+        }
+        let typed = TABLE_ANCHOR.len_utf8()..st.text.rfind(TABLE_ANCHOR).unwrap();
+        st.format_chars(typed.clone(), |f| f.over.change = Some(ChangeMark::Inserted));
+        let after = super::mark_deleted(&mut st, 0..typed.end + TABLE_ANCHOR.len_utf8());
+        assert_eq!(st.text, format!("{TABLE_ANCHOR}\n{TABLE_ANCHOR}\ntail"));
+        assert_eq!(st.text.get(after..), Some("\ntail"));
+    }
 
     #[test]
     fn tracked_edits_accept_and_reject() {

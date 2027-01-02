@@ -42,8 +42,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     .ok_or_else(|| bad("endnote.delete", format!("endnote {id} has no reference in the text")))?;
                 let len = designcraft_doc::ENDNOTE_REF.len_utf8();
                 super::notes::follow_delete(sel, sid, at..at + len);
-                st.delete(at..at + len);
-                d.adjust_text_ranges(sid, at..at + len, 0);
+                d.delete_text(sid, None, at..at + len)?;
                 ok()
             })
         }),

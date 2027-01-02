@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::{AnchorKind, PointKind, PointVisitor};
 use crate::ids::StoryId;
-use crate::story::{CharFormat, Story, floor_char_boundary};
+use crate::story::{CharFormat, Story, TextCut, floor_char_boundary};
 
 /// Where [`Story::move_text_reporting`] put the moved text, in the terms
 /// [`crate::Document::moved_text_ranges`] needs to carry the document's text ranges along.
@@ -302,7 +302,7 @@ impl Story {
         // Objects in the moved tables' cells: the paste below drops their links to captions outside
         // the moved text. Their item ids stay (the delete freed them).
         let cell_links = crate::anchored::captions_in_tables(&piece);
-        let returns = self.delete_with_returns(a..b);
+        let TextCut { returns, .. } = self.delete_reporting(a..b);
         // The character at `to` moves back by the deleted length and on past each return the
         // table fix-up inserted at or before it.
         let to = if to > b { to - (b - a) } else { to };
