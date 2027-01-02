@@ -32,7 +32,7 @@ The proxy is drawn while the original loads, and in place of the original when t
 | OK | A file at the link's path holds the recorded bytes. |
 | Checking | Just after the document opens: the file is being looked for in the background, and hashed when it has the recorded size and another time. |
 | Modified | A file exists, but its bytes differ from the recorded ones. |
-| Missing | No file at either path, or a path that is not followed (a path on another computer, a device). |
+| Missing | No file at either path, or a path that is not followed (a path on another computer, a device). Also an image with no data in the document that follows no file (an import that found no image data for it), even without a link. |
 | Embedded | The bytes are in the document and no file is followed. |
 
 An auto-embedded graphic (`autoEmbedded: true` in `links.list`, storage `embedded`) shows its file's status: OK, Modified after the file changes, Missing after it is removed. A missing one still draws from the bytes in the document, so exports don't warn about it, Preflight doesn't report it and `links.summary` leaves it out. Update reads the file again: at most 48 KiB it stays auto-embedded, larger it becomes linked. Embed makes it plainly embedded, no longer following the file.
