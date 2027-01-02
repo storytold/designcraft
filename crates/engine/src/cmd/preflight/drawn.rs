@@ -3,11 +3,12 @@
 //! neither hidden nor nonprinting itself or through a group, in the active state of a multi-state
 //! object, on a page that shows its parent page, or in a frame that shows the text it is anchored in.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
 use designcraft_doc::{AnchoredObject, Content, Document, Item, SpreadRef};
+use designcraft_fonts::FontDb;
 use designcraft_geom::Affine;
 use designcraft_pdf::{drawn_children, item_exported, layer_exported, shown_parent_items};
 
@@ -58,6 +59,10 @@ pub(super) fn walk(d: &Document, cache: &Cache, f: &mut dyn FnMut(&Item, &Place)
 pub(super) fn walk_where(d: &Document, cache: &Cache, there: &dyn Fn(&Item, &Place) -> bool, f: &mut dyn FnMut(&Item, &Place)) {
     // This also stops an anchored object that would contain its own frame.
     let mut seen = HashSet::new();
+    // Each story is asked of the cache once, not per frame: a lookup reads every frame of the
+    // story, which over a book's frames grows with the square of its length. Once more when the
+    // installed fonts are cataloged meanwhile: the cache then composes it again with them.
+    let mut composed_stories = HashMap::new();
     for (si, sp) in d.spreads.iter().enumerate() {
         let first = d.first_page_of_spread(si);
         let mut stack: Vec<(Node, Place)> = Vec::new();
@@ -95,7 +100,9 @@ pub(super) fn walk_where(d: &Document, cache: &Cache, there: &dyn Fn(&Item, &Pla
             let inside = Place { parent: place.parent * it.xf, ..place };
             let children: Vec<_> = drawn_children(it).map(|c| (Node::Item(c.clone()), inside)).collect();
             if let Content::Text(tf) = &it.content {
-                let cs = cache.get(d, tf.story, place.composed);
+                // Asked before the lookup, as the cache's signature does.
+                let key = (tf.story, place.composed, FontDb::global().system_fonts_cataloged());
+                let cs = composed_stories.entry(key).or_insert_with(|| cache.get(d, tf.story, place.composed));
                 let anchored = Place { spread: None, sheet: None, parent: inside.parent * d.text_local(it), ..place };
                 // The frame's anchored objects, and those in its footnotes and table cells.
                 let mut pending: Vec<_> = cs.frame(it.id).into_iter().collect();
@@ -113,4 +120,102 @@ pub(super) fn walk_where(d: &Document, cache: &Cache, there: &dyn Fn(&Item, &Pla
 /// Whether the export draws the fill and stroke of `it` itself: a group draws its objects only.
 pub(super) fn paints_itself(it: &Item) -> bool {
     it.children().is_empty() || it.has_nested_items()
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use designcraft_doc::build::NewDocument;
+    use designcraft_doc::{AnchorPosition, ItemId, ParaFormat};
+    use designcraft_fonts::testing::{font_with_names, with_table_u16};
+    use designcraft_fonts::{FALLBACK_FAMILY, FontDb};
+    use designcraft_geom::Rect;
+
+    use super::*;
+
+    const CHILD: &str = "DESIGNCRAFT_TEST_WALK_FONT_CATALOG";
+
+    #[test]
+    fn fonts_cataloged_during_a_walk_are_used_for_the_next_frame() {
+        // The installed fonts are cataloged once per process, so the walk gets one of its own.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "cmd::preflight::drawn::tests::fonts_cataloged_during_a_walk_child", "--ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "child failed: {stdout}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(stdout.contains("test result: ok. 1 passed; 0 failed;"), "the subprocess helper must run exactly once: {stdout}");
+    }
+
+    fn drawn_in(cache: &Cache, d: &Document, story: designcraft_doc::StoryId, frame: ItemId, object: ItemId) -> bool {
+        cache.get(d, story, None).frame(frame).is_some_and(|f| f.objects.iter().any(|o| o.object.item.id == object))
+    }
+
+    #[test]
+    #[ignore = "subprocess helper, executed by fonts_cataloged_during_a_walk_are_used_for_the_next_frame"]
+    fn fonts_cataloged_during_a_walk_child() {
+        assert!(std::env::var_os(CHILD).is_some(), "run through the parent test");
+        let db = FontDb::global();
+        // An uninstalled style of the fallback family, with glyphs about half as wide.
+        let upem = db.face(FALLBACK_FAMILY, "Regular").units_per_em() as u16;
+        let names = [(1, FALLBACK_FAMILY), (2, "Catalog Only"), (16, FALLBACK_FAMILY), (17, "Catalog Only")];
+        let font = font_with_names(&names, &['X', ' ']).unwrap();
+        let font = with_table_u16(font, b"head", 18, 2 * upem).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Later.ttf"), font).unwrap();
+
+        let (started_tx, started) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let dirs = vec![dir.path().to_path_buf()];
+        let scan = std::thread::spawn(move || {
+            FontDb::global().during_initial_catalog(dirs, || {
+                started_tx.send(()).unwrap();
+                // A timeout, so that a walk waiting for the scan fails instead of hanging.
+                let _ = released.recv_timeout(Duration::from_secs(60));
+            })
+        });
+        started.recv_timeout(Duration::from_secs(60)).unwrap();
+
+        // Two threaded frames, and an object anchored after more text than the fallback fits in them.
+        let mut d = Document::new(&NewDocument::default());
+        let layer = d.default_layer();
+        let text = "X ".repeat(400);
+        let (a, story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 236.0, 136.0), layer, &text, ParaFormat::default()).unwrap();
+        let (b, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 200.0, 236.0, 300.0), layer, "", ParaFormat::default()).unwrap();
+        d.thread(a, b).unwrap();
+        let (object, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 10.0, 10.0), layer, "", ParaFormat::default()).unwrap();
+        let item = d.item(object).unwrap().clone();
+        d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != object);
+        let st = d.story_mut(story).unwrap();
+        st.format_chars(0..st.len(), |f| {
+            f.over.font_family = Some(FALLBACK_FAMILY.into());
+            f.over.font_style = Some("Catalog Only".into());
+        });
+        let end = st.len();
+        st.insert_object(end, AnchoredObject::new(item, AnchorPosition::default()));
+
+        assert!(!db.system_fonts_cataloged());
+        let held = Cache::new();
+        assert!(!drawn_in(&held, &d, story, a, object) && !drawn_in(&held, &d, story, b, object), "overset in the fallback");
+
+        let mut scan = Some(scan);
+        let mut visited = Vec::new();
+        // The catalog arrives after the first frame's text was looked up, before the second's.
+        walk(&d, &Cache::new(), &mut |it, _| {
+            visited.push(it.id);
+            if it.id == b {
+                assert!(!db.system_fonts_cataloged());
+                release.send(()).unwrap();
+                assert!(scan.take().unwrap().join().unwrap().is_some(), "this process must start with an uncataloged database");
+                assert!(db.system_fonts_cataloged());
+            }
+        });
+        let after = Cache::new();
+        assert!(!drawn_in(&after, &d, story, a, object) && drawn_in(&after, &d, story, b, object), "in the second frame with the font");
+        assert!(visited.starts_with(&[a, b]), "{visited:?}");
+        assert!(visited.contains(&object), "the walk kept the fallback's composition: {visited:?}");
+    }
 }

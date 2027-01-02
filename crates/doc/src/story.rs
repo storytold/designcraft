@@ -455,11 +455,9 @@ impl Story {
     pub fn para_ranges(&self) -> Vec<std::ops::Range<usize>> {
         let mut v = Vec::with_capacity(self.paras.len());
         let mut start = 0;
-        for (i, c) in self.text.char_indices() {
-            if c == '\n' {
-                v.push(start..i);
-                start = i + 1;
-            }
+        for (i, _) in self.text.match_indices('\n') {
+            v.push(start..i);
+            start = i + 1;
         }
         v.push(start..self.text.len());
         v

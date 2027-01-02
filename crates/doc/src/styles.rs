@@ -1006,6 +1006,17 @@ impl Styles {
         (pp, cp)
     }
 
+    /// The paragraph attributes of [`Styles::resolve_para`], for callers that go through every
+    /// paragraph of a story and read no character attributes.
+    pub fn resolve_para_props(&self, p: &ParaFormat) -> ParaProps {
+        let mut pp = ParaProps::default();
+        for s in self.para_chain(&p.style) {
+            pp.apply(&s.para);
+        }
+        pp.apply(&p.para);
+        pp
+    }
+
     /// Paragraph-style-only resolution (no local overrides).
     pub fn resolve_para_style(&self, name: &str) -> (ParaProps, CharProps) {
         self.resolve_para(&ParaFormat { style: name.into(), ..Default::default() })
