@@ -374,12 +374,13 @@ pub(super) fn swatch_value(ui: &mut Ui, salt: &str, label: &str, menu: &Swatches
     let current = current.clone();
     let at = menu.options.iter().position(|(value, _)| *value == current);
     let entries: Vec<Entry<usize>> = menu.options.iter().enumerate().map(|(i, (_, caption))| Entry::new(i, caption.clone())).collect();
+    let index = menu.doc.map(|doc| designcraft_color::swatch::SwatchIndex::new(&doc.swatches));
     let chips: Vec<Option<(Option<egui::Color32>, Option<(egui::Color32, egui::Color32)>)>> = menu
         .options
         .iter()
         .map(|(value, _)| {
             let name = value.as_str().filter(|name| *name != designcraft_doc::TEXT_COLOR)?;
-            menu.doc.map(|doc| crate::widgets::swatch_colors(doc, name, 1.0))
+            index.as_ref().map(|index| crate::widgets::swatch_colors_in(index, name, 1.0))
         })
         .collect();
     let mut picker = Select::new(label.to_owned(), Bind::given(at.map_or(Mixed::Mixed, Mixed::Same)), &entries)

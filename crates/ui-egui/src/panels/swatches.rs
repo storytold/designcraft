@@ -830,6 +830,7 @@ mod framework {
         for w in &doc.swatches {
             by_name.entry(w.name.as_str()).or_insert(w);
         }
+        let index = designcraft_color::swatch::SwatchIndex::new(&doc.swatches);
         let swatch = |sw: &designcraft_color::swatch::Swatch, group: Option<&str>| {
             let note = match &sw.value {
                 SwatchValue::Gradient { .. } => tr(lang, "Gradient").to_owned(),
@@ -838,7 +839,7 @@ mod framework {
             };
             RowData {
                 key: RowKey::Swatch { group: group.map(str::to_owned), name: sw.name.clone() },
-                kind: RowKind::Swatch { chip: crate::widgets::swatch_colors(doc, &sw.name, 1.0), marks: row_marks(sw), note },
+                kind: RowKind::Swatch { chip: crate::widgets::swatch_colors_in(&index, &sw.name, 1.0), marks: row_marks(sw), note },
             }
         };
         let mut out: Vec<RowData> =
