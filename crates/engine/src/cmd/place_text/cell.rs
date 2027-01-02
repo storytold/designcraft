@@ -53,8 +53,7 @@ fn tabbed(t: &Table) -> (String, bool) {
 }
 
 /// The imported story made fit for a table cell or a footnote: every table written as tabbed
-/// text; footnotes, endnotes, notes, cross-references and anchored objects left out, as a paste
-/// into a cell leaves them out. Returns the warnings that say so.
+/// text; footnotes, endnotes, notes, cross-references and anchored objects left out. Returns the warnings that say so.
 pub(super) fn for_cell(story: &Story) -> (Story, Vec<String>) {
     let mut out = story.clone();
     let mut dropped = story.text.contains(NOTE_MARKS);

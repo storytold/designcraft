@@ -650,13 +650,13 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
         None => a,
     };
     let cell = match p.get("cell").filter(|v| !v.is_null()) {
-        Some(v) => Some(cell_param(v)?),
+        Some(v) => Some(cell_param("story.replaceRange", v)?),
         None => None,
     };
     let text = super::text_param(p, "text");
     s.edit(|d, sel| {
         if let Some(c) = cell {
-            check_cell(d, sid, c)?;
+            check_cell("story.replaceRange", d, sid, c)?;
         }
         let len = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
@@ -702,34 +702,32 @@ fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// The `cell` parameter of `story.replaceRange`: `{table, row, col}`.
-fn cell_param(v: &Value) -> Result<CellAddr> {
-    const CMD: &str = "story.replaceRange";
-    let field = |key: &str| v.get(key).and_then(Value::as_u64).ok_or_else(|| bad(CMD, format!("cell.{key} must be a whole number")));
-    let index = |key: &str| field(key).and_then(|n| usize::try_from(n).map_err(|_| bad(CMD, format!("cell.{key} is out of range"))));
+/// The `cell` parameter of command `cmd`: `{table, row, col}`.
+pub(super) fn cell_param(cmd: &str, v: &Value) -> Result<CellAddr> {
+    let field = |key: &str| v.get(key).and_then(Value::as_u64).ok_or_else(|| bad(cmd, format!("cell.{key} must be a whole number")));
+    let index = |key: &str| field(key).and_then(|n| usize::try_from(n).map_err(|_| bad(cmd, format!("cell.{key} is out of range"))));
     let table = field("table")?;
     if table == designcraft_doc::FOOTNOTE_TABLE {
-        return Err(bad(CMD, "cell.table must be a table id"));
+        return Err(bad(cmd, "cell.table must be a table id"));
     }
     Ok(CellAddr { table, row: index("row")?, col: index("col")? })
 }
 
 /// Refuses a cell that is not an owning cell of a table in story `sid`'s tree (a covered cell's text is never shown or
 /// composed) and a graphic cell, which holds no text.
-fn check_cell(d: &designcraft_doc::Document, sid: StoryId, c: CellAddr) -> Result<()> {
-    const CMD: &str = "story.replaceRange";
+pub(super) fn check_cell(cmd: &str, d: &designcraft_doc::Document, sid: StoryId, c: CellAddr) -> Result<()> {
     let st = d.story(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-    let t = st.find_table(c.table).ok_or_else(|| bad(CMD, format!("no table {} in story {}", c.table, sid.0)))?;
+    let t = st.find_table(c.table).ok_or_else(|| bad(cmd, format!("no table {} in story {}", c.table, sid.0)))?;
     let (rows, cols) = (t.nrows(), t.ncols());
     if c.row >= rows || c.col >= cols {
-        return Err(bad(CMD, format!("cell {},{} is outside the {rows}×{cols} table", c.row, c.col)));
+        return Err(bad(cmd, format!("cell {},{} is outside the {rows}×{cols} table", c.row, c.col)));
     }
     let (r, k) = t.owner(c.row, c.col);
     if (r, k) != (c.row, c.col) {
-        return Err(bad(CMD, format!("cell {},{} is covered by the merged cell at {r},{k}", c.row, c.col)));
+        return Err(bad(cmd, format!("cell {},{} is covered by the merged cell at {r},{k}", c.row, c.col)));
     }
     if super::table::is_graphic_cell(d, sid, Some(c)) {
-        return Err(bad(CMD, super::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
+        return Err(bad(cmd, super::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
     }
     Ok(())
 }

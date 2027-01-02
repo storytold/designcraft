@@ -141,18 +141,32 @@ pub struct Cache {
     /// last scan kept (at least [`MAX_WRAP_PATHS`]), so a selection of many live items doesn't
     /// rescan on every new key.
     wrap_prune_at: AtomicUsize,
-    /// The text variables each story shows ([`crate::vars::var_uses`]), with the story allocation
-    /// (held weakly, so its address names no other story while the entry lives) and revision they
-    /// were read from. Reading them walks the text of every table cell and note, which a cache hit
-    /// must not pay for.
-    var_uses: Mutex<HashMap<StoryId, VarUses>>,
+    /// What each story shows from elsewhere ([`Shows`]), with the story allocation (held weakly, so
+    /// its address names no other story while the entry lives) and revision it was read from.
+    /// Reading it walks the text of every table cell and note, which a cache hit must not pay for.
+    shows: Mutex<HashMap<StoryId, ShowsEntry>>,
     /// Applied to the compositions [`Cache::get_on`] gives out, not to the ones kept here
     /// ([`Cache::restyled`]).
     restyle: Option<crate::restyle::Restyle>,
 }
 
-/// A [`Cache::var_uses`] entry: the story it was read from, that story's revision, and the uses.
-type VarUses = (Weak<Story>, u64, Arc<[usize]>);
+/// What a story shows that comes from elsewhere in the document, its table cells and notes included.
+#[derive(Clone)]
+struct Shows {
+    /// The text variables it uses ([`crate::vars::var_uses`]).
+    vars: Arc<[usize]>,
+    /// Whether it holds cross-references ([`crate::xref::has_xrefs`]).
+    xrefs: bool,
+}
+
+impl Shows {
+    fn of(story: &Story) -> Shows {
+        Shows { vars: crate::vars::var_uses(story).into(), xrefs: crate::xref::has_xrefs(story) }
+    }
+}
+
+/// A [`Cache::shows`] entry: the story it was read from, that story's revision, and the answer.
+type ShowsEntry = (Weak<Story>, u64, Shows);
 
 /// A text wrap outline to edit, with what it was made from: the item's allocation (held, so it
 /// can't be edited in place or its address reused), its parent's transform and the document's
@@ -410,7 +424,7 @@ impl Cache {
         let Some(story) = doc.stories.get(&sid) else { return Arc::new(ComposedStory { story: sid, ..Default::default() }) };
         let neighbours = if cross { crate::wrap::neighbours(doc, sid) } else { Vec::new() };
         let Signature { mut sig, keep_items, keep_stories, starts } =
-            composition_signature(doc, sid, story, on, &neighbours, &|sid, st| self.var_uses(sid, st), || self.number_starts(doc));
+            composition_signature(doc, sid, story, on, &neighbours, &|sid, st| self.shows(sid, st), || self.number_starts(doc));
         // Anchored frames compose where their host story places them, so the host is composed
         // first and the placements are part of the signature.
         let placed = if depth < crate::placed::MAX_DEPTH {
@@ -453,10 +467,9 @@ impl Cache {
         }
         let (page_name, page) = shown_page(doc, on);
         let section_marker = page.map(|p| crate::section_marker(doc, p));
-        let uses = self.var_uses(sid, story);
-        let with_vars = !uses.is_empty();
-        let running = crate::vars::uses_running(doc, &uses);
-        let with_xrefs = crate::xref::has_xrefs(story);
+        let shows = self.shows(sid, story);
+        let with_vars = !shows.vars.is_empty();
+        let running = crate::vars::uses_running(doc, &shows.vars);
         // Parent-page items are composed per page: markers show its name, variables need its index.
         let page = page.filter(|_| with_vars);
         let running = running.then(|| self.running_index(doc));
@@ -471,7 +484,7 @@ impl Cache {
                 running,
                 label: None,
                 label_style: None,
-                xrefs: with_xrefs.then(|| self.xref_index(doc)),
+                xrefs: shows.xrefs.then(|| self.xref_index(doc)),
                 placed,
                 starts,
                 cell: false,
@@ -515,8 +528,8 @@ impl Cache {
         let story = doc.stories.get(&sid)?;
         let neighbours = crate::wrap::neighbours(doc, sid);
         let numbering = Cache::new();
-        let uses = |_: StoryId, st: &Arc<Story>| -> Arc<[usize]> { crate::vars::var_uses(st).into() };
-        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, &uses, || numbering.number_starts(doc)).sig)
+        let shows = |_: StoryId, st: &Arc<Story>| Shows::of(st);
+        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, &shows, || numbering.number_starts(doc)).sig)
     }
 
     /// The cached composition of `sid` made from exactly this version of `doc` (the current
@@ -582,7 +595,7 @@ impl Cache {
     /// stories' anchored objects (no cycles), and outside the cache when it needs the document-wide
     /// indexes (they compose every story).
     fn neighbour(&self, doc: &Document, sid: StoryId, depth: usize, resolved: &mut Resolved) -> Arc<ComposedStory> {
-        let indexed = doc.stories.get(&sid).is_some_and(|st| crate::xref::has_xrefs(st) || crate::vars::uses_running(doc, &self.var_uses(sid, st)));
+        let indexed = doc.stories.get(&sid).map(|st| self.shows(sid, st)).is_some_and(|s| s.xrefs || crate::vars::uses_running(doc, &s.vars));
         if indexed {
             Arc::new(crate::wrap::compose_among(doc, sid, &ComposeOptions::default(), &[]))
         } else {
@@ -590,28 +603,28 @@ impl Cache {
         }
     }
 
-    /// The text variables story `sid` (`story`) shows, read again only when the story changed.
-    fn var_uses(&self, sid: StoryId, story: &Arc<Story>) -> Arc<[usize]> {
+    /// What story `sid` (`story`) shows from elsewhere, read again only when the story changed.
+    fn shows(&self, sid: StoryId, story: &Arc<Story>) -> Shows {
         let read = |cache: &Cache| {
-            let g = cache.var_uses.lock().unwrap_or_else(PoisonError::into_inner);
-            g.get(&sid).filter(|(of, rev, _)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(story)) && *rev == story.rev).map(|(.., uses)| uses.clone())
+            let g = cache.shows.lock().unwrap_or_else(PoisonError::into_inner);
+            g.get(&sid).filter(|(of, rev, _)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(story)) && *rev == story.rev).map(|(.., shows)| shows.clone())
         };
-        if let Some(uses) = read(self).or_else(|| self.base.as_deref().and_then(read)) {
-            return uses;
+        if let Some(shows) = read(self).or_else(|| self.base.as_deref().and_then(read)) {
+            return shows;
         }
-        let uses: Arc<[usize]> = crate::vars::var_uses(story).into();
-        let mut g = self.var_uses.lock().unwrap_or_else(PoisonError::into_inner);
+        let shows = Shows::of(story);
+        let mut g = self.shows.lock().unwrap_or_else(PoisonError::into_inner);
         // One entry per story id; ids of stories no longer in any document go with the rest here.
         if g.len() > 4096 {
             g.clear();
         }
-        g.insert(sid, (Arc::downgrade(story), story.rev, uses.clone()));
-        uses
+        g.insert(sid, (Arc::downgrade(story), story.rev, shows.clone()));
+        shows
     }
 
     pub fn clear(&self) {
         self.map.lock().unwrap_or_else(PoisonError::into_inner).0.clear();
-        self.var_uses.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.shows.lock().unwrap_or_else(PoisonError::into_inner).clear();
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.xrefs.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.starts.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -782,15 +795,15 @@ fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
 
 /// Every input of a story's composition that does not depend on other compositions: the cache's key
 /// and the engine's comparison ([`Cache::inputs_of`]) share it, so neither needs a composition.
-/// `var_uses` gives the text variables a story shows ([`crate::vars::var_uses`]), and
-/// `number_starts` the document's numbering when the story or a neighbour continues it.
+/// `shows` gives what a story shows from elsewhere ([`Shows`]), and `number_starts` the document's
+/// numbering when the story or a neighbour continues it.
 fn composition_signature(
     doc: &Document,
     sid: StoryId,
     story: &Arc<Story>,
     on: ShownOn,
     neighbours: &[StoryId],
-    var_uses: &dyn Fn(StoryId, &Arc<Story>) -> Arc<[usize]>,
+    shows: &dyn Fn(StoryId, &Arc<Story>) -> Shows,
     number_starts: impl FnOnce() -> Arc<NumberStarts>,
 ) -> Signature {
     let (mut sig, mut keep_items) = signature(doc, story);
@@ -814,7 +827,7 @@ fn composition_signature(
             if let Some(starts) = &starts {
                 sig.push(hash_of(&numbering_signature(starts, ns)));
             }
-            if !var_uses(*n, ns).is_empty() {
+            if !shows(*n, ns).vars.is_empty() {
                 sig.extend([doc.page_count(), vars_signature(doc)]);
             }
             keep_items.extend(k.into_iter().filter(|it| kept.insert(Arc::as_ptr(it))));
@@ -838,7 +851,7 @@ fn composition_signature(
         doc.sections.iter().for_each(|s| (s.start, &s.marker).hash(&mut h));
         sig.push(h.finish() as usize);
     }
-    let uses = var_uses(sid, story);
+    let Shows { vars: uses, xrefs: with_xrefs } = shows(sid, story);
     let with_vars = !uses.is_empty();
     let running = crate::vars::uses_running(doc, &uses);
     if with_vars {
@@ -849,7 +862,6 @@ fn composition_signature(
             sig.push(doc_signature(doc) as usize);
         }
     }
-    let with_xrefs = crate::xref::has_xrefs(story);
     if with_xrefs {
         // Cross-references show other stories' text and pages (`doc_signature` follows the
         // lists' settings, which their paragraph numbers depend on).

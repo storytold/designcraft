@@ -2,7 +2,8 @@
 //! bookmark outline.
 
 use craft_pdf::write::backend as krilla;
-use designcraft_doc::{Bookmark, Document, HyperlinkDest, HyperlinkSource, ItemLoc, SpreadRef};
+use designcraft_compose::{ComposedStory, FrameText};
+use designcraft_doc::{Bookmark, CellAddr, Document, HyperlinkDest, HyperlinkSource, ItemLoc, SpreadRef, Story, StoryId};
 use designcraft_geom::{Affine, Rect};
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
@@ -89,73 +90,126 @@ fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &Hyperl
             let (Some(loc), Some(it)) = (doc.find(*id), doc.item(*id)) else { return vec![] };
             page_slots(doc, si).filter_map(|pi| placed_on(doc, &loc, si, pi)).map(|xf| xf.transform_rect_bbox(it.bounds())).collect()
         }
-        HyperlinkSource::Text { story, start, end } => {
-            let first = doc.first_page_of_spread(si);
-            let own = cache.get(doc, *story, None);
-            let on_parent = own.frames.iter().any(|ft| doc.find(ft.frame).is_some_and(|l| matches!(l.spread, SpreadRef::Parent(_))));
-            let mut out = Vec::new();
-            for pi in page_slots(doc, si) {
-                // Text on a parent page is composed for each page that shows it (its page numbers).
-                let cs = match pi {
-                    None => own.clone(),
-                    Some(pi) if on_parent => cache.get(doc, *story, Some(first + pi)),
-                    Some(_) => continue,
-                };
-                for ft in &cs.frames {
-                    let Some(it) = doc.item(ft.frame).or_else(|| doc.anchored_item(ft.frame)) else { continue };
-                    let m: Affine = match doc.find(ft.frame) {
-                        Some(loc) => {
-                            let Some(xf) = placed_on(doc, &loc, si, pi) else { continue };
-                            xf * doc.text_xf(it)
-                        }
-                        None => {
-                            if pi.is_some() {
-                                continue;
-                            }
-                            let Some(placement) =
-                                designcraft_compose::frame_placement_with(doc, *story, ft.frame, &mut |host| cache.get(doc, host, None))
-                            else {
-                                continue;
-                            };
-                            if placement.spread != SpreadRef::Doc(si) {
-                                continue;
-                            }
-                            placement.xf * doc.text_xf(it)
-                        }
-                    };
-                    for l in &ft.lines {
-                        if l.range.end <= *start || l.range.start >= *end {
-                            continue;
-                        }
-                        // Every glyph the source's characters produced, not only the ones that own
-                        // their bytes: the glyphs of generated text — a cross-reference's — all point
-                        // at the one marker character, and only the first of them owns it, so asking
-                        // for owned bytes measured the first letter and nothing else (#1446).
-                        //
-                        // The bullet or number a paragraph's list adds is not the paragraph's text,
-                        // but the composer gives it the first character's offset and no length, so a
-                        // link starting at that character took the label in and the rectangle
-                        // covered text outside the link. So `list_label` glyphs are left out, and so are the zero-length glyphs that are not
-                        // generated text (kenten marks, ruby, kashidas, tab leaders, a cluster's later glyphs): they
-                        // sit over or inside text that is counted already (noted in review).
-                        for (x0, x1) in visual_link_spans(l.glyphs.iter().filter_map(|g| {
-                            // Decorative marks do not partition a text row. Generated cross-reference
-                            // glyphs do count even when only their first glyph owns the source byte.
-                            if g.list_label || (g.len == 0 && g.generated_text.is_none()) {
-                                return None;
-                            }
-                            let stacked = cs.styles.get(g.style as usize).is_some_and(|style| style.warichu);
-                            Some((link_row(stacked, g.y), g.x, g.x + g.adv, g.byte >= *start && g.byte < *end))
-                        })) {
-                            let r = Rect::new(x0, l.baseline - l.ascent, x1, l.baseline + l.descent);
-                            out.push(m.transform_rect_bbox(r));
-                        }
-                    }
+        HyperlinkSource::Text { story, start, end } => text_rects(doc, cache, *story, None, *start..*end, si),
+    }
+}
+
+/// Spread-space rectangles that bytes `range` of story `story`, or of the text of its table cell
+/// `cell`, cover on spread `si`.
+fn text_rects(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    story: StoryId,
+    cell: Option<CellAddr>,
+    range: std::ops::Range<usize>,
+    si: usize,
+) -> Vec<Rect> {
+    let first = doc.first_page_of_spread(si);
+    let own = cache.get(doc, story, None);
+    let on_parent = own.frames.iter().any(|ft| doc.find(ft.frame).is_some_and(|l| matches!(l.spread, SpreadRef::Parent(_))));
+    let mut out = Vec::new();
+    for pi in page_slots(doc, si) {
+        // Text on a parent page is composed for each page that shows it (its page numbers).
+        let cs = match pi {
+            None => own.clone(),
+            Some(pi) if on_parent => cache.get(doc, story, Some(first + pi)),
+            Some(_) => continue,
+        };
+        for ft in &cs.frames {
+            let Some(it) = doc.item(ft.frame).or_else(|| doc.anchored_item(ft.frame)) else { continue };
+            let m: Affine = match doc.find(ft.frame) {
+                Some(loc) => {
+                    let Some(xf) = placed_on(doc, &loc, si, pi) else { continue };
+                    xf * doc.text_xf(it)
                 }
+                None => {
+                    if pi.is_some() {
+                        continue;
+                    }
+                    let Some(placement) = designcraft_compose::frame_placement_with(doc, story, ft.frame, &mut |host| cache.get(doc, host, None))
+                    else {
+                        continue;
+                    };
+                    if placement.spread != SpreadRef::Doc(si) {
+                        continue;
+                    }
+                    placement.xf * doc.text_xf(it)
+                }
+            };
+            match cell {
+                None => out.extend(line_rects(&cs, ft, &range).into_iter().map(|r| m.transform_rect_bbox(r))),
+                Some(c) => out.extend(cell_rects(ft, c, &range).into_iter().map(|r| m.transform_rect_bbox(r))),
             }
-            out
         }
     }
+    out
+}
+
+/// What bytes `range` of table cell `cell`'s text cover in frame `ft` (its inner space), in every
+/// placement of the cell there: a header or footer row shows again in each frame its table runs
+/// through. Only the part the cell, and the cells around a nested table, show.
+fn cell_rects(ft: &FrameText, cell: CellAddr, range: &std::ops::Range<usize>) -> Vec<Rect> {
+    let mut out = Vec::new();
+    for (frag, xf, clip) in designcraft_compose::placed_table_frags(ft, cell.table) {
+        for c in frag.cells.iter().filter(|c| (c.row, c.col) == (cell.row, cell.col) && c.graphic.is_none()) {
+            let Some(inner) = c.text.frames.first() else { continue };
+            let text_xf = xf * c.text_xf();
+            for r in line_rects(&c.text, inner, range) {
+                let mut r = text_xf.transform_rect_bbox(r);
+                if c.clip_contents {
+                    r = r.intersect(xf.transform_rect_bbox(c.rect));
+                }
+                if let Some(clip) = clip {
+                    r = r.intersect(clip);
+                }
+                if r.width() > 0.0 && r.height() > 0.0 {
+                    out.push(r);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What bytes `range` of a composed text cover in its frame `ft`, in that frame's text space.
+fn line_rects(cs: &ComposedStory, ft: &FrameText, range: &std::ops::Range<usize>) -> Vec<Rect> {
+    let mut out = Vec::new();
+    for l in &ft.lines {
+        // A line ending where the range starts may still show some of it: every glyph of generated text
+        // is at its marker's byte, so each line of a wrapped cross-reference but the last ends there.
+        if l.range.end < range.start || l.range.start >= range.end {
+            continue;
+        }
+        // Every glyph the source's characters produced, not only the ones that own
+        // their bytes: the glyphs of generated text (a cross-reference's) all point
+        // at the one marker character, and only the first of them owns it, so asking
+        // for owned bytes measured the first letter and nothing else (#1446).
+        //
+        // The bullet or number a paragraph's list adds is not the paragraph's text,
+        // but the composer gives it the first character's offset and no length, so a
+        // link starting at that character took the label in and the rectangle
+        // covered text outside the link. So `list_label` glyphs are left out, and so are the zero-length glyphs that are not
+        // generated text (kenten marks, ruby, kashidas, tab leaders, a cluster's later glyphs): they
+        // sit over or inside text that is counted already (noted in review).
+        for (x0, x1) in visual_link_spans(l.glyphs.iter().filter_map(|g| {
+            // Decorative marks do not partition a text row. Generated cross-reference
+            // glyphs do count even when only their first glyph owns the source byte.
+            if g.list_label || (g.len == 0 && g.generated_text.is_none()) {
+                return None;
+            }
+            let stacked = cs.styles.get(g.style as usize).is_some_and(|style| style.warichu);
+            Some((link_row(stacked, g.y), g.x, g.x + g.adv, range.contains(&g.byte)))
+        })) {
+            out.push(Rect::new(x0, l.baseline - l.ascent, x1, l.baseline + l.descent));
+        }
+    }
+    out
+}
+
+/// The paragraph of `st`'s own text that shows table `table`, or for a nested table the one around it.
+fn table_para(st: &Story, table: u64) -> Option<usize> {
+    let outer = st.outer_table(table)?;
+    st.paras.iter().position(|p| p.table == Some(outer))
 }
 
 /// Selected horizontal spans, split by intervening unselected text, not by empty
@@ -309,29 +363,38 @@ pub(crate) fn annotations(
         };
         out.push(Annotation::new_link(LinkAnnotation::new(rect, target), Some(it.name.clone())));
     }
-    // Cross-references link to their destination's page.
-    if doc.stories.values().any(|st| !st.xrefs.is_empty()) {
+    // Cross-references, in story text and in table cells, link to their destination's page.
+    let holders: Vec<_> = doc.stories.values().filter(|st| designcraft_compose::xref::has_xrefs(st)).collect();
+    if !holders.is_empty() {
         let index = cache.xref_index(doc);
-        for st in doc.stories.values().filter(|st| !st.xrefs.is_empty()) {
-            for ((pos, _), x) in st.text.match_indices(designcraft_doc::XREF_MARK).zip(&st.xrefs) {
-                let Some(i) = index.page_index(x.target).and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
-                let src = HyperlinkSource::Text { story: st.id, start: pos, end: pos + designcraft_doc::XREF_MARK.len_utf8() };
-                for r in source_rects(doc, cache, &src, sh.spread) {
-                    let r = r.intersect(sh.shown());
-                    let rect = krilla::geom::Rect::from_ltrb(
-                        (r.x0 - sh.media.x0) as f32,
-                        (r.y0 - sh.media.y0) as f32,
-                        (r.x1 - sh.media.x0) as f32,
-                        (r.y1 - sh.media.y0) as f32,
-                    );
-                    let Some(rect) = rect.filter(|_| r.width() > 0.0 && r.height() > 0.0) else { continue };
-                    let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());
-                    tagged.push((
-                        Annotation::new_link(LinkAnnotation::new(rect, target), Some(format!("Cross-reference: {}", x.format))),
-                        (st.id, st.para_at(pos)),
-                    ));
+        for st in holders {
+            let mut link = |cell: Option<CellAddr>, text: &Story| {
+                for ((pos, mark), x) in text.text.match_indices(designcraft_doc::XREF_MARK).zip(&text.xrefs) {
+                    let Some(i) = index.page_index(x.target).and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
+                    for r in text_rects(doc, cache, st.id, cell, pos..pos + mark.len(), sh.spread) {
+                        let r = r.intersect(sh.shown());
+                        let rect = krilla::geom::Rect::from_ltrb(
+                            (r.x0 - sh.media.x0) as f32,
+                            (r.y0 - sh.media.y0) as f32,
+                            (r.x1 - sh.media.x0) as f32,
+                            (r.y1 - sh.media.y0) as f32,
+                        );
+                        let Some(rect) = rect.filter(|_| r.width() > 0.0 && r.height() > 0.0) else { continue };
+                        let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());
+                        // A cell's text is tagged with the paragraph its table is in.
+                        let para = match cell {
+                            None => text.para_at(pos),
+                            Some(c) => table_para(st, c.table).unwrap_or(0),
+                        };
+                        tagged.push((
+                            Annotation::new_link(LinkAnnotation::new(rect, target), Some(format!("Cross-reference: {}", x.format))),
+                            (st.id, para),
+                        ));
+                    }
                 }
-            }
+            };
+            link(None, st);
+            st.for_each_cell_text(&mut |cell, text| link(Some(cell), text));
         }
     }
     (out, tagged)

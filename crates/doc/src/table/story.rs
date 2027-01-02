@@ -528,6 +528,20 @@ impl Story {
         }
     }
 
+    /// Visit the text of every table cell in this story's tree that shows it, with the cell's
+    /// address: nested tables' cells too, but not cells a merged cell covers or graphic cells.
+    pub fn for_each_cell_text(&self, f: &mut impl FnMut(CellAddr, &Story)) {
+        walk_tables(self, 1, &mut |t| {
+            let cols = t.ncols().max(1);
+            for (i, (owner, c)) in t.owners().into_iter().zip(&t.cells).enumerate() {
+                let (row, col) = (i / cols, i % cols);
+                if owner == (row, col) && c.graphic.is_none() {
+                    f(CellAddr { table: t.id, row, col }, &c.text);
+                }
+            }
+        });
+    }
+
     /// Visit this story and every text inside it (table cells, footnotes), mutably. Endnotes are
     /// left out: callers that change them visit `endnotes` themselves.
     pub fn for_each_text_mut(&mut self, f: &mut impl FnMut(&mut Story)) {

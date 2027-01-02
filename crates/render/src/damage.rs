@@ -171,7 +171,7 @@ fn text_stories(it: &Item) -> Vec<StoryId> {
 
 /// Does the story show text generated from other stories or pages?
 fn shows_other_text(d: &Document, s: &Story) -> bool {
-    !s.xrefs.is_empty()
+    designcraft_compose::xref::has_xrefs(s)
         || s.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some_and(|i| !static_variable(d, i)))
         || d.toc_of_story(s.id).is_some()
 }
@@ -556,6 +556,30 @@ mod tests {
         let old = d.clone();
         d.item_mut(fa).unwrap().xf = designcraft_geom::Affine::translate((right - left + 10.0, 0.0));
         assert!(damage(&old, &d).is_some());
+    }
+
+    /// A cross-reference in a table cell shows another story's text, so an edit of that story
+    /// changes what the table's frame shows.
+    #[test]
+    fn editing_the_destination_of_a_reference_in_a_table_cell_damages_everything() {
+        let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
+        let lid = d.default_layer();
+        let rect = Rect::new(72.0, 72.0, 300.0, 200.0);
+        let (_, dest) = d.add_text_frame(SpreadRef::Doc(1), rect, lid, "Results", ParaFormat::default()).unwrap();
+        let (_, host) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, "", ParaFormat::default()).unwrap();
+        let mut table = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 200.0);
+        let plain = d.clone();
+        let target = d.paragraph_anchor(dest, 0).unwrap();
+        table.cells[0].text.insert_xref(0, designcraft_doc::CrossRef { target, ..Default::default() });
+        d.story_mut(host).unwrap().insert_table(0, table);
+        let edited = |d: &Document| {
+            let mut new = d.clone();
+            let end = new.story(dest).unwrap().len();
+            new.story_mut(dest).unwrap().insert(end, " found");
+            new
+        };
+        assert!(damage(&plain, &edited(&plain)).is_some(), "without the reference only the edited frame");
+        assert!(damage(&d, &edited(&d)).is_none());
     }
 
     /// Moving an object with a drop shadow or an outer glow damages where its effect was and is,
