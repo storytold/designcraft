@@ -730,7 +730,7 @@ How to read an entry:
 **Place**
 
 ```text
-{index? (0), spread?, x?, y?, keep?: bool (stay on the conveyor)} — the Content Placer: the collected object at x/y (top-left)
+{index? (0), spread?, x?, y?, keep?: bool (stay on the conveyor)} — the Content Placer: the collected object at x/y (top-left) → as `snippet.place`
 ```
 
 ## data
@@ -1010,7 +1010,7 @@ How to read an entry:
 **Paste in Place** · menu: Edit · shortcut: `Cmd+Alt+Shift+V`
 
 ```text
-{spread?: index (0), text?: nonempty clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied text), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — at an insertion point or with cells selected, pastes as edit.paste does; colour profiles as edit.paste
+{spread?: index (0), text?: nonempty clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied text), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — at an insertion point or with cells selected, pastes as edit.paste does; colour profiles and result as edit.paste
 ```
 
 ### `edit.pasteInto`
@@ -1018,7 +1018,7 @@ How to read an entry:
 **Paste Into** · menu: Edit · shortcut: `Cmd+Alt+V`
 
 ```text
-{id?, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — the copied objects become the content of the selected frame (or `id`), clipped by it; colour profiles as edit.paste
+{id?, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — the copied objects become the content of the selected frame (or `id`), clipped by it; colour profiles as edit.paste → {id: the frame, items: how many objects went into it, droppedActions?: as edit.paste, warnings?: the shortcuts of incoming styles that were not kept}
 ```
 
 ### `edit.pasteSvg`
@@ -1406,7 +1406,7 @@ How to read an entry:
 **Place…** · menu: File · shortcut: `Cmd+D`
 
 ```text
-{path?|base64?, name?, embed? (keep the file's bytes in the document; default: a graphic placed from a path links to its file, base64 bytes and the web always embed), frame?: id (place into), spread?, x?, y?, width?: finite number > 0 (null: absent), height? (video/audio), pdfPage?: n (1-based, Image Import Options), pdfCrop?: crop|art|trim|bleed|media|contentVisible|contentAll (the box the graphic shows; `width` is the whole page's), loadCursor? (with no frame to fill and no x/y, an image loads into the place cursor, as File › Place), append? (with loadCursor: queue the image after those already loaded instead of replacing them), layoutPage?: n (IDML / .designcraft: that page's objects as a group; the result's droppedActions? counts the button actions they lost because what they act on was not placed), page?, rect?: [x0,y0,x1,y1] (text: a new frame there), autoflow? (threads one frame per page column from the first frame on, adding pages until the text fits), removeStyles?, styleMap?: {imported name: document style} (for the paragraph and the character style of that name, each where the document has the target in its kind; a style without one is imported), styleConflicts?: useExisting|redefine|autoRename, link? (keep the file linked in the Links panel; default: the linkTextFiles preference), sheet?: {sheet? (a worksheet by its exact name; default: the first), range? ("A1:G15", "B3" or a range name; default: the used range), hidden? (include hidden rows and columns; default true), table?: formatted|unformatted|tabbedText|formattedOnce (default unformatted; formattedOnce: Update Link changes only the cell texts), tableStyle? (with unformatted; default [Basic Table]), align?: current|left|center|right (default current), pictures? (pictures in or over cells become graphic cells; default false), decimals?: 0-15 (fraction digits numbers keep; default: as the spreadsheet's General form shows them), quotes? (typographer's quotes in text cells; default false)} (Spreadsheet Import Options; other files ignore it; place.sheets lists a workbook's sheets and range names), colorProfile?: default|embedded|profile name, renderingIntent?: document|perceptual|relative|saturation|absolute (raster images only, not with loadCursor; without them the Color Settings policy for the image's colour model applies)} — places an image into `frame` when given; otherwise any explicit x/y/spread/width creates a new frame; otherwise uses the selected empty or graphic frame, or creates a new frame; text files (.txt, .docx, .rtf, .md) and spreadsheets (.xlsx, .xls, .ods) go into the insertion point, the selected frame or a new frame on `page`/`rect`; with the insertion point or a text selection in a table cell, into that cell, where every table (a spreadsheet's too) becomes tabbed text: one paragraph per row, cells joined by tabs. Text placed at an insertion point or in a cell is not linked (a warning says so) → for text, {story, pagesAdded, overset, warnings, cell?: {table, row, col} when it went into a cell}
+{path?|base64?, name?, embed? (keep the file's bytes in the document; default: a graphic placed from a path links to its file, base64 bytes and the web always embed), frame?: id (place into), spread?, x?, y?, width?: finite number > 0 (null: absent), height? (video/audio), pdfPage?: n (1-based, Image Import Options), pdfCrop?: crop|art|trim|bleed|media|contentVisible|contentAll (the box the graphic shows; `width` is the whole page's), loadCursor? (with no frame to fill and no x/y, an image loads into the place cursor, as File › Place), append? (with loadCursor: queue the image after those already loaded instead of replacing them), layoutPage?: n (IDML / .designcraft: that page's objects as a group; the result's droppedActions? counts the button actions they lost because what they act on was not placed, and its warnings? name the shortcuts of incoming styles that were not kept), page?, rect?: [x0,y0,x1,y1] (text: a new frame there), autoflow? (threads one frame per page column from the first frame on, adding pages until the text fits), removeStyles?, styleMap?: {imported name: document style} (for the paragraph and the character style of that name, each where the document has the target in its kind; a style without one is imported), styleConflicts?: useExisting|redefine|autoRename, link? (keep the file linked in the Links panel; default: the linkTextFiles preference), sheet?: {sheet? (a worksheet by its exact name; default: the first), range? ("A1:G15", "B3" or a range name; default: the used range), hidden? (include hidden rows and columns; default true), table?: formatted|unformatted|tabbedText|formattedOnce (default unformatted; formattedOnce: Update Link changes only the cell texts), tableStyle? (with unformatted; default [Basic Table]), align?: current|left|center|right (default current), pictures? (pictures in or over cells become graphic cells; default false), decimals?: 0-15 (fraction digits numbers keep; default: as the spreadsheet's General form shows them), quotes? (typographer's quotes in text cells; default false)} (Spreadsheet Import Options; other files ignore it; place.sheets lists a workbook's sheets and range names), colorProfile?: default|embedded|profile name, renderingIntent?: document|perceptual|relative|saturation|absolute (raster images only, not with loadCursor; without them the Color Settings policy for the image's colour model applies)} — places an image into `frame` when given; otherwise any explicit x/y/spread/width creates a new frame; otherwise uses the selected empty or graphic frame, or creates a new frame; text files (.txt, .docx, .rtf, .md) and spreadsheets (.xlsx, .xls, .ods) go into the insertion point, the selected frame or a new frame on `page`/`rect`; with the insertion point or a text selection in a table cell, into that cell, where every table (a spreadsheet's too) becomes tabbed text: one paragraph per row, cells joined by tabs. Text placed at an insertion point or in a cell is not linked (a warning says so) → for text, {story, pagesAdded, overset, warnings, cell?: {table, row, col} when it went into a cell}
 ```
 
 ### `file.presets`
@@ -2298,7 +2298,7 @@ How to read an entry:
 **Move Pages to Document…** · menu: Layout › Pages
 
 ```text
-{pages: [0-based page indices] | 1-based range string ("1-3, 5", "all"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers, parents and trap presets those use that the other document lacks (one of the same name there is used as it is; a page without a trap preset assigned follows the `[Default]` there; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document
+{pages: [0-based page indices] | 1-based range string ("1-3, 5", "all"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, droppedActions?: button actions the copies lost because what they act on stayed in this document, warnings?: [the shortcuts of incoming styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers, parents and trap presets those use that the other document lacks (one of the same name there is used as it is; a page without a trap preset assigned follows the `[Default]` there; an incoming style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document
 ```
 
 ### `layout.pages.splitPage`
@@ -2484,7 +2484,7 @@ How to read an entry:
 **Place Item**
 
 ```text
-{index, spread?, x?, y?} — at its original position unless x/y (top-left) are given
+{index, spread?, x?, y?} — at its original position unless x/y (top-left) are given → as `snippet.place`
 ```
 
 ### `library.remove`

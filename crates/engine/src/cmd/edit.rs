@@ -1148,7 +1148,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Into",
             ["Edit"],
             Some("Cmd+Alt+V"),
-            "{id?, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — the copied objects become the content of the selected frame (or `id`), clipped by it; colour profiles as edit.paste",
+            "{id?, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — the copied objects become the content of the selected frame (or `id`), clipped by it; colour profiles as edit.paste → {id: the frame, items: how many objects went into it, droppedActions?: as edit.paste, warnings?: the shortcuts of incoming styles that were not kept}",
             has_paste_into_target,
             paste_into
         ),
@@ -1157,7 +1157,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste in Place",
             ["Edit"],
             Some("Cmd+Alt+Shift+V"),
-            "{spread?: index (0), text?: nonempty clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied text), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — at an insertion point or with cells selected, pastes as edit.paste does; colour profiles as edit.paste",
+            "{spread?: index (0), text?: nonempty clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied text), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}} — at an insertion point or with cells selected, pastes as edit.paste does; colour profiles and result as edit.paste",
             has_doc,
             |s, p| {
                 let text = p.get("text");
