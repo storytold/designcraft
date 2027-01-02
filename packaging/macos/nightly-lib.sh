@@ -18,12 +18,17 @@ mac_nightly_cpu() {
   esac
 }
 
-# A translated shell reports x86_64 on Apple silicon. The Intel smoke needs an Intel host.
-mac_nightly_native_runner() {
+# The shared producer packages the Intel app in an x86_64 shell under Rosetta on Apple silicon.
+mac_nightly_build_runner() {
   local cpu
   cpu="$(mac_nightly_cpu "$1")" || return 1
-  [[ "$(uname -s)" == Darwin && "$(uname -m)" == "$cpu" ]] || return 1
-  [[ "$cpu" != x86_64 || "$(/usr/sbin/sysctl -in sysctl.proc_translated)" != 1 ]]
+  [[ "$(uname -s)" == Darwin && "$(uname -m)" == "$cpu" ]]
+}
+
+# A translated shell reports x86_64 on Apple silicon. The Intel smoke needs an Intel host.
+mac_nightly_native_runner() {
+  mac_nightly_build_runner "$1" || return 1
+  [[ "$1" != x86_64 || "$(/usr/sbin/sysctl -in sysctl.proc_translated)" != 1 ]]
 }
 
 # The exact prepared version from the feed asset name, or failure.

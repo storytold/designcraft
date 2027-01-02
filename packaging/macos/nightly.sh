@@ -23,8 +23,8 @@ done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../nightly-common.sh"
 . "$HERE/nightly-lib.sh"
-mac_nightly_native_runner "$ARCH" || {
-  echo 'nightly packaging needs a native macOS runner for --arch aarch64 or x86_64' >&2
+mac_nightly_build_runner "$ARCH" || {
+  echo 'nightly packaging needs a macOS shell matching --arch aarch64 or x86_64' >&2
   exit 2
 }
 nightly_refuse_signing_env
