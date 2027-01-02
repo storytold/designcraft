@@ -243,3 +243,40 @@ fn typing_after_a_reference_put_in_a_selected_cell_keeps_it() {
     assert!(typed.contains(&format!("{XREF_MARK}x")), "typed after the reference: {typed:?}");
     listed(&mut s, &f);
 }
+
+/// Cut and pasted text keeps its reference in story text and in a cell; a footnote, which takes no
+/// reference, still gets the text without it.
+#[test]
+fn a_pasted_reference_stays_where_references_go() {
+    let (mut s, f) = fixture(false);
+    run(&mut s, "xref.insert", &json!({"paragraph": "Results", "format": "Page Number"}));
+    let before = listed(&mut s, &f);
+    let whole = cell_text(&s, f.sid, f.cell);
+    let all = TextSel { anchor: 0, cell: Some(f.cell), ..TextSel::caret(f.sid, whole.len()) };
+    s.doc_mut().unwrap().selection = Selection::text(all);
+    let cut = run(&mut s, "edit.cut", &json!({}));
+    assert_eq!(run(&mut s, "xref.list", &json!({})), json!([]), "the cut took the reference");
+
+    let body = run(&mut s, "frame.create", &json!({"rect": [72, 420, 400, 600], "content": "text", "text": "Body"}));
+    let body = StoryId(body["story"].as_u64().unwrap());
+    caret(&mut s, body, None, 0);
+    run(&mut s, "edit.paste", &json!({"text": cut["text"]}));
+    let rows = run(&mut s, "xref.list", &json!({}));
+    assert_eq!((rows.as_array().unwrap().len(), &rows[0]["target"]), (1, &before["target"]), "in story text: {rows}");
+    run(&mut s, "edit.undo", &json!({}));
+
+    caret(&mut s, f.sid, Some(f.cell), 0);
+    run(&mut s, "edit.paste", &json!({"text": cut["text"]}));
+    assert_eq!(cell_text(&s, f.sid, f.cell), whole);
+    assert_eq!(listed(&mut s, &f), before, "in a cell");
+    assert_shows_destination_page(&mut s, &f);
+    run(&mut s, "edit.undo", &json!({}));
+
+    caret(&mut s, body, None, "Body".len());
+    run(&mut s, "footnote.insert", &json!({"text": "Note"}));
+    let note = s.doc().unwrap().selection.text.unwrap().cell.unwrap();
+    assert!(note.footnote_id().is_some(), "the caret is in the footnote");
+    run(&mut s, "edit.paste", &json!({"text": cut["text"]}));
+    let note = cell_text(&s, body, note);
+    assert!(note.contains("See .") && !note.contains(XREF_MARK), "in a footnote: {note:?}");
+}

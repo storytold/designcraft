@@ -347,8 +347,8 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
         }
     }
     let use_clip = formatted && clip.as_ref().is_some_and(|(_, p, _)| text.as_ref().is_none_or(|x| x.replace("\r\n", "\n") == *p));
-    // Footnotes, endnotes, editorial notes and cross-references cannot be pasted into cells or
-    // footnotes, and tables cannot be pasted into footnotes.
+    // Footnotes, endnotes and editorial notes cannot be pasted into cells or footnotes, and
+    // cross-references and tables cannot be pasted into footnotes.
     if use_clip && let Some((slice, _, source)) = clip {
         let cut_out = cut_out_regions(s, &slice);
         let slice = match t.cell {
@@ -819,9 +819,9 @@ pub(crate) fn story_on_path(doc: &designcraft_doc::Document, story: designcraft_
     })
 }
 
-/// `st` without the markers a cell or footnote can't hold: footnotes, endnotes, editorial notes
-/// and cross-references, and with `tables` (footnote text) tables too.
-pub(crate) fn strip_objects(st: &designcraft_doc::Story, tables: bool) -> designcraft_doc::Story {
+/// `st` without the markers a cell or footnote can't hold: footnotes, endnotes and editorial
+/// notes, and with `footnote` (footnote text) cross-references and tables too.
+pub(crate) fn strip_objects(st: &designcraft_doc::Story, footnote: bool) -> designcraft_doc::Story {
     let mut out = st.clone();
     let marks: &[char] = &[
         designcraft_doc::FOOTNOTE_REF,
@@ -830,8 +830,8 @@ pub(crate) fn strip_objects(st: &designcraft_doc::Story, tables: bool) -> design
         designcraft_doc::XREF_MARK,
         designcraft_doc::TABLE_ANCHOR,
     ];
-    // TABLE_ANCHOR is last, so cells drop it from the list.
-    let marks = if tables { marks } else { &marks[..marks.len() - 1] };
+    // XREF_MARK and TABLE_ANCHOR are last, so cells drop them from the list.
+    let marks = if footnote { marks } else { &marks[..marks.len() - 2] };
     while let Some(i) = out.text.find(marks) {
         let n = out.text[i..].chars().next().map_or(1, char::len_utf8);
         out.delete(i..i + n);
