@@ -1,0 +1,46 @@
+id = "TBL-P03-S07"
+title = "Type Dashed enables the gap fields and Solid disables them; Overprint Stroke is set on the cell edges and reaches the PDF"
+features = ["TBL-068", "TBL-071", "TBL-084"]
+observed_by = ["document", "a11y", "person"]
+setup = "table-5x3"
+note = "No control method reads a PDF's overprint state (its graphics-state dictionaries), so the PDF half is a person step. A PDF reader returning the extended-graphics-state entries per page would make it scriptable."
+
+[[step]]
+select = { rows = [1, 1], cols = [0, 0] }
+[[step]]
+menu = "Table › Cell Options › Strokes and Fills…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/tab", equals = "strokesFills" }
+# Solid cell edges: the gap fields are disabled.
+[[step]]
+expect = { query = "a11y", find = { name = "Gap Color" }, path = "/enabled", equals = false }
+[[step]]
+expect = { query = "a11y", find = { name = "Gap Tint" }, path = "/enabled", equals = false }
+[[step]]
+expect = { query = "a11y", find = { name = "Overprint Gap" }, path = "/enabled", equals = false }
+[[step]]
+dialog_set = { field = "type", value = "dashed" }
+[[step]]
+expect = { query = "a11y", find = { name = "Gap Color" }, path = "/enabled", equals = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Gap Tint" }, path = "/enabled", equals = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Overprint Gap" }, path = "/enabled", equals = true }
+[[step]]
+dialog_set = { field = "type", value = "solid" }
+[[step]]
+expect = { query = "a11y", find = { name = "Gap Color" }, path = "/enabled", equals = false }
+# Overprint Stroke on, all edges (the proxy starts with all six chosen).
+[[step]]
+dialog_set = { field = "overprint", value = true }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0], edges = "all" }, path = "/overprint", equals = true }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [3, 3], cols = [2, 2], edges = "all" }, path = "/overprint", equals = false, note = "other cells unchanged" }
+[[step]]
+cmd = "file.exportPdf"
+params = { path = "$out/p03-s07.pdf" }
+[[step]]
+person = "Open the exported PDF in a viewer with overprint preview (Output Preview): the first body cell's edges show as overprint, the other cells' edges do not."

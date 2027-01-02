@@ -1,0 +1,46 @@
+id = "TBL-P07-S11"
+title = ".docx placed with the caret in a table cell goes into that cell as tabbed lines, with the warnings"
+features = ["TBL-093"]
+observed_by = ["document", "a11y"]
+setup = "p07-cell"
+
+[[step]]
+fixture = "table2x2.docx"
+save = "x"
+[[step]]
+cmd = "prefs.set"
+params = { linkTextFiles = true }
+note = "so that the 'not linked' warning applies (the preference is off by default)"
+[[step]]
+snapshot = { name = "items0", query = "document" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 1, at = "end" }
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeDialog", params = { path = "$x/path" } } }
+note = "File > Place; the OS file picker can't be driven, so the command takes the fixture's path (what the picker returns)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", contains = "A1\tB1" }
+note = "the document's table came in as tab-separated lines (the cell's own text 'd' stays before it)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", contains = "A2\tB2" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", contains = "Before the table." }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", length = 4 }
+note = "still the 2 x 2 table: no table inside a cell"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "a" }
+note = "the other cells are untouched"
+[[step]]
+expect = { query = "document", path = "/spreads/0/items", same = "items0" }
+note = "verify: /spreads/0/items lists the frames; no new frame was made"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "tables were placed as tabbed text" }, exists = true }
+note = "verify: the Import Warnings alert's message is exposed with this text"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "not linked" }, exists = true }
+[[step]]
+expect = { query = "links.list", not_contains = { name = "table2x2.docx" } }
+note = "the text is not linked"
+[[step]]
+screenshot = "the cell and the Import Warnings alert"

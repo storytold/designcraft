@@ -1,0 +1,49 @@
+id = "TBL-P08A-S04"
+title = "Copying the inner table and pasting it into outer cell (1,1) gives an independent second inner table"
+features = ["TBL-012"]
+observed_by = ["document"]
+setup = "p08a-nested"
+differs_live = "copy and paste go through the in-process test clipboard"
+
+[[step]]
+caret = { story = "$i/story", table = "$i/table", row = 0, col = 0, at = "end" }
+[[step]]
+menu = "Table › Select › Select Table"
+[[step]]
+expect = { query = "selection", path = "/cells/table", equals = "$i/table" }
+[[step]]
+menu = "Edit › Copy"
+note = "the system clipboard is not read: the app writes it only for real input, not control input (see TBL-P02-S06b); the paste below shows what was copied"
+[[step]]
+caret = { story = "$o/story", table = "$o/table", row = 1, col = 1, at = "end" }
+[[step]]
+menu = "Edit › Paste"
+[[step]]
+cmd = "table.get"
+params = { story = "$o/story", table = "$o/table" }
+save = "outer"
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/3/tables", length = 1 }
+note = "cells are listed row by row: index 3 is outer cell (1, 1)"
+# A new table, not the same one: its id differs, its parent is (1, 1), its text is the copy's.
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/3/tables/0", not_equals = "$i/table" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/3/tables/0" }, path = "/parent", equals = { table = "$o/table", row = 1, col = 1 } }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/3/tables/0" }, path = "/cells/0/text", equals = "orig" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/0/tables", length = 1 }
+# Editing the copy leaves the original alone, and the reverse.
+[[step]]
+cmd = "table.setCell"
+params = { story = "$o/story", table = "$outer/cells/3/tables/0", row = 0, col = 0, text = "copy edited" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$i/table" }, path = "/cells/0/text", equals = "orig" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$o/story", table = "$i/table", row = 1, col = 1, text = "orig edited" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/3/tables/0" }, path = "/cells/3/text", equals = "" }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/3/tables/0" }, path = "/cells/0/text", equals = "copy edited" }

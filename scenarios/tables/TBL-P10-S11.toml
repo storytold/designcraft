@@ -1,0 +1,27 @@
+id = "TBL-P10-S11"
+title = "Merged cells follow an edit of their style and show it again after Unmerge"
+features = ["TBL-125"]
+observed_by = ["document"]
+setup = "p10-body"
+
+[[step]]
+cmd = "table.merge"
+params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 1] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, colSpan = 2 } }
+[[step]]
+cmd = "style.cell.edit"
+params = { name = "Body", fill = "[Paper]" }
+# The merged cell shows the new fill.
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fill", equals = "[Paper]" }
+[[step]]
+cmd = "table.unmerge"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0 }
+# After Unmerge both cells show it.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, fill = "[Paper]" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, fill = "[Paper]" } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/4/colSpan", equals = 1 }

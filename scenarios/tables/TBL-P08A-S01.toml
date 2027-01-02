@@ -1,0 +1,54 @@
+id = "TBL-P08A-S01"
+title = "Insert Table with the caret in a cell puts a table inside it, as wide as the cell less its insets, and the row grows"
+features = ["TBL-013", "TBL-014"]
+observed_by = ["document", "ui"]
+setup = "p08a-outer"
+
+# Premise: the outer columns are 150 pt wide and the cell insets 10 pt (the setup).
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table", cells = false }, path = "/columns/0/width", equals = 150 }
+# The outer row's bottom on the spread, before the inner table exists.
+[[step]]
+snapshot = { name = "row_before", query = "table.goToRow", params = { story = "$o/story", table = "$o/table", row = 1 } }
+note = "verify: the runner runs table.goToRow as a query for snapshot/expect. If it refuses, change both to a cmd step with save and compare with greater = \"$row_before/rowBounds/3\"."
+[[step]]
+caret = { story = "$o/story", table = "$o/table", row = 0, col = 0, at = "end" }
+[[step]]
+menu = "Table › Insert Table…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertTable" }
+[[step]]
+dialog_set = { field = "bodyRows", value = 2 }
+[[step]]
+dialog_set = { field = "columns", value = 2 }
+[[step]]
+dialog_confirm = true
+note = "verify: with a cell caret the dialog inserts at once (no table cursor) and sends no width, so the default width applies."
+[[step]]
+cmd = "table.get"
+params = { story = "$o/story", table = "$o/table" }
+save = "outer"
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/0/tables", length = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/1/tables", length = 0 }
+# The inner table knows its container cell.
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/0/tables/0" }, path = "/parent", equals = { table = "$o/table", row = 0, col = 0 } }
+# Width: 150 - 10 - 10 = 130 pt over two equal columns. Not wider than the container's content.
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/0/tables/0", cells = false }, path = "/columns", length = 2 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/0/tables/0", cells = false }, path = "/columns/0/width", equals = 65 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/0/tables/0", cells = false }, path = "/columns/1/width", equals = 65 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$outer/cells/0/tables/0", cells = false }, path = "/columns/0/width", less = 150 }
+# The caret is in the new table's first cell.
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$outer/cells/0/tables/0", row = 0, col = 0 } }
+# The outer row grew to fit: its bottom edge is lower than before.
+[[step]]
+expect = { query = "table.goToRow", params = { story = "$o/story", table = "$o/table", row = 1 }, path = "/rowBounds/3", greater = "row_before" }
+[[step]]
+screenshot = "outer table with a 2 x 2 table in its first cell"

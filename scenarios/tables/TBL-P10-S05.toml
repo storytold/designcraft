@@ -1,0 +1,34 @@
+id = "TBL-P10-S05"
+title = "Applying a table style gives header cells the Head fill and body cells the Body fill"
+features = ["TBL-125"]
+observed_by = ["document", "a11y"]
+setup = "p10-styles"
+note = "Body, Head and Data are created by the setup, not through the dialogs, and nothing is applied: the body cells take Body only from the table style, applied by clicking its row."
+
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+# Before: Data is not applied.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/style", not_equals = "Data" }
+[[step]]
+click_label = { role = "Button", name = "Data" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/style", equals = "Data" }
+# Header row shows Head's fill.
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [0, 0], cols = [0, 0] }, path = "/fillTint", equals = 0.75 }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [0, 0], cols = [2, 2] }, path = "/fillTint", equals = 0.75 }
+# Body rows show Body's.
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fillTint", equals = 0.25 }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [2, 2] }, path = "/fillTint", equals = 0.25 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/style", equals = "Head" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/style", equals = "Body" }
+[[step]]
+screenshot = "header rows darker than body rows"

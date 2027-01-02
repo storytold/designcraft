@@ -1,0 +1,63 @@
+id = "TBL-P04-S11"
+title = "Selected cells take a gradient swatch with Formatting Affects Container on; Gradient angle 90 turns it top to bottom on those cells only; the Stroke side of the Gradient panel is disabled"
+features = ["TBL-080", "TBL-081"]
+observed_by = ["document", "ui", "a11y", "person"]
+setup = "p04-table"
+note = "The swatch is clicked in the Swatches panel. The Gradient panel's angle field is not typed into: its effect is object.gradient {cells: true, angle: 90}, which is what the panel sends. The direction of the gradient on screen (top to bottom) has no observer, so a person step looks at it. verify: the gradient swatch row is reachable by name."
+
+[[step]]
+cmd = "swatch.create"
+params = { name = "Sky", gradient = { kind = "linear", stops = [ { location = 0, swatch = "[Black]" }, { location = 100, swatch = "[Paper]" } ] } }
+[[step]]
+request = { method = "ui.set", params = { panel = "swatches" } }
+[[step]]
+cmd = "window.panel.float"
+params = { panel = "swatches", x = 900, y = 300, width = 300, height = 420 }
+note = "the docked Swatches list is one row tall in the headless window; floated, every row is reachable"
+[[step]]
+select = { rows = [1, 2], cols = [0, 1] }
+[[step]]
+cmd = "app.formattingAffectsText"
+params = { on = false }
+note = "Formatting Affects Container"
+[[step]]
+click_label = { name_contains = "Sky" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fill", equals = "Sky" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [1, 1] }, path = "/fill", equals = "Sky" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [0, 0] }, path = "/fill", equals = "Sky" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [1, 1] }, path = "/fill", equals = "Sky" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [2, 2] }, path = "/fill", not_equals = "Sky", note = "cells outside the selection are unchanged" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [2, 2] }, path = "/fill", not_equals = "Sky" }
+[[step]]
+request = { method = "ui.set", params = { panel = "gradient" } }
+[[step]]
+cmd = "window.panel.float"
+params = { panel = "gradient" }
+note = "floated windows open at the same place: the Gradient window covers Swatches, which is done with"
+[[step]]
+cmd = "object.gradient"
+params = { cells = true, angle = 90 }
+note = "the Gradient panel's angle 90"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, gradientAngle = 90 } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, gradientAngle = 90 } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", not_contains = { row = 1, col = 2, gradientAngle = 90 } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", not_contains = { row = 4, col = 2, gradientAngle = 90 } }
+[[step]]
+click_label = { name_contains = "Stroke (X)" }
+note = "the Stroke well in front: the panel then names its controls as unavailable for cells"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "unavailable for cells" }, exists = true, note = "the Stroke side of the Gradient panel says why it is disabled" }
+[[step]]
+screenshot = "the gradient on four cells"
+[[step]]
+person = "The four selected cells show the gradient running from their top to their bottom (angle 90); other cells are plain."

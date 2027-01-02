@@ -1,0 +1,38 @@
+id = "TBL-P07-S07"
+title = "Include Hidden Rows and Columns brings the hidden row in"
+features = ["TBL-138"]
+observed_by = ["document", "a11y"]
+setup = "p07-frame"
+
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+note = "stands in for choosing Prices in the Sheet picker. ui.dialog.set writes the field only: the picker's side effect (Cell Range takes the sheet's used range) is done by the next step."
+[[step]]
+dialog_set = { field = "range", value = "" }
+note = "an empty Cell Range means the sheet's used range"
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Include Hidden Rows and Columns" }, path = "/checked", equals = false }
+[[step]]
+click_label = { role = "CheckBox", name = "Include Hidden Rows and Columns" }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Include Hidden Rows and Columns" }, path = "/checked", equals = true }
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+note = "the caret at the table's anchor (the story holds only the table), so table.get needs no ids"
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 4, col = 0, text = "Plum" }, note = "the hidden spreadsheet row 5 comes in between Pear and Fig" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 4, col = 4, text = "00456" } }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 5, col = 0, text = "Fig" } }

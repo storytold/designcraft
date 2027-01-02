@@ -1,0 +1,39 @@
+# Setups for the TBL-P09 scenarios (Table Styles and Cell Styles panels). Same format as _setups.toml.
+# They build on `table-5x3` (a header row 0 and body rows 1-4, three columns). Tints are 0.25, 0.5
+# and 0.75 because the engine reports them as f32. Cell (r, c) is entry r * 3 + c of table.get's
+# `cells`. Names start with p09- so they never clash with the P10 setups.
+
+# table-5x3 with the caret in the body cell (1, 0).
+[[p09-plain]]
+use = "table-5x3"
+[[p09-plain]]
+caret = { row = 1, col = 0, at = "end" }
+
+# p09-plain plus cell styles "Shaded" (Black, tint 0.25, insets 6) and "Light" (Paper); none applied.
+[[p09-cells]]
+use = "p09-plain"
+[[p09-cells]]
+cmd = "style.cell.create"
+params = { name = "Shaded", fill = "[Black]", tint = 0.25, insets = 6 }
+[[p09-cells]]
+cmd = "style.cell.create"
+params = { name = "Light", fill = "[Paper]" }
+
+# p09-cells plus table styles "Grid" (space before 6) and "Ledger" (space before 12); none applied.
+[[p09-tables]]
+use = "p09-cells"
+[[p09-tables]]
+cmd = "style.table.create"
+params = { name = "Grid", spaceBefore = 6 }
+[[p09-tables]]
+cmd = "style.table.create"
+params = { name = "Ledger", spaceBefore = 12 }
+
+# p09-cells with Shaded applied directly to every body cell (rows 1-4), caret in cell (1, 0).
+[[p09-shaded]]
+use = "p09-cells"
+[[p09-shaded]]
+cmd = "style.cell.apply"
+params = { name = "Shaded", story = "$t/story", table = "$t/table", rows = [1, 4], cols = [0, 2] }
+[[p09-shaded]]
+caret = { row = 1, col = 0, at = "end" }

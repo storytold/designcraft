@@ -1,0 +1,35 @@
+id = "TBL-P02-S04"
+title = "Alt-drag up from the bottom edge removes footer and body rows from the end; one body row and the headers stay; undo restores them"
+features = ["TBL-039"]
+observed_by = ["document", "ui"]
+setup = "p02-table"
+differs_live = "the real Alt key and pointer path"
+
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+[[step]]
+drag_cell = { from = { story = "$t/story", table = "$t/table", row = 6, col = 1, fy = 1 }, to = { story = "$t/story", table = "$t/table", row = 0, col = 1, fy = 0, dy = 10 }, modsAt = [{ step = 1, mods = { alt = true } }] }
+note = "from the table's bottom edge (the footer row's bottom in table.layout) up into the first header row; Alt after the press"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 3 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/headerRows", equals = 2 }
+note = "header rows are never reached"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/footerRows", equals = 0 }
+note = "the footer goes first"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/6/text", equals = "Apple" }
+note = "one body row stays"
+[[step]]
+expect = { query = "document.history", path = "/undo", contains = "Add or Remove Rows" }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/footerRows", equals = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/18/text", equals = "Total" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/15/text", equals = "Fig" }

@@ -1,0 +1,34 @@
+id = "TBL-P04-S09"
+title = "Alternating Pattern None in either dialog removes the pattern"
+features = ["TBL-079"]
+observed_by = ["document", "ui"]
+setup = "p04-table"
+note = "None is chosen by setting the pattern off in the draft (what the select does); the select itself is covered by S04."
+
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", rowStrokes = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 0, skipLast = 0 }, altRows = { first = 1, firstColor = "[Black]", firstTint = 0.1, next = 1, nextColor = "[None]", nextTint = 1, skipFirst = 0, skipLast = 0 } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, repeated = false, edges = { bottom = { weight = 3 } } }, note = "strokes pattern on" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, repeated = false, fill = { color = "[Black]" } }, note = "fill pattern on" }
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+dialog_set = { field = "rowStrokesOn", value = false }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/rowStrokes", exists = false, note = "the stroke pattern is gone" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, repeated = false, edges = { bottom = { weight = 1 } } }, note = "the line is the cell stroke again" }
+[[step]]
+menu = "Table › Table Options › Alternating Fills…"
+[[step]]
+dialog_set = { field = "rowsOn", value = false }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/altRows", exists = false, note = "the fill pattern is gone" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", not_contains = { row = 1, col = 0, repeated = false, fill = { color = "[Black]" } } }

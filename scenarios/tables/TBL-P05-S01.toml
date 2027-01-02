@@ -1,0 +1,31 @@
+id = "TBL-P05-S01"
+title = "Arrows move between cells; Right wraps within the row, Down wraps to the top"
+features = ["TBL-132", "TBL-134"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+# Right at the end of a cell's text: into the next cell, at its start.
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+key = "ArrowRight"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 1, col = 1 } }
+[[step]]
+expect = { query = "selection", path = "/text/anchor", equals = 0 }
+
+# Right at the end of a row's last cell: that row's first cell.
+[[step]]
+caret = { row = 1, col = 2, at = "end" }
+[[step]]
+key = "ArrowRight"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 1, col = 0 } }
+
+# Down from the bottom row: the top of the same column.
+[[step]]
+caret = { row = 4, col = 1, at = "end" }
+[[step]]
+key = "ArrowDown"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 0, col = 1 } }

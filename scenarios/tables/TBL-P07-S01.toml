@@ -1,0 +1,72 @@
+id = "TBL-P07-S01"
+title = "Place with Import Options on an .xlsx opens Spreadsheet Import Options on the first sheet, with Tab walking every control in order"
+features = ["TBL-138"]
+observed_by = ["a11y", "document"]
+setup = "p07-frame"
+
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+# Sheet is the first visible worksheet and takes the first focus.
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Sheet" }, path = "/focused", equals = true }
+note = "verify: the picker's accessible name is its label 'Sheet' (role unknown, so matched by name only)"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Sheet" }, path = "/value", contains = "Sheet1" }
+note = "verify: the picker reports its chosen entry as value"
+[[step]]
+expect = { query = "a11y", find = { role = "TextInput", name = "Cell Range" }, path = "/value", equals = "A1:B3" }
+note = "Sheet1's used range, written out (the fixture's first sheet is Name/Note, 3 rows)"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Table Style" }, path = "/enabled", equals = false }
+note = "Table Style is enabled only with Unformatted Table"
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "TextInput", name = "Cell Range" }, path = "/focused", equals = true }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Range Names" }, path = "/focused", equals = true }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Include Hidden Rows and Columns" }, path = "/focused", equals = true }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Table" }, path = "/focused", equals = true }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Cell Alignment" }, path = "/focused", equals = true }
+note = "Table Style is disabled and skipped (Formatted Table)"
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "SpinButton", name = "Decimal Places" }, path = "/focused", equals = true }
+note = "verify: focus order follows the code (import_forms.rs): Decimal Places comes before Include Pictures, unlike the spec list"
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Include Pictures in Cells" }, path = "/focused", equals = true }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Use Typographer's Quotes" }, path = "/focused", equals = true }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Include Hidden Rows and Columns" }, path = "/checked", equals = false }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Include Pictures in Cells" }, path = "/checked", equals = true }
+[[step]]
+screenshot = "Spreadsheet Import Options with its defaults"
+[[step]]
+key = "Escape"
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = false }
+note = "Esc cancels the dialog"

@@ -1,0 +1,36 @@
+id = "TBL-P04-S02"
+title = "Every Other Row with First 3 pt and Next 0.5 pt alternates the lines between body rows; the header/body line and the table bottom are unchanged"
+features = ["TBL-079"]
+observed_by = ["document", "ui"]
+setup = "p04-table"
+note = "Body rows are table rows 1 to 6. The lines below rows 1 to 5 are governed; the line below the header (row 0) and the one below the last body row (the table bottom) are not and keep the cell stroke (1 pt, the table default)."
+
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/section", equals = "rowStrokes" }
+[[step]]
+dialog_set = { field = "rowStrokesOn", value = true }
+[[step]]
+dialog_set = { field = "rowStrokes", value = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 0, skipLast = 0 } }
+note = "Every Other Row, First 3 pt, Next 0.5 pt: what the form's fields write to the draft"
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/rowStrokes/first", equals = 1 }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, repeated = false, edges = { bottom = { weight = 3 } } }, note = "First" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, repeated = false, edges = { bottom = { weight = 0.5 } } }, note = "Next" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 3, col = 1, repeated = false, edges = { bottom = { weight = 3 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 4, col = 1, repeated = false, edges = { bottom = { weight = 0.5 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 5, col = 1, repeated = false, edges = { bottom = { weight = 3 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 0, col = 1, repeated = false, edges = { bottom = { weight = 1 } } }, note = "header/body line unchanged" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 6, col = 1, repeated = false, edges = { bottom = { weight = 1 } } }, note = "table bottom unchanged" }
+[[step]]
+screenshot = "heavy and thin lines alternate between the body rows"

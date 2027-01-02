@@ -1,0 +1,48 @@
+id = "TBL-P07-S12"
+title = ".xlsx placed as Formatted Table with the caret in a cell gives tabbed text in that cell and the two warnings"
+features = ["TBL-093", "TBL-138"]
+observed_by = ["document", "a11y"]
+setup = "p07-cell"
+
+[[step]]
+cmd = "prefs.set"
+params = { linkTextFiles = true }
+[[step]]
+snapshot = { name = "items0", query = "document" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 1, at = "end" }
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+note = "stands in for choosing Prices in the Sheet picker. ui.dialog.set writes the field only: the picker's side effect (Cell Range takes the sheet's used range) is done by the next step."
+[[step]]
+dialog_set = { field = "range", value = "" }
+note = "an empty Cell Range means the sheet's used range"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Table" }, path = "/value", contains = "Formatted Table" }
+note = "verify: the picker's value; Formatted Table is the default"
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", contains = "Apple\t2026-01-15\t€1.50\t3.142\t00123" }
+note = "tabbed text in the cell whatever the Table picker says; fills and the picture do not come"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", length = 4 }
+note = "still the 2 x 2 table"
+[[step]]
+expect = { query = "document", path = "/spreads/0/items", same = "items0" }
+note = "verify: /spreads/0/items lists the frames; no new frame"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "tables were placed as tabbed text" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "not linked" }, exists = true }
+note = "verify: both warnings are in the one alert"
+[[step]]
+screenshot = "the cell and the Import Warnings alert"

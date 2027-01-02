@@ -1,0 +1,34 @@
+id = "TBL-P10-S06"
+title = "A directly applied cell style survives an edit of the table style; the other body cells follow"
+features = ["TBL-125"]
+observed_by = ["document"]
+setup = "p10-applied"
+
+[[step]]
+cmd = "style.cell.create"
+params = { name = "Note", fill = "[Paper]" }
+[[step]]
+cmd = "style.cell.apply"
+params = { name = "Note", story = "$t/story", table = "$t/table", row = 2, col = 1 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Note" }
+[[step]]
+cmd = "style.table.edit"
+params = { name = "Data", body = "Head" }
+note = "hand test edits Data in its options dialog: Body Rows to Head"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/style", equals = "Note" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/7/fill", equals = "[Paper]" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/style", equals = "Head" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fillTint", equals = 0.75 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/11/style", equals = "Head" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [3, 3], cols = [2, 2] }, path = "/fillTint", equals = 0.75 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/13/style", equals = "Head" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [1, 1] }, path = "/fillTint", equals = 0.75 }

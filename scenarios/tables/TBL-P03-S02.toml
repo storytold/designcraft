@@ -1,0 +1,46 @@
+id = "TBL-P03-S02"
+title = "An At Least row with Maximum 30 pt stops growing at 30 pt and the overset cell is reported (red dot on the canvas)"
+features = ["TBL-085", "TBL-089"]
+observed_by = ["document", "ui", "a11y"]
+setup = "table-5x3"
+note = "The red dot on the canvas has no observer: the scenario reads its source (oversetCells, the dialog's overset note) and keeps a screenshot. A pixel probe at the cell's bottom-right corner would make the dot itself checkable."
+
+[[step]]
+caret = { row = 1, col = 2, at = "end" }
+[[step]]
+menu = "Table › Cell Options › Rows and Columns…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/tab", equals = "rowsColumns" }
+[[step]]
+expect = { query = "a11y", find = { name = "Maximum" }, path = "/enabled", equals = true, note = "the row is At Least" }
+[[step]]
+dialog_set = { field = "maxHeight", value = 30 }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [2, 2] }, path = "/maxHeight", equals = 30 }
+# The cell fits so far: nothing overset.
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/oversetCells", length = 0 }
+# A lot of text in the cell: 40 words of about 5 characters in a column about 120 pt wide.
+[[step]]
+caret = { row = 1, col = 2, at = "end" }
+[[step]]
+text = " alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows/1/rect/3", less = 30.01, note = "the row stops at its maximum" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 2, overset = true } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/oversetCells", contains = [1, 2] }
+# The dialog's text form of the dot.
+[[step]]
+caret = { row = 1, col = 2, at = "end" }
+[[step]]
+menu = "Table › Cell Options › Rows and Columns…"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Some selected cells are overset" }, exists = true }
+[[step]]
+dialog_cancel = true
+[[step]]
+screenshot = "the capped row; a red dot sits at the bottom-right corner of the overset cell"

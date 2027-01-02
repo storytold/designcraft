@@ -1,0 +1,52 @@
+id = "TBL-P05-S05"
+title = "Page Up/Down in a second threaded frame go to that frame's first and last rows, never the repeated header"
+features = ["TBL-142"]
+observed_by = ["document"]
+setup = "p05-threaded-table"
+note = "table.layout shows which rows each frame draws, so the expected rows are read from the layout's relations, not assumed."
+
+# Premise: the table flows into both frames, its header repeats at the top of frame 2, and nothing is overset.
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, save = "lay", path = "/overset", length = 0 }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f1/id", kind = "body", repeated = false } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", kind = "header", repeated = true } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", kind = "body", repeated = false } }
+# The first row frame 2 draws below its repeated header is row 4, the last is row 15: row 3 is still in frame 1.
+[[step]]
+expect = { saved = "lay", path = "/rows", not_contains = { frame = "$f2/id", row = 3, repeated = false } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", row = 4, repeated = false } }
+[[step]]
+expect = { saved = "lay", path = "/rows", contains = { frame = "$f2/id", row = 15, repeated = false } }
+
+# A click in a middle row of frame 2 puts the caret there.
+[[step]]
+click_cell = { story = "$t/story", table = "$t/table", row = 9, col = 1, frame = "$f2/id" }
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 9, col = 1 } }
+[[step]]
+key = "PageUp"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 4, col = 1 } }
+[[step]]
+expect = { query = "selection", path = "/text/cell/row", not_equals = 0 }
+[[step]]
+key = "PageDown"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 15, col = 1 } }
+# From a cell in frame 1, Page Up and Down stay within frame 1's rows.
+[[step]]
+click_cell = { story = "$t/story", table = "$t/table", row = 2, col = 1, frame = "$f1/id" }
+[[step]]
+key = "PageDown"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 3, col = 1 } }
+[[step]]
+key = "PageUp"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 0, col = 1 } }
+[[step]]
+screenshot = "the caret in the last row of the second frame"

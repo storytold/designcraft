@@ -1,0 +1,22 @@
+id = "TBL-P05-S09"
+title = "Table › Select › Select Cell and Cmd+/ select the caret's whole cell"
+features = ["TBL-018"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+[[step]]
+caret = { row = 2, col = 0, at = "end" }
+[[step]]
+menu = "Table › Select › Select Cell"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 2, c0 = 0, r1 = 2, c1 = 0 } }
+[[step]]
+screenshot = "one cell selected (tinted)"
+
+# The shortcut: Cmd+/ on macOS, Ctrl+/ elsewhere.
+[[step]]
+caret = { row = 3, col = 1, at = "end" }
+[[step]]
+key = "Cmd+Slash"
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 3, c0 = 1, r1 = 3, c1 = 1 } }

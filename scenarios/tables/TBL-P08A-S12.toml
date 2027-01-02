@@ -1,0 +1,48 @@
+id = "TBL-P08A-S12"
+title = "Go to Row on the inner table selects that row of the inner table and scrolls the view to it"
+features = ["TBL-013"]
+observed_by = ["document", "ui"]
+setup = "p08a-outer"
+
+# A taller inner table (5 rows) in outer cell (0, 0).
+[[step]]
+caret = { story = "$o/story", table = "$o/table", row = 0, col = 0, at = "end" }
+[[step]]
+cmd = "table.insert"
+params = { rows = 5, cols = 2 }
+save = "i"
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$i/table", cells = false }, path = "/rows", length = 5 }
+[[step]]
+request = { method = "ui.set", params = { zoom = 2 } }
+[[step]]
+caret = { story = "$i/story", table = "$i/table", row = 0, col = 0, at = "end" }
+[[step]]
+menu = "Table › Go to Row…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "goToRow" }
+[[step]]
+dialog_set = { field = "row", value = "1" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 0, c0 = 0, r1 = 0, c1 = 1 } }
+[[step]]
+expect = { query = "selection", path = "/cells/table", equals = "$i/table" }
+[[step]]
+snapshot = { name = "view_row1", query = "ui.inspect" }
+# Row 5 is lower on the page: the view scrolls down.
+[[step]]
+menu = "Table › Go to Row…"
+[[step]]
+dialog_set = { field = "row", value = "5" }
+note = "verify: the dialog's row field takes a string (it reads text); if it rejects, try value = 5"
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "selection", path = "/cells/range", equals = { r0 = 4, c0 = 0, r1 = 4, c1 = 1 } }
+[[step]]
+expect = { query = "selection", path = "/cells/table", equals = "$i/table" }
+[[step]]
+expect = { query = "ui.inspect", path = "/view/origin/y", greater = "view_row1" }
+note = "verify: ui.inspect has view.origin {x, y}; the greater check compares /view/origin/y with the snapshot's same path"

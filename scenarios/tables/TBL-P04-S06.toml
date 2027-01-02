@@ -1,0 +1,52 @@
+id = "TBL-P04-S06"
+title = "Alternating Column Strokes Every Other Column alternates the vertical lines in every row, header included; the outer border is unchanged"
+features = ["TBL-079"]
+observed_by = ["document", "ui"]
+setup = "p04-table"
+note = "Three columns: the lines at the end of columns 0 and 1 are governed in every row, header and footer rows included; the left of column 0 and the right of column 2 are the perimeter."
+
+[[step]]
+menu = "Table › Table Options › Alternating Column Strokes…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/section", equals = "columnStrokes" }
+[[step]]
+dialog_set = { field = "columnStrokesOn", value = true }
+[[step]]
+dialog_set = { field = "columnStrokes", value = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 0, skipLast = 0 } }
+note = "Every Other Column, First 3 pt, Next 0.5 pt"
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/columnStrokes/first", equals = 1 }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 0, col = 0, repeated = false, edges = { right = { weight = 3 } } }, note = "header row included" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 0, col = 1, repeated = false, edges = { right = { weight = 0.5 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 0, col = 0, repeated = false, edges = { left = { weight = 1 } } }, note = "outer border" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 0, col = 2, repeated = false, edges = { right = { weight = 1 } } }, note = "outer border" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, repeated = false, edges = { right = { weight = 3 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, repeated = false, edges = { right = { weight = 0.5 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, repeated = false, edges = { left = { weight = 1 } } }, note = "outer border" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 2, repeated = false, edges = { right = { weight = 1 } } }, note = "outer border" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 3, col = 0, repeated = false, edges = { right = { weight = 3 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 3, col = 1, repeated = false, edges = { right = { weight = 0.5 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 3, col = 0, repeated = false, edges = { left = { weight = 1 } } }, note = "outer border" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 3, col = 2, repeated = false, edges = { right = { weight = 1 } } }, note = "outer border" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 6, col = 0, repeated = false, edges = { right = { weight = 3 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 6, col = 1, repeated = false, edges = { right = { weight = 0.5 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 6, col = 0, repeated = false, edges = { left = { weight = 1 } } }, note = "outer border" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 6, col = 2, repeated = false, edges = { right = { weight = 1 } } }, note = "outer border" }

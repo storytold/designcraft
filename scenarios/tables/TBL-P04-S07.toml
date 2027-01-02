@@ -1,0 +1,41 @@
+id = "TBL-P04-S07"
+title = "Preserve Local Formatting, strokes: unchecked, OK replaces a cell's own bottom edge by the pattern; checked, the edge stays; one Undo restores what OK changed"
+features = ["TBL-079"]
+observed_by = ["document", "ui"]
+setup = "p04-table"
+note = "The checklist's red 2 pt edge is a 2 pt magenta edge (C=0 M=100 Y=0 K=0), a swatch every new document has. The edge is on cell (2, 1), whose bottom line is governed (below body row 2: the Next run, 0.5 pt)."
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 2, col = 1, stroke = { weight = 2, color = "C=0 M=100 Y=0 K=0", edges = "bottom" } }
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", rowStrokes = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 0, skipLast = 0 } }
+note = "preserveLocal is true by default: the cell's own edge wins over the pattern"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, repeated = false, edges = { bottom = { weight = 2 } } }, note = "own edge wins when the pattern is set without clearing" }
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rowStrokesPreserve", equals = false, note = "unchecked when the dialog opens" }
+[[step]]
+dialog_confirm = true
+note = "OK with no change: the page was shown and the box is unchecked, so the pattern replaces local edges"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, repeated = false, edges = { bottom = { weight = 0.5 } } }, note = "the pattern's Next stroke replaces the edge" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", not_contains = { row = 2, col = 1, repeated = false, edges = { bottom = { color = "C=0 M=100 Y=0 K=0" } } } }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, repeated = false, edges = { bottom = { weight = 2, color = "C=0 M=100 Y=0 K=0" } } }, note = "the own edge is back" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/rowStrokes/first", equals = 1, note = "the pattern from before the OK is still set" }
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+dialog_set = { field = "rowStrokesPreserve", value = true }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, repeated = false, edges = { bottom = { weight = 2, color = "C=0 M=100 Y=0 K=0" } } }, note = "Preserve Local Formatting keeps it" }

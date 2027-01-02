@@ -1,0 +1,44 @@
+id = "TBL-P01-S08"
+title = "A repeated header row is locked: not-allowed pointer, tooltip and status message say to edit the row at the table's start"
+features = ["TBL-029"]
+observed_by = ["document", "ui"]
+setup = "p01-threaded-table"
+differs_live = "the real pointer and the tooltip come from egui in a window"
+note = "The repeated header is the copy at the top of frame 2; table.layout gives its drawn rect (repeated = true), so the pointer is placed on it exactly."
+
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { frame = "$f2/id", row = 0, col = 0, repeated = true } }
+# The caret goes in a body cell of frame 2; the selection is read back after the locked click.
+[[step]]
+click_cell = { story = "$t/story", table = "$t/table", row = 14, col = 1, frame = "$f2/id" }
+[[step]]
+snapshot = { name = "sel", query = "selection" }
+[[step]]
+snapshot = { name = "cell_text", query = "table.get", params = { story = "$t/story", table = "$t/table" } }
+
+# Hover over the repeated header copy: not-allowed pointer and a tooltip that sends the user to the row at the table's start.
+[[step]]
+hover_cell = { story = "$t/story", table = "$t/table", row = 0, col = 0, repeated = true, frame = "$f2/id" }
+[[step]]
+expect = { query = "cursor", path = "/icon", equals = "NotAllowed" }
+[[step]]
+expect = { query = "cursor", path = "/tooltip", contains = "Edit it there" }
+[[step]]
+screenshot = "pointer over the repeated header row"
+
+# A click there changes nothing and says why.
+[[step]]
+click_cell = { story = "$t/story", table = "$t/table", row = 0, col = 0, repeated = true, frame = "$f2/id", real = true }
+[[step]]
+expect = { query = "selection", same = "sel" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", same = "cell_text" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Edit it there" }, exists = true, note = "the status bar's message" }
+# Typing after the click goes to the cell that still has the caret, not the repeated header.
+[[step]]
+text = "z"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "Head" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/29/text", equals = "z" }

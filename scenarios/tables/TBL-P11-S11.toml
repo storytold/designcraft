@@ -1,0 +1,27 @@
+id = "TBL-P11-S11"
+title = "Threading text on a path into a normal frame whose story has a table: the table is set only in the normal frame"
+features = ["TBL-065"]
+observed_by = ["document"]
+setup = "p11-path-and-table"
+note = "Threading merges the stories, so the table's story becomes the path text's story followed by the table. The table id is read from the setup; if threading renumbers it, table.layout needs the id from table.get instead."
+
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 0, frame = "$nf/id" }, note = "before: the table is in its own frame" }
+[[step]]
+cmd = "text.thread"
+params = { from = "$pf/id", to = "$nf/id" }
+save = "th"
+[[step]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 15, focus = 15 }
+note = "threading merges the stories and renumbers the table: the caret at its anchor (after the path text's 14 bytes and a break) names it"
+[[step]]
+expect = { query = "table.get", path = "/rows", length = 2, save = "tt" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$tt/story", table = "$tt/table" }, path = "/rows", contains = { row = 0, frame = "$nf/id" } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$tt/story", table = "$tt/table" }, path = "/rows", contains = { row = 1, frame = "$nf/id" } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$tt/story", table = "$tt/table" }, path = "/rows", not_contains = { frame = "$pf/id" }, note = "no table row on the path" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$tt/story", table = "$tt/table" }, path = "/overset", length = 0 }

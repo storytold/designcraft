@@ -1,0 +1,26 @@
+id = "TBL-P11-S09"
+title = "Inserting a table in text on a path is refused and changes nothing"
+features = ["TBL-065"]
+observed_by = ["document"]
+setup = "p11-path"
+
+[[step]]
+snapshot = { name = "before", query = "story.get", params = { story = "$ps/story" } }
+[[step]]
+cmd = "table.insert"
+params = { rows = 2, cols = 2 }
+expect_error = "a table can't be placed in text on a path"
+[[step]]
+expect = { query = "story.get", params = { story = "$ps/story" }, path = "/text", same = "before", note = "the story text is unchanged" }
+[[step]]
+expect = { query = "story.get", params = { story = "$ps/story" }, path = "/text", not_contains = "\uE009", note = "no table anchor" }
+[[step]]
+cmd = "text.select"
+params = { story = "$ps/story", anchor = 0, focus = 5 }
+[[step]]
+cmd = "table.convertFromText"
+params = { columnSeparator = "tab", rowSeparator = "paragraph" }
+expect_error = "a table can't be placed in text on a path"
+note = "Convert Text to Table is refused the same way, with the text selected."
+[[step]]
+expect = { query = "story.get", params = { story = "$ps/story" }, path = "/text", same = "before" }

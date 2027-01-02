@@ -1,0 +1,63 @@
+id = "TBL-P06-S11"
+title = "Preferences: the Paste radios switch with the keyboard, and a refused paste is announced"
+features = ["TBL-007", "TBL-009"]
+observed_by = ["a11y"]
+setup = "p06-3x3"
+differs_later = "arrow keys will select radios once craft-libs adds arrow selection to RadioGroup (issue to come)"
+differs_live = "checks the live-region text and radio state in-process; a screen reader is not exercised, and 'one Tab stop' is not asserted"
+
+# Part 2 (runs first so a failing part 1 does not hide it): the Paste radios in Preferences > Clipboard Handling.
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.preferences" } }
+note = "Preferences opened through its UI command; if ui.menu.invoke refuses it, try dialog_open = \"preferences\""
+[[step]]
+dialog_set = { field = "section", value = "clipboard" }
+note = "the section list's field is `section` (preferences.rs); the id is `clipboard`"
+[[step]]
+expect = { query = "a11y", find = { role = "RadioButton", name_contains = "Text and Formatting" }, path = "/checked", equals = true, note = "default selection; the radios' accessible names are the labels. Verify the node role/name if find returns null" }
+[[step]]
+click_label = "Text Only"
+[[step]]
+expect = { query = "a11y", find = { role = "RadioButton", name_contains = "Text Only" }, path = "/checked", equals = true }
+# Arrow keys move focus within the radio group; Space selects the focused radio.
+# A click does not move keyboard focus here: it stays on OK. Two Shift+Tab reach the radio group
+# (OK, Cancel, then the Paste radios as one stop).
+[[step]]
+key = "Shift+Tab"
+repeat = 2
+[[step]]
+expect = { query = "a11y", find = { focused = true }, path = "/name", equals = "Text Only" }
+[[step]]
+key = "ArrowUp"
+note = "the focused radio is Text Only; ArrowUp moves focus to Text and Formatting"
+[[step]]
+key = "Space"
+note = "craft-libs' RadioGroup selects with Space or Enter, not arrows"
+[[step]]
+expect = { query = "a11y", find = { role = "RadioButton", name_contains = "Text and Formatting" }, path = "/checked", equals = true }
+[[step]]
+key = "ArrowDown"
+[[step]]
+key = "Space"
+[[step]]
+expect = { query = "a11y", find = { role = "RadioButton", name_contains = "Text Only" }, path = "/checked", equals = true }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "prefs.set", params = {}, path = "/clipboardPaste", equals = "textOnly", note = "prefs.set with no keys returns the full preferences; if the runner only accepts queries here, use request = { method = \"engine.execute\", ... } with save and compare" }
+# Set it back to the default so later scenarios in this app start clean.
+[[step]]
+cmd = "prefs.set"
+params = { clipboardPaste = "formatted" }
+[[step]]
+expect = { query = "prefs.set", params = {}, path = "/clipboardPaste", equals = "formatted" }
+
+# Part 1: a refused paste is announced.
+[[step]]
+caret = { row = 0, col = 2, at = "start" }
+[[step]]
+snapshot = { name = "drained", query = "announcements", note = "reads (and so clears) what the caret step said" }
+[[step]]
+paste = "a\tb\nc\td"
+[[step]]
+expect = { query = "announcements", contains = "Insert rows or columns first" }

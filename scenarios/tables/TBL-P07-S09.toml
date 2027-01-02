@@ -1,0 +1,74 @@
+id = "TBL-P07-S09"
+title = "Linked Formatted Table: Update Link brings back the file's formatting over your fill, and warns that edits were replaced"
+features = ["TBL-006"]
+observed_by = ["document", "a11y"]
+setup = "p07-frame"
+
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.preferences" } }
+[[step]]
+dialog_set = { field = "section", value = "files" }
+note = "File Handling (section id 'files', preferences.rs)"
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Create Links When Placing Text and Spreadsheet Files" }, exists = true }
+note = "the label names spreadsheets"
+[[step]]
+click_label = { role = "CheckBox", name = "Create Links When Placing Text and Spreadsheet Files" }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Create Links When Placing Text and Spreadsheet Files" }, path = "/checked", equals = true }
+[[step]]
+click_label = { role = "Button", name = "OK" }
+note = "verify: Preferences applies on OK"
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+note = "stands in for choosing Prices in the Sheet picker. ui.dialog.set writes the field only: the picker's side effect (Cell Range takes the sheet's used range) is done by the next step."
+[[step]]
+dialog_set = { field = "range", value = "" }
+note = "an empty Cell Range means the sheet's used range"
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+note = "the caret at the table's anchor (the story holds only the table), so table.get needs no ids"
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 0, text = "Apple" } }
+[[step]]
+cmd = "table.get"
+params = { story = "$frame/story", cells = false }
+save = "t"
+[[step]]
+cmd = "table.setCell"
+params = { story = "$frame/story", table = "$t/table", row = 2, col = 0, fill = "C=100 M=0 Y=0 K=0" }
+[[step]]
+expect = { query = "links.list", contains = { edited = true } }
+[[step]]
+fixture = "prices-v2.xlsx"
+as = "prices.xlsx"
+note = "the placed file is replaced on disk by the changed version"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "links.update", params = { story = "$frame/story" } } }
+save = "u"
+note = "Update Link through the menu command, so that the warnings reach the status line"
+[[step]]
+expect = { saved = "u", path = "/warnings", contains = "were replaced by the file's text" }
+note = "the update result carries the warning: prices.xlsx: edits made to story N in the layout were replaced by the file's text"
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[step]]
+expect = { query = "table.get", path = "/cells", not_contains = { row = 2, col = 0, fill = "C=100 M=0 Y=0 K=0" }, note = "your fill is gone: the file's formatting came back" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 4, col = 0, text = "Fig", fill = "R=255 G=255 B=0" }, note = "the file's own yellow fill is back" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 3, col = 2, text = "€2.50" } }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 5, col = 0, text = "Kiwi" } }

@@ -1,0 +1,58 @@
+id = "TBL-P07-S04"
+title = "Unformatted Table with a table style gives plain cells with that style: no spreadsheet fills or bold"
+features = ["TBL-138"]
+observed_by = ["document", "a11y", "person"]
+setup = "p07-frame"
+
+[[step]]
+cmd = "style.cell.create"
+params = { name = "P07 Body", fill = "[Black]", tint = 0.25 }
+[[step]]
+cmd = "style.cell.create"
+params = { name = "P07 Head", fill = "[Black]", tint = 0.75 }
+[[step]]
+cmd = "style.table.create"
+params = { name = "P07 Data", body = "P07 Body", header = "P07 Head" }
+note = "the table style the checklist asks the tester to make"
+[[step]]
+fixture = "prices.xlsx"
+save = "x"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeWithOptions", params = { path = "$x/path" } } }
+note = "File > Place with Import Options. The OS file picker can't be driven, so the command takes the fixture's path (the file the picker would return)."
+[[step]]
+expect = { query = "a11y", find = { role = "Dialog", name = "Spreadsheet Import Options" }, exists = true }
+[[step]]
+dialog_set = { field = "sheet", value = "Prices" }
+note = "stands in for choosing Prices in the Sheet picker. ui.dialog.set writes the field only: the picker's side effect (Cell Range takes the sheet's used range) is done by the next step."
+[[step]]
+dialog_set = { field = "range", value = "" }
+note = "an empty Cell Range means the sheet's used range"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Table Style" }, path = "/enabled", equals = false }
+[[step]]
+dialog_set = { field = "table", value = "unformatted" }
+note = "stands in for choosing Unformatted Table in the Table picker"
+[[step]]
+expect = { query = "a11y", find = { role = "ComboBox", name = "Table Style" }, path = "/enabled", equals = true }
+[[step]]
+dialog_set = { field = "tableStyle", value = "P07 Data" }
+[[step]]
+click_label = { role = "Button", name = "OK" }
+[[step]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+note = "the caret at the table's anchor (the story holds only the table), so table.get needs no ids"
+[[step]]
+expect = { query = "table.get", path = "/style", equals = "P07 Data" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 2, col = 2, text = "€1.50" }, note = "values are the same as the formatted table" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 0, col = 0, colSpan = 2 }, note = "merges are kept in an unformatted table" }
+[[step]]
+expect = { query = "table.get", path = "/cells", not_contains = { fill = "R=255 G=255 B=0" }, note = "no spreadsheet fill" }
+[[step]]
+expect = { query = "document", path = "/swatches", not_contains = "R=255 G=255 B=0" }
+note = "no yellow swatch was made"
+[[step]]
+person = "Plain cells with the P07 Data table style's grey header and body fills; the Fig cell is not bold and not yellow. Bold has no document observer."

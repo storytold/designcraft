@@ -1,0 +1,114 @@
+id = "TBL-P02-S09"
+title = "Sort dialog: numbers by value, then text ignoring case, empty last; header and footer stay; Then By breaks ties"
+features = ["TBL-146"]
+observed_by = ["document", "ui", "a11y"]
+setup = "p02-sort"
+
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 0, at = "end" }
+[[step]]
+menu = "Table › Sort…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "sortRows" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Sort By" }, exists = true }
+note = "verify: accessible name starts with the visible label"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Sorts all 6 body rows" }, exists = true }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/headers", contains = "Item", note = "Sort By lists Column 1: Item from the first header row" }
+note = "verify: draft key `headers`"
+[[step]]
+dialog_cancel = true
+# Sort By column 1, ascending: numbers by value, then text ignoring case (B before b: stable), empty last.
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 0, at = "end" }
+[[step]]
+menu = "Table › Sort…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "sortRows" }
+[[step]]
+dialog_set = { field = "column", value = "0" }
+[[step]]
+dialog_set = { field = "order", value = "ascending" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "2" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/6/text", equals = "10" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/9/text", equals = "1a" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/12/text", equals = "B" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/15/text", equals = "b" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/18/text", equals = "" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "Item" }
+note = "header row did not move"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/21/text", equals = "Total" }
+note = "footer row did not move"
+[[step]]
+expect = { query = "document.history", path = "/undo", contains = "Sort" }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "B" }
+note = "undone in one step"
+# Then By column 2 (Qty): breaks the B / b tie, b (a) before B (z).
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 0, at = "end" }
+[[step]]
+menu = "Table › Sort…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "sortRows" }
+[[step]]
+dialog_set = { field = "column", value = "0" }
+[[step]]
+dialog_set = { field = "order", value = "ascending" }
+[[step]]
+dialog_set = { field = "thenBy", value = "1" }
+[[step]]
+dialog_set = { field = "thenOrder", value = "ascending" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "2" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/6/text", equals = "10" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/9/text", equals = "1a" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/12/text", equals = "b" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/15/text", equals = "B" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/18/text", equals = "" }
+[[step]]
+cmd = "edit.undo"
+# Descending: empty keys stay last, header and footer stay.
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 0, at = "end" }
+[[step]]
+menu = "Table › Sort…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "sortRows" }
+[[step]]
+dialog_set = { field = "column", value = "0" }
+[[step]]
+dialog_set = { field = "order", value = "descending" }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/18/text", equals = "" }
+note = "empty cell last when descending"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "Item" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/21/text", equals = "Total" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", not_equals = "2" }
+note = "the order changed: the smallest number, first when ascending, is no longer first"

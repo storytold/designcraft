@@ -1,0 +1,36 @@
+id = "TBL-P06-S06"
+title = "Copied cells paste as a new table at a caret in plain text outside any table"
+features = ["TBL-032", "TBL-010"]
+observed_by = ["document", "person"]
+setup = "p06-3x3"
+differs_live = "the copy is taken through the in-process test clipboard, not the OS clipboard"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, text = "K0" }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, text = "K1" }
+[[step]]
+select = { rows = [0, 1], cols = [0, 1] }
+[[step]]
+menu = "Edit › Copy"
+# The caret goes in the "Intro" text before the table.
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = 5, focus = 5 }
+note = "offset 5 is the end of 'Intro' in the frame's story; the table anchor follows it"
+[[step]]
+snapshot = { name = "story_before", query = "story.get", params = { story = "$t/story" } }
+[[step]]
+menu = "Edit › Paste"
+note = "own copy path (see S04). The new table's id is not known here, so the check is that the story changed and the original table is untouched; the person step shows the result."
+# The story gained a table anchor; the original table is unchanged.
+[[step]]
+expect = { query = "story.get", params = { story = "$t/story" }, path = "/text", changed = "story_before" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "K0" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/8/text", equals = "old" }
+[[step]]
+person = "Two tables: the original 3 x 3 and a new 2 x 2 table beside it in the same frame, holding K0, old / old, K1"

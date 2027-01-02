@@ -1,0 +1,41 @@
+id = "TBL-P05-S04"
+title = "Alt+Home/End and Alt+Page Up/Down jump to the row's and column's ends"
+features = ["TBL-140", "TBL-141", "TBL-142"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+key = "Alt+Home"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 2, col = 0 } }
+[[step]]
+expect = { query = "selection", path = "/text/anchor", equals = 0 }
+
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+key = "Alt+End"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 2, col = 2 } }
+[[step]]
+expect = { query = "selection", path = "/text/anchor", equals = 0 }
+
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+key = "Alt+PageUp"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 0, col = 1 } }
+[[step]]
+expect = { query = "selection", path = "/text/anchor", equals = 0 }
+
+[[step]]
+caret = { row = 2, col = 1, at = "end" }
+[[step]]
+key = "Alt+PageDown"
+[[step]]
+expect = { query = "selection", path = "/text/cell", equals = { table = "$t/table", row = 4, col = 1 } }
+[[step]]
+expect = { query = "selection", path = "/text/anchor", equals = 0 }

@@ -1,0 +1,62 @@
+id = "TBL-P09-S05"
+title = "New Table Style from a table: dialog prefilled and named 'Table Style 1'; a shortcut shows dimmed and applies in another table with an announcement"
+features = ["TBL-106", "TBL-128", "TBL-104"]
+observed_by = ["document", "a11y", "ui"]
+setup = "p09-plain"
+
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", spaceBefore = 9 }
+note = "gives the table a look the dialog can prefill from"
+[[step]]
+request = { method = "ui.set", params = { panel = "tableStyles" } }
+[[step]]
+click_label = "Table Styles Menu"
+[[step]]
+click_label = "New Table Style…"
+note = "menu item of the panel menu (MenuItem; role not given)"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "tableStyleOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/new", equals = true }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rename", equals = "Table Style 1" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/prefill/spaceBefore", equals = 9 }
+note = "verify: the prefill is the serialized TableStyle; the key may be snake_case (space_before) or nested"
+# A shortcut: Cmd+Alt+5 is Ctrl+Alt+5 off macOS.
+[[step]]
+dialog_set = { field = "shortcut", value = "Cmd+Alt+5" }
+note = "stands in for recording the chord with the Shortcut field's recorder (click it, press the keys): verify the recorder separately"
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "style.list", path = "/table", contains = "Table Style 1" }
+[[step]]
+expect = { query = "style.list", path = "/shortcuts/table/Table Style 1", contains = "Alt+5" }
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Table Style 1" }, path = "/description", contains = "Shortcut" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Alt+5" }, exists = true }
+note = "the dimmed shortcut text at the row's end (a Text node named by the chord as displayed). verify: Linux shows 'Ctrl+Alt+5'"
+[[step]]
+person = "the shortcut text is dimmed at the end of the Table Style 1 row"
+# Another table in the same story: insert at the start of the text, then press the chord.
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = 0, focus = 0 }
+[[step]]
+cmd = "table.insert"
+params = { rows = 2, cols = 2 }
+save = "t2"
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table", cells = false }, path = "/style", not_equals = "Table Style 1" }
+[[step]]
+snapshot = { name = "drained", query = "announcements" }
+[[step]]
+key = "Cmd+Alt+5"
+note = "verify: egui's key name for the digit 5 is 5; the caret must be in the new table (table.insert leaves it there)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t2/story", table = "$t2/table", cells = false }, path = "/style", equals = "Table Style 1" }
+[[step]]
+expect = { query = "announcements", contains = "Applied table style" }

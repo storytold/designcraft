@@ -1,0 +1,17 @@
+id = "TBL-P12-S11"
+title = "When the table no longer fits its frame, the cells that do not fit are named overset"
+features = ["TBL-135"]
+observed_by = ["a11y", "render"]
+setup = "p12-overset"
+note = "The red overset line (above the header row, or in the field of a clipped cell) is painted, not a node; the label suffix ' (overset)' is its non-colour signal and is what is asserted. The screenshot shows the line."
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = true, note = "the first row fits: its fields keep their plain names" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name_contains = "(overset)" }, exists = true, note = "a cell that does not fit is named overset" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 3, Column 1 (overset)" }, exists = true, note = "a row with no placement at all is overset from its start" }
+[[step]]
+screenshot = "The editor: a red overset line above the table block or inside the clipped cells"

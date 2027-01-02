@@ -1,0 +1,31 @@
+id = "TBL-P03-S08"
+title = "Crossed diagonal lines with Content In Front are drawn behind the cell text"
+features = ["TBL-082"]
+observed_by = ["document", "person"]
+setup = "table-5x3"
+note = "Draw order inside a cell has no observer (a pixel probe on a screenshot, or a render list per cell, would make it checkable): the option is read back and the picture is a person step."
+
+[[step]]
+select = { rows = [1, 1], cols = [0, 0] }
+[[step]]
+menu = "Table › Cell Options › Diagonal Lines…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/tab", equals = "diagonalLines" }
+[[step]]
+dialog_set = { field = "lines", value = "crossed" }
+[[step]]
+dialog_set = { field = "inFront", value = false }
+[[step]]
+dialog_set = { field = "diagonal.weight", value = 2 }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellDiagonal", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/lines", equals = "crossed" }
+[[step]]
+expect = { query = "table.getCellDiagonal", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/inFront", equals = false }
+[[step]]
+expect = { query = "table.getCellDiagonal", params = { story = "$t/story", table = "$t/table", rows = [2, 2], cols = [0, 0] }, path = "/lines", equals = "none" }
+[[step]]
+screenshot = "crossed diagonals in the first body cell"
+[[step]]
+person = "The two diagonal lines run behind the word in the cell: the letters are drawn over them."

@@ -1,0 +1,62 @@
+id = "TBL-P10-S12"
+title = "Load Table and Cell Styles from another document lists both kinds and brings Data with Body and Head"
+features = ["TBL-115", "TBL-116"]
+observed_by = ["document", "a11y", "ui"]
+setup = "p10-applied"
+
+[[step]]
+request = { method = "app.save", params = { path = "$out/p10-A.designcraft" } }
+note = "document A saved; .designcraft is the native extension (file.save appends it when missing)."
+[[step]]
+cmd = "file.new"
+note = "document B, becomes the active document"
+[[step]]
+cmd = "style.list"
+params = {}
+save = "b_before"
+[[step]]
+expect = { query = "style.list", path = "/table", not_contains = "Data" }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+click_label = "Cell Styles Menu"
+[[step]]
+expect = { query = "a11y", find = { name = "Load Table and Cell Styles…" }, exists = true }
+note = "the menu item exists. Not clicked: it opens the OS file picker, which the runner cannot answer."
+[[step]]
+key = "Escape"
+[[step]]
+cmd = "style.load.list"
+params = { path = "$out/p10-A.designcraft" }
+save = "list"
+[[step]]
+expect = { query = "style.load.list", params = { path = "$out/p10-A.designcraft" }, path = "/table", contains = { name = "Data" } }
+[[step]]
+expect = { query = "style.load.list", params = { path = "$out/p10-A.designcraft" }, path = "/cell", contains = { name = "Body" } }
+[[step]]
+dialog_open = { id = "loadStyles", fields = { path = "$out/p10-A.designcraft", conflicts = "redefine", paragraph = [], character = [], table = "$list/table", cell = "$list/cell" } }
+note = "what pick_styles(\"tableAndCell\") opens after the picker; field keys from app/files.rs. The rows from style.load.list are passed on unchanged."
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Data" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Body" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Head" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Table Styles" }, exists = true }
+note = "group heading; the panel tab of the same name may also match"
+[[step]]
+expect = { query = "a11y", find = { name = "Cell Styles" }, exists = true }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "style.list", path = "/table", contains = "Data" }
+[[step]]
+expect = { query = "style.list", path = "/cell", contains = "Body" }
+[[step]]
+expect = { query = "style.list", path = "/cell", contains = "Head" }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Loaded " }, exists = true }
+note = "status bar 'Loaded {n} styles'; n is expected to be 3 (Data, Body, Head) - check the figure by eye in the screenshot"
+[[step]]
+screenshot = "document B after loading: status bar"

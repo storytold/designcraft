@@ -1,0 +1,16 @@
+id = "TBL-P05-S08"
+title = "Typing over a two-cell selection, then Backspace, removes only the typed letter"
+features = ["TBL-034"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+[[step]]
+snapshot = { name = "before", query = "table.get", params = { story = "$t/story", table = "$t/table" } }
+[[step]]
+select = { rows = [1, 1], cols = [0, 1] }
+[[step]]
+text = "x"
+[[step]]
+key = "Backspace"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", same = "before" }

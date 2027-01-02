@@ -1,0 +1,40 @@
+id = "TBL-P03-S06"
+title = "Clip Contents to Cell off lets a long word overhang a narrow cell; on clips it, on screen and in the PDF"
+features = ["TBL-087"]
+observed_by = ["document", "export", "person"]
+setup = "table-5x3"
+note = "No control method observes ink past a cell edge: table.layout's `clipped` covers graphic cells only, the runner has no pixel probe for a screenshot region, and its PDF readers give text (pdf_text), not clip paths or glyph positions. The option is read back; the overhang and the clip are person steps. A pixel probe (ink right of a rect) or a PDF content-stream reader would make them scriptable."
+
+[[step]]
+cmd = "table.setColumnWidth"
+params = { story = "$t/story", table = "$t/table", col = 1, width = 30 }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 1, text = "Supercalifragilistic" }
+[[step]]
+caret = { row = 1, col = 1, at = "end" }
+[[step]]
+menu = "Table › Cell Options › Text…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/clipText", equals = false }
+[[step]]
+dialog_confirm = true
+[[step]]
+screenshot = "Clip Contents to Cell off: the word runs past the narrow cell"
+[[step]]
+caret = { row = 1, col = 1, at = "end" }
+[[step]]
+menu = "Table › Cell Options › Text…"
+[[step]]
+dialog_set = { field = "clipText", value = true }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [1, 1] }, path = "/clipText", equals = true }
+[[step]]
+screenshot = "Clip Contents to Cell on: the word is cut at the cell edge"
+[[step]]
+cmd = "file.exportPdf"
+params = { path = "$out/p03-s06.pdf" }
+[[step]]
+person = "Open the exported PDF (in the report folder): the word is cut at the cell edge, as on screen."

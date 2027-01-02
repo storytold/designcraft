@@ -1,0 +1,33 @@
+id = "TBL-P05-S11"
+title = "Shift+Right before the table selects it as one character; Delete removes it, one Undo restores it"
+features = ["TBL-028"]
+observed_by = ["document"]
+setup = "table-5x3"
+
+# The caret just before the table: at its anchor character's offset in the story.
+[[step]]
+cmd = "table.get"
+params = { story = "$t/story", table = "$t/table", cells = false }
+save = "tg"
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = "$tg/anchor", focus = "$tg/anchor" }
+[[step]]
+snapshot = { name = "before", query = "selection" }
+[[step]]
+key = "Shift+ArrowRight"
+# The selection spans the table's anchor character: its focus moved past the caret.
+[[step]]
+expect = { query = "selection", path = "/text/focus", greater = "before" }
+[[step]]
+expect = { query = "selection", path = "/text/cell", exists = false }
+[[step]]
+screenshot = "the whole table tinted as selected"
+[[step]]
+key = "Delete"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, error = "table" }
+[[step]]
+menu = "Edit › Undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/rows", length = 5 }

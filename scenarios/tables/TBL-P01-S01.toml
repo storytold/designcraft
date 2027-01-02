@@ -1,0 +1,49 @@
+id = "TBL-P01-S01"
+title = "Create Table with no frame: arm, draw a rectangle, get a frame holding a 3 x 3 table; one Undo removes both"
+features = ["TBL-001"]
+observed_by = ["document", "a11y", "ui"]
+setup = "p01-blank"
+
+[[step]]
+snapshot = { name = "before", query = "document.inspect" }
+[[step]]
+menu = "Table › Create Table…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "insertTable" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/create", equals = true }
+[[step]]
+dialog_set = { field = "bodyRows", value = 3 }
+[[step]]
+dialog_set = { field = "columns", value = 3 }
+[[step]]
+dialog_confirm = true
+note = "OK arms the table cursor; no table is made yet"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Drag to draw the table, or press Esc to cancel" }, exists = true, note = "the status bar" }
+[[step]]
+expect = { query = "document.inspect", path = "/spreads/0/items", same = "before" }
+
+# Drag on the page: real pointer input, at page points turned into screen points through the view.
+[[step]]
+drag = { x = 100, y = 150, toX = 400, toY = 330, space = "canvas" }
+[[step]]
+screenshot = "the table drawn by the drag"
+[[step]]
+expect = { query = "document.inspect", path = "/spreads/0/items", changed = "before" }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/bodyRows", equals = 3 }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/columns", length = 3 }
+[[step]]
+expect = { query = "table.get", params = { cells = false }, path = "/headerRows", equals = 0 }
+[[step]]
+expect = { query = "document.inspect", path = "/stories/0/overset", equals = false }
+
+# One Undo removes the frame and the table together.
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "document.inspect", path = "/spreads/0/items", same = "before" }
+[[step]]
+expect = { query = "document.inspect", path = "/stories", same = "before" }

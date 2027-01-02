@@ -1,0 +1,37 @@
+id = "TBL-P03-S03"
+title = "Vertical Justification Justify spreads the cell's lines to its bottom; Paragraph Spacing Limit is enabled only for Justify"
+features = ["TBL-086"]
+observed_by = ["document", "a11y", "person"]
+setup = "table-5x3"
+note = "No control method reads where a cell's lines sit (a query for the lines' rects in a cell, like table.layout for cells, would make the spread checkable). The scenario checks the option and the field states, then asks a person to judge the spread and the Rule Below / shading behaviour."
+
+# A tall At Least row (120 pt) with two paragraphs in its first cell, so there is room to spread.
+[[step]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", row = 1, height = 120, mode = "atLeast" }
+[[step]]
+caret = { row = 1, col = 0, at = "end" }
+[[step]]
+text = " one"
+[[step]]
+key = "Enter"
+[[step]]
+text = "Second paragraph of the cell"
+[[step]]
+screenshot = "before: Top alignment, lines at the cell top"
+[[step]]
+menu = "Table › Cell Options › Text…"
+[[step]]
+expect = { query = "a11y", find = { role = "TextInput", name = "Paragraph Spacing Limit" }, path = "/enabled", equals = false, note = "Top alignment" }
+[[step]]
+dialog_set = { field = "vj", value = "justify" }
+[[step]]
+expect = { query = "a11y", find = { role = "TextInput", name = "Paragraph Spacing Limit" }, path = "/enabled", equals = true }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/vj", equals = "justify" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, overset = false } }
+[[step]]
+person = "Justify: the first line is at the cell top and the last line ends at the cell bottom, with equal gaps between the lines. Then give the second paragraph a Rule Below (Paragraph panel, Paragraph Rules): the rule follows the last line. Shading or a border on the paragraph stretches with the lines."

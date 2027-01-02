@@ -1,0 +1,27 @@
+id = "TBL-P07-S13"
+title = "A text file placed with the caret in a graphic cell is refused with the Convert Cell to Text Cell hint"
+features = ["TBL-093"]
+observed_by = ["document", "a11y"]
+setup = "p07-graphic"
+
+[[step]]
+fixture = "table2x2.docx"
+save = "x"
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 1, at = "end" }
+note = "verify: a caret can be put in a graphic cell by table.select + text.move; if it refuses, the scenario has no way to put the insertion point there"
+[[step]]
+cmd = "file.place"
+params = { base64 = "SGVsbG8=", name = "note.txt" }
+expect_error = "a graphic cell holds no text; use Table › Convert Cell to Text Cell first"
+note = "a text file ('Hello') placed straight through the command"
+[[step]]
+request = { method = "ui.menu.invoke", params = { command = "app.placeDialog", params = { path = "$x/path" } } }
+expect_error = "a graphic cell holds no text"
+note = "File > Place with the .docx fixture standing in for the text file (the picker can't be driven)"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "a graphic cell holds no text" }, exists = true }
+note = "verify: the refusal is shown (alert or status line)"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", length = 4 }
+note = "nothing was placed"

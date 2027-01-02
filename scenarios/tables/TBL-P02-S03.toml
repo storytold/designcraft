@@ -1,0 +1,57 @@
+id = "TBL-P02-S03"
+title = "Alt-drag below a body row adds one row of about the drag, several copies past twice the height; releasing Alt makes it a resize"
+features = ["TBL-037"]
+observed_by = ["document", "ui"]
+setup = "p02-table"
+differs_live = "the real Alt key and pointer path"
+
+# Precondition: the geometry in _setups.P02.toml holds (first body row spans y 132..162, x from 72).
+[[step]]
+expect = { query = "cell_rect", params = { story = "$t/story", table = "$t/table", row = 2, col = 0 }, path = "/y0", equals = 132 }
+note = "table.layout: the first body row is drawn from y 132. A different y means the frame has a text inset: the drag points below follow the layout, so only this premise changes."
+[[step]]
+expect = { query = "cell_rect", params = { story = "$t/story", table = "$t/table", row = 2, col = 0 }, path = "/x0", equals = 72 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+# Alt after the press, drag down 20 pt from the border under the first body row (y 162).
+[[step]]
+drag_cell = { from = { story = "$t/story", table = "$t/table", row = 2, col = 1, fy = 1 }, by = [0, 20], modsAt = [{ step = 1, mods = { alt = true } }] }
+note = "from the border under the first body row (the cell's bottom edge in table.layout); modsAt step 1 = after the press"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 8 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/3/height", greater = 15 }
+note = "about 20"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/3/height", less = 25 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/2/height", equals = 30 }
+[[step]]
+expect = { query = "document.history", path = "/undo", contains = "Add or Remove Rows" }
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+# Drag down past twice the row height (70 pt): several copies of the row.
+[[step]]
+drag_cell = { from = { story = "$t/story", table = "$t/table", row = 2, col = 1, fy = 1 }, by = [0, 70], modsAt = [{ step = 1, mods = { alt = true } }] }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 9 }
+note = "spec B2: round(70 / 30) = 2 copies; the relation is more than one new row"
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+# Release Alt mid-drag: it becomes a plain resize of the row again.
+[[step]]
+pointer = { events = [ { kind = "down", cell = { story = "$t/story", table = "$t/table", row = 2, col = 1, fy = 1 } }, { kind = "drag", cell = { story = "$t/story", table = "$t/table", row = 2, col = 1, fy = 1, dy = 10 }, mods = { alt = true } }, { kind = "drag", cell = { story = "$t/story", table = "$t/table", row = 2, col = 1, fy = 1, dy = 20 }, mods = { alt = true } }, { kind = "drag", cell = { story = "$t/story", table = "$t/table", row = 2, col = 1, fy = 1, dy = 25 }, mods = {} }, { kind = "up", cell = { story = "$t/story", table = "$t/table", row = 2, col = 1, fy = 1, dy = 25 }, mods = {} } ] }
+note = "verify: ui.pointer takes `mods` per event and an empty object releases Alt"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 7 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/2/height", greater = 40 }
+note = "a plain resize by 25 pt"
+[[step]]
+cmd = "edit.undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/2/height", equals = 30 }

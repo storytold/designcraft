@@ -1,0 +1,34 @@
+id = "TBL-P02-S07"
+title = "A copy made in another app after copying rows makes Paste After refuse"
+features = ["TBL-043"]
+observed_by = ["document", "a11y"]
+setup = "p02-table"
+differs_live = "another application's copy is played through ui.clipboard.set, and the runner's test clipboard stands in for the system clipboard the menu path reads"
+
+# Copy two whole rows and paste them: this works (9 rows).
+[[step]]
+select = { rows = [2, 3], cols = [0, 2] }
+[[step]]
+menu = "Edit › Copy"
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 5, col = 0, at = "end" }
+[[step]]
+menu = "Table › Paste After"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 9 }
+note = "the rows were pasted"
+# Another application copies some text.
+[[step]]
+clipboard_set = "foreign text"
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 5, col = 0, at = "end" }
+[[step]]
+menu = "Table › Paste After"
+note = "the menu path reports the refusal on the status line, not as an error reply"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "copy whole rows or columns first" }, exists = true, note = "the status line says why nothing was pasted" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows", length = 9 }
+note = "nothing was pasted"
+[[step]]
+expect = { query = "engine.commands", contains = { id = "table.pasteAfter", enabled = false }, note = "Paste After is disabled: the row copy is stale" }

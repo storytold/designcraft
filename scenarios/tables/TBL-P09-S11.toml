@@ -1,0 +1,52 @@
+id = "TBL-P09-S11"
+title = "Keyboard: Tab moves through rows and footer buttons, Enter applies, Shift+F10 opens the row menu, Escape returns focus to the row"
+features = []
+observed_by = ["a11y", "document"]
+setup = "p09-tables"
+
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+# Focus a row by clicking it ([None] is the first row), then Tab to the next ones.
+[[step]]
+focus_label = { role = "Button", name = "[None]" }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Shaded" }, path = "/focused", equals = true }
+[[step]]
+key = "Enter"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/style", equals = "Shaded" }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Light" }, path = "/focused", equals = true }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Cell Styles Menu" }, path = "/focused", equals = true }
+note = "the footer follows the rows: menu button, Create New Style, Delete Style"
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Create New Style" }, path = "/focused", equals = true }
+[[step]]
+key = "Tab"
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Delete Style" }, path = "/focused", equals = true }
+[[step]]
+key = "Shift+Tab"
+repeat = 3
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Light" }, path = "/focused", equals = true }
+note = "Delete Style, Create New Style, Cell Styles Menu, then Light: three steps back from Delete Style"
+# The row menu.
+[[step]]
+key = "Shift+F10"
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Edit \"Light\"" }, exists = true }
+note = "the row menu's 'Edit \"Light\"…' item. verify: the key the runner sends for the context-menu key; egui has none, Shift+F10 is the panel's documented alternative"
+[[step]]
+key = "Escape"
+[[step]]
+expect = { query = "a11y", find = { role = "Button", name = "Light" }, path = "/focused", equals = true }

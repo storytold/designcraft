@@ -1,0 +1,26 @@
+id = "TBL-P11-S03"
+title = "A Column Break chosen at a body cell starts that row in the next column and leaves no character in the cell"
+features = ["TBL-144"]
+observed_by = ["document", "ui"]
+setup = "p11-columns"
+
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 3, column = 0 }, note = "before: every row is in the first column" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 3, col = 0, at = "end" }
+[[step]]
+menu = "Type › Insert Break Character › Column Break"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 3, column = 1 } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 4, column = 1 }, note = "the rows after it follow" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 2, column = 0 } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", equals = "B3", note = "the cell text is unchanged" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/text", not_contains = "\uE002" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/rows/3/start", equals = "nextColumn" }
+[[step]]
+screenshot = "Rows B3 and B4 in the second column"

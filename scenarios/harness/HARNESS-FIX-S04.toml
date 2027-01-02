@@ -1,0 +1,32 @@
+# Harness self-check: the generated Word file places as a paragraph and a 2 × 2 table, and the
+# export readers read the package and a PDF exported into the run's folder.
+id = "HARNESS-FIX-S04"
+title = "table2x2.docx places as text with a table; zip_entry and pdf_text read it back"
+observed_by = ["document", "export"]
+
+[[step]]
+cmd = "file.new"
+[[step]]
+fixture = "table2x2.docx"
+save = "x"
+[[step]]
+expect = { query = "zip_entry", params = { path = "$x/path" }, contains = "word/document.xml" }
+[[step]]
+expect = { query = "zip_entry", params = { path = "$x/path", entry = "document.xml" }, contains = "<w:t>B2</w:t>" }
+[[step]]
+cmd = "file.place"
+params = { path = "$x/path", rect = [36, 36, 576, 400] }
+save = "p"
+[[step]]
+expect = { query = "story.get", params = { story = "$p/story" }, path = "/text", contains = "Before the table." }
+# The table's anchor follows the paragraph "Before the table.\n" (18 bytes).
+[[step]]
+cmd = "text.select"
+params = { story = "$p/story", anchor = 18, focus = 18 }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 1, col = 1, text = "B2" } }
+[[step]]
+cmd = "file.exportPdf"
+params = { path = "$out/fixture-docx.pdf" }
+[[step]]
+expect = { query = "pdf_text", params = { path = "$out/fixture-docx.pdf", page = 1 }, contains = "Before the table." }

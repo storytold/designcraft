@@ -1,0 +1,44 @@
+id = "TBL-P03-S04"
+title = "Rotation 90 or 270 composes the text turned and an At Least row grows to hold the line"
+features = ["TBL-086"]
+observed_by = ["document", "person"]
+setup = "table-5x3"
+note = "The checklist (and compose's turned_text_runs_across_the_row) have an At Least row growing to hold turned text; spec TBL-P03 'Rotation' says 90 and 270 'add nothing to need'. The scenario follows the checklist and the code. Caret and selection along the turned text have no observer (a caret-rect query would make them checkable): that part is a person step."
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 2, text = "A fairly long turned label" }
+[[step]]
+snapshot = { name = "row_before", query = "table.layout", params = { story = "$t/story", table = "$t/table" } }
+[[step]]
+caret = { row = 1, col = 2, at = "end" }
+[[step]]
+menu = "Table › Cell Options › Text…"
+[[step]]
+dialog_set = { field = "rotation", value = 90 }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [2, 2] }, path = "/rotation", equals = 90 }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows/1/rect/3", greater = "row_before", note = "snapshot of the whole layout; compared at the same path" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 2, overset = false } }
+[[step]]
+screenshot = "text turned 90, running downward in a taller row"
+[[step]]
+caret = { row = 1, col = 2, at = "end" }
+[[step]]
+menu = "Table › Cell Options › Text…"
+[[step]]
+dialog_set = { field = "rotation", value = 270 }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [2, 2] }, path = "/rotation", equals = 270 }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows/1/rect/3", greater = "row_before" }
+[[step]]
+screenshot = "text turned 270, running upward"
+[[step]]
+person = "Click into the turned text, type, then drag-select part of it: the caret, the selection and the typed characters follow the turned line (vertical), not a horizontal one."

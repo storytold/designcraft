@@ -1,0 +1,35 @@
+id = "TBL-P09-S14"
+title = "New Cell Style with the caret at the table's anchor opens prefilled"
+features = ["TBL-105"]
+observed_by = ["document", "ui"]
+setup = "p09-cells"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, fill = "C=100 M=0 Y=0 K=0" }
+note = "the table's top-left cell gives the look at the anchor"
+[[step]]
+cmd = "table.get"
+params = { story = "$t/story", table = "$t/table", cells = false }
+save = "tbl"
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = "$tbl/anchor", focus = "$tbl/anchor" }
+note = "table.get returns the table's offset in the story as `anchor`"
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+click_label = "Cell Styles Menu"
+[[step]]
+click_label = "New Cell Style…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "cellStyleOptions" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/new", equals = true }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/prefill", exists = true }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/prefill/fill", equals = "C=100 M=0 Y=0 K=0" }
+note = "verify: the prefill is the serialized CellStyle; the key may differ"
+[[step]]
+screenshot = "New Cell Style opened at the table anchor, prefilled from the top-left cell"

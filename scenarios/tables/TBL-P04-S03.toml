@@ -1,0 +1,41 @@
+id = "TBL-P04-S03"
+title = "Skip First 1 returns the line below the first body row to the cell stroke; Skip Last 1 does the same for the line above the last body row"
+features = ["TBL-079"]
+observed_by = ["document", "ui"]
+setup = "p04-table"
+note = "Skip First and Skip Last count governed lines from each end (open point in the spec: a row's stroke governs the line below it)."
+
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", rowStrokes = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 0, skipLast = 0 } }
+note = "the pattern from step 2"
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/rowStrokes/skipFirst", equals = 0 }
+[[step]]
+dialog_set = { field = "rowStrokes", value = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 1, skipLast = 0 } }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/rowStrokes/skipFirst", equals = 1 }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, repeated = false, edges = { bottom = { weight = 1 } } }, note = "the line below the first body row is the cell stroke again" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, repeated = false, edges = { bottom = { weight = 3 } } }, note = "the pattern starts after the skipped line" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 3, col = 1, repeated = false, edges = { bottom = { weight = 0.5 } } } }
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+dialog_set = { field = "rowStrokes", value = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 1, skipLast = 1 } }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/options/rowStrokes/skipLast", equals = 1 }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 5, col = 1, repeated = false, edges = { bottom = { weight = 1 } } }, note = "the line above the last body row is the cell stroke again" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 4, col = 1, repeated = false, edges = { bottom = { weight = 3 } } } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, repeated = false, edges = { bottom = { weight = 1 } } } }

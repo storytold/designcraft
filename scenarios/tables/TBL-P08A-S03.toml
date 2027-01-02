@@ -1,0 +1,30 @@
+id = "TBL-P08A-S03"
+title = "Raising the container cell's insets moves the inner table in and grows the row; inner columns keep their widths"
+features = ["TBL-014"]
+observed_by = ["document"]
+setup = "p08a-nested"
+
+[[step]]
+snapshot = { name = "cols_before", query = "table.get", params = { story = "$i/story", table = "$i/table", cells = false } }
+[[step]]
+snapshot = { name = "inner_row_before", query = "table.goToRow", params = { story = "$i/story", table = "$i/table", row = 1 } }
+note = "verify: goToRow as a snapshot query (see S01). rowBounds is [x0, y0, x1, y1] on the spread; for an inner row it is placed inside the container cell."
+[[step]]
+snapshot = { name = "outer_row_before", query = "table.goToRow", params = { story = "$o/story", table = "$o/table", row = 1 } }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$o/story", table = "$o/table", row = 0, col = 0, insets = 30 }
+[[step]]
+expect = { query = "table.get", params = { story = "$o/story", table = "$o/table" }, path = "/cells/0/insets", contains = 30 }
+note = "verify: insets read back as [t, l, b, r]; contains on an array matches an element"
+# The inner table moved right and down.
+[[step]]
+expect = { query = "table.goToRow", params = { story = "$i/story", table = "$i/table", row = 1 }, path = "/rowBounds/0", greater = "inner_row_before" }
+[[step]]
+expect = { query = "table.goToRow", params = { story = "$i/story", table = "$i/table", row = 1 }, path = "/rowBounds/1", greater = "inner_row_before" }
+# The outer row grew.
+[[step]]
+expect = { query = "table.goToRow", params = { story = "$o/story", table = "$o/table", row = 1 }, path = "/rowBounds/3", greater = "outer_row_before" }
+# The inner columns were not resized.
+[[step]]
+expect = { query = "table.get", params = { story = "$i/story", table = "$i/table", cells = false }, path = "/columns", same = "cols_before" }

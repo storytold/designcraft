@@ -1,0 +1,58 @@
+# Setups for the TBL-P04 scenarios (alternating strokes and fills). Same format as _setups.toml.
+# Cell (r, c) is entry r * 3 + c of table.get's `cells`. Saved values: $frame (frame.create
+# result: id, story) and $t (table.insert result: story, table).
+
+# A new document, a text frame, and a table of 1 header row + 6 body rows, 3 columns, in an
+# otherwise empty story. Every row is Exactly 24 pt tall, so rows are the same height on every run.
+# Table rows: 0 = header, 1..=6 = body. A body row r's bottom line is "line r - 1" of the row
+# pattern; there are 5 governed lines (below rows 1..=5), the one below row 6 is the table bottom.
+[[p04-table]]
+cmd = "file.new"
+[[p04-table]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 400], content = "text" }
+save = "frame"
+[[p04-table]]
+tool = "type"
+[[p04-table]]
+cmd = "text.select"
+params = { story = "$frame/story", anchor = 0, focus = 0 }
+[[p04-table]]
+cmd = "table.insert"
+params = { rows = 6, cols = 3, headerRows = 1 }
+save = "t"
+[[p04-table]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 6], cols = [0, 2], height = 24, mode = "exactly" }
+[[p04-table]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 0, at = "start" }
+
+# The same table split over two threaded frames. The first frame is 104 pt high: it holds the
+# header and body rows 1..=3 (4 rows of 24 pt), the second frame holds rows 4..=6 under a repeated
+# header copy. $a and $b are the frames, $th the text.thread result (story).
+[[p04-two-frames]]
+cmd = "file.new"
+[[p04-two-frames]]
+cmd = "frame.create"
+params = { rect = [72, 72, 432, 176], content = "text", text = "" }
+save = "a"
+[[p04-two-frames]]
+cmd = "frame.create"
+params = { rect = [72, 300, 432, 700], content = "text", text = "" }
+save = "b"
+[[p04-two-frames]]
+cmd = "text.thread"
+params = { from = "$a/id", to = "$b/id" }
+save = "th"
+[[p04-two-frames]]
+tool = "type"
+[[p04-two-frames]]
+cmd = "text.select"
+params = { story = "$th/story", anchor = 0, focus = 0 }
+[[p04-two-frames]]
+cmd = "table.insert"
+params = { rows = 6, cols = 3, headerRows = 1 }
+save = "t"
+[[p04-two-frames]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", rows = [0, 6], cols = [0, 2], height = 24, mode = "exactly" }

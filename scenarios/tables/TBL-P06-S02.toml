@@ -1,0 +1,22 @@
+id = "TBL-P06-S02"
+title = "Tab text that does not fit from the caret cell is refused and changes nothing"
+features = ["TBL-009"]
+observed_by = ["document", "a11y"]
+setup = "p06-3x3"
+differs_live = "simulated clipboard; real spreadsheet/editor copy not exercised"
+
+[[step]]
+snapshot = { name = "before", query = "table.get", params = { story = "$t/story", table = "$t/table" } }
+[[step]]
+caret = { row = 0, col = 2, at = "start" }
+[[step]]
+paste = "a\tb\nc\td"
+note = "ui.paste itself succeeds; the refusal shows in the status line, read through a11y. If ui.paste returns the error instead, add expect_error."
+[[step]]
+expect = { query = "a11y", find = { name_contains = "needs 2 rows and 2 columns" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { name_contains = "Insert rows or columns first" }, exists = true }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", same = "before" }
+[[step]]
+screenshot = "table unchanged after the refusal"

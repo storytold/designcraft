@@ -1,0 +1,80 @@
+id = "TBL-P04-S13"
+title = "Copying the cells and pasting a new table keeps the gradient angle; an IDML save and reopen keeps angle and patterns, and the replaced edge does not come back"
+features = ["TBL-081", "TBL-079"]
+observed_by = ["document", "export"]
+setup = "p04-table"
+differs_live = "the in-process clipboard and the app-level open of the saved package"
+note = "verify: after Edit > Paste beside the table the caret or selection is in the new table, so table.get without params names it; and story and table ids are the same after reopening an IDML package. If not, find them again with table.get without params after text.select."
+
+[[step]]
+cmd = "swatch.create"
+params = { name = "Sky", gradient = { kind = "linear", stops = [ { location = 0, swatch = "[Black]" }, { location = 100, swatch = "[Paper]" } ] } }
+[[step]]
+select = { rows = [1, 2], cols = [0, 1] }
+[[step]]
+cmd = "app.formattingAffectsText"
+params = { on = false }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", rows = [1, 2], cols = [0, 1], fill = "Sky" }
+[[step]]
+cmd = "object.gradient"
+params = { cells = true, angle = 90 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 0, gradientAngle = 90 } }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 1, stroke = { weight = 2, color = "C=0 M=100 Y=0 K=0", edges = "bottom" } }
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", rowStrokes = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 0, skipLast = 0 } }
+[[step]]
+menu = "Table › Table Options › Alternating Row Strokes…"
+[[step]]
+dialog_confirm = true
+note = "Preserve Local Formatting unchecked: the pattern replaces the own edge"
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 4, col = 1, repeated = false, edges = { bottom = { weight = 0.5 } } }, note = "replaced by the pattern (body row 4 is the Next run)" }
+[[step]]
+select = { rows = [1, 2], cols = [0, 1] }
+[[step]]
+menu = "Edit › Copy"
+[[step]]
+cmd = "text.select"
+params = { story = "$t/story", anchor = 0, focus = 0 }
+note = "the text cursor in the story, outside the table"
+[[step]]
+menu = "Edit › Paste"
+[[step]]
+expect = { query = "table.get", path = "/rows", length = 2, note = "the pasted table has the two copied rows (the table the selection is in)" }
+[[step]]
+expect = { query = "table.get", path = "/cells", contains = { row = 0, col = 0, gradientAngle = 90 } }
+[[step]]
+cmd = "file.exportIdml"
+params = { path = "$out/p04-s13.idml" }
+[[step]]
+cmd = "file.openIdml"
+params = { path = "$out/p04-s13.idml" }
+[[step]]
+expect = { query = "document.inspect", path = "/stories", length = 1, save = "d", note = "reopening gives new story and table ids; the story holds the pasted table at anchor 0 and the original after it" }
+[[step]]
+cmd = "text.select"
+params = { story = "$d/stories/0/id", anchor = 0, focus = 0 }
+[[step]]
+expect = { query = "table.get", path = "/rows", length = 2, save = "pt", note = "the caret at anchor 0 names the pasted table (two rows)" }
+[[step]]
+expect = { query = "table.get", params = { story = "$pt/story", table = "$pt/table" }, path = "/cells", contains = { row = 0, col = 0, gradientAngle = 90 } }
+[[step]]
+cmd = "text.select"
+params = { story = "$d/stories/0/id", anchor = 4, focus = 4 }
+note = "the original table's anchor: the pasted table's anchor (3 bytes) and its paragraph break come first"
+[[step]]
+expect = { query = "table.get", path = "/rows", length = 7, save = "ot", note = "the original table: header and six body rows" }
+[[step]]
+expect = { query = "table.get", params = { story = "$ot/story", table = "$ot/table" }, path = "/cells", contains = { row = 1, col = 0, gradientAngle = 90 } }
+[[step]]
+expect = { query = "table.get", params = { story = "$ot/story", table = "$ot/table", cells = false }, path = "/options/rowStrokes/first", equals = 1, note = "the pattern is kept" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$ot/story", table = "$ot/table" }, path = "/cells", contains = { row = 4, col = 1, repeated = false, edges = { bottom = { weight = 0.5 } } }, note = "the replaced own edge does not come back" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$ot/story", table = "$ot/table" }, path = "/cells", not_contains = { row = 4, col = 1, repeated = false, edges = { bottom = { color = "C=0 M=100 Y=0 K=0" } } } }

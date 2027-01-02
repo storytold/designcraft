@@ -1,0 +1,46 @@
+id = "TBL-P03-S11"
+title = "Overprint, a row maximum, Clip Contents and graphic clipping survive an IDML save and reopen"
+features = ["TBL-068", "TBL-071", "TBL-082", "TBL-085", "TBL-087"]
+observed_by = ["document", "export"]
+setup = "p03-graphic"
+differs_live = "app-level open of the saved package runs in-process"
+note = "A reopened package gets new ids: the story is read from document.inspect and the story's only table is the default of the queries."
+
+# Non-default options on cell (1, 0), its row, and on the picture cell (4, 1).
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 1, col = 0, fillOverprint = true, fill = "C=100 M=0 Y=0 K=0", clipText = true, stroke = { overprint = true, gapOverprint = true, type = "dashed", edges = "all" }, diagonal = { lines = "crossed", overprint = true, inFront = true }, rowOptions = { maxHeight = 40 } }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 1, clipGraphic = false, graphicInsets = [2, 3, 4, 5] }
+[[step]]
+cmd = "file.exportIdml"
+params = { path = "$out/p03-s11.idml" }
+save = "idml"
+[[step]]
+cmd = "file.openIdml"
+params = { path = "$out/p03-s11.idml" }
+[[step]]
+expect = { query = "document.inspect", path = "/stories", length = 1, save = "d", note = "reopening gives new story and table ids; the reopened story is the only one" }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$d/stories/0/id", rows = [1, 1], cols = [0, 0] }, path = "/clipText", equals = true }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$d/stories/0/id", rows = [1, 1], cols = [0, 0] }, path = "/fillOverprint", equals = true }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$d/stories/0/id", rows = [1, 1], cols = [0, 0] }, path = "/maxHeight", equals = 40 }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$d/stories/0/id", rows = [1, 1], cols = [0, 0], edges = "all" }, path = "/overprint", equals = true }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$d/stories/0/id", rows = [1, 1], cols = [0, 0], edges = "all" }, path = "/gapOverprint", equals = true }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$d/stories/0/id", rows = [1, 1], cols = [0, 0], edges = "all" }, path = "/type/kind", equals = "dashed", note = "IDML's Dashed type carries no pattern array; an empty pattern draws the default dash, so only the type is checked" }
+[[step]]
+expect = { query = "table.getCellDiagonal", params = { story = "$d/stories/0/id", rows = [1, 1], cols = [0, 0] }, path = "/lines", equals = "crossed" }
+[[step]]
+expect = { query = "table.getCellDiagonal", params = { story = "$d/stories/0/id", rows = [1, 1], cols = [0, 0] }, path = "/overprint", equals = true }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$d/stories/0/id", rows = [4, 4], cols = [1, 1] }, path = "/clipGraphic", equals = false }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$d/stories/0/id", rows = [4, 4], cols = [1, 1] }, path = "/graphicInsets", equals = [2, 3, 4, 5] }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$d/stories/0/id", rows = [2, 2], cols = [2, 2] }, path = "/clipText", equals = false, note = "other cells keep the defaults" }

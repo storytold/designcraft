@@ -1,0 +1,40 @@
+id = "TBL-P11-S01b"
+title = "The Start Row submenu checks the item that holds for the caret row: In Next Frame after it is chosen, Anywhere after Anywhere is"
+features = ["TBL-145", "TBL-144"]
+observed_by = ["a11y", "ui"]
+setup = "p11-frames"
+differs_live = "a window with native menus (macOS) has no menu items in its accessibility tree"
+note = "Reads the checked state of the menu rows from the open menu's accessibility nodes; the menu bar titles and the submenu are opened with real clicks. If the title or submenu nodes are named differently, only the click_label steps need changing."
+
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 3, col = 0, at = "end" }
+[[step]]
+menu = "Table › Start Row › In Next Frame"
+[[step]]
+click_label = { role = "MenuItem", name = "Table" }
+[[step]]
+click_label = { role = "MenuItem", name = "Start Row" }
+[[step]]
+expect = { query = "a11y", find = { name = "In Next Frame" }, path = "/checked", equals = true }
+[[step]]
+expect = { query = "a11y", find = { name = "Anywhere" }, path = "/checked", equals = false }
+[[step]]
+expect = { query = "a11y", find = { name = "In Next Column" }, path = "/checked", equals = false, note = "at most one item is checked" }
+[[step]]
+key = "Escape"
+[[step]]
+key = "Escape"
+[[step]]
+menu = "Table › Start Row › Anywhere"
+[[step]]
+click_label = { role = "MenuItem", name = "Table" }
+[[step]]
+click_label = { role = "MenuItem", name = "Start Row" }
+[[step]]
+expect = { query = "a11y", find = { name = "Anywhere" }, path = "/checked", equals = true }
+[[step]]
+expect = { query = "a11y", find = { name = "In Next Frame" }, path = "/checked", equals = false }
+[[step]]
+key = "Escape"
+[[step]]
+key = "Escape"

@@ -1,0 +1,31 @@
+id = "TBL-P06-S10"
+title = "Applying a cell style with Clear Overrides clears the cell's own values of the attributes the style defines and keeps the rest, including its text"
+features = ["TBL-011"]
+observed_by = ["document"]
+setup = "p06-3x3"
+note = "With Clear Overrides the cell's own values of the attributes the old or new style defines are cleared (P09); other own values stay. The style defines insets only, so the own fill stays."
+
+[[step]]
+cmd = "style.cell.create"
+params = { name = "Roomy", insets = 9 }
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 0, col = 0, fill = "[Black]", insets = 3, text = "Kept" }
+# A plain apply keeps the cell's own insets (the contrast for the next apply).
+[[step]]
+cmd = "style.cell.apply"
+params = { story = "$t/story", table = "$t/table", name = "Roomy", row = 0, col = 0 }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [0, 0], cols = [0, 0] }, path = "/insets/0", equals = 3 }
+[[step]]
+cmd = "style.cell.apply"
+params = { story = "$t/story", table = "$t/table", name = "Roomy", row = 0, col = 0, clearOverrides = true }
+note = "stands in for Table panel > Cell Style menu > Apply \"Roomy\", Clearing Overrides, and Alt-click in the picker; both send this command. To drive the panel item, open the menu and use click_label with name_contains \"Clearing Overrides\" (not scripted: the menu button's accessible name is unknown)."
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [0, 0], cols = [0, 0] }, path = "/insets/0", equals = 9 }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/fill", equals = "[Black]", note = "the style does not define a fill" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/text", equals = "Kept" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/0/style", equals = "Roomy" }

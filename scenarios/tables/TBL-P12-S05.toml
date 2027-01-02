@@ -1,0 +1,35 @@
+id = "TBL-P12-S05"
+title = "On the focused header row Enter and Space toggle the block, Left collapses and Right expands"
+features = ["TBL-136"]
+observed_by = ["a11y"]
+setup = "p12-table"
+differs_live = "the focus is given with a screen reader's Focus action in place of Tab"
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+focus_label = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, path = "/focused", equals = true }
+[[step]]
+key = "Enter"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = false, note = "Enter collapsed it" }
+[[step]]
+key = "Space"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = true, note = "Space expanded it" }
+[[step]]
+key = "ArrowLeft"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = false, note = "Left collapsed it" }
+[[step]]
+key = "ArrowLeft"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = false, note = "Left on a collapsed block does nothing" }
+[[step]]
+key = "ArrowRight"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = true, note = "Right expanded it" }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 3 rows, 3 columns" }, path = "/focused", equals = true, note = "the focus stayed on the header row" }

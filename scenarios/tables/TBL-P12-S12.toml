@@ -1,0 +1,27 @@
+id = "TBL-P12-S12"
+title = "A 30 x 30 table starts collapsed; expanding it lists its cells and scrolls smoothly"
+features = ["TBL-136"]
+observed_by = ["a11y", "person"]
+setup = "p12-large"
+note = "The collapsed start and the cell fields appearing are scripted. Only the first screen of fields is built (lazy building), so the last cell has no field until it is scrolled to. How smoothly the scroll runs is for a person."
+
+[[step]]
+key = "Cmd+Y"
+[[step]]
+cmd = "app.storyEditorTable"
+params = { table = "$t/table" }
+save = "view"
+[[step]]
+expect = { saved = "view", path = "/expanded", equals = false, note = "900 cells: past the 400 an editor block starts expanded for" }
+[[step]]
+expect = { query = "a11y", find = { role = "TreeItem", name = "Table: 30 rows, 30 columns" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = false }
+[[step]]
+click_label = { role = "TreeItem", name = "Table: 30 rows, 30 columns" }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 1, Column 1" }, exists = true }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 30, Column 30" }, exists = false, note = "the last cell is far out of view: no field built yet" }
+[[step]]
+person = "Scroll the expanded 30 x 30 table in the Story Editor with the wheel or the scroll bar: does it scroll smoothly, with fields appearing as they come into view?"

@@ -1,0 +1,73 @@
+id = "TBL-P09-S08"
+title = "Delete Style on a used cell style: Preserve Formatting keeps the look, off strips the style's fill but keeps hand-set values; disabled for another replacement"
+features = ["TBL-110"]
+observed_by = ["document", "a11y", "ui"]
+setup = "p09-shaded"
+
+[[step]]
+cmd = "table.setCell"
+params = { story = "$t/story", table = "$t/table", row = 3, col = 2, insets = 12 }
+note = "a hand-set value on one cell"
+[[step]]
+snapshot = { name = "tint_before", query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] } }
+[[step]]
+request = { method = "ui.set", params = { panel = "cellStyles" } }
+[[step]]
+click_label = { role = "Button", name = "Delete Style" }
+note = "footer trash button; deletes the current style (Shaded, from the caret in cell (1, 0))"
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/id", equals = "deleteCellStyle" }
+[[step]]
+expect = { query = "ui.inspect", path = "/dialog/fields/name", equals = "Shaded" }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Preserve Formatting" }, path = "/enabled", equals = true }
+note = "replacement defaults to [None]"
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Preserve Formatting" }, path = "/checked", equals = true }
+[[step]]
+dialog_confirm = true
+# Preserve Formatting on: the style is gone, the cells keep their look.
+[[step]]
+expect = { query = "style.list", path = "/cell", not_contains = "Shaded" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/style", not_equals = "Shaded" }
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fillTint", same = "tint_before" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/fill", equals = "[Black]" }
+# Undo, then repeat with Preserve Formatting off.
+[[step]]
+menu = "Edit › Undo"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/style", equals = "Shaded" }
+[[step]]
+expect = { query = "style.list", path = "/cell", contains = "Shaded" }
+[[step]]
+click_label = { role = "Button", name = "Delete Style" }
+[[step]]
+dialog_set = { field = "preserveFormatting", value = false }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.getCellStroke", params = { story = "$t/story", table = "$t/table", rows = [1, 1], cols = [0, 0] }, path = "/fillTint", changed = "tint_before" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/fill", not_equals = "[Black]" }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/11/insets", equals = [12, 12, 12, 12] }
+note = "the hand-set insets stay"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/3/insets", not_equals = [6, 6, 6, 6] }
+note = "the style's insets go with it"
+# Another replacement: Preserve Formatting is disabled.
+[[step]]
+menu = "Edit › Undo"
+[[step]]
+click_label = { role = "Button", name = "Delete Style" }
+[[step]]
+dialog_set = { field = "replaceWith", value = "Light" }
+[[step]]
+expect = { query = "a11y", find = { role = "CheckBox", name = "Preserve Formatting" }, path = "/enabled", equals = false }
+[[step]]
+screenshot = "Delete Style with Light as replacement: Preserve Formatting disabled"
+[[step]]
+dialog_cancel = true

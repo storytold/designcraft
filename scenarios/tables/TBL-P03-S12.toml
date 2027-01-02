@@ -1,0 +1,23 @@
+id = "TBL-P03-S12"
+title = "A graphic cell with Fill is still cropped to its content box and not overset; its graphic clipping defaults to on"
+features = ["TBL-087", "TBL-088"]
+observed_by = ["document"]
+setup = "table-5x3"
+note = "Opening a file saved before this package has no fixture (the runner generates spreadsheets and a .docx only; a legacy native document with a graphic cell would be one more fixture). This scenario covers what an old file loads as: the defaults for a graphic cell, with Fill in a fixed row. The old-file load itself is covered by the doc crate's test of cell JSON without the new keys."
+
+[[step]]
+caret = { row = 4, col = 1, at = "end" }
+[[step]]
+cmd = "table.setRowHeight"
+params = { story = "$t/story", table = "$t/table", row = 4, height = 20, mode = "exactly" }
+[[step]]
+cmd = "table.placeGraphic"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 1, base64 = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMElEQVR42u3NQQkAAAgEsItjOnMayxKCn8H+S/W8iFgsFovFYrFYLBaLxWKxWHxnAZyRi/kyGq9GAAAAAElFTkSuQmCC", name = "blue.png", embed = true, fit = "fill" }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [1, 1] }, path = "/clipGraphic", equals = true }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 4, col = 1, clipped = true, overset = false }, note = "the image overhangs the content box and is cropped; Fill is not overset" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows/4/rect/3", less = 20.01, note = "the Exactly row keeps its height" }
+[[step]]
+screenshot = "a Fill graphic cropped to the 20 pt cell"

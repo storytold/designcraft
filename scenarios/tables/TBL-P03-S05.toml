@@ -1,0 +1,48 @@
+id = "TBL-P03-S05"
+title = "A placed image fits the cell width and grows an At Least row; in an Exactly 20 pt row the cell is overset, except with Fill"
+features = ["TBL-087", "TBL-088", "TBL-089"]
+observed_by = ["document", "person"]
+setup = "table-5x3"
+note = "The image is a generated 40 x 40 px PNG passed as base64. The red dot has no observer: layout's overset flag and oversetCells stand for it."
+
+[[step]]
+snapshot = { name = "before", query = "table.layout", params = { story = "$t/story", table = "$t/table" } }
+[[step]]
+cmd = "table.placeGraphic"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 1, base64 = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMElEQVR42u3NQQkAAAgEsItjOnMayxKCn8H+S/W8iFgsFovFYrFYLBaLxWKxWHxnAZyRi/kyGq9GAAAAAElFTkSuQmCC", name = "blue.png", embed = true }
+[[step]]
+expect = { query = "table.getCellOptions", params = { story = "$t/story", table = "$t/table", rows = [4, 4], cols = [1, 1] }, path = "/graphicCells", equals = 1 }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows/4/rect/3", greater = "before", note = "the At Least row grows to the image" }
+# Fits the cell width: the picture stays inside the cell's inset box, so it is not cropped.
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 4, col = 1, clipped = false, overset = false } }
+[[step]]
+screenshot = "the picture fills the cell width; the row is taller"
+# An Exactly 20 pt row: the image is taller than the row.
+[[step]]
+caret = { row = 4, col = 1, at = "end" }
+[[step]]
+menu = "Table › Cell Options › Rows and Columns…"
+[[step]]
+dialog_set = { field = "rowMode", value = "exactly" }
+[[step]]
+dialog_set = { field = "rowHeight", value = 20 }
+[[step]]
+dialog_confirm = true
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows/4/rect/3", less = 20.01 }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 4, col = 1, overset = true } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/oversetCells", contains = [4, 1] }
+[[step]]
+screenshot = "Exactly 20 pt: the image is cut at the cell, a red dot at its corner"
+# Fill crops by design: no overset.
+[[step]]
+cmd = "table.placeGraphic"
+params = { story = "$t/story", table = "$t/table", row = 4, col = 1, base64 = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAMElEQVR42u3NQQkAAAgEsItjOnMayxKCn8H+S/W8iFgsFovFYrFYLBaLxWKxWHxnAZyRi/kyGq9GAAAAAElFTkSuQmCC", name = "blue.png", embed = true, fit = "fill" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 4, col = 1, overset = false } }
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table", cells = false }, path = "/oversetCells", not_contains = [4, 1] }

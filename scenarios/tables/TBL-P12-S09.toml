@@ -1,0 +1,26 @@
+id = "TBL-P12-S09"
+title = "Opening the editor with the caret in a cell expands that table, focuses the cell's field and keeps the caret where it was"
+features = ["TBL-135"]
+observed_by = ["a11y", "document"]
+setup = "p12-table"
+note = "The caret's place in the field is read by typing: a letter typed after opening lands at the end of the cell's text, where the caret was."
+
+[[step]]
+cmd = "app.storyEditor"
+note = "open the editor once and close it (the command toggles), as the checklist closes it"
+[[step]]
+cmd = "app.storyEditor"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 2, Column 2" }, exists = false, note = "the editor is closed" }
+[[step]]
+caret = { story = "$t/story", table = "$t/table", row = 1, col = 1, at = "end" }
+[[step]]
+key = "Cmd+Y"
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 2, Column 2" }, path = "/focused", equals = true }
+[[step]]
+expect = { query = "a11y", find = { role = "MultilineTextInput", name = "Row 2, Column 2" }, path = "/value", equals = "5" }
+[[step]]
+text = "Z"
+[[step]]
+expect = { query = "table.get", params = { story = "$t/story", table = "$t/table" }, path = "/cells/4/text", equals = "5Z", note = "the letter went after the 5: the caret was at the end" }

@@ -1,0 +1,30 @@
+id = "TBL-P04-S14"
+title = "A table split over two frames keeps alternating its row strokes in the second frame"
+features = ["TBL-079"]
+observed_by = ["document"]
+setup = "p04-two-frames"
+note = "The first frame holds the header and body rows 1 to 3, the second frame a repeated header and body rows 4 to 6 (rows are Exactly 24 pt; see the setup). The pattern index is table-wide, so it does not start again in the second frame, and a line at a fragment bottom or beside the repeated header is not governed."
+
+[[step]]
+cmd = "table.options"
+params = { story = "$t/story", table = "$t/table", rowStrokes = { first = 1, next = 1, firstStroke = { weight = 3 }, nextStroke = { weight = 0.5 }, skipFirst = 0, skipLast = 0 } }
+[[step]]
+snapshot = { name = "layout", query = "table.layout", params = { story = "$t/story", table = "$t/table" } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 4, repeated = false, frame = "$b/id" }, note = "row 4 is in the second frame" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { row = 3, repeated = false, frame = "$a/id" }, note = "row 3 is the last row in the first frame" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/rows", contains = { kind = "header", repeated = true, frame = "$b/id" } }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 1, col = 1, repeated = false, edges = { bottom = { weight = 3 } } }, note = "first frame" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 2, col = 1, repeated = false, edges = { bottom = { weight = 0.5 } } }, note = "first frame" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 4, col = 1, repeated = false, edges = { bottom = { weight = 0.5 } } }, note = "second frame: the pattern continues (table-wide index 3, a Next line)" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 5, col = 1, repeated = false, edges = { bottom = { weight = 3 } } }, note = "second frame: and the next line is a First line" }
+[[step]]
+expect = { query = "table.layout", params = { story = "$t/story", table = "$t/table" }, path = "/cells", contains = { row = 6, col = 1, repeated = false, edges = { bottom = { weight = 1 } } }, note = "table bottom, not governed" }
+[[step]]
+screenshot = "both frames of the table"
