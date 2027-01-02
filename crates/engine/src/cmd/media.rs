@@ -22,6 +22,9 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                 st.doc.item(*i).is_some_and(|it| it.path.encloses_area() && matches!(it.content, Content::Unassigned | Content::Graphic(_)))
             })
         });
+    if let Some(fid) = target {
+        super::file::check_holds_no_text(&s.doc()?.doc, fid, "file.place")?;
+    }
     let spread = super::spread_param(p, "file.place")?;
     let lid = s.doc()?.active_layer;
     let (px, py) = (p.get("x").and_then(Value::as_f64), p.get("y").and_then(Value::as_f64));
