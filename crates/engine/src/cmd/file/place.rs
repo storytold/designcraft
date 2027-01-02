@@ -147,6 +147,9 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         let st = s.active()?;
         st.selection.items.iter().copied().find(|i| st.doc.item(*i).is_some_and(|it| it.path.encloses_area() && it.takes_graphic()))
     });
+    if let Some(fid) = target_frame {
+        check_holds_no_text(&s.doc()?.doc, fid, "file.place")?;
+    }
     // `"spread": null` counts as omitted, like the other placement parameters.
     let spread = match p.get("spread") {
         Some(Value::Null) => designcraft_doc::SpreadRef::Doc(0),
@@ -523,6 +526,28 @@ fn in_place_of(frame: &Item, size: (f64, f64)) -> Option<Affine> {
     xf.as_coeffs().iter().all(|n| n.is_finite()).then_some(xf)
 }
 
+/// Refuses `frame` as the place for a graphic when it is a text frame or holds one (pasted into it,
+/// or in a group): the graphic would replace the text while the story still lists its frame. The
+/// place cursor and a dropped file pass such frames by too ([`Item::takes_graphic`]).
+pub(crate) fn check_holds_no_text(d: &designcraft_doc::Document, frame: ItemId, command: &str) -> Result<()> {
+    let it = d.item(frame).ok_or(designcraft_doc::DocError::NoItem(frame))?;
+    if it.is_text_frame() {
+        return Err(bad(
+            command,
+            "the frame is a text frame: make it a graphic frame first (Object > Content > Graphic, `object.content`), or leave out `frame` to place into a new frame",
+        ));
+    }
+    let mut holds_text = false;
+    it.walk(&mut |i| holds_text |= i.is_text_frame());
+    if holds_text {
+        return Err(bad(
+            command,
+            "the object has a text frame in it: name an empty or graphic frame, or leave out `frame` to place into a new frame",
+        ));
+    }
+    Ok(())
+}
+
 /// Fitting can overflow even with finite inputs. Never persist NaN/Inf as JSON nulls.
 pub(crate) fn validate_placement(size: (f64, f64), frame: Rect, xf: Affine, command: &str) -> Result<()> {
     let valid_rect = |r: Rect| [r.x0, r.y0, r.x1, r.y1, r.width(), r.height()].iter().all(|n| n.is_finite()) && r.width() >= 0.0 && r.height() >= 0.0;
@@ -671,6 +696,7 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (crate::cmd::f64_or(p, "x", 0.0), crate::cmd::f64_or(p, "y", 0.0));
     let d = &s.doc()?.doc;
     let (frame_rect, xf, auto_fit) = if let Some(fid) = frame {
+        check_holds_no_text(d, fid, "place.drop")?;
         let it = d.item(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
         let r = it.inner_bounds();
         let k = (r.width() / nw).max(r.height() / nh);

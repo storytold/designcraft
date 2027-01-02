@@ -9691,6 +9691,7 @@ mod fit_text_frame_tests {
                 let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Fit me");
                 if graphic {
                     let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+                    s.execute("object.content", &json!({"type": "graphic", "ids": [id.0]})).unwrap();
                     s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "test.png", "frame": id.0})).unwrap();
                     let it = Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(id).unwrap();
                     let Content::Graphic(g) = &mut it.content else { panic!("graphic") };
