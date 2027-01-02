@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attrs::NumberStyle;
 use crate::ids::StoryId;
+use crate::marks::EndnoteKind;
 use crate::notes::Footnote;
 use crate::story::{BASIC_PARAGRAPH, CharFormat, ParaFormat, Story};
 
@@ -73,8 +74,7 @@ impl EndnoteOptions {
 impl Story {
     /// Index (in [`Story::endnotes`]) of the endnote whose reference is the k-th before `pos`.
     pub fn endnotes_before(&self, pos: usize) -> usize {
-        let pos = crate::story::floor_char_boundary(&self.text, pos);
-        self.text[..pos].matches(ENDNOTE_REF).count()
+        self.point_index_before::<EndnoteKind>(pos)
     }
 
     pub fn endnote(&self, id: u64) -> Option<&Footnote> {
@@ -91,48 +91,11 @@ impl Story {
     /// Insert an endnote reference at `pos` with the given text. Returns the endnote id, or
     /// `None` if the story has no endnote for the new reference.
     pub fn insert_endnote(&mut self, pos: usize, text: &str, para: ParaFormat) -> Option<u64> {
-        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
+        let pos = crate::story::floor_char_boundary(&self.text, pos);
         let fmt = self.char_format_at(pos).clone();
-        self.insert_with(pos, &ENDNOTE_REF.to_string(), fmt);
-        // A file may hold fewer endnotes than references; give every reference one.
-        self.fix_endnotes();
-        let k = self.endnotes_before(pos);
-        let note = Arc::make_mut(self.endnotes.get_mut(k)?);
-        note.text = Story::with_text(StoryId(0), text, para);
-        Some(note.id)
-    }
-
-    /// Insert empty endnotes for `n` new reference characters before which `k` references sit.
-    pub(crate) fn endnotes_inserted(&mut self, k: usize, n: usize) {
-        // As for footnotes: the largest id kept as ids are given out, and the free-id search past
-        // the largest one (`+ 1` overflowed there).
-        let mut max = self.endnotes.iter().map(|x| x.id).max().unwrap_or(0);
-        for i in 0..n {
-            let id = max.checked_add(1).unwrap_or_else(|| crate::ids::next_local_id(self.endnotes.iter().map(|x| x.id)));
-            max = max.max(id);
-            let mut text = Story::new(StoryId(0));
-            text.chars[0].format = CharFormat::default();
-            self.endnotes.insert((k + i).min(self.endnotes.len()), Arc::new(Footnote { id, text }));
-        }
-    }
-
-    /// Make the endnote list match the reference characters (after wholesale text changes).
-    pub fn fix_endnotes(&mut self) {
-        let n = self.text.matches(ENDNOTE_REF).count();
-        if n < self.endnotes.len() {
-            self.endnotes.truncate(n);
-        } else if n > self.endnotes.len() {
-            let k = self.endnotes.len();
-            self.endnotes_inserted(k, n - k);
-        }
-    }
-
-    pub(crate) fn check_endnotes(&self) -> Result<(), String> {
-        let n = self.text.matches(ENDNOTE_REF).count();
-        if n != self.endnotes.len() {
-            return Err(format!("story {}: {n} endnote references, {} endnotes", self.id.0, self.endnotes.len()));
-        }
-        Ok(())
+        let text = Story::with_text(StoryId(0), text, para);
+        let k = self.insert_point_with::<EndnoteKind>(pos, fmt, |blank| Footnote { id: blank.id, text });
+        self.endnotes.get(k).map(|n| n.id)
     }
 }
 

@@ -1,11 +1,12 @@
 //! Text variables (Type → Text Variables): named values inserted into stories as a single
 //! character (`U+E100 + index`) and resolved at composition, per page where it matters.
 
-use std::collections::{BTreeSet, HashMap};
-
 use serde::{Deserialize, Serialize};
 
-use crate::{DocError, Document, Story, StoryId};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::{DocError, Document, Story};
 
 /// First character of the variable-instance range; instance `i` refers to `doc.text_variables[i]`.
 pub const VAR_BASE: u32 = 0xE100;
@@ -98,6 +99,73 @@ impl TextVariable {
     pub fn new(name: &str, kind: VarKind) -> TextVariable {
         TextVariable { name: name.into(), kind, before: String::new(), after: String::new() }
     }
+}
+
+impl TextVariable {
+    /// Whether `other` is of the same type, whatever its settings and text.
+    fn same_type(&self, other: &TextVariable) -> bool {
+        match (&self.kind, &other.kind) {
+            (VarKind::Imported { variable_type: a, .. }, VarKind::Imported { variable_type: b, .. }) => a == b,
+            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+        }
+    }
+}
+
+/// Nesting limit for tables in cells and notes (hostile documents).
+const MAX_DEPTH: usize = 32;
+
+/// Collects the variable indices of the instances in `st` and in its tables' cells and its notes.
+pub(crate) fn used_variables(st: &Story, depth: usize, used: &mut BTreeSet<usize>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    used.extend(st.text.chars().filter_map(var_index));
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        used_variables(&c.text, depth + 1, used);
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        used_variables(&n.text, depth + 1, used);
+    }
+}
+
+/// Like [`used_variables`], but an error when the story nests tables or notes deeper than the
+/// scan reaches: a marker the scan cannot see must not be left at its source index or get a
+/// pasted definition.
+pub(crate) fn used_variables_checked(st: &Story, depth: usize, used: &mut BTreeSet<usize>) -> Result<(), DocError> {
+    if depth > MAX_DEPTH {
+        return Err(DocError::Invalid("pasted text nests tables or notes too deeply".into()));
+    }
+    used.extend(st.text.chars().filter_map(var_index));
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        used_variables_checked(&c.text, depth + 1, used)?;
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        used_variables_checked(&n.text, depth + 1, used)?;
+    }
+    Ok(())
+}
+
+/// Gives the instances [`used_variables`] finds in `st` the variable indices `map` has for theirs.
+/// Tables and notes without one stay shared. Every instance is three bytes long, so text
+/// positions stay as they are.
+pub(crate) fn renumber_variables(st: &mut Story, map: &BTreeMap<usize, usize>, depth: usize) {
+    let holds = |st: &Story| {
+        let mut used = BTreeSet::new();
+        used_variables(st, depth, &mut used);
+        used.iter().any(|i| map.contains_key(i))
+    };
+    if map.is_empty() || !holds(st) {
+        return;
+    }
+    let renumbered = |c: char| var_index(c).and_then(|i| var_char(*map.get(&i)?)).unwrap_or(c);
+    st.text = st.text.chars().map(renumbered).collect();
+    for t in st.tables.values_mut().filter(|t| t.cells.iter().any(|c| holds(&c.text))) {
+        Arc::make_mut(t).cells.iter_mut().for_each(|c| renumber_variables(&mut c.text, map, depth + 1));
+    }
+    for n in st.notes.iter_mut().chain(&mut st.endnotes).filter(|n| holds(&n.text)) {
+        renumber_variables(&mut Arc::make_mut(n).text, map, depth + 1);
+    }
+    st.rev = st.rev.wrapping_add(1);
 }
 
 /// InDesign's predefined variables.
@@ -264,7 +332,8 @@ impl Document {
         let body = match &v.kind {
             VarKind::Custom { text } => text.clone(),
             VarKind::LastPageNumber { section } => {
-                let n = self.page_count();
+                // The document's own pages, also while parent pages are laid out after them to print.
+                let n = self.laid_parent_pages().start;
                 if n == 0 {
                     return Some(String::new());
                 }
@@ -298,220 +367,60 @@ impl Document {
         self.text_variables.iter().position(|v| v.name == name)
     }
 
-    /// The paragraph and character styles named by running-header variables that
-    /// [`Document::adopt_text_variables`] will copy from `src`. Style adoption runs before the
-    /// variable is added, so it uses this to bring the named style along with the definition. A
-    /// destination variable of the same name keeps its own definition and style.
-    pub(crate) fn running_header_styles_to_adopt(&self, src: &Document, slice: &Story) -> (BTreeSet<String>, BTreeSet<String>) {
-        let mut refs = BTreeSet::new();
-        // A scan past the nesting limit makes `adopt_text_variables` refuse the paste, so the
-        // caller rolls this style adoption back with the failed edit.
-        let _ = collect_var_refs(slice, 0, &mut refs);
-        for id in self.anchored_stories(slice).keys() {
-            if let Some(st) = self.story(*id) {
-                let _ = collect_var_refs(st, 0, &mut refs);
-            }
-        }
-        let mut paras = BTreeSet::new();
-        let mut chars = BTreeSet::new();
-        for i in refs {
-            let Some(v) = src.text_variables.get(i) else { continue };
-            if self.variable(&v.name).is_some() {
+    /// This document's variables for the variables `used` of `src`, whose text is pasted here, as
+    /// a map of the indices that differ: the variable this document has of the same name and type,
+    /// else `src`'s definition, added. Where the name is taken by another type the definition gets
+    /// a free name that no variable in `used` has, and a later paste finds it again. An index
+    /// `src` has no variable for gets one that this document has none for either. `reserved`
+    /// holds indices named by markers in other stories that have no definition here; a new
+    /// definition must not land on one, or it would bind that marker. An error when this
+    /// document has no room for a definition.
+    pub(crate) fn adopt_variables(
+        &mut self,
+        src: &Document,
+        used: &BTreeSet<usize>,
+        reserved: &BTreeSet<usize>,
+    ) -> Result<BTreeMap<usize, usize>, DocError> {
+        let wanted: Vec<(usize, &TextVariable)> = used.iter().filter_map(|&i| Some((i, src.text_variables.get(i)?))).collect();
+        // What this document has, before any definition is added.
+        let mut map: BTreeMap<usize, usize> = wanted.iter().filter_map(|&(i, v)| Some((i, self.variable_like(i, v)?))).collect();
+        for (i, v) in wanted.iter().copied() {
+            if map.contains_key(&i) {
                 continue;
             }
-            if let VarKind::RunningHeader { style, character, .. } = &v.kind {
-                if *character {
-                    chars.insert(style.clone());
-                } else {
-                    paras.insert(style.clone());
-                }
+            if self.text_variables.len() >= VAR_MAX {
+                let msg = format!("the text variable \"{}\" can't come along: this document already has {VAR_MAX} text variables", v.name);
+                return Err(DocError::Invalid(msg));
             }
+            if reserved.contains(&self.text_variables.len()) {
+                let msg = format!("the text variable \"{}\" can't come along: another story already uses its variable place", v.name);
+                return Err(DocError::Invalid(msg));
+            }
+            let taken = |n: &str| self.variable(n).is_some() || (n != v.name && wanted.iter().any(|(_, w)| w.name == n));
+            let name = crate::Styles::unique_name(taken, &v.name);
+            self.text_variables.push(TextVariable { name, ..v.clone() });
+            map.insert(i, self.text_variables.len() - 1);
         }
-        (paras, chars)
+        let n = self.text_variables.len();
+        map.extend(used.iter().filter(|&&i| i >= src.text_variables.len() && i < n && n < VAR_MAX).map(|&i| (i, VAR_MAX - 1)));
+        map.retain(|from, to| from != to);
+        Ok(map)
     }
 
-    /// Adopt the text variables that pasted text `slice` names, from `src`: the variables in the
-    /// slice's text, its table cells and notes, and the stories of its anchored text frames. A
-    /// variable whose name this document already has keeps this document's definition; another
-    /// comes in as a copy of `src`'s. A running header also brings its named style from `src`
-    /// when this document lacks that style; if neither document defines it, the header shows no
-    /// text. The instance markers in the pasted text follow. When no variable index is free
-    /// ([`VAR_MAX`]), or the next free index is named by a marker in another story (which must
-    /// stay unbound), an instance becomes plain text of the value `src` gives it. A running
-    /// header or a section's last page number has no value without its composed page, so such an
-    /// instance is an error instead of wrong text. A scan that would pass [`MAX_PASTED_DEPTH`] is
-    /// also an error, so no new index is assigned while a marker is out of reach.
-    pub fn adopt_text_variables(&mut self, src: &Document, slice: &mut Story) -> Result<(), DocError> {
-        let mut refs = BTreeSet::new();
-        collect_var_refs(slice, 0, &mut refs)?;
-        let ids: Vec<StoryId> = self.anchored_stories(slice).keys().copied().collect();
-        for id in &ids {
-            if let Some(st) = self.story(*id) {
-                collect_var_refs(st, 0, &mut refs)?;
-            }
+    /// This document's variable for `v`, variable `i` of another document: `v` itself, at the same
+    /// index in the same document or a copy of it; the one of its name and type; or, where another
+    /// type has the name, `v`'s definition under a numbered name that an earlier paste gave it.
+    fn variable_like(&self, i: usize, v: &TextVariable) -> Option<usize> {
+        let k = self.variable(&v.name)?;
+        if self.text_variables.get(i) == Some(v) {
+            return Some(i);
         }
-        if refs.is_empty() {
-            return Ok(());
+        if self.text_variables[k].same_type(v) {
+            return Some(k);
         }
-        // Markers in other stories that name an index not yet defined: a new definition must
-        // not bind them.
-        let mut outside = BTreeSet::new();
-        let needs_new = refs.iter().any(|i| src.text_variables.get(*i).is_some_and(|v| self.variable(&v.name).is_none()));
-        if needs_new && self.text_variables.len() < VAR_MAX {
-            let free = self.text_variables.len();
-            for (sid, st) in self.stories.iter() {
-                if !ids.contains(sid) {
-                    collect_var_refs(st, 0, &mut outside)?;
-                }
-            }
-            outside.retain(|i| *i >= free);
-        }
-        let mut targets = HashMap::new();
-        for i in refs {
-            let Some(v) = src.text_variables.get(i) else {
-                targets.insert(i, VarTarget::Text(String::new()));
-                continue;
-            };
-            if let Some(here) = self.variable(&v.name) {
-                targets.insert(i, VarTarget::Index(here));
-            } else if self.text_variables.len() < VAR_MAX && !outside.contains(&self.text_variables.len()) {
-                self.text_variables.push(v.clone());
-                targets.insert(i, VarTarget::Index(self.text_variables.len() - 1));
-            } else if matches!(v.kind, VarKind::RunningHeader { .. } | VarKind::LastPageNumber { section: true }) {
-                return Err(DocError::Invalid(format!("too many variables to paste `{}`; its value depends on the page", v.name)));
-            } else {
-                let text = src.variable_value(i, Some(0)).unwrap_or_default().chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
-                targets.insert(i, VarTarget::Text(text));
-            }
-        }
-        remap_vars(slice, &targets, 0)?;
-        for id in ids {
-            if let Some(st) = self.stories.get_mut(&id)
-                && story_has_target(st, &targets, 0)?
-            {
-                remap_vars(std::sync::Arc::make_mut(st), &targets, 0)?;
-            }
-        }
-        Ok(())
+        let numbered = |name: &str| name.strip_prefix(&v.name).and_then(|n| n.strip_prefix(' ')).is_some_and(|n| n.parse::<usize>().is_ok());
+        self.text_variables.iter().position(|x| numbered(&x.name) && TextVariable { name: v.name.clone(), ..x.clone() } == *v)
     }
-}
-
-/// Where a pasted instance marker goes: another variable index here, or plain text when the
-/// document has no free variable index.
-enum VarTarget {
-    Index(usize),
-    Text(String),
-}
-
-/// Nesting limit for tables and notes in pasted text (hostile documents).
-const MAX_PASTED_DEPTH: usize = 32;
-
-fn too_deep() -> DocError {
-    DocError::Invalid("pasted text nests tables or notes too deeply".into())
-}
-
-fn collect_var_refs(st: &Story, depth: usize, out: &mut BTreeSet<usize>) -> Result<(), DocError> {
-    if depth > MAX_PASTED_DEPTH {
-        return Err(too_deep());
-    }
-    out.extend(st.text.chars().filter_map(var_index));
-    for t in st.tables.values() {
-        for c in &t.cells {
-            collect_var_refs(&c.text, depth + 1, out)?;
-        }
-    }
-    for n in st.notes.iter().chain(st.endnotes.iter()) {
-        collect_var_refs(&n.text, depth + 1, out)?;
-    }
-    Ok(())
-}
-
-fn text_has_target(text: &str, targets: &HashMap<usize, VarTarget>) -> bool {
-    text.chars().filter_map(var_index).any(|i| targets.contains_key(&i))
-}
-
-fn story_has_target(st: &Story, targets: &HashMap<usize, VarTarget>, depth: usize) -> Result<bool, DocError> {
-    if depth > MAX_PASTED_DEPTH {
-        return Err(too_deep());
-    }
-    if text_has_target(&st.text, targets) {
-        return Ok(true);
-    }
-    for t in st.tables.values() {
-        for c in &t.cells {
-            if story_has_target(&c.text, targets, depth + 1)? {
-                return Ok(true);
-            }
-        }
-    }
-    for n in st.notes.iter().chain(st.endnotes.iter()) {
-        if story_has_target(&n.text, targets, depth + 1)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Remap the variable instance markers in `st`'s text, its table cells and notes. An index target
-/// keeps the text's length; a plain text target replaces the marker with that text.
-fn remap_vars(st: &mut Story, targets: &HashMap<usize, VarTarget>, depth: usize) -> Result<(), DocError> {
-    if depth > MAX_PASTED_DEPTH {
-        return Err(too_deep());
-    }
-    if text_has_target(&st.text, targets) {
-        let flatten = st.text.chars().filter_map(var_index).any(|i| matches!(targets.get(&i), Some(VarTarget::Text(_))));
-        if flatten {
-            let mut edits: Vec<(usize, usize, String)> = Vec::new();
-            for (pos, c) in st.text.char_indices() {
-                let Some(i) = var_index(c) else { continue };
-                let Some(target) = targets.get(&i) else { continue };
-                let replacement = match target {
-                    VarTarget::Index(j) => var_char(*j).map_or_else(String::new, |c| c.to_string()),
-                    VarTarget::Text(t) => t.clone(),
-                };
-                edits.push((pos, pos + c.len_utf8(), replacement));
-            }
-            for (a, b, text) in edits.into_iter().rev() {
-                st.replace(a..b, &text);
-            }
-        } else {
-            let text: String = st
-                .text
-                .chars()
-                .map(|c| match var_index(c) {
-                    Some(i) => match targets.get(&i) {
-                        Some(VarTarget::Index(j)) => var_char(*j).unwrap_or(c),
-                        _ => c,
-                    },
-                    None => c,
-                })
-                .collect();
-            if text != st.text {
-                st.text = text;
-                st.rev = st.rev.wrapping_add(1);
-            }
-        }
-    }
-    for t in st.tables.values_mut() {
-        let mut any = false;
-        for c in &t.cells {
-            if story_has_target(&c.text, targets, depth + 1)? {
-                any = true;
-                break;
-            }
-        }
-        if any {
-            for c in &mut std::sync::Arc::make_mut(t).cells {
-                remap_vars(&mut c.text, targets, depth + 1)?;
-            }
-        }
-    }
-    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
-        if story_has_target(&n.text, targets, depth + 1)? {
-            remap_vars(&mut std::sync::Arc::make_mut(n).text, targets, depth + 1)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

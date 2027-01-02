@@ -110,6 +110,10 @@ const POINT_SPACING: f64 = 0.3;
 /// about 0.36 em).
 const POINT_WIDTH: f64 = 0.4;
 
+/// How far above its baseline the middle of a mark's ink sits, in ems (about half the x-height,
+/// where the space dot is).
+pub const MARK_MIDDLE_EM: f64 = 0.25;
+
 /// One mark in frame inner space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HiddenMark {
@@ -122,6 +126,20 @@ pub struct HiddenMark {
     pub em: f64,
     /// The story byte it marks (the paragraph separator's for a paragraph end).
     pub byte: usize,
+    /// The direction one unit of its advance runs in frame space: [`UPRIGHT`] except for the tint
+    /// of turned text, which runs along that text. Other marks stay upright in turned text.
+    pub along: (f64, f64),
+}
+
+/// [`HiddenMark::along`] of a mark on an upright line.
+pub const UPRIGHT: (f64, f64) = (1.0, 0.0);
+
+impl HiddenMark {
+    /// Where its advance starts and ends.
+    pub fn span(&self) -> (designcraft_geom::Point, designcraft_geom::Point) {
+        let (ax, ay) = self.along;
+        (designcraft_geom::Point::new(self.x, self.baseline), designcraft_geom::Point::new(self.x + self.adv * ax, self.baseline + self.adv * ay))
+    }
 }
 
 /// The mark story character `c` shows, if any. Generated text (a glyph with
@@ -188,7 +206,7 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
             // One tint across all of a generated text's glyphs.
             match out.last_mut() {
                 Some(last) if last.kind == MarkKind::Tint && last.byte == g.byte => last.adv = (g.x + g.adv - last.x).max(last.adv),
-                _ => out.push(HiddenMark { kind: MarkKind::Tint, x: g.x, adv: g.adv, baseline, em, byte: g.byte }),
+                _ => out.push(HiddenMark { kind: MarkKind::Tint, x: g.x, adv: g.adv, baseline, em, byte: g.byte, along: UPRIGHT }),
             }
             in_hidden = false;
             continue;
@@ -209,7 +227,7 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
             stack = if (stack.0 - g.x).abs() < 1e-6 { (g.x, stack.1 + 1) } else { (g.x, 0) };
             x += f64::from(stack.1) * POINT_SPACING * em;
         }
-        out.push(HiddenMark { kind, x, adv, baseline, em, byte: g.byte });
+        out.push(HiddenMark { kind, x, adv, baseline, em, byte: g.byte, along: UPRIGHT });
     }
     if l.last_in_para {
         // The spaces trimmed off the line's end sit past `end_x`; the paragraph mark follows them.
@@ -220,7 +238,7 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
         // where the paragraph mark would; it starts after the last of them.
         let after_points =
             out.iter().filter(|m| m.kind.is_point() && m.x >= l.end_x - 1e-6).map(|m| m.x + POINT_WIDTH * m.em + 1.0).fold(f64::MIN, f64::max);
-        out.push(HiddenMark { kind, x: (end + 1.0).max(after_points), adv: 0.0, baseline: l.baseline, em, byte: l.range.end });
+        out.push(HiddenMark { kind, x: (end + 1.0).max(after_points), adv: 0.0, baseline: l.baseline, em, byte: l.range.end, along: UPRIGHT });
     }
     out
 }
@@ -235,16 +253,27 @@ pub fn frame_marks(text: &str, ft: &FrameText) -> Vec<HiddenMark> {
     for t in &ft.tables {
         for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
             if let Some(cf) = c.text.frames.first() {
-                out.extend(frame_marks(&c.source, cf).into_iter().map(|m| HiddenMark {
-                    x: m.x + c.origin.x,
-                    baseline: m.baseline + c.origin.y,
-                    ..m
+                // Through the cell's text transform, so turned text keeps its marks. A tint runs along the turned
+                // text. The mark glyphs stay upright, each centred on where the middle of the turned mark lands:
+                // half way along its advance, MARK_MIDDLE_EM up from its baseline.
+                let xf = c.text_xf();
+                out.extend(frame_marks(&c.source, cf).into_iter().map(|m| {
+                    if m.kind == MarkKind::Tint {
+                        let (start, end) = m.span();
+                        let (p, q) = (xf * start, xf * end);
+                        let unit = (xf * designcraft_geom::Point::new(m.along.0, m.along.1)) - (xf * designcraft_geom::Point::ORIGIN);
+                        let along = if m.adv.abs() > 1e-9 { (q - p) / m.adv } else { unit };
+                        return HiddenMark { x: p.x, baseline: p.y, along: (along.x, along.y), ..m };
+                    }
+                    let rise = MARK_MIDDLE_EM * m.em;
+                    let p = xf * designcraft_geom::Point::new(m.x + m.adv / 2.0, m.baseline - rise);
+                    HiddenMark { x: p.x - m.adv / 2.0, baseline: p.y + rise, ..m }
                 }));
             }
         }
         if t.last {
             let byte = text[t.anchor..].find('\n').map_or(text.len(), |i| t.anchor + i);
-            out.push(HiddenMark { kind: MarkKind::Pilcrow, x: t.rect.x1 + 1.0, adv: 0.0, baseline: t.rect.y1, em: 12.0, byte });
+            out.push(HiddenMark { kind: MarkKind::Pilcrow, x: t.rect.x1 + 1.0, adv: 0.0, baseline: t.rect.y1, em: 12.0, byte, along: UPRIGHT });
         }
     }
     out

@@ -184,6 +184,8 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
     json!({
         "tool": app.session.tool_id(),
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
+        // The set of controls the Control panel shows: page, text, table or object.
+        "controlBar": {"mode": crate::selection_context::control_bar_mode(app).id()},
         "view": app.view().map(|v| serde_json::to_value(v).unwrap_or_default()),
         "canvasRect": app.canvas_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
         "docking": crate::panel_docking::inspect(app, ctx),
@@ -201,6 +203,10 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
             })
             .collect::<Vec<_>>(),
         "currentPage": crate::canvas::current_page(app),
+        // The document page a press or a jump targeted, while it holds.
+        "targetPage": crate::canvas::targeted_page(app),
+        // View › Show Hidden Spreads of the current view.
+        "showHiddenSpreads": crate::canvas::shows_hidden_spreads(app),
         "separations": crate::separations::inspect(app),
         "dialog": app.ui.dialog.as_ref().map(|d| serde_json::to_value(d).unwrap_or_default()),
         "activeDocument": app.session.active_index(),
@@ -211,6 +217,8 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
         "frameworkTransform": framework_transform(app),
         // The Opacity row's rects: the field, the chevron and the slider.
         "frameworkOpacity": framework_opacity(app),
+        // The rows selected in the list panels for the active document, in pick order.
+        "listSelections": app.ui.lists.report(app.session.active()),
     })
 }
 
@@ -338,7 +346,9 @@ pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) ->
     }
     app.install_clipboard_guard(ctx);
     let was = std::mem::replace(&mut app.in_control, true);
+    let selections = crate::canvas::hidden::Before::of(app);
     let out = handle_request(app, ctx, req);
+    crate::canvas::hidden::note_automated(app, &selections);
     app.in_control = was;
     out
 }
@@ -458,6 +468,28 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
     app.control_synthetic.extend(events);
     ctx.request_repaint();
     ok(Value::Null)
+}
+
+/// `ui.dialog.set`: sets one field of the open dialog.
+fn set_dialog_field(app: &mut DesignApp, p: &Value) -> Outcome {
+    let Some(d) = app.ui.dialog.as_mut() else { return err("no dialog open") };
+    let Some(field) = p.get("field").and_then(Value::as_str) else { return err("missing `field`") };
+    if let Some(why) = crate::dialogs::print_dialog::field_refusal(&d.id, [field]) {
+        return err(why);
+    }
+    if d.set_field(field, p.get("value").cloned().unwrap_or(Value::Null)) {
+        app.session.reset_find_scope();
+    }
+    ok(serde_json::to_value(&*d).unwrap_or_default())
+}
+
+/// `ui.set {page}`: show page `abs`, refused on a hidden spread.
+fn set_page(app: &mut DesignApp, abs: usize) -> Result<Value, String> {
+    if let Some(refused) = crate::canvas::hidden::refusal(app, abs) {
+        return Err(refused);
+    }
+    crate::canvas::go_to_page(app, abs);
+    Ok(Value::Null)
 }
 
 fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
@@ -582,7 +614,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 r = both(r, app.run("window.panel", json!({"panel": pn})));
             }
             if let Some(st) = s("status") {
-                app.ui.status = st.to_string();
+                app.status(st);
             }
             for (k, flag) in [
                 ("rulers", "view.rulers"),
@@ -614,8 +646,9 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             if let Some(z) = p.get("zoom").and_then(Value::as_f64) {
                 r = both(r, app.run("view.zoom", json!({"zoom": z})));
             }
-            if let Some(pg) = p.get("page").and_then(Value::as_u64) {
-                crate::canvas::go_to_page(app, (pg as usize).saturating_sub(1));
+            if let Some(page) = p.get("page").filter(|v| !v.is_null()) {
+                let count = app.session.active().map_or(0, |d| d.doc.page_count());
+                r = both(r, page_position(page, count).and_then(|abs| set_page(app, abs)));
             }
             if let Some(f) = s("fit") {
                 r = both(r, app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({})));
@@ -634,19 +667,14 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             }
             wrap(r)
         }
-        "ui.dialog.set" => match app.ui.dialog.as_mut() {
-            Some(d) => {
-                let Some(f) = s("field") else { return err("missing `field`") };
-                let value = p.get("value").cloned().unwrap_or(Value::Null);
-                if d.set_field(f, value) {
-                    app.session.reset_find_scope();
-                }
-                ok(serde_json::to_value(&*d).unwrap_or_default())
-            }
-            None => err("no dialog open"),
-        },
+        "ui.dialog.set" => set_dialog_field(app, p),
         "ui.dialog.open" => {
             let Some(id) = s("id") else { return err("missing `id`") };
+            if let Some(why) =
+                crate::dialogs::print_dialog::field_refusal(id, p.get("fields").and_then(Value::as_object).into_iter().flat_map(|f| f.keys()))
+            {
+                return err(why);
+            }
             // Replacing a modal cancels its transaction just like its Cancel button.
             // In particular, an uncommitted style preview must not leak into the new dialog.
             crate::dialogs::cancel(app);
@@ -656,12 +684,17 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             let fields = p.get("fields").cloned().unwrap_or(Value::Null);
             let d = match id {
                 "frameSize" => crate::dialogs::frame_size_dialog(app, fields),
-                // Bound to the target cells and document, as Table › Cell Options › Diagonal Lines… opens it.
+                // Bound to the target cells and document, as Table › Cell Options opens it.
+                "cellOptions" => match crate::dialogs::cell_options_dialog(app, fields) {
+                    Ok(d) => d,
+                    Err(e) => return err(e),
+                },
                 "diagonalLines" => match crate::dialogs::diagonal_lines_dialog(app, fields) {
                     Ok(d) => d,
                     Err(e) => return err(e),
                 },
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
+                "print" => crate::dialogs::print_dialog::draft(app, fields),
                 "printBooklet" => crate::dialogs::print_booklet_dialog(app, fields),
                 "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
                 "newParent" | "parentOptions" => crate::dialogs::parent_dialog(app, id, fields),
@@ -671,11 +704,19 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.vertical_unit = Some(d.unit);
                     d
                 }
+                // The Table Style starts on the document's default table style, as the menu opens them.
+                "insertTable" | "convertTextToTable" => crate::dialogs::default_style_dialog(app, id, &fields),
                 "deleteObjectStyle" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
                     d
                 }
+                "preferences" => crate::dialogs::preferences_dialog(app, fields),
+                // Bound to the document it opens in, as File › Export PDF (Interactive)… opens it.
+                crate::dialogs::INTERACTIVE_PDF_EXPORT => match crate::dialogs::interactive_pdf_export_dialog(app, fields) {
+                    Ok(d) => d,
+                    Err(e) => return err(e),
+                },
                 _ => crate::dialogs::Dialog::new(id, fields),
             };
             let v = serde_json::to_value(&d).unwrap_or_default();
@@ -768,6 +809,13 @@ pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Opti
     }
 }
 
+/// The absolute index of the page at 1-based position `page` of `count`: a whole number, however JSON writes it.
+pub(crate) fn page_position(page: &Value, count: usize) -> Result<usize, String> {
+    let whole = page.as_u64().or_else(|| page.as_f64().filter(|n| n.fract() == 0.0 && (0.0..=count as f64).contains(n)).map(|n| n as u64));
+    let position = whole.and_then(|n| usize::try_from(n).ok()).filter(|n| (1..=count).contains(n));
+    position.map(|n| n - 1).ok_or_else(|| format!("no page {page} (the document has {count} pages, counted from 1)"))
+}
+
 /// Parse explicit page indices without treating invalid values as omission.
 pub(crate) fn page_index(p: &Value, default: usize, count: usize) -> Result<usize, String> {
     let page = match p.get("page") {
@@ -828,6 +876,56 @@ mod automation_contract_tests {
         assert_eq!(lines, [Crossed, No, No, No]);
     }
 
+    /// `ui.dialog.open` opens Print as the menu does, on the document's stored settings, so confirming it stores no
+    /// defaults over them.
+    #[test]
+    fn the_print_dialog_opens_on_the_stored_settings() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("document.outputSettings", json!({"kind": "print", "settings": {"copies": 4, "scaling": "exact"}})).unwrap();
+        let response = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "print", "fields": {"copies": 6}}));
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(app.ui.dialog.as_ref().unwrap().s("scaling"), "exact");
+        call(&mut app, &ctx, "ui.dialog.set", json!({"field": "save", "value": true}));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], true);
+        let kept = app.run("document.outputSettings", json!({"kind": "print"})).unwrap();
+        assert_eq!((&kept["settings"]["copies"], &kept["settings"]["scaling"]), (&json!(6), &json!("exact")));
+    }
+
+    /// A printer option given by the key of its row prints like one given in `driverOptions`, and null takes it out.
+    #[test]
+    fn a_printer_option_is_set_by_its_rows_key() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let (row, whole) = (json!({"driverOptions.OutputMode": "Photo"}), json!({"driverOptions": {"OutputMode": "Photo"}}));
+        let sent = |app: &DesignApp| crate::dialogs::print_dialog::print_params(app.ui.dialog.as_ref().unwrap()).get("driverOptions").cloned();
+        let opened = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "print", "fields": row}));
+        assert_eq!(opened["ok"], cfg!(unix), "only CUPS printers have options: {opened}");
+        if cfg!(unix) {
+            assert_eq!(sent(&app), Some(whole["driverOptions"].clone()));
+        }
+        call(&mut app, &ctx, "ui.dialog.open", json!({"id": "print"}));
+        let set = call(&mut app, &ctx, "ui.dialog.set", json!({"field": "driverOptions.OutputMode", "value": "Photo"}));
+        assert_eq!(set["ok"], cfg!(unix), "{set}");
+        assert_eq!(sent(&app), cfg!(unix).then(|| whole["driverOptions"].clone()));
+        call(&mut app, &ctx, "ui.dialog.set", json!({"field": "driverOptions.OutputMode", "value": null}));
+        assert_eq!(sent(&app), None);
+    }
+
+    /// The Print draft's own notes say which document it belongs to and what stays stored: a client can't set them.
+    #[test]
+    fn the_print_dialogs_own_notes_are_refused() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        call(&mut app, &ctx, "ui.dialog.open", json!({"id": "print"}));
+        let before = app.ui.dialog.as_ref().unwrap().fields.clone();
+        for note in ["doc", "openedSettings", "carriedSettings", "printerChosen"] {
+            assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"field": note, "value": {"copies": 9}}))["ok"], false, "{note}");
+            assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "print", "fields": { note: 1 }}))["ok"], false, "{note}");
+        }
+        assert_eq!(app.ui.dialog.as_ref().unwrap().fields, before);
+    }
+
     /// `ui.dialog.open` opens Place Contact Sheet as the menu does: bare numbers are in the
     /// document's ruler unit, so `1` on an inch document is an inch, not a pica.
     #[test]
@@ -839,6 +937,18 @@ mod automation_contract_tests {
         assert_eq!(response["ok"], true, "{response}");
         let d = app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.unit, designcraft_geom::Unit::Inches);
+    }
+
+    /// `ui.dialog.open` opens Preferences as the menu does: a bare number in a measure is in the unit the measures
+    /// show in, here the inch document's.
+    #[test]
+    fn preferences_opened_over_the_control_channel_use_the_document_unit() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("document.preferences", json!({"horizontalUnits": "inches"})).unwrap();
+        let response = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "preferences", "fields": {"section": "grids"}}));
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(app.ui.dialog.as_ref().unwrap().unit, designcraft_geom::Unit::Inches);
     }
 
     #[test]
@@ -1379,6 +1489,39 @@ mod deferred_clipboard_tests {
         app.run("edit.paste", json!({})).unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
+
+    /// Regression: the window's ⌘V sent by a control client (`ui.key`) asks the profile question
+    /// with Ask When Pasting on, every time, as a person's ⌘V does; Cancel pastes nothing.
+    #[test]
+    fn control_paste_key_asks_the_profile_question_each_time() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        let frame = app.session.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].clone();
+        app.session.execute("object.color", &json!({"color": {"c": 60, "m": 10, "y": 0, "k": 0}, "ids": [frame]})).unwrap();
+        app.session.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+        app.session.execute("edit.copy", &json!({})).unwrap();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+        app.session.execute("color.settings", &json!({"askPasteMismatch": true})).unwrap();
+        let ctx = crate::test_window::context();
+        for paste in 0..2 {
+            let (req, _) = ControlRequest::new("ui.key", json!({"key": "V", "cmd": true}));
+            assert!(matches!(handle(&mut app, &ctx, &req), Outcome::Done(v) if v["ok"] == true));
+            for step in 0..3 {
+                let mut raw = egui::RawInput { time: Some(f64::from(paste * 3 + step) * 0.05), ..Default::default() };
+                app.raw_input_hook(&ctx, &mut raw);
+                ctx.run_ui(raw, |ui| menus::shortcuts(&mut app, ui.ctx())).textures_delta.clear();
+            }
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("profileAlert"), "paste {paste} asks");
+            crate::dialogs::cancel(&mut app);
+            assert!(app.session.active().unwrap().doc.spreads[0].items.is_empty(), "paste {paste}: Cancel pastes nothing");
+        }
+    }
+
     #[test]
     fn deferred_control_widget_copy_leaves_native_clipboard_output_alone() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());

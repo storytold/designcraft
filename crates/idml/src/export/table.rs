@@ -11,6 +11,21 @@ impl<'a> Ex<'a> {
             el.set(&format!("{prefix}StrokeGapColor"), self.sw(&s.gap_color));
             el.set(&format!("{prefix}StrokeGapTint"), tint_value(s.gap_tint));
         }
+        // Written off too, so a cell's or table's own stroke overrides a style that turns overprint on.
+        el.set(&format!("{prefix}StrokeOverprint"), bool_s(s.overprint));
+        el.set(&format!("{prefix}StrokeGapOverprint"), bool_s(s.gap_overprint));
+    }
+
+    /// A cell's diagonal lines, Diagonal In Front and their stroke, when they are not the defaults.
+    fn cell_diagonal_attrs(&self, el: &mut El, d: &designcraft_doc::CellDiagonal) {
+        use designcraft_doc::DiagonalLines::{Crossed, TopLeft, TopRight};
+        if d.is_default() {
+            return;
+        }
+        el.set("TopLeftDiagonalLine", bool_s(matches!(d.lines, TopLeft | Crossed)));
+        el.set("TopRightDiagonalLine", bool_s(matches!(d.lines, TopRight | Crossed)));
+        el.set("DiagonalLineInFront", bool_s(d.in_front));
+        self.cell_stroke_attrs(el, "DiagonalLine", &d.stroke);
     }
 
     /// `<Table>` with rows, columns and cells (cell names are `column:row`).
@@ -34,7 +49,28 @@ impl<'a> Ex<'a> {
             .attr("SpaceBefore", num(t.options.space_before))
             .attr("SpaceAfter", num(t.options.space_after))
             .attr("HeaderBehavior", if t.options.repeat_header { "RepeatOnEachTextColumn" } else { "RepeatOnce" })
-            .attr("FooterBehavior", if t.options.repeat_footer { "RepeatOnEachTextColumn" } else { "RepeatOnce" });
+            .attr("FooterBehavior", if t.options.repeat_footer { "RepeatOnEachTextColumn" } else { "RepeatOnce" })
+            .attr("BreakHeaders", break_out(t.options.header_break))
+            .attr("BreakFooters", break_out(t.options.footer_break))
+            .attr("SkipFirstHeader", bool_s(t.options.skip_first_header))
+            .attr("SkipLastFooter", bool_s(t.options.skip_last_footer))
+            .attr(
+                "StrokeOrder",
+                match t.options.stroke_order {
+                    designcraft_doc::StrokeOrder::BestJoins => "BestJoins",
+                    designcraft_doc::StrokeOrder::RowsInFront => "RowOnTop",
+                    designcraft_doc::StrokeOrder::ColumnsInFront => "ColumnOnTop",
+                    designcraft_doc::StrokeOrder::Legacy => "InDesign2Compatibility",
+                },
+            );
+        let right = t.options.header_cols_side == designcraft_doc::HeaderSide::Right;
+        if t.options.header_cols > 0 {
+            el.set("NumHeaderColumns", t.options.header_cols);
+        }
+        // The right side is kept without header columns too, for the ones added later.
+        if t.options.header_cols > 0 || right {
+            el.set("HeaderColumnsPosition", if right { "Right" } else { "Left" });
+        }
         for (i, side) in ["Top", "Left", "Bottom", "Right"].iter().enumerate() {
             self.cell_stroke_attrs(&mut el, &format!("{side}Border"), t.options.border_for(i));
         }
@@ -72,15 +108,7 @@ impl<'a> Ex<'a> {
             }
         }
         for (r, row) in t.rows.iter().enumerate() {
-            let exact = row.mode == designcraft_doc::RowHeightMode::Exactly;
-            el.push(
-                El::new("Row")
-                    .attr("Self", format!("{id}Row{r}"))
-                    .attr("Name", r)
-                    .attr("SingleRowHeight", num(row.height.max(3.0)))
-                    .attr("MinimumHeight", num(row.height.max(0.0)))
-                    .attr("AutoGrow", bool_s(!exact)),
-            );
+            el.push(row_el(&id, r, row));
         }
         for (c, col) in t.columns.iter().enumerate() {
             el.push(El::new("Column").attr("Self", format!("{id}Column{c}")).attr("Name", c).attr("SingleColumnWidth", num(col.width)));
@@ -108,7 +136,8 @@ impl<'a> Ex<'a> {
                         names::style_self(
                             "CellStyle",
                             names::CELL_BUILTINS,
-                            if cell.style.is_empty() { designcraft_doc::NO_CELL_STYLE } else { &cell.style },
+                            // A style the cell's regions give it comes from the table style.
+                            cell.direct_style().unwrap_or(designcraft_doc::NO_CELL_STYLE),
                         ),
                     )
                     .attr("FillColor", self.sw(&cell.fill))
@@ -125,6 +154,11 @@ impl<'a> Ex<'a> {
                     .attr("FirstBaselineOffset", names::first_baseline_out(cell.first_baseline))
                     .attr("MinimumFirstBaselineOffset", num(cell.first_baseline_min))
                     .attr("RotationAngle", num(cell.rotation));
+                if let Some(a) = cell.gradient_angle {
+                    ce.set("GradientFillAngle", num(a));
+                }
+                cell_option_attrs(&mut ce, cell);
+                self.cell_diagonal_attrs(&mut ce, &cell.diagonal);
                 for (i, side) in ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"].iter().enumerate() {
                     // Do not turn absent native defaults into explicit shared-edge candidates.
                     if cell.stroke_defined[i]
@@ -148,8 +182,6 @@ impl<'a> Ex<'a> {
                 if let Some(g) = &cell.graphic
                     && let Some(object) = self.cell_graphic_el(g)
                 {
-                    // The cell clips its graphic on screen and in PDF; IDML does so only when asked.
-                    ce.set("ClipContentToCell", bool_s(true));
                     let mut range = self.csr_el(&CharFormat::default());
                     range.push(object);
                     match paras.first_mut() {
@@ -170,6 +202,20 @@ impl<'a> Ex<'a> {
         el
     }
 
+    /// `CaptionParagraphCount` and `CaptionPosition` of the table anchored in paragraph `anchor` of
+    /// `s`: the run of paragraphs flagged as its caption on the side its options name. A position
+    /// before the table is kept without a caption too, for the caption paragraphs added later.
+    pub(super) fn caption_attrs(el: &mut El, s: &designcraft_doc::Story, t: &designcraft_doc::Table) {
+        let before = t.options.caption_position == designcraft_doc::CaptionPosition::Before;
+        let count = s.caption_paras(t.id).len();
+        if count > 0 {
+            el.set("CaptionParagraphCount", count);
+        }
+        if count > 0 || before {
+            el.set("CaptionPosition", if before { "BeforeTable" } else { "AfterTable" });
+        }
+    }
+
     /// The frame of a table cell's graphic: an inline `Rectangle` around the shown image, or `None`
     /// when the graphic's asset is missing.
     fn cell_graphic_el(&mut self, g: &designcraft_doc::Graphic) -> Option<El> {
@@ -182,5 +228,62 @@ impl<'a> Ex<'a> {
         el.set("Self", self.fresh());
         el.push(El::new("AnchoredObjectSetting").attr("AnchoredPosition", "InlinePosition").attr("AnchorYoffset", "0"));
         Some(el)
+    }
+}
+
+/// A table's `<Row>`: height and kind, Maximum, Start Row and Keep with Next Row.
+fn row_el(id: &str, r: usize, row: &designcraft_doc::Row) -> El {
+    let exact = row.mode == designcraft_doc::RowHeightMode::Exactly;
+    let mut re = El::new("Row")
+        .attr("Self", format!("{id}Row{r}"))
+        .attr("Name", r)
+        .attr("SingleRowHeight", num(row.height.max(3.0)))
+        .attr("MinimumHeight", num(row.height.max(0.0)))
+        .attr("AutoGrow", bool_s(!exact));
+    if row.start != designcraft_doc::StartParagraph::Anywhere {
+        re.set("StartRow", names::start_para_out(row.start));
+    }
+    if row.keep_with_next {
+        re.set("KeepWithNextRow", "true");
+    }
+    if row.max_height != designcraft_doc::DEFAULT_MAX_ROW_HEIGHT {
+        re.set("MaximumHeight", num(row.max_height));
+    }
+    re
+}
+
+/// A `<Cell>`'s fill overprint, graphic insets and Clip Contents to Cell switches.
+fn cell_option_attrs(ce: &mut El, cell: &designcraft_doc::Cell) {
+    if cell.fill_overprint {
+        ce.set("OverprintFill", "true");
+    }
+    // Paragraph Spacing Limit is read but not written: its IDML attribute name is not yet
+    // confirmed from a file the reference application wrote.
+    // A text cell keeps its graphic options for when it becomes a graphic cell.
+    let graphic = cell.graphic.is_some();
+    if graphic || cell.graphic_insets.is_some() {
+        let insets = cell.graphic_box_insets();
+        for (i, side) in ["Top", "Left", "Bottom", "Right"].iter().enumerate() {
+            ce.set(&format!("Graphic{side}Inset"), num(insets[i]));
+        }
+    }
+    if graphic || !cell.clip_graphic {
+        ce.set("ClipContentToGraphicCell", bool_s(cell.clip_graphic));
+    }
+    if graphic {
+        // Older readers know only `ClipContentToCell`. It is also read as the text switch when
+        // `ClipContentToTextCell` is absent, so a graphic cell states both.
+        ce.set("ClipContentToCell", bool_s(cell.clip_graphic));
+    }
+    if graphic || cell.clip_text {
+        ce.set("ClipContentToTextCell", bool_s(cell.clip_text));
+    }
+}
+
+fn break_out(b: designcraft_doc::Break) -> &'static str {
+    match b {
+        designcraft_doc::Break::EveryColumn => "InAllTextColumns",
+        designcraft_doc::Break::OncePerFrame => "OncePerTextFrame",
+        designcraft_doc::Break::OncePerPage => "OncePerPage",
     }
 }

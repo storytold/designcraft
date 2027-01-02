@@ -18,9 +18,11 @@ mod caret;
 mod column_guides;
 mod frames;
 mod guides;
+pub(crate) mod hidden;
 pub(crate) mod hidden_marks;
 mod ime;
 mod input;
+mod locked_rows;
 pub(crate) mod marks;
 mod page_decor;
 mod place_cursor;
@@ -28,6 +30,7 @@ mod render;
 mod rulers;
 mod scroll;
 mod swatch_drop;
+pub(crate) mod table_cursor;
 mod text_overlay;
 mod tool_overlays;
 mod view;
@@ -41,15 +44,14 @@ use frames::{draw_frames, draw_link_badge, draw_selection, draw_text_wraps, link
 use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guide_spot, moving_guides, readout_at};
 #[cfg(test)]
 use guides::{guide_at, guide_drag_delta, guide_measure};
+pub(crate) use hidden::{out_of_sight, shows_hidden_spreads};
 use ime::ime_canvas_pass;
 pub(crate) use ime::{CanvasIme, ime_observe};
-pub(crate) use input::forwarded_keys;
+pub(crate) use input::{TableSelection, announce_table_change_later, forwarded_keys, table_selection};
 pub use input::{begin_frame, context_menu_open, drop_frame};
 use input::{context_menu, draw_cursor_badge, handle_input, pointer_elsewhere};
 #[cfg(test)]
 use input::{press_count, release_clicks};
-#[cfg(test)]
-use page_decor::{MAX_BASELINES, baseline_grid_lines};
 use page_decor::{dashed, draw_flattener_preview, draw_guides, shown_area};
 use render::render_texture;
 pub use render::{DisplayKey, color_at};
@@ -67,13 +69,14 @@ use text_overlay::{draw_dynamic_spelling, draw_hidden_characters};
 #[cfg(test)]
 use text_overlay::{draw_text_selection, hidden_character_marks};
 use tool_overlays::draw_tool_overlays;
-pub(crate) use view::page_in_view;
 use view::present_fit;
 pub use view::{
-    PageBox, apply_view_request, apply_view_shifts, can_go_through_history, current_page, current_parent_page, current_slot, current_spread,
-    current_spread_page, drop_point, fit, go_through_history, go_to_page, go_to_spread_rect, keep_views_in_place, page_box, page_box_go, page_target,
-    set_zoom, show_spread, step_spread, view_centre, zoom_at,
+    PageBox, PageStep, apply_view_request, apply_view_shifts, can_go_through_history, current_page, current_parent, current_parent_page,
+    current_slot, current_spread, current_spread_page, drop_point, fit, go_through_history, go_to_destination, go_to_page, go_to_spread_rect,
+    keep_views_in_place, page_box, page_box_go, page_target, set_zoom, show_page, show_parent, show_spread, step_ends, step_page, step_spread,
+    view_centre, zoom_at,
 };
+pub(crate) use view::{keep_parent, page_in_view, target_page, targeted_page};
 
 pub const RULER: f32 = 15.0;
 /// Width of the view's scrollbars.
@@ -215,15 +218,25 @@ fn paint_render(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Documen
     }
 }
 
-/// Presentation: a click shows the next spread, Shift-click the previous one.
+/// Presentation: a click shows the next spread, Shift-click or right-click the previous one.
+/// On macOS a Control-click is the right-click.
 fn present_click(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect: Rect) {
-    if resp.clicked() {
-        // The release that made the click says whether Shift was down.
-        let shift = ui.input(|i| {
-            i.modifiers.shift || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, modifiers, .. } if modifiers.shift))
+    if resp.secondary_clicked() {
+        step_spread(app, -1);
+        present_fit(app, rect, None);
+    } else if resp.clicked() {
+        // The release that made the click says which modifiers were down.
+        let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+        let back = |m: &egui::Modifiers| m.shift || (mac && m.ctrl && !m.command);
+        let back = ui.input(|i| {
+            let release = i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } => Some(*modifiers),
+                _ => None,
+            });
+            back(&release.unwrap_or(i.modifiers))
         });
-        step_spread(app, if shift { -1 } else { 1 });
-        present_fit(app, rect);
+        step_spread(app, if back { -1 } else { 1 });
+        present_fit(app, rect, None);
     }
 }
 
@@ -257,6 +270,7 @@ pub(crate) fn take_key_focus(app: &DesignApp, ctx: &egui::Context) {
     ctx.data_mut(|data| data.remove::<egui::Id>(key));
     if ctx.memory(|memory| memory.focused().is_some())
         || app.ui.dialog.is_some()
+        || app.hidden_spreads.alert_open()
         || app.ui.palette.is_some()
         || app.ui.about
         || any_open(ctx, OpenFilter::Keys)
@@ -304,6 +318,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         ui.allocate_rect(outer, Sense::hover());
         return;
     }
+    hidden::settle(app);
     let rot = app.view().map_or(0, |v| v.rotation % 4);
     let presenting = app.ui.screen_mode == ScreenMode::Presentation;
     // Scrollbars sit outside the view (right and bottom); rulers and the view share the rest.
@@ -313,6 +328,10 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let rulers = app.ui.rulers && !presenting && rot == 0;
     let screen = if rulers { Rect::from_min_max(full.min + vec2(RULER, RULER), full.max) } else { full };
     let rect = view_rect(screen, rot);
+    // A view keeps its top left corner when its canvas changes size, so its middle moves, zoomed out to another spread.
+    // Presentation goes on with the spread that was current before, also when it starts and takes the whole screen.
+    let resized = presenting && app.canvas_rect.is_some_and(|before| before.size() != rect.size());
+    let presented = if resized { current_spread(app) } else { None };
     app.canvas_rect = Some(rect);
     // Not a Tab stop: egui's Tab traversal never lands on the canvas (the framework's panels cycle among themselves and Tab on
     // the page hides them). A widget that is not `FOCUSABLE` cannot hold focus either (egui drops it where the widget is
@@ -328,9 +347,13 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     }
     if presenting {
         // One spread at a time, as large as the screen allows; a click shows the next one,
-        // Shift-click the previous one. Tools and selection don't see the input.
-        present_fit(app, rect);
-        present_click(app, ui, &resp, rect);
+        // Shift-click or right-click the previous one. Tools and selection don't see the input.
+        // The view kept for the end of Presentation is that of the pane with the focus, so no other is fitted: one is
+        // drawn once more when Presentation starts in the middle of a pass.
+        if input::keyboard_pane(app) {
+            present_fit(app, rect, presented);
+            present_click(app, ui, &resp, rect);
+        }
     } else {
         if !app.view().is_some_and(|v| v.fitted) {
             fit(app, rect, "spread");
@@ -339,6 +362,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         swatch_drop::take(app, ui, rect, screen);
         view::follow_caret(app, ui.ctx(), rect);
     }
+    view::settle_target(app);
     if bars {
         scrollbars(app, ui, outer, screen, rect, &t);
     }
@@ -348,14 +372,14 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let doc = st.doc.clone();
     let mut layout = st.canvas_layout();
     if presenting && let Some(cur) = current_slot(app, &layout) {
-        layout.slots = layout.slots.get(cur).copied().into_iter().collect();
+        layout = std::sync::Arc::new(CanvasLayout { slots: layout.slots.get(cur).copied().into_iter().collect(), pasteboard: layout.pasteboard });
     }
     let painter = ui.painter_at(screen);
     // Preview, Bleed, Slug and Presentation are all preview modes: guides, frame edges and the
     // other non-printing marks go, and only the shown area of each page keeps its content. They
     // differ in how much of the page shows, which `shown_area` gives.
     let preview = app.ui.screen_mode != ScreenMode::Normal;
-    let bg = if app.ui.screen_mode == ScreenMode::Presentation { Color32::BLACK } else { t.pasteboard };
+    let bg = if presenting { app.ui.presentation_background.color() } else { t.pasteboard };
     painter.rect_filled(screen, 0.0, bg);
     // The spreads whose pages, shadow or edge reach into the view: the others paint none of them.
     let clip = painter.clip_rect();
@@ -416,12 +440,13 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         return;
     }
     let sel_rect = draw_selection(app, &painter, &xf, &doc, &layout);
+    locked_rows::note_hidden_row(app, ui.ctx());
     // Where the pointer moved on to another of the app's windows, this window's last pointer
     // position is stale: no hover feedback or tool cursor there.
     let elsewhere = pointer_elsewhere(app, ui.ctx());
+    let hover = ui.ctx().pointer_hover_pos().filter(|p| screen.contains(*p) && !elsewhere).map(|p| xf.to_canvas(p));
     if !preview {
         // Content grabbers: the selected frame's and the hovered one's (Selection tool).
-        let hover = ui.ctx().pointer_hover_pos().filter(|p| screen.contains(*p) && !elsewhere).map(|p| xf.to_canvas(p));
         let vi = app.view_info();
         for c in app.session.content_grabbers(hover, vi) {
             let c = xf.to_screen(c);
@@ -430,11 +455,11 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         draw_link_badges(app, ui.ctx(), &painter, &doc, &layout, &xf);
     }
-    draw_tool_overlays(app, &painter, &xf);
+    draw_tool_overlays(app, &painter, &xf, hover.is_some());
     ime_canvas_pass(app, ui.ctx(), &xf);
     if rulers {
         draw_rulers(app, ui, full, rect, &xf, &doc, &layout, &t);
-        ruler_units_menus(app, &resp, full, rect, &doc);
+        ruler_units_menus(app, ui, &resp, full, rect, &doc);
     }
     context_menu(app, ui, &resp);
     // The task bar hangs in an area of its own, shown from the drawn run only (a measuring run returned above): from a
@@ -448,6 +473,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // Cursor.
     if let Some(p) = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere) {
         let c = pointer_cursor(app, ui, &xf, p);
+        let c = locked_rows::lock_cursor(app, &resp, &xf, p, c);
+        let c = table_cursor::cursor(app, c);
         let icon = crate::cursors::show(ui.ctx(), &mut app.cursors, c, p);
         ui.ctx().set_cursor_icon(icon);
         draw_cursor_badge(&painter, p, c);
@@ -455,6 +482,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             draw_loaded_thumbnail(app, &painter, p);
         }
     }
+    table_cursor::draw(app, &painter, &xf);
     // A second viewport has no panels, dialogs or Quick Apply after its canvas: observe here,
     // once, as the end of its pass. The root viewport observes at the end of `DesignApp::ui`.
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
@@ -603,8 +631,12 @@ mod parent_canvas_tests;
 #[path = "guide_selection_tests.rs"]
 mod guide_selection_tests;
 
+#[cfg(test)]
+mod hidden_tests;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod successor_tests;
+#[cfg(test)]
+mod target_tests;
 #[cfg(test)]
 mod tests;

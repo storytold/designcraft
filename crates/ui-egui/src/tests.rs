@@ -169,12 +169,17 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     export(&mut app);
     assert_eq!(last(), "Proof.v1", "the proposal matches the name the last write used");
 
-    // The interactive PDF export keeps its own naming: it neither reads nor writes this memory.
+    // The interactive PDF export proposes the name in the same order, but never writes this memory.
     app.run("app.exportInteractivePdf", json!({})).unwrap();
+    dialogs::confirm(&mut app).unwrap();
     app.settle_dialogs();
-    assert_eq!(last(), "flyer.pdf", "the interactive export proposes the document's name");
+    assert_eq!(last(), "Proof.v1", "the interactive export proposes the name the last export saved under");
     *answer.borrow_mut() = Some("/tmp/Interactive.pdf".to_string());
     app.run("app.exportInteractivePdf", json!({"path": "/tmp/Interactive.pdf"})).unwrap();
+    app.settle_dialogs();
+    // Nor does one that went through its options dialog and the save dialog.
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    dialogs::confirm(&mut app).unwrap();
     app.settle_dialogs();
     export(&mut app);
     assert_eq!(last(), "Proof.v1", "a successful interactive write leaves the regular proposal in place");
@@ -302,6 +307,19 @@ fn pdf_export_names_of_documents_saved_by_download_stay_apart() {
     app.run("app.save", json!({})).unwrap();
     menus::export_pdf(&mut app, &json!({})).unwrap();
     assert!(last().ends_with("flyer.pdf"), "the second document names its own export, not the first's: {}", last());
+}
+
+/// The status line says what this export left out, not what an earlier one did.
+#[test]
+fn an_export_that_leaves_nothing_out_clears_the_note_about_hidden_pages() {
+    let services = crate::Services { write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))), ..Default::default() };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({"pages": 4})).unwrap();
+    app.run("layout.spreadVisibility", json!({"pages": [4], "hidden": true})).unwrap();
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/All.pdf"})).unwrap();
+    assert!(app.ui.status.contains("hidden spreads"), "{}", app.ui.status);
+    menus::export_pdf(&mut app, &json!({"path": "/tmp/First.pdf", "pages": "1"})).unwrap();
+    assert!(!app.ui.status.contains("hidden spreads"), "{}", app.ui.status);
 }
 
 /// Proposing an export name never resolves the document's file (#2712): the identity is cached
@@ -1073,8 +1091,8 @@ fn pdf_export_settings_defaults() {
     assert!(!settings.marks_crop);
     assert!(!settings.marks_bleed);
     assert!(!settings.marks_page_info);
-    assert_eq!(settings.marks_weight, "0.25");
-    assert_eq!(settings.marks_offset, "6");
+    assert_eq!(settings.marks_weight, "0.25 pt");
+    assert_eq!(settings.marks_offset, "6 pt");
     assert!(settings.tagged);
 }
 
@@ -1300,6 +1318,26 @@ fn pointerless_drop(path: &std::path::Path, inner: egui::Rect) -> egui::RawInput
     raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(inner), ..Default::default() });
     raw.dropped_files.push(dropped_file(path));
     raw
+}
+
+/// Presentation is for viewing: a file dropped on it changes nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_dropped_in_presentation_changes_nothing() {
+    let (mut app, frame, inside, _) = app_with_drop_frame();
+    app.services.pointer = Some(Box::new(move || Some(inside)));
+    app.run("view.screenMode", serde_json::json!({"mode": "presentation"})).unwrap();
+    let path = dropped_png("drop-presentation");
+    let ctx = crate::test_window::context();
+    let mut raw = pointerless_drop(&path, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+    app.raw_input_hook(&ctx, &mut raw);
+    ctx.run_ui(raw, |_| app.take_pending_drops()).textures_delta.clear();
+    let _ = std::fs::remove_file(&path);
+    assert!(app.pending_drops.is_empty(), "the drop is let go, not kept for later");
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
+    let d = &app.session.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 1, "no new object");
+    assert!(!matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Graphic(_)), "the frame stays empty");
 }
 
 /// A file dragged in from the Finder brings no pointer events (winit sends none during a drag on
@@ -2820,6 +2858,47 @@ fn run_ui_pass(app: &mut DesignApp, ctx: &egui::Context, raw: egui::RawInput) {
     .clear();
 }
 
+/// A paste refused away from the keyboard focus (cells too few for the copied rows) is said
+/// aloud through the live region, not only shown in the status bar.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_paste_is_announced() {
+    let (mut app, ctx, _) = screenshot_app();
+    app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+    app.run("text.insert", json!({"text": "Intro"})).unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+    app.run("table.select", json!({"rows": [0, 0], "cols": [1, 1]})).unwrap();
+    assert!(app.run("edit.paste", json!({"text": "a\tb\nc\td"})).is_err());
+    run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+    let said = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "{said:?}");
+}
+
+/// The table notes the status bar shows away from the keyboard focus are said aloud through the
+/// live region: a text cursor in a header row Skip First hides, and Create Table's arming text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn table_status_notes_are_announced() {
+    let (mut app, ctx, _) = screenshot_app();
+    app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+    app.run("text.insert", json!({"text": "Intro"})).unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 1, "headerRows": 1})).unwrap();
+    app.run("table.options", json!({"skipFirstHeader": true})).unwrap();
+    assert!(app.session.hidden_row_note().is_some(), "the caret is in the hidden header row");
+    // The canvas notes the row as it draws; the next pass says it.
+    let mut said = Vec::new();
+    for _ in 0..2 {
+        run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+        said.extend(craft_ui::runtime::frame::take_output(&ctx).announcements);
+    }
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "hidden row: {:?} not in {said:?}", app.ui.status);
+
+    canvas::table_cursor::arm(&mut app, json!({"rows": 2, "cols": 2})).unwrap();
+    run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+    let said = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "arming: {:?} not in {said:?}", app.ui.status);
+}
+
 /// A reliable position fills the existing ellipse; an unknown one leaves the layout alone and
 /// loads the image for an explicit placement instead of guessing the centre of the view.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2991,13 +3070,44 @@ fn the_eyedropper_samples_an_image_still_decoding() {
     assert_eq!(canvas::color_at(&mut app, &ctx, at), Some([255, 0, 0]));
 }
 
+/// `png` (a PNG file's bytes) made larger than the auto-embed limit for small bitmaps (48 KiB) by
+/// a private ancillary chunk of noise before `IEND`, which decoders skip: placed or relinked from
+/// disk, it links instead of being kept in the document. Its pixels stay as they were, so two
+/// files of one length stay of one length.
+pub(crate) fn past_auto_embed(png: &[u8]) -> Vec<u8> {
+    const PAD: u32 = 64 * 1024;
+    let iend = png.len().checked_sub(12).filter(|&at| png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[at + 4..at + 8] == b"IEND");
+    let at = iend.expect("a PNG ending in IEND");
+    let crc32 = |bytes: &[u8]| {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    // Ancillary, private, safe to copy; xorshift bytes, which don't compress.
+    let mut body = b"dcPd".to_vec();
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    body.extend((0..PAD).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()[0]
+    }));
+    let crc = crc32(&body);
+    [&png[..at], &PAD.to_be_bytes()[..], &body[..], &crc.to_be_bytes()[..], &png[at..]].concat()
+}
+
 /// A save asked for while the open-time checks of linked files run waits for them (the status
 /// line counts them), then writes; Esc writes at once.
 #[test]
 fn a_save_waits_for_the_checks_of_linked_files() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();
@@ -3042,7 +3152,7 @@ fn a_save_waits_for_the_checks_of_linked_files() {
 fn link_checks_wait_for_an_ime_composition() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();

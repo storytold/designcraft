@@ -69,6 +69,20 @@ fn dark(image: &[[u8; 3]], rect: [usize; 4]) -> usize {
     (y0..y1).flat_map(|y| (x0..x1).map(move |x| image[y * 240 + x])).filter(|p| p.iter().any(|c| *c < 220)).count()
 }
 
+/// A flattened parent page leaves nothing of the slug, and an export that includes the slug says so.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_slug_lost_to_the_flattener_is_said() {
+    let warned = |parent: bool, p: serde_json::Value| {
+        let out = artwork(parent).execute("file.exportPdf", &p).unwrap();
+        out["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("slug"))
+    };
+    assert!(warned(true, json!({"flatten": "low", "slug": 20})));
+    for (parent, p) in [(true, json!({"flatten": "low"})), (true, json!({"slug": 20})), (false, json!({"flatten": "low", "slug": 20}))] {
+        assert!(!warned(parent, p.clone()), "{parent} {p}");
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn transparent_parent_artwork_survives_empty_nonprinting_and_hidden_top_layers() {

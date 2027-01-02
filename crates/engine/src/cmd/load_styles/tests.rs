@@ -174,7 +174,7 @@ fn a_style_that_is_the_same_in_both_is_no_conflict() {
     for conflicts in ["redefine", "autoRename"] {
         let r = s.execute("style.load", &json!({"base64": file, "conflicts": conflicts})).unwrap();
         let none = json!({"added": [], "replaced": [], "renamed": {}});
-        assert_eq!(r, json!({"paragraph": none, "character": none, "swatches": []}), "{conflicts}");
+        assert_eq!(r, json!({"paragraph": none, "character": none, "object": none, "cell": none, "table": none, "swatches": []}), "{conflicts}");
     }
     assert_eq!(styles(&s), loaded);
     // Loading nothing leaves no undo step: one Undo takes back the first load.
@@ -259,6 +259,28 @@ fn a_swatch_of_the_document_wins_over_the_one_in_the_file() {
     let r = s.execute("style.load", &json!({"base64": file_of(&client())})).unwrap();
     assert_eq!(s.doc().unwrap().doc.swatch("Brand Teal").cloned(), mine);
     assert_eq!(r["swatches"], json!(["Brand Teal 40%"]));
+}
+
+#[test]
+fn a_loaded_gradient_takes_the_documents_colour_for_a_swatch_it_already_has() {
+    let mut src = client();
+    src.edit(|d, _| {
+        let teal = d.resolve_color("Brand Teal", 1.0).unwrap();
+        let mut gradient = designcraft_color::Gradient::default();
+        gradient.stops[0] = designcraft_color::GradientStop { swatch: Some("Brand Teal".into()), ..designcraft_color::GradientStop::new(0.0, teal) };
+        d.swatches.push(Swatch { name: "Brand Fade".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
+        let mut faded = para("Faded", None, 9.0);
+        faded.chars.fill = Some("Brand Fade".into());
+        d.styles_mut().paragraph.push(faded);
+        Ok(())
+    })
+    .unwrap();
+    let mut s = new_doc();
+    s.execute("swatch.create", &json!({"name": "Brand Teal", "color": "#ff0000"})).unwrap();
+    s.execute("style.load", &json!({"base64": file_of(&src), "paragraph": ["Faded"], "character": []})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let Some(SwatchValue::Gradient { gradient }) = d.swatch("Brand Fade").map(|w| &w.value) else { panic!("the gradient swatch loads") };
+    assert_eq!(Some(gradient.stops[0].color), d.resolve_color("Brand Teal", 1.0), "the stop shows this document's Brand Teal");
 }
 
 #[test]

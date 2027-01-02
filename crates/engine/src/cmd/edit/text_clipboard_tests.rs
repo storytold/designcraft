@@ -380,6 +380,29 @@ fn a_note_reference_cut_on_its_own_pastes_back_with_its_note() {
     }
 }
 
+/// A copied note reference puts U+FFFC on the system clipboard as its stand-in, since it has no
+/// plain text. Paste Without Formatting has nothing to insert: the stand-in is not text (#4146).
+#[test]
+fn paste_without_formatting_inserts_nothing_for_a_copied_note_reference() {
+    for (insert, mark) in [("footnote.insert", designcraft_doc::FOOTNOTE_REF), ("endnote.insert", designcraft_doc::ENDNOTE_REF)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let sid = frame(&mut s, "Alpha beta.");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        s.execute(insert, &json!({"text": "The note."})).unwrap();
+        let at = s.doc().unwrap().doc.stories[&sid].text.find(mark).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at + mark.len_utf8()})).unwrap();
+        let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        let before = s.doc().unwrap().doc.stories[&sid].text.clone();
+        assert!(s.execute("edit.pasteWithoutFormatting", &json!({"text": text})).is_err(), "{insert}: the stand-in is no text");
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, before, "{insert}: the story is unchanged");
+        // Other text on the system clipboard still pastes.
+        s.execute("edit.pasteWithoutFormatting", &json!({"text": "Gamma"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, format!("AlphaGamma{mark} beta."), "{insert}: plain text from elsewhere pastes");
+    }
+}
+
 /// Formatted text copied from another document brings the text variables it names: a name this
 /// document lacks comes in as a copy of the source's definition, a name it has keeps its own
 /// definition, and the pasted instance markers follow.
@@ -514,10 +537,10 @@ fn pasted_running_header_adopts_or_uses_its_named_style() {
     }
 }
 
-/// When the target document has no free variable index, a pasted instance becomes plain text
-/// instead of naming an unrelated variable at the source index.
+/// When the target document has no free variable index, the paste is refused and the document is
+/// unchanged.
 #[test]
-fn pasted_text_variable_with_no_free_index_becomes_plain_text() {
+fn pasted_text_variable_with_no_free_index_refuses_the_paste() {
     use designcraft_doc::vars::{TextVariable, VAR_MAX, VarKind, var_char};
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
@@ -535,16 +558,18 @@ fn pasted_text_variable_with_no_free_index_becomes_plain_text() {
     .unwrap();
     let target = frame(&mut s, "");
     s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
-    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let error = s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap_err();
+    assert!(error.to_string().contains("text variable"), "{error}");
     let d = &s.doc().unwrap().doc;
-    assert_eq!(d.text_variables.len(), VAR_MAX);
-    assert_eq!(d.story(target).unwrap().text, "[plain value]");
+    assert_eq!(d.text_variables, before.text_variables);
+    assert_eq!(d.story(target).unwrap().text, "");
 }
 
-/// A new definition must not land on an index that another story's marker already names: that
-/// marker was unbound before the paste and stays unbound, while the pasted instance becomes text.
+/// A new definition must not land on an index that another story's marker already names: the
+/// paste is refused, and that marker stays unbound.
 #[test]
-fn pasted_text_variable_does_not_bind_a_stray_marker_in_another_story() {
+fn pasted_text_variable_refuses_to_bind_a_stray_marker_in_another_story() {
     use designcraft_doc::vars::var_char;
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
@@ -564,10 +589,12 @@ fn pasted_text_variable_does_not_bind_a_stray_marker_in_another_story() {
     s.execute("text.insert", &json!({"text": var_char(free).unwrap().to_string(), "raw": true})).unwrap();
     let target = frame(&mut s, "");
     s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
-    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let error = s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap_err();
+    assert!(error.to_string().contains("another story"), "{error}");
     let d = &s.doc().unwrap().doc;
-    assert_eq!(d.text_variables.len(), free, "the new definition must not fill the stray marker's index");
-    assert_eq!(d.story(target).unwrap().text, "[new value]", "the instance becomes plain text instead");
+    assert_eq!(d.text_variables, before.text_variables, "no definition fills the stray marker's index");
+    assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
     assert_eq!(d.story(stray).unwrap().text, format!("S{}", var_char(free).unwrap()));
     assert_eq!(d.variable_value(free, Some(0)), None, "the stray marker stays unbound");
 }
@@ -656,8 +683,8 @@ fn deeply_nested_pasted_variable_marker_is_not_left_at_its_source_index() {
     assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
 }
 
-/// With no free variable index, a running header or section last page number has no source page
-/// to take its value from, so the paste fails instead of writing empty or wrong text.
+/// With no free variable index, a page-dependent variable cannot come along, so the paste fails
+/// instead of writing empty or wrong text.
 #[test]
 fn pasted_page_dependent_variable_with_no_free_index_refuses_the_paste() {
     use designcraft_doc::vars::{TextVariable, VAR_MAX, VarKind, var_char};
@@ -712,7 +739,7 @@ fn failed_paste_that_fills_a_slot_adds_no_variable() {
     let target = frame(&mut s, "");
     s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
     let before = s.doc().unwrap().doc.text_variables.clone();
-    assert!(s.execute("edit.paste", &json!({"text": copied["text"]})).is_err(), "the running header refuses the paste");
+    assert!(s.execute("edit.paste", &json!({"text": copied["text"]})).is_err(), "the document has no room for the second variable");
     let d = &s.doc().unwrap().doc;
     assert_eq!(d.text_variables, before, "the custom variable that filled the last slot is rolled back");
     assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");

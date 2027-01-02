@@ -221,13 +221,21 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
         let anchor = match t.cell {
             None => None,
             Some(c) if c.table == designcraft_doc::FOOTNOTE_TABLE => st.note_anchor(c.row as u64),
-            Some(c) => table_anchor(st, c.table),
+            Some(c) => st.outer_table(c.table).and_then(|o| table_anchor(st, o)),
         };
         let cs = s.cache.get(d, t.story, None);
+        // A nested cell can be on a later page than its outer table's anchor: it shows the page of
+        // the frame it is composed in.
+        let cell_page = t
+            .cell
+            .filter(|c| st.table_depth(c.table).is_some_and(|n| n > 1))
+            .and_then(|c| designcraft_compose::find_cell_placed(&cs, c.table, c.row, c.col))
+            .and_then(|f| cs.frames.get(f.frame))
+            .and_then(|ft| d.page_of_item(ft.frame));
         let mut pv = PageValues { doc: d, running: s.cache.running_index(d), pages: Default::default() };
         let at = instances(&text.text, range.clone(), None);
         let values: std::collections::HashMap<usize, String> =
-            at.iter().map(|&(pos, i)| (pos, pv.get(i, shown_page(d, &cs, anchor.unwrap_or(pos))))).collect();
+            at.iter().map(|&(pos, i)| (pos, pv.get(i, cell_page.or_else(|| shown_page(d, &cs, anchor.unwrap_or(pos)))))).collect();
         (at, values)
     };
     if at.is_empty() {
@@ -292,7 +300,10 @@ fn convert_plan(d: &mut designcraft_doc::Document, sel: &mut designcraft_doc::Se
     {
         let value = match c.footnote_id() {
             Some(id) => d.story(plan.sid).and_then(|st| st.notes.iter().position(|n| n.id == id)).and_then(|k| plan.notes.get(k)),
-            None => plan.tables.iter().find(|(id, _)| *id == c.table).map(|(_, v)| v),
+            // `plan.tables` holds the story's own tables; a nested cell takes its outer table's value.
+            None => {
+                d.story(plan.sid).and_then(|st| st.outer_table(c.table)).and_then(|o| plan.tables.iter().find(|(id, _)| *id == o)).map(|(_, v)| v)
+            }
         };
         if let Some(v) = value
             && let Some(text) = d.text_story_mut(plan.sid, Some(c))

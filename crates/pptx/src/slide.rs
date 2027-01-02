@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use designcraft_color::swatch::resolve_gradient;
 use designcraft_color::{BlendMode, GradientKind};
 use designcraft_compose::Cache;
-use designcraft_doc::{Arrowhead, AssetId, Cap, Content, Document, Graphic, Item, Join, Shape, Stroke, StrokeAlign, StrokeType};
+use designcraft_doc::{Arrowhead, AssetId, Cap, Content, Document, Graphic, Item, Join, Shape, Stroke, StrokeAlign, StrokeType, Transparency};
 use designcraft_geom::kurbo::{PathEl, Shape as _};
 use designcraft_geom::{Affine, BezPath, Rect, Vec2, corners};
 
@@ -22,8 +22,9 @@ pub(crate) fn color_with_opacity(color: designcraft_color::Color, opacity: f32) 
 }
 
 /// Objects PowerPoint can't show as editable objects, which a caller should rasterise before
-/// exporting: placed PDF and EPS graphics, type on a path, and effects without a DrawingML
-/// counterpart.
+/// exporting: placed PDF and EPS graphics, type on a path, effects without a DrawingML
+/// counterpart, a blend mode or effects on the fill or stroke level, and transparency on the text
+/// or graphic level. A fill or stroke level's plain opacity goes into the paint's alpha.
 pub fn needs_raster(doc: &Document, it: &Item) -> bool {
     let fx = &it.effects;
     let effects = fx.inner_glow.on || fx.bevel.on || fx.satin.on || fx.directional_feather.on || fx.gradient_feather.on;
@@ -34,7 +35,12 @@ pub fn needs_raster(doc: &Document, it: &Item) -> bool {
         })
     };
     let on_path = it.text_frame().is_some_and(|t| t.options.path.is_some());
-    effects || on_path || it.graphic().is_some_and(placed) || it.children().iter().any(|c| needs_raster(doc, c))
+    let paint = |t: &Transparency| t.blend != BlendMode::Normal || t.effects.any();
+    let levels = paint(&it.levels.fill)
+        || paint(&it.levels.stroke)
+        || it.text_level().is_some_and(Transparency::any)
+        || it.graphic().is_some_and(|g| g.transparency.any());
+    effects || on_path || levels || it.graphic().is_some_and(placed) || it.children().iter().any(|c| needs_raster(doc, c))
 }
 
 /// A transform box in slide coordinates, expressed in points.
@@ -328,8 +334,8 @@ impl<'a> Exporter<'a> {
 
     /// A shape mapped into the shared presentation model.
     fn native_shape(&mut self, it: &Item, geometry: &Geometry, id: u32, opacity: f32) -> Option<craft_pptx::Shape> {
-        let fill = self.model_fill(&it.fill, it.path.is_closed(), opacity);
-        let line = self.model_line(&it.stroke, opacity);
+        let fill = self.model_fill(&it.fill, it.path.is_closed(), opacity * it.levels.fill.opacity);
+        let line = self.model_line(&it.stroke, opacity * it.levels.stroke.opacity);
         let effects = self.model_effects(it, opacity);
         let xfrm = craft_pptx::Xfrm {
             x: geometry.xfrm.rect.x0,
@@ -638,8 +644,8 @@ impl<'a> Exporter<'a> {
         if opacity < 0.999 {
             picture_fill.alpha = Some(f64::from(opacity));
         }
-        let model_line = if axis { self.model_line(&it.stroke, opacity) } else { craft_pptx::Line::none() };
-        let model_fill = if axis { self.model_fill(&it.fill, it.path.is_closed(), opacity) } else { craft_pptx::Fill::None };
+        let model_line = if axis { self.model_line(&it.stroke, opacity * it.levels.stroke.opacity) } else { craft_pptx::Line::none() };
+        let model_fill = if axis { self.model_fill(&it.fill, it.path.is_closed(), opacity * it.levels.fill.opacity) } else { craft_pptx::Fill::None };
         let effects = self.model_effects(it, opacity);
         self.native_shapes.push(craft_pptx::Shape {
             id: craft_pptx::ShapeId(id),

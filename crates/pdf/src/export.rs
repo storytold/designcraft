@@ -28,32 +28,51 @@ use krilla::tagging::{Artifact, ArtifactType, ContentTag, Identifier, Tag, TagGr
 use crate::color_out::ColorOut;
 use crate::{ExportReport, PdfError, PdfOptions, Result, Standard};
 
+mod blank;
 mod booklet;
+mod color_check;
 mod common;
 mod graphics;
 mod grayscale;
+mod guides;
 mod images;
+mod impose;
 mod metadata;
+mod page_images;
 mod paint;
 mod pipeline;
+mod raster_pdf;
+pub mod sheets;
+mod text_marks;
 mod walk;
 
-pub use booklet::{BookletKind, BookletOptions, booklet_pairs, export_booklet, merge_pdfs};
+pub use blank::BlankCheck;
+pub use booklet::{
+    BookletConflict, BookletKind, BookletOptions, BookletPart, BookletPlan, BookletSpread, ConflictCode, ConflictLevel, MAX_BOOKLET_PARTS,
+    export_booklet, merge_pdfs, plan_booklet, write_booklet,
+};
+pub use color_check::check_colors;
 use common::TagEntry;
 pub(crate) use common::{norm, q, registration, regular, solid_fill, tf, to_path};
 use graphics::CoverageImage;
 pub use grayscale::{GrayPage, gray_pdf};
+pub use guides::{GuideLine, page_guide_lines};
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
-use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
+pub use images::is_monochrome;
+use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, icc_for_pdf17, is_grey, is_grey_icc};
+pub use impose::Face;
 pub(crate) use metadata::civil;
 #[cfg(test)]
 pub(crate) use pipeline::export_pdf_with_cms;
-pub(crate) use pipeline::{MARK_LEN, Sheet, exported_items, mark_start};
+pub(crate) use pipeline::{MARK_LEN, exported_items, mark_start};
 pub use pipeline::{
-    drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
+    Sheet, drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, page_sheets, print_color, sheet_spreads,
+    shown_parent_items,
 };
+pub use raster_pdf::{Mirror, RasterBudget, RasterPdf, RasterRows, RasterSpace, Stamp};
+pub use walk::drawn_graphics;
 #[cfg(test)]
 impl std::hash::Hasher for ConstantImageHasher {
     fn finish(&self) -> u64 {
@@ -87,7 +106,8 @@ pub(crate) struct Exporter<'a> {
     outputs: HashMap<AssetId, Option<Output>>,
     /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
     placed_widths: HashMap<AssetId, f64>,
-    // Immutable export options (including rgb_only) make bytes the complete conversion key.
+    // Immutable export options (including rgb_only) leave the bytes, the size, the colour and the choice of compression as
+    // the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
     #[cfg(test)]
@@ -99,6 +119,9 @@ pub(crate) struct Exporter<'a> {
     /// layers and named layers: refusals are remembered too, so they aren't prepared again.
     kept_layers: HashMap<(AssetId, Vec<String>, Vec<String>), bool>,
     has_optional_content: bool,
+    /// Interactive PDF: the optional content group of each item a button shows or hides, or that
+    /// starts hidden (Hidden Until Triggered); the walk draws the item inside it.
+    pub(crate) show_groups: HashMap<designcraft_doc::ItemId, krilla::optional_content::OcgId>,
     #[cfg(test)]
     pdf_preparations: usize,
     layer_error: Option<PdfError>,
@@ -110,6 +133,8 @@ pub(crate) struct Exporter<'a> {
     svgs: HashMap<AssetId, Option<Arc<craft_pdf::write::svg::Document>>>,
     pub fonts: HashMap<(u32, bool), Option<krilla::text::Font>>,
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
+    /// What the pages use of each font in `fonts`, kept only when fonts may be embedded whole.
+    pub(crate) used_fonts: HashMap<(u32, bool), crate::text::UsedFont>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
     /// Output into sRGB: as `rgb_only`, and spot colours (whatever the Ink Manager says) and
@@ -120,12 +145,17 @@ pub(crate) struct Exporter<'a> {
     /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and
     /// black point compensation.
     pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
+    /// The document's colour context, which process colours are converted to RGB with.
+    pub(crate) cms: Arc<designcraft_color::cms::Cms>,
     /// Tagged PDF: the structure in reading order (stories gather their frames' content).
     tags: Vec<TagEntry>,
     story_tags: HashMap<designcraft_doc::StoryId, Vec<Identifier>>,
     /// While drawing a story's frame for the structure tree: the story (text runs are tagged
     /// per paragraph, everything else in the frame is an artifact).
     pub(crate) tag_story: Option<designcraft_doc::StoryId>,
+    /// Tagged PDF: the group being drawn only gathers objects, so its children are tagged as if
+    /// they stood on the spread (stories, figures and artifacts of their own).
+    pub(crate) tag_through: bool,
     /// While drawing an object anchored in a story's text (not in a footnote or a cell): that
     /// story and the byte of the object's mark.
     tag_anchor: Option<(designcraft_doc::StoryId, usize)>,
@@ -267,7 +297,7 @@ impl GreyImage {
             alpha.push(p[1]);
         }
         let alpha = alpha.iter().any(|a| *a < 255).then(|| Arc::new(alpha));
-        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(Arc::new);
+        let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(|p| icc_for_pdf17(Arc::new(p)));
         Some(Self { grey: Arc::new(grey), alpha, size, icc })
     }
 
@@ -326,7 +356,8 @@ impl krilla::image::CustomImage for CmykImage {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod unwind_tests {
     use super::*;
     use std::cell::Cell;

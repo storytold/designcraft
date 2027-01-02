@@ -1,3 +1,5 @@
+use designcraft_doc::PageLabel;
+
 use super::frame::{fit_columns, margins_of};
 use super::{
     Affine, Arc, Columns, Content, Guide, HashMap, HashSet, Importer, Item, ItemId, Margins, Orientation, Page, PageId, PageSide, ParentInfo, Point,
@@ -103,6 +105,22 @@ impl<'r> Importer<'r> {
         (margins, columns, local_margins)
     }
 
+    /// The page's own colour label (`PageColor`). A colour the label table lacks is reported once and
+    /// leaves the page without a label of its own.
+    fn page_label(&mut self, p: &craft_idml::model::Page) -> Option<PageLabel> {
+        let value = p.values.value("PageColor").filter(|v| v != names::PARENT_PAGE_COLOR)?;
+        let label = names::page_label_in(&value);
+        if label.is_none() {
+            // A colour given as numbers has no name to report.
+            let shown = if value.chars().all(char::is_alphabetic) { value.as_str() } else { "custom" };
+            let warning = format!("the page colour label {shown} is not one DesignCraft has; its pages have no label of their own");
+            if !self.warnings.contains(&warning) {
+                self.warnings.push(warning);
+            }
+        }
+        label
+    }
+
     pub(super) fn spread_from_model(&mut self, model_spread: &craft_idml::model::Spread, id: SpreadId, master: bool) -> Spread {
         let facing = self.settings.facing_pages;
         // Page rectangles in IDML spread coordinates.
@@ -150,7 +168,9 @@ impl<'r> Importer<'r> {
                 liquid: names::liquid_rule_in(p.layout_rule()),
                 transition: None,
                 view_rotation: if i == 0 { view_rotation } else { 0 },
+                color_label: if master { None } else { self.page_label(p) },
                 show_parent_overlay: false,
+                trap_preset: None,
             });
         }
         let mut items = Vec::new();
@@ -180,16 +200,19 @@ impl<'r> Importer<'r> {
                 self.warnings.push(format!("parent {label}: a page names its own parent as its base, which is ignored"));
             }
             let based_on = based_on.filter(|b| *b != id);
-            Some(ParentInfo { prefix, name, based_on })
+            // A parent has one label: its first page's.
+            let color_label = pages.first().and_then(|(_, p)| self.page_label(p)).filter(|l| *l != PageLabel::None);
+            Some(ParentInfo { prefix, name, based_on, color_label })
         } else {
             None
         };
+        let hidden = !master && model_spread.values.boolean("SpreadHidden") == Some(true);
         for p in &mut out_pages {
             if master {
                 p.parent = None;
             }
         }
-        Spread { id, pages: out_pages, items: items.into(), parent, allow_shuffle: model_spread.allow_shuffle() }
+        Spread { id, pages: out_pages, items: items.into(), parent, allow_shuffle: model_spread.allow_shuffle(), hidden }
     }
 
     /// Override pairs of the parent spread at `index` in `self.parents`, read from `model_spread`.
