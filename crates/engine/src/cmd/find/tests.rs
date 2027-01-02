@@ -162,6 +162,159 @@ fn find_scope_first_change_stops_after_first_matching_story_and_repairs_selectio
 }
 
 #[test]
+fn grep_keeps_a_hyperlink_inside_a_captured_phrase() {
+    for (find, change, expected) in [("^(.*)$", "• $1", "• See here link now"), ("(here link)", "$1!", "See here link! now")] {
+        let (mut s, sid) = scope_session("See here link now");
+        scope_select(&mut s, sid, 9, 13);
+        s.execute("hyperlink.create", &json!({"url": "https://example.invalid/guide"})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        s.execute("find.change", &json!({"find": find, "grep": true, "change": change})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        assert_eq!(doc.story(sid).unwrap().text, expected);
+        let start = expected.find("link").unwrap();
+        let mut link = before.hyperlinks[0].clone();
+        link.source = designcraft_doc::HyperlinkSource::Text { story: sid, start, end: start + 4 };
+        assert_eq!(doc.hyperlinks, [link.clone()]);
+        doc.check().unwrap();
+        assert_eq!(s.execute("hyperlink.list", &json!({})).unwrap().as_array().unwrap().len(), 1);
+        // Undo restores original text and offsets; redo and save/reopen preserve the moved link.
+        s.execute("edit.undo", &json!({})).unwrap();
+        let restored = &s.doc().unwrap().doc;
+        assert_eq!(restored.story(sid), before.story(sid));
+        assert_eq!(restored.hyperlinks, before.hyperlinks);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.hyperlinks, [link.clone()]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept-link.designcraft");
+        s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        assert_eq!(reopened.doc().unwrap().doc.hyperlinks, [link]);
+    }
+
+    // Single-step Change (`found: true`) after `find.next`, plus multi-match Change All in a
+    // non-zero-start selection (`r.start > 0`) with multibyte UTF-8 text.
+    let (mut s, sid) = scope_session("é a link b; c link d; tail");
+    scope_select(&mut s, sid, 5, 9);
+    s.execute("hyperlink.create", &json!({"url": "https://example.invalid/first"})).unwrap();
+    scope_select(&mut s, sid, 15, 19);
+    s.execute("hyperlink.create", &json!({"url": "https://example.invalid/second"})).unwrap();
+    // Single-step Change (`found: true`) inside selection starting at byte 3 (`r.start > 0`).
+    scope_select(&mut s, sid, 3, 21);
+    s.execute("find.next", &json!({"find": "(a link b)", "grep": true, "scope": "selection"})).unwrap();
+    s.execute("find.change", &json!({"find": "(a link b)", "grep": true, "change": "» $1", "found": true, "scope": "selection"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "é » a link b; c link d; tail");
+    // Multi-match Change All across both linked phrases in a non-zero-start selection.
+    let sel_end = s.doc().unwrap().doc.story(sid).unwrap().text.len() - "; tail".len();
+    scope_select(&mut s, sid, 3, sel_end);
+    let r = s.execute("find.change", &json!({"find": "([ac] link [bd])", "grep": true, "change": "[$1]", "scope": "selection"})).unwrap();
+    assert_eq!(r["count"], 2);
+    let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+    assert_eq!(text, "é » [a link b]; [c link d]; tail");
+    let first_start = text.find("link").unwrap();
+    let second_start = text.rfind("link").unwrap();
+    let sources: Vec<_> = s.doc().unwrap().doc.hyperlinks.iter().map(|h| h.source.clone()).collect();
+    assert_eq!(
+        sources,
+        [
+            designcraft_doc::HyperlinkSource::Text { story: sid, start: first_start, end: first_start + 4 },
+            designcraft_doc::HyperlinkSource::Text { story: sid, start: second_start, end: second_start + 4 },
+        ]
+    );
+    s.doc().unwrap().doc.check().unwrap();
+}
+
+#[test]
+fn grep_keeps_hyperlinks_for_each_unchanged_group_and_drops_unused_ones() {
+    for change in ["• $1", "• $2"] {
+        let (mut s, sid) = scope_session("x link link");
+        scope_select(&mut s, sid, 7, 11);
+        s.execute("hyperlink.create", &json!({"url": "https://example.invalid/second"})).unwrap();
+        s.execute("find.change", &json!({"find": "^x (link) (link)$", "grep": true, "change": change})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        assert_eq!(doc.story(sid).unwrap().text, "• link");
+        if change == "• $1" {
+            assert!(doc.hyperlinks.is_empty());
+        } else {
+            assert_eq!(doc.hyperlinks.len(), 1);
+            assert_eq!(doc.hyperlinks[0].source, designcraft_doc::HyperlinkSource::Text { story: sid, start: 4, end: 8 });
+            assert_eq!(doc.hyperlinks[0].dest, designcraft_doc::HyperlinkDest::Url("https://example.invalid/second".into()));
+        }
+    }
+
+    // A hyperlink at the very start of the match (`s == del_range.start`) on an unused group must be pruned, not stretched.
+    let (mut s, sid) = scope_session("link link");
+    scope_select(&mut s, sid, 0, 4);
+    s.execute("hyperlink.create", &json!({"url": "https://example.invalid/dropped"})).unwrap();
+    s.execute("find.change", &json!({"find": "^(link) (link)$", "grep": true, "change": "• $2"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "• link");
+    assert!(s.doc().unwrap().doc.hyperlinks.is_empty());
+
+    // Multiple non-overlapping groups (including reordered groups) keep each group's hyperlinks.
+    let (mut s, sid) = scope_session("alpha beta");
+    scope_select(&mut s, sid, 0, 5);
+    s.execute("hyperlink.create", &json!({"url": "https://example.invalid/alpha"})).unwrap();
+    scope_select(&mut s, sid, 6, 10);
+    s.execute("hyperlink.create", &json!({"url": "https://example.invalid/beta"})).unwrap();
+    s.execute("find.change", &json!({"find": "^(alpha) (beta)$", "grep": true, "change": "$2 — $1"})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let text = &doc.story(sid).unwrap().text;
+    assert_eq!(text, "beta — alpha");
+    let alpha_at = text.find("alpha").unwrap();
+    let beta_at = text.find("beta").unwrap();
+    assert_eq!(doc.hyperlinks.len(), 2);
+    assert_eq!(doc.hyperlinks[0].source, designcraft_doc::HyperlinkSource::Text { story: sid, start: alpha_at, end: alpha_at + 5 });
+    assert_eq!(doc.hyperlinks[0].dest, designcraft_doc::HyperlinkDest::Url("https://example.invalid/alpha".into()));
+    assert_eq!(doc.hyperlinks[1].source, designcraft_doc::HyperlinkSource::Text { story: sid, start: beta_at, end: beta_at + 4 });
+    assert_eq!(doc.hyperlinks[1].dest, designcraft_doc::HyperlinkDest::Url("https://example.invalid/beta".into()));
+    doc.check().unwrap();
+}
+
+#[test]
+fn grep_keeps_a_data_merge_placeholder_inside_a_captured_phrase() {
+    let (mut s, sid) = scope_session("See  now");
+    let csv = "Name\nAda\nGrace\n";
+    s.execute("data.source.select", &json!({"bytes": crate::cmd::base64_encode(csv.as_bytes()), "name": "people.csv"})).unwrap();
+    s.execute("data.placeholder.add", &json!({"field": "Name", "role": "text", "story": sid.0, "at": 4})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "See <<Name>> now");
+    let before_ph = s.doc().unwrap().doc.data_merge.placeholders.clone();
+    assert_eq!(before_ph.len(), 1);
+    s.execute("find.change", &json!({"find": "^(.*)$", "grep": true, "change": "• $1"})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let text = &doc.story(sid).unwrap().text;
+    assert_eq!(text, "• See <<Name>> now");
+    let start = text.find("<<Name>>").unwrap();
+    assert_eq!(doc.data_merge.placeholders.len(), 1);
+    let moved_anchor = designcraft_doc::PlaceholderAnchor::Text { story: sid, start, end: start + "<<Name>>".len() };
+    assert_eq!(doc.data_merge.placeholders[0].anchor, moved_anchor);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.data_merge.placeholders, before_ph);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.data_merge.placeholders[0].anchor, moved_anchor);
+    let merged = s.execute("data.merge", &json!({})).unwrap();
+    assert_eq!(merged["records"], 2);
+    let mut merged_texts: Vec<String> = s.doc().unwrap().doc.stories.values().map(|st| st.text.clone()).collect();
+    merged_texts.sort();
+    assert_eq!(merged_texts, ["• See Ada now", "• See Grace now"]);
+
+    // Caret (zero-length) hyperlink placeholders at match boundaries stay at the boundary,
+    // and touching Change All matches do not steal a caret placed by a later match.
+    let (mut s, sid) = scope_session("alpha beta tail");
+    s.execute("data.source.select", &json!({"bytes": crate::cmd::base64_encode(csv.as_bytes()), "name": "people.csv"})).unwrap();
+    s.execute("data.placeholder.add", &json!({"field": "Name", "role": "hyperlink", "story": sid.0, "at": 10})).unwrap();
+    s.execute("find.change", &json!({"find": "(alpha) (beta)", "grep": true, "change": "$2 $1"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "beta alpha tail");
+    assert_eq!(s.doc().unwrap().doc.data_merge.placeholders[0].anchor, designcraft_doc::PlaceholderAnchor::Text { story: sid, start: 10, end: 10 });
+
+    let (mut s, sid) = scope_session("xlinkxlink");
+    s.execute("data.source.select", &json!({"bytes": crate::cmd::base64_encode(csv.as_bytes()), "name": "people.csv"})).unwrap();
+    s.execute("data.placeholder.add", &json!({"field": "Name", "role": "hyperlink", "story": sid.0, "at": 6})).unwrap();
+    s.execute("find.change", &json!({"find": "x(link)", "grep": true, "change": "$1!!"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "link!!link!!");
+    assert_eq!(s.doc().unwrap().doc.data_merge.placeholders[0].anchor, designcraft_doc::PlaceholderAnchor::Text { story: sid, start: 6, end: 6 });
+}
+
+#[test]
 fn grep_in_the_documents_dialect() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();

@@ -938,11 +938,43 @@ impl Document {
     /// Adjust story-external text references (hyperlinks and data-merge placeholders) after text
     /// in `story` has `del_range` replaced by `ins_len` bytes.
     pub fn adjust_text_ranges(&mut self, story: StoryId, del_range: std::ops::Range<usize>, ins_len: usize) {
+        self.adjust_text_ranges_keeping(story, del_range, ins_len, &[]);
+    }
+
+    /// As in [`Self::adjust_text_ranges`], but carry references inside unchanged parts of
+    /// the match to each part's byte offset in the replacement.
+    pub fn adjust_text_ranges_keeping(
+        &mut self,
+        story: StoryId,
+        del_range: std::ops::Range<usize>,
+        ins_len: usize,
+        kept: &[(std::ops::Range<usize>, usize)],
+    ) {
+        let is_valid = |from: &std::ops::Range<usize>, at: usize| {
+            del_range.start <= from.start
+                && from.start < from.end
+                && from.end <= del_range.end
+                && at.checked_add(from.len()).is_some_and(|end| end <= ins_len && del_range.start.checked_add(end).is_some())
+        };
+        let has_valid = kept.iter().any(|(from, at)| is_valid(from, *at));
+        let remap = |s: usize, e: usize| {
+            let in_del = if s < e { del_range.start <= s && e <= del_range.end } else { del_range.start < s && s < del_range.end };
+            if has_valid && s <= e && in_del {
+                if let Some((from, at)) = kept.iter().find(|(from, at)| is_valid(from, *at) && from.start <= s && e <= from.end) {
+                    let to = del_range.start.saturating_add(*at);
+                    return Some((to.saturating_add(s - from.start), to.saturating_add(e - from.start)));
+                }
+                if s < e && kept.iter().filter(|(from, at)| is_valid(from, *at)).all(|(from, _)| e <= from.start || from.end <= s) {
+                    return None;
+                }
+            }
+            Self::remap_range(del_range.clone(), ins_len, s, e)
+        };
         self.hyperlinks.retain_mut(|h| {
             if let crate::HyperlinkSource::Text { story: sid, start, end } = &mut h.source
                 && *sid == story
             {
-                if let Some((ns, ne)) = Self::remap_range(del_range.clone(), ins_len, *start, *end) {
+                if let Some((ns, ne)) = remap(*start, *end) {
                     *start = ns;
                     *end = ne;
                     return true;
@@ -956,7 +988,7 @@ impl Document {
             if let crate::PlaceholderAnchor::Text { story: sid, start, end } = &mut ph.anchor
                 && *sid == story
             {
-                if let Some((ns, ne)) = Self::remap_range(del_range.clone(), ins_len, *start, *end) {
+                if let Some((ns, ne)) = remap(*start, *end) {
                     *start = ns;
                     *end = ne;
                     return true;

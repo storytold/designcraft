@@ -30,6 +30,8 @@ pub(super) struct Edit {
     pub clip_at: Vec<usize>,
     /// The markers `text` keeps from the match, both offsets increasing.
     pub kept: Vec<Kept>,
+    /// Unchanged, non-overlapping groups in the original story and their offsets in the replacement.
+    pub captures: Vec<(Range<usize>, usize)>,
     /// Not a match: a return [`make`] puts in.
     pub added: bool,
 }
@@ -86,7 +88,11 @@ fn place(text: &str, edits: &mut [Edit], clip: Option<&str>) -> Vec<Placed> {
     for e in edits.iter_mut().rev() {
         let next = if e.range.end == start { first } else { found_after(text, e.range.end) };
         if e.text.contains(is_break_char) {
+            let len = e.text.len();
             e.text = end_paragraphs(&e.text, next, &mut e.clip_at, &mut e.kept);
+            if e.text.len() != len {
+                e.captures.clear();
+            }
         }
         let copy = clip_first.filter(|_| e.clip_at.first() == Some(&0));
         (start, first) = (e.range.start, copy.or_else(|| e.text.chars().next()).or(next));
@@ -126,6 +132,9 @@ fn place(text: &str, edits: &mut [Edit], clip: Option<&str>) -> Vec<Placed> {
         }
         placed.shares_return = placed.next == Some('\n') && apart(last, found_after(text, e.range.end));
         placed.returned = out.len() > e.text.len();
+        if placed.returned {
+            e.captures.clear();
+        }
         e.text = out;
     }
     placed
@@ -158,7 +167,7 @@ fn part_tables(st: &Story, edits: &mut Vec<Edit>, placed: &mut Vec<Placed>, clip
         at = e.range.end;
     }
     for (k, at) in found.into_iter().rev() {
-        edits.insert(k, Edit { range: at..at, text: "\n".into(), clip_at: Vec::new(), kept: Vec::new(), added: true });
+        edits.insert(k, Edit { range: at..at, text: "\n".into(), clip_at: Vec::new(), kept: Vec::new(), captures: Vec::new(), added: true });
         let prev = st.text.get(..at).and_then(|t| t.chars().next_back());
         placed.insert(k, Placed { prev, next: Some(TABLE_ANCHOR), shares_return: false, returned: false });
     }
