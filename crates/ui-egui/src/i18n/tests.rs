@@ -44,6 +44,11 @@ fn or_english<'a>(text: &'a str, english: &'a str) -> &'a str {
     if text.trim().is_empty() { english } else { text }
 }
 
+/// The embedded `craft-i18n` row that wins over the built-in tables, if there is one.
+fn craft_i18n_row(lang: &str, context: &str, key: &'static str) -> Option<&'static str> {
+    layered_catalog(lang)?.app_override(context, key)
+}
+
 /// Checks cached catalog lookup across language switches, including source-text fallback.
 #[test]
 fn cached_lookup_preserves_every_translation_across_language_switches() {
@@ -54,6 +59,7 @@ fn cached_lookup_preserves_every_translation_across_language_switches() {
         for (lang, shared) in SHARED_COLUMNS.into_iter().zip(translations) {
             // A language's own table is looked up before the shared column.
             let expected = own(lang, key).filter(|text| !text.trim().is_empty()).unwrap_or(*shared);
+            let expected = craft_i18n_row(lang, "", key).unwrap_or(expected);
             assert_eq!(tr(lang, key), or_english(expected, key), "{lang}: {key}");
         }
         assert_eq!(tr("", key), *key);
@@ -61,7 +67,7 @@ fn cached_lookup_preserves_every_translation_across_language_switches() {
     for (lang, table) in LANGUAGE_TABLES {
         for (key, expected) in *table {
             if !expected.trim().is_empty() {
-                let want = if *lang == "sv" { swedish_catalog().app_override("", key).unwrap_or(*expected) } else { *expected };
+                let want = craft_i18n_row(lang, "", key).unwrap_or(*expected);
                 assert_eq!(tr(lang, key), want, "{lang}: {key}");
             }
             assert_eq!(tr("", key), *key);
@@ -196,7 +202,7 @@ fn context_captions_come_from_their_context_or_the_plain_translation() {
     for (lang, table) in CONTEXT_TABLES {
         for (key, scope, text) in *table {
             if !text.trim().is_empty() {
-                let want = if *lang == "sv" { swedish_catalog().app_override(scope, key).unwrap_or(*text) } else { *text };
+                let want = craft_i18n_row(lang, scope, key).unwrap_or(*text);
                 assert_eq!(tr_context(lang, key, scope), want, "{lang}: {key} ({scope})");
             }
         }
@@ -211,7 +217,8 @@ fn context_captions_come_from_their_context_or_the_plain_translation() {
                 .find(|(k, s, _)| k == key && s == scope)
                 .map(|(_, _, text)| *text)
                 .filter(|text| !text.trim().is_empty());
-            let expected = own.or(Some(*shared).filter(|text| !text.trim().is_empty())).unwrap_or_else(|| tr(lang, key));
+            let expected =
+                craft_i18n_row(lang, scope, key).or(own).or(Some(*shared).filter(|text| !text.trim().is_empty())).unwrap_or_else(|| tr(lang, key));
             assert_eq!(tr_context(lang, key, scope), expected, "{lang}: {key} ({scope})");
         }
     }

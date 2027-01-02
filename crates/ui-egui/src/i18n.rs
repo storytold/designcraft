@@ -120,88 +120,100 @@ pub fn tr<'a>(lang: &str, s: &'a str) -> &'a str {
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
-/// Effective Swedish catalog combining optional `craft-i18n` catalogs (`CRAFT_I18N_DIR`) with
-/// the app-local Swedish tables:
-/// 1. DesignCraft's canonical Swedish rows (`locales/sv/designcraft.tsv`),
-/// 2. App-local `sv::TABLE` / `sv::CONTEXT` (keeping DesignCraft-specific wording over generic
-///    shared rows until full cutover),
-/// 3. Shared Craft Swedish rows (`locales/sv/common.tsv`).
-struct SwedishCatalog {
+/// A language with built-in tables that also reads its `craft-i18n` catalogs (see
+/// [`LayeredCatalog`]). Add a row here to move a language over; `craft-i18n` must have the rows of its
+/// built-in tables first (`tools/export_designcraft.py` there writes them).
+struct Layered {
+    /// The `app.language` code.
+    lang: &'static str,
+    /// The folder under `craft-i18n`'s `locales/`. It can differ from `lang`: Simplified Chinese is
+    /// `zh` in people's settings and `zh-hans` there, beside `zh-hant`, and neither stands in for
+    /// the other.
+    locale: &'static str,
+    table: &'static [(&'static str, &'static str)],
+    context: &'static [(&'static str, &'static str, &'static str)],
+    /// Its column in [`TABLE`] and [`CONTEXT`], for keys its own tables lack.
+    column: Option<usize>,
+}
+
+const LAYERED: &[Layered] = &[
+    Layered { lang: "ja", locale: "ja", table: ja::TABLE, context: ja::CONTEXT, column: Some(3) },
+    Layered { lang: "sv", locale: "sv", table: sv::TABLE, context: sv::CONTEXT, column: None },
+];
+
+/// A language's effective catalog, in lookup order:
+/// 1. DesignCraft's rows in `craft-i18n` (`locales/<locale>/designcraft.tsv`),
+/// 2. the built-in tables (keeping DesignCraft's wording over generic shared rows until full
+///    cutover),
+/// 3. the rows every Craft app shares (`locales/<locale>/common.tsv`).
+struct LayeredCatalog {
     app: Option<(craft_i18n::I18n, craft_i18n::Lang)>,
     local: HashMap<&'static str, &'static str>,
+    local_context: HashMap<(&'static str, &'static str), &'static str>,
     shared: Option<(craft_i18n::I18n, craft_i18n::Lang)>,
 }
 
-impl SwedishCatalog {
-    fn new(app_embedded: &'static craft_i18n::Embedded, shared_embedded: &'static craft_i18n::Embedded) -> Self {
-        let load = |embedded: &'static craft_i18n::Embedded| -> Option<(craft_i18n::I18n, craft_i18n::Lang)> {
-            if embedded.is_empty() {
+impl LayeredCatalog {
+    fn new(embedded: &craft_i18n::Embedded, language: &Layered) -> Self {
+        let load = |shared: &str, app: &str| -> Option<(craft_i18n::I18n, craft_i18n::Lang)> {
+            if shared.trim().is_empty() && app.trim().is_empty() {
                 return None;
             }
-            let (i18n, problems) = craft_i18n::I18n::new(embedded, &["sv"]);
+            let catalog = (language.locale.to_owned(), shared.to_owned(), app.to_owned());
+            let (i18n, problems) = craft_i18n::I18n::from_owned([catalog], &[language.locale]);
             for problem in problems {
                 log::warn!("interface catalogs: {problem}");
             }
-            let lang = i18n.from_code("sv")?;
+            let lang = i18n.from_code(language.locale)?;
             Some((i18n, lang))
         };
-        Self { app: load(app_embedded), local: sv::TABLE.iter().copied().collect(), shared: load(shared_embedded) }
+        let (shared, app) = embedded.iter().find(|(code, _, _)| *code == language.locale).map_or(("", ""), |(_, shared, app)| (*shared, *app));
+        // The language's own rows come last, so they replace the shared table's.
+        let written = |text: &str| !text.trim().is_empty();
+        let column = language.column;
+        let local = TABLE
+            .iter()
+            .filter_map(|(key, row)| Some((*key, *row.get(column?)?)))
+            .chain(language.table.iter().copied())
+            .filter(|(_, text)| written(text))
+            .collect();
+        let local_context = CONTEXT
+            .iter()
+            .filter_map(|(key, scope, row)| Some(((*key, *scope), *row.get(column?)?)))
+            .chain(language.context.iter().map(|(key, scope, text)| ((*key, *scope), *text)))
+            .filter(|(_, text)| written(text))
+            .collect();
+        Self { app: load("", app), local, local_context, shared: load(shared, "") }
     }
 
     fn get<'a>(&'a self, s: &'a str) -> Option<&'a str> {
-        let non_empty = |text: &&str| !text.trim().is_empty();
-        if let Some((i18n, lang)) = &self.app
-            && let Some(text) = i18n.get(*lang, "", s).filter(non_empty)
-        {
-            return Some(text);
-        }
-        if let Some(text) = self.local.get(s).copied().filter(non_empty) {
-            return Some(text);
-        }
-        if let Some((i18n, lang)) = &self.shared
-            && let Some(text) = i18n.get(*lang, "", s).filter(non_empty)
-        {
-            return Some(text);
-        }
-        None
+        Self::row(&self.app, "", s).or_else(|| self.local.get(s).copied()).or_else(|| Self::row(&self.shared, "", s))
     }
 
     fn get_context<'a>(&'a self, s: &'a str, context: &str) -> Option<&'a str> {
         if context.is_empty() {
             return self.get(s);
         }
-        let non_empty = |text: &&str| !text.trim().is_empty();
-        if let Some((i18n, lang)) = &self.app
-            && let Some(text) = i18n.get(*lang, context, s).filter(non_empty)
-        {
-            return Some(text);
-        }
-        if let Some(text) = sv::CONTEXT.iter().find(|(key, scope, _)| *key == s && *scope == context).map(|(_, _, text)| *text).filter(non_empty) {
-            return Some(text);
-        }
-        if let Some((i18n, lang)) = &self.shared
-            && let Some(text) = i18n.get(*lang, context, s).filter(non_empty)
-        {
-            return Some(text);
-        }
-        None
+        Self::row(&self.app, context, s).or_else(|| self.local_context.get(&(s, context)).copied()).or_else(|| Self::row(&self.shared, context, s))
     }
 
-    #[cfg(test)]
-    fn has(&self, s: &str) -> bool {
-        self.get(s).is_some()
+    fn row<'a>(catalog: &'a Option<(craft_i18n::I18n, craft_i18n::Lang)>, context: &str, s: &'a str) -> Option<&'a str> {
+        let (i18n, lang) = catalog.as_ref()?;
+        i18n.get(*lang, context, s).filter(|text| !text.trim().is_empty())
     }
 
+    /// `craft-i18n`'s own DesignCraft row, which wins over the built-in one.
     #[cfg(test)]
     fn app_override<'a>(&'a self, context: &str, s: &'a str) -> Option<&'a str> {
-        let (i18n, lang) = self.app.as_ref()?;
-        i18n.get(*lang, context, s).filter(|text| !text.trim().is_empty())
+        Self::row(&self.app, context, s)
     }
 }
 
-fn swedish_catalog() -> &'static SwedishCatalog {
-    static SWEDISH: OnceLock<SwedishCatalog> = OnceLock::new();
-    SWEDISH.get_or_init(|| SwedishCatalog::new(CRAFT_I18N_SV_APP, CRAFT_I18N_SV_SHARED))
+/// The layered catalog of `lang`, read on first use; `None` for a language not in [`LAYERED`].
+fn layered_catalog(lang: &str) -> Option<&'static LayeredCatalog> {
+    static CATALOGS: [OnceLock<LayeredCatalog>; LAYERED.len()] = [const { OnceLock::new() }; LAYERED.len()];
+    let (language, catalog) = LAYERED.iter().zip(&CATALOGS).find(|(language, _)| language.lang == lang)?;
+    Some(catalog.get_or_init(|| LayeredCatalog::new(CRAFT_I18N, language)))
 }
 
 /// Shared `craft-i18n`-only catalog for a language with no app-local Rust table.
@@ -281,7 +293,6 @@ pub(crate) fn with_test_turkish_catalog(catalog: Option<&'static SharedCatalog>,
 /// Unknown languages and missing keys keep the source text; `tr` also handles blank entries.
 fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     static GERMAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
-    static JAPANESE: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static TRANSLATIONS: OnceLock<HashMap<&str, [&str; 5]>> = OnceLock::new();
     static ARABIC: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static HEBREW: OnceLock<HashMap<&str, &str>> = OnceLock::new();
@@ -294,6 +305,9 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     static FRENCH: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static GEORGIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
     static HUNGARIAN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
+    if let Some(catalog) = layered_catalog(lang) {
+        return catalog.get(s).unwrap_or(s);
+    }
     if lang == "hu" {
         return HUNGARIAN.get_or_init(|| hu::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
     }
@@ -303,15 +317,10 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     if lang == "he" {
         return HEBREW.get_or_init(|| he::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
     }
-    // The German and Japanese tables cover the whole interface; the shared table's German and Japanese
-    // columns are the fallback for keys added there after them.
+    // The German table covers the whole interface; the shared table's German column is the fallback
+    // for keys added there after it.
     if lang == "de"
         && let Some(text) = GERMAN.get_or_init(|| de::TABLE.iter().copied().collect()).get(s).copied().filter(|text| !text.trim().is_empty())
-    {
-        return text;
-    }
-    if lang == "ja"
-        && let Some(text) = JAPANESE.get_or_init(|| ja::TABLE.iter().copied().collect()).get(s).copied().filter(|text| !text.trim().is_empty())
     {
         return text;
     }
@@ -332,9 +341,6 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     }
     if lang == "ka" {
         return GEORGIAN.get_or_init(|| ka::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
-    }
-    if lang == "sv" {
-        return swedish_catalog().get(s).unwrap_or(s);
     }
     if lang == "tr" {
         return active_turkish_catalog().and_then(|c| c.get(s)).unwrap_or(s);
@@ -360,8 +366,8 @@ const CONTEXT: &[(&str, &str, [&str; 5])] = &[
 
 /// Context-sensitive UI captions; unsupported contexts keep the shared translation.
 pub fn tr_context<'a>(lang: &str, s: &'a str, context: &str) -> &'a str {
-    if lang == "sv" {
-        return swedish_catalog().get_context(s, context).unwrap_or_else(|| tr(lang, s));
+    if let Some(catalog) = layered_catalog(lang) {
+        return catalog.get_context(s, context).unwrap_or_else(|| tr(lang, s));
     }
     if lang == "tr" {
         return active_turkish_catalog().and_then(|c| c.get_context(s, context)).unwrap_or_else(|| tr(lang, s));
@@ -372,7 +378,6 @@ pub fn tr_context<'a>(lang: &str, s: &'a str, context: &str) -> &'a str {
         "ru" => ru::CONTEXT,
         "cs" => cs::CONTEXT,
         "pl" => pl::CONTEXT,
-        "ja" => ja::CONTEXT,
         "ar" => ar::CONTEXT,
         "he" => he::CONTEXT,
         _ => &[],
@@ -502,11 +507,15 @@ mod tests;
 mod swedish_tests {
     use super::*;
 
+    fn swedish() -> &'static Layered {
+        LAYERED.iter().find(|language| language.lang == "sv").unwrap()
+    }
+
     #[test]
     fn swedish_catalog_preserves_placeholders_and_ellipses() {
         let catalog: HashMap<_, _> = sv::TABLE.iter().copied().collect();
         assert_eq!(catalog.len(), sv::TABLE.len(), "duplicate Swedish keys");
-        let local_only = SwedishCatalog::new(&[], &[]);
+        let local_only = LayeredCatalog::new(&[], swedish());
         let placeholders = |s: &str| {
             s.split('{').skip(1).filter_map(|part| part.split_once('}').map(|(name, _)| name.to_owned())).collect::<std::collections::BTreeSet<_>>()
         };
@@ -535,30 +544,63 @@ mod swedish_tests {
     fn swedish_effective_catalog_reads_craft_i18n_and_keeps_local_and_english_fallbacks() {
         const APP_TSV: &str = "\tAdjust Layout…\tAnpassa layout…\n\tFile\tArkiv (app)\nmenu\tColumns\tKolumner (app)\n";
         const SHARED_TSV: &str = "\tType\tTyp\n\tShared Only Label\tDelad etikett\nmenu\tShared Context\tDelad kontext\n";
-        static APP_EMBEDDED: &[(&str, &str, &str)] = &[("sv", "", APP_TSV)];
-        static SHARED_EMBEDDED: &[(&str, &str, &str)] = &[("sv", SHARED_TSV, "")];
-
-        let catalog = SwedishCatalog::new(APP_EMBEDDED, SHARED_EMBEDDED);
-        // App-catalog-only row from craft-i18n is found by both lookup and `has`.
+        let catalog = LayeredCatalog::new(&[("sv", SHARED_TSV, APP_TSV)], swedish());
+        // App-catalog-only row from craft-i18n is found.
         assert_eq!(catalog.get("Adjust Layout…"), Some("Anpassa layout…"));
-        assert!(catalog.has("Adjust Layout…"));
+        assert!(catalog.get("Adjust Layout…").is_some());
         // DesignCraft's craft-i18n app row wins over the app-local table.
         assert_eq!(catalog.get("File"), Some("Arkiv (app)"));
         // App-local DesignCraft wording beats a conflicting generic shared `common.tsv` row.
         assert_eq!(catalog.get("Type"), Some("Text"));
-        assert!(catalog.has("Type"));
+        assert!(catalog.get("Type").is_some());
         // Keys absent from both app catalog and local table fall back to shared `common.tsv`.
         assert_eq!(catalog.get("Shared Only Label"), Some("Delad etikett"));
-        assert!(catalog.has("Shared Only Label"));
+        assert!(catalog.get("Shared Only Label").is_some());
         // Keys absent from every catalog report none/false (UI falls back to English).
         assert_eq!(catalog.get("Untranslated Swedish Label"), None);
-        assert!(!catalog.has("Untranslated Swedish Label"));
+        assert!(catalog.get("Untranslated Swedish Label").is_none());
         // Context lookup follows app -> local -> shared, and empty context delegates to plain lookup.
         assert_eq!(catalog.get_context("Columns", "menu"), Some("Kolumner (app)"));
         assert_eq!(catalog.get_context("Columns", "table"), Some("Kolumner"));
         assert_eq!(catalog.get_context("Shared Context", "menu"), Some("Delad kontext"));
         assert_eq!(catalog.get_context("Shared Context", "unknown"), None);
         assert_eq!(catalog.get_context("Type", ""), Some("Text"));
+    }
+}
+
+#[cfg(test)]
+mod japanese_and_chinese_tests {
+    use super::*;
+
+    const EMBEDDED: &craft_i18n::Embedded = &[
+        ("ja", "\tFile\t共通\n\tShared only\t共通のみ\n", "\tHelp\tヘルプ (app)\ngrid\tColumns:\t列数:\n"),
+        ("zh-hans", "", "\tFile\t简体\n"),
+        ("zh-hant", "", "\tFile\t繁體\n\tTraditional only\t僅繁體\n"),
+    ];
+
+    /// Japanese reads DesignCraft's `craft-i18n` rows, then both built-in tables, then the shared rows.
+    #[test]
+    fn japanese_layers_craft_i18n_over_and_under_its_built_in_tables() {
+        let japanese = LAYERED.iter().find(|language| language.lang == "ja").unwrap();
+        let built_in = LayeredCatalog::new(&[], japanese);
+        let catalog = LayeredCatalog::new(EMBEDDED, japanese);
+        assert_eq!(catalog.get("Help"), Some("ヘルプ (app)"));
+        assert_eq!(catalog.get("File"), built_in.get("File"));
+        assert_eq!(catalog.get("Shared only"), Some("共通のみ"));
+        assert_eq!(catalog.get("Traditional only"), None);
+        assert_eq!(catalog.get_context("Columns:", "grid"), Some("列数:"));
+        // The shared context table's Japanese column still answers.
+        assert!(built_in.get_context("Number:", "count").is_some());
+        assert_eq!(catalog.get_context("Number:", "count"), built_in.get_context("Number:", "count"));
+    }
+
+    /// The app's `zh` reads `zh-hans`; Traditional Chinese rows never show in it.
+    #[test]
+    fn a_language_reads_the_locale_it_names_and_not_the_other_chinese_script() {
+        let chinese = |lang, locale| LayeredCatalog::new(EMBEDDED, &Layered { lang, locale, table: &[], context: &[], column: None });
+        let (simplified, traditional) = (chinese("zh", "zh-hans"), chinese("zh-hant", "zh-hant"));
+        assert_eq!((simplified.get("File"), traditional.get("File")), (Some("简体"), Some("繁體")));
+        assert_eq!(simplified.get("Traditional only"), None);
     }
 }
 
