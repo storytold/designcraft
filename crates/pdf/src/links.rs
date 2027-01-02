@@ -11,8 +11,11 @@ use krilla::outline::{Outline, OutlineNode};
 
 use crate::export::Sheet;
 
-/// A link annotation on text with the story and paragraph it starts in, which tag it.
-pub(crate) type StoryLink = (Annotation, (designcraft_doc::StoryId, usize));
+/// The story and index of the paragraph whose text a link annotation covers, which tag it.
+type LinkPara = (designcraft_doc::StoryId, usize);
+
+/// A link annotation on text with its paragraph.
+pub(crate) type StoryLink = (Annotation, LinkPara);
 
 /// A URL a PDF link annotation may carry. Only ordinary web and mail schemes are written; a
 /// `javascript:`, `data:`, `file:` or custom scheme is left out rather than embedded in the PDF
@@ -82,12 +85,13 @@ fn page_slots(doc: &Document, si: usize) -> impl Iterator<Item = Option<usize>> 
     std::iter::once(None).chain((0..pages).map(Some))
 }
 
-/// Spread-space rectangles covered by a hyperlink source on spread `si`.
-fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &HyperlinkSource, si: usize) -> Vec<Rect> {
+/// Spread-space rectangles covered by a hyperlink source on spread `si`. Each one on text comes
+/// with the paragraph of the line it covers: a source can run over several paragraphs (#3669).
+fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &HyperlinkSource, si: usize) -> Vec<(Rect, Option<LinkPara>)> {
     match src {
         HyperlinkSource::Item { id } => {
             let (Some(loc), Some(it)) = (doc.find(*id), doc.item(*id)) else { return vec![] };
-            page_slots(doc, si).filter_map(|pi| placed_on(doc, &loc, si, pi)).map(|xf| xf.transform_rect_bbox(it.bounds())).collect()
+            page_slots(doc, si).filter_map(|pi| placed_on(doc, &loc, si, pi)).map(|xf| (xf.transform_rect_bbox(it.bounds()), None)).collect()
         }
         HyperlinkSource::Text { story, start, end } => {
             let first = doc.first_page_of_spread(si);
@@ -148,7 +152,7 @@ fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &Hyperl
                             Some((link_row(stacked, g.y), g.x, g.x + g.adv, g.byte >= *start && g.byte < *end))
                         })) {
                             let r = Rect::new(x0, l.baseline - l.ascent, x1, l.baseline + l.descent);
-                            out.push(m.transform_rect_bbox(r));
+                            out.push((m.transform_rect_bbox(r), Some((*story, l.para))));
                         }
                     }
                 }
@@ -249,11 +253,7 @@ pub(crate) fn annotations(
     let mut out = Vec::new();
     let mut tagged = Vec::new();
     for h in &doc.hyperlinks {
-        let para = match &h.source {
-            HyperlinkSource::Text { story, start, .. } => doc.story(*story).map(|st| (*story, st.para_at((*start).min(st.len())))),
-            HyperlinkSource::Item { .. } => None,
-        };
-        for r in source_rects(doc, cache, &h.source, sh.spread) {
+        for (r, para) in source_rects(doc, cache, &h.source, sh.spread) {
             let r = r.intersect(sh.shown());
             if r.width() <= 0.0 || r.height() <= 0.0 {
                 continue;
@@ -316,7 +316,7 @@ pub(crate) fn annotations(
             for ((pos, _), x) in st.text.match_indices(designcraft_doc::XREF_MARK).zip(&st.xrefs) {
                 let Some(i) = index.page_index(x.target).and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
                 let src = HyperlinkSource::Text { story: st.id, start: pos, end: pos + designcraft_doc::XREF_MARK.len_utf8() };
-                for r in source_rects(doc, cache, &src, sh.spread) {
+                for (r, _) in source_rects(doc, cache, &src, sh.spread) {
                     let r = r.intersect(sh.shown());
                     let rect = krilla::geom::Rect::from_ltrb(
                         (r.x0 - sh.media.x0) as f32,
