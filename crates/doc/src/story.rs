@@ -90,6 +90,11 @@ pub fn end_paragraphs_at_breaks(text: &str, next: Option<char>) -> String {
     out
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static TABLE_REPAIR_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub const BASIC_PARAGRAPH: &str = "[Basic Paragraph]";
 pub const NO_CHAR_STYLE: &str = "[None]";
 
@@ -439,7 +444,9 @@ impl Story {
 
     pub fn with_text(id: StoryId, text: &str, para: ParaFormat) -> Self {
         let mut s = Story::new(id);
-        s.paras[0] = para;
+        // A new story has no tables, so a format copied from a table paragraph keeps everything
+        // except the table and caption references (which would point at no table).
+        s.paras[0] = ParaFormat { table: None, caption_of: None, ..para };
         s.insert(0, text);
         s
     }
@@ -581,6 +588,20 @@ impl Story {
         self.fix_tables();
     }
 
+    /// Append formatted text while constructing a new import story. Unlike editing a loaded story,
+    /// an importer starts without table or caption references and can append ordinary text without
+    /// rescanning earlier paragraphs for dangling references. Once a table is present, or the last
+    /// paragraph or new text carries an anchor, use the ordinary repair path. This is not a
+    /// replacement for repairing a potentially inconsistent loaded story.
+    pub fn append_import_text(&mut self, text: &str, fmt: CharFormat) {
+        let pos = self.len();
+        if self.tables.is_empty() && self.paras.last().is_some_and(|p| p.table.is_none() && p.caption_of.is_none()) && !text.contains(TABLE_ANCHOR) {
+            self.insert_with_raw(pos, text, fmt);
+        } else {
+            self.insert_with(pos, text, fmt);
+        }
+    }
+
     /// Insert without the table fix-up (callers fix up themselves).
     pub(crate) fn insert_raw(&mut self, pos: usize, text: &str) {
         let fmt = self.char_format_at(pos).clone();
@@ -620,19 +641,46 @@ impl Story {
 
     /// End the paragraph after every break character that isn't followed by a `\n`.
     pub fn end_paragraphs_at_breaks(&mut self) {
-        let at: Vec<usize> = self
-            .text
-            .char_indices()
-            .filter(|&(i, c)| is_break_char(c) && !self.text[i + c.len_utf8()..].starts_with('\n'))
-            .map(|(i, c)| i + c.len_utf8())
-            .collect();
-        for &pos in at.iter().rev() {
-            let fmt = self.char_format_at(pos).clone();
-            self.insert_with_raw(pos, "\n", fmt);
+        let needs = self.text.char_indices().any(|(i, c)| is_break_char(c) && !self.text[i + c.len_utf8()..].starts_with('\n'));
+        if !needs {
+            return;
         }
-        if !at.is_empty() {
-            self.fix_tables();
+        // Build the text, paragraph formats and runs in one pass. One insertion per break moved
+        // the rest of the story for every break, quadratic in the number of breaks (#1588).
+        let old_runs: Vec<(std::ops::Range<usize>, CharFormat)> = self.runs().map(|(r, f)| (r, f.clone())).collect();
+        let mut text = String::with_capacity(self.text.len() + 1);
+        let mut paras = Vec::with_capacity(self.paras.len() + 1);
+        let mut chars: Vec<CharRun> = Vec::with_capacity(self.chars.len() + 1);
+        paras.push(self.paras.first().cloned().unwrap_or_default());
+        let mut old_para = 0usize;
+        let mut run_i = 0usize;
+        fn push_run(chars: &mut Vec<CharRun>, len: usize, format: &CharFormat) {
+            match chars.last_mut() {
+                Some(last) if last.format == *format => last.len += len,
+                _ => chars.push(CharRun { len, format: format.clone() }),
+            }
         }
+        for (i, c) in self.text.char_indices() {
+            while old_runs.get(run_i).is_some_and(|(r, _)| r.end <= i) {
+                run_i += 1;
+            }
+            let format = old_runs.get(run_i).filter(|(r, _)| r.start <= i).map_or(&*NO_FORMAT, |(_, f)| f);
+            text.push(c);
+            push_run(&mut chars, c.len_utf8(), format);
+            if c == '\n' {
+                old_para += 1;
+                paras.push(self.paras.get(old_para).cloned().unwrap_or_default());
+            } else if is_break_char(c) && !self.text[i + c.len_utf8()..].starts_with('\n') {
+                text.push('\n');
+                push_run(&mut chars, 1, format);
+                paras.push(self.paras.get(old_para).cloned().unwrap_or_default());
+            }
+        }
+        self.text = text;
+        self.paras = paras;
+        self.chars = chars;
+        self.fix_tables();
+        self.rev = self.rev.wrapping_add(1);
     }
 
     /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's format.
@@ -984,6 +1032,58 @@ last");
         assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
         assert_eq!(s.paras.len(), 20_001);
         assert!(s.paras.iter().all(|p| *p == para));
+        s.check().unwrap();
+    }
+
+    /// Building a tableless story appends paragraphs without a whole-story repair per run.
+    #[test]
+    fn tableless_import_append_does_not_rescan_the_story() {
+        for n in [1024, 8192] {
+            let mut s = Story::new(StoryId(1));
+            TABLE_REPAIR_CALLS.with(|calls| calls.set(0));
+            for _ in 0..n {
+                s.append_import_text("word\n", CharFormat::default());
+            }
+            assert_eq!(TABLE_REPAIR_CALLS.with(std::cell::Cell::get), 0);
+            assert_eq!(s.paras.len(), n + 1);
+            assert_eq!(s.text, "word\n".repeat(n));
+            s.check().unwrap();
+        }
+        // Ordinary editing still repairs earlier stale caption references, not only the last row.
+        let mut s = Story::with_text(StoryId(1), "a\nb", ParaFormat::default());
+        s.paras[0].caption_of = Some(7);
+        s.insert(s.len(), "c");
+        assert!(s.paras.iter().all(|p| p.caption_of.is_none()));
+        // A real table forces the normal maintenance path in an import as well.
+        s.insert_table(s.len(), crate::Table::new(5, 1, 1, 0, 0, 10.0));
+        TABLE_REPAIR_CALLS.with(|calls| calls.set(0));
+        s.append_import_text("tail", CharFormat::default());
+        assert_eq!(TABLE_REPAIR_CALLS.with(std::cell::Cell::get), 1);
+        s.check().unwrap();
+        assert!(s.table_anchor(5).is_some());
+    }
+
+    #[test]
+    fn with_text_drops_a_table_reference_from_the_given_format() {
+        let para = ParaFormat { style: "Table".into(), table: Some(7), ..ParaFormat::default() };
+        let s = Story::with_text(StoryId(1), "x", para);
+        assert_eq!(s.paras[0].style, "Table");
+        assert!(s.paras[0].table.is_none());
+        assert!(s.tables.is_empty());
+        s.check().unwrap();
+    }
+
+    /// Many break characters each end their paragraph (#1588).
+    #[test]
+    fn many_breaks_end_paragraphs() {
+        let para = ParaFormat { style: "Body".into(), ..ParaFormat::default() };
+        let text = format!("a{PAGE_BREAK}").repeat(50_000);
+        let mut s = Story::with_text(StoryId(1), &text, para.clone());
+        s.end_paragraphs_at_breaks();
+        assert_eq!(s.paras.len(), 50_001);
+        assert_eq!(s.text.len(), text.len() + 50_000);
+        assert!(s.paras.iter().all(|p| *p == para));
+        assert!(s.text.contains(&format!("{PAGE_BREAK}\n")));
         s.check().unwrap();
     }
 

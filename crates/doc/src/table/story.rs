@@ -834,6 +834,8 @@ impl Story {
     /// table takes the first unclaimed anchor of its paragraph. Returns the byte offsets, before
     /// the fix-up, where it inserted paragraph returns.
     pub(crate) fn fix_tables_with(&mut self, claims: &[(usize, u64)]) -> Vec<usize> {
+        #[cfg(test)]
+        crate::story::TABLE_REPAIR_CALLS.with(|calls| calls.set(calls.get() + 1));
         if self.tables.is_empty() && self.paras.iter().all(|p| p.table.is_none() && p.caption_of.is_none()) {
             return Vec::new();
         }
