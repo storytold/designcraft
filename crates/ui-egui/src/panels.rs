@@ -361,7 +361,7 @@ fn swatch_menu_font() -> egui::FontId {
 
 /// One swatch in a swatch list, `width` wide: the swatch under the pointer is highlighted (white
 /// on blue, like a menu), the current one shaded.
-pub fn swatch_menu_row(ui: &mut egui::Ui, doc: &designcraft_doc::Document, name: &str, current: &str, width: f32) -> bool {
+pub fn swatch_menu_row(ui: &mut egui::Ui, index: &designcraft_color::swatch::SwatchIndex<'_>, name: &str, current: &str, width: f32) -> bool {
     let t = Tokens::get(ui.ctx());
     let (row, resp) = ui.allocate_exact_size(vec2(width, SWATCH_MENU_ROW_H), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, name == current, name));
@@ -371,7 +371,7 @@ pub fn swatch_menu_row(ui: &mut egui::Ui, doc: &designcraft_doc::Document, name:
     } else if name == current {
         ui.painter().rect_filled(row, 2.0, t.row_selected);
     }
-    let (c, g) = crate::widgets::swatch_colors(doc, name, 1.0);
+    let (c, g) = crate::widgets::swatch_colors_in(index, name, 1.0);
     let chip = egui::Rect::from_min_size(row.min + vec2(4.0, 3.0), vec2(16.0, 16.0));
     crate::widgets::paint_chip(ui.painter(), chip, c, g);
     // A name too long for the list is cut at the row's end.
@@ -402,9 +402,10 @@ pub fn swatch_list(ui: &mut egui::Ui, doc: &designcraft_doc::Document, current: 
     ui.set_min_width(width);
     ui.set_max_width(width);
     let mut picked = None;
+    let index = designcraft_color::swatch::SwatchIndex::new(&doc.swatches);
     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
         for sw in &doc.swatches {
-            if swatch_menu_row(ui, doc, &sw.name, current, width - bar) {
+            if swatch_menu_row(ui, &index, &sw.name, current, width - bar) {
                 picked = Some(sw.name.clone());
                 ui.close();
             }

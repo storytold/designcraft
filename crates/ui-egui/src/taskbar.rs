@@ -143,8 +143,9 @@ mod framework {
             .show(ui);
         let mut picked = None;
         let _ = Menu::new(label.to_owned()).id_salt(format!("{salt}_menu")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+            let index = designcraft_color::swatch::SwatchIndex::new(&doc.swatches);
             for sw in &doc.swatches {
-                let (c, g) = widgets::swatch_colors(doc, &sw.name, 1.0);
+                let (c, g) = widgets::swatch_colors_in(&index, &sw.name, 1.0);
                 // The face is named by what it paints, so a swatch edited under the same name repaints.
                 let key = {
                     use std::hash::{Hash, Hasher};

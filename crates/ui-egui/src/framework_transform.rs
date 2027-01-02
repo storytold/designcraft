@@ -529,7 +529,15 @@ fn select<T: craft_behavior::Value>(ui: &mut egui::Ui, at: Option<Rect>, id: egu
 
 /// A swatch's colour as a framework icon: its colour, a gradient's first stop, or the empty swatch for None.
 pub(crate) fn swatch_icon(doc: &designcraft_doc::Document, name: &str) -> IconSpec<'static> {
-    let (color, gradient) = crate::widgets::swatch_colors(doc, name, 1.0);
+    chip_icon(crate::widgets::swatch_colors(doc, name, 1.0))
+}
+
+/// [`swatch_icon`] for a caller making the icon of every swatch: build the [`designcraft_color::swatch::SwatchIndex`] once.
+pub(crate) fn swatch_icon_in(index: &designcraft_color::swatch::SwatchIndex<'_>, name: &str) -> IconSpec<'static> {
+    chip_icon(crate::widgets::swatch_colors_in(index, name, 1.0))
+}
+
+fn chip_icon((color, gradient): (Option<egui::Color32>, Option<(egui::Color32, egui::Color32)>)) -> IconSpec<'static> {
     match color.or(gradient.map(|(first, _)| first)) {
         Some(c) => IconSpec::swatch(Srgba::rgb(f32::from(c.r()) / 255.0, f32::from(c.g()) / 255.0, f32::from(c.b()) / 255.0)),
         None => IconSpec::empty_swatch(),
@@ -547,8 +555,9 @@ pub(crate) fn swatch_select(
     current: Option<&str>,
     placeholder: Option<&str>,
 ) -> Option<String> {
+    let index = designcraft_color::swatch::SwatchIndex::new(&doc.swatches);
     let entries: Vec<Entry<String>> =
-        doc.swatches.iter().map(|sw| Entry::new(sw.name.clone(), sw.name.clone()).icon(swatch_icon(doc, &sw.name))).collect();
+        doc.swatches.iter().map(|sw| Entry::new(sw.name.clone(), sw.name.clone()).icon(swatch_icon_in(&index, &sw.name))).collect();
     let current = current.filter(|c| doc.swatches.iter().any(|sw| sw.name == *c)).map(str::to_owned);
     select(ui, at, id, Picker { label, current, entries: &entries, placeholder }, false)
 }
