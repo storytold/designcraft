@@ -711,8 +711,7 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         }
     }
     if st.len() == para_at {
-        // Composition never numbers an empty paragraph, whether it stays empty or the next
-        // paragraph or a table takes its place: the model takes its number back.
+        // Composition never numbers an empty paragraph: the model takes its number back.
         ctx.numbering.model_counter = model;
     }
 }
@@ -726,21 +725,27 @@ fn blocks_lose_objects(blocks: &[std::sync::Arc<Block>]) -> bool {
     })
 }
 
+/// Whether `p` takes a line of its own even when it adds no text. One that only carries a section
+/// break doesn't (sections are not imported), nor does one whose mark is hidden or is a tracked
+/// deletion (changes come in as accepted).
+fn keeps_empty_line(p: &Paragraph) -> bool {
+    p.section.is_none() && p.mark.del.is_none() && p.mark.hidden != Some(true)
+}
+
+/// Append `blocks` to `st`, each paragraph and table in a paragraph of its own, empty ones included.
 fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], st: &mut Story) {
-    let mut first = st.is_empty();
-    // Whether the last paragraph added no text. In a footnote an empty paragraph still gets its
-    // own line, as the plain-text import gave it (the body still loses it: #3778).
-    let mut was_empty = false;
+    // Whether the story's last paragraph belongs to no block yet, so the next block takes it. The
+    // text can't tell: it ends the same way after an empty paragraph.
+    let mut free = st.is_empty();
     for block in blocks {
         match block.as_ref() {
             Block::Para(p) => {
-                if !first && (!st.text.ends_with('\n') || (was_empty && ctx.note.is_some())) {
+                if !free {
                     st.insert(st.len(), "\n");
                 }
-                first = false;
                 let before = st.len();
                 append_paragraph(ctx, p, st);
-                was_empty = st.len() == before;
+                free = st.len() == before && !keeps_empty_line(p);
             }
             Block::Table(table) => {
                 // A cell's pictures and other objects have no text: they are lost like the body's.
@@ -752,9 +757,12 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                     // The cells' text comes in, but not their link addresses.
                     table.rows.iter().flat_map(|r| &r.cells).for_each(|c| note_cell_links(ctx, &c.blocks));
                     let t = doc_table(ctx, table, id);
+                    if !free {
+                        st.insert(st.len(), "\n");
+                    }
                     st.insert_table(st.len(), t);
-                    first = st.text.ends_with('\n');
-                    was_empty = false;
+                    // The table's anchor is followed by an empty paragraph.
+                    free = st.text.ends_with('\n');
                 }
             }
         }
