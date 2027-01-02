@@ -1367,7 +1367,16 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
     let st = s.doc()?;
     let mut d = (*st.doc).clone();
-    let keep: Vec<ItemId> = st.selection.items.clone();
+    // An object selected twice, or together with the group or frame that holds it, is copied once:
+    // a document holds each id once.
+    let located: Vec<(ItemId, designcraft_doc::ItemLoc)> = st.selection.items.iter().filter_map(|id| Some((*id, st.doc.find(*id)?))).collect();
+    let mut keep: Vec<ItemId> = Vec::new();
+    for (id, loc) in &located {
+        let held = located.iter().any(|(_, o)| o.spread == loc.spread && o.path.len() < loc.path.len() && loc.path.starts_with(&o.path));
+        if !held && !keep.contains(id) {
+            keep.push(*id);
+        }
+    }
     // Gather the selected items (in their spread coordinates, nested ones too) into spread 0.
     let mut items = Vec::new();
     for id in &keep {
@@ -2177,6 +2186,32 @@ mod paste_swatch_tests {
         s.execute("edit.paste", &json!({})).unwrap();
         let added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
         assert_eq!(added, ["Highlight", "Shade"]);
+    }
+
+    /// A group selected together with an object in it was copied once whole and once as that object, and the two
+    /// copies of the text frame shared one id: the saved document did not open.
+    #[test]
+    fn a_group_copied_with_one_of_its_members_pastes_once_and_reopens() {
+        for (group_first, paste) in [(true, "edit.paste"), (false, "edit.paste"), (true, "edit.pasteInPlace")] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let text = s.execute("frame.create", &json!({"rect": [72, 72, 200, 120], "content": "text", "text": "Hello", "caret": false})).unwrap();
+            let shape = s.execute("frame.create", &json!({"rect": [72, 200, 200, 260]})).unwrap();
+            let group = s.execute("object.group", &json!({"ids": [text["id"], shape["id"]]})).unwrap();
+            let ids = if group_first { [&group["id"], &text["id"]] } else { [&text["id"], &group["id"]] };
+            s.execute("selection.set", &json!({"ids": ids})).unwrap();
+            s.execute("edit.copy", &json!({})).unwrap();
+            s.execute(paste, &json!({})).unwrap();
+
+            let doc = &s.doc().unwrap().doc;
+            let pasted = &s.doc().unwrap().selection.items;
+            assert_eq!(pasted.len(), 1, "the group, not its member a second time");
+            let copy = doc.item(pasted[0]).unwrap();
+            let frame = copy.children().iter().find_map(|i| i.text_frame()).unwrap();
+            assert_eq!(doc.story(frame.story).unwrap().text, "Hello");
+            let reopened = designcraft_format::load(&designcraft_format::save(doc).unwrap()).expect("the saved document opens");
+            assert_eq!(reopened, **doc);
+        }
     }
 
     /// Paste brings text swatches along through nested groups and refuses to paste beyond
