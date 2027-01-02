@@ -88,6 +88,9 @@ pub struct Glyph {
     /// The zero-width stand-in of one character of hidden conditional text or a tracked
     /// deletion (see [`HIDDEN`]); a typed U+2060 is not one.
     pub hidden_text: bool,
+    /// The em box top above the baseline of an anchored object's mark that takes room in its line
+    /// (inline or above the line), object included. `None`: the face's em box.
+    pub object_em_top: Option<f64>,
 }
 
 impl Glyph {
@@ -1137,6 +1140,7 @@ fn shape_run_raw(
                                 let top = (o.h + y).max(0.0);
                                 (g.ascent, g.typo_ascent, g.cap, g.xh) = (top, top, top, top);
                                 g.descent = (-y).max(0.0);
+                                g.object_em_top = Some(top);
                             }
                             // Pushes its line down by its height and spacing.
                             None => {
@@ -1144,6 +1148,7 @@ fn shape_run_raw(
                                 g.typo_ascent += o.h + o.space;
                                 g.cap += o.h + o.space;
                                 g.xh += o.h + o.space;
+                                g.object_em_top = Some(crate::em_box_top(&g.face, g.size) + o.h + o.space);
                             }
                         }
                         if auto || o.y_offset.is_none() {
@@ -1558,6 +1563,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         upright: false,
         list_label: false,
         hidden_text: false,
+        object_em_top: None,
     }
 }
 
@@ -1847,6 +1853,7 @@ fn shape_segment(
             upright: up,
             list_label: false,
             hidden_text: false,
+            object_em_top: None,
         });
     }
 }

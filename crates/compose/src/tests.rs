@@ -16191,6 +16191,33 @@ fn an_inline_graphic_as_tall_as_its_frame_lets_the_text_descend_below_it() {
     assert_eq!(cs.frames[0].objects.len(), 1, "the graphic is drawn");
 }
 
+/// The Em Box Height first baseline makes room for an inline or above-line object, as the Ascent
+/// one does: measured from the text's em box alone, the object was drawn above its frame.
+#[test]
+fn an_object_on_the_first_line_stays_in_a_frame_with_an_em_box_first_baseline() {
+    let above =
+        designcraft_doc::AnchorPosition::AboveLine { align: designcraft_doc::anchored::AnchorAlign::Left, space_before: 0.0, space_after: 0.0 };
+    // An above-line object clears its text's ascent, which reaches past the em box by a part of the
+    // text's size; an inline one stands on the baseline.
+    for (position, over) in [(designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }, 0.0), (above, 0.5)] {
+        let (mut d, sid, fid) = doc_with("Hxg", Rect::new(0.0, 0.0, 300.0, 400.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::EmboxHeight;
+        let it = designcraft_doc::Item::new(
+            ItemId(d.alloc()),
+            d.default_layer(),
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 200.0, 80.0)),
+        );
+        d.story_mut(sid).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(it, position.clone()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let (object, baseline) = (&cs.frames[0].objects[0], cs.frames[0].lines[0].baseline);
+        let text = cs.frames[0].lines[0].glyphs.last().unwrap();
+        let over = over * text.face.units_per_em() * text.sy;
+        assert!(object.origin.y >= -over - 1e-6, "{position:?}: the object starts at {}, above the frame", object.origin.y);
+        assert!(baseline < object.size.1 * 1.5, "{position:?}: the line keeps to the top of the frame, not {baseline}");
+    }
+}
+
 #[test]
 fn an_above_line_object_does_not_count_the_text_descenders_against_the_frame() {
     // The object lies wholly above the text, so only the baseline must fit; the text's descenders
