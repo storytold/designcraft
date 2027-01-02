@@ -721,6 +721,7 @@ pub(super) mod framework {
     fn transform_angles(app: &mut DesignApp, ui: &mut Ui, rp: u8) {
         let lang = app.ui.language.clone();
         let tv = app.session.execute("transform.info", &json!({})).ok();
+        let placement = app.session.active().is_some_and(|d| d.selection.content) && tv.as_ref().is_some_and(|v| v.get("content").is_some());
         let target = object_edit_target(app);
         let tv_get = |k: &str| tv.as_ref().and_then(|v| v[k].as_f64());
         ui.add_space(4.0);
@@ -737,10 +738,16 @@ pub(super) mod framework {
                     .id(control_id(ui, ("angle", key)))
                     .unit_kind(kind)
                     .step_arrows(StepArrows::Leading);
+                let width = if placement && kind == UnitKind::Percent {
+                    field = field.display_max_decimals(crate::framework_transform::PLACEMENT_SCALE_DECIMALS);
+                    78.0
+                } else {
+                    54.0
+                };
                 if let Some(target) = target {
                     field = field.edit_target(target);
                 }
-                let out = field.show_at(ui, sub(b, x + 19.0, yy, 54.0, FIELD_H));
+                let out = field.show_at(ui, sub(b, x + 19.0, yy, width, FIELD_H));
                 if let Some(v) = out.edit.events.committed().copied().flatten().filter(|v| v.is_finite()) {
                     set.insert(key.into(), json!(v));
                 }

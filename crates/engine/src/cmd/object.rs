@@ -2669,10 +2669,12 @@ fn measured_xf(d: &designcraft_doc::Document, id: ItemId, totals: bool) -> Optio
     Some((parent, parent * it.xf))
 }
 
-fn values_json(m: Affine) -> Value {
+fn values_json(m: Affine, placed_graphic: bool) -> Value {
     let v = designcraft_geom::decompose::decompose(m);
     let r = |x: f64| (x * 1e4).round() / 1e4;
-    json!({"scaleX": r(v.scale_x * 100.0), "scaleY": r(v.scale_y * 100.0), "rotation": r(v.rotation), "shear": r(v.shear)})
+    // The placement fields round for display and use the full scale for linked edits.
+    let scale = |factor: f64| if placed_graphic { factor * 100.0 } else { r(factor * 100.0) };
+    json!({"scaleX": scale(v.scale_x), "scaleY": scale(v.scale_y), "rotation": r(v.rotation), "shear": r(v.shear)})
 }
 
 /// Whether `transform.set` / `transform.info` act on the placed graphic in each frame: `content`
@@ -2693,9 +2695,9 @@ fn transform_info(s: &mut Session, p: &Value) -> Result<Value> {
     let d = &s.doc()?.doc;
     let id = *ids.first().ok_or_else(|| bad("transform.info", "nothing selected"))?;
     let (_, m) = measured_xf(d, id, totals).ok_or_else(|| bad("transform.info", "no such object"))?;
-    let mut out = values_json(m);
+    let mut out = values_json(m, false);
     if let Some(g) = d.item(id).and_then(Item::graphic) {
-        let c = values_json(if totals { m * g.xf } else { g.xf });
+        let c = values_json(if totals { m * g.xf } else { g.xf }, true);
         // With the graphic selected, its values are the ones the Transform fields show and set.
         if content {
             out = c.clone();
