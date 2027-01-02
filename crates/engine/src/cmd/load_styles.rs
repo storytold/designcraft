@@ -599,22 +599,41 @@ pub(crate) fn adopt_used(
     table: &[String],
     command: &str,
 ) -> Result<Vec<String>> {
+    let asked = used_asked(src, paragraph, character, cell, table);
+    adopt_used_asked(doc, src, &asked, command, true)
+}
+
+/// Like [`adopt_used`], for table and cell styles whose swatches the caller adopts afterwards
+/// through [`Document::adopt_swatches_of_styles_since`] so hidden base swatches rename and tints
+/// or gradients rebase onto them.
+pub(crate) fn adopt_used_styles_only(doc: &mut Document, src: &Document, cell: &[String], table: &[String], command: &str) -> Result<Vec<String>> {
+    let asked = used_asked(src, &[], &[], cell, table);
+    adopt_used_asked(doc, src, &asked, command, false)
+}
+
+fn used_asked(src: &Document, paragraph: &[String], character: &[String], cell: &[String], table: &[String]) -> Asked {
     let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
     let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
     let cell: Vec<String> = cell.iter().filter(|n| *n != NO_CELL_STYLE && src.styles.cell.iter().any(|c| &c.name == *n)).cloned().collect();
     let table: Vec<String> = table.iter().filter(|n| *n != NO_TABLE_STYLE && src.styles.table.iter().any(|t| &t.name == *n)).cloned().collect();
-    let asked = Asked::none()
+    Asked::none()
         .with(StyleKind::Paragraph, Some(paragraph))
         .with(StyleKind::Character, Some(character))
         .with(StyleKind::Cell, Some(cell))
-        .with(StyleKind::Table, Some(table));
+        .with(StyleKind::Table, Some(table))
+}
+
+fn adopt_used_asked(doc: &mut Document, src: &Document, asked: &Asked, command: &str, include_swatches: bool) -> Result<Vec<String>> {
     // The copied text names the styles as `src` does, so they come in under those names, however deep their groups.
-    let loaded = merge(doc, src, &asked, &Conflicts::all(Conflict::UseExisting), &HashMap::new(), false)?;
+    let mut loaded = merge(doc, src, asked, &Conflicts::all(Conflict::UseExisting), &HashMap::new(), false)?;
     if let Some(looped) = &loaded.looped {
         return Err(bad(command, format!("{looped} would be based on itself here: change what it is based on in the document it comes from first")));
     }
     let dropped = loaded.dropped.clone();
     if loaded.changed {
+        if !include_swatches {
+            loaded.swatches.clear();
+        }
         let table_styles_came = loaded.restyle;
         loaded.add(doc);
         if table_styles_came {
