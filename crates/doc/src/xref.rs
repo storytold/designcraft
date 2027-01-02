@@ -192,9 +192,29 @@ impl Story {
         self.point_at::<XrefKind>(pos)
     }
 
+    /// The id for the next anchor made in this story, above every id of its own that an anchor in
+    /// its tree holds: text turned to a table takes its anchors into the cells with their ids.
     pub(crate) fn next_anchor_id(&self) -> u64 {
         let base = self.id.0 << 24;
-        self.anchors.iter().filter(|a| a.id >> 24 == self.id.0).map(|a| a.id + 1).max().unwrap_or(base + 1).max(base + 1)
+        self.highest_anchor_id().map_or(base + 1, |id| (id + 1).max(base + 1))
+    }
+
+    /// The highest id made in this story (`story id << 24 | n`) among the anchors in its text, its
+    /// tables' cells and its footnotes and endnotes, and in the texts inside those. Stops
+    /// [`crate::TABLE_LOOKUP_DEPTH`] texts down, which takes in the cells of every table lookups
+    /// reach: text in deeper tables is never found, and is dropped when its table becomes text.
+    fn highest_anchor_id(&self) -> Option<u64> {
+        let mut highest = None;
+        let mut texts = vec![(self, 0)];
+        while let Some((st, depth)) = texts.pop() {
+            highest = highest.max(st.anchors.iter().map(|a| a.id).filter(|id| id >> 24 == self.id.0).max());
+            if depth < crate::TABLE_LOOKUP_DEPTH {
+                let cells = st.tables.values().flat_map(|t| &t.cells).map(|c| &c.text);
+                let notes = st.notes.iter().chain(&st.endnotes).map(|n| &n.text);
+                texts.extend(cells.chain(notes).map(|text| (text, depth + 1)));
+            }
+        }
+        highest
     }
 
     /// Give the anchors just inserted at `pos` from `src` ids above every id in `src` where one

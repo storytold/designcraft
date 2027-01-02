@@ -388,6 +388,7 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
         let pf = st.paras[pa].clone();
         let cf = st.format_after(a).clone();
         let mut table = Table::from_strings(id, &data, width, &pf, &cf);
+        table.adopt_marks(&st.extract(a..b));
         table.options.direction = direction;
         if let Some((ts, cells)) = &style {
             ts.apply_to(&mut table, cells);

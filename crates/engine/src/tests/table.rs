@@ -804,6 +804,114 @@ fn convert_text_to_table_and_back() {
     assert_eq!(s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text, "Ink\tCoverage\nPlum\t80%\nSunset\t45%\nAfter");
 }
 
+/// Two pages: a frame on the first one reading "Topic<tab>See .", and one on the second reading
+/// "Results". Returns their stories in that order.
+fn topic_and_results() -> (Session, doc::StoryId, doc::StoryId) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let spread = s.doc().unwrap().doc.page_loc(1).unwrap().0;
+    let mut frame = |p: Value| doc::StoryId(s.execute("frame.create", &p).unwrap()["story"].as_u64().unwrap());
+    let results = frame(json!({"spread": spread, "rect": [72, 72, 400, 200], "content": "text", "text": "Results"}));
+    let topic = frame(json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Topic\tSee ."}));
+    (s, topic, results)
+}
+
+/// Converts all of `story`, one row of tab-separated cells, and returns the table.
+fn convert_story_to_table(s: &mut Session, story: doc::StoryId) -> doc::Table {
+    let len = s.doc().unwrap().doc.story(story).unwrap().len();
+    s.execute("text.select", &json!({"story": story.0, "anchor": 0, "focus": len})).unwrap();
+    let id = s.execute("table.convertFromText", &json!({"columnSeparator": "tab"})).unwrap()["table"].as_u64().unwrap();
+    check(s);
+    table_for(s, story.0, id).clone()
+}
+
+#[test]
+fn a_cross_reference_in_text_turned_to_a_table_and_back_keeps_its_destination() {
+    let (mut s, topic, _) = topic_and_results();
+    let at = "Topic\tSee ".len();
+    s.execute("text.select", &json!({"story": topic.0, "anchor": at, "focus": at})).unwrap();
+    s.execute("xref.insert", &json!({"paragraph": "Results", "format": "Page Number"})).unwrap();
+    let before = s.doc().unwrap().doc.story(topic).unwrap().clone();
+    let listed = s.execute("xref.list", &json!({})).unwrap();
+    let shown = |s: &Session, x: &doc::CrossRef| {
+        let d = s.doc().unwrap().doc.clone();
+        designcraft_compose::xref::xref_text(&d, x, Some(&s.cache.xref_index(&d)))
+    };
+    let shown_before = shown(&s, &before.xrefs[0]);
+
+    let t = convert_story_to_table(&mut s, topic);
+    let cell = &t.cell(0, 1).unwrap().text;
+    assert_eq!(cell.xrefs, before.xrefs, "the cell's reference is the one the text held");
+    assert_eq!(shown(&s, &cell.xrefs[0]), shown_before, "and shows the same page");
+
+    s.execute("table.convertToText", &json!({"table": t.id})).unwrap();
+    check(&s);
+    assert_eq!(s.execute("xref.list", &json!({})).unwrap(), listed, "back in text, it is the same reference");
+
+    for _ in 0..2 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+    let undone = s.doc().unwrap().doc.story(topic).unwrap().clone();
+    assert_eq!((&undone.text, &undone.xrefs), (&before.text, &before.xrefs));
+}
+
+/// A reference elsewhere names the anchor by its id, so the cell's anchor has to keep that id.
+#[test]
+fn a_destination_in_text_turned_to_a_table_keeps_the_id_references_name() {
+    let (mut s, topic, results) = topic_and_results();
+    let at = "Topic\t".len();
+    s.execute("text.select", &json!({"story": topic.0, "anchor": at, "focus": at})).unwrap();
+    let id = s.execute("anchor.create", &json!({"name": "Destination"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": results.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("xref.insert", &json!({"anchor": id, "format": "Page Number"})).unwrap();
+    let anchors = s.doc().unwrap().doc.story(topic).unwrap().anchors.clone();
+
+    let t = convert_story_to_table(&mut s, topic);
+    assert_eq!(t.cell(0, 1).unwrap().text.anchors, anchors);
+    assert_eq!(s.doc().unwrap().doc.story(results).unwrap().xrefs[0].target, anchors[0].id);
+}
+
+/// The cell's anchor keeps its id, so the story's next anchor may not take that id: a reference to
+/// the first would show where the second is.
+#[test]
+fn an_anchor_made_after_text_turned_to_a_table_takes_an_id_of_its_own() {
+    let (mut s, topic, results) = topic_and_results();
+    let at = "Topic\t".len();
+    s.execute("text.select", &json!({"story": topic.0, "anchor": at, "focus": at})).unwrap();
+    let first = s.execute("anchor.create", &json!({"name": "Destination"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": results.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("xref.insert", &json!({"anchor": first, "format": "Page Number"})).unwrap();
+    let shown = |s: &Session| {
+        let d = s.doc().unwrap().doc.clone();
+        designcraft_compose::xref::xref_text(&d, &d.story(results).unwrap().xrefs[0], Some(&s.cache.xref_index(&d)))
+    };
+    let anchors = s.doc().unwrap().doc.story(topic).unwrap().anchors.clone();
+    let shown_in_text = shown(&s);
+
+    convert_story_to_table(&mut s, topic);
+    let shown_in_table = shown(&s);
+    let end = s.doc().unwrap().doc.story(topic).unwrap().len();
+    s.execute("text.select", &json!({"story": topic.0, "anchor": end, "focus": end})).unwrap();
+    let second = s.execute("anchor.create", &json!({"name": "Later"})).unwrap()["id"].as_u64().unwrap();
+    check(&s);
+
+    assert_ne!(second, first, "the cell's anchor holds the first id");
+    let d = s.doc().unwrap().doc.clone();
+    let mut ids = Vec::new();
+    d.story(topic).unwrap().for_each_text(&mut |st| ids.extend(st.anchors.iter().map(|a| a.id)));
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "{ids:?}");
+    assert!(d.find_anchor(second).is_some());
+    assert_ne!(d.find_anchor(first), d.find_anchor(second), "the first id does not find the new anchor");
+    assert_eq!(shown(&s), shown_in_table, "the reference shows what it did before the new anchor");
+
+    for _ in 0..2 {
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().doc.story(topic).unwrap().anchors, anchors);
+    assert_eq!(shown(&s), shown_in_text);
+}
+
 /// InDesign's Convert Text to Table and Convert Table to Text separators: tab, comma, paragraph or
 /// any characters; with one separator for both, rows of Number of Columns cells; a Table Style.
 #[test]

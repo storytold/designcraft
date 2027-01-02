@@ -305,6 +305,7 @@ impl PointKind for ObjectKind {
 mod edit;
 mod read;
 pub use edit::TextMove;
+pub(crate) use edit::document_unique_ids;
 pub use read::AttrSpan;
 
 #[cfg(test)]

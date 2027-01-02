@@ -30,7 +30,7 @@ fn marked<T: Clone>(list: &[T], span: Range<usize>) -> Vec<T> {
 
 /// Kinds whose ids are unique in the document, not only in their story: joining stories keeps
 /// their payloads as they are, so references to them from elsewhere keep resolving.
-fn document_unique_ids<K: PointKind>() -> bool {
+pub(crate) fn document_unique_ids<K: PointKind>() -> bool {
     TypeId::of::<K>() == TypeId::of::<AnchorKind>()
 }
 

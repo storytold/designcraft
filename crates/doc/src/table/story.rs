@@ -1,7 +1,7 @@
 use super::{Arc, Story, StoryId, TABLE_ANCHOR, Table};
 use crate::CellAddr;
 use crate::endnotes::{ENDNOTE_REF, EditorialNote, NOTE_MARK};
-use crate::marks::{PointKind, PointVisitor};
+use crate::marks::{PointKind, PointVisitor, document_unique_ids};
 use crate::notes::{FOOTNOTE_REF, Footnote};
 
 /// The marks whose payloads [`Story::tables_to_text`] carries out of the cells, in the order it
@@ -119,6 +119,39 @@ fn cell_points(text: String, pieces: &[(usize, &Story, std::ops::Range<usize>)])
     let mut v = V { src: Story { text, ..Story::new(StoryId(0)) }, pieces };
     crate::for_each_point_kind!(v);
     v.src
+}
+
+impl Table {
+    /// Gives the marks in the cells, in row order, what the same marks hold in `src`, the slice
+    /// ([`Story::extract`]) of the text the cells were cut from ([`Table::from_strings`]). Anchors
+    /// keep their ids, which references name; notes keep the ids their places in the cells got.
+    /// Anchored objects stay empty: an image and the object that is its caption may go to different
+    /// cells, and a caption link may not leave its text.
+    /// A kind with more or fewer marks in the cells than in `src` keeps its empty payloads: a
+    /// separator held some of its marks, so their order no longer tells which is which.
+    pub fn adopt_marks(&mut self, src: &Story) {
+        struct V<'a> {
+            table: &'a mut Table,
+            src: &'a Story,
+        }
+        impl PointVisitor for V<'_> {
+            fn visit<K: PointKind>(&mut self) {
+                if K::CHAR == crate::anchored::OBJECT_MARK {
+                    return;
+                }
+                let marks = |st: &Story| st.text.matches(K::CHAR).count();
+                let n = marks(self.src);
+                if n == 0 || self.table.cells.iter().map(|c| marks(&c.text)).sum::<usize>() != n {
+                    return;
+                }
+                let places = self.table.cells.iter_mut().flat_map(|c| K::list_mut(&mut c.text));
+                for (place, held) in places.zip(K::list(self.src)) {
+                    *place = if document_unique_ids::<K>() { Arc::clone(held) } else { Arc::new(K::adopt(held, (**place).clone())) };
+                }
+            }
+        }
+        crate::for_each_point_kind!(V { table: self, src });
+    }
 }
 
 // ---------- tables in stories ----------
