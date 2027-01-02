@@ -1857,8 +1857,9 @@ impl Session {
     }
 
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
-    /// trailing pages whose only object is an empty frame of it. After a command removes a
-    /// primary frame or a page, do neither until one of the story's layout inputs changes.
+    /// trailing pages whose only object is an empty frame of it. Either way the blank pages
+    /// someone added by hand after the story go too. After a command removes a primary frame or a
+    /// page, do neither until one of the story's layout inputs changes.
     fn smart_reflow(&mut self, before: Option<&Document>) {
         let Some(st) = self.active() else { return };
         if st.interaction.is_some() {
@@ -1927,9 +1928,15 @@ impl Session {
             if d.page_count() == st.doc.page_count() && d.story(sid).is_some_and(|s| s.frames == story.frames) {
                 return;
             }
+            if d.page_count() > st.doc.page_count() {
+                cmd::drop_blank_pages_after(&mut d, &st.doc.page_owners(), sid, before);
+            }
         } else {
             // Drop the last pages while all they hold is empty frames of the story.
             let owners = d.page_owners();
+            // While the text is as it was, pages added by hand after its empty frames stay.
+            let edited = before.filter(|old| old.story(sid).is_some_and(|previous| previous.text != story.text));
+            cmd::drop_blank_pages_after(&mut d, &owners, sid, edited);
             while let Some(story) = d.story(sid) {
                 let Some(&last) = story.frames.last() else { break };
                 let Some(page) = owners.page_of_item(&d, last) else { break };
@@ -1947,6 +1954,7 @@ impl Session {
                 if d.delete_pages_owned(&owners, &[page]).is_err() {
                     break;
                 }
+                cmd::drop_blank_pages_after(&mut d, &owners, sid, edited);
             }
             // No page could go: no new revision for it.
             if d.page_count() == st.doc.page_count() {

@@ -496,7 +496,7 @@ pub use paste_image::{
     has_paste_png_resolution, is_readable_vector, pasted_pixels, pasted_png,
 };
 pub use paste_svg::is_svg_markup;
-pub(crate) use place_text::autoflow as place_text_autoflow;
+pub(crate) use place_text::{autoflow as place_text_autoflow, drop_blank_pages_after};
 
 /// Test-only commands: scaffolding the engine's own tests need, never in a shipped build or in another
 /// crate's tests (this module is `#[cfg(test)]`, and `cfg(test)` is not set for a dependency build).

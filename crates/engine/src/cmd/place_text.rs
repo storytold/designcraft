@@ -552,6 +552,40 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     Ok(added)
 }
 
+/// Delete the blank pages at the end of the document that follow the page of the story's last
+/// frame: Smart Text Reflow calls this when it adds or removes pages, so the document ends where
+/// the story does also when someone added pages after it by hand. Only pages that `before`, the
+/// document before the command, already had go: those the command itself adds stay, and without it
+/// all do. So do the pages of a section that starts after the story, which can be another layout.
+pub(crate) fn drop_blank_pages_after(d: &mut Document, owners: &PageOwners, sid: StoryId, before: Option<&Document>) {
+    let Some(before) = before else { return };
+    let Some(end) = d.story(sid).and_then(|s| s.frames.last()).and_then(|f| owners.page_of_item(d, *f)) else { return };
+    if d.sections.iter().any(|s| s.start > end) {
+        return;
+    }
+    let had: std::collections::HashSet<_> = before.pages().map(|(_, _, p)| p.id).collect();
+    let goes = |page: &usize| d.page(*page).is_some_and(|p| had.contains(&p.id)) && is_blank_like(d, owners, *page, end);
+    let blank: Vec<usize> = (end.saturating_add(1)..d.page_count()).rev().take_while(goes).collect();
+    if !blank.is_empty() {
+        // Refused when no other page is visible: then they stay, as the story's own empty pages do.
+        let _ = d.delete_pages_owned(owners, &blank);
+    }
+}
+
+/// Whether `page` shows nothing but what the page `like` has too, and nobody set it up: it has no
+/// object on it or beside it, none reaches into it from the page next to it, and it has no guides,
+/// overridden parent items, color label, hidden spread, or size or parent of its own.
+fn is_blank_like(d: &Document, owners: &PageOwners, page: usize, like: usize) -> bool {
+    let (Some((si, pi)), Some(like)) = (d.page_loc(page), d.page(like)) else { return false };
+    let Some((sp, p)) = d.spreads.get(si).and_then(|sp| Some((sp, sp.pages.get(pi)?))) else { return false };
+    let b = p.bounds();
+    let reaches = |r: Rect| r.x0 < b.x1 && r.x1 > b.x0 && r.y0 < b.y1 && r.y1 > b.y0;
+    let touched = sp.items.iter().any(|it| owners.page_on(sp, it) == Some(pi) || reaches(it.bounds()));
+    let as_added = p.guides.is_empty() && p.overridden.is_empty() && p.color_label.is_none() && !sp.hidden;
+    let same_size = (p.width - like.width).abs() < 0.01 && (p.height - like.height).abs() < 0.01;
+    !touched && as_added && same_size && (p.parent.is_none() || p.parent == like.parent)
+}
+
 /// Whether text from `at` on can be set in any of `frames`: one has a text area and a column with
 /// width. A paragraph that spans columns is set across them and their gutters, and a table takes
 /// at least a point of width, so either fits where every column has no width.

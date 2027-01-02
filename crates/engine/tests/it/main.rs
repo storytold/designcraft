@@ -54,6 +54,7 @@ mod preflight_resolution;
 mod presets;
 mod primary_frame_columns;
 mod print_summary;
+mod reflow_surplus_pages;
 mod removed_words;
 mod resolve_destination;
 #[cfg(not(target_arch = "wasm32"))]
