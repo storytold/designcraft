@@ -113,12 +113,73 @@ fn pixels<'a>(f: &Frame, want: &'a images::Want, proxy: Option<&'a designcraft_d
     }
 }
 
-/// `stroke` as round dots `weight` wide, one every `2 × weight`. Kurbo's stroker drops
+/// `stroke` as round dots `weight` wide, one every `pitch` points. Kurbo's stroker drops
 /// zero-length dashes, so each dot is a dash a hair long, centred where the zero-length dash
 /// would be (so the path's ends get dots too).
-pub fn dotted(stroke: kurbo::Stroke, weight: f64) -> kurbo::Stroke {
+pub fn dotted_with_pitch(stroke: kurbo::Stroke, weight: f64, pitch: f64) -> kurbo::Stroke {
     let dot = weight * 1e-3;
-    stroke.with_dashes(dot / 2.0, [dot, weight * 2.0 - dot]).with_caps(kurbo::Cap::Round)
+    stroke.with_dashes(dot / 2.0, [dot, (pitch - dot).max(dot)]).with_caps(kurbo::Cap::Round)
+}
+
+/// `stroke` as round dots `weight` wide, one every `3 × weight`.
+pub fn dotted(stroke: kurbo::Stroke, weight: f64) -> kurbo::Stroke {
+    dotted_with_pitch(stroke, weight, weight * 3.0)
+}
+
+/// For a straight-edged path, per-segment `(segment_path, pitch)` adjusted so dots anchor on
+/// endpoints and corners (`pitch = seg_len / max(1, round(seg_len / (3 * weight)))`).
+/// Returns `None` if the path contains curves or has no non-zero segments.
+pub(crate) fn dotted_straight_segments(bp: &BezPath, weight: f64) -> Option<Vec<(BezPath, f64)>> {
+    if !(weight.is_finite() && weight > 0.0) {
+        return None;
+    }
+    let mut segs = Vec::new();
+    let (mut start, mut cur) = (None, None);
+    let mut push_seg = |a: kurbo::Point, b: kurbo::Point| -> bool {
+        let len = a.distance(b);
+        if len <= 1e-9 {
+            return true;
+        }
+        if len < 3.0 * weight {
+            return false;
+        }
+        let n = (len / (3.0 * weight)).round().max(1.0);
+        let pitch = len / n;
+        if !designcraft_doc::StrokeType::expandable_dashes(&[0.0, pitch], len) || pitch <= weight * 2e-3 {
+            return false;
+        }
+        let mut p = BezPath::new();
+        p.move_to(a);
+        p.line_to(b);
+        segs.push((p, pitch));
+        true
+    };
+    for el in bp.elements() {
+        match *el {
+            kurbo::PathEl::MoveTo(p) => {
+                start = Some(p);
+                cur = Some(p);
+            }
+            kurbo::PathEl::LineTo(p) => {
+                if let Some(c) = cur
+                    && !push_seg(c, p)
+                {
+                    return None;
+                }
+                cur = Some(p);
+            }
+            kurbo::PathEl::ClosePath => {
+                if let (Some(c), Some(s)) = (cur, start)
+                    && !push_seg(c, s)
+                {
+                    return None;
+                }
+                cur = start;
+            }
+            kurbo::PathEl::QuadTo(..) | kurbo::PathEl::CurveTo(..) => return None,
+        }
+    }
+    (!segs.is_empty()).then_some(segs)
 }
 
 /// The kurbo geometry of `st`'s stroke: its caps, join and miter limit, and the dash pattern its type gives (round dots
@@ -142,7 +203,7 @@ pub fn stroke_geometry(st: &designcraft_doc::Stroke, kind: &designcraft_doc::Str
             Some(p) => stroke.with_dashes(0.0, p),
             None => stroke,
         },
-        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => dotted(stroke, st.weight),
+        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 3.0], length) => dotted(stroke, st.weight),
         _ => stroke,
     }
 }
@@ -225,11 +286,25 @@ fn bands_along(
         bands.push(StrokeBand { region, side: None });
         return bands;
     }
+    let aligned = closed && st.align != StrokeAlign::Center;
     let (band, side) = match (st.align, closed) {
         (StrokeAlign::Inside, true) => (kurbo::Stroke { width: st.weight * 2.0, ..stroke }, Some(true)),
         (StrokeAlign::Outside, true) => (kurbo::Stroke { width: st.weight * 2.0, ..stroke }, Some(false)),
         _ => (stroke, None),
     };
+    if !aligned
+        && matches!(kind, StrokeType::Dotted)
+        && StrokeType::expandable_dashes(&[0.0, st.weight * 3.0], length)
+        && let Some(segs) = dotted_straight_segments(bp, st.weight)
+    {
+        let mut region = BezPath::new();
+        for (seg_bp, pitch) in segs {
+            let seg_stroke = dotted_with_pitch(band.clone(), st.weight, pitch);
+            region.extend(kurbo::stroke(seg_bp.iter(), &seg_stroke, &kurbo::StrokeOpts::default(), 0.05));
+        }
+        bands.push(StrokeBand { region, side });
+        return bands;
+    }
     bands.push(StrokeBand { region: outline(&band), side });
     bands
 }
@@ -296,12 +371,29 @@ impl Renderer {
             }
             return;
         }
+        let aligned = closed && st.align != StrokeAlign::Center;
+        let dotted_segs = (!aligned && matches!(kind, StrokeType::Dotted) && StrokeType::expandable_dashes(&[0.0, st.weight * 3.0], length))
+            .then(|| dotted_straight_segments(bp, st.weight))
+            .flatten();
+        let draw_with_stroke = |ctx: &mut RenderContext, base: kurbo::Stroke| {
+            if let Some(segs) = &dotted_segs {
+                let tol = (0.05 * f.px).min(0.05 * st.weight).max(1e-4);
+                let mut combined = BezPath::new();
+                for (seg_bp, pitch) in segs {
+                    let seg_stroke = dotted_with_pitch(base.clone(), st.weight, *pitch);
+                    combined.extend(kurbo::stroke(seg_bp.iter(), &seg_stroke, &kurbo::StrokeOpts::default(), tol));
+                }
+                ctx.fill_path(&combined);
+            } else {
+                ctx.set_stroke(base);
+                ctx.stroke_path(bp);
+            }
+        };
         match st.align {
             StrokeAlign::Inside if closed => {
                 // Clip a double-width stroke to the path.
                 ctx.push_clip_layer(bp);
-                ctx.set_stroke(kurbo::Stroke { width: st.weight * 2.0, ..stroke });
-                ctx.stroke_path(bp);
+                draw_with_stroke(ctx, kurbo::Stroke { width: st.weight * 2.0, ..stroke });
                 ctx.pop_layer();
             }
             StrokeAlign::Outside if closed => {
@@ -310,16 +402,14 @@ impl Renderer {
                 // Isolate the stroke so the subtraction leaves the item's fill/content and
                 // backdrop intact; the same nonzero fill rule also preserves compound holes.
                 ctx.push_layer(None, None, None, None, None);
-                ctx.set_stroke(kurbo::Stroke { width: st.weight * 2.0, ..stroke });
-                ctx.stroke_path(bp);
+                draw_with_stroke(ctx, kurbo::Stroke { width: st.weight * 2.0, ..stroke });
                 ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
                 ctx.fill_path(bp);
                 ctx.pop_layer();
                 ctx.pop_layer();
             }
             _ => {
-                ctx.set_stroke(stroke);
-                ctx.stroke_path(bp);
+                draw_with_stroke(ctx, stroke);
             }
         }
         for h in arrows.iter().flat_map(|a| &a.1) {
