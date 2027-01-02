@@ -914,10 +914,14 @@ fn take_file(p: &Value) -> std::result::Result<(Vec<u8>, String, Option<String>)
 }
 
 fn parse_file(bytes: &[u8], name: &str, delimiter: Option<Delimiter>, sheet: Option<&str>) -> std::result::Result<Table, String> {
-    if craft_file_formats::detect(name, &[]) == Some(craft_file_formats::Format::LegacyExcel) {
-        return Err("legacy Excel .xls/.xlsm workbooks are not supported".into());
+    // #5203: only a genuine BIFF `.xls` is the unsupported legacy workbook. The shared classifier
+    // lumps a `.xlsm` with it, but a `.xlsm` is a modern OOXML package (a `.xlsx` plus a macro
+    // project we never run), so read it exactly like a `.xlsx`.
+    let ext = name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
+    if ext.as_deref() == Some("xls") {
+        return Err("legacy Excel .xls workbooks are not supported".into());
     }
-    if craft_file_formats::detect(name, bytes) == Some(craft_file_formats::Format::Xlsx) {
+    if craft_file_formats::detect(name, bytes) == Some(craft_file_formats::Format::Xlsx) || ext.as_deref() == Some("xlsm") {
         let grid = designcraft_textimport::xlsx_records(bytes, sheet).map_err(|e| e.to_string())?;
         return table_from_grid(grid, Delimiter::Comma);
     }

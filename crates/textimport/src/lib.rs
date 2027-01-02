@@ -125,9 +125,16 @@ fn is_ods_name(name: &str) -> bool {
     std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ods"))
 }
 
-/// `craft_file_formats::Format::LegacyExcel` covers both `.xls` and `.xlsm`; only `.xls` is BIFF8.
+/// A BIFF8 workbook by name (`.xls`). `craft_file_formats::Format::LegacyExcel` covers both `.xls`
+/// and `.xlsm`, but only `.xls` is the legacy binary format; a `.xlsm` is a modern OOXML package,
+/// the same as a `.xlsx` with a macro project beside the sheets (#5203).
 fn is_xls_extension(name: &str) -> bool {
     name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xls"))
+}
+
+/// A macro-enabled workbook (`.xlsm`), which reads exactly like a `.xlsx` (#5203).
+fn is_xlsm_name(name: &str) -> bool {
+    name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xlsm"))
 }
 
 /// Text files this crate reads, by extension.
@@ -147,7 +154,7 @@ pub fn is_text_file(name: &str) -> bool {
 }
 
 /// The workbook formats this crate reads.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Workbook {
     Xlsx,
     Xls,
@@ -164,6 +171,10 @@ fn workbook_format(name: &str, bytes: &[u8]) -> Option<Workbook> {
     }
     match craft_file_formats::detect(name, bytes) {
         Some(craft_file_formats::Format::Xlsx) => Some(Workbook::Xlsx),
+        // #5203: the shared classifier reports a `.xlsm` as `LegacyExcel`, but it is a modern
+        // OOXML package (a `.xlsx` plus a macro project we never run) — route it to the modern
+        // reader, not the BIFF `.xls` it is lumped with.
+        Some(craft_file_formats::Format::LegacyExcel) if is_xlsm_name(name) => Some(Workbook::Xlsx),
         Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => Some(Workbook::Xls),
         None if craft_xls::is_xls(bytes) => Some(Workbook::Xls),
         _ => None,
@@ -249,6 +260,20 @@ mod tests {
         assert!(is_text_file("Report.DOCX") && !is_text_file("a.png"));
         assert!(is_text_file("Budget.XLS") && !is_text_file("Macros.xlsm"));
         assert!(matches!(import("x.doc", b"\xD0\xCF"), Err(ImportError::Unsupported(_))));
+    }
+
+    #[test]
+    fn xlsm_is_read_as_a_modern_workbook_not_legacy() {
+        // #5203: a macro-enabled workbook (.xlsm) is the same OOXML package as a .xlsx — the
+        // shared classifier reports it as LegacyExcel, so it must still route to the modern
+        // reader, not be treated as BIFF .xls (or refused).
+        assert_eq!(workbook_format("cards.xlsm", &[]), Some(Workbook::Xlsx));
+        assert_eq!(workbook_format("cards.XLSM", &[]), Some(Workbook::Xlsx));
+        assert!(is_spreadsheet("cards.xlsm", &[]));
+        assert!(is_spreadsheet("cards.XLSM", &[]));
+        // a genuine BIFF .xls still routes to the legacy reader, not the modern one.
+        assert_eq!(workbook_format("budget.xls", &[]), Some(Workbook::Xls));
+        assert_ne!(workbook_format("cards.xls", &[]), Some(Workbook::Xlsx));
     }
 
     #[test]

@@ -807,6 +807,33 @@ fn excel_first_sheet_named_sheet_and_cached_values() {
 }
 
 #[test]
+fn xlsm_reads_like_xlsx_not_legacy_xls() {
+    // #5203: a macro-enabled workbook (.xlsm) is the same OOXML package as a .xlsx — selecting it
+    // as a data source must read it, not refuse it as a legacy .xls.
+    let book = xlsx(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="People" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+        ),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="x" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/sharedStrings.xml", r#"<sst><si><t>Name</t></si><si><t>Ada</t></si></sst>"#),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"bytes": book, "name": "people.xlsm"}));
+    let src = &s.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(src.rows[0], vec!["Ada"]);
+    // a genuine BIFF .xls is still refused, and a failed select keeps the previous source.
+    let msg = err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(b"Name\nAda\n"), "name": "book.xls"}));
+    assert!(msg.contains("xls"), "{msg}");
+    assert_eq!(s.documents()[0].doc.data_merge.sources[0].rows[0][0], "Ada");
+}
+
+#[test]
 fn typed_fields_keep_style_and_unknown_markers() {
     let mut s = Session::new();
     new_doc(&mut s, 1);
