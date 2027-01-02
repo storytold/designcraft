@@ -14,7 +14,9 @@ fn rendered_colour(d: &designcraft_doc::Document) -> Option<designcraft_doc::Ima
 
 /// Transparency Flattener: each object involving transparency becomes an opaque image of its
 /// area as it looks over what's beneath it (so the rest stays vector); spreads whose parent items
-/// involve transparency are rasterised whole. Works on a copy of the document made for export.
+/// involve transparency are rasterised whole. One of the [`linked_objects`] also stays as a
+/// [`link_stand_in`], and one that wraps text as a [`wrap_stand_in`]. Works on a copy of the
+/// document made for export.
 /// Returns the copy, the number of rasterised regions and, for each region drawn object by
 /// object, its [`Covered`] part of the source (the images show it as the renderer draws it).
 pub(super) fn flatten(
@@ -26,6 +28,15 @@ pub(super) fn flatten(
     let mut out = d.clone();
     let mut n = 0;
     let mut covered = Vec::new();
+    let linked = linked_objects(d);
+    // What stays of an object under its image: its links, or else what other text wraps around.
+    let stand_in = |it: &Item| {
+        if linked.contains(&it.id) {
+            Some(without_transparency(link_stand_in(it, 0)))
+        } else {
+            has_wrap(it, 0).then(|| without_transparency(wrap_stand_in(it, 0)))
+        }
+    };
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let k = ppi / 72.0;
@@ -84,7 +95,7 @@ pub(super) fn flatten(
                 }
             }
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
-            osp.items.clear();
+            osp.items = osp.items.iter().filter(|it| !it.hidden).filter_map(|it| stand_in(it)).map(std::sync::Arc::new).collect();
             for pg in &mut osp.pages {
                 pg.show_parent_items = false;
             }
@@ -120,6 +131,9 @@ pub(super) fn flatten(
             };
             if threaded(d, it) {
                 // Keep the frame (its story flows on) under the image.
+                osp.items.insert(pos + 1, std::sync::Arc::new(new));
+            } else if let Some(kept) = stand_in(it) {
+                osp.items[pos] = std::sync::Arc::new(kept);
                 osp.items.insert(pos + 1, std::sync::Arc::new(new));
             } else {
                 osp.items[pos] = std::sync::Arc::new(new);
@@ -540,6 +554,7 @@ fn rasterize_where_with_links(
     if todo.is_empty() {
         return (None, 0);
     }
+    let linked = if keep_links { linked_objects(d) } else { Default::default() };
     let mut out = d.clone();
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
@@ -628,13 +643,7 @@ fn rasterize_where_with_links(
         }
         img_item.alt_text = it.alt_text.clone();
         img_item.export_options = it.export_options.clone();
-        let linked = keep_links
-            && d.hyperlinks.iter().any(|link| match &link.source {
-                designcraft_doc::HyperlinkSource::Item { id: source } => d.top_level_of(*source) == Some(id),
-                designcraft_doc::HyperlinkSource::Text { story, .. } => {
-                    d.story(*story).is_some_and(|st| st.frames.iter().any(|frame| d.top_level_of(*frame) == Some(id)))
-                }
-            });
+        let linked = linked.contains(&id);
         // Same place in the stacking order.
         let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
         if let Some(pos) = osp.items.iter().position(|x| x.id == id) {
@@ -652,6 +661,53 @@ fn rasterize_where_with_links(
         }
     }
     (Some(out), n)
+}
+
+/// The spread-level objects that are or hold a hyperlink's source or a cross-reference, which the
+/// PDF links too.
+fn linked_objects(d: &designcraft_doc::Document) -> std::collections::HashSet<designcraft_doc::ItemId> {
+    link_items(d).into_iter().filter_map(|id| d.top_level_of(id)).collect()
+}
+
+/// The items that are a hyperlink's source or show the text of one or a cross-reference. For one in
+/// an anchored object, at any depth, also every frame of the story the object is anchored in.
+fn link_items(d: &designcraft_doc::Document) -> std::collections::HashSet<designcraft_doc::ItemId> {
+    use designcraft_doc::{HyperlinkSource, ItemId, StoryId};
+    let frames = |story: StoryId| d.story(story).map(|st| st.frames.clone()).unwrap_or_default();
+    let mut todo: Vec<ItemId> = d.stories.values().filter(|st| !st.xrefs.is_empty()).flat_map(|st| st.frames.clone()).collect();
+    for link in &d.hyperlinks {
+        match &link.source {
+            HyperlinkSource::Item { id } => todo.push(*id),
+            HyperlinkSource::Text { story, .. } => todo.extend(frames(*story)),
+        }
+    }
+    let mut anchored: Option<std::collections::HashMap<ItemId, StoryId>> = None;
+    let mut found = std::collections::HashSet::new();
+    while let Some(id) = todo.pop() {
+        if found.insert(id) && d.top_level_of(id).is_none() {
+            let hosts = anchored.get_or_insert_with(|| d.anchored_items().into_iter().map(|(story, it)| (it.id, story)).collect());
+            todo.extend(hosts.get(&id).map(|story| frames(*story)).unwrap_or_default());
+        }
+    }
+    found
+}
+
+/// Whether a parent item that prints on one of `pages` (0-based) carries a link: a picture of the
+/// whole spread loses it.
+pub(super) fn shows_parent_links(d: &designcraft_doc::Document, pages: &[usize]) -> bool {
+    if pages.is_empty() {
+        return false;
+    }
+    let links = link_items(d);
+    pages.iter().filter_map(|page| d.page_loc(*page)).any(|(si, pi)| {
+        d.shown_parent_items(designcraft_doc::SpreadRef::Doc(si), pi).iter().any(|s| {
+            let mut linked = false;
+            if d.layer(s.item.layer).is_some_and(designcraft_pdf::layer_exported) {
+                walk_printed(s.item, &mut |x| linked |= links.contains(&x.id));
+            }
+            linked
+        })
+    })
 }
 
 /// The items spread `si` draws after its item `id`, in the renderer's order (layers back to
@@ -748,6 +804,26 @@ fn link_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::I
         };
     }
     c
+}
+
+/// A stand-in for an object whose transparency is in the flattener's image: with its own
+/// transparency, the steps after the flattener would draw it into an image again.
+fn without_transparency(mut it: designcraft_doc::Item) -> designcraft_doc::Item {
+    fn opaque(it: &mut designcraft_doc::Item) {
+        it.opacity = 1.0;
+        it.blend = Default::default();
+        it.effects = Default::default();
+        *it.levels = Default::default();
+        it.knockout = false;
+        if let designcraft_doc::Content::Graphic(g) = &mut it.content {
+            *g.transparency = Default::default();
+        }
+        for child in it.children_mut().into_iter().flatten() {
+            opaque(std::sync::Arc::make_mut(child));
+        }
+    }
+    opaque(&mut it);
+    it
 }
 
 /// A nonprinting copy of `it` that keeps its text wrap (and its graphic's and its items') and
