@@ -22,7 +22,10 @@ nothing sent after it on that connection runs. That covers text that isn't JSON,
 an object without `method`, invalid UTF-8, and a line longer than 4 MiB. An HTTP request (for example a
 web page's cross-origin `fetch` to `127.0.0.1:<port>`) therefore can't smuggle a command in its body:
 its request line is rejected first. At most 16 connections are served at once; further ones get an error
-line and are closed. Clients that get an error reply should reconnect. The port has no authentication,
+line and are closed. A connection has 60 seconds to finish its next request line, including time
+between requests; slow trickling bytes do not extend this limit. After that the server closes it
+and frees its slot. A client that keeps a connection open between requests reconnects on its next
+request. Clients that get an error reply should reconnect. The port has no authentication,
 so only enable it while you use it. Transport: `apps/designcraft/src/control_server.rs`.
 
 **The agents channel.** While agents may use DesignCraft (*Preferences › AI Agents › Let AI agents use this window*;
