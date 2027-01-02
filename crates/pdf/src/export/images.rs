@@ -344,7 +344,7 @@ fn cmyk_inks(r: designcraft_images::CmykRaster, mode: RasterMode, c: &Compressio
     let plan = c.plan(Class::Color, (r.width, r.height), false);
     let quality = class_quality(&c.settings.color, false, false);
     let conv = c.to_cmyk.as_deref().and_then(|v| v.cmyk_transform(None));
-    cmyk_image(r, None, Some(&plan), quality, conv.as_deref(), mode, false, &c.kept_cmyk).map(OrientedImage::upright)
+    cmyk_image(r, None, Some(&plan), quality, conv.as_deref(), CmykOut { mode, marked: false, kept: &c.kept_cmyk }).map(OrientedImage::upright)
 }
 
 /// A CMYK JPEG without an APP14 marker: its samples are the inks themselves. The PDF writer
@@ -381,24 +381,32 @@ fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<O
     };
     let icc = if conv.is_none() { own } else { None };
     let quality = if unchanged { None } else { class_quality(&c.settings.color, false, true) };
-    cmyk_image(r, icc, Some(&plan), quality, conv.as_deref(), mode, false, &c.kept_cmyk).map(OrientedImage::upright)
+    cmyk_image(r, icc, Some(&plan), quality, conv.as_deref(), CmykOut { mode, marked: false, kept: &c.kept_cmyk }).map(OrientedImage::upright)
+}
+
+/// How [`cmyk_image`] writes its image and reports what it keeps.
+struct CmykOut<'a> {
+    mode: RasterMode,
+    /// A JPEG without a profile says so ([`own_jpeg`]).
+    marked: bool,
+    /// Receives the decoded sample bytes that remain in the image.
+    kept: &'a std::cell::Cell<u64>,
 }
 
 /// Ink values (working CMYK, or the CMYK profile `icc` when given) as a CMYK image: resampled per
 /// `plan`, through `conv`, then a CMYK JPEG at `quality` when opaque, else lossless with its alpha.
 /// A JPEG with a profile names it ([`own_jpeg`]), and with `marked` one without a profile says so
 /// too. `None` when the channels don't match the size.
-/// `kept` receives the number of decoded sample bytes that remain in the image.
+/// `out.kept` receives the number of decoded sample bytes that remain in the image.
 fn cmyk_image(
     mut r: designcraft_images::CmykRaster,
     icc: Option<Vec<u8>>,
     plan: Option<&RasterPlan>,
     quality: Option<u8>,
     conv: Option<&craft_cms::Transform>,
-    mode: RasterMode,
-    marked: bool,
-    kept: &std::cell::Cell<u64>,
+    out: CmykOut<'_>,
 ) -> Option<Image> {
+    let CmykOut { mode, marked, kept } = out;
     // krilla panics when the channel lengths don't match the size.
     let pixels = usize::try_from(r.width).ok()?.checked_mul(usize::try_from(r.height).ok()?)?;
     if r.cmyk.len() != pixels.checked_mul(4)? || r.alpha.as_ref().is_some_and(|a| a.len() != pixels) {
@@ -840,7 +848,8 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
         // A converted raster is CMYK JPEG only at its class's own Image Quality: the legacy
         // `compressImages` alone never makes a CMYK raster JPEG.
         let quality = class_quality(&c.settings.color, false, is_jpeg);
-        return cmyk_image(conv.rgb_raster(&img.to_rgba8())?, None, None, quality, None, mode, false, &c.kept_cmyk).map(OrientedImage::upright);
+        return cmyk_image(conv.rgb_raster(&img.to_rgba8())?, None, None, quality, None, CmykOut { mode, marked: false, kept: &c.kept_cmyk })
+            .map(OrientedImage::upright);
     }
     // Neutral pixels go in as grey, unless that would drop the file's RGB profile.
     let grey = class != Class::Color && !own_icc.as_deref().is_some_and(is_rgb_icc);
@@ -1104,7 +1113,11 @@ pub(super) fn with_own_profile(
             // An unmarked JPEG that isn't resampled or converted was not passed through above.
             let kept = unmarked_cmyk_jpeg(data) && plan.target().is_none() && !converted;
             let quality = if kept { None } else { class_quality(&c.settings.color, false, is_jpeg) };
-            (cmyk_image(r, keep, Some(&plan), quality, conv.as_deref(), mode, true, &c.kept_cmyk).map(OrientedImage::upright), converted)
+            (
+                cmyk_image(r, keep, Some(&plan), quality, conv.as_deref(), CmykOut { mode, marked: true, kept: &c.kept_cmyk })
+                    .map(OrientedImage::upright),
+                converted,
+            )
         }
         Some(ImageKind::Gray) => {
             // The grey values with the chosen profile in place of the file's (none for the
@@ -1141,7 +1154,9 @@ pub(super) fn with_own_profile(
                 let Some(rgba) = shown().and_then(resampled) else { return (None, false) };
                 // As the stored path converts: a CMYK JPEG only at the colour class's own quality.
                 let quality = class_quality(&c.settings.color, false, is_jpeg);
-                let img = conv.rgb_raster_as(&rgba, colour.intent).and_then(|r| cmyk_image(r, None, None, quality, None, mode, true, &c.kept_cmyk));
+                let img = conv
+                    .rgb_raster_as(&rgba, colour.intent)
+                    .and_then(|r| cmyk_image(r, None, None, quality, None, CmykOut { mode, marked: true, kept: &c.kept_cmyk }));
                 return (img.map(OrientedImage::upright), true);
             }
             let quality = class_quality(&c.settings.color, c.legacy_jpeg, is_jpeg);
