@@ -722,6 +722,12 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                 shape_run(db, &story.text, p.range.clone(), &p.props, p.env, &StyleRuns::of(&[(p.range.start, p.style)]), sub, &mut glyphs);
             }
         }
+        // Pieces shaped as one can differ in their forms.
+        for p in group.iter().filter(|p| narrow_forms(&p.props)) {
+            for g in glyphs[start..].iter_mut().filter(|g| p.range.contains(&g.byte)) {
+                g.moji.quote = false;
+            }
+        }
         i = j;
     }
     glyphs
@@ -812,6 +818,12 @@ fn switch_features(p: &CharProps) -> Vec<Feature> {
         v.extend(feature(f));
     }
     v
+}
+
+/// Whether `p` asks for proportional or half-width forms.
+fn narrow_forms(p: &CharProps) -> bool {
+    let set: Vec<Feature> = p.otf_features.iter().filter_map(|f| feature(f)).collect();
+    [b"palt", b"pwid", b"halt", b"hwid"].iter().any(|t| set.iter().rev().find(|f| f.tag.to_be_bytes() == **t).is_some_and(|f| f.value != 0))
 }
 
 /// The features from the rest of `p` (kerning, tracking, capitalization, position, glyph and
@@ -1591,6 +1603,17 @@ pub(crate) fn stand_in_offset(starts: Option<&[(usize, usize)]>, at: usize, to_s
     found.ok().map_or(at, |i| if to_shaped { starts[i].1 } else { starts[i].0 })
 }
 
+/// A curly quotation mark on a horizontal line (`up`: set upright in a vertical one).
+fn is_horizontal_quote(ch: char, up: bool) -> bool {
+    !up && matches!(ch, '‘' | '’' | '“' | '”')
+}
+
+/// Whether quotation marks set in `face` may take a full-width one's room: a CJK font's may, unless tsume is asked
+/// for. Proportional and half-width forms are each piece's own ([`narrow_forms`]).
+fn full_width_quotes(face: &FontFace, p: &CharProps) -> bool {
+    p.tsume <= 0.0 && face.glyph_for('あ') != 0
+}
+
 /// Shapes `range` of `text` in `face` into `out`: the story text, or `replacement` drawn in its place
 /// (generated text: a page number, a variable's value, a cross-reference). Hyphens the face lacks are
 /// shaped as its hyphen-minus ([`with_stand_in_hyphens`]); glyphs keep the original text and bytes.
@@ -1719,6 +1742,7 @@ fn shape_segment(
     let n = shaped.len();
     let fref = FaceRef::of(face);
     let track_delta = tracking + manual;
+    let quotes = replacement.is_none() && full_width_quotes(face, p);
     let check_joins = track_delta != 0.0 && replacement.is_none() && p.positional_form != "Isolated";
     // Cluster starts (story bytes) in logical order: a cluster ends where the next one starts.
     let starts: Vec<usize> = if check_joins {
@@ -1823,6 +1847,7 @@ fn shape_segment(
             track_hang,
             moji: crate::mojikumi::Metrics {
                 body,
+                quote: quotes && is_horizontal_quote(ch, up),
                 explicit_before: p.leading_aki.is_some(),
                 explicit_after: p.trailing_aki.is_some(),
                 ..Default::default()

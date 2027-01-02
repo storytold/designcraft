@@ -330,7 +330,7 @@ pub fn cjk_break_between(a: char, b: char) -> bool {
     (is_cjk(a) || is_cjk(b)) && kinsoku_allows(a, b)
 }
 
-fn is_cjk(c: char) -> bool {
+pub(crate) fn is_cjk(c: char) -> bool {
     crate::upright_in_vertical(c) || matches!(c as u32, 0x3000..=0x303F)
 }
 

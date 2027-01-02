@@ -19400,3 +19400,123 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
     assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
     assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
 }
+
+/// The advances, in ems, of `text`'s first line (the last left out) in a font that draws ideographs wide and the curly
+/// quotation marks narrow, or as `quote`, with the OpenType `features` on the bytes from `from`.
+fn cjk_quote_advances(text: &str, quote: char, size: f64, features: &str, from: usize, attrs: ParaAttrs) -> Vec<f64> {
+    cjk_quote_advances_in(text, quote, size, attrs, |d, sid| {
+        if !features.is_empty() {
+            d.story_mut(sid).unwrap().format_chars(from..text.len(), |f| f.over.otf_features = Some(vec![features.into()]));
+        }
+    })
+}
+
+/// [`cjk_quote_advances`] in a document that `edit` changes first.
+fn cjk_quote_advances_in(text: &str, quote: char, size: f64, attrs: ParaAttrs, edit: impl FnOnce(&mut Document, StoryId)) -> Vec<f64> {
+    let family = format!("DC Test CJK Quotes {}", u32::from(quote));
+    let mut glyphs = vec![('国', '\u{2014}'), ('あ', '\u{2014}'), ('A', 'A'), ('B', 'B')];
+    glyphs.extend(['“', '”', '‘', '’'].map(|c| (c, if quote == '”' { c } else { quote })));
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(&family, &glyphs).unwrap());
+    let para = ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), ..attrs };
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), para);
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), |f| {
+        f.over.font_family = Some(family.clone());
+        f.over.size = Some(size);
+        f.over.kerning = Some(designcraft_doc::Kerning::None);
+    });
+    edit(&mut d, sid);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    all_lines(&cs)[0].glyphs.windows(2).map(|g| (g[1].x - g[0].x) / size).collect()
+}
+
+#[test]
+fn quotation_marks_around_cjk_text_take_a_full_width_marks_room() {
+    let advances = |text: &str| cjk_quote_advances(text, '”', 10.0, "", 0, ParaAttrs::default());
+    // A mark's place starts at its glyph, centred in its half em.
+    let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+    // 国“国”国: with the marks full-width, half an em outside each. The mark's own place is in its half em.
+    let set = advances("国“国”国国");
+    let plain = advances("国国国国国国")[0];
+    assert!(near(set.iter().sum::<f64>(), 3.0 * plain + 2.0), "{set:?}");
+    // At the line start the outer half em goes, as a bracket's does.
+    let start = advances("“国”国国");
+    assert!(near(start.iter().sum::<f64>(), 2.0 * plain + 1.5), "{start:?}");
+    // Around Latin text and as an apostrophe the marks keep their width.
+    let narrow = advances("A“B”A");
+    assert!(narrow[1] < 0.5, "{narrow:?}");
+    let apostrophe = advances("国A’B国");
+    assert!(apostrophe[2] < 0.5, "{apostrophe:?}");
+    // An apostrophe inside a pair doesn't close it: only the last mark takes the room, as with no apostrophe.
+    let inside = advances("‘国A’B’国国");
+    assert!(inside[3] < 0.5, "{inside:?}");
+    assert!(inside[5] > 0.7, "{inside:?}");
+}
+
+#[test]
+fn quotation_marks_with_narrow_forms_asked_for_keep_their_width() {
+    let text = "国“国”国国";
+    let sum = |features: &str, from: usize| cjk_quote_advances(text, '”', 10.0, features, from, ParaAttrs::default()).iter().sum::<f64>();
+    let full = sum("", 0);
+    for on in ["palt", "+palt"] {
+        assert!(sum(on, 0) < full - 0.5, "{on}");
+        // On the marks but not on the character before them.
+        assert!(sum(on, '国'.len_utf8()) < full - 0.5, "{on} after the first character");
+    }
+    assert!((sum("-palt", 0) - full).abs() < 1e-6, "switched off");
+    // On text after the marks it leaves them alone.
+    assert!((sum("palt", text.len() - '国'.len_utf8()) - full).abs() < 1e-6);
+}
+
+#[test]
+fn quotation_marks_wider_than_half_an_em_take_no_more_than_a_full_width_marks_room() {
+    // Drawn as an A, more than half an em wide.
+    let text = "国“国”国国";
+    let sum = |quote: char| cjk_quote_advances(text, quote, 10.0, "", 0, ParaAttrs::default()).iter().sum::<f64>();
+    let (narrow, wide) = (sum('”'), sum('A'));
+    assert!((narrow - wide).abs() < 0.01, "{narrow} and {wide}");
+}
+
+#[test]
+fn a_drop_cap_that_takes_the_opening_quotation_mark_leaves_the_closing_one_its_room() {
+    let attrs = || ParaAttrs { drop_cap_lines: Some(2), drop_cap_chars: Some(1), ..Default::default() };
+    let advances = |text: &str| cjk_quote_advances(text, '”', 10.0, "", 0, attrs());
+    // 国”国国 after the drop cap; with no opening mark, the closing one has no partner.
+    let (paired, alone) = (advances("“国”国国"), advances("国国”国国"));
+    let tail = |v: &[f64]| v[v.len() - 2..].iter().sum::<f64>();
+    assert!(tail(&paired) > tail(&alone) + 0.4, "{paired:?} and {alone:?}");
+}
+
+#[test]
+fn quotation_marks_count_the_cjk_text_shown_between_them() {
+    use designcraft_doc::vars::{TextVariable, VarKind, var_char};
+    // The closing mark's advance, before 国国.
+    let closing = |v: Vec<f64>| v[v.len() - 2];
+    let marker = var_char(Document::new(&NewDocument::default()).text_variables.len()).unwrap();
+    for shown in ["A国", "国A"] {
+        let variable = cjk_quote_advances_in(&format!("国“{marker}”国国"), '”', 10.0, ParaAttrs::default(), |d, _| {
+            d.text_variables.push(TextVariable::new("Quoted", VarKind::Custom { text: shown.into() }));
+        });
+        assert!(closing(variable) > 0.7, "a text variable that shows {shown}");
+    }
+    // Hidden text between the marks is not shown: neither its characters nor its marks count.
+    for (text, hidden) in [("国“AB国”国国", "国”"), ("国“国“”国国", "“”")] {
+        let at = text.find(hidden).unwrap();
+        let hide = at..at + hidden.chars().next().unwrap().len_utf8();
+        let advances = cjk_quote_advances_in(text, '”', 10.0, ParaAttrs::default(), |d, sid| {
+            d.conditions.push(designcraft_doc::Condition { name: "Hidden".into(), color: [0, 0, 0], visible: false });
+            d.story_mut(sid).unwrap().format_chars(hide, |f| f.over.conditions = Some(vec!["Hidden".into()]));
+        });
+        assert_eq!(closing(advances) > 0.7, hidden == "“”", "{text}");
+    }
+}
+
+#[test]
+fn quotation_marks_take_a_scaled_full_width_marks_room_in_scaled_text() {
+    let sum = |scale: f64| {
+        let attrs = ParaAttrs { glyph_scale_desired: Some(scale), ..Default::default() };
+        cjk_quote_advances("国“国”国国", '”', 10.0, "", 0, attrs).iter().sum::<f64>()
+    };
+    let (full, scaled) = (sum(1.0), sum(0.8));
+    assert!((scaled - full * 0.8).abs() < 0.01, "{scaled} and {full}");
+}

@@ -111,6 +111,10 @@ working (tsume removes the side bearings before mojikumi runs).
   even where the line could close up to take it in), nor in a paragraph without CJK text, whose
   breaks the kinsoku type leaves alone. It is not yet limited to punctuation (whether InDesign
   does so is unverified).
+- Curly quotation marks around CJK text (“ミックス”) that a CJK font draws proportional are set in
+  half an em with the other half em of a full-width mark outside, as in InDesign (observed); the
+  mojikumi table closes that half em up and drops it at a line's edge. A pair around Latin text
+  and an apostrophe keep their width.
 - Justification in `layout_line` distributes by the same tiers; the last line follows the
   paragraph's last-line alignment; CJK lines justify by default (JLREQ).
 - A justified Japanese or Chinese line with no word space, set without a mojikumi table, is rated

@@ -24,6 +24,11 @@ pub struct Metrics {
     pub end_aki: Aki,
     pub start_aki: Aki,
     pub at_start: bool,
+    /// A curly quotation mark that may take a full-width one's room: one on a horizontal line in a CJK font, without
+    /// proportional or half-width forms.
+    pub quote: bool,
+    /// Such a mark around CJK text ([`mark_cjk_quotes`]), which takes that room.
+    pub cjk_quote: bool,
     pub explicit_before: bool,
     pub explicit_after: bool,
 }
@@ -49,6 +54,73 @@ fn em(g: &Glyph) -> f64 {
 fn spaced_as(g: &Glyph) -> i16 {
     if g.tcy.is_some() { IDEOGRAPH } else { rules::class(g.rendered_char) }
 }
+/// Finds the quotation marks around CJK text among a paragraph's `glyphs` ([`Metrics::cjk_quote`]): a pair “…” or ‘…’ with
+/// a CJK character between them. A pair around Latin text and an apostrophe are not. Run on the whole paragraph, before a
+/// drop cap takes the opening mark away.
+pub fn mark_cjk_quotes(glyphs: &mut [Glyph]) {
+    if !glyphs.iter().any(|g| g.moji.quote) {
+        return;
+    }
+    // The open double and single marks, each with the CJK characters before it.
+    let mut open: [Vec<(usize, usize)>; 2] = Default::default();
+    let mut cjk = 0;
+    for i in 0..glyphs.len() {
+        if glyphs[i].hidden_text || !starts_cluster(glyphs, i) {
+            continue;
+        }
+        let kind = match glyphs[i].rendered_char {
+            '“' | '”' => 0,
+            '‘' | '’' => 1,
+            c => {
+                cjk += usize::from(crate::breaker::is_cjk(c));
+                continue;
+            }
+        };
+        if matches!(glyphs[i].rendered_char, '“' | '‘') {
+            open[kind].push((i, cjk));
+        } else if !is_apostrophe(glyphs, i)
+            && let Some((first, before)) = open[kind].pop()
+        {
+            // Marks of the other kind left open inside the pair have no partner.
+            let other = &mut open[1 - kind];
+            while other.last().is_some_and(|o| o.0 > first) {
+                other.pop();
+            }
+            if cjk > before {
+                glyphs[first].moji.cjk_quote = glyphs[first].moji.quote;
+                glyphs[i].moji.cjk_quote = glyphs[i].moji.quote;
+            }
+        }
+    }
+}
+
+/// Does glyph `i` stand for its cluster, as its first glyph? The glyphs of generated text (a text variable) all have their
+/// marker's byte, and there the glyphs after a cluster's first one have no text.
+fn starts_cluster(glyphs: &[Glyph], i: usize) -> bool {
+    match &glyphs[i].generated_text {
+        Some(text) => !text.is_empty(),
+        None => i == 0 || glyphs[i - 1].byte != glyphs[i].byte,
+    }
+}
+
+/// Is glyph `i` an apostrophe inside a word, a ’ between two letters that are not CJK? Hidden text doesn't count.
+fn is_apostrophe(glyphs: &[Glyph], i: usize) -> bool {
+    let letter = |g: Option<&Glyph>| g.is_some_and(|g| g.rendered_char.is_alphabetic() && !crate::breaker::is_cjk(g.rendered_char));
+    glyphs[i].rendered_char == '’'
+        && letter(glyphs[..i].iter().rev().find(|g| !g.hidden_text))
+        && letter(glyphs[i + 1..].iter().find(|g| !g.hidden_text))
+}
+
+/// Sets a CJK font's proportional quotation mark `g` around CJK text ([`mark_cjk_quotes`]) in half an em, with the other half em
+/// of a full-width one outside it (InDesign, observed): the blank the table then closes up or drops at a line's edge.
+fn set_quote(g: &mut Glyph, unit: f64, class: i16) {
+    let room = unit * 0.5 - g.moji.body;
+    g.adv += room;
+    g.dx += room / 2.0;
+    g.moji.blank_before = if g.moji.explicit_before { 0.0 } else { rules::leading(class) };
+    g.moji.blank_after = if g.moji.explicit_after { 0.0 } else { rules::trailing(class) };
+}
+
 /// The class of an ideograph ([`rules::class`]).
 const IDEOGRAPH: i16 = 12;
 
@@ -95,6 +167,10 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
                     g.dx += if i > owner { trim - before } else { -before };
                 }
             }
+        }
+        // A mark drawn full-width was trimmed above.
+        if cluster[0].moji.cjk_quote && end - start == 1 && body < unit * 0.8 {
+            set_quote(&mut cluster[0], unit, class);
         }
         let head = &mut cluster[0];
         head.moji.start_aki = table.pair_with_bodies(if start == 0 { 23 } else { 22 }, class, 0.0, head.moji.blank_before);
