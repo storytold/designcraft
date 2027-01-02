@@ -1969,24 +1969,86 @@ fn paragraph_substitution(input: SubstitutionInput<'_, '_, '_>) -> SubstCtx {
 /// Page number markers in paragraphs that run on into a frame on another page (#2886). Shaping
 /// takes the page of the frame a paragraph starts in; a line placed in a frame on another page
 /// records that page from its first byte on and lays the paragraph again.
+///
+/// The numbers' widths can move a line back to the page it came from, so the page names can come
+/// round to ones the paragraph was laid with before. Laying it with those again would go round for
+/// ever, so that line keeps the number it was shaped with and the layout goes on (#3700). What is
+/// kept depends on the paragraph and where it starts, not on the rest of the story.
 struct PageRelays {
     /// For each paragraph, the page names its markers show from a story byte on, in byte order.
-    from: Vec<Vec<(usize, Option<String>)>>,
-    /// Re-lays so far, and the most allowed (a guard against a layout that swings between two
-    /// pages as the numbers change width).
+    from: Vec<PageNamesFrom>,
+    /// Fingerprints of the page names the paragraph being laid was laid with since it was last
+    /// begun for another reason than its page numbers. Each holds the whole of its page names, so
+    /// a paragraph over many pages keeps one number for each re-lay, not a copy of the list.
+    tried: std::collections::HashSet<u64>,
+    /// How often a line in each frame made that paragraph drop page names since then.
+    swings: HashMap<ItemId, usize>,
+    /// The paragraph that is to be laid again for its page numbers, until it is begun.
+    again: Option<usize>,
+    /// The paragraphs, as they are laid now, with a line that keeps another page's number.
+    unsettled: std::collections::BTreeSet<usize>,
+    /// Re-lays so far in the whole story, and the most allowed: a guard for layouts that other
+    /// re-lays (keep options, balancing) send back over and over.
     count: usize,
     cap: usize,
 }
 
+/// How often the lines in one frame can make a paragraph drop page names recorded further on. Page
+/// names that settle seldom need one; those of a paragraph over several pages can go through many
+/// before they come round to ones it was laid with.
+const PAGE_SWINGS_PER_FRAME: usize = 8;
+
+/// Page names from a story byte on, in byte order.
+type PageNamesFrom = Vec<(usize, Option<String>)>;
+
+fn page_names_fingerprint(from: &PageNamesFrom) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    // Without random keys: a story composes the same way every time.
+    let mut hasher = DefaultHasher::new();
+    from.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl PageRelays {
     fn new(paragraphs: usize, frames: usize) -> Self {
-        Self { from: vec![Vec::new(); paragraphs], count: 0, cap: paragraphs.saturating_add(frames).saturating_mul(2).saturating_add(64) }
+        Self {
+            from: vec![Vec::new(); paragraphs],
+            tried: Default::default(),
+            swings: HashMap::new(),
+            again: None,
+            unsettled: Default::default(),
+            count: 0,
+            cap: paragraphs.saturating_add(frames).saturating_mul(2).saturating_add(64),
+        }
+    }
+
+    /// Before paragraph `pi` is laid. Unless its page numbers sent it back, it can start from
+    /// another state than before, and page names that came round there can settle here.
+    fn begin(&mut self, pi: usize) {
+        if self.again.take() != Some(pi) {
+            self.tried.clear();
+            self.swings.clear();
+        }
+        // This paragraph and those after it are laid afresh.
+        self.unsettled.split_off(&pi);
+    }
+
+    /// Says so when the finished composition of `story` shows numbers of other pages.
+    fn report(&self, story: &Story) {
+        if let Some(first) = self.unsettled.first() {
+            log::warn!(
+                "Page numbers in {} paragraph(s) of story {:?} did not settle, the first in paragraph {}: some show the number of another page",
+                self.unsettled.len(),
+                story.id,
+                first + 1
+            );
+        }
     }
 
     /// Whether the page number markers in `line`, set in frame `f`, were shaped for another page.
     /// The drop cap's glyphs (`lead`) are checked with the first line. If so, records the frame's
     /// page from the line's first byte on (dropping what was recorded past it) and returns true:
-    /// the paragraph is to be laid again.
+    /// the paragraph is to be laid again. False too when that would only swing it back (see above).
     #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
@@ -1998,9 +2060,6 @@ impl PageRelays {
         lead: &[Glyph],
         line: &[Glyph],
     ) -> bool {
-        if self.count >= self.cap {
-            return false;
-        }
         let shown = opts.page_name.as_deref().or(f.page_name.as_deref());
         let is_marker = |g: &Glyph| {
             story
@@ -2013,8 +2072,19 @@ impl PageRelays {
             return false;
         }
         let (Some(start), Some(from)) = (lead.iter().chain(line).map(|g| g.byte).min(), self.from.get_mut(paragraph)) else { return false };
-        from.retain(|(b, _)| *b < start);
-        from.push((start, shown.map(str::to_owned)));
+        let mut next: PageNamesFrom = from.iter().filter(|(b, _)| *b < start).cloned().collect();
+        next.push((start, shown.map(str::to_owned)));
+        self.tried.insert(page_names_fingerprint(from));
+        // Every swing drops page names; only adding to them goes on down the paragraph.
+        let drops = next.len() <= from.len();
+        let swings = self.swings.entry(f.id).or_default();
+        if self.count >= self.cap || (drops && *swings >= PAGE_SWINGS_PER_FRAME) || self.tried.contains(&page_names_fingerprint(&next)) {
+            self.unsettled.insert(paragraph);
+            return false;
+        }
+        *swings += usize::from(drops);
+        *from = next;
+        self.again = Some(paragraph);
         self.count += 1;
         true
     }
@@ -4509,6 +4579,7 @@ fn compose_run(
     'paras: while pi <= np {
         drop_trial_after(&mut trial, &mut limits, pi);
         drop_trial_after(&mut split_trial, &mut split_limits, pi);
+        page_relays.begin(pi);
         cur.pi = pi;
         cur.limits = Rc::clone(&limits);
         cur.split_limits = Rc::clone(&split_limits);
@@ -4938,6 +5009,7 @@ fn compose_run(
         pi += 1;
     }
     pass.trace(reuse::plain_end(&span_paras, &split_paras, &boxes), &snaps, info).map(|trace| {
+        page_relays.report(story);
         let out = finish_composition(FinishInput {
             doc,
             story,
