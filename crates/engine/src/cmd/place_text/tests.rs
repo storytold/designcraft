@@ -692,7 +692,7 @@ fn placed_word_labels(bytes: &[u8]) -> Vec<String> {
 /// counting the empty items Word numbers.
 #[test]
 fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
-    // Word numbers the empty item (3.), which the paragraph after it replaces in the story.
+    // Word numbers the empty item (3.); it keeps its line, with no number (#3778).
     let body = [
         word_item("1", "a"),
         word_item("1", "b"),
@@ -704,7 +704,7 @@ fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
         word_item("1", "e"),
     ]
     .concat();
-    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "2.", "", "1.", "4.", "6."]);
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "2.", "", "", "1.", "4.", "", "6."]);
 }
 
 /// Word numbers an empty item that a table follows or that starts the story, which composition
@@ -713,8 +713,8 @@ fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
 fn word_items_after_an_empty_item_before_a_table_or_at_the_start_keep_their_numbers() {
     let table = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
     let body = [word_item("1", "a"), word_item("1", "b"), word_item("1", ""), table.to_string(), word_item("1", "c")].concat();
-    // The table's line has no label.
-    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "2.", "", "4."]);
+    // The empty item's line and the table's have no label.
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "2.", "", "", "4."]);
 
     let body = [word_item("1", ""), word_item("1", "a"), word_item("1", "b")].concat();
     // The empty first paragraph stays, with no number.

@@ -942,3 +942,167 @@ fn link_addresses_left_out_are_reported() {
     let markdown = crate::import("a.md", b"[the site](https://example.com/)").unwrap();
     assert_eq!(markdown.warnings.len(), 1, "{:?}", markdown.warnings);
 }
+
+/// The paragraphs of a Word file with `body`, with their styles, where the style ids `Gap`, `Head`
+/// and `Text` are paragraph styles of those names.
+fn styled_paras(body: &str) -> Vec<(String, String)> {
+    let style = |id: &str| format!(r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{id}"/></w:style>"#);
+    let styles = format!("<w:styles {W}>{}</w:styles>", ["Gap", "Head", "Text"].map(style).concat());
+    let document = format!("<w:document {W}><w:body>{body}</w:body></w:document>");
+    let i = import(&docx(&document, &styles, "")).unwrap();
+    i.story.check().unwrap();
+    for p in &i.story.paras {
+        assert!(p.style == BASIC_PARAGRAPH || i.para_styles.iter().any(|s| s.name == p.style), "{} comes in with the text", p.style);
+    }
+    i.story.para_ranges().into_iter().zip(&i.story.paras).map(|(r, p)| (i.story.text[r].to_owned(), p.style.clone())).collect()
+}
+
+/// A paragraph of style `style` holding `content` (runs, or nothing).
+fn styled_p(style: &str, content: &str) -> String {
+    format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{content}</w:p>"#)
+}
+
+fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
+    want.iter().map(|&(t, s)| (t.to_owned(), s.to_owned())).collect()
+}
+
+const A: &str = "<w:r><w:t>A</w:t></w:r>";
+const B: &str = "<w:r><w:t>B</w:t></w:r>";
+const TABLE: &str = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+
+/// Every empty paragraph of the body is a paragraph with its own style, wherever it stands, and
+/// the paragraphs around it keep theirs (#3778).
+#[test]
+fn empty_body_paragraphs_keep_their_line_and_style() {
+    let (head, text) = (styled_p("Head", A), styled_p("Text", B));
+    let gap = styled_p("Gap", "");
+
+    let plain = styled_paras(&format!("<w:p>{A}</w:p><w:p/><w:p>{B}</w:p>"));
+    assert_eq!(plain.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["A", "", "B"]);
+
+    let (a, b, empty) = (("A", "Head"), ("B", "Text"), ("", "Gap"));
+    for (what, body, want) in [
+        ("between", [&*head, &gap, &text].concat(), vec![a, empty, b]),
+        ("in a row", [&*head, &gap, &styled_p("Text", ""), &gap, &text].concat(), vec![a, empty, ("", "Text"), empty, b]),
+        ("first", [&*gap, &gap, &text].concat(), vec![empty, empty, b]),
+        ("last", [&*head, &gap].concat(), vec![a, empty]),
+        ("last in a row", [&*head, &gap, &gap].concat(), vec![a, empty, empty]),
+        ("alone", gap.clone(), vec![empty]),
+    ] {
+        assert_eq!(styled_paras(&body), pairs(&want), "{what}");
+    }
+}
+
+/// An empty paragraph beside a table stays too: Word keeps one between two tables, which would
+/// otherwise be one table. The table adds no paragraph of its own where a paragraph follows it.
+#[test]
+fn empty_paragraphs_beside_tables_stay() {
+    let gap = styled_p("Gap", "");
+    let anchor = designcraft_doc::story::TABLE_ANCHOR.to_string();
+    let texts = |body: String| styled_paras(&body).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    let head = styled_p("Head", A);
+    assert_eq!(texts([&*head, &gap, TABLE, &gap, TABLE, &gap, &head].concat()), ["A", "", &anchor, "", &anchor, "", "A"]);
+    assert_eq!(texts([&*gap, TABLE, &head].concat()), ["", &anchor, "A"], "first in the document");
+    let after = styled_paras(&[TABLE, &gap, &head].concat());
+    assert_eq!(after[1..], pairs(&[("", "Gap"), ("A", "Head")]), "after a table");
+}
+
+/// A paragraph holding only a page break is that break, with no blank line added to it; one that
+/// only carries a section break is no line of text; one holding only a bookmark is a blank line.
+#[test]
+fn paragraphs_holding_only_a_break_or_a_bookmark() {
+    let (head, text) = (styled_p("Head", A), styled_p("Text", B));
+    let (a, b) = (("A", "Head"), ("B", "Text"));
+    let around = |middle: &str| styled_paras(&[&*head, middle, &text].concat());
+
+    let page = designcraft_doc::PAGE_BREAK.to_string();
+    assert_eq!(around(&styled_p("Gap", r#"<w:r><w:br w:type="page"/></w:r>"#)), pairs(&[a, (&page, "Gap"), b]));
+
+    let section = "<w:p><w:pPr><w:sectPr/></w:pPr></w:p>";
+    assert_eq!(around(section), pairs(&[a, b]));
+    assert_eq!(around(&[&*styled_p("Gap", ""), section].concat()), pairs(&[a, ("", "Gap"), b]), "the empty paragraph before it stays");
+
+    let bookmark = r#"<w:bookmarkStart w:id="0" w:name="here"/><w:bookmarkEnd w:id="0"/>"#;
+    assert_eq!(around(&styled_p("Gap", bookmark)), pairs(&[a, ("", "Gap"), b]));
+}
+
+/// Tracked changes come in as accepted: a paragraph deleted with its mark leaves no blank line,
+/// while one whose text alone was deleted is an empty paragraph. A hidden mark takes no line.
+#[test]
+fn deleted_and_hidden_paragraphs_leave_no_blank_line() {
+    let (head, text) = (styled_p("Head", A), styled_p("Text", B));
+    let (a, b) = (("A", "Head"), ("B", "Text"));
+    let around = |middle: &str| styled_paras(&[&*head, middle, &text].concat());
+    let gone = r#"<w:del w:id="1" w:author="A"><w:r><w:delText>GONE</w:delText></w:r></w:del>"#;
+    let marked = |mark: &str, content: &str| format!("<w:p><w:pPr><w:rPr>{mark}</w:rPr></w:pPr>{content}</w:p>");
+    let deleted = marked(r#"<w:del w:id="2" w:author="A"/>"#, gone);
+    assert_eq!(around(&deleted), pairs(&[a, b]));
+    assert_eq!(styled_paras(&[&*deleted, &text].concat()), pairs(&[b]), "first in the document");
+    assert_eq!(around(&marked("<w:vanish/>", "")), pairs(&[a, b]));
+    assert_eq!(around(&styled_p("Gap", gone)), pairs(&[a, ("", "Gap"), b]));
+}
+
+/// Word numbers an empty list item and composition doesn't: the item keeps its line, and the next
+/// one still shows the number Word gives it.
+#[test]
+fn an_empty_list_item_keeps_its_line_and_the_numbers_after_it() {
+    let numbering = format!(
+        r#"<w:numbering {W}><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>
+             <w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    let i = lists_docx(&numbering, "", &[list_p("1", None, "a"), list_p("1", None, ""), list_p("1", None, "c"), plain_p("end")]);
+    let st = &i.story;
+    assert_eq!(st.text, "a\n\nc\nend");
+    assert_eq!((0..4).map(|k| label(st, k)).collect::<Vec<_>>(), ["1.\t", "", "3.\t", ""]);
+}
+
+/// Markdown and copied HTML come in through the same function: a blank line in a code block
+/// stays, and the blank lines that only separate Markdown blocks add no paragraph.
+#[test]
+fn markdown_and_html_keep_only_the_empty_paragraphs_their_readers_make() {
+    let texts = |i: &Imported| i.story.para_ranges().into_iter().map(|r| i.story.text[r].to_owned()).collect::<Vec<_>>();
+    let md = crate::import("a.md", b"One\n\n\nTwo\n\n```\nx\n\ny\n```\n").unwrap();
+    assert_eq!(texts(&md), ["One", "Two", "x", "", "y"]);
+    let html = crate::import_html("<p>One</p>\n\n<p></p><p>Two</p><pre>x\n\ny</pre>").unwrap();
+    assert_eq!(texts(&html), ["One", "Two", "x", "", "y"]);
+}
+
+/// A paragraph that takes no line (it only carries a section break, or its mark is hidden or
+/// deleted) leaves none at the end of the document either, where no block follows to take its
+/// place, and the paragraphs before it keep their lines and styles.
+#[test]
+fn a_last_paragraph_that_takes_no_line_leaves_none() {
+    let (head, text, gap) = (styled_p("Head", A), styled_p("Text", B), styled_p("Gap", ""));
+    let (a, b, empty) = (("A", "Head"), ("B", "Text"), ("", "Gap"));
+    let tail = |props: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Text"/>{props}</w:pPr></w:p>"#);
+    for (what, out) in [
+        ("section break", tail("<w:sectPr/>")),
+        ("hidden mark", tail("<w:rPr><w:vanish/></w:rPr>")),
+        ("deleted mark", tail(r#"<w:rPr><w:del w:id="1" w:author="A"/></w:rPr>"#)),
+    ] {
+        for (at, body, want) in [
+            ("after text", [&*head, &out].concat(), vec![a]),
+            ("after an empty paragraph", [&*head, &gap, &out].concat(), vec![a, empty]),
+            ("several in a row", [&*head, &gap, &out, &out, &out].concat(), vec![a, empty]),
+            ("between", [&*head, &gap, &out, &text].concat(), vec![a, empty, b]),
+            ("between and last", [&*head, &out, &gap, &out].concat(), vec![a, empty]),
+            ("first", [&*out, &gap, &text].concat(), vec![empty, b]),
+            ("first and last", [&*out, &head, &out].concat(), vec![a]),
+        ] {
+            assert_eq!(styled_paras(&body), pairs(&want), "{what}, {at}");
+        }
+        // The paragraph a table needs after it stays, whether or not the file has one there.
+        let texts = |body: &str| styled_paras(body).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+        for before in [TABLE.to_owned(), [&*head, TABLE].concat(), [&*head, &out, TABLE].concat(), [&*head, &gap, TABLE].concat()] {
+            assert_eq!(texts(&[&*before, &out].concat()), texts(&before), "{what}, after a table");
+        }
+        // A footnote's text comes in through the same function.
+        let note = |blocks: &str| {
+            let footnotes = format!(r#"<w:footnotes {W}><w:footnote w:id="1">{blocks}</w:footnote></w:footnotes>"#);
+            let document = format!(r#"<w:document {W}><w:body><w:p>{B}<w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:body></w:document>"#);
+            import(&docx(&document, "", &footnotes)).unwrap().story.notes[0].text.text.clone()
+        };
+        assert_eq!(note(&[&*head, &out].concat()), "A", "{what}, last in a footnote");
+        assert_eq!(note(&[&*head, &gap, &out].concat()), "A\n", "{what}, after an empty paragraph in a footnote");
+    }
+}
