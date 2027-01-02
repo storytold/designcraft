@@ -1009,6 +1009,9 @@ pub struct Session {
     /// canvas to announce: set when an interaction commits, from its final preview.
     pub committed_table_gesture: Option<cmd::table::TableGesture>,
     pub(crate) refused_gesture: bool,
+    /// `(doc_uid, interaction_id)` opened by the active tool gesture (`Action::Begin`), so later
+    /// `Preview`/`Commit`/`Cancel` actions never act on another document's or dialog's interaction.
+    pub(crate) tool_interaction: Option<(u64, u64)>,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
     /// The active document's selection (by its uid) when the pointer last went down, until the
@@ -1143,6 +1146,7 @@ impl Session {
             temp_tool: None,
             refused_gesture: false,
             committed_table_gesture: None,
+            tool_interaction: None,
             last_selection_tool: "selection",
             press_selection: None,
             gesture_doc: None,

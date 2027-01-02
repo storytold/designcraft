@@ -789,60 +789,162 @@ struct GapDrag {
     max_delta: f64,
     x_edges: [bool; 3],
     y_edges: [bool; 3],
+    before: Vec<designcraft_doc::ItemId>,
+    after: Vec<designcraft_doc::ItemId>,
     exclude: Vec<designcraft_doc::ItemId>,
 }
 
 impl GapDrag {
-    fn from_doc(doc: &designcraft_doc::Document, sr: designcraft_doc::SpreadRef, p: Point) -> Option<Self> {
-        let g = doc.find_gap(sr, p)?;
+    fn from_doc(doc: &designcraft_doc::Document, sr: designcraft_doc::SpreadRef, p: Point, adjacent_only: bool) -> Option<Self> {
+        let g = doc.find_gap_in(sr, p, adjacent_only)?;
         let mut exclude = Vec::with_capacity(g.before.len() + g.after.len());
         exclude.extend_from_slice(&g.before);
         exclude.extend_from_slice(&g.after);
-        let (mut cross_lo, mut cross_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for id in &exclude {
-            if let Some(it) = doc.item(*id) {
-                let b = it.bounds();
-                let (lo, hi) = if g.vertical { (b.y0, b.y1) } else { (b.x0, b.x1) };
-                cross_lo = cross_lo.min(lo);
-                cross_hi = cross_hi.max(hi);
-            }
-        }
-        if !cross_lo.is_finite() || !cross_hi.is_finite() {
-            let c = if g.vertical { p.y } else { p.x };
-            cross_lo = c;
-            cross_hi = c;
-        }
-        let mut min_delta = f64::NEG_INFINITY;
-        for id in &g.before {
-            if let Some(it) = doc.item(*id) {
-                let b = it.bounds();
-                let limit = if g.vertical { b.x0 + 1.0 - b.x1 } else { b.y0 + 1.0 - b.y1 };
-                min_delta = min_delta.max(limit);
-            }
-        }
-        let mut max_delta = f64::INFINITY;
-        for id in &g.after {
-            if let Some(it) = doc.item(*id) {
-                let b = it.bounds();
-                let limit = if g.vertical { b.x1 - 1.0 - b.x0 } else { b.y1 - 1.0 - b.y0 };
-                max_delta = max_delta.min(limit);
-            }
-        }
+        let (min_delta, max_delta) = g.delta_bounds(doc);
         let flags = [!g.before.is_empty(), !g.before.is_empty() && !g.after.is_empty(), !g.after.is_empty()];
         let (x_edges, y_edges) = if g.vertical { (flags, [false; 3]) } else { ([false; 3], flags) };
-        Some(Self { vertical: g.vertical, a: g.a, z: g.z, cross_lo, cross_hi, min_delta, max_delta, x_edges, y_edges, exclude })
+        Some(Self {
+            vertical: g.vertical,
+            a: g.a,
+            z: g.z,
+            cross_lo: g.cross_lo,
+            cross_hi: g.cross_hi,
+            min_delta,
+            max_delta,
+            x_edges,
+            y_edges,
+            before: g.before,
+            after: g.after,
+            exclude,
+        })
+    }
+
+    /// Current gap rectangle in spread coordinates, reflecting any live preview resize in `doc`.
+    fn current_rect(&self, doc: &designcraft_doc::Document) -> Rect {
+        let a = if self.before.is_empty() {
+            self.a
+        } else {
+            let mut edge = f64::NEG_INFINITY;
+            for id in &self.before {
+                if let Some(it) = doc.item(*id) {
+                    let b = it.bounds();
+                    edge = edge.max(if self.vertical { b.x1 } else { b.y1 });
+                }
+            }
+            if edge.is_finite() { edge } else { self.a }
+        };
+        let z = if self.after.is_empty() {
+            self.z
+        } else {
+            let mut edge = f64::INFINITY;
+            for id in &self.after {
+                if let Some(it) = doc.item(*id) {
+                    let b = it.bounds();
+                    edge = edge.min(if self.vertical { b.x0 } else { b.y0 });
+                }
+            }
+            if edge.is_finite() { edge } else { self.z }
+        };
+        let z = z.max(a);
+        if self.vertical { Rect::new(a, self.cross_lo, z, self.cross_hi) } else { Rect::new(self.cross_lo, a, self.cross_hi, z) }
     }
 }
 
-/// Gap tool (U): drag the space between objects (or between an object and the page edge); the
-/// objects on both sides resize so the gap moves.
+/// Gap tool (U): drag the space between objects (or between an object and the page edge); all
+/// aligned objects on both sides of the unobstructed gap resize so the gap moves. Hold Shift to
+/// resize only the items directly beside the pointer.
 #[derive(Default)]
 pub struct GapTool {
     /// Spread, its spread → canvas transform and the press point in spread coordinates.
     start: Option<(designcraft_doc::SpreadRef, designcraft_geom::Affine, Point)>,
-    gap: Option<GapDrag>,
+    gap_full: Option<GapDrag>,
+    gap_local: Option<GapDrag>,
+    /// Pre-drag document snapshot so snapping always matches the geometry `Session::preview`
+    /// restores before applying `gap.move` (including when Shift toggles mid-drag or on release).
+    snapshot: Option<designcraft_doc::Document>,
+    drag_shift: bool,
     active: bool,
+    /// Set when a document switch preserves an active drag so `overlays`/`cursor` hide the old
+    /// document's visuals and `Up` refreshes the preview even if a discarded drag on another
+    /// document already updated `drag_shift`. Cleared only on `Down`, `Up`, or inactive clear.
+    needs_refresh: bool,
+    /// Last hovered canvas point and Shift state (for the gap highlight overlay).
+    hover: Option<(Point, bool)>,
     guides: Vec<Overlay>,
+}
+
+impl GapTool {
+    fn active_gap(&self) -> Option<&GapDrag> {
+        if self.drag_shift { self.gap_local.as_ref() } else { self.gap_full.as_ref() }
+    }
+
+    fn preview_params(
+        &mut self,
+        cx: &ToolContext,
+        sr: designcraft_doc::SpreadRef,
+        xf: designcraft_geom::Affine,
+        p: Point,
+        ev: &PointerEvent,
+    ) -> serde_json::Value {
+        let mut d = (xf.inverse() * ev.pos) - p;
+        self.drag_shift = ev.mods.shift;
+        self.guides.clear();
+        if !ev.mods.cmd
+            && cx.snap.any()
+            && let Some(gap) = self.active_gap()
+        {
+            let raw = if gap.vertical { d.x } else { d.y };
+            let proposed = if gap.vertical {
+                Rect::new(gap.a + raw, gap.cross_lo, gap.z + raw, gap.cross_hi)
+            } else {
+                Rect::new(gap.cross_lo, gap.a + raw, gap.cross_hi, gap.z + raw)
+            };
+            let snap_cx = ToolContext {
+                doc: self.snapshot.as_ref().unwrap_or(cx.doc),
+                selection: cx.selection,
+                cache: cx.cache,
+                layout: cx.layout,
+                zoom: cx.zoom,
+                layer: cx.layer,
+                snap: cx.snap,
+                unit: cx.unit,
+                stroke_in_front: cx.stroke_in_front,
+                loaded: cx.loaded,
+            };
+            let hit = crate::snap::snap(
+                &snap_cx,
+                crate::SnapRequest {
+                    spread: sr,
+                    gesture: crate::Gesture::Resize,
+                    rect: proposed,
+                    x_edges: gap.x_edges,
+                    y_edges: gap.y_edges,
+                    exclude: &gap.exclude,
+                    exclude_guides: &[],
+                    copying: false,
+                    lengths: [None, None],
+                    angle: None,
+                    radius: 0.0,
+                    pointer: p + d,
+                },
+            );
+            let snap_delta = if gap.vertical { hit.delta.x } else { hit.delta.y };
+            let snapped = raw + snap_delta;
+            if snap_delta.is_finite() && snapped >= gap.min_delta - 1e-6 && snapped <= gap.max_delta + 1e-6 {
+                if gap.vertical {
+                    d.x = snapped;
+                } else {
+                    d.y = snapped;
+                }
+                self.guides = hit.guides;
+            }
+        }
+        let mut params = serde_json::json!({"spread": crate::spread_json(sr), "at": [p.x, p.y], "dx": d.x, "dy": d.y});
+        if ev.mods.shift {
+            params["adjacentOnly"] = serde_json::json!(true);
+        }
+        params
+    }
 }
 
 impl Tool for GapTool {
@@ -852,92 +954,128 @@ impl Tool for GapTool {
 
     fn pointer(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         match ev.kind {
+            PointerKind::Move => {
+                self.hover = Some((ev.pos, ev.mods.shift));
+                vec![]
+            }
             PointerKind::Down => {
                 self.guides.clear();
-                self.gap = None;
-                if let Some((sr, p)) = cx.layout.spread_at(ev.pos) {
+                self.start = None;
+                self.gap_full = None;
+                self.gap_local = None;
+                self.snapshot = None;
+                self.drag_shift = ev.mods.shift;
+                self.needs_refresh = false;
+                self.hover = Some((ev.pos, ev.mods.shift));
+                if let Some((sr, p)) = cx.layout.spread_at(ev.pos)
+                    && let Some(full) = GapDrag::from_doc(cx.doc, sr, p, false)
+                {
                     self.start = Some((sr, cx.layout.xf(sr), p));
-                    self.gap = GapDrag::from_doc(cx.doc, sr, p);
+                    self.gap_local = GapDrag::from_doc(cx.doc, sr, p, true);
+                    self.gap_full = Some(full);
                 }
                 self.active = false;
                 vec![]
             }
             PointerKind::Drag => {
                 let Some((sr, xf, p)) = self.start else { return vec![] };
-                let mut d = (xf.inverse() * ev.pos) - p;
+                let d = (xf.inverse() * ev.pos) - p;
                 let mut out = vec![];
                 if !self.active {
                     if d.hypot() < cx.tol(2.0) {
                         return vec![];
                     }
                     self.active = true;
+                    self.snapshot = Some(cx.doc.clone());
                     out.push(Action::Begin("Move Gap".into()));
                 }
-                self.guides.clear();
-                if !ev.mods.cmd
-                    && cx.snap.any()
-                    && let Some(gap) = &self.gap
-                {
-                    let raw = if gap.vertical { d.x } else { d.y };
-                    let proposed = if gap.vertical {
-                        Rect::new(gap.a + raw, gap.cross_lo, gap.z + raw, gap.cross_hi)
-                    } else {
-                        Rect::new(gap.cross_lo, gap.a + raw, gap.cross_hi, gap.z + raw)
-                    };
-                    let hit = crate::snap::snap(
-                        cx,
-                        crate::SnapRequest {
-                            spread: sr,
-                            gesture: crate::Gesture::Resize,
-                            rect: proposed,
-                            x_edges: gap.x_edges,
-                            y_edges: gap.y_edges,
-                            exclude: &gap.exclude,
-                            exclude_guides: &[],
-                            copying: false,
-                            lengths: [None, None],
-                            angle: None,
-                            radius: 0.0,
-                            pointer: p + d,
-                        },
-                    );
-                    let snap_delta = if gap.vertical { hit.delta.x } else { hit.delta.y };
-                    let snapped = raw + snap_delta;
-                    if snap_delta.is_finite() && snapped >= gap.min_delta - 1e-6 && snapped <= gap.max_delta + 1e-6 {
-                        if gap.vertical {
-                            d.x = snapped;
-                        } else {
-                            d.y = snapped;
-                        }
-                        self.guides = hit.guides;
-                    }
-                }
-                out.push(Action::Preview(
-                    "gap.move".into(),
-                    serde_json::json!({"spread": crate::spread_json(sr), "at": [p.x, p.y], "dx": d.x, "dy": d.y}),
-                ));
+                let params = self.preview_params(cx, sr, xf, p, ev);
+                out.push(Action::Preview("gap.move".into(), params));
                 out
             }
             PointerKind::Up => {
+                let mut out = vec![];
+                if self.active
+                    && (ev.mods.shift != self.drag_shift || self.needs_refresh)
+                    && let Some((sr, xf, p)) = self.start
+                {
+                    let params = self.preview_params(cx, sr, xf, p, ev);
+                    out.push(Action::Preview("gap.move".into(), params));
+                }
                 self.start = None;
-                self.gap = None;
+                self.gap_full = None;
+                self.gap_local = None;
+                self.snapshot = None;
+                self.needs_refresh = false;
                 self.guides.clear();
-                if std::mem::take(&mut self.active) { vec![Action::Commit] } else { vec![] }
+                self.hover = Some((ev.pos, ev.mods.shift));
+                if std::mem::take(&mut self.active) {
+                    out.push(Action::Commit);
+                }
+                out
             }
             _ => vec![],
         }
     }
 
-    fn overlays(&self, _cx: &ToolContext) -> Vec<Overlay> {
-        self.guides.clone()
+    fn overlays(&self, cx: &ToolContext) -> Vec<Overlay> {
+        if self.needs_refresh {
+            return vec![];
+        }
+        let mut out = Vec::with_capacity(self.guides.len() + 1);
+        if let Some((sr, xf, _)) = self.start {
+            if let Some(gap) = self.active_gap() {
+                let rot = cx.layout.slot(sr).map_or(0, |s| s.rotation);
+                let rect = xf.transform_rect_bbox(gap.current_rect(cx.doc));
+                out.push(Overlay::GapArea { rect, vertical: gap.vertical ^ (rot % 2 == 1) });
+            }
+        } else if let Some((pos, shift)) = self.hover
+            && let Some((sr, sp)) = cx.layout.spread_at(pos)
+            && let Some(gap) = cx.doc.find_gap_in(sr, sp, shift)
+        {
+            let rot = cx.layout.slot(sr).map_or(0, |s| s.rotation);
+            let rect = cx.layout.xf(sr).transform_rect_bbox(gap.rect());
+            out.push(Overlay::GapArea { rect, vertical: gap.vertical ^ (rot % 2 == 1) });
+        }
+        out.extend(self.guides.iter().cloned());
+        out
     }
 
-    fn cursor(&self, _cx: &ToolContext, _p: Point, _m: Mods) -> Cursor {
+    fn cursor(&self, cx: &ToolContext, p: Point, mods: Mods) -> Cursor {
+        if self.needs_refresh {
+            return Cursor::Crosshair;
+        }
+        if let Some((sr, _, _)) = self.start {
+            if let Some(gap) = self.active_gap() {
+                let rot = cx.layout.slot(sr).map_or(0, |s| s.rotation);
+                return if gap.vertical ^ (rot % 2 == 1) { Cursor::ResizeH } else { Cursor::ResizeV };
+            }
+        } else if let Some((sr, sp)) = cx.layout.spread_at(p)
+            && let Some(gap) = cx.doc.find_gap_in(sr, sp, mods.shift)
+        {
+            let rot = cx.layout.slot(sr).map_or(0, |s| s.rotation);
+            return if gap.vertical ^ (rot % 2 == 1) { Cursor::ResizeH } else { Cursor::ResizeV };
+        }
         Cursor::Crosshair
     }
 
     fn busy(&self) -> bool {
         self.active
+    }
+
+    fn clear_document_gesture(&mut self) -> bool {
+        if self.active {
+            self.needs_refresh = true;
+        } else {
+            self.start = None;
+            self.gap_full = None;
+            self.gap_local = None;
+            self.snapshot = None;
+            self.needs_refresh = false;
+        }
+        self.guides.clear();
+        self.hover = None;
+        false
     }
 }
 

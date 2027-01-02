@@ -1858,6 +1858,446 @@ fn gap_tool_drag_moves_the_gap() {
     assert_eq!(s.doc().unwrap().history.undo.len(), 2, "create + one gap move");
 }
 
+#[test]
+fn gap_tool_drag_moves_entire_column_and_shift_moves_adjacent_pair() {
+    use designcraft_tools::{Mods, Overlay, PointerEvent, PointerKind};
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("frame.create", &json!({"rect": [100, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+    let d = s.execute("frame.create", &json!({"rect": [220, 220, 320, 320]})).unwrap()["id"].as_u64().unwrap();
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let v = ViewInfo::at_zoom(1.0);
+    s.set_tool("gap");
+
+    // Plain drag between A and B moves the entire column (all 4 frames) and shifts the highlight live.
+    let p0 = at(210.0, 150.0);
+    let p1 = at(235.0, 150.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    let moved_gap = s
+        .overlays(v)
+        .into_iter()
+        .find_map(|o| if let Overlay::GapArea { rect, vertical: true } = o { Some(rect) } else { None })
+        .expect("live gap highlight during drag");
+    let expected_x0 = at(225.0, 100.0).x;
+    assert!((moved_gap.x0 - expected_x0).abs() < 1e-6, "highlight should follow the moved gap: {moved_gap:?}");
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+    assert_eq!((bb(&s, a).x1, bb(&s, b).x0, bb(&s, c).x1, bb(&s, d).x0), (225.0, 245.0, 225.0, 245.0));
+
+    // Shift-drag moves only the directly adjacent pair (A and B), leaving C and D unchanged.
+    let shift = Mods { shift: true, ..Default::default() };
+    let q0 = at(235.0, 150.0);
+    let q1 = at(220.0, 150.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, q0.x, q0.y).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, q1.x, q1.y).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, q1.x, q1.y).with_mods(shift), v).unwrap();
+    assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0));
+    assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (225.0, 245.0), "lower row stays put under Shift");
+
+    // Realign A and B with C and D, then drag without Shift and press Shift on release without
+    // moving the pointer: only the adjacent pair commits.
+    s.execute("gap.move", &json!({"at": [220, 150], "delta": 15, "adjacentOnly": true})).unwrap();
+    let r0 = at(235.0, 150.0);
+    let r1 = at(220.0, 150.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, r0.x, r0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, r1.x, r1.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, r1.x, r1.y).with_mods(shift), v).unwrap();
+    assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0));
+    assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (225.0, 245.0), "lower row stays put when Shift is pressed on release");
+
+    // Conversely, dragging with Shift and releasing Shift before Up commits the full column.
+    s.execute("gap.move", &json!({"at": [220, 150], "delta": 15, "adjacentOnly": true})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, r0.x, r0.y).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, r1.x, r1.y).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, r1.x, r1.y), v).unwrap();
+    assert_eq!((bb(&s, a).x1, bb(&s, b).x0, bb(&s, c).x1, bb(&s, d).x0), (210.0, 230.0, 210.0, 230.0));
+}
+
+#[test]
+fn gap_tool_shift_toggle_snaps_against_snapshot_not_previous_preview() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind};
+    let shift = Mods { shift: true, ..Default::default() };
+    let v = ViewInfo::at_zoom(1.0);
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    for on_release in [true, false] {
+        let mut s = session();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let c = s.execute("frame.create", &json!({"rect": [100, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+        let d = s.execute("frame.create", &json!({"rect": [220, 220, 320, 320]})).unwrap()["id"].as_u64().unwrap();
+        let layout = s.layout();
+        let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+        s.set_tool("gap");
+
+        // Drag right by 18 without Shift (live preview moves all 4 edges to 218/238), then add
+        // Shift either on release or on a follow-up drag. Snapping must see the restored snapshot's
+        // lower edges (200/220) and snap the upper left edge 218 -> 220 (delta = 20), not 218 -> 218.
+        let p0 = at(210.0, 150.0);
+        let p1 = at(228.0, 150.0);
+        s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+        if !on_release {
+            s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y).with_mods(shift), v).unwrap();
+        }
+        s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(shift), v).unwrap();
+        assert_eq!((bb(&s, c).x1, bb(&s, d).x0), (200.0, 220.0), "lower row restored (on_release={on_release})");
+        assert_eq!(
+            (bb(&s, a).x1, bb(&s, b).x0),
+            (220.0, 240.0),
+            "upper row should snap to snapshot's 220 edge, not transient preview's 218 (on_release={on_release})"
+        );
+    }
+}
+
+#[test]
+fn gap_tool_release_after_document_switch_leaves_other_document_interaction_intact() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind};
+    let shift = Mods { shift: true, ..Default::default() };
+    let v = ViewInfo::at_zoom(1.0);
+    let mut s = Session::new();
+
+    // Document A (index 0) and Document B (index 1), each with a 2×2 grid.
+    let make_grid = |s: &mut Session| {
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let c = s.execute("frame.create", &json!({"rect": [100, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+        let d = s.execute("frame.create", &json!({"rect": [220, 220, 320, 320]})).unwrap()["id"].as_u64().unwrap();
+        (a, b, c, d)
+    };
+    let (a0, b0, c0, d0) = make_grid(&mut s);
+    let (a1, b1, _, _) = make_grid(&mut s);
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    // Start a full-column GapTool drag in Document A.
+    s.set_active(0);
+    let undo_len_before = s.doc().unwrap().history.undo.len();
+    s.set_tool("gap");
+    let layout_a = s.layout();
+    let at_a = |x: f64, y: f64| layout_a.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let p0 = at_a(210.0, 150.0);
+    let p1 = at_a(230.0, 150.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+
+    // Switch to Document B: old gap visuals/cursor must stay hidden (even across a Drag on B).
+    s.set_active(1);
+    assert!(s.overlays(v).is_empty(), "Document A gap visuals must hide on Document B");
+    assert_eq!(s.cursor(p1, Mods::default(), v), designcraft_tools::Cursor::Crosshair);
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    assert!(s.overlays(v).is_empty(), "Drag on Document B must keep gap visuals hidden");
+    assert_eq!(s.cursor(p1, Mods::default(), v), designcraft_tools::Cursor::Crosshair);
+
+    // Open a separate interaction with its own preview on Document B.
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [a1], "dx": 5.0, "dy": 0.0})).unwrap();
+    let b_before = (bb(&s, a1).x1, bb(&s, b1).x0);
+    assert_eq!(b_before, (205.0, 220.0));
+
+    // Releasing Document A's drag with Shift toggled while Document B is active must neither
+    // overwrite Document B's preview nor commit Document B's interaction, and must cancel
+    // Document A's initiating interaction cleanly without committing a pending preview.
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(shift), v).unwrap();
+    assert_eq!(s.doc().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Move"));
+    assert_eq!((bb(&s, a1).x1, bb(&s, b1).x0), b_before, "Document B preview must stay intact");
+    s.cancel_interaction();
+
+    s.set_active(0);
+    assert!(s.doc().unwrap().interaction.is_none(), "Document A interaction must be cancelled on cross-document release");
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0, bb(&s, c0).x1, bb(&s, d0).x0), (200.0, 220.0, 200.0, 220.0));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_len_before);
+
+    // Switching A -> B -> A without releasing on B still lets A's drag refresh Shift and commit,
+    // even when a Shift-held Drag arrives while B is active (whose preview Session discards).
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y).with_mods(shift), v).unwrap();
+    s.set_active(0);
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(shift), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
+    assert_eq!((bb(&s, c0).x1, bb(&s, d0).x0), (200.0, 220.0));
+}
+
+#[test]
+fn gap_tool_stops_at_visible_locked_header_without_resizing_header_or_other_group() {
+    use designcraft_tools::{Overlay, PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    for layer_lock in [false, true] {
+        let mut s = session();
+        let default_layer = s.doc().unwrap().doc.default_layer().0;
+        let u_l = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let u_r = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let locked_layer = if layer_lock {
+            let id = s.execute("layer.new", &json!({"name": "Locked Header"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("layer.activate", &json!({"id": id})).unwrap();
+            Some(id)
+        } else {
+            None
+        };
+        let header = s.execute("frame.create", &json!({"rect": [100, 220, 320, 280]})).unwrap()["id"].as_u64().unwrap();
+        if let Some(lid) = locked_layer {
+            s.execute("layer.set", &json!({"id": lid, "locked": true})).unwrap();
+            s.execute("layer.activate", &json!({"id": default_layer})).unwrap();
+        } else {
+            s.execute("object.lock", &json!({"ids": [header]})).unwrap();
+        }
+        let l_l = s.execute("frame.create", &json!({"rect": [100, 300, 200, 400]})).unwrap()["id"].as_u64().unwrap();
+        let l_r = s.execute("frame.create", &json!({"rect": [220, 300, 320, 400]})).unwrap()["id"].as_u64().unwrap();
+
+        let header_before = bb(&s, header);
+        let upper_before = (bb(&s, u_l), bb(&s, u_r));
+        let layout = s.layout();
+        let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+        s.set_tool("gap");
+
+        // Hovering and dragging the lower vertical gap stops its highlight at the locked header
+        // and leaves both the upper group and the locked header unchanged.
+        let p0 = at(210.0, 350.0);
+        let p1 = at(230.0, 350.0);
+        s.pointer(&PointerEvent::new(PointerKind::Move, p0.x, p0.y), v).unwrap();
+        let hover_rect = s
+            .overlays(v)
+            .into_iter()
+            .find_map(|o| if let Overlay::GapArea { rect, vertical: true } = o { Some(rect) } else { None })
+            .expect("vertical gap highlight in lower group");
+        let header_bottom_y = at(200.0, 280.0).y;
+        assert!(hover_rect.y0 >= header_bottom_y - 1e-6, "highlight must stop at locked header (layer_lock={layer_lock}): {hover_rect:?}");
+
+        s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+        assert_eq!((bb(&s, l_l).x1, bb(&s, l_r).x0), (220.0, 240.0), "lower group resizes (layer_lock={layer_lock})");
+        assert_eq!((bb(&s, u_l), bb(&s, u_r)), upper_before, "upper group stays unchanged (layer_lock={layer_lock})");
+        assert_eq!(bb(&s, header), header_before, "locked header stays unchanged (layer_lock={layer_lock})");
+
+        // Dragging the horizontal gap between the locked header and the lower group resizes only
+        // the lower group; the highlight stops at the header and the header never resizes.
+        let h0 = at(150.0, 290.0);
+        let h1 = at(150.0, 305.0);
+        s.pointer(&PointerEvent::new(PointerKind::Move, h0.x, h0.y), v).unwrap();
+        let h_rect = s
+            .overlays(v)
+            .into_iter()
+            .find_map(|o| if let Overlay::GapArea { rect, vertical: false } = o { Some(rect) } else { None })
+            .expect("horizontal gap highlight below locked header");
+        assert!((h_rect.y0 - header_bottom_y).abs() < 1e-6, "horizontal highlight starts at header bottom (layer_lock={layer_lock})");
+
+        s.pointer(&PointerEvent::new(PointerKind::Down, h0.x, h0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, h1.x, h1.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, h1.x, h1.y), v).unwrap();
+        assert_eq!((bb(&s, l_l).y0, bb(&s, l_r).y0), (315.0, 315.0), "lower group moves down (layer_lock={layer_lock})");
+        assert_eq!(bb(&s, header), header_before, "locked header never becomes a resize target (layer_lock={layer_lock})");
+        assert_eq!((bb(&s, u_l), bb(&s, u_r)), upper_before, "upper group stays unchanged (layer_lock={layer_lock})");
+    }
+}
+
+#[test]
+fn gap_tool_works_over_locked_background() {
+    use designcraft_tools::{Overlay, PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    for layer_lock in [false, true] {
+        let mut s = session();
+        let default_layer = s.doc().unwrap().doc.default_layer().0;
+        let bg_layer = if layer_lock {
+            let id = s.execute("layer.new", &json!({"name": "Locked BG"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("layer.move", &json!({"id": id, "to": 1})).unwrap();
+            s.execute("layer.activate", &json!({"id": id})).unwrap();
+            Some(id)
+        } else {
+            None
+        };
+        let bg = s.execute("frame.create", &json!({"rect": [0, 0, 500, 500]})).unwrap()["id"].as_u64().unwrap();
+        if let Some(lid) = bg_layer {
+            s.execute("layer.set", &json!({"id": lid, "locked": true})).unwrap();
+            s.execute("layer.activate", &json!({"id": default_layer})).unwrap();
+        } else {
+            s.execute("object.lock", &json!({"ids": [bg]})).unwrap();
+        }
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let bg_before = bb(&s, bg);
+
+        let layout = s.layout();
+        let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+        let p0 = at(210.0, 150.0);
+        let p1 = at(230.0, 150.0);
+        s.set_tool("gap");
+        s.pointer(&PointerEvent::new(PointerKind::Move, p0.x, p0.y), v).unwrap();
+        assert!(
+            s.overlays(v).iter().any(|o| matches!(o, Overlay::GapArea { vertical: true, .. })),
+            "locked background must not suppress gap highlight (layer_lock={layer_lock})"
+        );
+        s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+        assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (220.0, 240.0), "drag works over locked background (layer_lock={layer_lock})");
+        assert_eq!(bb(&s, bg), bg_before, "locked background stays unchanged (layer_lock={layer_lock})");
+
+        s.execute("gap.move", &json!({"at": [230, 150], "delta": -10})).unwrap();
+        assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0), "gap.move works over locked background (layer_lock={layer_lock})");
+        assert_eq!(bb(&s, bg), bg_before);
+    }
+}
+
+#[test]
+fn gap_tool_independent_edit_settles_before_cross_tab_release() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    let mut s = session();
+    let a0 = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b0 = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+    let undo_before = s.doc().unwrap().history.undo.len();
+
+    s.execute("file.new", &json!({})).unwrap();
+    let _a1 = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let _b1 = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+
+    s.set_active(0);
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let p0 = at(210.0, 150.0);
+    let p1 = at(230.0, 150.0);
+
+    s.set_tool("gap");
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+
+    // An independent edit in A must settle the open Gap preview with its own undo entry first.
+    let extra = s.execute("frame.create", &json!({"rect": [360, 100, 420, 200]})).unwrap()["id"].as_u64().unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(extra)).is_some());
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 2);
+
+    // A later release arriving on Document B must leave both the settled gap move and `extra` intact.
+    s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+    s.set_active(0);
+    assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(extra)).is_some());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(extra)).is_none());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (200.0, 220.0));
+}
+
+#[test]
+fn tool_select_mid_drag_settles_outgoing_tool_interaction() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    let mut s = session();
+    let a0 = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b0 = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+    let undo_before = s.doc().unwrap().history.undo.len();
+
+    s.execute("file.new", &json!({})).unwrap();
+    let _a1 = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+
+    // Same-document tool switch commits the outgoing Gap preview as its own undo step.
+    s.set_active(0);
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let p0 = at(210.0, 150.0);
+    let p1 = at(230.0, 150.0);
+
+    s.set_tool("gap");
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.execute("tool.select", &json!({"tool": "selection"})).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (200.0, 220.0));
+
+    // Cross-document tool switch cancels the outgoing Gap preview without touching Document B.
+    s.set_tool("gap");
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    s.set_active(1);
+    s.begin_interaction("Move").unwrap();
+    s.execute("tool.select", &json!({"tool": "selection"})).unwrap();
+    assert_eq!(s.doc().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Move"));
+    s.cancel_interaction();
+
+    s.set_active(0);
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (200.0, 220.0));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
+}
+
+#[test]
+fn cross_document_cancel_pops_only_its_own_live_transform() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+
+    // Commit an initial +10 pt move so Transform Again has a prior committed entry.
+    s.execute("transform.move", &json!({"ids": [a], "dx": 10.0, "dy": 0.0})).unwrap();
+    assert_eq!(bb(&s, a).x0, 110.0);
+
+    s.execute("file.new", &json!({})).unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+
+    // Start a Selection drag on A (+30 pt), switch to B and release to cancel A's drag.
+    s.set_active(0);
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let p0 = at(150.0, 150.0);
+    let p1 = at(180.0, 150.0);
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    assert_eq!(bb(&s, a).x0, 140.0);
+
+    s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+
+    // Returning to A: the cancelled drag is reverted and Transform Again repeats only the prior +10 pt move.
+    s.set_active(0);
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!(bb(&s, a).x0, 110.0);
+    s.execute("transform.again", &json!({"ids": [a]})).unwrap();
+    assert_eq!(bb(&s, a).x0, 120.0, "cancelled cross-document move must be popped from transform history");
+
+    // If B opened its own live transform preview before A's cross-document cancel, B's entry stays.
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x + 10.0, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x + 10.0, p1.y), v).unwrap();
+    s.set_active(1);
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [b], "dx": 25.0, "dy": 0.0})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x + 10.0, p1.y), v).unwrap();
+    s.commit_interaction().unwrap();
+    assert_eq!(bb(&s, b).x0, 125.0);
+    s.execute("transform.again", &json!({"ids": [b]})).unwrap();
+    assert_eq!(bb(&s, b).x0, 150.0, "cancelling A must not pop B's live transform entry");
+}
+
 /// Parameters reach commands from the control channel, MCP and scripts as any JSON value.
 /// Commands that add a key to their parameters (`q["fixedLayout"] = …`) panicked on an array.
 #[test]

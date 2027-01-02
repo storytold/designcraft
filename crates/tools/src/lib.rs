@@ -469,6 +469,12 @@ pub enum Overlay {
         b: Point,
         label: String,
     },
+    /// Area the Gap tool will move (canvas coordinates) and whether it is a vertical gap
+    /// (moves horizontally) or horizontal gap (moves vertically).
+    GapArea {
+        rect: Rect,
+        vertical: bool,
+    },
     /// The whole content of this frame drawn faintly, the part outside the frame included (while
     /// the content moves inside it).
     ContentGhost(ItemId),
