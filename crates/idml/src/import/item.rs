@@ -618,6 +618,7 @@ impl<'r> Importer<'r> {
         let content_crop = matches!(pdf_crop, designcraft_doc::PdfCrop::ContentVisible | designcraft_doc::PdfCrop::ContentAll);
         let pdf_recorded_box = Some([l, t, r, b]).filter(|v| content_crop && v.iter().all(|x| x.is_finite()) && r > l && b > t);
         let mut read_from = None;
+        let mut refused = false;
         if data.is_empty()
             && let Some(p) = &uri
         {
@@ -627,18 +628,24 @@ impl<'r> Importer<'r> {
             if let Some(&(id, svg_size)) = self.linked_assets.get(&key) {
                 return graphic(id, svg_size.unwrap_or(size));
             }
-            if let Some(d) = (self.read_link)(p) {
-                data = d;
-                read_from = Some(key);
+            match (self.read_link)(p) {
+                // The file is there and can't be used.
+                Some(d) if d.is_empty() => refused = true,
+                Some(d) => {
+                    data = d;
+                    read_from = Some(key);
+                }
+                None => {}
             }
         }
         // A linked file that can't be read shows the document's preview of it, if it has one. The
         // preview only stands in for the file: format and pixel size still describe the link.
         let stored_preview = model.self_id().and_then(|s| self.previews.get(s));
-        let preview = if data.is_empty() { stored_preview } else { None };
+        let preview = if data.is_empty() && !refused { stored_preview } else { None };
         // A file that was read keeps the document's preview of it as the proxy drawn while the
-        // file can't be read; the engine makes one from the bytes when there is none.
-        let proxy = read_from.as_ref().and(stored_preview).and_then(|p| {
+        // file can't be read; the engine makes one from the bytes when there is none. So does one
+        // that is refused: as the graphic's data, the preview would pass for what the file held.
+        let proxy = stored_preview.filter(|_| refused || read_from.is_some()).and_then(|p| {
             let (mime, px) = sniff_image(p);
             Some(designcraft_doc::Proxy { mime: mime?.to_string(), pixels: px?, data: designcraft_doc::AssetData::embedded(Arc::clone(p)) })
         });
@@ -655,7 +662,8 @@ impl<'r> Importer<'r> {
         let name =
             uri.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| "image".into());
         let fresh = AssetId(self.alloc());
-        let link_path = uri.filter(|p| p.contains('/') || p.contains('\\'));
+        // A name alone doesn't say where the file was, unless one was found by it.
+        let link_path = uri.filter(|p| refused || p.contains('/') || p.contains('\\'));
         let mut asset = Asset {
             page,
             id: fresh,
@@ -672,7 +680,14 @@ impl<'r> Importer<'r> {
         if let Some((link, _, _, _)) = &read_from {
             (self.link_asset)(link, &mut asset);
         }
+        let refused_proxy = asset.proxy.clone().filter(|_| refused);
         let id = self.asset_index.insert_asset(&mut self.assets, asset);
+        // Graphics of one refused file share an asset: any one's preview serves them all.
+        if refused_proxy.is_some()
+            && let Some(shared) = self.assets.get_mut(&id).filter(|a| a.proxy.is_none())
+        {
+            Arc::make_mut(shared).proxy = refused_proxy;
+        }
         if let Some(key) = read_from {
             self.linked_assets.insert(key, (id, svg_size));
         }

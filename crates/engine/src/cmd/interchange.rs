@@ -267,7 +267,10 @@ pub(crate) fn import_idml_confined_report(
     let read = |link: &str| -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            read_packaged_link(link, package, designcraft_doc::asset_data::MAX_LINKED_BYTES, &mut refused.borrow_mut()).map(|(_, data, _)| data)
+            let mut refused = refused.borrow_mut();
+            read_packaged_link(link, package, designcraft_doc::asset_data::MAX_LINKED_BYTES, &mut refused)
+                .map(|(_, data, _)| data)
+                .or_else(|| refused.answer(link))
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -400,7 +403,8 @@ fn import_within(
                 // short-lived copy (up to `cap`) until `link_asset` drops the embedded buffer.
                 return Some((*bytes).clone());
             }
-            let (path, data, fingerprint) = read_packaged_link(link, package, cap, &mut refused.borrow_mut())?;
+            let mut refused = refused.borrow_mut();
+            let Some((path, data, fingerprint)) = read_packaged_link(link, package, cap, &mut refused) else { return refused.answer(link) };
             resolved_links.borrow_mut().insert(link.to_string(), (path.clone(), false));
             resolved_files
                 .borrow_mut()
@@ -457,6 +461,12 @@ fn import_within(
     let warnings = [warnings, refused.into_inner().warnings].concat();
     #[cfg(not(target_arch = "wasm32"))]
     for asset in document.assets.values_mut() {
+        // The preview of a refused file, within the limits a saved document keeps one.
+        if asset.data.is_empty()
+            && let Some(preview) = asset.proxy.clone()
+        {
+            std::sync::Arc::make_mut(asset).proxy = preview_proxy(&preview);
+        }
         if asset.storage != designcraft_doc::Storage::Linked
             && let Some(link) = asset.link.as_deref()
             && let Some((path, _)) = resolved_links.borrow().get(link).cloned()
@@ -722,6 +732,16 @@ struct RefusedLinks {
     links: std::collections::HashSet<String>,
     /// A warning per link, in the order they were met.
     warnings: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RefusedLinks {
+    /// What the importer is told of `link`, which gave no graphic: no bytes for a file that was
+    /// refused, so its graphic stays linked and missing, else that there is no file
+    /// ([`designcraft_idml::import_idml_report`]).
+    fn answer(&self, link: &str) -> Option<Vec<u8>> {
+        self.links.contains(link).then(Vec::new)
+    }
 }
 
 /// Embedded images do not call the IDML resource loader. Rebind their missing links
@@ -1192,6 +1212,74 @@ mod tests {
         assert_eq!(linked_with(png(100, 100)).0, (400, 200), "a crop of the image: made from the file");
         assert_eq!(linked_with(b"not an image".to_vec()).0, (400, 200), "undecodable: made from the file");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A linked file Place refuses, in a document that stores a preview of it: the graphic is
+    /// missing, as its warning says, whatever the sizes of the two, and its preview is what it
+    /// shows, exports and is saved with. With the file absent or good the preview serves as it did.
+    #[test]
+    fn a_refused_file_with_a_stored_preview_is_missing_and_shows_the_preview() {
+        let png = |side: u32, tone: u8| {
+            let pixels = [tone, tone / 2, 20, 255].repeat((side * side) as usize);
+            designcraft_render::Rendered { width: side, height: side, pixels }.to_png()
+        };
+        let preview = Arc::new(png(4, 200));
+        let signature = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut same_size = signature.clone();
+        same_size.resize(preview.len(), 0);
+        let opened = |doc: Document| {
+            let mut s = Session::new();
+            s.add_document(DocState::new(doc, None));
+            crate::cmd::native_links::wait(&mut s);
+            s
+        };
+        let status = |s: &mut Session| s.execute("links.list", &json!({})).unwrap()[0]["status"].as_str().unwrap().to_string();
+        let drawn = |s: &mut Session| s.execute("file.exportPng", &json!({"pages": [1], "ppi": 72})).unwrap()["images"][0]["base64"].clone();
+        for link in ["Links/logo.png", "logo.png"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let package = dir.path().join("x.idml");
+            let file = dir.path().join(link);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let (idml, _) = linked_idml(link, false).unwrap();
+            let mut graphic = None;
+            rewrite_spreads_xml(&idml, |xml| {
+                let id = xml.split_once("<Image ").and_then(|(_, el)| el.split_once("Self=\"")?.1.split_once('"'));
+                graphic = id.map(|(id, _)| id.to_string()).or(graphic.take());
+                xml.to_string()
+            })
+            .unwrap();
+            let previews = std::collections::HashMap::from([(graphic.expect("a graphic"), Arc::clone(&preview))]);
+            let open = || import_report_with_previews(&idml, Some(&package), &previews).map(|(doc, warnings, _)| (opened(doc), warnings)).unwrap();
+
+            let (mut absent, warnings) = open();
+            assert!(warnings.is_empty(), "{link}: {warnings:?}");
+            assert_eq!(status(&mut absent), if link.contains('/') { "missing" } else { "embedded" }, "{link}: absent");
+            let shown = drawn(&mut absent);
+
+            std::fs::write(&file, png(8, 90)).unwrap();
+            let (mut good, warnings) = open();
+            assert!(warnings.is_empty(), "{link}: {warnings:?}");
+            assert_eq!(status(&mut good), "ok", "{link}: good");
+            assert_ne!(drawn(&mut good), shown, "{link}: the file is drawn");
+
+            for bytes in [&signature, &same_size] {
+                std::fs::write(&file, bytes).unwrap();
+                let (mut s, warnings) = open();
+                assert_eq!(warnings.iter().filter(|w| w.contains("shown as missing")).count(), 1, "{link}: {warnings:?}");
+                assert_eq!(status(&mut s), "missing", "{link}: a file of {} bytes", bytes.len());
+                assert_eq!(drawn(&mut s), shown, "{link}: the preview is drawn");
+                let asset = s.doc().unwrap().doc.assets.values().next().unwrap().clone();
+                assert_eq!(asset.output_bytes().unwrap().bytes, preview, "{link}: the preview is exported");
+                let html = s.execute("file.exportHtml", &json!({})).unwrap();
+                assert!(html["text"].as_str().unwrap().contains(&base64_encode(&preview)), "{link}: in HTML too");
+                // Embed has no file to take, and doesn't drop the preview.
+                let e = s.execute("links.embed", &json!({"asset": asset.id.0})).unwrap_err().to_string();
+                assert!(e.contains("missing"), "{link}: {e}");
+                let saved = designcraft_format::save(&s.doc().unwrap().doc).unwrap();
+                let mut again = opened(designcraft_format::load(&saved).unwrap());
+                assert_eq!((status(&mut again).as_str(), drawn(&mut again)), ("missing", shown.clone()), "{link}: saved and opened again");
+            }
+        }
     }
 
     /// With the proxies left for the links worker, a graphic's own preview decides what is left:

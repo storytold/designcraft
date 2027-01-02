@@ -176,3 +176,76 @@ fn a_picture_further_on_is_found_past_a_file_that_is_none() {
     let doc = &s.doc().unwrap().doc;
     assert_eq!(doc.assets.values().next().unwrap().link.as_deref().map(Path::new), Some(kept.as_path()));
 }
+
+/// `package`, with its graphics linking to `uri` as it is written there.
+fn relink_package(package: &Path, uri: &str) {
+    use std::io::{Read, Write};
+    let bytes = std::fs::read(package).unwrap();
+    let mut from = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut to = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..from.len() {
+        let mut part = from.by_index(i).unwrap();
+        let (name, method) = (part.name().unwrap().to_string(), part.compression());
+        let mut body = Vec::new();
+        part.read_to_end(&mut body).unwrap();
+        if name.starts_with("Spreads/") {
+            let xml = String::from_utf8(body).unwrap();
+            let mut pieces = xml.split("LinkResourceURI=\"");
+            let mut out = pieces.next().unwrap().to_string();
+            for piece in pieces {
+                let (_, rest) = piece.split_once('"').unwrap();
+                out.push_str(&format!("LinkResourceURI=\"{uri}\"{rest}"));
+            }
+            body = out.into_bytes();
+        }
+        to.start_file(name, zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
+        to.write_all(&body).unwrap();
+    }
+    std::fs::write(package, to.finish().unwrap().into_inner()).unwrap();
+}
+
+/// A link that is only a file name, to a file Place refuses, stays a link: it is listed as
+/// missing, as its warning says, and can be relinked. With the file absent or good such a link
+/// comes in as it did: no link, or linked to the file.
+#[test]
+fn a_refused_file_linked_by_its_name_alone_is_listed_as_missing() {
+    for uri in ["logo.png", "file:logo.png"] {
+        let dir = tempfile::tempdir().unwrap();
+        let package = package_linking(dir.path(), "logo.png", 2);
+        relink_package(&package, uri);
+        let beside = package.with_file_name("logo.png");
+
+        let (mut absent, warnings) = open(&package);
+        assert!(warnings.is_empty(), "{uri}: {warnings:?}");
+        let rows = links(&mut absent);
+        assert!(!rows.is_empty() && rows.iter().all(|l| l["status"] == "embedded" && l["path"].is_null()), "{uri}: {rows:?}");
+
+        std::fs::write(&beside, tga()).unwrap();
+        let (mut good, warnings) = open(&package);
+        assert!(warnings.is_empty(), "{uri}: {warnings:?}");
+        let rows = links(&mut good);
+        assert!(!rows.is_empty() && rows.iter().all(|l| l["status"] == "ok"), "{uri}: {rows:?}");
+
+        std::fs::write(&beside, b"\x89PNG\r\n\x1a\n").unwrap();
+        let (mut refused, warnings) = open(&package);
+        assert_eq!(warnings.iter().filter(|w| w.contains("logo.png") && w.contains("missing")).count(), 1, "{uri}: {warnings:?}");
+        let rows = links(&mut refused);
+        assert!(!rows.is_empty() && rows.iter().all(|l| l["status"] == "missing"), "{uri}: {rows:?}");
+        assert!(rows.iter().all(|l| l["path"].as_str().is_some_and(|p| Path::new(p) == beside)), "{uri}: {rows:?}");
+        // So does one that comes with a page placed from the package.
+        let mut target = Session::new();
+        target.execute("file.new", &json!({})).unwrap();
+        target.execute("file.place", &json!({"path": package.to_string_lossy(), "layoutPage": 1, "x": 0, "y": 0})).unwrap();
+        cmd::native_links::wait(&mut target);
+        let rows = links(&mut target);
+        assert!(!rows.is_empty() && rows.iter().all(|l| l["status"] == "missing"), "{uri}: {rows:?}");
+
+        let found = dir.path().join("found");
+        std::fs::create_dir_all(&found).unwrap();
+        std::fs::write(found.join("logo.png"), tga()).unwrap();
+        refused.execute("links.relinkFolder", &json!({"dir": found.to_string_lossy()})).unwrap();
+        cmd::native_links::wait(&mut refused);
+        let rows = links(&mut refused);
+        assert!(rows.iter().all(|l| l["status"] == "ok"), "{uri}: {rows:?}");
+    }
+}

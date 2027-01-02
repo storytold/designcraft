@@ -94,8 +94,9 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
         let bytes = got.bytes;
         let eps = designcraft_images::is_eps(&bytes);
         // Embedded bytes the writers read as they are; a linked asset's bytes are read here
-        // (the writers only see embedded data), and EPS is replaced by its preview.
-        if !eps && !linked {
+        // (the writers only see embedded data), EPS is replaced by its preview, and a graphic
+        // with no bytes by its proxy.
+        if !eps && !linked && !got.proxied {
             continue;
         }
         warnings.extend(got.warning);
