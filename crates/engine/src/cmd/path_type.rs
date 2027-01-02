@@ -92,10 +92,7 @@ fn path_options(s: &mut Session, p: &Value) -> Result<Value> {
         if delete {
             let sid = tf.story;
             it.content = Content::Unassigned;
-            if d.story(sid).is_some_and(|st| st.frames.len() == 1) {
-                d.story_element_to_item(sid, id);
-            }
-            d.stories.remove(&sid);
+            super::object::leave_story(d, sid, id);
             sel.text = None;
             return Ok(json!({"deleted": true}));
         }
@@ -269,6 +266,133 @@ mod tests {
             // The map runs both ways along the path.
             let back = map.to_line(map.to_path(designcraft_geom::Point::new(123.0, l.baseline)));
             assert!((back.x - 123.0).abs() < 0.01, "{back:?}");
+        }
+    }
+
+    /// Type on a path, the text frames it is threaded with, and the story they share.
+    struct Thread {
+        s: Session,
+        path: u64,
+        frames: Vec<u64>,
+        sid: designcraft_doc::StoryId,
+    }
+
+    /// Type on a path threaded with text frames: `at` is its place in the thread, `others` how many
+    /// text frames there are. Every frame holds a paragraph of its own before they are threaded.
+    fn threaded(at: usize, others: usize) -> Thread {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let path = s.execute("line.create", &json!({"a": [72, 100], "b": [500, 100]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("type.onPath", &json!({"id": path, "text": "Words along the path"})).unwrap();
+        let mut frames = Vec::new();
+        for k in 0..others {
+            let y = 200 + 150 * k;
+            let r = s.execute("frame.create", &json!({"rect": [72, y, 400, y + 100], "content": "text", "text": format!("Frame text {k}")}));
+            frames.push(r.unwrap()["id"].as_u64().unwrap());
+        }
+        let mut order = frames.clone();
+        order.insert(at, path);
+        for w in order.windows(2) {
+            s.execute("text.thread", &json!({"from": w[0], "to": w[1]})).unwrap();
+        }
+        let sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(path)).unwrap().text_frame().unwrap().story;
+        let ids: Vec<u64> = s.doc().unwrap().doc.story(sid).unwrap().frames.iter().map(|f| f.0).collect();
+        assert_eq!(ids, order);
+        Thread { s, path, frames, sid }
+    }
+
+    /// Where the path can sit in a thread: first, last, and between two frames.
+    const PLACES: [(usize, usize); 3] = [(0, 1), (1, 1), (1, 2)];
+
+    fn doc_json(s: &Session) -> serde_json::Value {
+        serde_json::to_value(&s.doc().unwrap().doc).unwrap()
+    }
+
+    fn undo_depth(s: &Session) -> usize {
+        s.doc().unwrap().history.undo.len()
+    }
+
+    #[test]
+    fn deleting_threaded_path_type_keeps_the_text_in_the_other_frames() {
+        for (at, others) in PLACES {
+            let Thread { mut s, path, frames, sid } = threaded(at, others);
+            let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+            let before = doc_json(&s);
+            let steps = undo_depth(&s);
+            s.execute("type.pathOptions", &json!({"id": path, "delete": true})).unwrap();
+            let d = s.doc().unwrap().doc.clone();
+            d.check().unwrap();
+            let it = d.item(designcraft_doc::ItemId(path)).unwrap();
+            assert!(matches!(it.content, designcraft_doc::Content::Unassigned), "place {at} of {others}: the path stays, without type");
+            let st = d.story(sid).unwrap_or_else(|| panic!("place {at} of {others}: the story is gone"));
+            assert_eq!(st.text, text, "place {at} of {others}");
+            assert_eq!(st.frames.iter().map(|f| f.0).collect::<Vec<_>>(), frames, "place {at} of {others}");
+            for f in &frames {
+                assert_eq!(d.item(designcraft_doc::ItemId(*f)).unwrap().text_frame().map(|t| t.story), Some(sid));
+            }
+            // The words that were on the path are set in the frames that are left.
+            let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
+            assert!(cs.overset_at.is_none(), "place {at} of {others}");
+            let words = text.find("Words").unwrap();
+            assert!(cs.frames.iter().any(|f| f.range.contains(&words) && frames.contains(&f.frame.0)), "place {at} of {others}");
+            // One step back is the document as it was, and forward again the same result.
+            let after = doc_json(&s);
+            assert_eq!(undo_depth(&s), steps + 1);
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(doc_json(&s), before, "place {at} of {others}: undo");
+            s.execute("edit.redo", &json!({})).unwrap();
+            assert_eq!(doc_json(&s), after, "place {at} of {others}: redo");
+        }
+    }
+
+    #[test]
+    fn what_points_into_a_threaded_story_survives_deleting_its_path_type() {
+        for (at, others) in PLACES {
+            let Thread { mut s, path, sid, .. } = threaded(at, others);
+            let words = s.doc().unwrap().doc.story(sid).unwrap().text.find("Words").unwrap();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": words, "focus": words + 5})).unwrap();
+            s.execute("hyperlink.create", &json!({"url": "https://example.com"})).unwrap();
+            let csv = crate::cmd::base64_encode(b"name\nAda\n");
+            s.execute("data.source.select", &json!({"bytes": csv, "name": "people.csv"})).unwrap();
+            s.execute("data.placeholder.add", &json!({"field": "name", "story": sid.0, "at": words + 5})).unwrap();
+            // A cross-reference in another story to the paragraph on the path.
+            let note = s.execute("frame.create", &json!({"rect": [72, 600, 400, 700], "content": "text", "text": "See "})).unwrap();
+            s.execute("text.select", &json!({"story": note["story"], "anchor": 4})).unwrap();
+            let target = s.doc().unwrap().doc.story(sid).unwrap().text[words..].split('\n').next().unwrap().to_string();
+            s.execute("xref.insert", &json!({"paragraph": target})).unwrap();
+            let refs = |s: &Session| {
+                let d = &s.doc().unwrap().doc;
+                let note = d.story(designcraft_doc::StoryId(note["story"].as_u64().unwrap())).unwrap();
+                let anchor = d.find_anchor(note.xrefs[0].target).map(|(story, _)| story);
+                (json!([d.hyperlinks, d.data_merge.placeholders, note.text, note.xrefs]), anchor)
+            };
+            let before = refs(&s);
+            assert_eq!(before.1, Some(sid));
+            s.execute("type.pathOptions", &json!({"id": path, "delete": true})).unwrap();
+            assert_eq!(refs(&s), before, "place {at} of {others}");
+            let d = s.doc().unwrap().doc.clone();
+            d.check().unwrap();
+            let back = crate::cmd::file_from(&crate::cmd::file_bytes(&d).unwrap()).unwrap();
+            assert_eq!(back.hyperlinks, d.hyperlinks);
+            assert_eq!(back.story(sid).map(|st| &st.text), d.story(sid).map(|st| &st.text));
+        }
+    }
+
+    #[test]
+    fn deleting_path_type_leaves_no_selection_in_it_and_undo_brings_the_caret_back() {
+        // Threaded, and alone on its path.
+        for (at, others) in PLACES.into_iter().chain([(0, 0)]) {
+            let Thread { mut s, path, sid, .. } = threaded(at, others);
+            let words = s.doc().unwrap().doc.story(sid).unwrap().text.find("Words").unwrap();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": words + 2})).unwrap();
+            let caret = s.doc().unwrap().selection.clone();
+            let before = doc_json(&s);
+            s.execute("type.pathOptions", &json!({"id": path, "delete": true})).unwrap();
+            assert!(s.doc().unwrap().selection.text.is_none());
+            assert_eq!(s.doc().unwrap().doc.story(sid).is_some(), others > 0, "only a story with no frame left goes");
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(doc_json(&s), before);
+            assert_eq!(s.doc().unwrap().selection, caret);
         }
     }
 }
