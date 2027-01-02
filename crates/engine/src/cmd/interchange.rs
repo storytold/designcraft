@@ -756,14 +756,17 @@ pub(crate) fn resolve_packaged_links(document: &mut Document, package: Option<&s
 
 /// Marks the graphics whose file is only in the package, not at their link, as embedded ones
 /// ([`super::links::embedded_copy`]): nothing is missing, and there is nothing to relink. A preview standing in for a
-/// missing file is no such graphic.
+/// missing file is no such graphic. A link the automation read roots refuse is not looked at: the
+/// file may be there, so the graphic is left as it was read.
 #[cfg(not(target_arch = "wasm32"))]
 fn keep_embedded_graphics(
     document: &mut Document,
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
 ) {
-    let has_file = |link: &str| crate::io::document_path(link, package).is_ok_and(|path| crate::io::is_file(&path));
+    let has_file = |link: &str| {
+        crate::io::document_path(link, package).is_ok_and(|path| crate::file_access::check_read(&path).is_err() || crate::io::is_file(&path))
+    };
     for asset in document.assets.values_mut() {
         if asset.link_hash.is_some() || asset.link.as_deref().is_none_or(has_file) {
             continue;
@@ -1324,6 +1327,33 @@ mod tests {
             assert_eq!(*s.doc().unwrap().doc.assets.values().next().unwrap().data.load().unwrap(), png);
             s.execute("file.saveAs", &json!({"path": saved.to_string_lossy()})).unwrap();
         }
+    }
+
+    /// A session that may not read the original's folder can't tell a missing original from one it may not see:
+    /// the picture is not marked embedded, so a session that can read the original still compares with it.
+    #[test]
+    fn an_original_outside_the_read_roots_is_not_taken_for_missing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (inside, outside) = (dir.path().join("in"), dir.path().join("out"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let original = outside.join("logo.png");
+        let (idml, png) = linked_idml(original.to_str().unwrap(), true).unwrap();
+        std::fs::write(&original, &png).unwrap();
+        let package = inside.join("flyer.idml");
+        std::fs::write(&package, idml).unwrap();
+        let roots = crate::file_access::AutomationRoots::new(&[inside.as_path()], &[]).unwrap();
+        let mut s = Session::new();
+        crate::file_access::confine(roots.as_ref(), || s.execute("file.open", &json!({"path": package.to_string_lossy()}))).unwrap();
+        assert!(s.doc().unwrap().doc.assets.values().next().unwrap().link_hash.is_none(), "the original may be there");
+        // Without the original anywhere, the picture is embedded.
+        std::fs::remove_file(&original).unwrap();
+        let mut s = Session::new();
+        crate::file_access::confine(roots.as_ref(), || s.execute("file.open", &json!({"path": package.to_string_lossy()}))).unwrap();
+        assert!(s.doc().unwrap().doc.assets.values().next().unwrap().link_hash.is_none(), "still refused, so still unknown");
+        let mut s = Session::new();
+        s.execute("file.open", &json!({"path": package.to_string_lossy()})).unwrap();
+        assert!(s.doc().unwrap().doc.assets.values().next().unwrap().link_hash.is_some());
     }
 
     /// A preview shows what the missing file looked like, but it is not the file.
