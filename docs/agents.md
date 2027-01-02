@@ -66,6 +66,20 @@ same references, and MCP's `batch` tool takes `commands` or `script` text with t
 `.epub`, `.html`, and `.rtf` or `.txt` (the story being edited or of the selected frame). A name with no extension
 is a PNG of the page; another extension is an error, and nothing runs.
 
+### Create a frame with styled text
+
+Use `runs` instead of `text` in `frame.create` to create one editable story without measuring UTF-8 byte offsets.
+The same parameters work in a script and through MCP's `execute` tool. For example, run these two script lines together.
+
+```text
+style.character.create {"name": "Term", "chars": {"size": 16}}
+frame.create {"rect": [36, 36, 400, 160], "runs": [{"text": "كربون ", "style": "Term"}, {"text": "CO"}, {"text": "2", "attrs": {"position": "subscript"}}]}
+```
+
+Each run needs a `text` string. Include spaces in the text. An optional `style` names an existing character style.
+Use `attrs` for local overrides such as the subscript above, with the same keys as `type.char`.
+Runs imply `content: "text"`. An invalid run leaves the document unchanged.
+
 ## Table of contents bookmarks
 
 `toc.generate` accepts `createBookmarks: true` to generate page-level PDF bookmarks from the
