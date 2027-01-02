@@ -27,7 +27,15 @@ pub(crate) fn reduced_estimate(bytes: &[u8], shrink: u8) -> Option<(u32, u32, us
     if !bytes.starts_with(&[0xFF, 0xD8]) || shrink == 0 || shrink > MAX_SHRINK {
         return None;
     }
-    craft_jpeg::reduced_estimate(bytes, &limits(), shrink).ok()
+    let (w, h, peak) = craft_jpeg::reduced_estimate(bytes, &limits(), shrink).ok()?;
+    // Turning it upright holds a second RGBA copy, and swaps the sides for 5–8.
+    let o = craft_image_codecs::jpeg_probe::strict_exif_orientation(bytes);
+    if !(2..=8).contains(&o) {
+        return Some((w, h, peak));
+    }
+    let turned = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    let (w, h) = if o >= 5 { (h, w) } else { (w, h) };
+    Some((w, h, peak.saturating_add(turned)))
 }
 
 /// A YCbCr, RGB or grayscale JPEG decoded at 1/2^`shrink` of its size, each side rounded up, for
@@ -61,5 +69,18 @@ pub(crate) fn decode_reduced(bytes: &[u8], shrink: u8) -> Option<(image::RgbaIma
         }
         px.iter().flat_map(|&v| [v, v, v, 255]).collect()
     };
-    Some((image::RgbaImage::from_raw(decoded.width, decoded.height, rgba)?, colour))
+    // Upright for its EXIF orientation, as the full decode is: the proxy saved with a linked photo and
+    // the levels the screen draws come from here.
+    let (w, h, rgba) = upright(decoded.width, decoded.height, rgba, craft_image_codecs::jpeg_probe::strict_exif_orientation(bytes))?;
+    Some((image::RgbaImage::from_raw(w, h, rgba)?, colour))
+}
+
+/// RGBA pixels, `w` × `h`, turned upright for EXIF orientation `o` (1–8; others leave them as
+/// they are) → their size and pixels.
+fn upright(w: u32, h: u32, rgba: Vec<u8>, o: u16) -> Option<(u32, u32, Vec<u8>)> {
+    if !(2..=8).contains(&o) {
+        return Some((w, h, rgba));
+    }
+    let img = craft_image_codecs::Image::from_u8(w, h, craft_image_codecs::ChannelLayout::Rgba, rgba).ok()?.oriented(o).ok()?;
+    Some((img.width(), img.height(), img.into_data()))
 }
