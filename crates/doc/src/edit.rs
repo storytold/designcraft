@@ -166,6 +166,49 @@ impl Document {
         None
     }
 
+    /// [`Self::find`] for each of `ids`, in one pass over the items instead of one pass per id:
+    /// the answer for `ids[k]` is what `find(ids[k])` gives. A story with a frame on every page
+    /// asks for all of them, so asking one by one costs as many passes as the story has frames.
+    pub fn find_each(&self, ids: &[ItemId]) -> Vec<Option<ItemLoc>> {
+        fn visit(
+            it: &Item,
+            spread: SpreadRef,
+            path: &mut ItemPath,
+            found: &mut std::collections::HashMap<ItemId, Option<ItemLoc>>,
+            open: &mut usize,
+        ) {
+            if let Some(slot) = found.get_mut(&it.id)
+                && slot.is_none()
+            {
+                *slot = Some(ItemLoc { spread, path: path.clone() });
+                *open -= 1;
+            }
+            for (i, child) in it.children().iter().enumerate() {
+                if *open == 0 {
+                    return;
+                }
+                path.push(i);
+                visit(child, spread, path, found, open);
+                path.pop();
+            }
+        }
+        let mut found: std::collections::HashMap<ItemId, Option<ItemLoc>> = ids.iter().map(|id| (*id, None)).collect();
+        let mut open = found.len();
+        let mut path = ItemPath::new();
+        'spreads: for r in self.spread_refs() {
+            let Some(sp) = self.spread(r) else { break };
+            for (i, it) in sp.items.iter().enumerate() {
+                if open == 0 {
+                    break 'spreads;
+                }
+                path.push(i);
+                visit(it, r, &mut path, &mut found, &mut open);
+                path.pop();
+            }
+        }
+        ids.iter().map(|id| found.get(id).cloned().flatten()).collect()
+    }
+
     pub fn item_at(&self, loc: &ItemLoc) -> Option<&Item> {
         let sp = self.spread(loc.spread)?;
         let mut it: &Item = sp.items.get(*loc.path.first()?)?;

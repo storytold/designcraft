@@ -31,8 +31,8 @@ pub(crate) fn placements(doc: &Document, sid: StoryId, host: &mut dyn FnMut(Stor
     let mut anchored = None;
     let mut hosts: HashMap<StoryId, Arc<ComposedStory>> = HashMap::new();
     let mut out = Vec::new();
-    for &fid in &st.frames {
-        if doc.find(fid).is_some() {
+    for (&fid, on_spread) in st.frames.iter().zip(doc.find_each(&st.frames)) {
+        if on_spread.is_some() {
             continue;
         }
         let items = anchored.get_or_insert_with(|| doc.anchored_items());

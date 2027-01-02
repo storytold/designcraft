@@ -90,10 +90,8 @@ pub fn wrapped_by(doc: &Document, sid: StoryId) -> Vec<StoryId> {
 
 fn story_spreads(doc: &Document, sid: StoryId) -> Vec<SpreadRef> {
     let mut out = Vec::new();
-    for f in doc.story(sid).map(|s| s.frames.as_slice()).unwrap_or_default() {
-        if let Some(loc) = doc.find(*f)
-            && !out.contains(&loc.spread)
-        {
+    for loc in doc.find_each(doc.story(sid).map(|s| s.frames.as_slice()).unwrap_or_default()).into_iter().flatten() {
+        if !out.contains(&loc.spread) {
             out.push(loc.spread);
         }
     }

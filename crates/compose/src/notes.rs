@@ -26,6 +26,7 @@ use crate::shape::{Glyph, SubstCtx};
 use crate::{ComposeOptions, ComposedStory, Deco, FrameSpec, PlacedNote};
 
 /// A footnote assigned to a column.
+#[derive(Clone, Debug)]
 pub(crate) struct Placed {
     k: usize,
     fi: usize,
@@ -52,6 +53,24 @@ pub(crate) struct NoteColumn<'a> {
     pub(crate) column_index: usize,
     pub(crate) width: f64,
     pub(crate) frame: &'a FrameSpec,
+}
+
+impl NoteMetrics {
+    fn bits(&self) -> [u64; 4] {
+        [self.first, self.last, self.lead, self.descent].map(f64::to_bits)
+    }
+}
+
+/// The footnote state a paragraph is laid after: the next number, the unit it counts in and how
+/// many footnotes are placed.
+pub(crate) type NoteMark = (u32, Option<usize>, usize);
+
+/// What the footnotes of a composition leave for composing the story again after an edit
+/// ([`crate::reuse`]): where each one went and its number.
+#[derive(Debug)]
+pub(crate) struct NoteTrace {
+    placed: Vec<Placed>,
+    numbers: Vec<u32>,
 }
 
 /// Height of footnotes stacked baseline to baseline, from the top of the footnote area to the
@@ -104,6 +123,40 @@ impl Notes {
             span: doc.footnote_options.span_columns,
             floor: HashMap::new(),
         }
+    }
+
+    pub fn mark(&self) -> NoteMark {
+        (self.num, self.key, self.placed.len())
+    }
+
+    pub fn trace(&self) -> NoteTrace {
+        NoteTrace { placed: self.placed.clone(), numbers: self.numbers.clone() }
+    }
+
+    /// Take up the footnotes as they were in state `mark` of the composition that left `before`.
+    /// The footnotes that are not laid again keep the numbers they had.
+    pub fn resume(&mut self, before: &NoteTrace, (num, key, placed): NoteMark) -> Option<()> {
+        if before.numbers.len() != self.numbers.len() {
+            return None;
+        }
+        self.placed = before.placed.get(..placed)?.to_vec();
+        self.numbers.clone_from(&before.numbers);
+        (self.num, self.key) = (num, key);
+        Some(())
+    }
+
+    /// Whether column `col` of frame `fi` holds footnotes of the same heights as it did when the
+    /// composition that left `before` had placed `placed` footnotes: what is still to be laid in
+    /// the column makes room for them.
+    pub fn same_column(&self, before: &NoteTrace, placed: usize, fi: usize, col: usize) -> bool {
+        let here = |p: &&Placed| p.fi == fi && p.col == col;
+        let key = |p: &Placed| (p.k, p.m.bits());
+        before.placed.get(..placed).is_some_and(|b| b.iter().filter(here).map(key).eq(self.placed.iter().filter(here).map(key)))
+    }
+
+    /// Add the footnotes the composition that left `before` placed after its first `placed`.
+    pub fn rejoin(&mut self, before: &NoteTrace, placed: usize) {
+        self.placed.extend_from_slice(before.placed.get(placed..).unwrap_or_default());
     }
 
     /// Whether a note placed in (fi, col) shares the footnote area of column (`fi`, `ci`).
