@@ -337,6 +337,23 @@ fn separator(p: &Value, key: &str, default: &str, cmd: &str) -> Result<String> {
     Ok(sep.to_string())
 }
 
+/// The byte ranges in `text` of the pieces `sep` cuts `within` into.
+fn pieces<'a>(text: &'a str, within: std::ops::Range<usize>, sep: &'a str) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+    let mut at = within.start;
+    text[within].split(sep).map(move |piece| {
+        let start = at;
+        at += piece.len() + sep.len();
+        start..start + piece.len()
+    })
+}
+
+/// `range` of `text` without the white space around it.
+fn trimmed(text: &str, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let rest = text[range.clone()].trim_start();
+    let start = range.end - rest.len();
+    start..start + rest.trim_end().len()
+}
+
 pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.convertFromText";
     let t = s.doc()?.selection.text.ok_or_else(|| bad(ID, "no text selected"))?;
@@ -365,13 +382,15 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("table.convertFromText", "the selection contains a table"));
         }
         let (a, b) = (ranges[pa].start, ranges[pb].end);
-        let text = &st.text[a..b];
-        let data: Vec<Vec<String>> = if col_sep == row_sep {
-            let cells: Vec<String> = text.split(col_sep.as_str()).map(|c| c.trim().to_string()).collect();
-            cells.chunks(per_row).map(<[String]>::to_vec).collect()
+        let text = st.text.as_str();
+        // Where each cell's text is in the story, row by row.
+        let slices: Vec<Vec<std::ops::Range<usize>>> = if col_sep == row_sep {
+            let cells: Vec<_> = pieces(text, a..b, &col_sep).map(|c| trimmed(text, c)).collect();
+            cells.chunks(per_row).map(<[_]>::to_vec).collect()
         } else {
-            text.split(row_sep.as_str()).map(|row| row.split(col_sep.as_str()).map(|c| c.trim().to_string()).collect()).collect()
+            pieces(text, a..b, &row_sep).map(|row| pieces(text, row, &col_sep).map(|c| trimmed(text, c)).collect()).collect()
         };
+        let data: Vec<Vec<String>> = slices.iter().map(|row| row.iter().map(|c| text[c.clone()].to_string()).collect()).collect();
         // The table is as wide as its widest row; refuse what no table here could hold.
         let cols = data.iter().map(Vec::len).max().unwrap_or(1) as u64;
         if cols > MAX_COLUMNS {
@@ -389,6 +408,7 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
         let cf = st.format_after(a).clone();
         let mut table = Table::from_strings(id, &data, width, &pf, &cf);
         table.options.direction = direction;
+        table.adopt_runs(st, &slices);
         if let Some((ts, cells)) = &style {
             ts.apply_to(&mut table, cells);
         }
