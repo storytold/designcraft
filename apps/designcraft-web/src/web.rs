@@ -127,6 +127,7 @@ pub fn start() {
                         read_errors: Default::default(),
                         graphics: creator_graphics,
                         prefs_sync,
+                        page_title: String::new(),
                         ui_sync,
                         ui_baseline_due: !ui_intact,
                         drawn: false,
@@ -416,6 +417,8 @@ struct WebShell {
     /// Why a dropped file couldn't be read, for the status bar (the read finishes outside a frame).
     read_errors: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     graphics: GraphicsState,
+    /// The page title last set (`document.title`), so it is written only when it changes.
+    page_title: String,
     /// Writes the preferences to local storage when they change.
     prefs_sync: PrefsSync,
     /// Writes the interface preferences to local storage when they change.
@@ -470,6 +473,15 @@ impl eframe::App for WebShell {
             self.app.status(error);
         }
         let _ = graphics.run_if_healthy(|| self.app.logic(ctx));
+        // eframe's web runner ignores `ViewportCommand::Title`: put the same window title on the
+        // page, which a host embedding it reads to tell which document a drop opened (#1356).
+        let title = self.app.window_title();
+        if title != self.page_title
+            && let Some(doc) = web_sys::window().and_then(|w| w.document())
+        {
+            doc.set_title(&title);
+            self.page_title = title;
+        }
         // The baseline is taken in the first pass after one has drawn, before a Preferences window opened later can
         // put its live preview into it.
         let previewing = self.app.ui.dialog.as_ref().is_some_and(|d| d.id == "preferences");
