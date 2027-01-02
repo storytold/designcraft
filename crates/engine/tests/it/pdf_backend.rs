@@ -21,7 +21,7 @@ fn pdf(objects: &[String]) -> Vec<u8> {
     bytes
 }
 
-fn layered_pdf(second_name: &str) -> Vec<u8> {
+pub(super) fn layered_pdf(second_name: &str) -> Vec<u8> {
     layered_pdf_with_box(second_name, "")
 }
 

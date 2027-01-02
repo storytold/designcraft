@@ -375,7 +375,7 @@ pub(crate) fn print_pdf(
     let slug_lost = !x1a && opts.slug != designcraft_pdf::Slug::Off && ppi.is_some_and(whole);
     let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
-    let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
+    let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base, 300.0, None, &mut Err)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
     let shadows = if x1a || opts.ink_shadows { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
     let (fx_doc, fx_count) = rasterize_effects(base2, cache, &shadows, opts.placed_compression.as_ref());

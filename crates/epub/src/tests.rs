@@ -1194,3 +1194,38 @@ fn used_assets_finds_anchored_graphics_and_skips_hidden_ones() {
         assert!(!used.contains(&excluded), "unexpected excluded asset {excluded:?} in {used:?}");
     }
 }
+
+/// A picture of a type browsers and readers don't show is never packaged under another type's
+/// name: without a conversion it is left out.
+#[test]
+fn a_picture_of_a_type_html_does_not_show_is_left_out() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    for (name, mime, y) in [("scan.tif", "image/tiff", 36.0), ("flyer.pdf", "application/pdf", 90.0), ("logo.webp", "image/webp", 150.0)] {
+        assert_eq!(is_web_image(mime), mime == "image/webp");
+        let id = AssetId(d.alloc());
+        d.assets.insert(id, Arc::new(Asset { id, name: name.into(), mime: mime.into(), data: AssetData::embedded(vec![1]), ..Default::default() }));
+        let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(36.0, y, 72.0, y + 36.0)));
+        item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
+            layer_options: None,
+            asset: id,
+            size: (1.0, 1.0),
+            xf: Affine::IDENTITY,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            clip: None,
+            wrap: Default::default(),
+            fill: Default::default(),
+            color: None,
+        });
+        d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+    }
+    let z = zip::ZipArchive::new(std::io::Cursor::new(export_epub(&d, &EpubOptions::default()).unwrap())).unwrap();
+    let images: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).filter(|n| n.contains("images/")).collect();
+    assert!(matches!(&images[..], [one] if one.ends_with(".webp")), "{images:?}");
+    let html = export_html(&d, &HtmlOptions::default());
+    assert_eq!(html.matches("<img").count(), 1);
+    assert!(html.contains("data:image/webp;base64,"));
+}

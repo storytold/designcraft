@@ -7,7 +7,7 @@ use designcraft_doc::{AssetId, ListType, XREF_MARK};
 
 use super::chapters::{CHAPTER_MARK, heading_level, starts_chapter};
 use super::css::{char_classes, export_mapping, override_css, para_classes};
-use super::html::asset_path;
+use super::html::{asset_path, is_web_image};
 use super::markup::{safe_mime, story_markup, xml_attr, xml_text};
 use super::*;
 
@@ -436,7 +436,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
 
     /// The markup for one graphic item: an `<img>`, or an HTML5 player for video and sound (with
     /// `true`), its file registered in `images`. `None` for an item that isn't a graphic, whose
-    /// asset has no data, or when the writer names no files.
+    /// asset has no data or isn't a type HTML shows, or when the writer names no files.
     pub(crate) fn graphic(&mut self, it: &Item) -> Option<(String, bool)> {
         let img_src = self.img_src?;
         let doc = self.doc;
@@ -461,9 +461,10 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 }
             }
             if let Some(pa) = m.poster.and_then(|p| doc.assets.get(&p))
-                && let Some(poster) = pa.data.embedded_bytes()
+                && let Some(poster) = pa.data.embedded_bytes().filter(|b| !b.is_empty())
+                && let poster_mime = safe_mime(&pa.mime)
+                && is_web_image(poster_mime)
             {
-                let poster_mime = safe_mime(&pa.mime);
                 let pn = asset_path("images", pa, poster_mime);
                 self.images.insert(pn.clone(), (poster_mime, poster.as_slice()));
                 if kind == "video" {
@@ -472,6 +473,9 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             }
             let markup = format!("<{kind} src=\"{}\"{attrs}>{}</{kind}>", xml_attr(&img_src(&name, mime, data)), xml_text(&a.name));
             return Some((markup, true));
+        }
+        if !is_web_image(mime) {
+            return None;
         }
         let name = asset_path("images", a, mime);
         self.images.insert(name.clone(), (mime, data));

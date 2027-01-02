@@ -1190,7 +1190,7 @@ How to read an entry:
 **Export EPUB (Reflowable)…** · menu: File
 
 ```text
-{path?, title?, author?, language?: "en", identifier?: str (dc:identifier; a stable urn:uuid by default), coverImage?: path (a PNG or JPEG as the cover), tocTitle?: str (the table of contents' title; from the language by default), cover?: bool (the first page as the cover image), embedFonts?: bool (package the stylesheet's fonts whose licence allows it, whole files), split?: "off"|"exportTags"|{style: name} (Split Document for this export, not stored; the document's `document.epubSplit` by default), fixedLayout?: bool (pre-paginated: each page as an image with its text)} → {path, bytes, warnings} (no path: {base64, bytes, warnings}); warnings name images without alt text, exported as decorative, and fonts that could not be embedded; skippedHidden: how many pages on hidden spreads were left out, when there are any (a story that is also on a visible spread is written whole)
+{path?, title?, author?, language?: "en", identifier?: str (dc:identifier; a stable urn:uuid by default), coverImage?: path (a PNG or JPEG as the cover), tocTitle?: str (the table of contents' title; from the language by default), cover?: bool (the first page as the cover image), embedFonts?: bool (package the stylesheet's fonts whose licence allows it, whole files), split?: "off"|"exportTags"|{style: name} (Split Document for this export, not stored; the document's `document.epubSplit` by default), fixedLayout?: bool (pre-paginated: each page as an image with its text)} → {path, bytes, warnings} (no path: {base64, bytes, warnings}); pictures in formats readers don't show (TIFF, BMP, PSD, TGA…) go in as PNG, and a placed PDF or EPS as an image of its page or preview; warnings name pictures that could not be converted and are left out, images without alt text, exported as decorative, and fonts that could not be embedded; skippedHidden: how many pages on hidden spreads were left out, when there are any (a story that is also on a visible spread is written whole)
 ```
 
 ### `file.exportFixedEpub`
@@ -1206,7 +1206,7 @@ How to read an entry:
 **Export HTML…** · menu: File
 
 ```text
-{path?, title?, language?} — one self-contained page (styles inline, images embedded), stories and graphics in reading order → {path, bytes, warnings} (no path: {text, bytes, warnings}); skippedHidden: how many pages on hidden spreads were left out, when there are any (a story that is also on a visible spread is written whole)
+{path?, title?, language?} — one self-contained page (styles inline, images embedded), stories and graphics in reading order; pictures in formats browsers don't show (TIFF, BMP, PSD, TGA…) go in as PNG, and a placed PDF or EPS as an image of its page or preview; warnings name pictures that could not be converted and are left out → {path, bytes, warnings} (no path: {text, bytes, warnings}); skippedHidden: how many pages on hidden spreads were left out, when there are any (a story that is also on a visible spread is written whole)
 ```
 
 ### `file.exportIdml`
