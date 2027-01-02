@@ -387,6 +387,67 @@ mod setup_tests {
         assert_eq!(d.spreads[1].pages.iter().map(|p| (p.side, p.x)).collect::<Vec<_>>(), vec![(Left, 0.0), (Right, w)]);
     }
 
+    /// #4940: a spread that doesn't shuffle turns with the binding too, and each page takes its
+    /// objects, guides and columns with it, whatever else Document Setup changes.
+    #[test]
+    fn a_new_binding_turns_the_spreads_that_do_not_shuffle() {
+        use designcraft_doc::PageSide::{Left, Right};
+        // What page `abs` has: its side, its place in the spread, its frame, where that and its guide
+        // are on it, and whether the column beside the spine is the wider one.
+        let on_page = |s: &crate::Session, abs: usize| {
+            let d = &s.doc().unwrap().doc;
+            let (si, pi) = d.page_loc(abs).unwrap();
+            let (sp, p) = (&d.spreads[si], &d.spreads[si].pages[pi]);
+            let frame = sp.items.iter().find(|it| sp.page_at_x(it.bounds().center().x) == Some(pi)).unwrap();
+            let guide = sp.pages.iter().flat_map(|p| &p.guides).map(|g| g.position).find(|x| (p.x..p.x + p.width).contains(x)).unwrap();
+            let columns = p.column_rects();
+            let (inner, outer) = if p.side == Right { (columns[0], columns[1]) } else { (columns[1], columns[0]) };
+            (p.side, p.x, (frame.id, frame.bounds().x0 - p.x, guide - p.x), inner.width() > outer.width())
+        };
+        for (pages, kept, extra) in
+            [(5, 1, json!({})), (5, 1, json!({"pages": 7})), (5, 1, json!({"margins": 36, "adjustLayout": false})), (4, 0, json!({}))]
+        {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &json!({"pages": pages, "facingPages": true, "width": 400, "height": 600, "columns": 2})).unwrap();
+            s.execute("layout.spreadShuffle", &json!({"spread": kept, "allow": false})).unwrap();
+            s.execute("view.lockColumnGuides", &json!({"on": false})).unwrap();
+            let count = s.doc().unwrap().doc.spreads[kept].pages.len();
+            for page in 0..count {
+                let x = s.doc().unwrap().doc.spreads[kept].pages[page].x;
+                s.execute("frame.create", &json!({"spread": kept, "rect": [x + 50.0, 100, x + 150.0, 200]})).unwrap();
+                // Each page's guide has a place of its own, to be told from the other's.
+                let guide = x + 70.0 + 10.0 * page as f64;
+                s.execute("guide.add", &json!({"spread": kept, "page": page, "orientation": "vertical", "position": guide})).unwrap();
+                // The gutter moves outwards.
+                let left = s.doc().unwrap().doc.spreads[kept].pages[page].side == Left;
+                s.execute(
+                    "layout.moveColumnGuide",
+                    &json!({"spread": kept, "page": page, "gutter": 0, "position": x + if left { 120.0 } else { 260.0 }}),
+                )
+                .unwrap();
+            }
+            let first = s.doc().unwrap().doc.first_page_of_spread(kept);
+            let before: Vec<_> = (first..first + count).map(|abs| on_page(&s, abs)).collect();
+            let mut params = extra.clone();
+            params["binding"] = json!("rightToLeft");
+            s.execute("layout.documentSetup", &params).unwrap();
+            let turned: Vec<_> = (first..first + count).map(|abs| on_page(&s, abs)).collect();
+            for (b, t) in before.iter().zip(&turned) {
+                assert_ne!(b.0, t.0, "{extra}: the page changes sides");
+                assert_eq!(b.2, t.2, "{extra}: its own frame and guide stay on it");
+                assert!(b.3 && t.3, "{extra}: its wide column stays beside the spine");
+            }
+            assert!(turned.iter().all(|t| (t.1 > 0.0) == (count == 2 && t.0 == Right)), "{extra}: the right page of a pair is on the right");
+            assert_eq!(turned[0].0, if count == 2 { Right } else { Left }, "{extra}");
+            assert!(!s.doc().unwrap().doc.spreads[kept].allow_shuffle, "{extra}: it still doesn't shuffle");
+            s.doc().unwrap().doc.check().unwrap();
+
+            s.execute("layout.documentSetup", &json!({"binding": "leftToRight"})).unwrap();
+            let back: Vec<_> = (first..first + count).map(|abs| on_page(&s, abs)).collect();
+            assert_eq!(back, before, "{extra}: back as it was");
+        }
+    }
+
     /// Bound right to left, a parent spread lists its right page first; each document page still
     /// shows the parent page on its own side, at its own position, also after an IDML round trip.
     #[test]

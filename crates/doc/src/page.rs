@@ -168,6 +168,17 @@ pub enum PageSide {
     Right,
 }
 
+impl PageSide {
+    /// The side across the spine.
+    pub(crate) fn across(self) -> PageSide {
+        match self {
+            PageSide::Single => PageSide::Single,
+            PageSide::Left => PageSide::Right,
+            PageSide::Right => PageSide::Left,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
