@@ -730,7 +730,7 @@ pub(super) fn place_text(
             let story = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(story.len())..r.end.min(story.len());
-            story.delete(r.clone());
+            let cut = story.delete_reporting(r.clone());
             // An insertion point in an empty paragraph takes the first imported paragraph's style
             // (insert_story would keep the empty paragraph's own, losing the styleMap result).
             let p0 = story.para_at(r.start);
@@ -742,7 +742,7 @@ pub(super) fn place_text(
             let ins_len = end.saturating_sub(r.start);
             // Hyperlink and placeholder ranges index the story, not a cell's text.
             if t.cell.is_none() {
-                d.adjust_text_ranges(t.story, r, ins_len);
+                d.cut_text_ranges(t.story, &cut, ins_len);
             }
             sel.text = Some(TextSel { anchor: end, focus: end, ..t });
             // A cell left selected would make the next keystroke replace the text just placed.

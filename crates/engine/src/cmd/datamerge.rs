@@ -194,12 +194,7 @@ fn placeholder_remove(s: &mut Session, p: &Value) -> Result<Value> {
             let marker = format!("<<{}>>", ph.field);
             let matches = d.story(story).and_then(|st| st.text.get(start..end)).is_some_and(|t| t == marker);
             if matches {
-                if let Some(st) = d.story_mut(story) {
-                    let end = end.min(st.text.len());
-                    let start = start.min(end);
-                    st.replace(start..end, "");
-                }
-                d.adjust_text_ranges(story, start..end, 0);
+                d.delete_text(story, None, start..end)?;
             }
         }
         d.data_merge.placeholders.retain(|ph| ph.id != id);

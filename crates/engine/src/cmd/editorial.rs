@@ -73,8 +73,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let at = anchor(st, id).ok_or_else(|| bad("note.delete", format!("no note {id}")))?;
                 let len = NOTE_MARK.len_utf8();
                 follow_replace(sel, sid, at..at + len, 0);
-                st.delete(at..at + len);
-                d.adjust_text_ranges(sid, at..at + len, 0);
+                d.delete_text(sid, None, at..at + len)?;
                 ok()
             })
         }),
@@ -168,23 +167,23 @@ fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let author = str_param(p, "author").unwrap_or("").to_string();
     s.edit(|d, sel| {
-        let id = {
+        let (id, cut) = {
             let story = d.story_mut(ts.story).ok_or_else(|| bad(ID, "no such story"))?;
             let text = story.text.get(r.clone()).ok_or_else(|| bad(ID, "the selection is outside the story"))?.to_string();
             if text.contains(MARKS) {
                 return Err(bad(ID, "the selection holds a table, an anchored object, a note, a footnote, an endnote or a marker"));
             }
             let fmt = story.format_after(r.start).clone();
-            story.delete(r.clone());
+            let cut = story.delete_reporting(r.clone());
             story.insert_with(r.start, &NOTE_MARK.to_string(), fmt);
             story.fix_points();
             let k = story.text[..r.start].matches(NOTE_MARK).count();
             let n = story.editorial.get_mut(k).ok_or_else(|| bad(ID, "the story's notes don't match their anchors"))?;
             let n = Arc::make_mut(n);
             (n.text, n.author) = (text, author);
-            n.id
+            (n.id, cut)
         };
-        d.adjust_text_ranges(ts.story, r.clone(), NOTE_MARK.len_utf8());
+        d.cut_text_ranges(ts.story, &cut, NOTE_MARK.len_utf8());
         if let Some(t) = &mut sel.text {
             let c = r.start + NOTE_MARK.len_utf8();
             (t.anchor, t.focus) = (c, c);

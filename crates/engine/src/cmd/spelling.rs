@@ -193,8 +193,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     if expected.as_deref().is_some_and(|word| word != current) {
                         return Err(bad("spelling.change", "the text changed: the word is no longer at that range"));
                     }
-                    st.replace(a..b, &to);
-                    d.adjust_text_ranges(sid, a..b, to.len());
+                    let cut = st.replace_reporting(a..b, &to);
+                    d.cut_text_ranges(sid, &cut, to.len());
                     // The selection follows the text: a selected word stays selected at its new length.
                     let end = a + to.len();
                     let follow = |pos: usize| {

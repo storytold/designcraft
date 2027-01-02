@@ -638,8 +638,7 @@ pub(crate) fn delete(s: &mut Session, a: AnchoredSel) -> Result<Value> {
         st.text.match_indices(OBJECT_MARK).nth(a.index).map(|(i, _)| i).ok_or_else(|| bad("edit.clear", "no such anchored object"))?
     };
     s.edit(|d, sel| {
-        let st = text_scope_mut(d, a.story, a.cell)?;
-        st.delete(pos..pos + OBJECT_MARK.len_utf8());
+        d.delete_text(a.story, a.cell, pos..pos + OBJECT_MARK.len_utf8())?;
         *sel = designcraft_doc::Selection::default();
         Ok(json!({"deleted": 1}))
     })
@@ -710,12 +709,7 @@ fn release(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let id = d.insert_item(spread, it, None)?;
-        let st = text_scope_mut(d, sid, a.cell)?;
-        let len = OBJECT_MARK.len_utf8();
-        st.delete(pos..pos + len);
-        if a.cell.is_none() {
-            d.adjust_text_ranges(sid, pos..pos + len, 0);
-        }
+        d.delete_text(sid, a.cell, pos..pos + OBJECT_MARK.len_utf8())?;
         *sel = designcraft_doc::Selection::items(vec![id]);
         Ok(json!({"id": id.0}))
     })

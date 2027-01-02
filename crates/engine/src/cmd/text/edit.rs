@@ -192,8 +192,8 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             let pos = at + text.len() - trail;
             sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
 
-            for rr in removed {
-                d.adjust_text_ranges(t.story, rr, 0);
+            for cut in removed {
+                d.cut_text_ranges(t.story, &cut, 0);
             }
             d.adjust_text_ranges(t.story, at..at, text.len());
             return Ok(json!({"pos": pos}));
@@ -206,7 +206,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let after_ref = after_ref.filter(|_| !chosen_position);
         // A return at a table caption's outer end types past the caption.
         let caption = if r.is_empty() && text.contains('\n') { st.prepare_caption_typing(r.start) } else { None };
-        st.replace(r.clone(), &text);
+        let cut = st.replace_reporting(r.clone(), &text);
         if let Some(c) = caption {
             st.finish_caption_typing(c, r.start, &text);
         }
@@ -231,7 +231,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some((range, len)) = auto_edit {
                 d.adjust_text_ranges(t.story, range, len);
             }
-            d.adjust_text_ranges(t.story, a..b, text.len());
+            d.cut_text_ranges(t.story, &cut, text.len());
         }
         Ok(json!({"pos": pos}))
     });
@@ -273,47 +273,10 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.deleteSurrounding", "no text insertion point"))?;
-        let (shift, after_removed, before_removed) = {
-            let story = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
-            let after_removed = if !after_range.is_empty() {
-                if tracking {
-                    let (_, removed) = crate::cmd::changes::mark_deleted_reporting(story, after_range.clone());
-                    removed
-                } else {
-                    story.delete(after_range.clone());
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            };
-            let (shift, before_removed) = if !before_range.is_empty() {
-                if tracking {
-                    // Tracked changes keep the text and mark it deleted: the selection does not move.
-                    let (new_end, removed) = crate::cmd::changes::mark_deleted_reporting(story, before_range.clone());
-                    (before_range.end.saturating_sub(new_end), removed)
-                } else {
-                    story.delete(before_range.clone());
-                    (before_range.len(), Vec::new())
-                }
-            } else {
-                (0, Vec::new())
-            };
-            (shift, after_removed, before_removed)
-        };
-        if tracking {
-            for rr in after_removed {
-                d.adjust_text_ranges(t.story, rr, 0);
-            }
-        } else if t.cell.is_none() && !after_range.is_empty() {
-            d.adjust_text_ranges(t.story, after_range.clone(), 0);
-        }
-        if tracking {
-            for rr in before_removed {
-                d.adjust_text_ranges(t.story, rr, 0);
-            }
-        } else if t.cell.is_none() && !before_range.is_empty() {
-            d.adjust_text_ranges(t.story, before_range.clone(), 0);
-        }
+        delete_or_mark(d, t, after_range.clone(), tracking)?;
+        // Tracked changes keep the text and mark it deleted: the selection does not move.
+        let new_end = delete_or_mark(d, t, before_range.clone(), tracking)?;
+        let shift = before_range.end.saturating_sub(new_end);
         sel.text = Some(TextSel { anchor: t.anchor.saturating_sub(shift), focus: t.focus.saturating_sub(shift), ..t });
         Ok(())
     })?;
@@ -427,30 +390,28 @@ fn refuse_graphic_cell(s: &Session, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Deletes `r` of the text `t` is in or, with `tracked`, marks it deleted, and carries the
+/// document's text ranges along. Returns where the text after `r` now starts.
+fn delete_or_mark(d: &mut designcraft_doc::Document, t: TextSel, r: std::ops::Range<usize>, tracked: bool) -> Result<usize> {
+    if !tracked {
+        d.delete_text(t.story, t.cell, r.clone())?;
+        return Ok(r.start);
+    }
+    let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
+    let (end, removed) = crate::cmd::changes::mark_deleted_reporting(st, r);
+    for cut in removed {
+        d.cut_text_ranges(t.story, &cut, 0);
+    }
+    Ok(end)
+}
+
 pub(crate) fn delete_selection(s: &mut Session) -> Result<Value> {
     refuse_graphic_cell(s, "text.delete")?;
     let tracking = s.doc()?.doc.settings.track_changes;
     s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.delete", "no text"))?;
         let r = t.range();
-        let mut removed_ranges = Vec::new();
-        if let Some(st) = d.text_story_mut(t.story, t.cell) {
-            if tracking && t.cell.is_none() {
-                let (_, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
-                removed_ranges = removed;
-            } else {
-                st.delete(r.clone());
-            }
-        }
-        if t.cell.is_none() {
-            if tracking {
-                for rr in removed_ranges {
-                    d.adjust_text_ranges(t.story, rr, 0);
-                }
-            } else {
-                d.adjust_text_ranges(t.story, r.clone(), 0);
-            }
-        }
+        delete_or_mark(d, t, r.clone(), tracking && t.cell.is_none())?;
         sel.text = Some(TextSel { anchor: r.start, focus: r.start, ..t });
         ok()
     })
@@ -497,15 +458,12 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
             let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
             let pos = if forward { at.max(r.end.min(st.len())) } else { r.start.min(at) };
             sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
-            for rr in removed {
-                d.adjust_text_ranges(t.story, rr, 0);
+            for cut in removed {
+                d.cut_text_ranges(t.story, &cut, 0);
             }
             return ok();
         }
-        st.delete(r.clone());
-        if t.cell.is_none() {
-            d.adjust_text_ranges(t.story, r.clone(), 0);
-        }
+        d.delete_text(t.story, t.cell, r.clone())?;
         sel.text = Some(TextSel { anchor: r.start, focus: r.start, ..t });
         ok()
     })
@@ -676,7 +634,7 @@ pub(super) fn change_case(s: &mut Session, p: &Value) -> Result<Value> {
                     let new: String = mapped.get(from..to).unwrap_or_default().iter().map(String::as_str).collect();
                     if new != old {
                         delta += new.len() as isize - old.len() as isize;
-                        st.replace(seg.clone(), &new);
+                        let cut = st.replace_reporting(seg.clone(), &new);
                         // Per-character changes (back to front), so ranges inside the run keep their boundaries.
                         for i in (from..to.min(mapped.len())).rev() {
                             let (b, m) = (&starts[i], &mapped[i]);
@@ -685,6 +643,7 @@ pub(super) fn change_case(s: &mut Session, p: &Value) -> Result<Value> {
                                 changes.push((*b..ce, m.len()));
                             }
                         }
+                        changes.extend(cut.returned(new.len()));
                     }
                 }
                 (delta, r, changes)

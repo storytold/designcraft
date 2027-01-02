@@ -295,13 +295,13 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             share_drawn_height(&mut table, h);
         }
         let r = at.clone();
+        let cut = st.delete_reporting(r.clone());
         let len0 = st.len();
-        st.delete(r.clone());
         st.insert_table(r.start, table);
-        let ins_len = st.len().saturating_sub(len0.saturating_sub(r.len()));
+        let ins_len = st.len().saturating_sub(len0);
         // Text ranges (conditions, hyperlinks, bookmarks) index story text, not cell text.
         if t.cell.is_none() {
-            d.adjust_text_ranges(t.story, r, ins_len);
+            d.cut_text_ranges(t.story, &cut, ins_len);
         }
         *sel = Selection::text(TextSel { story: t.story, anchor: 0, focus: 0, frame: t.frame, cell: Some(CellAddr { table: id, row: 0, col: 0 }) });
         let parent = t.cell.map(|c| json!({"table": c.table, "row": c.row, "col": c.col}));
