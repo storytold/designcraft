@@ -42,8 +42,7 @@ pub(crate) use order::PageOrder;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.printers", "Printers", [], None, "{} → {printers: [names], default}", super::always, |_, _| Ok(printers::printers())),
-        #[cfg(unix)]
-        cmd!(query "file.printerMedia", "Printer Paper Sizes", [], None, "{printer} → {sizes: [{key, label, width, height (pt)}], default}", super::always, printers::printer_media),
+        cmd!(query "file.printerMedia", "Printer Paper Sizes", [], None, "{printer} → {sizes: [{key, label, width, height (pt)}], default} (the papers of a CUPS printer; disabled where printing does not use CUPS, as on Windows)", printers::has_cups, printers::printer_media),
         cmd!(
             query "file.paperSizes",
             "Paper Sizes",

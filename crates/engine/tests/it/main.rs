@@ -20,6 +20,8 @@ mod color_policies;
 mod color_profiles;
 mod combined_close_glyph;
 #[cfg(not(target_arch = "wasm32"))]
+mod command_reference;
+#[cfg(not(target_arch = "wasm32"))]
 mod compose_using;
 #[cfg(not(target_arch = "wasm32"))]
 mod distribute_locks;

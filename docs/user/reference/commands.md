@@ -1470,7 +1470,7 @@ How to read an entry:
 **Printer Paper Sizes**
 
 ```text
-{printer} → {sizes: [{key, label, width, height (pt)}], default}
+{printer} → {sizes: [{key, label, width, height (pt)}], default} (the papers of a CUPS printer; disabled where printing does not use CUPS, as on Windows)
 ```
 
 ### `file.printerOptions`
