@@ -119,7 +119,7 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out
     }
     // As draw_item_inner culls: the stroke and the effects' growth stretch with `xf`.
     let scale = fx::max_scale(xf).unwrap_or(1.0);
-    let stroke = it.stroke.extent() * scale;
+    let stroke = if f.opts.anchored_preview.is_some() { super::types::preview_stroke_extent(f.doc, it) } else { it.stroke.extent() } * scale;
     let vb = xf.transform_rect_bbox(it.inner_bounds()).inflate(stroke + 2.0, stroke + 2.0);
     let fx_outset = if it.any_effects() && f.opts.quality != DisplayQuality::Fast { fx::outset_scaled(it, scale) } else { 0.0 };
     let outset = fx_outset.max(reach);
@@ -148,6 +148,61 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out
 }
 
 impl Renderer {
+    /// Groups have no outline of their own; their shown descendants paint through the accumulated
+    /// transforms. A placed text frame can itself hold objects outside its geometry.
+    fn preview_item_intersects(&mut self, f: &Frame, it: &Item, parent: Affine, visible: designcraft_geom::Rect, depth: usize) -> bool {
+        if depth >= 64 || skipped(f, it) || self.drawing_items.contains(&it.id) {
+            return false;
+        }
+        let xf = parent * it.xf;
+        let outset = fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0));
+        if it.is_group() {
+            // Group shadows and glows reach beyond descendants, including nested groups.
+            let visible = visible.inflate(outset, outset);
+            return it.shown_children().any(|c| self.preview_item_intersects(f, c, xf, visible, depth + 1));
+        }
+        if rect_overlaps(super::types::preview_item_bounds(f.doc, it, parent), visible) {
+            return true;
+        }
+        self.preview_text_intersects(f, it, xf, ShownOn::Own, visible.inflate(2.0 + outset, 2.0 + outset), depth + 1)
+    }
+
+    /// Check composed placements in the same coordinate spaces as text drawing, including cells
+    /// and notes. Their actual clipping is still applied by the renderer.
+    fn placed_objects_intersect(
+        &mut self,
+        f: &Frame,
+        ft: &designcraft_compose::FrameText,
+        xf: Affine,
+        visible: designcraft_geom::Rect,
+        depth: usize,
+    ) -> bool {
+        if depth >= 64 {
+            return false;
+        }
+        ft.objects.iter().any(|o| self.preview_item_intersects(f, &o.object.item, xf * Affine::translate(o.origin.to_vec2()), visible, depth))
+            || ft.notes.iter().any(|n| {
+                n.text
+                    .frames
+                    .first()
+                    .is_some_and(|ft| self.placed_objects_intersect(f, ft, xf * Affine::translate(n.origin.to_vec2()), visible, depth + 1))
+            })
+            || ft.tables.iter().flat_map(|t| &t.cells).any(|c| {
+                c.graphic.is_none()
+                    && c.text.frames.first().is_some_and(|ft| self.placed_objects_intersect(f, ft, xf * c.text_xf(), visible, depth + 1))
+            })
+    }
+
+    fn preview_text_intersects(&mut self, f: &Frame, it: &Item, xf: Affine, page: ShownOn, visible: designcraft_geom::Rect, depth: usize) -> bool {
+        let Content::Text(tf) = &it.content else { return false };
+        if tf.options.path.is_some() || depth >= 64 {
+            return false;
+        }
+        let cs = self.story(f, tf.story, page);
+        let text_xf = xf * f.doc.text_local(it);
+        cs.frame(it.id).is_some_and(|ft| self.placed_objects_intersect(f, ft, text_xf, visible, depth))
+    }
+
     /// Spread `sr`: paper, then layer by layer the parent items its pages show and its own items.
     pub(crate) fn draw_spread(&mut self, ctx: &mut RenderContext, f: &Frame, sr: SpreadRef) {
         let doc = f.doc;
@@ -284,7 +339,7 @@ impl Renderer {
         // The stroke is drawn through `xf`, which stretches it, and the effects' growth is measured
         // with its largest stretch.
         let scale = fx::max_scale(xf).unwrap_or(1.0);
-        let stroke = it.stroke.extent() * scale;
+        let stroke = if f.opts.anchored_preview.is_some() { super::types::preview_stroke_extent(f.doc, it) } else { it.stroke.extent() } * scale;
         let vb = xf.transform_rect_bbox(it.inner_bounds()).inflate(stroke + 2.0, stroke + 2.0);
         // A frame with items pasted into it draws like any other object (draw_body: fill, the items
         // clipped to the frame, stroke), so its effects apply to all of it.
@@ -299,7 +354,8 @@ impl Renderer {
         // The levels' effects reach out too.
         let any_effects = it.any_effects() && f.opts.quality != DisplayQuality::Fast && !self.bare;
         let fx_outset = if any_effects { fx::outset_scaled(it, scale) } else { 0.0 };
-        if !rect_overlaps(vb.inflate(margin + fx_outset, margin + fx_outset), f.visible) {
+        if !rect_overlaps(vb.inflate(margin + fx_outset, margin + fx_outset), f.visible) && !self.preview_host_intersects(f, it, xf, page, fx_outset)
+        {
             return;
         }
         // A group's silhouette passes draw its objects again: they count once.
@@ -323,6 +379,17 @@ impl Renderer {
         if layered {
             ctx.pop_layer();
         }
+    }
+
+    /// A preview replaces an opaque canvas patch. Keep other text hosts whose placed objects
+    /// reach into that patch, even when the host frame itself is outside it.
+    fn preview_host_intersects(&mut self, f: &Frame, it: &Item, xf: Affine, page: ShownOn, fx_outset: f64) -> bool {
+        let Some((host, _)) = &f.opts.anchored_preview else { return false };
+        if *host == it.id {
+            return true;
+        }
+        let visible = f.visible.inflate(2.0 + fx_outset, 2.0 + fx_outset);
+        self.preview_text_intersects(f, it, xf, page, visible, self.drawing_items.len())
     }
 
     /// The composed story for a frame (memoised for the current render: the cache lookup

@@ -12,6 +12,58 @@ pub fn effect_outset_through(it: &Item, xf: Affine) -> f64 {
     fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0))
 }
 
+/// Conservative canvas bounds of an item's geometry, stroke and soft effects.
+pub fn preview_item_bounds(doc: &Document, it: &Item, parent: Affine) -> Rect {
+    let xf = parent * it.xf;
+    let scale = fx::max_scale(xf).unwrap_or(1.0);
+    let extent = preview_stroke_extent(doc, it) * scale + fx::outset_scaled(it, scale);
+    xf.transform_rect_bbox(it.inner_bounds()).inflate(extent, extent)
+}
+
+/// Expand an anchored graphic's old and new visual bounds for effects cast by its text host
+/// and enclosing groups. Each level can extend the silhouette painted by the level inside it.
+pub fn preview_host_bounds(doc: &Document, host: designcraft_doc::ItemId, spread_xf: Affine, bounds: Rect) -> Rect {
+    let Some(mut loc) = doc.find(host) else { return bounds };
+    let mut outset = 0.0;
+    while let Some(it) = doc.item_at(&loc) {
+        outset += effect_outset_through(it, spread_xf * doc.parent_xf(&loc) * it.xf);
+        loc.path.pop();
+    }
+    bounds.inflate(outset, outset)
+}
+
+/// Conservative radial reach of a preview stroke, including acute miter joins and arrowheads.
+pub(crate) fn preview_stroke_extent(doc: &Document, it: &Item) -> f64 {
+    use designcraft_doc::{Join, StrokeAlign};
+    let st = &it.stroke;
+    let mut extent = st.extent();
+    if st.is_none() {
+        return extent;
+    }
+    // Stripe bands use their own miter join, independent of the selected stroke join.
+    // The limit is a multiple of the band's half-width. Add its centre-line offset and
+    // the offset approximation tolerance; imported bands need not stay within the stroke.
+    if let Some(bands) = doc.stroke_kind(&st.kind).bands() {
+        let limit = designcraft_geom::kurbo::Stroke::default().miter_limit;
+        for (start, width) in bands.into_iter().take(designcraft_geom::stroke_style::MAX_STRIPE_BANDS) {
+            if width > 0.0 && start.is_finite() && width.is_finite() {
+                let centre = (0.5 - start - width / 2.0) * st.weight;
+                let half_width = width * st.weight / 2.0;
+                extent = extent.max(centre.abs() + half_width * limit + 0.05);
+            }
+        }
+    }
+    if st.join != Join::Miter {
+        return extent;
+    }
+    let half_width = match (st.align, it.path.is_closed()) {
+        (StrokeAlign::Inside, true) => 0.0,
+        (StrokeAlign::Outside, true) => st.weight,
+        _ => st.weight / 2.0,
+    };
+    extent.max(half_width * st.miter_limit.max(1.0))
+}
+
 /// Largest side of a raster the renderer draws. vello_cpu keeps sizes in `u16` and rounds them
 /// up to its tiles (4 px) and depth buckets (128 px), so a side near `u16::MAX` overflows inside
 /// it: stay a few buckets below.
@@ -39,6 +91,9 @@ pub struct RenderOptions {
     pub printing_only: bool,
     /// Items not to draw (live drag previews).
     pub hidden: Vec<designcraft_doc::ItemId>,
+    /// The containing text frame ID and a temporary replacement item (identified by its own ID),
+    /// drawn in the anchored item’s existing placement.
+    pub anchored_preview: Option<(designcraft_doc::ItemId, std::sync::Arc<Item>)>,
     /// Draw text smaller than this many pixels as grey bars ("greeking"); 0 = never.
     pub greek_below_px: f64,
     /// Drop shadow on pages (screen view).

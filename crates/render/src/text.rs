@@ -456,7 +456,18 @@ impl Renderer {
         // Anchored objects ride on their lines, under the frame's text (as InDesign draws them):
         // a picture whose frame reaches into the next line doesn't hide that line.
         for o in &ft.objects {
-            self.draw_item(ctx, f, &o.object.item, xf * Affine::translate(o.origin.to_vec2()), ShownOn::Own);
+            let item = &o.object.item;
+            // The drawing stack retains the outer text host while rendering table cells and notes.
+            // A repeated header can contain the same item ID in another frame.
+            let item = f
+                .opts
+                .anchored_preview
+                .as_ref()
+                .filter(|(host, preview)| {
+                    self.drawing_items.last() == Some(host) && preview.id == item.id && !item.hidden && !(f.opts.printing_only && item.nonprinting)
+                })
+                .map_or(item, |(_, preview)| preview.as_ref());
+            self.draw_item(ctx, f, item, xf * Affine::translate(o.origin.to_vec2()), ShownOn::Own);
         }
         draw_text_indicators(ctx, f, cs, ft, m);
         let scale = m.determinant().abs().sqrt();

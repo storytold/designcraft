@@ -62,6 +62,7 @@ pub use pdf_raster::{
 pub(crate) use types::Frame;
 pub use types::{
     DisplayQuality, FrameStats, MAX_PAGE_PIXELS, MAX_SIDE, Placed, RenderOptions, Rendered, default_threads, effect_outset, effect_outset_through,
+    preview_host_bounds, preview_item_bounds,
 };
 pub mod images;
 mod text;
@@ -156,6 +157,7 @@ impl Default for RenderOptions {
             paper: true,
             printing_only: false,
             hidden: vec![],
+            anchored_preview: None,
             greek_below_px: 0.0,
             page_shadow: false,
             highlight_missing_fonts: false,

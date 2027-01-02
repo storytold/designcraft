@@ -1484,3 +1484,355 @@ fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
     let plain = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
     assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }
+
+#[test]
+fn anchored_preview_draws_when_its_host_is_outside_the_crop() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, anchored::AnchorRelative};
+
+    let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let layer = doc.default_layer();
+    let spread = SpreadRef::Doc(0);
+    let (host, story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
+    let id = ItemId(doc.alloc());
+    let mut item = Item::new(id, layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+    item.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    let position = AnchorPosition::Custom {
+        x_relative: AnchorRelative::TextFrame,
+        y_relative: AnchorRelative::TextFrame,
+        x_offset: 300.0,
+        y_offset: 0.0,
+        object_point: 0,
+        ref_point: 0,
+        keep_within_column: false,
+        spine_relative: false,
+    };
+    doc.story_mut(story).unwrap().insert_object(0, AnchoredObject::new(item.clone(), position));
+    let cache = Cache::new();
+    let composed = cache.get(&doc, story, None);
+    let origin = doc.text_xf(doc.item(host).unwrap()) * composed.frame(host).unwrap().objects[0].origin;
+    let view = Affine::translate((-origin.x, -origin.y));
+    let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+    let mut renderer = Renderer::new();
+    let without = renderer.render(&doc, &cache, &spreads, (40, 40), view, &RenderOptions::default());
+    item.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 40.0));
+    let opts = RenderOptions { anchored_preview: Some((host, std::sync::Arc::new(item))), ..Default::default() };
+    let preview = renderer.render(&doc, &cache, &spreads, (40, 40), view, &opts);
+    assert_ne!(preview.pixel(10, 10), without.pixel(10, 10));
+    assert_eq!(preview.pixel(30, 10), without.pixel(30, 10));
+}
+
+#[test]
+fn anchored_preview_preserves_overlapping_graphics_from_other_hosts() {
+    overlapping_anchored_preview(false, false);
+}
+
+#[test]
+fn anchored_preview_preserves_overlapping_group_descendants_from_other_hosts() {
+    overlapping_anchored_preview(true, false);
+}
+
+#[test]
+fn anchored_preview_preserves_overlapping_group_shadow_from_other_host() {
+    overlapping_anchored_preview(true, true);
+}
+
+fn overlapping_anchored_preview(grouped: bool, shadow: bool) {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, anchored::AnchorRelative};
+
+    let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let layer = doc.default_layer();
+    let spread = SpreadRef::Doc(0);
+    // Both frames are well outside the patch; their custom-positioned graphics overlap.
+    let mut add = |color: &str, grouped: bool| {
+        let (host, story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
+        let mut item = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+        item.fill = Fill::swatch(color);
+        item.stroke = designcraft_doc::Stroke::none();
+        if grouped {
+            // Pathless groups with nested transforms: only the leaf or group shadow paints into the crop.
+            if shadow {
+                item.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 12.0, 40.0));
+            }
+            item.xf = Affine::translate((-12.0, 0.0));
+            let mut inner = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+            inner.xf = Affine::translate((12.0, 0.0));
+            inner.content = Content::Group { items: vec![Arc::new(item)] };
+            item = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+            item.content = Content::Group { items: vec![Arc::new(inner)] };
+            if shadow {
+                item.effects.drop_shadow.on = true;
+                item.effects.drop_shadow.angle = 180.0;
+                item.effects.drop_shadow.distance = 26.0;
+                item.effects.drop_shadow.size = 1.0;
+            }
+        }
+        let position = AnchorPosition::Custom {
+            x_relative: AnchorRelative::TextFrame,
+            y_relative: AnchorRelative::TextFrame,
+            x_offset: 300.0,
+            y_offset: 0.0,
+            object_point: 0,
+            ref_point: 0,
+            keep_within_column: false,
+            spine_relative: false,
+        };
+        doc.story_mut(story).unwrap().insert_object(0, AnchoredObject::new(item.clone(), position));
+        (host, story, item)
+    };
+    add(designcraft_color::swatch::BLACK, grouped);
+    let (host, story, mut item) = add(designcraft_color::swatch::PAPER, false);
+    let cache = Cache::new();
+    let composed = cache.get(&doc, story, None);
+    let origin = doc.text_xf(doc.item(host).unwrap()) * composed.frame(host).unwrap().objects[0].origin;
+    let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+    let mut renderer = Renderer::new();
+    item.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 40.0));
+    let opts = RenderOptions { anchored_preview: Some((host, Arc::new(item))), ..Default::default() };
+    let full = renderer.render(&doc, &cache, &spreads, (500, 200), Affine::IDENTITY, &opts);
+    // The crop excludes the group's empty path at the placement origin.
+    let preview = renderer.render(&doc, &cache, &spreads, (16, 40), Affine::translate((-origin.x - 24.0, -origin.y)), &opts);
+    let revealed = full.pixel((origin.x + 30.0) as u32, (origin.y + 10.0) as u32);
+    assert_ne!(revealed, full.pixel((origin.x + 10.0) as u32, (origin.y + 10.0) as u32), "the shrink reveals the rear graphic");
+    assert_eq!(preview.pixel(6, 10), revealed, "the preview must preserve the graphic from the other host");
+}
+
+#[test]
+fn anchored_preview_bounds_cover_acute_miter_tips_with_stroke_alignment_and_transform() {
+    use designcraft_doc::{ItemId, Shape, StrokeAlign};
+    use designcraft_geom::{PathData, Point, Shape as _, SubPath};
+    let doc = Document::new(&NewDocument::default());
+    // An acute apex (about 32 degrees) remains within the default miter limit.
+    let path = PathData::single(SubPath::polyline(&[Point::new(0.0, 35.0), Point::new(10.0, 0.0), Point::new(20.0, 35.0)], true));
+    let mut item = Item::new(ItemId(100), doc.default_layer(), Shape::Rectangle, path);
+    item.stroke = designcraft_doc::Stroke { weight: 3.0, ..Default::default() };
+    let parent = Affine::translate((80.0, 80.0)) * Affine::scale_non_uniform(1.5, 2.0);
+    for align in [StrokeAlign::Center, StrokeAlign::Outside] {
+        item.stroke.align = align;
+        let bounds = preview_item_bounds(&doc, &item, parent);
+        let bands = stroke_bands(&doc, &item);
+        assert!(!bands.is_empty());
+        for band in bands {
+            let painted = parent.transform_rect_bbox(band.region.bounding_box());
+            assert!(
+                bounds.y0 <= painted.y0 && bounds.y1 >= painted.y1 && bounds.x0 <= painted.x0 && bounds.x1 >= painted.x1,
+                "{align:?}: preview {bounds:?} must contain painted stroke {painted:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn anchored_preview_bounds_cover_stripe_tips_with_non_miter_joins() {
+    use designcraft_doc::{ItemId, Join, Shape, StrokeType};
+    use designcraft_geom::{PathData, Point, Shape as _, SubPath};
+    let doc = Document::new(&NewDocument::default());
+    let path = PathData::single(SubPath::polyline(&[Point::new(0.0, 35.0), Point::new(10.0, 0.0), Point::new(20.0, 35.0)], true));
+    let mut item = Item::new(ItemId(100), doc.default_layer(), Shape::Rectangle, path);
+    item.stroke = designcraft_doc::Stroke { weight: 3.0, kind: StrokeType::Stripes { bands: vec![(0.0, 1.0)] }, ..Default::default() };
+    let parent = Affine::translate((80.0, 80.0)) * Affine::scale_non_uniform(1.5, 2.0);
+    for join in [Join::Round, Join::Bevel] {
+        item.stroke.join = join;
+        let bounds = preview_item_bounds(&doc, &item, parent);
+        let bands = stroke_bands(&doc, &item);
+        assert!(!bands.is_empty());
+        for band in bands {
+            let painted = parent.transform_rect_bbox(band.region.bounding_box());
+            assert!(
+                bounds.y0 <= painted.y0 && bounds.y1 >= painted.y1 && bounds.x0 <= painted.x0 && bounds.x1 >= painted.x1,
+                "{join:?}: preview {bounds:?} must contain painted stripes {painted:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn anchored_preview_bounds_cover_out_of_range_stripe_bands_and_named_styles() {
+    use designcraft_doc::{ItemId, Join, Shape, StrokeStyleDef, StrokeType};
+    use designcraft_geom::Shape as _;
+    let mut doc = Document::new(&NewDocument::default());
+    let mut item =
+        Item::new(ItemId(100), doc.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+    let stripes = StrokeType::Stripes { bands: vec![(-4.0, 0.5), (2.0, 3.0)] };
+    doc.stroke_styles.push(StrokeStyleDef { name: "imported".into(), kind: stripes.clone() });
+    let parent = Affine::translate((80.0, 80.0)) * Affine::scale_non_uniform(1.5, 2.0);
+    for kind in [stripes, StrokeType::Style { name: "imported".into() }] {
+        item.stroke = designcraft_doc::Stroke { weight: 3.0, join: Join::Round, kind, ..Default::default() };
+        let bounds = preview_item_bounds(&doc, &item, parent);
+        let bands = stroke_bands(&doc, &item);
+        assert!(!bands.is_empty());
+        for band in bands {
+            let painted = parent.transform_rect_bbox(band.region.bounding_box());
+            assert!(
+                bounds.x0 <= painted.x0 && bounds.y0 <= painted.y0 && bounds.x1 >= painted.x1 && bounds.y1 >= painted.y1,
+                "preview {bounds:?} must contain imported bands {painted:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn anchored_preview_only_replaces_the_selected_host_not_repeated_headers() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape};
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let spread = SpreadRef::Doc(0);
+    let (a, story) = doc.add_text_frame(spread, Rect::new(0.0, 0.0, 300.0, 150.0), layer, "", ParaFormat::default()).unwrap();
+    let (b, _) = doc.add_text_frame(spread, Rect::new(0.0, 200.0, 300.0, 350.0), layer, "", ParaFormat::default()).unwrap();
+    doc.thread(a, b).unwrap();
+    let mut table = designcraft_doc::Table::new(77, 9, 2, 1, 0, 300.0);
+    for row in 0..table.nrows() {
+        for col in 0..table.ncols() {
+            if row != 0 || col != 0 {
+                table.cell_mut(row, col).unwrap().text.insert(0, "Text");
+            }
+        }
+    }
+    let mut item = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 16.0)));
+    item.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    item.stroke = designcraft_doc::Stroke::none();
+    table.cell_mut(0, 0).unwrap().text.insert_object(0, AnchoredObject::new(item.clone(), AnchorPosition::Inline { y_offset: 0.0 }));
+    doc.story_mut(story).unwrap().insert_table(0, table);
+    let cache = Cache::new();
+    let cs = cache.get(&doc, story, None);
+    let sample = |host, repeated| {
+        let cell = cs.frame(host).unwrap().tables[0].cell(0, 0).unwrap();
+        assert_eq!(cell.repeated, repeated);
+        let object = &cell.text.frames[0].objects[0];
+        let p = doc.text_xf(doc.item(host).unwrap()) * cell.text_xf() * (object.origin + Vec2::new(15.0, 8.0));
+        (p.x as u32, p.y as u32)
+    };
+    let (ax, ay) = sample(a, false);
+    let (bx, by) = sample(b, true);
+    let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+    let mut renderer = Renderer::new();
+    let original = renderer.render(&doc, &cache, &spreads, (400, 400), Affine::IDENTITY, &RenderOptions::default());
+    assert!(original.pixel(ax, ay)[0] < 100 && original.pixel(bx, by)[0] < 100);
+    item.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 8.0, 16.0));
+    let opts = RenderOptions { anchored_preview: Some((a, Arc::new(item))), ..Default::default() };
+    let preview = renderer.render(&doc, &cache, &spreads, (400, 400), Affine::IDENTITY, &opts);
+    assert_ne!(preview.pixel(ax, ay), original.pixel(ax, ay), "editable placement changes");
+    assert_eq!(preview.pixel(bx, by), original.pixel(bx, by), "repeated placement remains committed");
+}
+
+#[test]
+fn anchored_preview_preserves_graphic_in_nested_anchored_text_frame() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, Story, TextFrame, anchored::AnchorRelative};
+    let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let layer = doc.default_layer();
+    let spread = SpreadRef::Doc(0);
+    let (rear, rear_story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
+    let position = |x_offset| AnchorPosition::Custom {
+        x_relative: AnchorRelative::TextFrame,
+        y_relative: AnchorRelative::TextFrame,
+        x_offset,
+        y_offset: 0.0,
+        object_point: 0,
+        ref_point: 0,
+        keep_within_column: false,
+        spine_relative: false,
+    };
+    let (nested_id, nested_story) = (ItemId(doc.alloc()), StoryId(doc.alloc()));
+    let mut story = Story::with_text(nested_story, "", ParaFormat::default());
+    story.frames.push(nested_id);
+    let mut graphic = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+    graphic.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    graphic.stroke = designcraft_doc::Stroke::none();
+    story.insert_object(0, AnchoredObject::new(graphic, position(200.0)));
+    doc.stories.insert(nested_story, Arc::new(story));
+    let mut nested = Item::new(nested_id, layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 50.0, 80.0)));
+    nested.content = Content::Text(TextFrame { story: nested_story, options: Default::default() });
+    let mut group = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+    group.content = Content::Group { items: vec![Arc::new(nested)] };
+    doc.story_mut(rear_story).unwrap().insert_object(0, AnchoredObject::new(group, position(100.0)));
+    let (front, front_story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 130.0, 120.0), layer, "", ParaFormat::default()).unwrap();
+    let mut dragged = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+    dragged.fill = Fill::swatch(designcraft_color::swatch::PAPER);
+    dragged.stroke = designcraft_doc::Stroke::none();
+    doc.story_mut(front_story).unwrap().insert_object(0, AnchoredObject::new(dragged.clone(), position(300.0)));
+    let cache = Cache::new();
+    let root = cache.get(&doc, rear_story, None);
+    let outer = &root.frame(rear).unwrap().objects[0];
+    let inside = cache.get(&doc, nested_story, None);
+    let inner = &inside.frame(nested_id).unwrap().objects[0];
+    let origin = doc.text_xf(doc.item(rear).unwrap())
+        * Affine::translate(outer.origin.to_vec2())
+        * outer.object.item.xf
+        * doc.text_xf(doc.anchored_item(nested_id).unwrap())
+        * inner.origin;
+    dragged.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 40.0));
+    let opts = RenderOptions { anchored_preview: Some((front, Arc::new(dragged))), ..Default::default() };
+    let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+    let mut renderer = Renderer::new();
+    let full = renderer.render(&doc, &cache, &spreads, (500, 200), Affine::IDENTITY, &opts);
+    let x = origin.x.round() + 30.0;
+    let y = origin.y.round() + 10.0;
+    let expected = full.pixel(x as u32, y as u32);
+    assert!(expected[0] < 100, "full render shows the rear graphic");
+    let patch = renderer.render(&doc, &cache, &spreads, (16, 16), Affine::translate((6.0 - x, 6.0 - y)), &opts);
+    assert_eq!(patch.pixel(6, 6), expected, "the cropped preview must preserve the nested graphic");
+}
+
+#[test]
+fn anchored_preview_patch_covers_host_and_ancestor_shadows() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, anchored::AnchorRelative};
+    for grouped in [false, true] {
+        let mut doc = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let layer = doc.default_layer();
+        let spread = SpreadRef::Doc(0);
+        let (host, story) = doc.add_text_frame(spread, Rect::new(40.0, 40.0, 200.0, 180.0), layer, "", ParaFormat::default()).unwrap();
+        let mut original =
+            Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+        original.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+        original.stroke = designcraft_doc::Stroke::none();
+        let position = AnchorPosition::Custom {
+            x_relative: AnchorRelative::TextFrame,
+            y_relative: AnchorRelative::TextFrame,
+            x_offset: 20.0,
+            y_offset: 20.0,
+            object_point: 0,
+            ref_point: 0,
+            keep_within_column: false,
+            spine_relative: false,
+        };
+        doc.story_mut(story).unwrap().insert_object(0, AnchoredObject::new(original.clone(), position));
+        let shadow = |it: &mut Item| {
+            it.effects.drop_shadow.on = true;
+            it.effects.drop_shadow.angle = 180.0;
+            it.effects.drop_shadow.distance = 50.0;
+            it.effects.drop_shadow.size = 2.0;
+        };
+        if grouped {
+            let child = doc.take_item(host).unwrap();
+            let mut group = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+            group.content = Content::Group { items: vec![child] };
+            shadow(&mut group);
+            doc.insert_item(spread, group, None).unwrap();
+        } else {
+            shadow(doc.item_mut(host).unwrap());
+        }
+        let cache = Cache::new();
+        let composed = cache.get(&doc, story, None);
+        let origin = composed.frame(host).unwrap().objects[0].origin;
+        let parent = doc.parent_xf(&doc.find(host).unwrap()) * doc.text_xf(doc.item(host).unwrap()) * Affine::translate(origin.to_vec2());
+        let mut shrunk = original.clone();
+        shrunk.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 12.0, 40.0));
+        let item_bounds = preview_item_bounds(&doc, &original, parent).union(preview_item_bounds(&doc, &shrunk, parent));
+        let patch = preview_host_bounds(&doc, host, Affine::IDENTITY, item_bounds).inflate(2.0, 2.0);
+        let opts = RenderOptions { anchored_preview: Some((host, Arc::new(shrunk))), ..Default::default() };
+        let spreads = [Placed { spread, xf: Affine::IDENTITY }];
+        let mut renderer = Renderer::new();
+        let before = renderer.render(&doc, &cache, &spreads, (300, 240), Affine::IDENTITY, &RenderOptions::default());
+        let after = renderer.render(&doc, &cache, &spreads, (300, 240), Affine::IDENTITY, &opts);
+        let mut changed_shadow = false;
+        for y in 0..before.height {
+            for x in 0..before.width {
+                let p = designcraft_geom::Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                if before.pixel(x, y)[0].abs_diff(after.pixel(x, y)[0]) > 5 {
+                    changed_shadow |= !item_bounds.inflate(2.0, 2.0).contains(p);
+                    assert!(patch.contains(p), "grouped={grouped}: changed pixel {p:?} lies outside the patch {patch:?}");
+                }
+            }
+        }
+        assert!(changed_shadow, "the fixture must affect the shadow outside the graphic's own bounds");
+    }
+}
