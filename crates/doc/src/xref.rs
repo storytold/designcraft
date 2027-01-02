@@ -8,6 +8,7 @@
 //!
 //! Anchor ids are document-unique: `story id << 24 | n` when created, kept when text moves.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -252,21 +253,37 @@ impl Document {
     /// Forget saved cross-reference text that is exactly what its format generates for its
     /// destination, so it is generated again (and follows edits to the destination). Any other
     /// saved text was typed over the generated text, or its destination is gone: it is kept as
-    /// shown.
+    /// shown. Table cells at any depth and footnotes are read too; endnotes are not, since IDML
+    /// import, which this is for, makes none.
     pub fn drop_generated_xref_text(&mut self) {
-        let generated: Vec<(StoryId, usize)> = self
-            .stories
-            .iter()
-            .flat_map(|(sid, st)| st.xrefs.iter().enumerate().map(move |(k, x)| (*sid, k, x)))
-            .filter(|(_, _, x)| x.text.as_ref().is_some_and(|t| self.generated_xref_text(x.target, &x.format).as_ref() == Some(t)))
-            .map(|(sid, k, _)| (sid, k))
-            .collect();
-        for (sid, k) in generated {
-            if let Some(x) = self.story_mut(sid).and_then(|st| st.xrefs.get_mut(k)) {
-                let x = Arc::make_mut(x);
-                x.text = None;
-                x.page = None;
+        // What a reference generates depends on its destination and format, not on the text it is in.
+        let mut generated: HashMap<(u64, String), Option<String>> = HashMap::new();
+        let mut changed: Vec<StoryId> = Vec::new();
+        for (sid, story) in &self.stories {
+            let mut any = false;
+            story.for_each_text(&mut |st| {
+                for x in &st.xrefs {
+                    if x.text.is_some() {
+                        let text = generated.entry((x.target, x.format.clone())).or_insert_with(|| self.generated_xref_text(x.target, &x.format));
+                        any |= *text == x.text;
+                    }
+                }
+            });
+            if any {
+                changed.push(*sid);
             }
+        }
+        for sid in changed {
+            let Some(story) = self.story_mut(sid) else { continue };
+            story.for_each_text_mut(&mut |st| {
+                for x in &mut st.xrefs {
+                    if x.text.is_some() && generated.get(&(x.target, x.format.clone())).is_some_and(|text| *text == x.text) {
+                        let x = Arc::make_mut(x);
+                        x.text = None;
+                        x.page = None;
+                    }
+                }
+            });
         }
     }
 
@@ -329,6 +346,8 @@ pub fn clean(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build::NewDocument;
+    use crate::table::Table;
 
     #[test]
     fn gt_inside_quoted_attribute_does_not_end_tag() {
@@ -386,5 +405,96 @@ mod tests {
         s.delete(0..8);
         s.check().unwrap();
         assert!(s.anchors.is_empty());
+    }
+
+    /// A document whose second story holds `xref` in its own text, in a table cell, in a cell of a
+    /// table nested in that cell, in a footnote and in a cell of a table in that footnote. `xref`
+    /// is given the destination: the one paragraph of the first story.
+    fn doc_with_xref_everywhere(xref: impl Fn(u64) -> CrossRef) -> (Document, StoryId, StoryId) {
+        let mut d = Document::new(&NewDocument::default());
+        let (dest, sid) = (StoryId(701), StoryId(702));
+        d.stories.insert(dest, Arc::new(Story::with_text(dest, "Results", Default::default())));
+        let target = d.paragraph_anchor(dest, 0).unwrap();
+        let with_xref = |text: &str| {
+            let mut st = Story::with_text(StoryId(0), text, Default::default());
+            st.insert_xref(st.len(), xref(target));
+            st
+        };
+        let table = |id: u64, text: Story| {
+            let mut t = Table::new(id, 1, 1, 0, 0, 100.0);
+            t.cells[0].text = text;
+            t
+        };
+        let mut cell = with_xref("Cell ");
+        cell.insert_table(cell.len(), table(901, with_xref("Nested ")));
+        let mut story = Story { id: sid, ..with_xref("Story ") };
+        let st = &mut story;
+        let note = st.insert_note(st.len(), "", Default::default()).unwrap();
+        let mut note_text = with_xref("Note ");
+        note_text.insert_table(note_text.len(), table(902, with_xref("Note cell ")));
+        st.note_mut(note).unwrap().text = note_text;
+        st.insert_table(st.len(), table(900, cell));
+        st.check().unwrap();
+        d.stories.insert(sid, Arc::new(story));
+        (d, dest, sid)
+    }
+
+    /// Every cross-reference in story `sid`, in the texts inside it too.
+    fn all_xrefs(d: &Document, sid: StoryId) -> Vec<CrossRef> {
+        let mut out = Vec::new();
+        d.story(sid).unwrap().for_each_text(&mut |st| out.extend(st.xrefs.iter().map(|x| CrossRef::clone(x))));
+        out
+    }
+
+    #[test]
+    fn saved_text_the_format_generates_is_dropped_in_cells_and_footnotes_too() {
+        let format = "Paragraph Text & Page Number";
+        let (mut d, dest, sid) = doc_with_xref_everywhere(|target| CrossRef {
+            target,
+            format: format.into(),
+            text: Some("\u{201C}Results\u{201D} on page <pageNum />".into()),
+            page: Some("1".into()),
+        });
+        assert_eq!(all_xrefs(&d, sid).len(), 5);
+        d.drop_generated_xref_text();
+        for x in all_xrefs(&d, sid) {
+            assert_eq!((&x.text, &x.page), (&None, &None));
+        }
+        // So each of them follows its destination.
+        let end = d.story(dest).unwrap().len();
+        d.story_mut(dest).unwrap().insert(end, " again");
+        let starts = d.number_starts();
+        let targets = crate::generated::XrefTargets::new(&d);
+        for x in all_xrefs(&d, sid) {
+            let shown = targets.shown(&x, Some("1"), &|| &starts, usize::MAX).unwrap();
+            assert!(shown.contains("Results again"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn saved_text_typed_over_or_without_its_destination_is_kept_in_every_text() {
+        let typed = |target| CrossRef { target, format: "Paragraph Text".into(), text: Some("see the results".into()), page: Some("1".into()) };
+        // What the format would generate, but for a destination that isn't there.
+        let gone = |_| CrossRef { text: Some("\u{201C}Results\u{201D}".into()), ..typed(0) };
+        for (mut d, _, sid) in [doc_with_xref_everywhere(typed), doc_with_xref_everywhere(gone)] {
+            let before = all_xrefs(&d, sid);
+            d.drop_generated_xref_text();
+            assert_eq!(all_xrefs(&d, sid), before);
+        }
+    }
+
+    /// One text may hold both kinds: each reference is judged by its own saved text.
+    #[test]
+    fn only_the_generated_text_is_dropped_within_one_cell() {
+        let generated = "\u{201C}Results\u{201D}";
+        let (mut d, _, sid) =
+            doc_with_xref_everywhere(|target| CrossRef { target, format: "Paragraph Text".into(), text: Some(generated.into()), page: None });
+        let cell = crate::CellAddr { table: 900, row: 0, col: 0 };
+        let st = d.text_story_mut(sid, Some(cell)).unwrap();
+        let typed = CrossRef { text: Some("see the results".into()), ..CrossRef::clone(&st.xrefs[0]) };
+        st.insert_xref(0, typed);
+        d.drop_generated_xref_text();
+        let texts: Vec<_> = d.text_story(sid, Some(cell)).unwrap().xrefs.iter().map(|x| x.text.as_deref()).collect();
+        assert_eq!(texts, [Some("see the results"), None]);
     }
 }
