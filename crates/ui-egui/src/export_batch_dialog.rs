@@ -525,9 +525,9 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     controls.check(ui, &tr("Compress Images"), &mut v.compress_images);
                     controls.check(ui, &tr("Spreads"), &mut v.spreads);
                     let standards = ["none", "x4", "a2b"];
-                    let names: Vec<String> = ["No standard", "PDF/X-4", "PDF/A-2b"].into_iter().map(str::to_string).collect();
+                    let names: Vec<String> = ["No standard", "PDF/X-4", "PDF/A-2b"].into_iter().map(tr).collect();
                     let current = standards.iter().position(|s| *s == v.standard).unwrap_or(usize::MAX);
-                    if let Some(at) = controls.choice(ui, &tr("PDF standard"), current, &names, "No standard") {
+                    if let Some(at) = controls.choice(ui, &tr("PDF standard"), current, &names, &tr("No standard")) {
                         v.standard = standards[at].into();
                     }
                 });
