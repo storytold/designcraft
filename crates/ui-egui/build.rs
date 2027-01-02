@@ -94,7 +94,7 @@ fn craft_i18n() -> String {
 type LocaleEntry = (String, Option<std::path::PathBuf>, Option<std::path::PathBuf>);
 
 /// Reads `locales/` under a `craft-i18n` checkout for locales that have `designcraft.tsv` (and
-/// `sv` if `common.tsv` is present before `designcraft.tsv` lands).
+/// `hu` or `sv` if only `common.tsv` is present).
 fn locales(dir: &std::path::Path) -> Result<Vec<LocaleEntry>, String> {
     if !dir.is_absolute() {
         return Err(format!("{} is not an absolute path", dir.display()));
@@ -113,7 +113,7 @@ fn locales(dir: &std::path::Path) -> Result<Vec<LocaleEntry>, String> {
         let app = path.join(APP_CATALOG);
         let shared = shared.is_file().then_some(shared);
         let app = app.is_file().then_some(app);
-        if app.is_none() && !(code == "sv" && shared.is_some()) {
+        if app.is_none() && !(matches!(code.as_str(), "hu" | "sv") && shared.is_some()) {
             continue;
         }
         if let Some(p) = &shared {
@@ -125,7 +125,7 @@ fn locales(dir: &std::path::Path) -> Result<Vec<LocaleEntry>, String> {
         out.push((code, shared, app));
     }
     if out.is_empty() {
-        return Err(format!("{} has no locale with a {APP_CATALOG} or sv/common.tsv", dir.display()));
+        return Err(format!("{} has no locale with a {APP_CATALOG} or a Hungarian/Swedish common.tsv", dir.display()));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
