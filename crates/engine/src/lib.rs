@@ -1948,7 +1948,7 @@ impl Session {
                     break;
                 }
             }
-            // No page could go: no new revision for it.
+            // No page could go: no new revision or undo step for it.
             if d.page_count() == st.doc.page_count() {
                 return;
             }
