@@ -8,7 +8,7 @@ use craft_wordmodel::numbering::LevelSuffix;
 use craft_wordmodel::para::{InlineObject, NoteKind, Paragraph};
 use craft_wordmodel::props::{Align as WordAlign, CharProps as WordCharProps, NumRef, ParaProps as WordParaProps, Underline, VMerge, VertAlign};
 use craft_wordmodel::section::NumFormat;
-use craft_wordmodel::styles::{StyleKind, StyleSheet};
+use craft_wordmodel::styles::{PartSet, StyleKind, StyleSheet};
 use designcraft_doc::story::{BASIC_PARAGRAPH, CharRun, NO_CHAR_STYLE};
 use designcraft_doc::table::{MAX_TABLE_COLS, clamped_size};
 use designcraft_doc::{CharAttrs, CharFormat, ListCounter, ListType, NumberStyle, ParaAttrs, ParaFormat, ParaProps, Story, StoryId, Table};
@@ -305,13 +305,60 @@ fn para_attrs(p: &WordParaProps) -> ParaAttrs {
     }
 }
 
+/// Turn `a`, with its sides as Word gives them, to the page's sides. Word measures alignment and
+/// indents from the side lines start at: in a right-to-left paragraph its left is our right.
+/// `base` is what the paragraph or style is based on, resolved. Where its direction is the other
+/// one, the sides `a` takes from it change too, so they are written out.
+fn turn_sides(a: &mut ParaAttrs, rtl: bool, base: &WordParaProps) {
+    use designcraft_doc::{Align, TextDirection};
+    if rtl != (base.bidi == Some(true)) {
+        a.direction = Some(if rtl { TextDirection::RightToLeft } else { TextDirection::LeftToRight });
+        let base = para_attrs(base);
+        a.align = a.align.or(base.align).or(Some(Align::Left));
+        a.left_indent = a.left_indent.or(base.left_indent).or(base.right_indent.map(|_| 0.0));
+        a.right_indent = a.right_indent.or(base.right_indent).or(base.left_indent.map(|_| 0.0));
+    }
+    if rtl {
+        std::mem::swap(&mut a.left_indent, &mut a.right_indent);
+        a.align = a.align.map(|align| match align {
+            Align::Left => Align::Right,
+            Align::Right => Align::Left,
+            Align::LeftJustified => Align::RightJustified,
+            align => align,
+        });
+    }
+}
+
 fn char_format(p: &WordCharProps, names: &HashMap<String, String>) -> CharFormat {
     let style = p.style.as_ref().and_then(|id| names.get(id)).cloned().unwrap_or_else(|| NO_CHAR_STYLE.into());
     CharFormat { style, over: char_attrs(p) }
 }
 
-fn style_records(styles: &StyleSheet) -> (Vec<ImportedStyle>, Vec<ImportedStyle>, HashMap<String, String>) {
+/// Each style's direction, alignment and side indents, its own or those it is based on, by style id.
+type ResolvedStyles = HashMap<String, WordParaProps>;
+
+/// [`StyleSheet::para_style_props`] searches the whole sheet for each style of a chain; a file can
+/// hold thousands of styles, so they are looked up by id here.
+fn resolved_styles(styles: &StyleSheet) -> ResolvedStyles {
+    let by_id: HashMap<&str, &craft_wordmodel::styles::Style> = styles.styles.iter().map(|s| (s.id.as_str(), s)).collect();
+    let resolve = |style| {
+        let chain = std::iter::successors(Some(style), |s: &&craft_wordmodel::styles::Style| by_id.get(s.based_on.as_deref()?).copied());
+        let mut all = WordParaProps::default();
+        for p in chain.take(32).map(|s| &s.para).chain([&styles.default_para]) {
+            all.bidi = all.bidi.or(p.bidi);
+            all.align = all.align.or(p.align);
+            all.indent_left = all.indent_left.or(p.indent_left);
+            all.indent_right = all.indent_right.or(p.indent_right);
+        }
+        all
+    };
+    styles.styles.iter().map(|s| (s.id.clone(), resolve(s))).collect()
+}
+
+fn style_records(styles: &StyleSheet) -> (Vec<ImportedStyle>, Vec<ImportedStyle>, HashMap<String, String>, ResolvedStyles) {
     let names = style_names(styles);
+    let resolved = resolved_styles(styles);
+    let unstyled = WordParaProps::default();
     let mut paras = Vec::new();
     let mut chars = Vec::new();
     for style in &styles.styles {
@@ -328,6 +375,9 @@ fn style_records(styles: &StyleSheet) -> (Vec<ImportedStyle>, Vec<ImportedStyle>
             defaults.merge(&char_values);
             char_values = defaults;
         }
+        let base = style.based_on.as_ref().and_then(|id| resolved.get(id)).unwrap_or(&unstyled);
+        let rtl = resolved.get(&style.id).is_some_and(|p| p.bidi == Some(true));
+        turn_sides(&mut para, rtl, base);
         let record = ImportedStyle { name: name.clone(), based_on, para, chars: char_values };
         match style.kind {
             StyleKind::Paragraph => paras.push(record),
@@ -335,7 +385,7 @@ fn style_records(styles: &StyleSheet) -> (Vec<ImportedStyle>, Vec<ImportedStyle>
             _ => {}
         }
     }
-    (paras, chars, names)
+    (paras, chars, names, resolved)
 }
 
 fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
@@ -480,6 +530,7 @@ pub(crate) enum Source {
 struct ImportContext<'a> {
     doc: &'a craft_wordmodel::Document,
     names: &'a HashMap<String, String>,
+    resolved: &'a ResolvedStyles,
     default_para: String,
     warned_objects: bool,
     /// A link's address was left out.
@@ -563,6 +614,12 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         attrs = la;
         attrs.merge(&direct);
     }
+    // craft-docx calls the default paragraph style Normal. [Basic Paragraph] has none of its properties.
+    let id = p.props.style.as_deref().filter(|id| ctx.names.contains_key(*id)).unwrap_or("Normal");
+    let unstyled = WordParaProps::default();
+    let word = ctx.resolved.get(id).unwrap_or(&unstyled);
+    let rtl = p.props.bidi.or(word.bidi) == Some(true);
+    turn_sides(&mut attrs, rtl, if style == BASIC_PARAGRAPH { &unstyled } else { word });
 
     st.format_paras(para_at..para_at, |fmt| *fmt = ParaFormat { style: style.clone(), para: attrs.clone(), ..Default::default() });
 
@@ -786,6 +843,30 @@ pub(crate) fn body_table_cells(body: &[std::sync::Arc<Block>]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
+/// Set the right-to-left paragraphs of a cell holding `blocks` right to left, with the alignment
+/// that goes with it. `table` is the table style's paragraph formatting. Cells take no other
+/// paragraph formatting yet. The text of a nested table is left as it is.
+fn direct_cell(text: &mut Story, blocks: &[std::sync::Arc<Block>], styles: &StyleSheet, table: Option<&WordParaProps>) {
+    let mut paras = text.paras.iter_mut();
+    for block in blocks {
+        // The lines the block became in the cell's text.
+        let lines = 1 + plain_blocks(std::slice::from_ref(block)).matches('\n').count();
+        let p = match block.as_ref() {
+            Block::Para(p) => p,
+            Block::Table(t) => {
+                paras.by_ref().take(if t.rows.is_empty() { 0 } else { lines }).for_each(drop);
+                continue;
+            }
+        };
+        let word = styles.resolve_para_in(&p.props, table);
+        let mut attrs = para_attrs(&WordParaProps { align: Some(word.align), ..Default::default() });
+        turn_sides(&mut attrs, word.bidi, &WordParaProps::default());
+        for format in paras.by_ref().take(lines).filter(|_| word.bidi) {
+            format.para = attrs.clone();
+        }
+    }
+}
+
 /// A Word-model table as a document table: each cell sits at its grid column (after the columns
 /// the cells before it in its row span), and horizontal spans and vertical merges become merged
 /// cells. The size is clamped as [`Table::new`] clamps it.
@@ -813,6 +894,11 @@ fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -
     let grid: Vec<Vec<String>> =
         starts.iter().map(|row| row.iter().map(|c| c.filter(|&c| owns(c)).map(|c| plain_blocks(&c.blocks)).unwrap_or_default()).collect()).collect();
     let mut t = Table::from_strings(id, &grid, 300.0, &ParaFormat::default(), &CharFormat::default());
+    if table.props.bidi_visual {
+        t.options.direction = designcraft_doc::TextDirection::RightToLeft;
+    }
+    let table_style = table.props.style.as_deref().and_then(|id| ctx.doc.styles.table_style(id));
+    let word_cols = table.cols();
     // The same cells' runs, to put their character formats back.
     for (r, row) in starts.iter().enumerate() {
         for (g, cell) in row.iter().enumerate() {
@@ -821,6 +907,15 @@ fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -
             plain_pieces(&cell.blocks, ctx.names, &mut pieces);
             if let Some(target) = t.cell_mut(r, g) {
                 format_cell(&mut target.text, &pieces);
+                // The style's regions the cell is in (first row, last column), the strongest last.
+                let para = table_style.as_ref().map(|style| {
+                    let bands = (style.parts.band_size.unwrap_or(0), style.parts.col_band_size.unwrap_or(0));
+                    let at = (table.rows[r].first_grid() + g, span(cell), word_cols);
+                    let regions = PartSet::of_cell(&table.props.look, bands, (r, table.rows.len()), at);
+                    let align = regions.iter().filter_map(|part| style.parts.regions.get(&part)?.align).last();
+                    WordParaProps { align: align.or(style.para.align), ..style.para.clone() }
+                });
+                direct_cell(&mut target.text, &cell.blocks, &ctx.doc.styles, para.as_ref());
             }
         }
     }
@@ -870,7 +965,7 @@ pub(crate) fn import_document(doc: &craft_wordmodel::Document) -> Imported {
 
 /// [`import_document`] for a document read from `source`.
 pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Source) -> Imported {
-    let (mut para_styles, mut char_styles, names) = style_records(&doc.styles);
+    let (mut para_styles, mut char_styles, names, resolved) = style_records(&doc.styles);
     let builtin_styles = craft_wordmodel::styles::StyleSheet::builtin();
     let is_default_stylesheet = doc.styles.as_ref() == &builtin_styles;
     let is_explicit = |s: &craft_wordmodel::styles::Style| {
@@ -896,6 +991,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
     let mut ctx = ImportContext {
         doc,
         names: &names,
+        resolved: &resolved,
         default_para,
         warned_objects: false,
         lost_links: false,

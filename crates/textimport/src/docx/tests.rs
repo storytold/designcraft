@@ -733,6 +733,165 @@ fn normal_is_its_own_style_over_the_document_defaults() {
     assert_eq!(quote.chars.size, None, "inherited from Normal, not copied");
 }
 
+/// Each body paragraph of `i` as its styles and its own formatting set it: direction, alignment,
+/// and left, right and first-line indent.
+fn sides(i: &Imported) -> Vec<(designcraft_doc::TextDirection, designcraft_doc::Align, [f64; 3])> {
+    let mut styles = designcraft_doc::styles::Styles::default();
+    for s in &i.para_styles {
+        styles.paragraph.push(designcraft_doc::ParagraphStyle {
+            name: s.name.clone(),
+            based_on: s.based_on.clone(),
+            next_style: None,
+            para: s.para.clone(),
+            chars: s.chars.clone(),
+            shortcut: String::new(),
+        });
+    }
+    let resolved = i.story.paras.iter().map(|p| styles.resolve_para(p).0);
+    resolved.map(|p| (p.direction, p.align, [p.left_indent, p.right_indent, p.first_line_indent])).collect()
+}
+
+/// A Hebrew paragraph with `props` in its `w:pPr`.
+fn hebrew_p(props: &str) -> String {
+    format!(r#"<w:p><w:pPr>{props}</w:pPr><w:r><w:t>שלום עולם</w:t></w:r></w:p>"#)
+}
+
+/// Word measures alignment and indents from the side lines start at, ours are the page's sides.
+/// The direction that decides can come from another level than the alignment or the indent (#4845).
+#[test]
+fn right_to_left_paragraphs_take_their_sides_from_the_direction_they_end_up_with() {
+    use designcraft_doc::{Align, TextDirection::*};
+    let style = |id: &str, based_on: &str, props: &str| {
+        format!(
+            r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{id}"/><w:basedOn w:val="{based_on}"/><w:pPr>{props}</w:pPr></w:style>"#
+        )
+    };
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:ind w:left="200"/></w:pPr></w:style>{}{}{}</w:styles>"#,
+        style("Rtl", "Normal", "<w:bidi/>"),
+        style("RtlQuote", "Rtl", r#"<w:ind w:left="400" w:right="100"/><w:jc w:val="left"/>"#),
+        style("Ltr", "RtlQuote", r#"<w:bidi w:val="0"/>"#),
+    );
+    let cases = [
+        // Left to right, as before.
+        ("", (LeftToRight, Align::Left, [10.0, 0.0, 0.0])),
+        (r#"<w:ind w:right="60"/><w:jc w:val="right"/>"#, (LeftToRight, Align::Right, [10.0, 3.0, 0.0])),
+        // The paragraph's own direction, over a left-to-right style's indent.
+        ("<w:bidi/>", (RightToLeft, Align::Right, [0.0, 10.0, 0.0])),
+        (r#"<w:bidi/><w:ind w:left="100" w:right="600" w:hanging="40"/><w:jc w:val="right"/>"#, (RightToLeft, Align::Left, [30.0, 5.0, -2.0])),
+        (r#"<w:bidi/><w:ind w:start="100" w:end="600"/><w:jc w:val="start"/>"#, (RightToLeft, Align::Right, [30.0, 5.0, 0.0])),
+        // The style's direction, or its base style's, with the paragraph's own sides.
+        (r#"<w:pStyle w:val="Rtl"/>"#, (RightToLeft, Align::Right, [0.0, 10.0, 0.0])),
+        (r#"<w:pStyle w:val="Rtl"/><w:ind w:right="600"/><w:jc w:val="both"/>"#, (RightToLeft, Align::RightJustified, [30.0, 10.0, 0.0])),
+        (r#"<w:pStyle w:val="RtlQuote"/>"#, (RightToLeft, Align::Right, [5.0, 20.0, 0.0])),
+        (r#"<w:pStyle w:val="RtlQuote"/><w:jc w:val="center"/>"#, (RightToLeft, Align::Center, [5.0, 20.0, 0.0])),
+        // Back to left to right, over a right-to-left style.
+        (r#"<w:pStyle w:val="RtlQuote"/><w:bidi w:val="0"/>"#, (LeftToRight, Align::Left, [20.0, 5.0, 0.0])),
+        (r#"<w:pStyle w:val="Ltr"/>"#, (LeftToRight, Align::Left, [20.0, 5.0, 0.0])),
+    ];
+    let body: String = cases.iter().map(|(props, _)| hebrew_p(props)).collect();
+    let i = import(&docx(&format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#), &styles, "")).unwrap();
+    for ((props, expected), got) in cases.iter().zip(sides(&i)) {
+        assert_eq!(got, *expected, "{props}");
+    }
+    assert_eq!(i.story.paras.len(), cases.len());
+}
+
+/// The direction in the document defaults reaches text in Normal, and text in a file that has no
+/// Normal of its own.
+#[test]
+fn right_to_left_document_defaults_are_imported() {
+    use designcraft_doc::{Align, TextDirection::RightToLeft};
+    let document = format!(r#"<w:document {W}><w:body>{}</w:body></w:document>"#, hebrew_p(r#"<w:ind w:left="200"/>"#));
+    for normal in [r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#, ""] {
+        let styles =
+            format!(r#"<w:styles {W}><w:docDefaults><w:pPrDefault><w:pPr><w:bidi/></w:pPr></w:pPrDefault></w:docDefaults>{normal}</w:styles>"#);
+        let i = import(&docx(&document, &styles, "")).unwrap();
+        assert_eq!(sides(&i), [(RightToLeft, Align::Right, [0.0, 10.0, 0.0])], "{normal}");
+    }
+}
+
+/// A list level's indent is on the side of the label, which is the right in a right-to-left item.
+#[test]
+fn a_right_to_left_list_item_is_indented_from_the_right() {
+    use designcraft_doc::{Align, TextDirection::RightToLeft};
+    let numbering = format!(
+        r#"<w:numbering {W}><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+             <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    let item = hebrew_p(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>"#);
+    let i = lists_docx(&numbering, "", &[item]);
+    assert_eq!(sides(&i), [(RightToLeft, Align::Right, [0.0, 36.0, -18.0])]);
+    assert_eq!(label(&i.story, 0), "1.\t");
+}
+
+/// `w:bidiVisual` puts the first column on the right; the cells keep their logical order and
+/// merges. A cell's right-to-left paragraphs are right to left whichever way the columns run.
+#[test]
+fn right_to_left_tables_and_cells_keep_their_direction() {
+    use designcraft_doc::{Align, TextDirection::*};
+    let table = |props: &str| {
+        let cell = |tc: &str, body: &str| format!("<w:tc><w:tcPr>{tc}</w:tcPr>{body}</w:tc>");
+        format!(
+            "<w:tbl><w:tblPr>{props}</w:tblPr><w:tr>{}{}</w:tr><w:tr>{}{}{}</w:tr></w:tbl>",
+            cell(r#"<w:gridSpan w:val="2"/>"#, &hebrew_p("<w:bidi/>")),
+            cell("", &plain_p("C")),
+            cell("", &plain_p("a")),
+            cell("", &(hebrew_p(r#"<w:bidi/><w:jc w:val="right"/>"#) + &plain_p("b"))),
+            cell("", &plain_p("c")),
+        )
+    };
+    let document = format!(r#"<w:document {W}><w:body>{}{}{}</w:body></w:document>"#, table("<w:bidiVisual/>"), plain_p("between"), table(""));
+    let st = import(&docx(&document, "", "")).unwrap().story;
+    st.check().unwrap();
+    let directions: Vec<_> = st.tables.values().map(|t| t.options.direction).collect();
+    assert_eq!(directions, [RightToLeft, LeftToRight]);
+    for t in st.tables.values() {
+        assert_eq!((t.cell(0, 0).unwrap().col_span, t.cell(0, 2).unwrap().text.text.as_str()), (2, "C"));
+        let paras = |r, c| t.cell(r, c).unwrap().text.paras.iter().map(|p| (p.para.direction, p.para.align)).collect::<Vec<_>>();
+        assert_eq!(paras(0, 0), [(Some(RightToLeft), Some(Align::Right))]);
+        assert_eq!(paras(1, 1), [(Some(RightToLeft), Some(Align::Left)), (None, None)]);
+    }
+}
+
+/// A cell's text is flattened to lines: a break in one paragraph, or a nested table, doesn't move
+/// the direction of the paragraphs after it to other lines.
+#[test]
+fn a_cells_directions_stay_on_their_paragraphs_past_breaks_and_nested_tables() {
+    let nested = format!("<w:tbl><w:tr><w:tc>{0}</w:tc><w:tc>{0}</w:tc></w:tr><w:tr><w:tc>{0}</w:tc></w:tr></w:tbl>", plain_p("nested"));
+    let hebrew = hebrew_p("<w:bidi/>");
+    let cell = [plain_p("one\u{E002}two"), hebrew.clone(), plain_p("three"), nested, hebrew, plain_p("four")].concat();
+    let document = format!(r#"<w:document {W}><w:body><w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl></w:body></w:document>"#);
+    let st = import(&docx(&document, "", "")).unwrap().story;
+    let cell = &st.tables.values().next().unwrap().cell(0, 0).unwrap().text;
+    let hebrew = |r: std::ops::Range<usize>| cell.text[r].starts_with('ש');
+    let expected: Vec<_> = cell.para_ranges().into_iter().map(|r| hebrew(r).then_some(designcraft_doc::TextDirection::RightToLeft)).collect();
+    assert_eq!(expected.iter().flatten().count(), 2);
+    assert_eq!(cell.paras.iter().map(|p| p.para.direction).collect::<Vec<_>>(), expected, "{:?}", cell.text);
+}
+
+/// A table style's region, such as its first row, aligns right-to-left cells over the whole
+/// table's alignment and under the paragraph's style and its own.
+#[test]
+fn right_to_left_cells_take_their_table_style_regions_alignment() {
+    use designcraft_doc::Align;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Both"><w:name w:val="Both"/><w:pPr><w:jc w:val="both"/></w:pPr></w:style>
+             <w:style w:type="table" w:styleId="Grid"><w:name w:val="Grid"/><w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr>
+               <w:tblStylePr w:type="firstRow"><w:pPr><w:jc w:val="center"/></w:pPr></w:tblStylePr></w:style></w:styles>"#
+    );
+    let row = |cells: &[&str]| format!("<w:tr>{}</w:tr>", cells.iter().map(|p| format!("<w:tc>{}</w:tc>", hebrew_p(p))).collect::<String>());
+    let (first, second) = (row(&["", r#"<w:jc w:val="left"/>"#, r#"<w:pStyle w:val="Both"/>"#]), row(&["", "", ""]));
+    let document = format!(
+        r#"<w:document {W}><w:body><w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:firstRow="1"/></w:tblPr>{first}{second}</w:tbl></w:body></w:document>"#
+    );
+    let st = import(&docx(&document, &styles, "")).unwrap().story;
+    let t = st.tables.values().next().unwrap();
+    let aligns = |r| (0..3).map(|c| t.cell(r, c).unwrap().text.paras[0].para.align.unwrap()).collect::<Vec<_>>();
+    assert_eq!(aligns(0), [Align::Center, Align::Right, Align::RightJustified]);
+    assert_eq!(aligns(1), [Align::Left; 3]);
+}
+
 /// `ST_OnOff` is a boolean plus the words `on` and `off`: an explicit `off` is off.
 #[test]
 fn off_valued_toggles_stay_off() {
