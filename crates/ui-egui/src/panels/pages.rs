@@ -329,9 +329,9 @@ impl Plan {
             lines * (icon_h + 22.0)
         } + NEW_PARENT_H;
         let space = (total - FOOTER_H - DIVIDER_H).max(2.0 * ROW_H);
-        let parents_max = (space - 2.0 * ROW_H).max(ROW_H);
+        let parents_max = (space - 2.0 * ROW_H).max(ROW_H).min(natural);
         // A row taller than the room left (large icons in a short panel) gets that room.
-        let parents_min = row_h.min(natural).min(parents_max);
+        let parents_min = row_h.min(parents_max);
         // The divider's place as last dragged, and how a change of the panel's height is shared.
         let parents_h = match app.ui.pages_parents_height {
             None => natural.min(PARENTS_DEFAULT_ROWS * ROW_H),
@@ -341,8 +341,7 @@ impl Plan {
                 PanelResize::Proportional => h * space / at.max(1.0),
             },
         }
-        .clamp(parents_min, parents_max)
-        .min(natural);
+        .clamp(parents_min, parents_max);
         let pages_h = (space - parents_h).max(ROW_H);
         let target = crate::canvas::current_page(app).filter(|_| !editing_parents);
         let cur = target.unwrap_or(0);
@@ -583,6 +582,7 @@ pub(crate) fn open_parent_options(app: &mut DesignApp, doc: &designcraft_doc::Do
     app.ui.dialog = Some(d);
 }
 
+mod divider;
 mod flow;
 mod framework;
 mod island;
