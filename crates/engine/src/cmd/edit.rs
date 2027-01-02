@@ -390,33 +390,41 @@ fn paste_slice(
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(st.len())..r.end.min(st.len());
-            st.delete(r.clone());
-            // The tables still anchored once the selection is gone: a deleted table's id may
-            // be handed to a pasted one.
-            let before = anchored_table_ids(st);
-            let caret = st.paras.get(st.para_at(r.start)).cloned().unwrap_or_default();
-            // At a table's captioned edge the paste goes past the caption, in paragraphs of its
-            // own, so the caption stays next to its table.
-            let at = st.table_insert_point(r.start);
-            let (past_before, past_after) = (at < r.start, at > r.start);
-            let caption = past_before.then(|| st.paras.get(st.para_at(at)).cloned()).flatten();
-            let padded_last = pad_end_tables(&mut slice, &caret, past_after, past_before);
-            let mut end = st.insert_story(at, &slice);
-            if let Some(caption) = caption {
-                // The paste's first paragraph takes the format the caret's paragraph gives it,
-                // and the caption's first paragraph keeps its own.
-                let first = st.para_at(at);
-                if let Some(p) = st.paras.get_mut(first) {
-                    *p = designcraft_doc::ParaFormat { table: p.table, caption_of: None, ..caret.clone() };
+            let text = slice.text.clone();
+            let mut before = std::collections::HashSet::new();
+            let mut at = r.start;
+            let mut drop_padding = false;
+            let mut end = st.replace_preserving_toc_title(r.clone(), &text, |st, r| {
+                st.delete(r.clone());
+                // The tables still anchored once the selection is gone: a deleted table's id may
+                // be handed to a pasted one.
+                before = anchored_table_ids(st);
+                let caret = st.paras.get(st.para_at(r.start)).cloned().unwrap_or_default();
+                // At a table's captioned edge the paste goes past the caption, in paragraphs of
+                // its own, so the caption stays next to its table.
+                at = st.table_insert_point(r.start);
+                let (past_before, past_after) = (at < r.start, at > r.start);
+                let caption = past_before.then(|| st.paras.get(st.para_at(at)).cloned()).flatten();
+                let padded_last = pad_end_tables(&mut slice, &caret, past_after, past_before);
+                let end = st.insert_story(at, &slice);
+                if let Some(caption) = caption {
+                    // The paste's first paragraph takes the format the caret's paragraph gives it,
+                    // and the caption's first paragraph keeps its own.
+                    let first = st.para_at(at);
+                    if let Some(p) = st.paras.get_mut(first) {
+                        *p = designcraft_doc::ParaFormat { table: p.table, caption_of: None, ..caret.clone() };
+                    }
+                    let rest = st.para_at(end);
+                    if let Some(p) = st.paras.get_mut(rest) {
+                        *p = caption;
+                    }
+                    drop_padding = padded_last;
                 }
-                let rest = st.para_at(end);
-                if let Some(p) = st.paras.get_mut(rest) {
-                    *p = caption;
-                }
-                // The caret ends with the pasted text, before the return that ends it.
-                if padded_last {
-                    end = end.saturating_sub(1);
-                }
+                at..end
+            });
+            // The caret ends with the pasted text, before the return that ends it.
+            if drop_padding {
+                end = end.saturating_sub(1);
             }
             // A paste that ends with a table's paragraph (a copied table or cell range takes the
             // separator along) leaves the caret after that table, in its paragraph, so the table

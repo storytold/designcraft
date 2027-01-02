@@ -230,28 +230,32 @@ fn replace_piece(
     let between_tables = st.text.get(old.clone()).is_some_and(|t| t.contains('\n'))
         && has_table(st.text.get(..old.start).and_then(|t| t.rsplit('\n').next()))
         && has_table(st.text.get(old.end..).and_then(|t| t.split('\n').next()));
-    if !between_tables {
-        st.delete(old.clone());
-    }
-    let len = st.len();
-    if let Some((_, first)) = formats.first() {
-        st.insert_with(old.start, text, first.clone());
-        for (r, f) in formats.iter().skip(1) {
-            st.format_chars(old.start + r.start..old.start + r.end, |have| *have = f.clone());
+    // Text put over a table of contents' title is its title.
+    st.replace_preserving_toc_title(old, text, |st, old| {
+        if !between_tables {
+            st.delete(old.clone());
         }
-    }
-    if let Some(clip) = clip.filter(|_| !clip_at.is_empty()) {
-        // Taken after the delete, which may free the id of a table.
-        let before = anchored_table_ids(st);
-        for &at in clip_at.iter().rev() {
-            st.insert_story(old.start + at, clip.copy);
+        let len = st.len();
+        if let Some((_, first)) = formats.first() {
+            st.insert_with(old.start, text, first.clone());
+            for (r, f) in formats.iter().skip(1) {
+                st.format_chars(old.start + r.start..old.start + r.end, |have| *have = f.clone());
+            }
         }
-        clip.tables.extend(anchored_table_ids(st).difference(&before).copied());
-    }
-    if between_tables {
+        if let Some(clip) = clip.filter(|_| !clip_at.is_empty()) {
+            // Taken after the delete, which may free the id of a table.
+            let before = anchored_table_ids(st);
+            for &at in clip_at.iter().rev() {
+                st.insert_story(old.start + at, clip.copy);
+            }
+            clip.tables.extend(anchored_table_ids(st).difference(&before).copied());
+        }
         let put_in = st.len() - len;
-        st.delete(old.start + put_in..old.end + put_in);
-    }
+        if between_tables {
+            st.delete(old.start + put_in..old.end + put_in);
+        }
+        old.start..old.start + put_in
+    });
 }
 
 /// Replace the text of touching `edits` in `st`, whose text up to their end is as found, with

@@ -115,6 +115,7 @@ impl<'r> Importer<'r> {
             editorial: Vec::new(),
             link: None,
             file_link: None,
+            generated_toc_title: None,
         };
         st.fix_points();
         // Drop anything inconsistent (e.g. a table sharing a paragraph with another).

@@ -171,6 +171,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if tracking && t.cell.is_none() {
             // Track Changes: the replaced text is marked deleted, the typing inserted after it.
+            let replaces_title = st.replaces_toc_title(&r) && st.generated_toc_title.as_ref().is_some_and(|t| r.end <= t.end);
             let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
             reserve_command_text(st, text.len())?;
             let mut fmt = st.insert_format_at(at).clone();
@@ -183,6 +184,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             fmt.over.change = Some(designcraft_doc::ChangeMark::Inserted);
             let caption = if r.is_empty() && text.contains('\n') { st.prepare_caption_typing(at) } else { None };
             st.insert_with(at, &text, fmt);
+            if replaces_title {
+                st.include_in_toc_title(at..at + text.len());
+            }
             if let Some(c) = caption {
                 st.finish_caption_typing(c, at, &text);
             }

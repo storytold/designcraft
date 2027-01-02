@@ -45,6 +45,7 @@ mod raster_pdf;
 pub mod sheets;
 mod text_marks;
 mod walk;
+pub(crate) use walk::reaches;
 
 pub use blank::BlankCheck;
 pub use booklet::{

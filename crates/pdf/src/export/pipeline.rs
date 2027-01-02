@@ -575,6 +575,8 @@ fn export_with_form_fields(
     if let Some(o) = crate::links::outline(doc, &sheets) {
         pdf.set_outline(o);
     }
+    let page_sheets = crate::links::PageSheets::new(doc, &sheets);
+    let toc_links = crate::links::toc_links(&ex, &sheets, &page_sheets);
     // The redo after the fields couldn't be added writes buttons as links.
     let interactive = buttons_interactive(opts) && hide_field_text;
     if interactive {
@@ -622,7 +624,7 @@ fn export_with_form_fields(
         }
         s.pop();
         s.finish();
-        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, interactive);
+        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, &toc_links, &page_sheets, interactive);
         for a in plain {
             page.add_annotation(a);
         }

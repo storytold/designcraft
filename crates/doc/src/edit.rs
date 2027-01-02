@@ -886,6 +886,10 @@ impl Document {
         let para = st.paras.first().cloned().map(|p| ParaFormat { table: None, caption_of: None, ..p }).unwrap_or_default();
         let fmt = st.chars.first().map(|r| r.format.clone()).unwrap_or_default();
         let n = text.matches('\n').count() + 1;
+        // Whole-story replacement invalidates the old byte offsets. If only the
+        // title was removed, the unchanged first entry is unambiguously a row.
+        st.generated_toc_title =
+            st.generated_toc_title.as_ref().filter(|title| title.start == 0 && st.text.get(title.end..) == Some(text)).map(|_| 0..0);
         st.text = text.to_string();
         st.paras = vec![para; n];
         st.chars = vec![CharRun { len: text.len(), format: fmt }];
