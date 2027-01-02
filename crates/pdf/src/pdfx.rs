@@ -447,7 +447,7 @@ struct RgbScan<'a> {
     known: HashSet<String>,
     /// Intern each resource layer with its parent once on entry to a stream.
     scopes: HashMap<(usize, ResourceLayer<'a>), usize>,
-    forms: HashSet<(ObjectIdentifier, usize)>,
+    forms: HashSet<(ObjectIdentifier, usize, usize)>,
     active: HashSet<ObjectIdentifier>,
     context_limited: bool,
     seen: HashSet<ObjectIdentifier>,
@@ -473,7 +473,7 @@ impl<'a> RgbScan<'a> {
     /// A content stream (a page's or a form's) with its resources.
     /// Returns whether every possible image source was resolved without the caller.
     fn content(&mut self, data: &[u8], res: &Resources<'a>, depth: usize, parent_scope: usize) -> bool {
-        // Zero is the root. Repeated Do calls hash just the form ID and scope number.
+        // Zero is the root. Repeated Do calls hash just the form ID, scope number and depth.
         let scope = self.scope(res, parent_scope);
         let mut local = true;
         let mut checked_fonts = HashSet::new();
@@ -634,14 +634,16 @@ impl<'a> RgbScan<'a> {
             }
             return false;
         }
-        if self.forms.contains(&(id, scope)) {
+        // A shallower visit can reach children that a deeper visit had to skip.
+        let key = (id, scope, depth);
+        if self.forms.contains(&key) {
             return self.self_contained.contains(&id);
         }
         if self.forms.len() >= MAX_SCAN_STREAMS {
             self.context_limited = true;
             return false;
         }
-        self.forms.insert((id, scope));
+        self.forms.insert(key);
         let res = Resources::from_parent(form.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default(), parent.clone());
         if let Some(group) = form.dict().get::<Dict<'_>>(b"Group") {
             self.group(&group, &res);

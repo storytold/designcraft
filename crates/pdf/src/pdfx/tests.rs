@@ -931,6 +931,54 @@ fn interpolation_is_checked_in_type3_glyphs() {
 }
 
 #[test]
+fn interpolation_revisits_shared_form_at_shallower_glyph_depth() {
+    let prefix = super::MAX_DEPTH - 3;
+    let first_branch = prefix + 5;
+    let form = |resources: &str, content: &str| {
+        format!("<</Subtype/Form/BBox[0 0 10 10]/Resources<<{resources}>>/Length {}>>\nstream\n{content}\nendstream", content.len())
+    };
+    let glyph_text = "BT /Glyphs 12 Tf (a) Tj ET";
+    for (branches, found) in [("/Deep Do".into(), false), (format!("/Deep Do {glyph_text}"), true), (format!("{glyph_text} /Deep Do"), true)] {
+        // Generate both paths from scratch. Two form resource layers on the deep path
+        // match the font and glyph layers on the shallow path, which adds only one
+        // level of scan depth before the shared form.
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</XObject<</Next 5 0 R>>>>/Contents 4 0 R>>".into(),
+            "<</Length 8>>\nstream\n/Next Do\nendstream".into(),
+        ];
+        for id in 5..first_branch - 1 {
+            objects.push(form(&format!("/XObject<</Next {} 0 R>>", id + 1), "/Next Do"));
+        }
+        let deep = first_branch;
+        let inner = deep + 1;
+        let font = inner + 1;
+        let glyph = font + 1;
+        let shared = glyph + 1;
+        let leaf = shared + 1;
+        let image = leaf + 1;
+        let outer_resources = format!("/XObject<</Next {inner} 0 R>>");
+        let inner_resources = format!("/XObject<</Shared {shared} 0 R>>");
+        let glyph_content = "10 0 d0 /Shared Do";
+        objects.extend([
+            form(&format!("/XObject<</Deep {deep} 0 R>>/Font<</Glyphs {font} 0 R>>"), &branches),
+            form(&outer_resources, "/Next Do"),
+            form(&inner_resources, "/Shared Do"),
+            format!("<</Type/Font/Subtype/Type3/FontBBox[0 0 10 10]/FontMatrix[0.1 0 0 0.1 0 0]/CharProcs<</a {glyph} 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[10]/Resources<<{outer_resources}>>>>"),
+            format!("<</Resources<<{inner_resources}>>/Length {}>>\nstream\n{glyph_content}\nendstream", glyph_content.len()),
+            form(&format!("/XObject<</Leaf {leaf} 0 R>>"), "/Leaf Do"),
+            form(&format!("/XObject<</Im {image} 0 R>>"), "/Im Do"),
+            "<</Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true/Length 1>>\nstream\nx\nendstream".into(),
+        ]);
+        let pdf = assemble_x4(&objects.iter().map(String::as_str).collect::<Vec<_>>(), &format!("<</Size {}/Root 1 0 R>>", objects.len() + 1));
+        let issues = check_pdfx4(&pdf);
+        assert_eq!(issues.iter().any(|issue| issue.contains("asks for interpolation")), found, "{branches}: {issues:?}");
+        assert_eq!(issues.iter().any(|issue| issue.contains("interpolation") && issue.contains("incomplete")), !found, "{branches}: {issues:?}");
+    }
+}
+
+#[test]
 fn encryption_is_a_trailer_entry_not_page_text() {
     let encrypted = |pdf: &[u8]| check_pdfx4(pdf).iter().any(|issue| issue.contains("encrypted"));
     assert!(!encrypted(&tiny_pdf("/Resources<<>>", "% /Encrypt\nq Q")));
