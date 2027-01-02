@@ -94,6 +94,8 @@ fn find_change(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
             format_settings(app, ui, d);
         }
     });
+    // Another dialog can take its place without closing it.
+    app.last_find = super::find_query(d);
     None
 }
 
@@ -229,6 +231,9 @@ fn table_notes(r: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The status line for an OK that only closes Find/Change.
+pub(super) const NOT_CHANGED_AGAIN: &str = "OK changed nothing more; Change All changes every match";
+
 /// The status line for a Change All made as Find/Change closes: what it left alone because of tables, if anything.
 pub(super) fn closing_status(lang: &str, r: &Value) -> Option<String> {
     let notes = table_notes(r);
@@ -315,17 +320,17 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
             status = Some(next_status(r));
         }
         if Button::new(tr("Change")).id_salt("find_change").enabled(selected).show(ui).clicked() {
-            let r = app.run("find.change", found.clone());
+            let r = super::run_find_change(app, d, found.clone());
             change = r.clone().ok();
             status = Some(changed(r));
         }
         if Button::new(tr("Change All")).id_salt("find_change_all").show(ui).clicked() {
-            let r = app.run("find.change", params.clone());
+            let r = super::run_find_change(app, d, params.clone());
             change = r.clone().ok();
             status = Some(changed(r));
         }
         if Button::new(tr("Change/Find")).id_salt("find_change_find").enabled(selected).show(ui).clicked() {
-            let r = app.run("find.change", found.clone());
+            let r = super::run_find_change(app, d, found.clone());
             change = r.clone().ok();
             let r = r.and_then(|_| app.run("find.next", params.clone()));
             status = Some(next_status(r));
@@ -799,6 +804,177 @@ mod tests {
         let mut app = kit::app(1, false);
         app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Hello world"})).unwrap();
         app
+    }
+
+    /// Closed and opened again, Find/Change has the query it had, in every page, and none of the last result.
+    #[test]
+    fn find_change_opens_with_its_last_query() {
+        let mut h = open(app_with_text(), "findChange", json!({}));
+        kit::type_and_commit(&mut h, "Find what:", 0, "WORLD");
+        kit::type_and_commit(&mut h, "Change to:", 0, "there");
+        kit::click(&mut h, CHECK, "Case sensitive", 0);
+        kit::click(&mut h, BUTTON, "Count", 0);
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.extend([
+            (CHANGE_FORMAT.to_owned(), json!({"chars": {"underline": true}})),
+            (super::super::object_format::FIND.to_owned(), json!({"objectStyle": "Box"})),
+            ("objKind".to_owned(), json!("text")),
+            ("objLayer".to_owned(), json!("Layer 1")),
+            ("objLabel".to_owned(), json!("price")),
+            ("scope".to_owned(), json!("selection")),
+        ]);
+        h.run();
+        let closed = kit::draft(&h).fields.clone();
+        assert!(closed["status"].is_string());
+
+        super::super::cancel(h.state_mut());
+        h.state_mut().run("app.findChange", json!({})).unwrap();
+        h.run();
+        let opened = &kit::draft(&h).fields;
+        for key in ["find", "change", "caseSensitive", CHANGE_FORMAT, super::super::object_format::FIND, "objKind", "objLayer", "objLabel"] {
+            assert_eq!(opened.get(key), Some(&closed[key]), "{key}");
+        }
+        assert_eq!((opened["scope"].as_str(), opened.get("status")), (Some("document"), None));
+
+        // OK keeps it too.
+        super::super::confirm(h.state_mut()).unwrap();
+        h.state_mut().run("app.findChange", json!({})).unwrap();
+        assert_eq!(kit::draft(&h).s("find"), "WORLD");
+    }
+
+    /// Find/Change in `mode`, from "a" to `change`, over a frame of "a b a" with the caret at its start.
+    fn finding_a(mode: &str, change: &str) -> egui_kittest::Harness<'static, DesignApp> {
+        let mut app = kit::app(1, false);
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "a b a"})).unwrap();
+        app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        open(app, "findChange", json!({"mode": mode, "find": "a", "change": change}))
+    }
+
+    fn story_text(h: &egui_kittest::Harness<'_, DesignApp>) -> String {
+        h.state().session.doc().unwrap().doc.stories.values().next().unwrap().text.clone()
+    }
+
+    fn reopen_find(h: &mut egui_kittest::Harness<'_, DesignApp>) {
+        h.state_mut().run("app.findChange", json!({})).unwrap();
+        h.run();
+    }
+
+    /// Once Change, Change All or Change/Find has changed text, OK only closes, also when Find/Change was closed or opened
+    /// anew in between; with another query it changes all again.
+    #[test]
+    fn find_change_ok_does_not_change_twice() {
+        let closed_only = json!({"count": 0, "alreadyChanged": true});
+        for mode in ["text", "grep"] {
+            for (button, changed) in [("Change", "aa b a"), ("Change All", "aa b aa"), ("Change/Find", "aa b a")] {
+                for between in ["", "cancel", "open"] {
+                    let mut h = finding_a(mode, "aa");
+                    kit::click(&mut h, BUTTON, "Find Next", 0);
+                    kit::click(&mut h, BUTTON, button, 0);
+                    assert_eq!(story_text(&h), changed, "{mode}, {button}: {}", kit::draft(&h).s("status"));
+                    if between == "cancel" {
+                        super::super::cancel(h.state_mut());
+                    }
+                    if !between.is_empty() {
+                        reopen_find(&mut h);
+                    }
+                    for _ in 0..2 {
+                        assert_eq!(super::super::confirm(h.state_mut()).unwrap(), closed_only);
+                        assert_eq!(story_text(&h), changed, "{mode}, {button}, {between}, then OK");
+                        assert_eq!(h.state().ui.status, NOT_CHANGED_AGAIN);
+                        reopen_find(&mut h);
+                    }
+                    kit::type_and_commit(&mut h, "Change to:", 0, "c");
+                    super::super::confirm(h.state_mut()).unwrap();
+                    assert!(!story_text(&h).contains('a'), "another query: {}", story_text(&h));
+                }
+            }
+        }
+    }
+
+    /// OK that changed text does not do so again in that document, whatever was changed in another one since.
+    #[test]
+    fn find_change_ok_changes_each_document_once() {
+        let mut h = finding_a("text", "aa");
+        for _ in 0..2 {
+            super::super::confirm(h.state_mut()).unwrap();
+            assert_eq!(story_text(&h), "aa b aa");
+            reopen_find(&mut h);
+        }
+        super::super::cancel(h.state_mut());
+        h.state_mut().run("file.new", json!({})).unwrap();
+        h.state_mut().run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "a b"})).unwrap();
+        // All Documents has the changed one in it, so that OK leaves them all.
+        reopen_find(&mut h);
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("scope".into(), json!("allDocuments"));
+        super::super::confirm(h.state_mut()).unwrap();
+        assert_eq!(story_text(&h), "a b");
+        reopen_find(&mut h);
+        super::super::confirm(h.state_mut()).unwrap();
+        assert_eq!(story_text(&h), "aa b");
+        h.state_mut().session.set_active(0);
+        reopen_find(&mut h);
+        super::super::confirm(h.state_mut()).unwrap();
+        assert_eq!(story_text(&h), "aa b aa");
+    }
+
+    /// Find/Change from "a" to "aa" in All Documents, over "a b a" in front and `other` in a second document.
+    fn finding_in_two_documents(other: &str) -> egui_kittest::Harness<'static, DesignApp> {
+        let mut h = finding_a("text", "aa");
+        super::super::cancel(h.state_mut());
+        h.state_mut().run("file.new", json!({})).unwrap();
+        h.state_mut().run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": other})).unwrap();
+        h.state_mut().session.set_active(0);
+        reopen_find(&mut h);
+        set_scope(&mut h, "allDocuments");
+        h
+    }
+
+    fn set_scope(h: &mut egui_kittest::Harness<'_, DesignApp>, scope: &str) {
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("scope".into(), json!(scope));
+        h.run();
+    }
+
+    /// With All Documents, only the documents that a Change button changed count as changed: OK still changes the others.
+    #[test]
+    fn find_change_ok_changes_the_documents_that_a_change_left() {
+        // Change/Find is at the last match of the first document and goes on to the second one.
+        for (button, finds, other, changed) in [("Change", 1, "a", "aa b a"), ("Change/Find", 2, "a", "a b aa"), ("Change All", 0, "b", "aa b aa")] {
+            let mut h = finding_in_two_documents(other);
+            for _ in 0..finds {
+                kit::click(&mut h, BUTTON, "Find Next", 0);
+            }
+            kit::click(&mut h, BUTTON, button, 0);
+            assert_eq!(h.state().session.active_index(), Some(usize::from(button == "Change/Find")), "{button}");
+            h.state_mut().session.set_active(1);
+            assert_eq!(story_text(&h), other, "{button} left the second document");
+            if other == "b" {
+                let story = h.state().session.doc().unwrap().doc.stories.keys().next().unwrap().0;
+                h.state_mut().run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+                h.state_mut().run("text.insert", json!({"text": "a "})).unwrap();
+            }
+            set_scope(&mut h, "document");
+            super::super::confirm(h.state_mut()).unwrap();
+            assert!(story_text(&h).starts_with("aa"), "{button}, then OK in the second document: {}", story_text(&h));
+            h.state_mut().session.set_active(0);
+            reopen_find(&mut h);
+            assert_eq!(super::super::confirm(h.state_mut()).unwrap()["alreadyChanged"], json!(true), "{button}");
+            assert_eq!(story_text(&h), changed, "{button}, then OK in the first document");
+        }
+    }
+
+    #[test]
+    fn find_change_ok_leaves_a_glyph_it_has_changed() {
+        let mut h = finding_a("text", "");
+        let story = h.state().session.doc().unwrap().doc.stories.keys().next().unwrap().0;
+        h.state_mut().run("text.select", json!({"story": story, "anchor": 0, "focus": 1})).unwrap();
+        h.state_mut().run("app.loadGlyphInFind", json!({})).unwrap();
+        let d = h.state_mut().ui.dialog.as_mut().unwrap();
+        let mut glyph = d.fields["glyph"].clone();
+        glyph["char"] = json!("c");
+        d.fields.insert("changeGlyph".into(), glyph);
+        h.run();
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert_eq!(story_text(&h), "c b c", "{}", kit::draft(&h).s("status"));
+        assert_eq!(super::super::confirm(h.state_mut()).unwrap()["alreadyChanged"], json!(true));
     }
 
     /// GREP minds case until the box says otherwise; a text search does not.

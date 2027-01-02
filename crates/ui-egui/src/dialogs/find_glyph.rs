@@ -160,13 +160,13 @@ pub(super) fn glyph_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang:
             status = Some(next_status(app.run("find.next", params.clone())));
         }
         if Button::new(tr("Change")).id_salt("find_glyph_change").enabled(change_ready && selected).show(ui).clicked() {
-            status = Some(changed(app.run("find.change", found.clone())));
+            status = Some(changed(super::run_find_change(app, d, found.clone())));
         }
         if Button::new(tr("Change All")).id_salt("find_glyph_change_all").enabled(change_ready).show(ui).clicked() {
-            status = Some(changed(app.run("find.change", params.clone())));
+            status = Some(changed(super::run_find_change(app, d, params.clone())));
         }
         if Button::new(tr("Change/Find")).id_salt("find_glyph_change_find").enabled(change_ready && selected).show(ui).clicked() {
-            let r = app.run("find.change", found.clone()).and_then(|_| app.run("find.next", params.clone()));
+            let r = super::run_find_change(app, d, found.clone()).and_then(|_| app.run("find.next", params.clone()));
             status = Some(next_status(r));
         }
     });

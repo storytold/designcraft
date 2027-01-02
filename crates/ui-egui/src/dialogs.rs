@@ -4473,7 +4473,8 @@ pub fn delete_pages(app: &mut DesignApp, pages: Vec<usize>) -> Result<Value, Str
 /// dialog puts the document back as it was, and Preferences puts back the interface language it
 /// opened with, since choosing one previews it at once.
 pub fn cancel(app: &mut DesignApp) {
-    if app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
+    if let Some(d) = app.ui.dialog.as_ref().filter(|d| d.id == "findChange") {
+        app.last_find = find_query(d);
         app.session.reset_find_scope();
     }
     let mut d = app.ui.dialog.take();
@@ -4584,6 +4585,91 @@ const CHANGE_FORMAT: &str = "changeFormat";
 /// The fields of Find or Change Format Settings while it is open (`for`: find|change, its
 /// section, `charStyle`, `paraStyle` and `c.<attr>`), until OK makes them the format.
 const FORMAT_EDIT: &str = "formatEdit";
+
+/// Find/Change's fields that its next opening starts with: the query of each page and what it has changed, not Search or the status.
+const FIND_QUERY: [&str; 15] = [
+    "mode",
+    CHANGED_WITH,
+    "find",
+    "change",
+    "caseSensitive",
+    "wholeWord",
+    FIND_FORMAT,
+    CHANGE_FORMAT,
+    find_glyph::FIND,
+    find_glyph::CHANGE,
+    object_format::FIND,
+    object_format::CHANGE,
+    "objKind",
+    "objLayer",
+    "objLabel",
+];
+
+/// The query of Find/Change `d`.
+fn find_query(d: &Dialog) -> Map<String, Value> {
+    FIND_QUERY.iter().filter_map(|key| Some(((*key).to_owned(), d.fields.get(*key)?.clone()))).collect()
+}
+
+/// What each page of Find/Change last changed text with, by mode: the `query`, and the `documents` it changed.
+const CHANGED_WITH: &str = "changedWith";
+
+/// What the page in front changes, wherever it searches.
+fn change_query(d: &Dialog) -> Value {
+    let mut query = find_change_params(d);
+    if let Some(query) = query.as_object_mut() {
+        query.retain(|key, _| key != "scope" && key != "story");
+    }
+    query
+}
+
+/// The documents Find/Change searches, by uid.
+fn find_documents(app: &DesignApp, d: &Dialog) -> Vec<u64> {
+    if d.s("scope") == "allDocuments" {
+        return app.session.documents().iter().map(|st| st.uid).collect();
+    }
+    app.session.active().map(|st| st.uid).into_iter().collect()
+}
+
+/// The documents that the query of the page in front has changed.
+fn changed_documents(d: &Dialog) -> Vec<u64> {
+    let change = d.fields.get(CHANGED_WITH).and_then(|changed| changed.get(find_mode(d)));
+    let documents = change.filter(|change| change["query"] == change_query(d)).and_then(|change| change["documents"].as_array());
+    documents.into_iter().flatten().filter_map(Value::as_u64).collect()
+}
+
+/// Runs `find.change` and keeps its query with the documents it changed, so that OK does not change them again.
+fn run_find_change(app: &mut DesignApp, d: &mut Dialog, params: Value) -> Result<Value, String> {
+    let before: Vec<_> = app.session.documents().iter().map(|st| (st.uid, st.doc.clone())).collect();
+    let result = app.run("find.change", params);
+    // A command can touch the document without a match, as when it ends a data merge preview.
+    if result.as_ref().is_ok_and(|result| result["count"] == json!(0)) {
+        return result;
+    }
+    let edited = |uid: u64, doc| before.iter().any(|(was, old)| *was == uid && !std::sync::Arc::ptr_eq(old, doc));
+    note_change(d, app.session.documents().iter().filter(|st| edited(st.uid, &st.doc)).map(|st| st.uid).collect());
+    result
+}
+
+/// Adds the documents (`changed`, by uid) that the query of the page in front has changed.
+fn note_change(d: &mut Dialog, changed: Vec<u64>) {
+    if changed.is_empty() {
+        return;
+    }
+    let mut documents = changed_documents(d);
+    documents.extend(changed);
+    documents.sort_unstable();
+    documents.dedup();
+    let (mode, change) = (find_mode(d), json!({"query": change_query(d), "documents": documents}));
+    if let Some(changed) = d.fields.entry(CHANGED_WITH).or_insert_with(|| json!({})).as_object_mut() {
+        changed.insert(mode.to_owned(), change);
+    }
+}
+
+/// Whether OK would search a document that the query has changed already.
+fn already_changed(app: &DesignApp, d: &Dialog) -> bool {
+    let changed = changed_documents(d);
+    find_documents(app, d).iter().any(|uid| changed.contains(uid))
+}
 
 /// Whether the dialog has a Find (`FIND_FORMAT`) or Change Format.
 fn format_set(d: &Dialog, key: &str) -> bool {
@@ -5848,6 +5934,31 @@ fn confirm_footnote_options(app: &mut DesignApp, d: Dialog) -> Result<Value, Str
     app.run("footnote.options", p)
 }
 
+/// OK in Find/Change: changes all, unless the query has changed text already. Object has no change of its own here, nor Glyph
+/// until its Change Glyph is complete.
+fn confirm_find_change(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
+    let result = match find_mode(&d) {
+        "object" => Ok(Value::Null),
+        "glyph" if !find_glyph::complete(d.fields.get(find_glyph::CHANGE)) => Ok(Value::Null),
+        _ if already_changed(app, &d) => {
+            app.status_announced(crate::i18n::tr(&app.ui.language, find_forms::NOT_CHANGED_AGAIN).to_string());
+            Ok(json!({"count": 0, "alreadyChanged": true}))
+        }
+        _ => {
+            let params = find_change_params(&d);
+            run_find_change(app, &mut d, params)
+        }
+    };
+    app.last_find = find_query(&d);
+    // Confirmation consumes retained bounds before closing, even on an error.
+    app.session.reset_find_scope();
+    // The dialog closes, so what the Change left alone because of a table goes in the status line.
+    if let Some(line) = result.as_ref().ok().and_then(|r| find_forms::closing_status(&app.ui.language, r)) {
+        app.status(line);
+    }
+    result
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -5911,21 +6022,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        "findChange" => {
-            // OK changes all; Object has no change of its own here, nor Glyph until its Change Glyph is complete.
-            let result = match find_mode(&d) {
-                "object" => Ok(Value::Null),
-                "glyph" if !find_glyph::complete(d.fields.get(find_glyph::CHANGE)) => Ok(Value::Null),
-                _ => app.run("find.change", find_change_params(&d)),
-            };
-            // Confirmation consumes retained bounds before closing, even on an error.
-            app.session.reset_find_scope();
-            // The dialog closes, so what the Change left alone because of a table goes in the status line.
-            if let Some(line) = result.as_ref().ok().and_then(|r| find_forms::closing_status(&app.ui.language, r)) {
-                app.status(line);
-            }
-            result
-        }
+        "findChange" => confirm_find_change(app, d),
         CORNER_OPTIONS => {
             // The preview goes from its document; the corners change once, as one undo step. The
             // dialog keeps that document, so a refused value does not move the preview elsewhere.
