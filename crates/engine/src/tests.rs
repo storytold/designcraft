@@ -5,6 +5,8 @@ use super::*;
 mod autosize;
 mod file_guard;
 mod idml;
+#[cfg(not(target_arch = "wasm32"))]
+mod idml_links;
 mod ime;
 mod linked_paths;
 mod params;

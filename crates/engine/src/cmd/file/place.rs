@@ -108,7 +108,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         _ => 0,
     };
     let (pw, ph) = match pdf_page {
-        0 => designcraft_render::image_size(&bytes).ok_or_else(|| unreadable("unsupported or corrupt image"))?,
+        0 => placeable_size(&bytes).map_err(|e| bad("file.place", e))?,
         n => designcraft_render::pdf_page_size(&bytes, n as usize)
             .map(|(w, h)| (w.round().max(1.0) as u32, h.round().max(1.0) as u32))
             .ok_or_else(|| unreadable("can't read that PDF page"))?,
@@ -437,6 +437,22 @@ pub(crate) fn read_source(p: &Value) -> Result<Source> {
     Ok(Source { bytes: b, name, file, embed })
 }
 
+/// Whether `bytes` are a graphic that can be placed: its pixel size (points for a PDF page or an
+/// SVG), else why not. File › Place and the files an IDML package links to
+/// ([`crate::cmd::interchange`]) both ask this, so a package takes what Place takes. It goes by what
+/// can be read, not by [`designcraft_images::mime`], which has no type for some formats that can
+/// (Targa, PCX and others). Those are decoded to be sure: a Targa is known only by a plausible
+/// header, which other data can have too. One too large to decode goes by its header.
+pub(crate) fn placeable_size(bytes: &[u8]) -> std::result::Result<(u32, u32), &'static str> {
+    let unreadable = || designcraft_render::unreadable_reason(bytes);
+    let size = designcraft_render::image_size(bytes).ok_or_else(unreadable)?;
+    let typed = designcraft_images::mime(bytes) != "application/octet-stream";
+    if !typed && !designcraft_images::too_large_to_decode(bytes) && designcraft_images::decode_rgba(bytes).is_none() {
+        return Err(unreadable());
+    }
+    Ok(size)
+}
+
 fn eps_size(bytes: &[u8], command: &str) -> Result<Option<(f64, f64)>> {
     if !designcraft_images::is_eps(bytes) {
         return Ok(None);
@@ -547,7 +563,7 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("files").is_none() {
         let source = read_source(p)?;
         let bytes = &source.bytes;
-        let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", designcraft_render::unreadable_reason(bytes)))?;
+        let (pw, ph) = placeable_size(bytes).map_err(|e| bad("place.load", e))?;
         let natural = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
         let mut asset = Asset {
             name: source.name.clone(),
@@ -571,8 +587,7 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
         let mut source = read_source(source)?;
         source.embed |= embed;
         let bytes = &source.bytes;
-        let (pw, ph) = designcraft_render::image_size(bytes)
-            .ok_or_else(|| bad("place.load", format!("{}: {}", designcraft_render::unreadable_reason(bytes), source.name)))?;
+        let (pw, ph) = placeable_size(bytes).map_err(|e| bad("place.load", format!("{e}: {}", source.name)))?;
         let size = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
         validate_placement(size, Rect::new(0.0, 0.0, size.0, size.1), Affine::IDENTITY, "place.load")?;
         let mut asset = Asset {

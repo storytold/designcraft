@@ -262,10 +262,12 @@ pub(crate) fn import_idml_confined_report(
     package: Option<&std::path::Path>,
     font_scope: u32,
 ) -> designcraft_idml::Result<(Document, StoryWarnings)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let refused = std::cell::RefCell::new(RefusedLinks::default());
     let read = |link: &str| -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            read_packaged_link(link, package, designcraft_doc::asset_data::MAX_LINKED_BYTES).map(|(_, data, _)| data)
+            read_packaged_link(link, package, designcraft_doc::asset_data::MAX_LINKED_BYTES, &mut refused.borrow_mut()).map(|(_, data, _)| data)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -378,6 +380,8 @@ fn import_within(
     #[cfg(not(target_arch = "wasm32"))]
     let resolved_files = std::cell::RefCell::new(std::collections::HashMap::<String, ResolvedFile>::new());
     #[cfg(not(target_arch = "wasm32"))]
+    let refused = std::cell::RefCell::new(RefusedLinks::default());
+    #[cfg(not(target_arch = "wasm32"))]
     let crop_sizes =
         std::cell::RefCell::new(std::collections::HashMap::<(designcraft_doc::SourceKey, u32, designcraft_doc::PdfCrop), (f64, f64)>::new());
     #[cfg(target_arch = "wasm32")]
@@ -396,7 +400,7 @@ fn import_within(
                 // short-lived copy (up to `cap`) until `link_asset` drops the embedded buffer.
                 return Some((*bytes).clone());
             }
-            let (path, data, fingerprint) = read_packaged_link(link, package, cap)?;
+            let (path, data, fingerprint) = read_packaged_link(link, package, cap, &mut refused.borrow_mut())?;
             resolved_links.borrow_mut().insert(link.to_string(), (path.clone(), false));
             resolved_files
                 .borrow_mut()
@@ -449,6 +453,8 @@ fn import_within(
         &|family, style, gid| glyph_char_in(font_scope, family, style, gid),
         &link_asset,
     )?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let warnings = [warnings, refused.into_inner().warnings].concat();
     #[cfg(not(target_arch = "wasm32"))]
     for asset in document.assets.values_mut() {
         if asset.storage != designcraft_doc::Storage::Linked
@@ -708,10 +714,14 @@ fn packaged_link_candidates(link: &str, package: Option<&std::path::Path>) -> Ve
     candidates
 }
 
-/// Bytes an image or a graphic can be placed from (raster formats, PDF, SVG, PSD, EPS).
+/// The links of one package that led only to files that can't be placed.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_graphic(bytes: &[u8]) -> bool {
-    designcraft_images::mime(bytes) != "application/octet-stream" || designcraft_images::is_eps(bytes)
+#[derive(Default)]
+struct RefusedLinks {
+    /// Each such link: every other graphic of it goes without reading its files again.
+    links: std::collections::HashSet<String>,
+    /// A warning per link, in the order they were met.
+    warnings: Vec<String>,
 }
 
 /// Embedded images do not call the IDML resource loader. Rebind their missing links
@@ -753,10 +763,21 @@ pub(crate) fn resolve_packaged_links(document: &mut Document, package: Option<&s
 }
 
 /// The first candidate for `link` ([`packaged_link_candidates`]) that is a regular file no larger
-/// than `cap` ([`designcraft_doc::asset_data::MAX_LINKED_BYTES`]) holding an image or a graphic,
-/// with its path and the size and time to keep with its bytes ([`super::links::loaded_fingerprint`]).
+/// than `cap` ([`designcraft_doc::asset_data::MAX_LINKED_BYTES`]) holding a graphic File › Place takes
+/// ([`super::file::placeable_size`]), with its path and the size and time to keep with its bytes
+/// ([`super::links::loaded_fingerprint`]). When there is none, the first file Place would refuse is
+/// named in `refused`.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_packaged_link(link: &str, package: Option<&std::path::Path>, cap: u64) -> Option<(String, Vec<u8>, Option<designcraft_doc::Fingerprint>)> {
+fn read_packaged_link(
+    link: &str,
+    package: Option<&std::path::Path>,
+    cap: u64,
+    refused: &mut RefusedLinks,
+) -> Option<(String, Vec<u8>, Option<designcraft_doc::Fingerprint>)> {
+    if refused.links.contains(link) {
+        return None;
+    }
+    let mut unplaceable = None;
     for path in packaged_link_candidates(link, package) {
         if !crate::io::is_file(&path) {
             continue;
@@ -770,11 +791,19 @@ fn read_packaged_link(link: &str, package: Option<&std::path::Path>, cap: u64) -
         let before = super::datamerge::fingerprint_from(&metadata);
         // At most one byte over the limit, in case the file grew since.
         let Ok(bytes) = crate::io::read_capped(&path, cap) else { continue };
-        if bytes.len() as u64 > cap || !is_graphic(&bytes) {
+        if bytes.len() as u64 > cap {
+            continue;
+        }
+        if let Err(why) = super::file::placeable_size(&bytes) {
+            unplaceable.get_or_insert_with(|| format!("linked file {} can't be placed: {why}; its graphic is shown as missing", path.display()));
             continue;
         }
         let loaded = super::links::loaded_fingerprint(Some(before), &bytes);
         return Some((path.to_string_lossy().into_owned(), bytes, loaded));
+    }
+    if let Some(warning) = unplaceable {
+        refused.links.insert(link.to_string());
+        refused.warnings.push(warning);
     }
     None
 }
@@ -1394,7 +1423,7 @@ mod tests {
         assert_eq!(confined_asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()));
 
         // Over a small injected cap: `read_packaged_link` refuses via metadata without reading.
-        assert!(read_packaged_link("Links/logo.png", Some(&package), (png.len() - 1) as u64).is_none());
+        assert!(read_packaged_link("Links/logo.png", Some(&package), (png.len() - 1) as u64, &mut RefusedLinks::default()).is_none());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1402,7 +1431,10 @@ mod tests {
             std::fs::write(&over, &png).unwrap();
             std::fs::set_permissions(&over, std::fs::Permissions::from_mode(0o000)).unwrap();
             if std::fs::read(&over).is_err() {
-                assert!(read_packaged_link("Links/unreadable_over_cap.png", Some(&package), (png.len() - 1) as u64).is_none());
+                assert!(
+                    read_packaged_link("Links/unreadable_over_cap.png", Some(&package), (png.len() - 1) as u64, &mut RefusedLinks::default())
+                        .is_none()
+                );
             }
             std::fs::set_permissions(&over, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
