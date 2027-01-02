@@ -334,7 +334,7 @@ mod framework {
                 for (column, (caption, key, value, enabled)) in cells.into_iter().enumerate() {
                     let at = column as f32 * 88.0;
                     cell(ui, rect, at, row, 14.0, true, |ui, r| kit::caption(ui, Some(r), &tr(caption)));
-                    let name = tr(caption.trim_end_matches(':'));
+                    let name = tr(caption).trim_end_matches([':', '：']).trim_end().to_owned();
                     // Pages don't move within their spread yet: X and Y show where the page is.
                     let committed = cell(ui, rect, at + 16.0, row, 64.0, enabled, |ui, r| {
                         kit::length_field(ui, r, id(("page", key)), &name, Length { value: Some(value), unit: units, range: None }, enabled).0
@@ -1268,6 +1268,15 @@ mod framework_tests {
         assert_eq!(ran, [("transform.set".to_owned(), json!({"height": 120.0, "ref": reference}))]);
         let bounds = h.state().app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
         assert!((bounds.height() - 120.0).abs() < 1e-6, "{bounds:?}");
+    }
+
+    /// The field's name is the caption beside it, never the unit that shares its letter (Japanese has H as the ha).
+    #[test]
+    fn installed_object_control_panel_names_the_height_field_by_its_caption_in_japanese() {
+        let (mut app, _) = object_app(true);
+        app.ui.language = "ja".into();
+        let h = harness(app);
+        control(&h, "H", FIELDS, 0);
     }
 
     #[test]

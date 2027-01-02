@@ -682,7 +682,7 @@ pub(super) mod framework {
                 [(40.0, 18.0, 59.0, lx, vx, kx, true), (120.0, 19.0, 140.0, lw, vw, kw, !single)]
             {
                 caption(ui, b, caption_x, yy, caption_w, text);
-                let label = crate::i18n::tr(&lang, text.trim_end_matches(':')).to_owned();
+                let label = text.trim_end_matches(':').to_owned();
                 let id = control_id(ui, ("anchor", key));
                 let length = Length { value: Some(value), unit: u, range: None };
                 if let (Some(v), _) = length_field_for_target(ui, sub(b, field_x, yy, 54.0, FIELD_H), id, &label, length, enabled, target) {
@@ -699,7 +699,6 @@ pub(super) mod framework {
     }
 
     pub(super) fn guide_section(app: &mut DesignApp, ui: &mut Ui) {
-        let lang = app.ui.language.clone();
         let guide = crate::panels::guide_field(app);
         let target = guide.and_then(|g| guide_edit_target(app, g));
         let b = block(ui, 2.0 * FIELD_H + 4.0);
@@ -707,7 +706,7 @@ pub(super) mod framework {
             let yy = row as f32 * 25.0;
             let on = guide.filter(|g| g.row() == row);
             caption(ui, b, 40.0, yy, 18.0, text);
-            let label = crate::i18n::tr(&lang, text.trim_end_matches(':')).to_owned();
+            let label = text.trim_end_matches(':').to_owned();
             let length = Length { value: on.map(|g| g.value), unit: on.map_or_else(|| units(app), |g| g.unit), range: None };
             let id = control_id(ui, ("guide", key));
             let (typed, _) = length_field_for_target(ui, sub(b, 59.0, yy, 135.0, FIELD_H), id, &label, length, on.is_some(), target);

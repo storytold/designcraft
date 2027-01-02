@@ -223,7 +223,7 @@ pub(crate) mod framework {
                     let value = if guide.is_some() { on_guide.map(|g| g.value) } else { values.map(|v| v[index]) };
                     let enabled = (selected || on_guide.is_some()) && !(single_anchor && index >= 2);
                     let unit = on_guide.map_or(units, |g| g.unit);
-                    let name = tr(label.trim_end_matches(':'));
+                    let name = label.trim_end_matches(':').to_owned();
                     let committed = cell(ui, rect, x + 15.0, row, 86.0, enabled, |ui, at| {
                         kit::length_field_for_target(ui, at, id(key), &name, Length { value, unit, range: None }, enabled, geometry_target).0
                     });
