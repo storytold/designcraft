@@ -303,8 +303,12 @@ struct Importer<'r> {
     footnote_options: designcraft_doc::FootnoteOptions,
     /// Text destination Self → anchor id.
     anchor_ids: HashMap<String, u64>,
-    /// Cross-reference source Self → (story, index in its cross-references).
-    xref_srcs: HashMap<String, (StoryId, usize)>,
+    /// Cross-reference source Self → the reference's place: 1 for the first one read, whatever
+    /// text it is in (a story, a table cell, a footnote). `CrossRef::target` holds the place until
+    /// [`Importer::resolve_xref_destinations`] puts the destination there.
+    xref_srcs: HashMap<String, u64>,
+    /// How many cross-references have been read: the place of the last one.
+    xrefs_read: u64,
     /// `HyperlinkPageItemSource` Self → the page item's Self (#1446). Items are read after the
     /// hyperlinks are listed, so the names are resolved at the end, in [`Importer::finish`].
     link_item_srcs: HashMap<String, String>,
@@ -421,6 +425,7 @@ impl<'r> Importer<'r> {
             footnote_options: Default::default(),
             anchor_ids: HashMap::new(),
             xref_srcs: HashMap::new(),
+            xrefs_read: 0,
             link_item_srcs: HashMap::new(),
             link_text_srcs: HashMap::new(),
             nested_link_srcs: std::collections::HashSet::new(),
@@ -684,14 +689,7 @@ impl<'r> Importer<'r> {
         }
         (self.toc_styles, self.tocs) = self.tocs_of(top);
         self.place_index_xrefs();
-        // Cross-references point at their hyperlink's destination.
-        for h in top_els_of(top, TopKind::Hyperlink) {
-            let (Some(src), Some(dest)) = (h.get("Source"), h.prop("Destination")) else { continue };
-            let (Some(&(sid, k)), Some(&target)) = (self.xref_srcs.get(src), self.anchor_ids.get(dest.trim())) else { continue };
-            if let Some(x) = self.stories.get_mut(&sid).and_then(|st| st.xrefs.get_mut(k)) {
-                Arc::make_mut(x).target = target;
-            }
-        }
+        self.resolve_xref_destinations(top);
         // Parent spreads: ids first (pages reference other parents).
         let masters: Vec<craft_idml::model::Spread> =
             top.iter().filter(|node| node.kind == TopKind::MasterSpread).filter_map(|node| node.spread().cloned()).collect();
@@ -804,6 +802,42 @@ impl<'r> Importer<'r> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Point each cross-reference at its hyperlink's destination, whatever text it is in. Until
+    /// here its target is its place among the references read; every one is visited, so after
+    /// this a target is an anchor's id, or 0 for a reference without a destination.
+    fn resolve_xref_destinations(&mut self, top: &[TopLevelNode]) {
+        let mut anchors: HashMap<u64, u64> = HashMap::new();
+        for h in top_els_of(top, TopKind::Hyperlink) {
+            let (Some(src), Some(dest)) = (h.get("Source"), h.prop("Destination")) else { continue };
+            let (Some(&place), Some(&anchor)) = (self.xref_srcs.get(src), self.anchor_ids.get(dest.trim())) else { continue };
+            anchors.insert(place, anchor);
+        }
+        let mut lost = 0usize;
+        let mut resolve = |text: &mut Story| {
+            for x in &mut text.xrefs {
+                let anchor = anchors.get(&x.target).copied();
+                lost += usize::from(anchor.is_none());
+                Arc::make_mut(x).target = anchor.unwrap_or(0);
+            }
+        };
+        for story in self.stories.values_mut() {
+            // This recurses through nested tables and footnotes, no deeper than `nesting` lets
+            // a package nest them.
+            story.for_each_text_mut(&mut resolve);
+            // That visit leaves endnotes to its caller. The importer reads none (an
+            // `EndnoteRange` is skipped); they are visited so that every text a story can hold
+            // is, and a reference in one could not keep its place as its target.
+            for note in &mut story.endnotes {
+                Arc::make_mut(note).text.for_each_text_mut(&mut resolve);
+            }
+        }
+        if lost > 0 {
+            self.warnings.push(format!(
+                "{lost} cross-reference(s) have no destination in the package, or one in a table cell or a footnote, which this importer cannot point at yet: their text is not updated until they are pointed at a destination again"
+            ));
         }
     }
 
