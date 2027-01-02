@@ -628,13 +628,7 @@ fn rasterize_where_with_links(
         }
         img_item.alt_text = it.alt_text.clone();
         img_item.export_options = it.export_options.clone();
-        let linked = keep_links
-            && d.hyperlinks.iter().any(|link| match &link.source {
-                designcraft_doc::HyperlinkSource::Item { id: source } => d.top_level_of(*source) == Some(id),
-                designcraft_doc::HyperlinkSource::Text { story, .. } => {
-                    d.story(*story).is_some_and(|st| st.frames.iter().any(|frame| d.top_level_of(*frame) == Some(id)))
-                }
-            });
+        let linked = keep_links && carries_links(d, id);
         // Same place in the stacking order.
         let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
         if let Some(pos) = osp.items.iter().position(|x| x.id == id) {
@@ -652,6 +646,18 @@ fn rasterize_where_with_links(
         }
     }
     (Some(out), n)
+}
+
+/// Whether the spread-level object `id` is or holds the source of a hyperlink, or a frame of a table
+/// of contents whose entries the PDF links to their pages (the export also needs the frame to warn
+/// about a table edited since its last update).
+fn carries_links(d: &designcraft_doc::Document, id: designcraft_doc::ItemId) -> bool {
+    use designcraft_doc::HyperlinkSource;
+    let holds_story = |story| d.story(story).is_some_and(|st| st.frames.iter().any(|frame| d.top_level_of(*frame) == Some(id)));
+    d.hyperlinks.iter().any(|link| match &link.source {
+        HyperlinkSource::Item { id: source } => d.top_level_of(*source) == Some(id),
+        HyperlinkSource::Text { story, .. } => holds_story(*story),
+    }) || d.tocs.iter().any(|toc| !toc.entry_pages.is_empty() && holds_story(toc.story))
 }
 
 /// The items spread `si` draws after its item `id`, in the renderer's order (layers back to
@@ -729,7 +735,8 @@ fn has_wrap(it: &designcraft_doc::Item, depth: usize) -> bool {
 /// Nesting depth past which groups inside a rasterised object keep no stand-in children.
 const MAX_STAND_IN_DEPTH: usize = 64;
 
-/// Nonprinting link geometry, retaining text stories and wrap but no interactive annotations.
+/// Nonprinting link geometry for an object that [`carries_links`], retaining text stories and wrap
+/// but no interactive annotations.
 fn link_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::Item {
     use designcraft_doc::Content;
     let mut c = it.clone();

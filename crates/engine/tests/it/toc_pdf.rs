@@ -78,18 +78,24 @@ impl Exported {
 
     /// Where the links on `page` that go to a page go, from the top of the page down.
     fn links(&self, page: usize) -> Vec<usize> {
+        self.placed_links(page).into_iter().map(|(_, page)| page).collect()
+    }
+
+    /// The links on `page` that go to a page, from the top of the page down: the rectangle of each
+    /// (left, bottom, right, top; up from the bottom of the page) and where it goes.
+    fn placed_links(&self, page: usize) -> Vec<([f64; 4], usize)> {
         let page = self.file.dict(&Object::Ref(self.pages[page])).unwrap();
         let annotations = page.get(b"Annots").and_then(|a| self.file.resolve(a).as_array().cloned()).unwrap_or_default();
-        let mut links: Vec<(f64, usize)> = annotations
+        let mut links: Vec<([f64; 4], usize)> = annotations
             .iter()
             .filter_map(|a| {
                 let a = self.file.dict(a)?;
-                let top = self.file.resolve(a.get(b"Rect")?).as_array()?.get(3)?.as_f64()?;
-                Some((top, self.target(&a)?))
+                let rect: Vec<f64> = self.file.resolve(a.get(b"Rect")?).as_array()?.iter().filter_map(Object::as_f64).collect();
+                Some((rect.try_into().ok()?, self.target(&a)?))
             })
             .collect();
-        links.sort_by(|a, b| b.0.total_cmp(&a.0));
-        links.into_iter().map(|(_, page)| page).collect()
+        links.sort_by(|(a, _), (b, _)| b[3].total_cmp(&a[3]));
+        links
     }
 
     /// The outline as (depth from 1, page), in reading order.
@@ -167,6 +173,31 @@ fn a_toc_edited_by_hand_exports_without_links_and_with_a_warning() {
     let pdf = export(&mut s, json!({}));
     assert_eq!(pdf.links(0), heading_pages(&s, &frames));
     assert!(!pdf.warnings.contains(warning), "{}", pdf.warnings);
+}
+
+/// An effect the export draws as an image of the whole frame takes no links away: the entries
+/// link to the same pages, where the frame is and not over the glow around it.
+#[test]
+fn a_toc_in_a_frame_exported_as_an_image_keeps_its_links() {
+    for tagged in [false, true] {
+        let (mut s, frames) = with_toc("Contents");
+        let want = heading_pages(&s, &frames);
+        assert_eq!(export(&mut s, json!({"tagged": tagged})).links(0), want, "without the effect, tagged {tagged}");
+
+        let toc = doc(&s).story(doc(&s).tocs[0].story).unwrap().frames[0];
+        s.execute("object.outerGlow", &json!({"ids": [toc.0], "on": true, "size": 12})).unwrap();
+        let pdf = export(&mut s, json!({"tagged": tagged}));
+        assert!(pdf.warnings.contains("exported as images"), "the frame is an image: {}", pdf.warnings);
+        assert_eq!(pdf.links(0), want, "with the effect, tagged {tagged}");
+
+        let (page, frame) = (doc(&s).spreads[0].pages[0].bounds(), doc(&s).item(toc).unwrap().bounds());
+        // PDF numbers are rounded.
+        let slack = 0.01;
+        for ([left, bottom, right, top], _) in pdf.placed_links(0) {
+            assert!(left >= frame.x0 - page.x0 - slack && right <= frame.x1 - page.x0 + slack, "{left} to {right} across {frame:?}");
+            assert!(top <= page.y1 - frame.y0 + slack && bottom >= page.y1 - frame.y1 - slack, "{bottom} to {top} up {frame:?}");
+        }
+    }
 }
 
 /// The bookmarks of every level reach the file's outline, nested as the entries are, and each goes
