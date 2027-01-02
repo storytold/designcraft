@@ -1,4 +1,4 @@
-use super::invoke::TEXT_FIELD_COMMANDS;
+use super::invoke::{TEXT_FIELD_COMMANDS, insert_misses_the_caret};
 use super::ui_commands::ui_label;
 use super::{DesignApp, Value};
 
@@ -363,9 +363,10 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
                         .any(|it| it.graphic().is_some() && !it.locked && st.doc.layer(it.layer).is_none_or(|layer| !layer.locked))
                 }));
     }
-    // Em Space and En Space go in at an insertion point only; they do not replace selected text.
-    if matches!(id, "app.insertEmSpace" | "app.insertEnSpace") {
-        let caret = app.session.active().and_then(|d| d.selection.text).is_some_and(|t| t.is_caret());
+    // Em Space, En Space and the non-joiner go in at an insertion point only; they do not replace selected text.
+    if matches!(id, "app.insertEmSpace" | "app.insertEnSpace" | "app.insertNonJoiner") {
+        // Selected table cells carry a caret too, but typing would replace what they hold.
+        let caret = app.session.active().is_some_and(|d| d.selection.cells.is_none() && d.selection.text.is_some_and(|t| t.is_caret()));
         return caret && enabled(app, "text.insert");
     }
     // Go to Row runs on a named table from anywhere; the menu item needs the selection in a table.
@@ -411,9 +412,10 @@ pub fn menu_item_enabled(app: &DesignApp, id: &str, params: &Value) -> bool {
 }
 
 /// Whether a native menu bar item can be chosen: as in the in-window menus, but the editing
-/// commands a focused text field takes are always available to it.
+/// commands a focused text field takes are always available to it, and the characters typed at the canvas caret wait.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
-    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || (presentation_allows(app, id) && menu_enabled(app, id))
+    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id))
+        || (presentation_allows(app, id) && menu_enabled(app, id) && !insert_misses_the_caret(app, ctx, id))
 }
 
 /// The commands keys and the macOS menu bar run while presenting: screen modes and Presentation's own, zoom and fit,
