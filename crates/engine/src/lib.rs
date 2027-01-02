@@ -970,6 +970,11 @@ pub enum Destination {
     Parent(SpreadId),
 }
 
+/// Commands that end a record preview before they run, so they act on the template and not the filled document.
+fn ends_data_preview(id: &str, spec: &CommandSpec) -> bool {
+    id != "data.preview" && !runs_beside_document(id) && (spec.undoable || spec.journal)
+}
+
 pub struct Session {
     docs: Vec<DocState>,
     active: Option<usize>,
@@ -1604,7 +1609,7 @@ impl Session {
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
         // itself is the one command that fills the live document. The button preview runs on
         // session state beside the document, so it leaves a record preview showing.
-        if id != "data.preview" && !runs_beside_document(id) && (spec.undoable || spec.journal) {
+        if ends_data_preview(id, spec) {
             self.stop_data_preview();
         }
         // Preview restoration can replace the document before a Find handler resolves bounds.
@@ -1748,9 +1753,12 @@ impl Session {
             let named = if cmd::selection_reason(&e) { cmd::named_targets(spec, params) } else { None };
             let Some(ids) = named else { return Err(EngineError::Disabled(id.into(), e)) };
             let st = self.doc()?;
-            // Button commands also act on objects anchored in text; other handlers look up spreads only.
-            let anchored = id.starts_with("button.");
-            if let Some(gone) = ids.iter().find(|i| st.doc.item(**i).is_none() && !(anchored && st.doc.anchored_item(**i).is_some())) {
+            // Button and form commands also act on objects anchored in text; other handlers look up spreads only. An
+            // anchored object must be in the document the command edits: the template when the command ends a record
+            // preview, so a refusal here leaves the preview showing.
+            let anchored = id.starts_with("button.") || id.starts_with("form.");
+            let edited = if ends_data_preview(id, spec) { st.preview_stash.as_ref().unwrap_or(&st.doc) } else { &st.doc };
+            if let Some(gone) = ids.iter().find(|i| st.doc.item(**i).is_none() && !(anchored && edited.anchored_item(**i).is_some())) {
                 return Err(EngineError::Disabled(id.into(), format!("no object with id {}", gone.0)));
             }
         }
