@@ -110,7 +110,7 @@ mod style;
 pub mod table;
 pub mod tabs;
 pub mod text;
-mod thread;
+pub(crate) mod thread;
 pub(crate) mod toc;
 mod transitions;
 mod trapping;
