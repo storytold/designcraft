@@ -103,6 +103,7 @@ fn thread(s: &mut Session, p: &Value) -> Result<Value> {
         };
         d.check_thread(from, to)?;
         d.thread_keeping_story(from, to)?;
+        super::anchored::check_nesting(d, "text.thread")?;
         let sid = d.item(from).and_then(|i| i.text_frame()).map(|t| t.story).ok_or_else(|| bad("text.thread", "threading lost the story"))?;
         let pages = if autoflow { super::place_text_autoflow(d, sid, AUTOFLOW_MAX_PAGES, "text.thread", false)? } else { 0 };
         *sel = Selection::items(vec![joined]);
@@ -205,6 +206,49 @@ mod tests {
         assert_eq!(st["text"], "First\nSecond");
         assert!(s.doc().unwrap().doc.story(designcraft_doc::StoryId(sb)).is_none());
         s.doc().unwrap().doc.check().unwrap();
+    }
+
+    fn reopens(s: &Session) {
+        let doc = &s.doc().unwrap().doc;
+        doc.check().unwrap();
+        assert_eq!(designcraft_format::load(&designcraft_format::save(doc).unwrap()).expect("the saved document opens"), **doc);
+    }
+
+    /// Threading and unthreading moved only the frames on a page to their new story. One anchored in text kept the old
+    /// story, which was gone.
+    #[test]
+    fn a_threaded_frame_anchored_in_other_text_goes_along() {
+        let mut s = session();
+        let (a, _) = text_frame(&mut s, [72.0, 72.0, 200.0, 120.0], "First");
+        let (b, _) = text_frame(&mut s, [72.0, 300.0, 200.0, 400.0], "Second");
+        let (c, _) = text_frame(&mut s, [72.0, 500.0, 200.0, 600.0], "");
+        let (_, host) = text_frame(&mut s, [300.0, 72.0, 400.0, 200.0], "Host");
+        s.execute("text.thread", &json!({"from": b, "to": c})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [c], "story": host, "pos": 1})).unwrap();
+
+        s.execute("text.thread", &json!({"from": a, "to": b})).unwrap();
+        assert_eq!(frames(&mut s, a), [a, b, c]);
+        reopens(&s);
+        s.execute("text.unthread", &json!({"frame": a})).unwrap();
+        assert_eq!(frames(&mut s, a), [a]);
+        assert_eq!(frames(&mut s, b), [b, c]);
+        reopens(&s);
+    }
+
+    /// A text holding a frame that shows the same text has no layout, and a document with one does not open.
+    #[test]
+    fn threading_that_puts_a_text_inside_itself_is_refused() {
+        let mut s = session();
+        let (a, sa) = text_frame(&mut s, [72.0, 72.0, 200.0, 120.0], "First");
+        let (b, _) = text_frame(&mut s, [72.0, 300.0, 200.0, 400.0], "Second");
+        let (c, _) = text_frame(&mut s, [72.0, 500.0, 200.0, 600.0], "");
+        s.execute("text.thread", &json!({"from": b, "to": c})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [c], "story": sa, "pos": 1})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("text.thread", &json!({"from": b, "to": a})).is_err());
+        assert!(s.execute("text.thread", &json!({"from": a, "to": b})).is_err());
+        assert_eq!(*s.doc().unwrap().doc, *before);
+        reopens(&s);
     }
 
     #[test]

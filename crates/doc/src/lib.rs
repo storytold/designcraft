@@ -2194,6 +2194,12 @@ impl Document {
         }
     }
 
+    /// Whether the text frames anchored in text lead back to the text they are anchored in, or nest too deeply: an
+    /// edit that lets one do so is refused, since such a document does not open ([`Document::check`]).
+    pub fn check_anchored_nesting(&self) -> Result<()> {
+        check_nesting(&self.anchored_items())
+    }
+
     /// Validate structural invariants (ids unique, threads consistent, stories well-formed).
     pub fn check(&self) -> Result<()> {
         for f in &self.styles.composite_fonts {
@@ -2300,49 +2306,17 @@ impl Document {
                 }
             }
         }
-        let mut edges: std::collections::HashMap<StoryId, Vec<StoryId>> = std::collections::HashMap::new();
-        for (owner, item) in embedded {
+        for (_, item) in &embedded {
             if !ids.insert(item.id.0) {
                 return Err(DocError::Invalid(format!("duplicate item id {}", item.id)));
             }
-            if let Some(tf) = item.text_frame() {
-                if !threads.contains(&(tf.story, item.id)) {
-                    return Err(DocError::Invalid(format!("embedded text frame {} not in its story's thread", item.id)));
-                }
-                edges.entry(owner).or_default().push(tf.story);
+            if let Some(tf) = item.text_frame()
+                && !threads.contains(&(tf.story, item.id))
+            {
+                return Err(DocError::Invalid(format!("embedded text frame {} not in its story's thread", item.id)));
             }
         }
-        // Reject cycles and excessive nesting before renderers follow embedded frames.
-        fn visit(
-            id: StoryId,
-            edges: &std::collections::HashMap<StoryId, Vec<StoryId>>,
-            path: &mut Vec<StoryId>,
-            done: &mut std::collections::HashMap<StoryId, usize>,
-        ) -> Result<usize> {
-            if path.contains(&id) || path.len() >= 64 {
-                return Err(DocError::Invalid("cyclic or excessively nested anchored text frames".into()));
-            }
-            if let Some(&height) = done.get(&id) {
-                return Ok(height);
-            }
-            path.push(id);
-            let mut height = 1;
-            if let Some(children) = edges.get(&id) {
-                for &child in children {
-                    height = height.max(1 + visit(child, edges, path, done)?);
-                }
-            }
-            path.pop();
-            if height > 64 {
-                return Err(DocError::Invalid("excessively nested anchored text frames".into()));
-            }
-            done.insert(id, height);
-            Ok(height)
-        }
-        let mut done = std::collections::HashMap::new();
-        for &id in edges.keys() {
-            visit(id, &edges, &mut Vec::new(), &mut done)?;
-        }
+        check_nesting(&embedded)?;
         if self.next_id < ids.iter().copied().max().unwrap_or(0) {
             return Err(DocError::Invalid("next_id behind existing ids".into()));
         }
@@ -2352,6 +2326,48 @@ impl Document {
         }
         Ok(())
     }
+}
+
+/// Reject cycles and excessive nesting of the text frames among `anchored` (the anchored items with the story each
+/// is in) before renderers follow them.
+fn check_nesting(anchored: &[(StoryId, &Item)]) -> Result<()> {
+    let mut edges: std::collections::HashMap<StoryId, Vec<StoryId>> = std::collections::HashMap::new();
+    for (owner, item) in anchored {
+        if let Some(tf) = item.text_frame() {
+            edges.entry(*owner).or_default().push(tf.story);
+        }
+    }
+    fn visit(
+        id: StoryId,
+        edges: &std::collections::HashMap<StoryId, Vec<StoryId>>,
+        path: &mut Vec<StoryId>,
+        done: &mut std::collections::HashMap<StoryId, usize>,
+    ) -> Result<usize> {
+        if path.contains(&id) || path.len() >= 64 {
+            return Err(DocError::Invalid("cyclic or excessively nested anchored text frames".into()));
+        }
+        if let Some(&height) = done.get(&id) {
+            return Ok(height);
+        }
+        path.push(id);
+        let mut height = 1;
+        if let Some(children) = edges.get(&id) {
+            for &child in children {
+                height = height.max(1 + visit(child, edges, path, done)?);
+            }
+        }
+        path.pop();
+        if height > 64 {
+            return Err(DocError::Invalid("excessively nested anchored text frames".into()));
+        }
+        done.insert(id, height);
+        Ok(height)
+    }
+    let mut done = std::collections::HashMap::new();
+    for &id in edges.keys() {
+        visit(id, &edges, &mut Vec::new(), &mut done)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

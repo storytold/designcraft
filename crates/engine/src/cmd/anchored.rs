@@ -327,6 +327,12 @@ fn check_anchored(d: &Document, cmd: &str) -> Result<()> {
     d.check().map_err(|e| bad(cmd, format!("these items cannot be anchored here: {e}")))
 }
 
+/// Refuse an edit that leaves a text holding, through its anchored frames, a frame that shows the same text: the
+/// saved document would not open.
+pub(super) fn check_nesting(d: &Document, cmd: &str) -> Result<()> {
+    d.check_anchored_nesting().map_err(|_| bad(cmd, "a frame anchored in this text would show the same text: release that frame first"))
+}
+
 /// Anchor copies of `items` (in spread coordinates) at `pos` of `sid`, or of its table cell
 /// `cell`; returns the end position.
 pub(crate) fn anchor_items(

@@ -74,6 +74,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     for (child, parent) in &todo {
                         copy_into(d, *parent, *child)?;
                     }
+                    super::anchored::check_nesting(d, "story.updateLink")?;
                     Ok(json!({"updated": todo.len()}))
                 })
             }
@@ -131,5 +132,18 @@ mod tests {
         assert_eq!(d.stories[&child].text, "Revised");
         assert!(!d.stories[&child].frames.is_empty(), "keeps its frame");
         assert_eq!(s.execute("story.links", &json!({})).unwrap()[0]["outOfDate"], false);
+    }
+
+    /// The linked copy would hold the frame it is shown in, and the saved document did not open.
+    #[test]
+    fn a_link_to_text_that_holds_the_linked_frame_is_not_updated() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let parent = s.execute("frame.create", &json!({"rect": [72, 72, 200, 120], "content": "text", "text": "Parent", "caret": false})).unwrap();
+        let child = s.execute("story.placeAndLink", &json!({"story": parent["story"], "rect": [72, 300, 200, 400]})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [child["id"]], "story": parent["story"], "pos": 1})).unwrap();
+        assert!(s.execute("story.updateLink", &json!({})).is_err());
+        let doc = &s.doc().unwrap().doc;
+        designcraft_format::load(&designcraft_format::save(doc).unwrap()).expect("the saved document opens");
     }
 }
