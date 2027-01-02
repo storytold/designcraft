@@ -1580,6 +1580,67 @@ mod framework_path {
         assert_eq!(document(&h).page_count(), 8);
     }
 
+    /// A five-page document (1, 2-3, 4-5) with an item on each side of its parent.
+    fn app_with_parent_items() -> DesignApp {
+        let mut app = app_with(5, true);
+        for x in [72.0, 684.0] {
+            let rect = [x, 72.0, x + 100.0, 200.0];
+            app.run("frame.create", json!({"spread": {"kind": "parent", "index": 0}, "rect": rect, "content": "unassigned"})).unwrap();
+        }
+        app
+    }
+
+    /// The numbers of the pages that override parent items.
+    fn overridden_pages(h: &Installed) -> Vec<usize> {
+        document(h).pages().filter(|(_, _, p)| !p.overridden.is_empty()).map(|(abs, _, _)| abs + 1).collect()
+    }
+
+    /// Override All Parent Page Items asks for nothing: it takes the pages selected in the Pages panel, wherever the view
+    /// is, else the spread in view, and with neither it changes nothing (#3189).
+    #[test]
+    fn override_all_takes_the_selected_pages_or_the_spread_in_view() {
+        let run = |h: &mut Installed| {
+            crate::menus::activate(h.state_mut(), "layout.overrideParentItems", &serde_json::Value::Null);
+            steps(h, 3);
+            assert!(h.state().ui.dialog.is_none());
+            let pages = overridden_pages(h);
+            if !pages.is_empty() {
+                h.state_mut().run("edit.undo", json!({})).unwrap();
+                steps(h, 3);
+            }
+            pages
+        };
+        let mut h = open(app_with_parent_items(), vec2(300.0, 900.0));
+        crate::canvas::go_to_page(h.state_mut(), 2);
+        steps(&mut h, 3);
+        assert_eq!(run(&mut h), vec![2, 3], "nothing selected: the spread in view");
+
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        crate::canvas::go_to_page(h.state_mut(), 0);
+        steps(&mut h, 3);
+        assert_eq!(run(&mut h), vec![2, 4], "the selected pages, not their spreads or the page in view");
+
+        clear_page_selection(h.state_mut());
+        h.state_mut().run("layout.parents.edit", json!({"on": true})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(run(&mut h), Vec::<usize>::new(), "no document page selected or in view");
+    }
+
+    /// The context menu's Override All acts on the selection when it opens on a selected page, else on its own page.
+    #[test]
+    fn context_menu_override_all_takes_the_selection_only_from_a_selected_page() {
+        let mut h = open(app_with_parent_items(), vec2(300.0, 900.0));
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        right_click(&mut h, "Page 5");
+        click(&mut h, "Override All Parent Page Items");
+        assert_eq!(overridden_pages(&h), vec![5]);
+        right_click(&mut h, "Page 4");
+        click(&mut h, "Override All Parent Page Items");
+        assert_eq!(overridden_pages(&h), vec![2, 4, 5]);
+    }
+
     /// Alt-dragging either a multi-page selection or a page from a 2-page spread rejects copy instead of falling back
     /// to moving pages.
     #[test]

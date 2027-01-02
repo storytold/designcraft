@@ -88,6 +88,16 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_apply_parent(app, &[cur]);
         return;
     }
+    // Override All Parent Page Items: on the pages selected in the Pages panel, else the current spread.
+    if params.is_null() && id == "layout.overrideParentItems" {
+        let pages = pages_to_override(app);
+        if pages.is_empty() {
+            app.status_announced(crate::i18n::tr(&app.ui.language, "Select a document page first").to_owned());
+        } else {
+            let _ = app.run(id, json!({"pages": pages}));
+        }
+        return;
+    }
     if params.is_null() && id == "layout.parents.new" {
         crate::panels::pages::open_new_parent(app);
         return;
@@ -184,6 +194,17 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         return;
     }
     let _ = app.run(id, p);
+}
+
+/// The 0-based pages Override All Parent Page Items acts on: those selected in the Pages panel, else those of the
+/// current page's spread; none while parents are edited and no page is selected.
+fn pages_to_override(app: &DesignApp) -> Vec<usize> {
+    let Some(st) = app.session.active() else { return Vec::new() };
+    if let Some(pages) = crate::panels::pages::explicit_selection(app, &st.doc).filter(|pages| !pages.is_empty()) {
+        return pages;
+    }
+    let spread = crate::canvas::current_page(app).and_then(|page| st.doc.page_loc(page)).map(|(si, _)| si);
+    st.doc.pages().filter(|(_, si, _)| Some(*si) == spread).map(|(abs, _, _)| abs).collect()
 }
 
 /// The spread the guide commands of the menus act on: the one in view (a parent spread while

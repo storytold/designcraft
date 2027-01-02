@@ -16,6 +16,7 @@ mod registry;
 mod sections;
 
 pub(crate) use pages::{resize_pages, resize_pages_owned};
+pub(super) use registry::page_indices;
 pub use sections::chapter_numbering;
 
 pub fn specs() -> Vec<CommandSpec> {

@@ -2218,7 +2218,7 @@ How to read an entry:
 **Override All Parent Page Items** · menu: Layout › Pages · shortcut: `Cmd+Alt+Shift+L`
 
 ```text
-{page (0-based), ids?: parent items (default: all that show on the page)} → {ids} the page's editable copies
+{pages?: [0-based page indices], page?: one 0-based page index instead of `pages` (default: the selected item's page, else the first), ids?: parent items (default: all that show on the pages)} → {ids: the pages' editable copies, withoutParent: the pages skipped because they have no parent} — refused when none of the pages has a parent
 ```
 
 ### `layout.pageOptions`
