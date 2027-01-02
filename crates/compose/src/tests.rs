@@ -6,6 +6,7 @@ use super::*;
 
 mod framegrid;
 mod hyphen_ranks;
+mod page_relays;
 
 #[test]
 fn long_wrapped_paragraph_rechecks_width_after_estimated_slots_end() {
