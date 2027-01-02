@@ -11,8 +11,9 @@ fn recursive_layout_reference(f: &Fonts, n: &Node, size: f64) -> MBox {
         Node::Frac(a, b) => recursive_fraction_reference(f, a, b, size),
         Node::Sqrt(idx, a) => recursive_sqrt_reference(f, idx, a, size),
         Node::Big(op) => recursive_big_reference(f, op, size),
-        Node::Scripts { base, sup, sub } => recursive_scripts_reference(f, base, sup, sub, size),
+        Node::Scripts { base, sup, sub, .. } => recursive_scripts_reference(f, base, sup, sub, size),
         Node::Fenced(open, body, close) => recursive_fenced_reference(f, open, body, close, size),
+        Node::Matrix(rows) => matrix_box(rows.iter().map(|r| r.iter().map(|c| recursive_layout_reference(f, c, size)).collect()).collect(), size),
     }
 }
 
@@ -195,7 +196,7 @@ fn parses_the_common_constructs() {
     assert!(matches!(&v[0], Node::Frac(_, _)));
     let n = parse(r"\sum_{i=1}^{n} i^2 \le \alpha");
     let Node::Group(v) = &n else { panic!() };
-    assert!(matches!(&v[0], Node::Scripts { base, sup: Some(_), sub: Some(_) } if matches!(**base, Node::Big(_))));
+    assert!(matches!(&v[0], Node::Scripts { base, sup: Some(_), sub: Some(_), .. } if matches!(**base, Node::Big(_))));
     assert!(v.iter().any(|x| *x == Node::Sym("≤".into(), Class::Rel)));
     assert!(v.iter().any(|x| *x == Node::Sym("α".into(), Class::Ident)));
     let n = parse(r"\left( \frac{1}{2} \right) + \text{if } x");
@@ -284,7 +285,7 @@ fn shape(root: &Node) -> ([usize; 6], usize) {
                 counts[3] += 1;
                 work.push((body, depth + 1));
             }
-            Node::Scripts { base, sup, sub } => {
+            Node::Scripts { base, sup, sub, .. } => {
                 counts[4] += 1;
                 work.push((base, depth + 1));
                 if let Some(sup) = sup {
@@ -389,6 +390,7 @@ fn heap_continuations_preserve_small_grammar_and_script_precedence() {
             base: Box::new(sym("x")),
             sup: Some(Box::new(Node::Group(vec![sym("c")]))),
             sub: Some(Box::new(Node::Group(vec![sym("d")]))),
+            place: Placement::Auto,
         }])
     );
     assert_eq!(
@@ -441,7 +443,12 @@ fn mixed_chain(depth: usize) -> Node {
             0 => Node::Group(vec![node]),
             1 => Node::Frac(Box::new(node), Box::new(Node::Text("d".into()))),
             2 => Node::Sqrt(Some(Box::new(Node::Text("3".into()))), Box::new(node)),
-            3 => Node::Scripts { base: Box::new(node), sup: Some(Box::new(Node::Text("p".into()))), sub: Some(Box::new(Node::Text("q".into()))) },
+            3 => Node::Scripts {
+                base: Box::new(node),
+                sup: Some(Box::new(Node::Text("p".into()))),
+                sub: Some(Box::new(Node::Text("q".into()))),
+                place: Placement::Auto,
+            },
             _ => Node::Fenced("(".into(), Box::new(node), ")".into()),
         };
     }
@@ -457,8 +464,9 @@ fn deep_nodes_drop_when_replaced_or_owned_by_unwinding_continuations() {
         let old = Box::new(mixed_chain(50_000));
         let other = Box::new(Node::Text("other".into()));
         let (sup, sub) = if up { (Some(old), Some(other)) } else { (Some(other), Some(old)) };
-        let root = attach_script(Node::Scripts { base: Box::new(Node::Big("∑".into())), sup, sub }, Node::Text("new".into()), up);
-        let Node::Scripts { base, sup, sub } = &root else { panic!("script wrapper") };
+        let root =
+            attach_script(Node::Scripts { base: Box::new(Node::Big("∑".into())), sup, sub, place: Placement::Auto }, Node::Text("new".into()), up);
+        let Node::Scripts { base, sup, sub, .. } = &root else { panic!("script wrapper") };
         assert!(matches!(&**base, Node::Big(s) if s == "∑"));
         let (replaced, retained) = if up { (sup, sub) } else { (sub, sup) };
         assert!(matches!(replaced.as_deref(), Some(Node::Text(s)) if s == "new"));
@@ -482,4 +490,38 @@ fn svg_drops_control_characters_forbidden_by_xml() {
     assert!(!svg.chars().any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r')), "control character in SVG: {svg:?}");
     // The dropped characters take no width either.
     assert_eq!(to_svg("a\u{1}b\u{c}", 12.0).1, to_svg("ab", 12.0).1);
+}
+
+/// The x and y of each character an equation draws, in order.
+fn placed(latex: &str) -> Vec<(char, f64, f64)> {
+    let f = Fonts::load();
+    let els = layout(&f, &parse(latex), 10.0).els;
+    els.into_iter().filter_map(|e| if let Elem::Text { x, y, s, .. } = e { Some((s.chars().next()?, x, y)) } else { None }).collect()
+}
+
+#[test]
+fn a_matrix_sets_its_cells_in_rows_and_columns() {
+    let got = placed(r"\begin{matrix} a & b \\ c & \frac{d}{e} \\ \end{matrix} x");
+    assert_eq!(got.iter().map(|g| g.0).collect::<String>(), "abcdex");
+    let at = |c: char| got.iter().find(|g| g.0 == c).map(|g| (g.1, g.2)).unwrap();
+    assert!(at('a').0 < at('b').0 && at('a').1 == at('b').1, "one row, one baseline: {got:?}");
+    assert!(at('c').1 > at('a').1 && at('d').1 > at('b').1, "the second row is below: {got:?}");
+    assert!(at('x').0 > at('b').0 && at('a').1 < at('x').1 && at('x').1 < at('c').1, "centred beside what follows: {got:?}");
+}
+
+/// A cell ends only at its own row's marks, and input that stops early keeps what it has.
+#[test]
+fn matrix_cells_nest_and_unfinished_ones_are_kept() {
+    let cells = |latex: &str| match &parse(latex) {
+        Node::Group(n) => match &n[0] {
+            Node::Matrix(rows) => rows.iter().map(Vec::len).collect::<Vec<_>>(),
+            other => panic!("{latex}: {other:?}"),
+        },
+        other => panic!("{latex}: {other:?}"),
+    };
+    assert_eq!(cells(r"\begin{matrix}\left(\begin{matrix}a&b\\c&d\end{matrix}\right)&\&\\e\end{matrix}"), [2, 1]);
+    assert_eq!(cells(r"\begin{matrix}a&b\\c"), [2, 1]);
+    assert_eq!(cells(r"\begin{matrix}"), [1]);
+    // Deep nesting neither overflows nor hangs.
+    let _ = to_svg(&r"\begin{matrix}".repeat(3000), 12.0);
 }

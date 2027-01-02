@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use designcraft_doc::{
-    Content, Document, Item, ItemId, PRESET_TAGS, ParaFormat, Story, StoryId, StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag,
-    preset, struct_role,
+    AnchorPosition, AnchoredObject, Content, Document, EquationSource, Item, ItemId, LayerId, OBJECT_MARK, PRESET_TAGS, ParaFormat, Story, StoryId,
+    StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag, preset, struct_role,
 };
 use serde_json::{Value, json};
 
@@ -489,46 +489,104 @@ fn untagged(d: &Document) -> Vec<Untagged> {
     out
 }
 
-/// One element under the root: its name and either text or (child name, text) paragraphs.
+/// The namespace of MathML, and the name `parse` gives its `math` element, whatever its prefix.
+const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
+const MATH: &str = "mathml:math";
+/// Equations `file.importXml` names one by one when they stay text.
+const MAX_WARNINGS: usize = 20;
+
+/// An element under the root: its name and either text or (child name, text) paragraphs.
 struct Element {
     name: String,
-    text: String,
-    children: Vec<(String, String)>,
+    text: Text,
+    children: Vec<(String, Text)>,
 }
 
-fn parse(xml: &str) -> std::result::Result<Vec<Element>, String> {
-    fn descendant_text(element: &craft_xml::El, into: &mut String) {
-        for node in &element.children {
+/// Text with an [`OBJECT_MARK`] for each equation in it.
+#[derive(Default)]
+struct Text {
+    text: String,
+    equations: Vec<Equation>,
+    /// Why the other equations in it are text.
+    refused: Vec<String>,
+}
+
+struct Equation {
+    latex: String,
+    mathml: String,
+}
+
+impl Text {
+    /// Adds the text of `nodes`; that of elements other than equations only when `deep`.
+    fn read(&mut self, nodes: &[craft_xml::Node], deep: bool, entity: Option<&str>) {
+        for node in nodes {
             match node {
-                craft_xml::Node::Text(text) | craft_xml::Node::CData(text) => into.push_str(text),
-                craft_xml::Node::El(child) => descendant_text(child, into),
-                craft_xml::Node::Pi { .. } | craft_xml::Node::Comment(_) => {}
+                craft_xml::Node::Text(text) | craft_xml::Node::CData(text) => self.text.extend(text.chars().filter(|c| *c != OBJECT_MARK)),
+                craft_xml::Node::El(e) if e.is(MATH) => self.math(e, entity),
+                craft_xml::Node::El(e) if deep => self.read(&e.children, deep, entity),
+                craft_xml::Node::El(_) | craft_xml::Node::Pi { .. } | craft_xml::Node::Comment(_) => {}
             }
         }
     }
 
-    let mut options = craft_xml::Options::local();
+    /// Adds the equation `e`, or its text when it can't be converted. `entity`: why the file's
+    /// equations can't be trusted to be whole.
+    fn math(&mut self, e: &craft_xml::El, entity: Option<&str>) {
+        fn plain_names(e: &mut craft_xml::El) {
+            e.name = e.local().to_string();
+            e.elements_mut().for_each(plain_names);
+        }
+        let mut math = e.clone();
+        plain_names(&mut math);
+        math.attrs.insert(0, ("xmlns".into(), MATHML_NS.into()));
+        let mathml = math.to_xml();
+        match entity.map_or_else(|| crate::math::mathml::to_latex(&mathml), |why| Err(why.to_string())) {
+            Ok(latex) => {
+                self.text.push(OBJECT_MARK);
+                self.equations.push(Equation { latex, mathml });
+            }
+            Err(why) => {
+                // Spaces between the tokens are the file's layout.
+                let text = e.deep_text().replace(OBJECT_MARK, "");
+                self.text.push_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+                self.refused.push(format!("a MathML equation stays text: {}", why.chars().take(200).collect::<String>()));
+            }
+        }
+    }
+}
+
+fn parse(xml: &str) -> std::result::Result<Vec<Element>, String> {
+    let names = craft_xml::Canonical::new(&[("mathml", MATHML_NS)]);
+    let mut options = craft_xml::Options::canonical(&names);
     options.strict = true;
     let root = options.parse(xml.as_bytes()).map_err(|e| e.to_string())?;
-    root.elements()
-        .map(|element| {
-            let mut children = Vec::new();
+    // An entity the reader doesn't know is left out, which would change an equation unseen.
+    let entity = match root.find(MATH).map(|_| options.strict().parse(xml.as_bytes())) {
+        Some(Err(e)) => Some(e.to_string()),
+        _ => None,
+    };
+    let entity = entity.as_deref();
+    let elements = root.elements().map(|element| {
+        let mut children = Vec::new();
+        let mut text = Text::default();
+        if element.is(MATH) {
+            text.math(element, entity);
+        } else if element.elements().all(|e| e.is(MATH)) {
+            text.read(&element.children, false, entity);
+        } else {
             for child in element.elements() {
-                let mut text = String::new();
-                descendant_text(child, &mut text);
-                children.push((child.name.clone(), text));
-            }
-            let mut text = String::new();
-            for node in &element.children {
-                match node {
-                    craft_xml::Node::Text(value) | craft_xml::Node::CData(value) => text.push_str(value),
-                    craft_xml::Node::Pi { .. } | craft_xml::Node::Comment(_) => {}
-                    craft_xml::Node::El(_) => {}
+                let mut text = Text::default();
+                if child.is(MATH) {
+                    text.math(child, entity);
+                } else {
+                    text.read(&child.children, true, entity);
                 }
+                children.push((child.local().to_string(), text));
             }
-            Ok(Element { name: element.name.clone(), text, children })
-        })
-        .collect()
+        }
+        Element { name: element.local().to_string(), text, children }
+    });
+    Ok(elements.collect())
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -747,7 +805,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import XML…",
             ["File"],
             None,
-            "{path | text} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style) → {placed, unmatched}",
+            "{path | text} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style; a MathML `<math>` element becomes an inline equation, or its text when it can't be converted) → {placed, unmatched, warnings: [the equations that stay text]}",
             has_doc,
             import_xml
         ),
@@ -1096,12 +1154,13 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let reverse: Vec<(String, String)> = d.xml.style_map.iter().map(|(st, t)| (t.clone(), st.clone())).collect();
-    let mut fills: Vec<(StoryId, Vec<(Option<String>, String)>)> = Vec::new();
+    let mut fills: Vec<(StoryId, Vec<(Option<String>, String)>, Vec<Equation>)> = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
     let mut unmatched = 0;
     for el in elements {
         let takes = |s: &Slot| match s.story {
             Some(_) => true,
-            None if s.inner.is_empty() => el.children.is_empty() && el.text.trim().is_empty(),
+            None if s.inner.is_empty() => el.children.is_empty() && el.text.text.trim().is_empty(),
             None => el.children.iter().any(|(t, _)| s.inner.contains(t)),
         };
         let Some(i) = slots.iter().position(|s| s.tag == el.name && !s.used && takes(s)) else {
@@ -1115,19 +1174,32 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
             unmatched += 1;
             continue;
         };
+        let mut equations = Vec::new();
         let paras: Vec<(Option<String>, String)> = if el.children.is_empty() {
-            el.text.trim().split('\n').map(|l| (None, l.trim().to_string())).collect()
+            refused.extend(el.text.refused);
+            equations.extend(el.text.equations);
+            el.text.text.trim().split('\n').map(|l| (None, l.trim().to_string())).collect()
         } else {
             el.children
                 .into_iter()
-                .map(|(t, txt)| (reverse.iter().find(|(tag, _)| *tag == t).map(|(_, st)| st.clone()), txt.trim().to_string()))
+                .map(|(t, txt)| {
+                    refused.extend(txt.refused);
+                    equations.extend(txt.equations);
+                    (reverse.iter().find(|(tag, _)| *tag == t).map(|(_, st)| st.clone()), txt.text.trim().to_string())
+                })
                 .collect()
         };
-        fills.push((story, paras));
+        fills.push((story, paras, equations));
     }
     let placed = fills.len();
+    let layer = s.doc()?.active_layer;
+    let more = refused.len().saturating_sub(MAX_WARNINGS);
+    refused.truncate(MAX_WARNINGS);
+    if more > 0 {
+        refused.push(format!("{more} more equation(s) stay text"));
+    }
     s.edit(|d, _| {
-        for (sid, paras) in fills {
+        for (sid, paras, equations) in fills {
             let Some(st) = d.story_mut(sid) else { continue };
             let base = st.paras.first().cloned().unwrap_or_default();
             let text = paras.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
@@ -1140,10 +1212,30 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
             }
             fresh.frames = frames;
             fresh.rev = st.rev.wrapping_add(1);
-            *st = fresh;
+            place_equations(d, layer, &mut fresh, equations);
+            if let Some(st) = d.story_mut(sid) {
+                *st = fresh;
+            }
         }
-        Ok(json!({"placed": placed, "unmatched": unmatched}))
+        Ok(json!({"placed": placed, "unmatched": unmatched, "warnings": refused}))
     })
+}
+
+/// Puts `equations` at the object marks of `st`, in order, each at the size of the text there.
+fn place_equations(d: &mut Document, layer: LayerId, st: &mut Story, equations: Vec<Equation>) {
+    let (mut para, mut from) = (0, 0);
+    let marks: Vec<usize> = st.text.match_indices(OBJECT_MARK).map(|(at, _)| at).collect();
+    for (i, (at, equation)) in marks.into_iter().zip(equations).enumerate() {
+        para += st.text[from..at].matches('\n').count();
+        from = at;
+        let (_, chars) = d.styles.resolve_para(st.paras.get(para).unwrap_or(&ParaFormat::default()));
+        let size = crate::math::clamp_size(Some(d.styles.resolve_char(&chars, st.char_format_of(at)).size));
+        let source = EquationSource { mathml: equation.mathml, font_size: Some(size), ..Default::default() };
+        let item = super::mathexpr::equation_item(d, &equation.latex, Some(source), size, layer, (0.0, 0.0));
+        if let Some(object) = st.objects.get_mut(i) {
+            *object = std::sync::Arc::new(AnchoredObject::new(item, AnchorPosition::default()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1248,7 +1340,7 @@ mod tests {
     fn parse_keeps_text_nested_below_a_child_element() {
         let els = super::parse("<root><story><note>See the <term>x</term> y</note></story></root>").unwrap();
         assert_eq!(els.len(), 1);
-        assert_eq!(els[0].children, vec![("note".to_string(), "See the x y".to_string())]);
+        assert_eq!(els[0].children.iter().map(|(name, t)| (name.as_str(), t.text.as_str())).collect::<Vec<_>>(), vec![("note", "See the x y")]);
     }
 
     #[test]

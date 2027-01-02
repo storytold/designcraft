@@ -621,8 +621,7 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         // Composition places the object by its top-left: keep that at the origin.
-        let b = it.bounds();
-        it.xf = Affine::translate((-b.x0, -b.y0)) * it.xf;
+        o.move_to_origin();
         let size = o.size();
         st.rev = st.rev.wrapping_add(1);
         Ok(json!({"size": [size.0, size.1]}))

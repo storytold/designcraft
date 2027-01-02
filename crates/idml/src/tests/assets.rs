@@ -168,6 +168,7 @@ fn import_idml_linked_converts_each_resolved_link_before_reading_the_next() {
         },
         &Default::default(),
         &|_, _, _| None,
+        None,
         &|_, asset| {
             let link = asset.link.clone().unwrap_or_default();
             links_seen.borrow_mut().push(link.clone());

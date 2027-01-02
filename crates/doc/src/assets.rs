@@ -132,9 +132,11 @@ impl Asset {
     /// Link the asset to another file, or to none (embedded). The size and time kept with a link
     /// ([`Asset::link_fingerprint`]) never outlive it: `loaded` is the new file's when `data` was
     /// read from it, and `None` when it wasn't (a copy of the bytes, a file found again by name).
+    /// An equation's source goes too: it is of the drawing the asset held before.
     pub fn set_link(&mut self, link: Option<String>, loaded: Option<Fingerprint>) {
         self.link_fingerprint = loaded.filter(|_| link.is_some());
         self.link = link;
+        self.equation = None;
     }
 
     /// Whether `other` holds the same file: the same type, PDF page and crop (with the crop's
@@ -149,6 +151,10 @@ impl Asset {
             return false;
         }
         if self.auto_embedded != other.auto_embedded {
+            return false;
+        }
+        // Two equations can look the same (a sum and a capital sigma).
+        if self.equation != other.equation {
             return false;
         }
         // Each placement was sized against its own recorded box: one asset per box.

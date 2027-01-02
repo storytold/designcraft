@@ -21,6 +21,7 @@ use crate::xml::El;
 use crate::{IdmlError, Result, sniff_image};
 
 mod document;
+mod equation;
 mod frame;
 mod item;
 mod nesting;
@@ -95,8 +96,8 @@ pub struct Imported {
     /// Paragraph style name → the lines of `warnings` its own definition gave (its bullet glyph
     /// could not be read), so a caller that takes only some styles reports only theirs.
     pub style_warnings: HashMap<String, Vec<String>>,
-    /// Story → the lines of `warnings` about that story alone (its tables set as text because it
-    /// runs on a path), so a caller that takes only some stories reports only theirs.
+    /// Story → the warnings about that story alone (its tables set as text because it runs on a
+    /// path, its equations that can't be read as they are), so a caller that takes only some stories reports only theirs.
     pub story_warnings: HashMap<StoryId, Vec<String>>,
 }
 
@@ -119,6 +120,20 @@ pub fn import_idml_report_with_previews(
 /// Finds the character that draws a glyph: (font family, font style, glyph id) → character.
 pub type GlyphChar<'a> = &'a dyn Fn(&str, &str, u32) -> Option<char>;
 
+/// An equation drawn for an import ([`TypesetMath`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypesetEquation {
+    /// The equation as the text it can be edited by.
+    pub latex: String,
+    pub svg: Vec<u8>,
+    /// Width and height in points.
+    pub size: (f64, f64),
+}
+
+/// Typesets an equation: (`<math>` element, type size in points) → its drawing, or why it can't
+/// be edited here. This crate reads no fonts, so the caller brings the typesetter.
+pub type TypesetMath<'a> = &'a dyn Fn(&str, f64) -> std::result::Result<TypesetEquation, String>;
+
 /// [`import_idml_report_with_previews`], with `glyph_char` to turn a bullet InDesign stores as
 /// a glyph of a font (`GlyphWithFont`, a Webdings arrow) into the character that draws it (#2620).
 /// This crate reads no fonts, so without it such a bullet is drawn as `•` in the text font.
@@ -128,18 +143,20 @@ pub fn import_idml_report_with_fonts(
     previews: &HashMap<String, Arc<Vec<u8>>>,
     glyph_char: GlyphChar<'_>,
 ) -> Result<Imported> {
-    import_idml_linked(bytes, read_link, previews, glyph_char, &|_, _| {})
+    import_idml_linked(bytes, read_link, previews, glyph_char, None, &|_, _| {})
 }
 
 /// [`import_idml_report_with_fonts`], passing each asset whose bytes came from `read_link`
 /// (together with the link string passed to `read_link`) to `link_asset` as it is imported, so the
 /// caller can move its bytes into linked storage instead of holding every linked file in memory at
-/// once.
+/// once. `typeset_math` draws the equations a file holds only as MathML; without it their MathML
+/// stays text.
 pub fn import_idml_linked(
     bytes: &[u8],
     read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
     previews: &HashMap<String, Arc<Vec<u8>>>,
     glyph_char: GlyphChar<'_>,
+    typeset_math: Option<TypesetMath<'_>>,
     link_asset: &dyn Fn(&str, &mut Asset),
 ) -> Result<Imported> {
     let mut pkg = Package::open(bytes)?;
@@ -148,6 +165,7 @@ pub fn import_idml_linked(
     let top = package.top;
     let mut warnings = package.warnings;
     let mut im = Importer::new(read_link, previews, glyph_char, link_asset);
+    im.typeset_math = typeset_math;
     if let Some(m) = package.metadata {
         im.created = xmp_date(&m, "xmp:CreateDate");
         im.modified = xmp_date(&m, "xmp:ModifyDate");
@@ -165,6 +183,7 @@ pub fn import_idml_linked(
             im.repaired_tab_lists,
         ));
     }
+    warnings.extend(im.unnamed_equations());
     warnings.append(&mut im.warnings);
     let story_ids = im.story_ids.clone();
     let style_warnings = std::mem::take(&mut im.style_warnings);
@@ -216,6 +235,11 @@ struct Importer<'r> {
     link_asset: &'r dyn Fn(&str, &mut Asset),
     /// See [`import_idml_report_with_fonts`].
     glyph_char: GlyphChar<'r>,
+    typeset_math: Option<TypesetMath<'r>>,
+    /// Equations that could not be read as they are; the first few are named in `warnings`.
+    equation_warnings: usize,
+    /// The same, for the document story being read.
+    story_equations: equation::EquationWarnings,
     /// (family, style, glyph id) → the character `glyph_char` found, or the warning why there is
     /// none, so a font's `cmap` is searched once and not for every paragraph.
     glyph_chars: HashMap<(String, String, u32), std::result::Result<char, String>>,
@@ -366,6 +390,7 @@ impl<'r> Importer<'r> {
             previews,
             link_asset,
             glyph_char,
+            typeset_math: None,
             glyph_chars: HashMap::new(),
             bullet_warned: HashSet::new(),
             bullet_warning: None,
@@ -408,6 +433,8 @@ impl<'r> Importer<'r> {
             parents: Vec::new(),
             warnings: Vec::new(),
             off_quarter_rotations: 0,
+            equation_warnings: 0,
+            story_equations: Default::default(),
             parent_ids: HashMap::new(),
             spreads: Vec::new(),
             page_index: HashMap::new(),

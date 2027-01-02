@@ -1,11 +1,14 @@
 //! Math expressions: a LaTeX subset typeset into boxes and written as SVG (text in the bundled
 //! serif, rules and radicals as paths). Covers fractions, super/subscripts, square and n-th roots,
-//! big operators with limits, Greek letters, common symbols, `\text{}`, `\mathrm{}`, spacing
-//! commands and `\left( … \right)`.
+//! big operators with limits (`\limits` and `\nolimits` place them), Greek letters, common symbols, `\text{}`, `\mathrm{}`, spacing
+//! commands, `\left( … \right)` and `\begin{matrix} a & b \\ c & d \end{matrix}`. Equations in MathML
+//! are read through the same subset ([`mathml`]).
 
 use std::fmt::Write as _;
 
 use designcraft_fonts::{FontDb, FontFace};
+
+pub mod mathml;
 
 /// A positioned piece of the formula (baseline-relative: y grows downwards).
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +73,7 @@ enum Node {
         base: Box<Node>,
         sup: Option<Box<Node>>,
         sub: Option<Box<Node>>,
+        place: Placement,
     },
     Text(String),
     Space(f64),
@@ -77,6 +81,19 @@ enum Node {
     Big(String),
     /// `\left( … \right)`: delimiters sized to the content.
     Fenced(String, Box<Node>, String),
+    /// Rows of cells (`\begin{matrix}`), which may differ in length.
+    Matrix(Vec<Vec<Node>>),
+}
+
+/// Where the scripts of a base go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Placement {
+    /// Above and below a big operator, beside anything else.
+    Auto,
+    /// Above and below (`\limits`).
+    Limits,
+    /// Beside (`\nolimits`).
+    Side,
 }
 
 // Empty a node before field drop glue can follow its children recursively. This also covers
@@ -100,7 +117,7 @@ impl Node {
                 }
                 detach(body, pending);
             }
-            Self::Scripts { base, sup, sub } => {
+            Self::Scripts { base, sup, sub, .. } => {
                 detach(base, pending);
                 if let Some(sup) = sup {
                     detach(sup, pending);
@@ -110,6 +127,7 @@ impl Node {
                 }
             }
             Self::Fenced(_, body, _) => detach(body, pending),
+            Self::Matrix(rows) => pending.extend(rows.drain(..).flatten()),
             Self::Sym(_, _) | Self::Text(_) | Self::Space(_) | Self::Big(_) => {}
         }
     }
@@ -139,73 +157,89 @@ enum Class {
     Plain,
 }
 
-fn symbol(name: &str) -> Option<(&'static str, Class)> {
+/// Command name, character, class. Where a character has several names the first is the one written.
+const SYMBOLS: &[(&str, &str, Class)] = {
     use Class::*;
-    Some(match name {
-        "alpha" => ("α", Ident),
-        "beta" => ("β", Ident),
-        "gamma" => ("γ", Ident),
-        "delta" => ("δ", Ident),
-        "epsilon" | "varepsilon" => ("ε", Ident),
-        "zeta" => ("ζ", Ident),
-        "eta" => ("η", Ident),
-        "theta" => ("θ", Ident),
-        "iota" => ("ι", Ident),
-        "kappa" => ("κ", Ident),
-        "lambda" => ("λ", Ident),
-        "mu" => ("μ", Ident),
-        "nu" => ("ν", Ident),
-        "xi" => ("ξ", Ident),
-        "pi" => ("π", Ident),
-        "rho" => ("ρ", Ident),
-        "sigma" => ("σ", Ident),
-        "tau" => ("τ", Ident),
-        "phi" | "varphi" => ("φ", Ident),
-        "chi" => ("χ", Ident),
-        "psi" => ("ψ", Ident),
-        "omega" => ("ω", Ident),
-        "Gamma" => ("Γ", Plain),
-        "Delta" => ("Δ", Plain),
-        "Theta" => ("Θ", Plain),
-        "Lambda" => ("Λ", Plain),
-        "Pi" => ("Π", Plain),
-        "Sigma" => ("Σ", Plain),
-        "Phi" => ("Φ", Plain),
-        "Psi" => ("Ψ", Plain),
-        "Omega" => ("Ω", Plain),
-        "times" => ("×", Bin),
-        "cdot" => ("·", Bin),
-        "pm" => ("±", Bin),
-        "mp" => ("∓", Bin),
-        "div" => ("÷", Bin),
-        "le" | "leq" => ("≤", Rel),
-        "ge" | "geq" => ("≥", Rel),
-        "neq" | "ne" => ("≠", Rel),
-        "approx" => ("≈", Rel),
-        "equiv" => ("≡", Rel),
-        "to" | "rightarrow" => ("→", Rel),
-        "leftarrow" => ("←", Rel),
-        "Rightarrow" => ("⇒", Rel),
-        "in" => ("∈", Rel),
-        "infty" => ("∞", Plain),
-        "partial" => ("∂", Plain),
-        "nabla" => ("∇", Plain),
-        "ldots" | "dots" => ("…", Plain),
-        "cdots" => ("⋯", Plain),
-        "prime" => ("′", Plain),
-        "degree" => ("°", Plain),
-        _ => return None,
-    })
+    &[
+        ("alpha", "α", Ident),
+        ("beta", "β", Ident),
+        ("gamma", "γ", Ident),
+        ("delta", "δ", Ident),
+        ("epsilon", "ε", Ident),
+        ("varepsilon", "ε", Ident),
+        ("zeta", "ζ", Ident),
+        ("eta", "η", Ident),
+        ("theta", "θ", Ident),
+        ("iota", "ι", Ident),
+        ("kappa", "κ", Ident),
+        ("lambda", "λ", Ident),
+        ("mu", "μ", Ident),
+        ("nu", "ν", Ident),
+        ("xi", "ξ", Ident),
+        ("pi", "π", Ident),
+        ("rho", "ρ", Ident),
+        ("sigma", "σ", Ident),
+        ("tau", "τ", Ident),
+        ("phi", "φ", Ident),
+        ("varphi", "φ", Ident),
+        ("chi", "χ", Ident),
+        ("psi", "ψ", Ident),
+        ("omega", "ω", Ident),
+        ("Gamma", "Γ", Plain),
+        ("Delta", "Δ", Plain),
+        ("Theta", "Θ", Plain),
+        ("Lambda", "Λ", Plain),
+        ("Pi", "Π", Plain),
+        ("Sigma", "Σ", Plain),
+        ("Phi", "Φ", Plain),
+        ("Psi", "Ψ", Plain),
+        ("Omega", "Ω", Plain),
+        ("times", "×", Bin),
+        ("cdot", "·", Bin),
+        ("pm", "±", Bin),
+        ("mp", "∓", Bin),
+        ("div", "÷", Bin),
+        ("le", "≤", Rel),
+        ("leq", "≤", Rel),
+        ("ge", "≥", Rel),
+        ("geq", "≥", Rel),
+        ("neq", "≠", Rel),
+        ("ne", "≠", Rel),
+        ("approx", "≈", Rel),
+        ("equiv", "≡", Rel),
+        ("to", "→", Rel),
+        ("rightarrow", "→", Rel),
+        ("leftarrow", "←", Rel),
+        ("Rightarrow", "⇒", Rel),
+        ("in", "∈", Rel),
+        ("infty", "∞", Plain),
+        ("partial", "∂", Plain),
+        ("nabla", "∇", Plain),
+        ("ldots", "…", Plain),
+        ("dots", "…", Plain),
+        ("cdots", "⋯", Plain),
+        ("prime", "′", Plain),
+        ("degree", "°", Plain),
+    ]
+};
+
+const BIG_OPS: &[(&str, &str)] = &[("sum", "∑"), ("prod", "∏"), ("int", "∫"), ("oint", "∮")];
+
+/// Function names set upright by a command of their own.
+const FUNCTIONS: &[&str] = &["sin", "cos", "tan", "log", "ln", "exp", "lim", "max", "min"];
+
+fn symbol(name: &str) -> Option<(&'static str, Class)> {
+    SYMBOLS.iter().find(|(n, ..)| *n == name).map(|&(_, s, class)| (s, class))
 }
 
 fn big_op(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "sum" => "∑",
-        "prod" => "∏",
-        "int" => "∫",
-        "oint" => "∮",
-        _ => return None,
-    })
+    BIG_OPS.iter().find(|(n, _)| *n == name).map(|&(_, s)| s)
+}
+
+/// The command that draws `c`, if it has one.
+fn command_for(c: char) -> Option<&'static str> {
+    let is = |s: &str| s.chars().eq([c]);
+    SYMBOLS.iter().find(|(_, s, _)| is(s)).map(|&(n, ..)| n).or_else(|| BIG_OPS.iter().find(|(_, s)| is(s)).map(|&(n, _)| n))
 }
 
 /// Deepest logical expression nesting parsed. Heap continuations keep this full budget safe on
@@ -225,6 +259,21 @@ impl Parser<'_> {
         while self.peek().is_some_and(char::is_whitespace) {
             self.i += 1;
         }
+    }
+    /// Whether the command `\name` comes next.
+    fn at_command(&self, name: &str) -> bool {
+        let rest = self.s.get(self.i..).unwrap_or_default();
+        rest.first() == Some(&'\\')
+            && rest.iter().skip(1).copied().take(name.len()).eq(name.chars())
+            && !rest.get(1 + name.len()).is_some_and(char::is_ascii_alphabetic)
+    }
+    /// Whether a matrix row ends here (`\\`).
+    fn at_row_end(&self) -> bool {
+        self.s.get(self.i..).is_some_and(|s| s.starts_with(&['\\', '\\']))
+    }
+    /// Whether `{matrix}`, the one environment there is, comes next.
+    fn at_matrix(&self) -> bool {
+        self.s.get(self.i..).unwrap_or_default().iter().copied().take(8).eq("{matrix}".chars())
     }
     fn command(&mut self) -> String {
         let mut name = String::new();
@@ -312,6 +361,7 @@ enum ParseWork<'a> {
     SqrtArgument { index: Option<Box<Node>> },
     Fence { open: String },
     UntilRight { depth: usize },
+    Matrix { rows: Vec<Vec<Node>>, depth: usize },
     One { depth: usize },
     OneAtom { depth: usize },
 }
@@ -320,6 +370,8 @@ enum ParseWork<'a> {
 enum SequenceKind {
     List(Option<char>),
     Fence,
+    /// A matrix cell, up to `&`, `\\` or `\end`, which [`Parser::step_matrix`] consumes.
+    Cell,
     One,
 }
 
@@ -330,9 +382,19 @@ fn attach_script(mut base: Node, argument: Node, up: bool) -> Node {
         *slot = Some(Box::new(argument));
         base
     } else if up {
-        Node::Scripts { base: Box::new(base), sup: Some(Box::new(argument)), sub: None }
+        Node::Scripts { base: Box::new(base), sup: Some(Box::new(argument)), sub: None, place: Placement::Auto }
     } else {
-        Node::Scripts { base: Box::new(base), sup: None, sub: Some(Box::new(argument)) }
+        Node::Scripts { base: Box::new(base), sup: None, sub: Some(Box::new(argument)), place: Placement::Auto }
+    }
+}
+
+/// `\limits` or `\nolimits` after `base`: the scripts it has, or is about to get, go there.
+fn place_scripts(mut base: Node, to: Placement) -> Node {
+    if let Node::Scripts { place, .. } = &mut base {
+        *place = to;
+        base
+    } else {
+        Node::Scripts { base: Box::new(base), sup: None, sub: None, place: to }
     }
 }
 
@@ -355,6 +417,7 @@ impl<'a> Parser<'a> {
                 ParseWork::SqrtArgument { index } => Self::step_sqrt_argument(&mut value, index),
                 ParseWork::Fence { open } => self.step_fence(&mut value, open),
                 ParseWork::UntilRight { depth } => Self::step_until_right(&mut work, &mut value, depth),
+                ParseWork::Matrix { rows, depth } => self.step_matrix(&mut work, &mut value, rows, depth),
                 ParseWork::One { depth } => Self::step_one(&mut work, depth),
                 ParseWork::OneAtom { depth } => Self::step_one_atom(&mut work, &mut value, depth),
             }
@@ -371,7 +434,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Consume list/fence terminators, route `^`/`_` to script attachment, append the next atom for list and fence sequences, or finish a `One` sequence after its single atom; fence sequences stop only at a real `\right`.
+    /// Consume list/fence terminators, apply `\limits`/`\nolimits` to the atom before them, route `^`/`_` to script attachment, append the next atom for list and fence sequences, or finish a `One` sequence after its single atom; fence sequences stop only at a real `\right`.
     fn step_sequence(&mut self, work: &mut Vec<ParseWork<'a>>, value: &mut Node, kind: SequenceKind, depth: usize, mut out: Vec<Node>) {
         self.skip_ws();
         let Some(c) = self.peek() else {
@@ -385,12 +448,22 @@ impl<'a> Parser<'a> {
             *value = Node::Group(out);
             return;
         }
-        if matches!(kind, SequenceKind::Fence)
-            && self.s.get(self.i..).is_some_and(|s| s.starts_with(&['\\', 'r', 'i', 'g', 'h', 't']))
-            && !self.s.get(self.i + 6).is_some_and(char::is_ascii_alphabetic)
-        {
+        if matches!(kind, SequenceKind::Fence) && self.at_command("right") {
             self.i += 6;
             *value = Node::Group(out);
+            return;
+        }
+        if matches!(kind, SequenceKind::Cell) && (c == '&' || self.at_row_end() || self.at_command("end")) {
+            *value = Node::Group(out);
+            return;
+        }
+        if !matches!(kind, SequenceKind::Fence)
+            && let Some((name, place)) = [("limits", Placement::Limits), ("nolimits", Placement::Side)].into_iter().find(|(n, _)| self.at_command(n))
+            && let Some(base) = out.pop()
+        {
+            self.i += 1 + name.len();
+            out.push(place_scripts(base, place));
+            work.push(ParseWork::Sequence { kind, depth, out });
             return;
         }
         if (c == '^' || c == '_') && !matches!(kind, SequenceKind::Fence) {
@@ -481,6 +554,33 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Store the completed cell, then go on to the next one or finish at `\end{…}` or the end of the
+    /// input. A `\\` after the last row starts no row of its own.
+    fn step_matrix(&mut self, work: &mut Vec<ParseWork<'a>>, value: &mut Node, mut rows: Vec<Vec<Node>>, depth: usize) {
+        let cell = std::mem::replace(value, Node::Group(Vec::new()));
+        if let Some(row) = rows.last_mut() {
+            row.push(cell);
+        }
+        if self.peek() == Some('&') {
+            self.i += 1;
+        } else if self.at_row_end() {
+            self.i += 2;
+            rows.push(Vec::new());
+        } else {
+            if self.at_command("end") {
+                self.i += 4;
+                self.raw_group();
+            }
+            if rows.len() > 1 && matches!(rows.last().map(Vec::as_slice), Some([Node::Group(cell)]) if cell.is_empty()) {
+                rows.pop();
+            }
+            *value = Node::Matrix(rows);
+            return;
+        }
+        work.push(ParseWork::Matrix { rows, depth });
+        work.push(ParseWork::Sequence { kind: SequenceKind::Cell, depth: depth + 1, out: Vec::new() });
+    }
+
     /// Queue one atom and its one-item sequence collector.
     fn step_one(work: &mut Vec<ParseWork<'a>>, depth: usize) {
         work.push(ParseWork::OneAtom { depth });
@@ -537,6 +637,11 @@ impl<'a> Parser<'a> {
                 work.push(ParseWork::Fence { open });
                 work.push(ParseWork::UntilRight { depth });
             }
+            "begin" if depth < MAX_NESTING && self.at_matrix() => {
+                self.raw_group();
+                work.push(ParseWork::Matrix { rows: vec![Vec::new()], depth });
+                work.push(ParseWork::Sequence { kind: SequenceKind::Cell, depth: depth + 1, out: Vec::new() });
+            }
             "text" | "mathrm" | "textrm" | "operatorname" => *value = Node::Text(self.raw_group()),
             n => *value = command_atom(n),
         }
@@ -571,7 +676,7 @@ impl<'a> Parser<'a> {
 /// Map function names, spacing commands, escaped punctuation, big operators and symbols; an unknown command becomes literal `\name` text.
 fn command_atom(name: &str) -> Node {
     match name {
-        "sin" | "cos" | "tan" | "log" | "ln" | "exp" | "lim" | "max" | "min" => Node::Text(name.to_owned()),
+        n if FUNCTIONS.contains(&n) => Node::Text(name.to_owned()),
         "," => Node::Space(3.0 / 18.0),
         ":" | ">" => Node::Space(4.0 / 18.0),
         ";" => Node::Space(5.0 / 18.0),
@@ -608,6 +713,14 @@ struct Fonts {
 }
 
 impl Fonts {
+    fn load() -> Self {
+        let db = FontDb::global();
+        Fonts { upright: db.face(FAMILY, "Regular"), italic: db.face(FAMILY, "Italic"), fallback: db.face(FALLBACK, "Regular") }
+    }
+    /// Whether one of the faces has a glyph for `c`.
+    fn draws(&self, c: char) -> bool {
+        self.face(c, false).glyph_for(c) != 0
+    }
     fn face(&self, c: char, italic: bool) -> &FontFace {
         let f = if italic { &self.italic } else { &self.upright };
         if f.glyph_for(c) != 0 { f } else { &self.fallback }
@@ -658,28 +771,29 @@ struct ScriptLayout {
     bw: f64,
     basc: f64,
     bdesc: f64,
-    big: bool,
+    /// The scripts go above and below the base, not beside it.
+    limits: bool,
     size: f64,
 }
 
 impl ScriptLayout {
-    /// Seed script layout with the base box width and metrics, the big-operator flag and the size.
-    fn new(base: MBox, big: bool, size: f64) -> Self {
-        Self { bw: base.w, basc: base.asc, bdesc: base.desc, out: base, big, size }
+    /// Seed script layout with the base box width and metrics, whether the scripts are limits and the size.
+    fn new(base: MBox, limits: bool, size: f64) -> Self {
+        Self { bw: base.w, basc: base.asc, bdesc: base.desc, out: base, limits, size }
     }
-    /// Place a superscript, subscript or big-operator limit and expand the aggregate width, ascent and descent.
+    /// Place a superscript, subscript or limit and expand the aggregate width, ascent and descent.
     fn add(&mut self, script: MBox, up: bool) {
-        let Self { out, bw, basc, bdesc, big, size } = self;
-        let y = if *big {
+        let Self { out, bw, basc, bdesc, limits, size } = self;
+        let y = if *limits {
             if up { -*basc - *size * 0.1 - script.desc } else { *bdesc + *size * 0.1 + script.asc }
         } else if up {
             -(*size * 0.42).max(*basc - script.asc * 0.6)
         } else {
             (*size * 0.2).max(*bdesc * 0.8)
         };
-        out.w = out.w.max(if *big { script.w } else { *bw + script.w + *size * 0.05 });
+        out.w = out.w.max(if *limits { script.w } else { *bw + script.w + *size * 0.05 });
         let (sa, sd) = (script.asc, script.desc);
-        let x = if *big { (*bw - script.w) / 2.0 } else { *bw + *size * 0.05 };
+        let x = if *limits { (*bw - script.w) / 2.0 } else { *bw + *size * 0.05 };
         out.els.extend(script.shifted(x, y));
         if up {
             out.asc = out.asc.max(-y + sa);
@@ -687,9 +801,9 @@ impl ScriptLayout {
             out.desc = out.desc.max(y + sd);
         }
     }
-    /// For big operators, recentre the operator over the widest limit.
+    /// Recentre a base with limits over the widest of them.
     fn finish(mut self) -> MBox {
-        if self.big {
+        if self.limits {
             let dx = (self.out.w - self.bw) / 2.0;
             let els = std::mem::take(&mut self.out.els);
             self.out.els = MBox { els, ..Default::default() }.shifted(dx, 0.0);
@@ -706,10 +820,55 @@ enum LayoutWork<'a> {
     FractionDenominator(MBox, f64),
     SqrtBody(Option<&'a Node>, f64),
     SqrtIndex(MBox, f64),
-    ScriptBase { sup: Option<&'a Node>, sub: Option<&'a Node>, big: bool, size: f64 },
+    ScriptBase { sup: Option<&'a Node>, sub: Option<&'a Node>, limits: bool, size: f64 },
     ScriptSup { state: ScriptLayout, sub: Option<&'a Node> },
     ScriptSub(ScriptLayout),
     Fence(&'a str, &'a str, f64),
+    MatrixNext(MatrixLayout<'a>),
+    MatrixAppend(MatrixLayout<'a>),
+}
+
+/// The cells laid out so far, row by row.
+struct MatrixLayout<'a> {
+    rows: &'a [Vec<Node>],
+    done: Vec<Vec<MBox>>,
+    size: f64,
+}
+
+/// Cells centred in their columns, the rows centred together on the math axis.
+fn matrix_box(rows: Vec<Vec<MBox>>, size: f64) -> MBox {
+    let mut widths: Vec<f64> = Vec::new();
+    for row in &rows {
+        for (k, cell) in row.iter().enumerate() {
+            match widths.get_mut(k) {
+                Some(w) => *w = w.max(cell.w),
+                None => widths.push(cell.w),
+            }
+        }
+    }
+    let (column_gap, row_gap) = (size, size * 0.3);
+    // An empty or low row is still a line of text high.
+    let heights: Vec<(f64, f64)> =
+        rows.iter().map(|row| row.iter().fold((size * 0.72, size * 0.22), |(a, d), cell| (a.max(cell.asc), d.max(cell.desc)))).collect();
+    let height = heights.iter().map(|(a, d)| a + d).sum::<f64>() + row_gap * rows.len().saturating_sub(1) as f64;
+    let axis = size * 0.25;
+    let mut top = -height / 2.0 - axis;
+    let mut out = MBox {
+        w: widths.iter().sum::<f64>() + column_gap * widths.len().saturating_sub(1) as f64,
+        asc: height / 2.0 + axis,
+        desc: (height / 2.0 - axis).max(0.0),
+        els: Vec::new(),
+    };
+    for (row, (asc, desc)) in rows.into_iter().zip(heights) {
+        let mut x = 0.0;
+        for (cell, w) in row.into_iter().zip(&widths) {
+            let dx = x + (w - cell.w) / 2.0;
+            out.els.extend(cell.shifted(dx, top + asc));
+            x += w + column_gap;
+        }
+        top += asc + desc + row_gap;
+    }
+    out
 }
 
 /// Postorder evaluation moves each child's box into its parent before visiting the next child.
@@ -734,8 +893,13 @@ fn layout(f: &Fonts, n: &Node, size: f64) -> MBox {
                     work.push(LayoutWork::SqrtBody(index.as_deref(), size));
                     work.push(LayoutWork::Visit(body, size));
                 }
-                Node::Scripts { base, sup, sub } => {
-                    work.push(LayoutWork::ScriptBase { sup: sup.as_deref(), sub: sub.as_deref(), big: matches!(&**base, Node::Big(_)), size });
+                Node::Scripts { base, sup, sub, place } => {
+                    let limits = match place {
+                        Placement::Auto => matches!(&**base, Node::Big(_)),
+                        Placement::Limits => true,
+                        Placement::Side => false,
+                    };
+                    work.push(LayoutWork::ScriptBase { sup: sup.as_deref(), sub: sub.as_deref(), limits, size });
                     work.push(LayoutWork::Visit(base, size));
                 }
                 Node::Big(op) => {
@@ -753,7 +917,28 @@ fn layout(f: &Fonts, n: &Node, size: f64) -> MBox {
                     work.push(LayoutWork::Fence(open, close, size));
                     work.push(LayoutWork::Visit(body, size));
                 }
+                Node::Matrix(rows) => work.push(LayoutWork::MatrixNext(MatrixLayout { rows, done: vec![Vec::new()], size })),
             },
+            LayoutWork::MatrixNext(mut m) => {
+                let r = m.done.len() - 1;
+                let next = m.rows.get(r).and_then(|row| row.get(m.done.last().map_or(0, Vec::len)));
+                if let Some(cell) = next {
+                    let size = m.size;
+                    work.push(LayoutWork::MatrixAppend(m));
+                    work.push(LayoutWork::Visit(cell, size));
+                } else if r + 1 < m.rows.len() {
+                    m.done.push(Vec::new());
+                    work.push(LayoutWork::MatrixNext(m));
+                } else {
+                    value = matrix_box(m.done, m.size);
+                }
+            }
+            LayoutWork::MatrixAppend(mut m) => {
+                if let Some(row) = m.done.last_mut() {
+                    row.push(std::mem::take(&mut value));
+                }
+                work.push(LayoutWork::MatrixNext(m));
+            }
             LayoutWork::GroupNext(mut group) => {
                 if let Some((k, item)) = group.items.next() {
                     let cl = match item {
@@ -842,8 +1027,8 @@ fn layout(f: &Fonts, n: &Node, size: f64) -> MBox {
                 out.asc = out.asc.max(axis + size * 0.1 + ia);
                 value = out;
             }
-            LayoutWork::ScriptBase { sup, sub, big, size } => {
-                let state = ScriptLayout::new(std::mem::take(&mut value), big, size);
+            LayoutWork::ScriptBase { sup, sub, limits, size } => {
+                let state = ScriptLayout::new(std::mem::take(&mut value), limits, size);
                 if let Some(sup) = sup {
                     work.push(LayoutWork::ScriptSup { state, sub });
                     work.push(LayoutWork::Visit(sup, size * 0.7));
@@ -898,8 +1083,7 @@ fn layout(f: &Fonts, n: &Node, size: f64) -> MBox {
 
 /// Typeset `latex` at `size` points: SVG bytes and the size in points.
 pub fn to_svg(latex: &str, size: f64) -> (Vec<u8>, (f64, f64)) {
-    let db = FontDb::global();
-    let f = Fonts { upright: db.face(FAMILY, "Regular"), italic: db.face(FAMILY, "Italic"), fallback: db.face(FALLBACK, "Regular") };
+    let f = Fonts::load();
     // XML 1.0 forbids most control characters and U+FFFE/U+FFFF; drop them before layout so
     // they take no width either.
     let latex: String = latex
@@ -950,12 +1134,29 @@ pub fn to_svg(latex: &str, size: f64) -> (Vec<u8>, (f64, f64)) {
     (svg.into_bytes(), (w, h))
 }
 
-/// The LaTeX and point size of an equation placed by `math.insert` (an SVG graphic named
-/// `math.svg` whose alt text is the LaTeX), so it can be edited. `None` for any other item.
+/// The type size as `math.insert` takes it, 12 pt when `size` is no number.
+pub(crate) fn clamp_size(size: Option<f64>) -> f64 {
+    size.filter(|v| v.is_finite()).unwrap_or(12.0).clamp(2.0, 400.0)
+}
+
+/// The `<math>` element `mathml` typeset at `size` points for an import, or why it can't be
+/// edited here.
+pub(crate) fn typeset_mathml(mathml: &str, size: f64) -> Result<designcraft_idml::TypesetEquation, String> {
+    let latex = mathml::to_latex(mathml)?;
+    let (svg, size) = to_svg(&latex, clamp_size(Some(size)));
+    Ok(designcraft_idml::TypesetEquation { latex, svg, size })
+}
+
+/// The LaTeX and point size of an equation, so it can be edited: one placed by `math.insert` (an
+/// SVG graphic named `math.svg` whose alt text is the LaTeX), or one read from a file as MathML
+/// inside the subset [`mathml`] converts. It may be anchored in text. `None` for any other item.
 pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) -> Option<(String, f64)> {
-    let it = doc.item(id)?;
+    let it = doc.item(id).or_else(|| doc.anchored_item(id))?;
     let g = it.graphic()?;
     let asset = doc.assets.get(&g.asset)?;
+    if let Some(source) = asset.equation() {
+        return Some((mathml::to_latex(&source.mathml).ok()?, clamp_size(source.font_size)));
+    }
     if asset.mime != "image/svg+xml" || asset.name != "math.svg" || it.alt_text.trim().is_empty() {
         return None;
     }

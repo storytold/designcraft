@@ -1294,7 +1294,7 @@ How to read an entry:
 **Import XML…** · menu: File
 
 ```text
-{path | text} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style) → {placed, unmatched}
+{path | text} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style; a MathML `<math>` element becomes an inline equation, or its text when it can't be converted) → {placed, unmatched, warnings: [the equations that stay text]}
 ```
 
 ### `file.info`
@@ -1374,7 +1374,7 @@ How to read an entry:
 **Package…** · menu: File
 
 ```text
-{dir: folder to create, preflight?: off (default)|warn|block (check the document first with its preflight profile: warn adds a warning that counts the errors and warnings, block writes nothing when there are errors), idml?: true, pdf?: false|true|{…options of file.exportPdf, pageNumbering?, preset? and useDocumentSettings? included (the document's sections and stored PDF export settings)}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link, IDML and PDF export warnings (the IDML copy's include settings it can't hold, such as those of inks without a swatch), and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}
+{dir: folder to create, preflight?: off (default)|warn|block (check the document first with its preflight profile: warn adds a warning that counts the errors and warnings, block writes nothing when there are errors), idml?: true, pdf?: false|true|{…options of file.exportPdf, pageNumbering?, preset? and useDocumentSettings? included (the document's sections and stored PDF export settings)}, instructions?: text} — the document (its placed files relinked to Links/), Links/ (equations read from a file aren't copied there: they stay embedded in the document and keep their MathML), the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded but those equations), an optional PDF and a report → {dir, files, report, warnings: link, IDML and PDF export warnings (the IDML copy's include settings it can't hold, such as those of inks without a swatch), and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}
 ```
 
 ### `file.pageSizes`
@@ -2512,7 +2512,7 @@ How to read an entry:
 **Copy Link(s) To…**
 
 ```text
-{dir, assets?: [asset ids] (default: all)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}
+{dir, assets?: [asset ids] (default: all but equations)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}. An equation read from a file loses its MathML when it becomes a link, so it is copied only when `assets` lists its id
 ```
 
 ### `links.embed`
@@ -2670,7 +2670,7 @@ How to read an entry:
 **Insert Math Expression…** · menu: Type
 
 ```text
-{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation
+{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation where it is, on a page or in text, at its own size unless `size` is given
 ```
 
 ### `math.svg`

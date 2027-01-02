@@ -2,7 +2,7 @@
 //! text insertion point (an anchored object) or as a frame. The LaTeX is kept as the object's
 //! alt text, so it can be edited and exports accessibly.
 
-use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape};
+use designcraft_doc::{Asset, AssetId, Content, EquationSource, Graphic, Item, ItemId, Shape};
 use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 
@@ -10,6 +10,18 @@ use super::{CommandSpec, bad, cmd, has_doc, str_param};
 use crate::{Result, Session};
 
 fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: designcraft_doc::LayerId, at: (f64, f64)) -> Item {
+    equation_item(d, latex, None, size, lid, at)
+}
+
+/// The item of an equation, with the MathML it was read from if it was.
+pub(super) fn equation_item(
+    d: &mut designcraft_doc::Document,
+    latex: &str,
+    source: Option<EquationSource>,
+    size: f64,
+    lid: designcraft_doc::LayerId,
+    at: (f64, f64),
+) -> Item {
     let (svg, (w, h)) = crate::math::to_svg(latex, size);
     let fresh = AssetId(d.alloc());
     let aid = d.add_asset(Asset {
@@ -17,6 +29,7 @@ fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: des
         name: "math.svg".into(),
         mime: "image/svg+xml".into(),
         data: designcraft_doc::AssetData::embedded(svg),
+        equation: source.map(Box::new),
         ..Default::default()
     });
     let id = ItemId(d.alloc());
@@ -43,7 +56,7 @@ fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: des
 
 /// The `size` parameter in points: 12 by default (also for non-finite values), clamped to 2..=400.
 fn size_param(p: &Value) -> f64 {
-    p.get("size").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(12.0).clamp(2.0, 400.0)
+    crate::math::clamp_size(p.get("size").and_then(Value::as_f64))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -53,7 +66,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Math Expression…",
             ["Type"],
             None,
-            "{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation",
+            "{latex, size?: points (12), x?, y?, spread?} or {id, latex, size?} — at the text insertion point (inline), else as a frame; with `id`: edits that equation where it is, on a page or in text, at its own size unless `size` is given",
             has_doc,
             insert
         ),
@@ -71,16 +84,24 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let lid = s.doc()?.active_layer;
     // Edit an existing expression in place.
     if let Some(id) = super::id_param(p, "id") {
+        let own = crate::math::equation(&s.doc()?.doc, id).filter(|_| p.get("size").is_none_or(Value::is_null));
+        let size = own.map_or(size, |(_, size)| size);
         return s.edit(|d, _| {
-            let old = d.item(id).ok_or_else(|| bad("math.insert", "no such object"))?;
+            let old = d.item(id).or_else(|| d.anchored_item(id)).ok_or_else(|| bad("math.insert", "no such object"))?;
             // The path and graphic live in the item's inner space, which `xf` maps to the spread:
             // build the new ones at the old inner corner and keep `xf`.
             let at = old.path.bounds().ok_or_else(|| bad("math.insert", "equation has no geometry"))?;
             let it = math_item(d, &latex, size, lid, (at.x0, at.y0));
-            let target = d.item_mut(id).ok_or_else(|| bad("math.insert", "no such object"))?;
-            target.path = it.path;
-            target.content = it.content;
-            target.alt_text = latex.clone();
+            let edit = |target: &mut Item| {
+                target.path = it.path;
+                target.content = it.content;
+                target.alt_text = latex.clone();
+            };
+            match d.find(id) {
+                Some(_) => d.item_mut(id).map(edit),
+                None => d.edit_anchored_item(id, edit),
+            }
+            .ok_or_else(|| bad("math.insert", "no such object"))?;
             Ok(json!({"id": id.0}))
         });
     }
@@ -224,5 +245,31 @@ mod tests {
         let after = s.doc().unwrap().doc.item(id).unwrap().bounds();
         assert_eq!((before.x0, before.y0), (after.x0, after.y0));
         assert_eq!((after.x0, after.y0), (150.0, 140.0));
+    }
+
+    #[test]
+    fn editing_an_anchored_equation_keeps_its_object_at_the_origin() {
+        // Composition places an anchored object by its bounds' top-left, kept at the origin.
+        for grouped in [false, true] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let eq = s.execute("math.insert", &json!({"latex": "x", "x": 100, "y": 100})).unwrap()["id"].clone();
+            s.execute("transform.rotate", &json!({"ids": [eq], "angle": 30})).unwrap();
+            let mut top = eq.clone();
+            if grouped {
+                let near = s.execute("frame.create", &json!({"rect": [104, 104, 110, 110]})).unwrap()["id"].clone();
+                top = s.execute("object.group", &json!({"ids": [eq, near]})).unwrap()["id"].clone();
+                s.execute("transform.rotate", &json!({"ids": [top], "angle": 20})).unwrap();
+            }
+            let f = s.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "text", "text": "Area: "})).unwrap();
+            s.execute("anchored.insert", &json!({"ids": [top], "story": f["story"], "pos": 6})).unwrap();
+            let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+            let bounds = |s: &Session| s.doc().unwrap().doc.stories[&sid].objects[0].item.bounds();
+            let before = bounds(&s);
+            s.execute("math.insert", &json!({"id": eq, "latex": r"\frac{a+b+c+d}{e}"})).unwrap();
+            let after = bounds(&s);
+            assert!(after.width() > before.width() && after.height() > before.height(), "grouped {grouped}: {before:?} -> {after:?}");
+            assert!(after.x0.abs() < 1e-6 && after.y0.abs() < 1e-6, "grouped {grouped}: {after:?}");
+        }
     }
 }

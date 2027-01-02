@@ -230,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             ["File"],
             None,
-            "{dir: folder to create, preflight?: off (default)|warn|block (check the document first with its preflight profile: warn adds a warning that counts the errors and warnings, block writes nothing when there are errors), idml?: true, pdf?: false|true|{…options of file.exportPdf, pageNumbering?, preset? and useDocumentSettings? included (the document's sections and stored PDF export settings)}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link, IDML and PDF export warnings (the IDML copy's include settings it can't hold, such as those of inks without a swatch), and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
+            "{dir: folder to create, preflight?: off (default)|warn|block (check the document first with its preflight profile: warn adds a warning that counts the errors and warnings, block writes nothing when there are errors), idml?: true, pdf?: false|true|{…options of file.exportPdf, pageNumbering?, preset? and useDocumentSettings? included (the document's sections and stored PDF export settings)}, instructions?: text} — the document (its placed files relinked to Links/), Links/ (equations read from a file aren't copied there: they stay embedded in the document and keep their MathML), the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded but those equations), an optional PDF and a report → {dir, files, report, warnings: link, IDML and PDF export warnings (the IDML copy's include settings it can't hold, such as those of inks without a swatch), and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
             has_doc,
             package
         ),
@@ -239,7 +239,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy Link(s) To…",
             [],
             None,
-            "{dir, assets?: [asset ids] (default: all)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}",
+            "{dir, assets?: [asset ids] (default: all but equations)} — write the placed files to `dir` and relink to the copies → {copied, files: [path]}. An equation read from a file loses its MathML when it becomes a link, so it is copied only when `assets` lists its id",
             has_doc,
             copy_links
         ),
@@ -346,6 +346,11 @@ fn write_links(
         let Some(a) = d.assets.get(&id) else { continue };
         // A document profile's ICC bytes stay embedded in the packaged document.
         if a.is_icc_profile() {
+            continue;
+        }
+        // Only an embedded drawing keeps its equation ([`Asset::set_link`]), so an equation becomes
+        // a link only when it is asked for by name.
+        if a.equation().is_some() && only.is_none() {
             continue;
         }
         // A missing link has no bytes: an empty file under its name would read as present, so it
