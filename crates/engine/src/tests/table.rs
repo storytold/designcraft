@@ -1927,6 +1927,28 @@ fn set_cell_row_heights_reach_the_rows_a_start_row_skips() {
     }
 }
 
+/// On header and footer rows alone, both commands refuse Keep Options by naming the options the
+/// call asked for and no other.
+#[test]
+fn refused_keep_options_name_only_what_was_asked_for() {
+    let (mut s, _, tid) = table_with_every_row_kind(false);
+    for row in [0, 5] {
+        for (edit, start, keep) in [
+            (json!({"start": "nextFrame"}), true, false),
+            (json!({"keepWithNext": true}), false, true),
+            (json!({"start": "nextFrame", "keepWithNext": true}), true, true),
+        ] {
+            let mut direct = edit.clone();
+            direct["table"] = json!(tid);
+            direct["row"] = json!(row);
+            for (id, p) in [("table.setKeepOptions", direct), ("table.setCell", json!({"table": tid, "row": row, "rowOptions": edit}))] {
+                let e = s.execute(id, &p).unwrap_err().to_string();
+                assert_eq!((e.contains("Start Row"), e.contains("Keep with Next Row")), (start, keep), "{id} {p}: {e}");
+            }
+        }
+    }
+}
+
 #[test]
 fn keep_options_refuse_junk() {
     let (mut s, sid, _) = session_with_frame();

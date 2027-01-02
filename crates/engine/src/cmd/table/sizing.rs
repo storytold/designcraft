@@ -132,8 +132,14 @@ impl KeepEdit {
             edit.starts |= start_here.is_some_and(|v| row.start != v);
         }
         if body == 0 {
-            return Err(bad(cmd, "Start Row applies to body rows"));
+            let msg = match (start.is_some(), keep.is_some()) {
+                (true, true) => "Start Row and Keep with Next Row apply to body rows",
+                (false, true) => "Keep with Next Row applies to body rows",
+                _ => "Start Row applies to body rows",
+            };
+            return Err(bad(cmd, msg));
         }
+        // Only a Start Row asked for alone gets here: every body row takes Keep with Next Row.
         if applies == 0 {
             return Err(bad(cmd, "Start Row can't be set on a row inside cells merged across rows"));
         }
