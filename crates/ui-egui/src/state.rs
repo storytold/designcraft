@@ -680,6 +680,9 @@ pub struct UiState {
     /// The user's named shortcut sets and which one is active (see `shortcuts_dialog`).
     #[serde(deserialize_with = "prefs::lenient_sets")]
     pub shortcut_sets: craft_keymap::Profiles,
+    /// Set by Focus Command Search: the application bar takes keyboard focus on its next pass.
+    #[serde(skip)]
+    pub search_focus_pending: bool,
     pub control_bar: bool,
     pub control_bar_dock: ControlBarDock,
     /// Whether the text Control panel shows Paragraph Formatting Controls (¶) rather than Character Formatting Controls (A).
@@ -958,6 +961,7 @@ impl Default for UiState {
             overprint_preview: false,
             shortcuts: Default::default(),
             shortcut_sets: Default::default(),
+            search_focus_pending: false,
             control_bar: false,
             control_bar_dock: ControlBarDock::Top,
             control_bar_para_mode: false,

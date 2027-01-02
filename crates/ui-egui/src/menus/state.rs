@@ -49,6 +49,10 @@ fn ui_command_available(app: &DesignApp, id: &str) -> Option<bool> {
     if id == "links.relinkExtensionDialog" {
         return Some(!cfg!(target_arch = "wasm32") && app.services.open_async.is_none() && app.session.active().is_some());
     }
+    // The application bar, including the command search, is hidden in Presentation mode.
+    if id == "window.focusSearch" {
+        return Some(app.ui.screen_mode != crate::ScreenMode::Presentation);
+    }
     // The Control panel is drawn only over a document, and not in Presentation mode.
     if id == "window.controlBarFocus" {
         return Some(app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation);
