@@ -823,7 +823,9 @@ pub(super) fn delete_char(s: &mut Session, p: &Value) -> Result<Value> {
 /// instead. With `keep_look` (the caller passes it only for the plain replacement), text using it
 /// first takes its formatting as local overrides, and each style based on it takes, as its own
 /// attributes, everything it resolved through it, so it, the styles based on it and their text
-/// look the same. Every other reference ([`super::refs::walk`]) takes `repl`. One that holds only
+/// look the same. Every other reference ([`super::refs::walk`]) takes `repl`, except that a table of
+/// contents' entry, a Running Header and the EPUB split pick up nothing when a paragraph style goes
+/// for [No Paragraph Style], not every unstyled paragraph. One that holds only
 /// a style name keeps no look: the result says what such references formatted ([`LostLook`]). The
 /// caret's pending character style is the session's; the caller follows it.
 pub(super) fn delete_text_style(
@@ -912,7 +914,9 @@ pub(super) fn delete_text_style(
     // Every other use takes the replacement.
     let mut sites = Vec::new();
     super::refs::walk(d, kind, name, &mut |site, r| {
-        *r = Some(repl.to_string());
+        use super::refs::Site;
+        let picks = matches!(site, Site::TocEntry | Site::RunningHeader | Site::EpubSplit);
+        *r = if picks && repl == designcraft_doc::NO_PARA_STYLE { None } else { Some(repl.to_string()) };
         sites.push(site.clone());
     });
     // New text needs a paragraph style (as `style.setDefault` holds), so the default doesn't follow to the plain one.

@@ -386,7 +386,7 @@ impl<'r> Importer<'r> {
         (saved, tocs)
     }
 
-    /// A TOC style's settings, unnamed; `None` without a usable entry. Styles the document doesn't
+    /// A TOC style's settings, unnamed; `None` when it has entries and none is usable. Styles the document doesn't
     /// have fall back to the generated TOC styles. The flag is whether entries past the limit were dropped.
     fn toc_settings(&self, toc: &craft_idml::model::TocStyleValues) -> Option<(designcraft_doc::TocStyle, bool)> {
         use designcraft_doc::{TocEntry, TocPageNumber};
@@ -420,7 +420,7 @@ impl<'r> Importer<'r> {
                 Some(TocEntry { style, level, entry_style, page_number, separator, page_number_style, separator_style, sort })
             })
             .collect();
-        if entries.is_empty() {
+        if entries.is_empty() && !toc.entries.is_empty() {
             return None;
         }
         let mut entries = entries;
@@ -428,7 +428,7 @@ impl<'r> Importer<'r> {
         entries.truncate(designcraft_doc::MAX_TOC_ENTRIES);
         // Without page numbers, export writes every entry without one; such a style is read back
         // as one without page numbers whose entries take the default position.
-        let page_numbers = !entries.iter().all(|e| e.page_number == TocPageNumber::None);
+        let page_numbers = entries.is_empty() || !entries.iter().all(|e| e.page_number == TocPageNumber::None);
         if !page_numbers {
             entries.iter_mut().for_each(|e| e.page_number = TocPageNumber::After);
         }

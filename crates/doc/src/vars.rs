@@ -31,6 +31,9 @@ pub enum Use {
     LastOnPage,
 }
 
+/// The style of a Running Header whose paragraph style was deleted without a replacement: a name no style can have.
+pub const NO_HEADER_STYLE: &str = "/";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum VarKind {
@@ -59,7 +62,7 @@ pub enum VarKind {
         format: String,
     },
     /// The first/last paragraph (or character-style run) on the page using `style`;
-    /// pages without one carry the last value from earlier pages.
+    /// pages without one carry the last value from earlier pages. [`NO_HEADER_STYLE`] picks up nothing.
     RunningHeader {
         style: String,
         #[serde(default, rename = "use")]
