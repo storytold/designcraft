@@ -4305,6 +4305,42 @@ fn interactive_pdf_export_refuses_a_range_that_selects_no_page() {
     assert!(app.ui.dialog.is_none());
 }
 
+/// A browser runs the export as OK returns, so an export the engine refuses over the view or the
+/// layout the command was seeded with keeps the options open, saying why, rather than closing the
+/// dialog with nothing downloaded and no explanation (#5201). A view the engine takes exports at
+/// once, as before.
+#[test]
+fn interactive_pdf_export_refuses_an_unknown_view_or_layout_in_a_browser() {
+    use std::sync::{Arc, Mutex};
+    let mut app = test_app();
+    let written: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = written.clone();
+    app.services.write = Some(Box::new(move |name: &str, _: &[u8]| {
+        sink.lock().unwrap().push(name.to_string());
+        Ok(())
+    }));
+    app.services.download = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    for (given, why) in [(json!({"view": "zoom"}), "unknown view `zoom`"), (json!({"pageLayout": "sideways"}), "unknown pageLayout `sideways`")] {
+        app.run("app.exportInteractivePdf", given.clone()).unwrap();
+        assert!(confirm(&mut app).is_err(), "{given}: refused");
+        let d = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("{given}: the options stay open"));
+        assert_eq!(d.id, INTERACTIVE_PDF_EXPORT, "{given}");
+        assert!(d.s("status").contains(why), "{given}: says why, not {:?}", d.s("status"));
+        assert!(d.announce_status, "{given}: announced");
+        assert!(written.lock().unwrap().is_empty(), "{given}: nothing is written");
+        // An edit of the field the refusal names clears it.
+        ctl(&mut app, "ui.dialog.set", json!({"field": given.as_object().unwrap().keys().next().unwrap(), "value": "default"}));
+        assert!(app.ui.dialog.as_ref().unwrap().s("status").is_empty(), "{given}: the refusal clears");
+        cancel(&mut app);
+    }
+    app.run("app.exportInteractivePdf", json!({"view": "fitWidth"})).unwrap();
+    confirm(&mut app).unwrap();
+    assert!(app.ui.dialog.is_none(), "a view the export takes closes the dialog");
+    let written = written.lock().unwrap();
+    assert_eq!(written.len(), 1, "one PDF written: {written:?}");
+    assert!(written[0].ends_with(".pdf"), "{written:?}");
+}
+
 /// The control channel runs the command with another dialog open: that dialog's live preview leaves
 /// the page with it, so Cancel leaves nothing behind and the next edit records its undo step.
 #[test]

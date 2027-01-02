@@ -2149,7 +2149,8 @@ pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Val
 pub(crate) const INTERACTIVE_PDF_EXPORT: &str = "interactivePdfExport";
 /// The fields a refusal of OK depends on: an edit of one of them clears the refusal shown. `base` holds
 /// the command's `pageNumbering` and seeded `pages`; `document` the document a range is read against.
-pub(crate) const INTERACTIVE_PDF_VALIDATION_FIELDS: [&str; 6] = ["range", "pages", "flip", "seconds", "base", "document"];
+/// `view` and `pageLayout` are the export's own, which it refuses when it doesn't know them (#5201).
+pub(crate) const INTERACTIVE_PDF_VALIDATION_FIELDS: [&str; 8] = ["range", "pages", "flip", "seconds", "base", "document", "view", "pageLayout"];
 
 /// The Export to Interactive PDF dialog, as every route opens it: bound to the active document, so
 /// OK validates and exports that document. With `useDocumentSettings` among the command's options
@@ -2256,7 +2257,8 @@ fn interactive_pdf_selected_pages(
 }
 
 /// Export to Interactive PDF › OK: validate against the document the dialog opened for, then
-/// activate it for the save dialog. A refused page range or flip time keeps the options open.
+/// activate it for the save dialog. A refusal — of the page range, the flip time or the export
+/// itself — keeps the options open.
 fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let document = if let Some(uid) = d.fields.get("document").and_then(Value::as_u64) {
         let Some(index) = app.session.documents().iter().position(|st| st.uid == uid) else {
@@ -2325,8 +2327,13 @@ fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Valu
         return Ok(Value::Null);
     }
     // The interactive export's save step: the name proposed is Export PDF's, `title`, else the
-    // name the document's last PDF export saved under (#2712), else the document's.
-    crate::menus::export_interactive_pdf(app, &params)
+    // name the document's last PDF export saved under (#2712), else the document's. A browser runs
+    // the export here, before the dialog returns, so a refusal the export itself raises (an unknown
+    // view or layout) keeps the options open, saying why (#5201).
+    match crate::menus::export_interactive_pdf(app, &params) {
+        Ok(out) => Ok(out),
+        Err(e) => refused(app, d, e),
+    }
 }
 
 /// Keep the options open and show and announce the reason OK was refused.
