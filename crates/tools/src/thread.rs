@@ -98,7 +98,7 @@ pub(crate) fn is_drag(cx: &ToolContext, start: Point, p: Point) -> bool {
 pub(crate) fn drag_frame(cx: &ToolContext, start: Point, p: Point) -> Option<(SpreadRef, Rect, Vec<Overlay>)> {
     let (sr, sa) = cx.layout.spread_at(start)?;
     let sa = if cx.snap.any() { crate::snap::snap_point(cx, sr, sa).0 } else { sa };
-    let (r, guides) = crate::frame::snapped_drag_rect(cx, sr, sa, cx.layout.to_spread(sr, p), Mods::default());
+    let (r, guides) = crate::frame::snapped_drag_rect(cx, sr, sa, cx.layout.to_spread(sr, p), Mods::default(), &[]);
     Some((sr, r, guides))
 }
 

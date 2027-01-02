@@ -1,7 +1,7 @@
 //! Frame and shape tools (Rectangle/Ellipse/Polygon Frame, Rectangle/Ellipse/Polygon, Line).
 //! Drag to draw (Shift = square/45°, Alt = from centre); click opens the size dialog.
 
-use designcraft_doc::SpreadRef;
+use designcraft_doc::{ItemId, SpreadRef};
 use designcraft_geom::{Point, Rect};
 use serde_json::json;
 
@@ -16,12 +16,14 @@ pub struct FrameTool {
     /// Gridify: columns and rows (arrow keys while dragging), and the last drawn rect.
     grid: (u32, u32),
     last: Option<(serde_json::Value, Rect)>,
+    /// Selection before `Begin`, so a refused or failed preview never excludes the user's old items.
+    pre_drag_selection: Vec<ItemId>,
 }
 
 impl FrameTool {
     pub fn new(id: &str) -> Self {
         let id = crate::tool_info(id).map(|t| t.id).unwrap_or("rectangleFrame");
-        Self { id, start: None, cur: Point::ZERO, active: false, guides: vec![], grid: (1, 1), last: None }
+        Self { id, start: None, cur: Point::ZERO, active: false, guides: vec![], grid: (1, 1), last: None, pre_drag_selection: vec![] }
     }
 
     /// The preview for `r`: one frame, or a grid of them.
@@ -50,10 +52,25 @@ impl FrameTool {
     }
 }
 
+/// Width/height readout overlay beside the pointer while drawing a frame, in the document's units.
+pub(crate) fn measure_overlay(cx: &ToolContext, p: Point, r: Rect) -> Overlay {
+    let units = &cx.doc.settings;
+    let w = designcraft_geom::units::format_measure_prec(r.width().abs(), units.horizontal_units, 2);
+    let h = designcraft_geom::units::format_measure_prec(r.height().abs(), units.vertical_units, 2);
+    Overlay::Measure { p, text: format!("W: {w}\nH: {h}") }
+}
+
 /// The rectangle a frame-drawing drag from `sa` to `end` (spread space) makes, snapped when
 /// snapping is on, and the snap guides to draw. Shift constrains the shape first; only the
 /// driving edge snaps, then the other follows. Alt draws from the centre.
-pub(crate) fn snapped_drag_rect(cx: &ToolContext, sr: SpreadRef, sa: Point, end: Point, mods: Mods) -> (Rect, Vec<crate::Overlay>) {
+pub(crate) fn snapped_drag_rect(
+    cx: &ToolContext,
+    sr: SpreadRef,
+    sa: Point,
+    end: Point,
+    mods: Mods,
+    exclude: &[ItemId],
+) -> (Rect, Vec<crate::Overlay>) {
     let r = drag_rect(sa, end, mods);
     if !cx.snap.any() {
         return (r, vec![]);
@@ -75,7 +92,7 @@ pub(crate) fn snapped_drag_rect(cx: &ToolContext, sr: SpreadRef, sa: Point, end:
             rect: r,
             x_edges,
             y_edges,
-            exclude: &[],
+            exclude,
             exclude_guides: &[],
             copying: false,
             lengths: [length_on(x_edges, r.width()), length_on(y_edges, r.height())],
@@ -373,6 +390,7 @@ impl Tool for FrameTool {
                 self.active = false;
                 self.grid = (1, 1);
                 self.last = None;
+                self.pre_drag_selection.clear();
                 vec![]
             }
             PointerKind::Drag => {
@@ -383,9 +401,11 @@ impl Tool for FrameTool {
                 }
                 let Some((sr, sa)) = cx.layout.spread_at(a) else { return vec![] };
                 self.guides.clear();
+                let was_active = self.active;
                 let mut out = vec![];
                 if !self.active {
                     self.active = true;
+                    self.pre_drag_selection = cx.selection.items.clone();
                     out.push(Action::Begin(format!(
                         "Create {}",
                         crate::tool_info(self.id).map(|t| t.label.trim_end_matches(" Tool")).unwrap_or("Frame")
@@ -411,7 +431,8 @@ impl Tool for FrameTool {
                     out.push(Action::Preview("line.create".into(), json!({"spread": spread_json(sr), "a": [sa.x, sa.y], "b": [b.x, b.y]})));
                 } else {
                     let end = cx.layout.to_spread(sr, ev.pos);
-                    let (r, guides) = snapped_drag_rect(cx, sr, sa, end, ev.mods);
+                    let exclude: &[ItemId] = if was_active && cx.selection.items != self.pre_drag_selection { &cx.selection.items } else { &[] };
+                    let (r, guides) = snapped_drag_rect(cx, sr, sa, end, ev.mods, exclude);
                     self.guides = guides;
                     self.last = Some((spread_json(sr), r));
                     out.push(self.preview(spread_json(sr), r));
@@ -420,6 +441,7 @@ impl Tool for FrameTool {
             }
             PointerKind::Up => {
                 self.guides.clear();
+                self.pre_drag_selection.clear();
                 let was = self.active;
                 self.active = false;
                 let start = self.start.take();
@@ -468,11 +490,8 @@ impl Tool for FrameTool {
             && self.start.is_some()
             && let Some((_, r)) = self.last.as_ref()
         {
-            let units = &cx.doc.settings;
-            let w = designcraft_geom::units::format_measure_prec(r.width().abs(), units.horizontal_units, 2);
-            let h = designcraft_geom::units::format_measure_prec(r.height().abs(), units.vertical_units, 2);
             let mut v = self.guides.clone();
-            v.push(Overlay::Measure { p: self.cur, text: format!("W: {w}\nH: {h}") });
+            v.push(measure_overlay(cx, self.cur, *r));
             return v;
         }
         vec![]
