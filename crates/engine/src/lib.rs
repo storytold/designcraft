@@ -616,6 +616,9 @@ pub struct Prefs {
     /// Preferences › General › Page Numbering View: Absolute (1, 2, 3… from the first page) instead
     /// of section numbering (the page names, e.g. "iv", "A-3").
     pub absolute_page_numbers: bool,
+    /// Preferences › General › Show the Home Screen When No Documents Are Open. Off, the document area stays empty
+    /// until Home is pressed.
+    pub show_home_screen: bool,
     /// Preferences › Composition › Highlight: H&J violations, custom tracking/kerning, substituted
     /// fonts (screen only).
     pub highlight_hj: bool,
@@ -914,6 +917,7 @@ impl Default for Prefs {
             dimensions_include_stroke: true,
             transformations_are_totals: true,
             absolute_page_numbers: false,
+            show_home_screen: true,
             highlight_hj: false,
             highlight_keeps: false,
             highlight_custom_tracking: false,
@@ -973,6 +977,8 @@ pub enum Destination {
 pub struct Session {
     docs: Vec<DocState>,
     active: Option<usize>,
+    /// Documents added so far, closed ones included.
+    documents_added: u64,
     /// A window shows the documents, each as its [`DocState::lay_out_hidden`] says.
     pub windowed: bool,
     /// An undoable command is running: the commands it runs are part of its undo step.
@@ -1127,6 +1133,7 @@ impl Session {
         Session {
             docs: vec![],
             active: None,
+            documents_added: 0,
             windowed: false,
             in_undo_step: false,
             step_label: None,
@@ -1425,6 +1432,10 @@ impl Session {
         self.find_context = find;
         out
     }
+    /// How many documents were added so far, closed ones included: it tells whether one opened since.
+    pub fn documents_added(&self) -> u64 {
+        self.documents_added
+    }
     pub fn add_document(&mut self, mut d: DocState) -> usize {
         if let Err(e) = self.end_composition() {
             log::warn!("ending the IME composition: {e}");
@@ -1441,6 +1452,7 @@ impl Session {
         self.unload_place_cursor();
         d.preflight.open(&d.doc, &self.prefs.preflight);
         self.docs.push(d);
+        self.documents_added += 1;
         self.active = Some(self.docs.len() - 1);
         self.sync_tool_doc();
         self.sync_color();

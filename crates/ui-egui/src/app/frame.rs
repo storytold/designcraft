@@ -209,8 +209,13 @@ impl DesignApp {
             return;
         }
         let t = theme::Tokens::get(ui.ctx());
+        self.keep_home_open();
         if self.session.active().is_none() {
-            chrome::start_screen(self, ui);
+            if self.home_visible() {
+                chrome::start_screen(self, ui);
+            } else {
+                ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, t.panel_darker);
+            }
             return;
         }
         if !presenting {

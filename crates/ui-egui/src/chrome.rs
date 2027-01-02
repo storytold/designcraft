@@ -53,12 +53,33 @@ pub const MAC_CONTENT_LEFT: f32 = MAC_LIGHTS_LEFT + 2.0 * MAC_LIGHT_PITCH + MAC_
 impl DesignApp {
     fn session_home(&mut self) {
         self.home_over = self.session.active().map(|d| d.uid);
+        self.home_without_document = self.home_over.is_none().then(|| self.session.documents_added());
         self.ui.status = crate::i18n::tr(&self.ui.language, "Home").into();
     }
 
-    /// Whether the start screen shows although a document is open (Home was pressed and nothing was opened since).
+    /// Home stays when the document under it closes, and goes when Preferences › General turns it off.
+    pub(crate) fn keep_home_open(&mut self) {
+        let preview = self.session.new_document_preview();
+        let stays = match self.session.active() {
+            // New Document's preview is no opened document: when it goes, the Home asked for before it is back.
+            Some(document) if preview == Some(document.uid) => self.home_visible() || self.home_asked_without_document(),
+            Some(_) => self.home_visible(),
+            None => self.home_asked_without_document() && !self.session.prefs.show_home_screen,
+        };
+        self.home_without_document = stays.then(|| self.session.documents_added());
+    }
+
+    /// Whether the start screen shows: Home was pressed and nothing was opened since, or no document is open and
+    /// Preferences › General shows it then.
     pub(crate) fn home_visible(&self) -> bool {
-        self.home_over.is_some() && self.home_over == self.session.active().map(|d| d.uid)
+        match self.session.active() {
+            Some(document) => self.home_over == Some(document.uid),
+            None => self.home_asked_without_document() || self.session.prefs.show_home_screen,
+        }
+    }
+
+    fn home_asked_without_document(&self) -> bool {
+        self.home_without_document == Some(self.session.documents_added())
     }
 }
 
