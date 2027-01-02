@@ -932,3 +932,37 @@ fn new_document_refuses_invalid_units_and_lists_ruler_units() {
     assert!(text_of(&r).contains("units must be a ruler unit"), "{r}");
     assert_eq!(ok(&mut s, "inspect_document", json!({})), before);
 }
+
+#[test]
+fn inspect_document_filters_by_page_and_ids() {
+    let mut s = server();
+    ok(&mut s, "new_document", json!({"preset": "A4", "pages": 3, "facingPages": false}));
+    let f0 = ok(
+        &mut s,
+        "execute",
+        json!({"command": "frame.create", "params": {"spread": 0, "rect": [40, 40, 200, 120], "content": "text", "text": "Alpha"}}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let f2 = ok(
+        &mut s,
+        "execute",
+        json!({"command": "frame.create", "params": {"spread": 2, "rect": [40, 40, 200, 120], "content": "text", "text": "Gamma"}}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+
+    let by_page = ok(&mut s, "inspect_document", json!({"page": 2}));
+    assert_eq!(by_page["spreads"].as_array().unwrap().len(), 1);
+    assert_eq!(by_page["spreads"][0]["items"][0]["id"], f2);
+    assert_eq!(by_page["stories"].as_array().unwrap().len(), 1);
+
+    let by_ids = ok(&mut s, "inspect_document", json!({"ids": [f0]}));
+    assert_eq!(by_ids["spreads"].as_array().unwrap().len(), 1);
+    assert_eq!(by_ids["spreads"][0]["items"][0]["id"], f0);
+    assert_eq!(by_ids["stories"].as_array().unwrap().len(), 1);
+
+    let oob = call(&mut s, "inspect_document", json!({"page": 99}));
+    assert_eq!(oob["isError"], true, "{oob}");
+    assert!(text_of(&oob).contains("out of range"), "{oob}");
+}

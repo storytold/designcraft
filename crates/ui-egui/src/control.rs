@@ -513,7 +513,12 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             wrap(app.run(id, params))
         }
         "engine.commands" => ok(all_commands(app)),
-        "document.inspect" => wrap(app.run("document.inspect", json!({}))),
+        "document.inspect" => {
+            if let Err(e) = designcraft_engine::check_params("document.inspect", p) {
+                return err(e.to_string());
+            }
+            wrap(app.run("document.inspect", p.clone()))
+        }
         "ui.inspect" => ok(inspect(app, ctx)),
         "ui.objectStyleWitness" => wrap(object_style_witness::control(ctx, p)),
         "ui.docking" => ok(crate::panel_docking::inspect(app, ctx)),
