@@ -145,3 +145,22 @@ fn parent_delete_last_parent_returns_to_document_pages() {
     assert_eq!(s.doc().unwrap().doc.parents.len(), 1);
     s.doc().unwrap().doc.check().unwrap();
 }
+
+/// #4944: past Z, a copy and a new parent took the prefix of a parent still there once another was deleted.
+#[test]
+fn a_copy_after_a_delete_past_z_gets_a_prefix_of_its_own() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let prefixes =
+        |s: &Session| -> Vec<String> { s.doc().unwrap().doc.parents.iter().filter_map(|p| p.parent.as_ref().map(|i| i.prefix.clone())).collect() };
+    while s.doc().unwrap().doc.parents.len() < 28 {
+        s.execute("layout.parents.new", &json!({})).unwrap();
+    }
+    let gone = s.doc().unwrap().doc.parents[26].id;
+    s.execute("layout.parents.delete", &json!({"id": gone.0})).unwrap();
+    s.execute("layout.parents.duplicate", &json!({"parent": "A"})).unwrap();
+    s.execute("layout.parents.new", &json!({})).unwrap();
+    let all = prefixes(&s);
+    let distinct: std::collections::HashSet<_> = all.iter().collect();
+    assert_eq!((all.len(), distinct.len()), (29, 29), "{all:?}");
+}
