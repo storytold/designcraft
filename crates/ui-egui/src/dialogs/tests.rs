@@ -2795,13 +2795,23 @@ fn effects_control_set_applies_the_first_objects_value_to_all_selected_objects()
     let a = app.run("frame.create", json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
     let b = app.run("frame.create", json!({"rect": [300, 100, 400, 200]})).unwrap()["id"].as_u64().unwrap();
     app.run("object.opacity", json!({"ids": [a], "level": "fill", "opacity": 0.5})).unwrap();
-    app.run("object.effects", json!({"ids": [b], "level": "fill", "blend": "Multiply", "effects": {"dropShadow": {"on": true, "distance": 7.0}}}))
+    app.run("object.effects", json!({"ids": [b], "level": "fill", "blend": "Multiply", "effects": {"dropShadow": {"on": true, "distance": 17.0}}}))
         .unwrap();
     app.run("selection.set", json!({"ids": [a, b]})).unwrap();
 
     let fill = |app: &DesignApp, id| app.session.active().unwrap().doc.item(ItemId(id)).unwrap().transparency(Level::Fill).unwrap();
     assert_eq!(fill(&app, b).opacity, 1.0);
     assert!(fill(&app, b).effects.drop_shadow.on);
+
+    // A control client may read the whole fx draft and write it back with just one edit.
+    crate::effects_dialog::open_at(&mut app, Some("transparency"), Level::Fill).unwrap();
+    let mut fx = app.ui.dialog.as_ref().unwrap().fields["fx"].clone();
+    fx["innerShadow"]["on"] = json!(true);
+    assert_eq!(ctl(&mut app, "ui.dialog.set", json!({"field": "fx", "value": fx}))["ok"], true);
+    assert_eq!(ctl(&mut app, "ui.dialog.confirm", json!({}))["ok"], true);
+    assert!(fill(&app, a).effects.inner_shadow.on && fill(&app, b).effects.inner_shadow.on);
+    assert!(fill(&app, b).effects.drop_shadow.on, "the untouched drop shadow is preserved");
+    assert_eq!(fill(&app, b).effects.drop_shadow.distance, 17.0);
 
     crate::effects_dialog::open_at(&mut app, Some("transparency"), Level::Fill).unwrap();
     assert_eq!(app.ui.dialog.as_ref().unwrap().fields["opacity"], json!(0.5));
@@ -2812,7 +2822,7 @@ fn effects_control_set_applies_the_first_objects_value_to_all_selected_objects()
     let result = fill(&app, b);
     assert_eq!(result.opacity, 0.5);
     assert!(!result.effects.drop_shadow.on);
-    assert_eq!(result.effects.drop_shadow.distance, 7.0, "the effect setting not supplied is preserved");
+    assert_eq!(result.effects.drop_shadow.distance, 17.0, "the effect setting not supplied is preserved");
     assert_eq!(result.blend, designcraft_color::BlendMode::Multiply, "the untouched blend is preserved");
 
     crate::effects_dialog::open_at(&mut app, Some("transparency"), Level::Fill).unwrap();
