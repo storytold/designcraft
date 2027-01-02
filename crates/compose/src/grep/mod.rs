@@ -530,6 +530,20 @@ impl Grep {
         max_bytes: usize,
         keep: impl Fn(&Range<usize>) -> bool,
     ) -> Result<Vec<(Range<usize>, Expanded)>, GrepError> {
+        self.replacements_filtered(text, rep, clip, max_bytes, keep, first_only.then_some(|_: &Range<usize>, _: &Expanded| true))
+    }
+
+    /// Like [`Self::replacements`], but when seeking one edit, test its expansion before
+    /// stopping. A capture may expand to nothing even when the template isn't empty.
+    pub fn replacements_filtered(
+        &self,
+        text: &str,
+        rep: &Replacement,
+        clip: ClipText<'_>,
+        max_bytes: usize,
+        keep: impl Fn(&Range<usize>) -> bool,
+        first: Option<impl Fn(&Range<usize>, &Expanded) -> bool>,
+    ) -> Result<Vec<(Range<usize>, Expanded)>, GrepError> {
         let mut out = Vec::new();
         let mut bytes = 0usize;
         for caps in self.re.captures_iter(text) {
@@ -541,9 +555,12 @@ impl Grep {
             // Expanded within what is left, so an oversized expansion is refused before it is
             // allocated.
             let expanded = rep.expand(Some(&caps), clip, max_bytes.saturating_sub(bytes)).map_err(|e| budget_err(e, max_bytes))?;
+            if first.as_ref().is_some_and(|accept| !accept(&m.range(), &expanded)) {
+                continue;
+            }
             bytes = bytes.saturating_add(expanded.bytes(clip.formatted_len));
             out.push((m.range(), expanded));
-            if first_only {
+            if first.is_some() {
                 break;
             }
         }
