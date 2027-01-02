@@ -1282,6 +1282,53 @@ mod tests {
         }
     }
 
+    /// Two graphics link to one refused file, its path written in two ways, and the document stores a preview
+    /// of the second only: they become one graphic when saved, which keeps that preview.
+    #[test]
+    fn graphics_of_one_refused_file_under_two_paths_are_saved_with_the_preview() {
+        let png = |tone: u8| designcraft_render::Rendered { width: 2, height: 2, pixels: [tone, 90, 20, 255].repeat(4) }.to_png();
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("Links").join("logo.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for tone in [10, 20] {
+            s.execute("file.place", &json!({"base64": base64_encode(&png(tone)), "name": "logo.png", "x": tone, "y": 10, "width": 8})).unwrap();
+        }
+        s.edit(|doc, _| {
+            for (asset, link) in doc.assets.values_mut().zip(["./Links/logo.png", "Links/logo.png"]) {
+                Arc::make_mut(asset).link = Some(link.into());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let options = designcraft_idml::ExportOptions { embed_images: false, ..Default::default() };
+        let idml = designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &options);
+        let mut graphics = Vec::new();
+        rewrite_spreads_xml(&idml, |xml| {
+            graphics.extend(xml.split("<Image ").skip(1).filter_map(|el| Some(el.split_once("Self=\"")?.1.split_once('"')?.0.to_string())));
+            xml.to_string()
+        })
+        .unwrap();
+        assert_eq!(graphics.len(), 2);
+        let preview = Arc::new(png(200));
+        let previews = std::collections::HashMap::from([(graphics.remove(1), Arc::clone(&preview))]);
+
+        let (doc, _, _) = import_report_with_previews(&idml, Some(&dir.path().join("x.idml")), &previews).unwrap();
+        let assets: Vec<_> = doc.assets.values().collect();
+        assert_eq!(assets.iter().map(|a| a.proxy.is_some()).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(assets[0].link, assets[1].link, "one file");
+
+        let saved = designcraft_format::load(&designcraft_format::save(&doc).unwrap()).unwrap();
+        assert!(!saved.assets.is_empty());
+        for a in saved.assets.values() {
+            assert!(a.data.is_empty(), "the preview doesn't pass for the file");
+            assert_eq!(a.output_bytes().unwrap().bytes, preview);
+        }
+    }
+
     /// With the proxies left for the links worker, a graphic's own preview decides what is left:
     /// none when a preview shows the whole image, and none when it shows only part of it (its
     /// proxy is made then, since the preview stands in only when no proxy can be made). Placements

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use designcraft_geom::Rect;
 
 use crate::story::Story;
-use crate::{Asset, AssetId, AssetRole, Cell, Column, Content, Document, Fingerprint, Graphic, Item, Row, RowHeightMode};
+use crate::{Asset, AssetId, AssetRole, Cell, Column, Content, Document, Fingerprint, Graphic, Item, Row, RowHeightMode, Storage};
 
 /// Nesting limit for groups, anchored objects, table cells and notes. A document nested deeper
 /// is treated as using every asset, so nothing it references is merged away or pruned.
@@ -633,7 +633,8 @@ impl Document {
     }
 
     /// Merge assets holding the same file into the first of them (lowest id), rewriting the
-    /// references; returns how many assets were removed.
+    /// references; returns how many assets were removed. One that doesn't hold its picture takes
+    /// the preview of a merged one when it has none.
     pub fn merge_duplicate_assets(&mut self) -> usize {
         if !self.asset_refs(&mut |_| {}) {
             return 0;
@@ -642,6 +643,7 @@ impl Document {
         let mut hashes = HashMap::new();
         let mut reps: HashMap<_, Vec<&Arc<Asset>>> = HashMap::new();
         let mut map = HashMap::new();
+        let mut proxies = Vec::new();
         for a in self.assets.values() {
             // Empty, unlinked assets never compare equal. Don't build a quadratic bucket
             // of them, and hash a shared immutable buffer only once per compaction.
@@ -654,8 +656,19 @@ impl Document {
             match bucket.iter().find(|r| r.same_file(a)) {
                 Some(r) => {
                     map.insert(a.id, r.id);
+                    if let Some(proxy) = &a.proxy
+                        && r.proxy.is_none()
+                        && (r.storage == Storage::Linked || r.data.is_empty())
+                    {
+                        proxies.push((r.id, proxy.clone()));
+                    }
                 }
                 None => bucket.push(a),
+            }
+        }
+        for (id, proxy) in proxies {
+            if let Some(a) = self.assets.get_mut(&id).filter(|a| a.proxy.is_none()) {
+                Arc::make_mut(a).proxy = Some(proxy);
             }
         }
         self.remap_assets(&map);
@@ -718,6 +731,30 @@ mod tests {
         }
         assert_eq!(d.merge_duplicate_assets(), 1);
         assert_eq!(d.assets.keys().copied().collect::<Vec<_>>(), (1..=7).map(AssetId).collect::<Vec<_>>());
+    }
+
+    /// A link nothing was read from keeps a preview any of its merged assets had, its own first. A
+    /// graphic the document holds needs none, and one linked elsewhere gets none.
+    #[test]
+    fn merged_assets_keep_the_preview_one_of_them_has() {
+        let mut d = Document::new(&Default::default());
+        let proxy = |tone: u8| crate::Proxy { mime: "image/png".into(), pixels: (1, 1), data: crate::AssetData::embedded(vec![tone]) };
+        let linked = |id, path: &str, data: &[u8], tone: Option<u8>| Asset { link: Some(path.into()), proxy: tone.map(proxy), ..asset(id, data) };
+        for a in [
+            linked(1, "/bare.png", b"", None),
+            linked(2, "/bare.png", b"", Some(2)),
+            linked(3, "/own.png", b"", Some(3)),
+            linked(4, "/own.png", b"", Some(4)),
+            linked(5, "/held.png", b"held", None),
+            linked(6, "/held.png", b"held", Some(6)),
+            linked(7, "/other.png", b"", None),
+        ] {
+            d.assets.insert(a.id, Arc::new(a));
+        }
+        assert_eq!(d.merge_duplicate_assets(), 3);
+        let tone = |id| d.assets[&AssetId(id)].proxy.as_ref().and_then(|p| p.data.embedded_bytes()).map(|b| b[0]);
+        assert_eq!([1, 3, 5, 7].map(tone), [Some(2), Some(3), None, None]);
+        assert!(d.assets[&AssetId(1)].data.is_empty(), "the preview doesn't pass for the file");
     }
 
     /// Two crops of one PDF page are two assets: merging them would show one crop in both frames.

@@ -1989,8 +1989,8 @@ fn embed(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    // Nothing was read from the file, so there is nothing to embed, and its preview would go.
-    if a.data.is_empty() && a.proxy.is_some() {
+    // Nothing was read from the file, so there is nothing to embed.
+    if a.data.is_empty() && a.link.is_some() {
         return Err(bad(ID, format!("{}: the linked file is missing; relink it, then embed it", a.name)));
     }
     let bytes = a.data.load().map_err(|e| bad(ID, format!("{}: {e}", a.name)))?;

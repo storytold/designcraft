@@ -161,6 +161,30 @@ fn a_linked_file_that_is_no_picture_is_named_in_a_warning() {
     }
 }
 
+/// Embed has nothing to put in the document for a link no picture was read from, whether its file
+/// was refused or absent: it says the file is missing, and the graphic stays missing as it was.
+#[test]
+fn a_link_nothing_was_read_from_is_not_embedded() {
+    for refused in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let package = package_linking(dir.path(), "logo.png", 1);
+        if refused {
+            std::fs::write(package.with_file_name("logo.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        }
+        let (mut s, warnings) = open(&package);
+        assert_eq!(warnings.iter().any(|w| w.contains("logo.png")), refused, "{warnings:?}");
+        let asset = |s: &Session| s.doc().unwrap().doc.assets.values().next().unwrap().clone();
+        let before = asset(&s);
+        assert!(before.proxy.is_none(), "refused: {refused}");
+        assert_eq!(links(&mut s)[0]["status"], "missing", "refused: {refused}");
+
+        let e = s.execute("links.embed", &json!({"asset": before.id.0})).map_err(|e| e.to_string());
+        assert!(e.as_ref().is_err_and(|e| e.contains("missing")), "refused: {refused}: {e:?}");
+        assert_eq!(asset(&s), before, "refused: {refused}");
+        assert_eq!(links(&mut s)[0]["status"], "missing", "refused: {refused}");
+    }
+}
+
 /// A file that is no picture, where the link points, doesn't hide the picture in the package's
 /// Links folder, and nothing is said of it.
 #[test]
