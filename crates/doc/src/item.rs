@@ -285,6 +285,23 @@ impl Item {
         self.children().iter().enumerate().filter(move |(i, _)| only.is_none_or(|a| a == *i)).map(|(_, c)| c)
     }
 
+    /// Remove child `index`. A state of a multi-state object takes its state name with it, and the
+    /// shown state stays on the same child where that child is left.
+    pub fn take_child(&mut self, index: usize) -> Option<Arc<Item>> {
+        let children = self.children_mut()?;
+        if index >= children.len() {
+            return None;
+        }
+        let taken = children.remove(index);
+        if index < self.states.len() {
+            self.states.remove(index);
+            if self.active_state > index || self.active_state >= self.states.len() {
+                self.active_state = self.active_state.saturating_sub(1);
+            }
+        }
+        Some(taken)
+    }
+
     pub fn children_mut(&mut self) -> Option<&mut Vec<Arc<Item>>> {
         match &mut self.content {
             Content::Group { items } => Some(items),

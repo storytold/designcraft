@@ -1,8 +1,9 @@
 //! Layers.
 
+use std::ops::Range;
 use std::sync::Arc;
 
-use designcraft_doc::{Item, Story};
+use designcraft_doc::{Document, Item, OBJECT_MARK, Story, StoryId};
 
 use super::super::layers::{duplicate_layer, layer_ids_param, set_layer};
 use super::super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Value, bad, cmd, has_doc, json, ok, str_param};
@@ -93,7 +94,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Delete Layer",
             [],
             None,
-            "{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer",
+            "{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, those anchored in text included, and a document keeps at least one layer",
             has_doc,
             |s, p| {
                 let ids = layer_ids_param("layer.delete", p)?;
@@ -118,6 +119,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                     for i in doomed {
                         let _ = d.remove_item(i);
                     }
+                    remove_anchored_objects(d, &ids);
                     d.layers.retain(|l| !ids.contains(&l.id));
                     *sel = Default::default();
                     Ok(json!({"deleted": ids.len()}))
@@ -277,6 +279,63 @@ fn merge_story_layers(st: &mut Story, gone: &[LayerId], into: LayerId) {
     for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
         if story_uses_layers(&note.text, gone) {
             merge_story_layers(&mut Arc::make_mut(note).text, gone, into);
+        }
+    }
+}
+
+/// Remove the objects anchored in text on the layers `gone`, each with its mark in the text.
+fn remove_anchored_objects(d: &mut Document, gone: &[LayerId]) {
+    let hosts: Vec<StoryId> = d.stories.iter().filter(|(_, st)| story_uses_layers(st, gone)).map(|(id, _)| *id).collect();
+    for sid in hosts {
+        let Some(story) = d.stories.get_mut(&sid) else { continue };
+        for mark in remove_story_objects(Arc::make_mut(story), gone) {
+            d.adjust_text_ranges(sid, mark, 0);
+        }
+    }
+}
+
+/// Remove `st`'s objects on the layers `gone`, and those in its cells and notes. Returns the marks
+/// deleted from its own text, last to first.
+fn remove_story_objects(st: &mut Story, gone: &[LayerId]) -> Vec<Range<usize>> {
+    for table in st.tables.values_mut() {
+        if table.cells.iter().any(|c| story_uses_layers(&c.text, gone)) {
+            for cell in &mut Arc::make_mut(table).cells {
+                remove_story_objects(&mut cell.text, gone);
+            }
+        }
+    }
+    for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        if story_uses_layers(&note.text, gone) {
+            remove_story_objects(&mut Arc::make_mut(note).text, gone);
+        }
+    }
+    for object in &mut st.objects {
+        if !gone.contains(&object.item.layer) && item_uses_layers(&object.item, gone) {
+            let object = Arc::make_mut(object);
+            remove_children(&mut object.item, gone);
+            object.move_to_origin();
+        }
+    }
+    let marks = st.text.match_indices(OBJECT_MARK).zip(&st.objects);
+    let mut doomed: Vec<Range<usize>> = marks.filter(|(_, o)| gone.contains(&o.item.layer)).map(|((at, mark), _)| at..at + mark.len()).collect();
+    doomed.reverse();
+    for mark in &doomed {
+        st.delete(mark.clone());
+    }
+    st.rev = st.rev.wrapping_add(1);
+    doomed
+}
+
+/// Remove what `it` holds on the layers `gone`, at any depth.
+fn remove_children(it: &mut Item, gone: &[LayerId]) {
+    for i in (0..it.children().len()).rev() {
+        let child = &it.children()[i];
+        if gone.contains(&child.layer) {
+            it.take_child(i);
+        } else if item_uses_layers(child, gone)
+            && let Some(child) = it.children_mut().and_then(|c| c.get_mut(i))
+        {
+            remove_children(Arc::make_mut(child), gone);
         }
     }
 }

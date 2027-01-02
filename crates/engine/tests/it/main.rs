@@ -35,6 +35,7 @@ mod hyperlink_cell_text;
 mod image_color_settings;
 mod insert_pages_bounds;
 mod insert_pages_parent;
+mod layer_delete_anchored;
 #[cfg(not(target_arch = "wasm32"))]
 mod layer_delete_unused;
 #[cfg(not(target_arch = "wasm32"))]

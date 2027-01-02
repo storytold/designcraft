@@ -112,10 +112,16 @@ pub struct AnchoredObject {
 
 impl AnchoredObject {
     /// Wrap `item`, moving it so its bounds start at the origin.
-    pub fn new(mut item: Item, position: AnchorPosition) -> Self {
-        let b = item.bounds();
-        item.xf = designcraft_geom::Affine::translate((-b.x0, -b.y0)) * item.xf;
-        AnchoredObject { item, position, caption_id: None }
+    pub fn new(item: Item, position: AnchorPosition) -> Self {
+        let mut object = AnchoredObject { item, position, caption_id: None };
+        object.move_to_origin();
+        object
+    }
+
+    /// Move the item so its bounds start at the origin again, after they changed.
+    pub fn move_to_origin(&mut self) {
+        let b = self.item.bounds();
+        self.item.xf = designcraft_geom::Affine::translate((-b.x0, -b.y0)) * self.item.xf;
     }
 
     /// Width and height.
