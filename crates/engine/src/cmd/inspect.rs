@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 
-use designcraft_doc::{Content, Document, Item, ItemId, Page, Spread, StoryId};
+use designcraft_doc::{Content, Document, Item, ItemId, Page, Spread, Story, StoryId};
+use designcraft_geom::{Affine, Rect};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, cmd, has_doc};
@@ -53,13 +54,16 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn item_json(it: &Item) -> Value {
-    let b = it.bounds();
+fn item_json_fields(it: &Item, include_bounds: Option<Affine>) -> Value {
     let mut v = json!({
         "id": it.id.0, "name": it.name, "kind": it.default_label(), "layer": it.layer.0,
-        "bounds": [b.x0, b.y0, b.x1, b.y1], "fill": it.fill.swatch, "stroke": {"swatch": it.stroke.swatch, "weight": it.stroke.weight},
+        "fill": it.fill.swatch, "stroke": {"swatch": it.stroke.swatch, "weight": it.stroke.weight},
         "locked": it.locked, "hidden": it.hidden,
     });
+    if let Some(outer) = include_bounds {
+        let b = it.bounds_under(outer).unwrap_or(Rect::ZERO);
+        v["bounds"] = json!([b.x0, b.y0, b.x1, b.y1]);
+    }
     match &it.content {
         Content::Text(t) => {
             v["story"] = json!(t.story.0);
@@ -75,9 +79,28 @@ fn item_json(it: &Item) -> Value {
             }
         }
         Content::Graphic(g) => v["asset"] = json!(g.asset.0),
-        Content::Group { items } => v["children"] = Value::Array(items.iter().map(|c| item_json(c)).collect()),
+        Content::Group { items } => {
+            let child_outer = include_bounds.map(|_| Affine::IDENTITY);
+            v["children"] = Value::Array(items.iter().map(|c| item_json_fields(c, child_outer)).collect());
+        }
         Content::Unassigned => {}
     }
+    v
+}
+
+fn item_json(it: &Item) -> Value {
+    item_json_fields(it, Some(Affine::IDENTITY))
+}
+
+fn item_json_under(it: &Item, outer: Affine) -> Value {
+    item_json_fields(it, Some(outer))
+}
+
+/// Anchored objects store anchor-local geometry rather than spread coordinates, so report their
+/// owning `hostStory` and omit spread-space `bounds`.
+fn anchored_item_json(it: &Item, host_story: StoryId) -> Value {
+    let mut v = item_json_fields(it, None);
+    v["hostStory"] = json!(host_story.0);
     v
 }
 
@@ -108,18 +131,70 @@ fn collect_story_ids(it: &Item, out: &mut HashSet<StoryId>) {
     }
 }
 
-/// Whether `it` belongs to page `pi` of spread `sp`.
+/// Visit every top-level anchored item in `root` (including its footnotes, endnotes, and table cells).
+fn visit_story_anchored_roots<'a>(root: &'a Story, mut f: impl FnMut(&'a Item)) {
+    let mut stories = vec![root];
+    while let Some(st) = stories.pop() {
+        stories.extend(st.notes.iter().chain(&st.endnotes).map(|n| &n.text));
+        stories.extend(st.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)));
+        for obj in &st.objects {
+            f(&obj.item);
+        }
+    }
+}
+
+/// Expand `out` with the stories of any text frames anchored inside the already-matched stories
+/// (including footnotes, endnotes, table cells, anchored groups, and nested anchored text frames).
+fn expand_anchored_stories(d: &Document, out: &mut HashSet<StoryId>) {
+    if !d.has_anchored_items() || out.is_empty() {
+        return;
+    }
+    let mut queue: Vec<StoryId> = out.iter().copied().collect();
+    while let Some(sid) = queue.pop() {
+        let Some(root) = d.story(sid) else { continue };
+        visit_story_anchored_roots(root, |it| {
+            let mut stack = vec![it];
+            while let Some(cur) = stack.pop() {
+                match &cur.content {
+                    Content::Text(t) => {
+                        if out.insert(t.story) {
+                            queue.push(t.story);
+                        }
+                    }
+                    Content::Group { items } => stack.extend(items.iter().map(AsRef::as_ref)),
+                    Content::Graphic(_) | Content::Unassigned => {}
+                }
+            }
+        });
+    }
+}
+
+/// Collect anchored items in `story` whose id is in `wanted`, descending into anchored groups.
+fn collect_matching_anchored_items<'a>(story: &'a Story, owner: StoryId, wanted: &HashSet<ItemId>, out: &mut Vec<(StoryId, &'a Item)>) {
+    visit_story_anchored_roots(story, |root_item| {
+        let mut stack = vec![root_item];
+        while let Some(it) = stack.pop() {
+            if wanted.contains(&it.id) {
+                out.push((owner, it));
+            } else if let Content::Group { items } = &it.content {
+                stack.extend(items.iter().rev().map(AsRef::as_ref));
+            }
+        }
+    });
+}
+
+/// Whether `it` (with accumulated ancestor transform `parent_xf`) belongs to page `pi` of spread `sp`.
 /// On single-page spreads every item belongs to the sole page; on multi-page spreads an item
 /// belongs to every page its horizontal bounds intersect (or, if wholly on the pasteboard, the
 /// nearest page by horizontal centre).
-fn item_on_page(sp: &Spread, pi: usize, it: &Item) -> bool {
+fn item_on_page(sp: &Spread, pi: usize, it: &Item, parent_xf: Affine) -> bool {
     if sp.pages.len() <= 1 {
         return true;
     }
     let Some(p) = sp.pages.get(pi) else {
         return false;
     };
-    let b = it.bounds();
+    let b = it.bounds_under(parent_xf).unwrap_or(Rect::ZERO);
     let px0 = p.x;
     let px1 = p.x + p.width;
     let intersects = if (b.x1 - b.x0).abs() <= f64::EPSILON { b.x0 >= px0 && b.x0 <= px1 } else { b.x1 > px0 && b.x0 < px1 };
@@ -139,13 +214,19 @@ fn item_on_page(sp: &Spread, pi: usize, it: &Item) -> bool {
     false
 }
 
-/// Collect items whose id is in `wanted`, descending into groups so grouped children can be queried by id.
-fn collect_matching_items<'a>(items: impl IntoIterator<Item = &'a std::sync::Arc<Item>>, wanted: &HashSet<ItemId>, out: &mut Vec<&'a Item>) {
+/// Collect items whose id is in `wanted`, descending into groups and carrying each match's
+/// accumulated ancestor transform so grouped children keep their spread-space bounds.
+fn collect_matching_items<'a>(
+    items: impl IntoIterator<Item = &'a std::sync::Arc<Item>>,
+    parent_xf: Affine,
+    wanted: &HashSet<ItemId>,
+    out: &mut Vec<(&'a Item, Affine)>,
+) {
     for it in items {
         if wanted.contains(&it.id) {
-            out.push(it.as_ref());
+            out.push((it.as_ref(), parent_xf));
         } else if let Content::Group { items: children } = &it.content {
-            collect_matching_items(children, wanted, out);
+            collect_matching_items(children, parent_xf * it.xf, wanted, out);
         }
     }
 }
@@ -190,6 +271,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
 
     let mut matched_story_ids: HashSet<StoryId> = HashSet::new();
     let mut parent_matched_items: Vec<Value> = Vec::new();
+    let mut anchored_matched_items: Vec<Value> = Vec::new();
 
     let spreads: Vec<Value> = if !is_filtered {
         d.spreads
@@ -209,51 +291,84 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let sp = &d.spreads[target_si];
         let pg = &sp.pages[target_pi];
-        let final_items: Vec<&Item> = if let Some(wanted) = &ids_filter {
+        let final_items: Vec<(&Item, Affine)> = if let Some(wanted) = &ids_filter {
             let mut out = Vec::new();
-            collect_matching_items(sp.items.iter(), wanted, &mut out);
+            collect_matching_items(sp.items.iter(), Affine::IDENTITY, wanted, &mut out);
             // A group can span facing pages even when its selected child does not.
-            out.retain(|it| item_on_page(sp, target_pi, it));
+            out.retain(|(it, xf)| item_on_page(sp, target_pi, it, *xf));
+            if d.has_anchored_items() {
+                let mut page_stories = HashSet::new();
+                for it in sp.items.iter().filter(|it| item_on_page(sp, target_pi, it, Affine::IDENTITY)) {
+                    collect_story_ids(it, &mut page_stories);
+                }
+                expand_anchored_stories(d, &mut page_stories);
+                let mut owners: Vec<StoryId> = page_stories.into_iter().collect();
+                owners.sort_by_key(|sid| sid.0);
+                let mut matched_anchored = Vec::new();
+                for owner in owners {
+                    if let Some(story) = d.story(owner) {
+                        collect_matching_anchored_items(story, owner, wanted, &mut matched_anchored);
+                    }
+                }
+                for (owner, it) in matched_anchored {
+                    collect_story_ids(it, &mut matched_story_ids);
+                    anchored_matched_items.push(anchored_item_json(it, owner));
+                }
+            }
             out
         } else {
-            sp.items.iter().filter(|it| item_on_page(sp, target_pi, it)).map(|it| it.as_ref()).collect()
+            sp.items.iter().filter(|it| item_on_page(sp, target_pi, it, Affine::IDENTITY)).map(|it| (it.as_ref(), Affine::IDENTITY)).collect()
         };
-        for it in &final_items {
+        for (it, _) in &final_items {
             collect_story_ids(it, &mut matched_story_ids);
         }
         vec![json!({
             "index": target_si, "shuffle": sp.allow_shuffle, "hidden": sp.hidden,
             "pages": [page_json(d, target_si, target_pi, pg)],
-            "items": final_items.into_iter().map(item_json).collect::<Vec<_>>(),
+            "items": final_items.into_iter().map(|(it, xf)| item_json_under(it, xf)).collect::<Vec<_>>(),
         })]
     } else if let Some(wanted) = &ids_filter {
         let mut out_spreads = Vec::new();
         for (si, sp) in d.spreads.iter().enumerate() {
             let mut matched = Vec::new();
-            collect_matching_items(sp.items.iter(), wanted, &mut matched);
+            collect_matching_items(sp.items.iter(), Affine::IDENTITY, wanted, &mut matched);
             if !matched.is_empty() {
-                for it in &matched {
+                for (it, _) in &matched {
                     collect_story_ids(it, &mut matched_story_ids);
                 }
                 out_spreads.push(json!({
                     "index": si, "shuffle": sp.allow_shuffle, "hidden": sp.hidden,
                     "pages": sp.pages.iter().enumerate().map(|(pi, pg)| page_json(d, si, pi, pg)).collect::<Vec<_>>(),
-                    "items": matched.into_iter().map(item_json).collect::<Vec<_>>(),
+                    "items": matched.into_iter().map(|(it, xf)| item_json_under(it, xf)).collect::<Vec<_>>(),
                 }));
             }
         }
         for parent_sp in &d.parents {
             let mut matched = Vec::new();
-            collect_matching_items(parent_sp.items.iter(), wanted, &mut matched);
-            for it in matched {
+            collect_matching_items(parent_sp.items.iter(), Affine::IDENTITY, wanted, &mut matched);
+            for (it, xf) in matched {
                 collect_story_ids(it, &mut matched_story_ids);
-                parent_matched_items.push(item_json(it));
+                parent_matched_items.push(item_json_under(it, xf));
+            }
+        }
+        if d.has_anchored_items() {
+            let mut matched_anchored = Vec::new();
+            for (&owner, story) in &d.stories {
+                collect_matching_anchored_items(story, owner, wanted, &mut matched_anchored);
+            }
+            for (owner, it) in matched_anchored {
+                collect_story_ids(it, &mut matched_story_ids);
+                anchored_matched_items.push(anchored_item_json(it, owner));
             }
         }
         out_spreads
     } else {
         Vec::new()
     };
+
+    if is_filtered {
+        expand_anchored_stories(d, &mut matched_story_ids);
+    }
 
     let stories: Vec<Value> = d
         .stories
@@ -289,12 +404,16 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     if !parent_matched_items.is_empty() {
         res["parentItems"] = Value::Array(parent_matched_items);
     }
+    if !anchored_matched_items.is_empty() {
+        res["anchoredItems"] = Value::Array(anchored_matched_items);
+    }
     Ok(res)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::object::RemoveKeep;
 
     fn multi_page_session(facing: bool) -> (Session, u64, u64, u64) {
         let mut s = Session::new();
@@ -403,6 +522,168 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["id"], left);
         assert_eq!(res["stories"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn moved_rotated_and_nested_group_children_preserve_ancestor_transforms() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "A4", "pages": 3, "facingPages": true})).unwrap();
+        // Spread 1 holds facing pages 1 (left, x in [0, 595.28]) and 2 (right, x in [595.28, 1190.55]).
+        let a = s.execute("frame.create", &json!({"spread": 1, "rect": [40, 40, 140, 100], "content": "text", "text": "Nested A"})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let b =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [160, 40, 260, 100], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let inner = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        let c =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [40, 140, 140, 200], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let outer = s.execute("object.group", &json!({"ids": [inner, c]})).unwrap()["id"].as_u64().unwrap();
+
+        // Move the outer group 600 pt right (from left page 1 onto right page 2) and 20 pt down.
+        s.execute("transform.move", &json!({"ids": [outer], "dx": 600, "dy": 20})).unwrap();
+
+        let by_id = s.execute("document.inspect", &json!({"ids": [a]})).unwrap();
+        let b_arr: Vec<f64> = by_id["spreads"][0]["items"][0]["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        for (got, want) in b_arr.iter().zip([640.0, 60.0, 740.0, 120.0]) {
+            assert!((got - want).abs() < 1e-6, "expected moved child bounds [640, 60, 740, 120], got {b_arr:?}");
+        }
+
+        // Combined page + ids must match page 2 (current location) and exclude page 1 (old location).
+        let on_right = s.execute("document.inspect", &json!({"page": 2, "ids": [a]})).unwrap();
+        assert_eq!(on_right["spreads"][0]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(on_right["spreads"][0]["items"][0]["id"], a);
+        assert_eq!(on_right["stories"].as_array().unwrap().len(), 1);
+
+        let on_left = s.execute("document.inspect", &json!({"page": 1, "ids": [a]})).unwrap();
+        assert!(on_left["spreads"][0]["items"].as_array().unwrap().is_empty());
+        assert!(on_left["stories"].as_array().unwrap().is_empty());
+
+        // Rotate and scale the outer group; reported child bounds must still match spread-space bounds.
+        s.execute("transform.rotate", &json!({"ids": [outer], "angle": 90})).unwrap();
+        s.execute("transform.scale", &json!({"ids": [outer], "sx": 1.5, "sy": 0.5})).unwrap();
+        let expected = {
+            let d = &s.doc().unwrap().doc;
+            let loc = d.find(ItemId(a)).unwrap();
+            d.item_at(&loc).unwrap().bounds_under(d.parent_xf(&loc)).unwrap()
+        };
+        let transformed = s.execute("document.inspect", &json!({"ids": [a]})).unwrap();
+        let got: Vec<f64> = transformed["spreads"][0]["items"][0]["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        for (g, w) in got.iter().zip([expected.x0, expected.y0, expected.x1, expected.y1]) {
+            assert!((g - w).abs() < 1e-6, "expected transformed bounds {expected:?}, got {got:?}");
+        }
+    }
+
+    #[test]
+    fn anchored_text_frames_and_nested_stories_appear_in_filtered_inspect() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "A4", "pages": 2, "facingPages": false})).unwrap();
+        let f0 = s.execute("frame.create", &json!({"spread": 0, "rect": [40, 40, 240, 120], "content": "text", "text": "Host zero"})).unwrap();
+        let f1 = s.execute("frame.create", &json!({"spread": 1, "rect": [40, 40, 240, 120], "content": "text", "text": "Host one"})).unwrap();
+        let s0 = f0["story"].as_u64().unwrap();
+        let s1 = f1["story"].as_u64().unwrap();
+
+        let outer =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [40, 200, 140, 240], "content": "text", "text": "Outer anchored"})).unwrap();
+        let outer_id = outer["id"].as_u64().unwrap();
+        let outer_story = outer["story"].as_u64().unwrap();
+
+        let inner = s.execute("frame.create", &json!({"spread": 1, "rect": [40, 260, 120, 290], "content": "text", "text": "Inner nested"})).unwrap();
+        let inner_id = inner["id"].as_u64().unwrap();
+        let inner_story = inner["story"].as_u64().unwrap();
+
+        s.execute("anchored.insert", &json!({"ids": [inner_id], "story": outer_story, "pos": 0})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [outer_id], "story": s1, "pos": 0})).unwrap();
+
+        // Unfiltered inspect stays unchanged (no anchoredItems key).
+        let full = s.execute("document.inspect", &json!({})).unwrap();
+        assert!(full.get("anchoredItems").is_none());
+
+        // Page 1 must include host story + outer anchored story + nested inner anchored story.
+        let p1 = s.execute("document.inspect", &json!({"page": 1})).unwrap();
+        let mut p1_stories: Vec<u64> = p1["stories"].as_array().unwrap().iter().map(|st| st["id"].as_u64().unwrap()).collect();
+        p1_stories.sort();
+        let mut expected_p1 = vec![s1, outer_story, inner_story];
+        expected_p1.sort();
+        assert_eq!(p1_stories, expected_p1);
+
+        // Page 0 must include only f0's story.
+        let p0 = s.execute("document.inspect", &json!({"page": 0})).unwrap();
+        let p0_stories: Vec<u64> = p0["stories"].as_array().unwrap().iter().map(|st| st["id"].as_u64().unwrap()).collect();
+        assert_eq!(p0_stories, vec![s0]);
+
+        // ids query finds the anchored frame with its hostStory, omits misleading spread bounds,
+        // and includes its own story plus nested anchored stories.
+        let by_id = s.execute("document.inspect", &json!({"ids": [outer_id]})).unwrap();
+        assert!(by_id["spreads"].as_array().unwrap().is_empty());
+        let anchored = by_id["anchoredItems"].as_array().unwrap();
+        assert_eq!(anchored.len(), 1);
+        assert_eq!(anchored[0]["id"], outer_id);
+        assert_eq!(anchored[0]["hostStory"], s1);
+        assert!(anchored[0].get("bounds").is_none(), "anchored item must not report anchor-local geometry as spread bounds");
+        let mut id_stories: Vec<u64> = by_id["stories"].as_array().unwrap().iter().map(|st| st["id"].as_u64().unwrap()).collect();
+        id_stories.sort();
+        let mut expected_id_stories = vec![outer_story, inner_story];
+        expected_id_stories.sort();
+        assert_eq!(id_stories, expected_id_stories);
+
+        // Combined page + ids includes the anchored frame on its host's page and excludes it on page 0.
+        let p1_by_id = s.execute("document.inspect", &json!({"page": 1, "ids": [outer_id]})).unwrap();
+        assert_eq!(p1_by_id["anchoredItems"].as_array().unwrap().len(), 1);
+        assert_eq!(p1_by_id["anchoredItems"][0]["id"], outer_id);
+
+        let p0_by_id = s.execute("document.inspect", &json!({"page": 0, "ids": [outer_id]})).unwrap();
+        assert!(p0_by_id.get("anchoredItems").is_none());
+        assert!(p0_by_id["stories"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn anchored_objects_in_footnotes_and_table_cells_appear_in_filtered_inspect() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "A4", "pages": 2, "facingPages": false})).unwrap();
+        s.execute("frame.create", &json!({"spread": 0, "rect": [40, 40, 240, 120], "content": "text", "text": "Page zero"})).unwrap();
+        let host = s.execute("frame.create", &json!({"spread": 1, "rect": [40, 40, 300, 300], "content": "text", "text": "Host text"})).unwrap();
+        let host_story = host["story"].as_u64().unwrap();
+
+        let fn_frame =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [40, 320, 120, 350], "content": "text", "text": "In footnote"})).unwrap();
+        let fn_item_id = fn_frame["id"].as_u64().unwrap();
+        let fn_story = fn_frame["story"].as_u64().unwrap();
+
+        let cell_frame =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [140, 320, 220, 350], "content": "text", "text": "In cell"})).unwrap();
+        let cell_item_id = cell_frame["id"].as_u64().unwrap();
+        let cell_story = cell_frame["story"].as_u64().unwrap();
+
+        // Place fn_frame inside a footnote and cell_frame inside a table cell of host_story.
+        s.edit(|d, _| {
+            let fn_item = d.remove_item_keep_story(ItemId(fn_item_id))?;
+            let cell_item = d.remove_item_keep_story(ItemId(cell_item_id))?;
+            let tid = d.alloc();
+            let st = d.story_mut(StoryId(host_story)).unwrap();
+            let note_id = st.insert_note(0, "Footnote body", designcraft_doc::ParaFormat::default()).unwrap();
+            let note = st.notes.iter_mut().find(|n| n.id == note_id).unwrap();
+            std::sync::Arc::make_mut(note).text.insert_object(0, designcraft_doc::AnchoredObject::new(fn_item, Default::default()));
+            st.insert_table(st.len(), designcraft_doc::Table::new(tid, 1, 1, 0, 0, 100.0));
+            let tbl = st.tables.get_mut(&tid).unwrap();
+            std::sync::Arc::make_mut(tbl).cells[0].text.insert_object(0, designcraft_doc::AnchoredObject::new(cell_item, Default::default()));
+            Ok(json!({}))
+        })
+        .unwrap();
+
+        let p1 = s.execute("document.inspect", &json!({"page": 1})).unwrap();
+        let mut p1_stories: Vec<u64> = p1["stories"].as_array().unwrap().iter().map(|st| st["id"].as_u64().unwrap()).collect();
+        p1_stories.sort();
+        let mut want = vec![host_story, fn_story, cell_story];
+        want.sort();
+        assert_eq!(p1_stories, want);
+
+        let by_ids = s.execute("document.inspect", &json!({"ids": [fn_item_id, cell_item_id]})).unwrap();
+        let mut found_ids: Vec<u64> = by_ids["anchoredItems"].as_array().unwrap().iter().map(|i| i["id"].as_u64().unwrap()).collect();
+        found_ids.sort();
+        let mut want_ids = vec![fn_item_id, cell_item_id];
+        want_ids.sort();
+        assert_eq!(found_ids, want_ids);
+        assert!(by_ids["anchoredItems"].as_array().unwrap().iter().all(|i| i["hostStory"] == host_story && i.get("bounds").is_none()));
     }
 
     #[test]
