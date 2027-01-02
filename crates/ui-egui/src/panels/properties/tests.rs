@@ -338,7 +338,7 @@ fn relink_with_the_search_item_off_relinks_only_the_chosen_graphic() {
     app.ui.relink_search_folder = false;
     let pick = to.join("a.png").to_string_lossy().to_string();
     app.answer_dialogs(move |_| craft_dialogs::Answer::Paths(vec![pick.clone().into()]));
-    super::links::relink_link(&mut app, a, false);
+    super::links::relink_link(&mut app, a, false, None);
     app.settle_dialogs();
     assert_eq!(row(&mut app, "a.png")["status"], "ok", "the chosen graphic is relinked");
     assert_eq!(row(&mut app, "b.png")["status"], "missing", "the other missing graphic is left alone");
