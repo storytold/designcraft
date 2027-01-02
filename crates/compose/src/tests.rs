@@ -1803,6 +1803,301 @@ fn contour_wrap_follows_the_outline_band_by_band() {
     assert_eq!(ex.rect, Rect::new(106.0, 96.0, 194.0, 204.0));
 }
 
+/// 10 pt text in a 300 × 300 frame at the origin around an object 100 to 200 wide and 90 to 210
+/// high, with its wrap set by `wrap`.
+fn doc_around_shape(
+    shape: designcraft_geom::PathData,
+    vertical: bool,
+    vj: designcraft_doc::VerticalJustification,
+    wrap: impl FnOnce(&mut designcraft_doc::TextWrap),
+) -> (Document, StoryId) {
+    let text = [LOREM; 6].join(" ");
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
+    let st = d.story_mut(sid).unwrap();
+    st.vertical = vertical;
+    st.format_chars(0..text.len(), |f| f.over.size = Some(10.0));
+    {
+        let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+        tf.options.inset = [0.0; 4];
+        tf.options.vertical_justification = vj;
+    }
+    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), d.default_layer(), designcraft_doc::Shape::Rectangle, shape);
+    it.stroke.weight = 0.0;
+    wrap(&mut it.wrap);
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    (d, sid)
+}
+
+/// #5102: Invert keeps the text inside the object's boundary, offsets included, whatever Wrap To
+/// says: it starts at the boundary's top, fills it and goes no further.
+#[test]
+fn an_inverted_wrap_keeps_the_text_inside_the_object() {
+    use designcraft_doc::VerticalJustification::{Bottom, Center, Justify, Top};
+    let object = Rect::new(100.0, 90.0, 200.0, 210.0);
+    for mode in [WrapMode::BoundingBox, WrapMode::Contour] {
+        for side in [WrapSide::BothSides, WrapSide::LeftSide, WrapSide::RightSide, WrapSide::LargestArea] {
+            for grow in [0.0, 6.0, -6.0] {
+                for vj in [Top, Center, Bottom, Justify] {
+                    let (d, sid) = doc_around_shape(designcraft_geom::shapes::rectangle(object), false, vj, |w| {
+                        (w.mode, w.side, w.offsets, w.invert) = (mode, side, [grow; 4], true);
+                    });
+                    let cs = compose_story(&d, sid, &ComposeOptions::default());
+                    let case = format!("{mode:?} {side:?} {grow} {vj:?}");
+                    // An outline takes no negative offset, inverted or not.
+                    let grow = if mode == WrapMode::Contour { grow.max(0.0) } else { grow };
+                    let inside = object.inflate(grow, grow);
+                    let lines = all_lines(&cs);
+                    assert!(lines.len() >= (inside.height() / 12.0) as usize - 1, "{case}: {} lines", lines.len());
+                    for l in &lines {
+                        let (top, bottom) = (l.baseline - l.ascent, l.baseline);
+                        assert!(l.x0 >= inside.x0 - 0.01 && l.x1 <= inside.x1 + 0.01, "{case}: {}..{}", l.x0, l.x1);
+                        assert!(top >= inside.y0 - 0.01 && bottom <= inside.y1 + 0.01, "{case}: {top}..{bottom}");
+                    }
+                    if matches!(vj, Top | Justify) && grow <= 0.0 {
+                        assert!((lines[0].baseline - lines[0].ascent - inside.y0).abs() < 0.01, "{case}: the first line touches the top");
+                    }
+                    if vj == Bottom {
+                        // An outline grown by an offset has round corners, which the last line stays off.
+                        let corner = if mode == WrapMode::Contour { grow.max(0.0) } else { 0.0 };
+                        let gap = inside.y1 - lines.last().unwrap().baseline;
+                        assert!((-0.02..=corner + 0.02).contains(&gap), "{case}: the last line ends at the bottom: {gap}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// #5102: with an outline that isn't a box, each line stays inside it from its top to its
+/// baseline, and a hollow in it stays empty.
+#[test]
+fn an_inverted_contour_wrap_follows_the_outline() {
+    use designcraft_doc::VerticalJustification::Top;
+    let ellipse = designcraft_geom::shapes::ellipse(Rect::new(50.0, 50.0, 250.0, 250.0));
+    let (d, sid) = doc_around_shape(ellipse, false, Top, |w| (w.mode, w.invert) = (WrapMode::Contour, true));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!(lines.len() >= 10, "{}", lines.len());
+    for l in &lines {
+        for y in [l.baseline - l.ascent, l.baseline] {
+            for x in [l.x0, l.x1] {
+                assert!((x - 150.0).hypot(y - 150.0) <= 100.3, "({x}, {y}) is outside the circle");
+            }
+        }
+    }
+    let widths: Vec<f64> = lines.iter().map(|l| l.x1 - l.x0).collect();
+    assert!(widths[0] < 150.0 && widths.iter().any(|w| *w > 190.0), "{widths:?}");
+
+    // A U: two arms with a hollow between them.
+    let u = [(50.0, 50.0), (120.0, 50.0), (120.0, 200.0), (180.0, 200.0), (180.0, 50.0), (250.0, 50.0), (250.0, 250.0), (50.0, 250.0)];
+    let u: Vec<designcraft_geom::Point> = u.into_iter().map(Into::into).collect();
+    let u = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(&u, true));
+    let (d, sid) = doc_around_shape(u, false, Top, |w| (w.mode, w.invert) = (WrapMode::Contour, true));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let (arms, base): (Vec<_>, Vec<_>) = all_lines(&cs).into_iter().partition(|l| l.baseline - l.ascent < 199.9);
+    assert!(arms.iter().any(|l| l.x1 <= 120.01) && arms.iter().any(|l| l.x0 >= 179.99), "both arms have text");
+    assert!(arms.iter().all(|l| l.x1 <= 120.01 || l.x0 >= 179.99), "the hollow is empty");
+    assert!(!base.is_empty() && base.iter().all(|l| l.x0 < 50.1 && l.x1 > 249.9), "under it the lines are whole");
+}
+
+/// #5102: the text stays inside wherever the outline is, in a rotated frame, with a first baseline
+/// that would start above it, and in a frame opened further down to measure its text (auto-size).
+#[test]
+fn an_inverted_wrap_loses_no_text_and_lets_none_out() {
+    use designcraft_doc::{FirstBaseline, VerticalJustification::Top};
+    use designcraft_geom::{Affine, Point, shapes::ellipse};
+    let invert = |mode| move |w: &mut designcraft_doc::TextWrap| (w.mode, w.invert) = (mode, true);
+    for step in 0..60 {
+        let y = 60.0 + f64::from(step) * 0.37;
+        let (d, sid) = doc_around_shape(ellipse(Rect::new(80.0, y, 220.0, y + 160.0)), false, Top, invert(WrapMode::Contour));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(all_lines(&cs).len() > 8, "{} lines at {y}", all_lines(&cs).len());
+    }
+
+    let object = Rect::new(100.0, 90.0, 200.0, 210.0);
+    let (mut d, sid) = doc_around_shape(designcraft_geom::shapes::rectangle(object), false, Top, invert(WrapMode::BoundingBox));
+    let fid = d.story(sid).unwrap().frames[0];
+    let inside = |cs: &ComposedStory, to_page: Affine, case: &str| {
+        let lines = all_lines(cs);
+        assert!(lines.len() > 3, "{case}: {} lines", lines.len());
+        for l in lines {
+            for (x, y) in [(l.x0, l.baseline - l.ascent), (l.x1, l.baseline - l.ascent), (l.x0, l.baseline), (l.x1, l.baseline)] {
+                let p = to_page * Point::new(x, y);
+                assert!(object.inflate(0.01, 0.01).contains(p), "{case}: {p:?} is outside");
+            }
+        }
+    };
+    let mut specs = frame_specs(&d, sid);
+    specs[0].area.y1 = 5000.0;
+    inside(&compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default()), Affine::IDENTITY, "opened");
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = FirstBaseline::Fixed;
+    inside(&compose_story(&d, sid, &ComposeOptions::default()), Affine::IDENTITY, "fixed first baseline");
+    let turned = Affine::rotate_about(0.4, Point::new(150.0, 150.0));
+    d.item_mut(fid).unwrap().xf = turned;
+    inside(&compose_story(&d, sid, &ComposeOptions::default()), turned, "rotated frame");
+}
+
+/// #5102: vertical text stays inside too. Jump Object and Jump to Next Column have no inside, nor
+/// has a line, and an inverted wrap that doesn't reach the frame does nothing to it, also when only
+/// its bounding box does.
+#[test]
+fn an_inverted_wrap_in_vertical_text_other_modes_and_out_of_reach() {
+    use designcraft_doc::VerticalJustification::Top;
+    // Centred in a square frame, a square object has the same place in the turned frame.
+    let square = Rect::new(100.0, 100.0, 200.0, 200.0);
+    let (d, sid) = doc_around_shape(designcraft_geom::shapes::rectangle(square), true, Top, |w| (w.mode, w.invert) = (WrapMode::BoundingBox, true));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!(lines.len() > 3, "{}", lines.len());
+    for l in lines {
+        assert!(l.x0 >= 99.99 && l.x1 <= 200.01 && l.baseline - l.ascent >= 99.99 && l.baseline <= 200.01, "{l:?}");
+    }
+
+    use designcraft_geom::{PathData, SubPath, shapes::ellipse, shapes::rectangle};
+    let away = rectangle(Rect::new(400.0, 100.0, 500.0, 200.0));
+    let near_the_corner = ellipse(Rect::new(290.0, 290.0, 490.0, 490.0));
+    let line = PathData::single(SubPath::polyline(&[(50.0, 150.0).into(), (250.0, 150.0).into()], false));
+    for (shape, mode) in [
+        (rectangle(square), WrapMode::JumpObject),
+        (rectangle(square), WrapMode::JumpToNextColumn),
+        (away.clone(), WrapMode::BoundingBox),
+        (away, WrapMode::Contour),
+        (near_the_corner, WrapMode::Contour),
+        (line.clone(), WrapMode::BoundingBox),
+        (line, WrapMode::Contour),
+    ] {
+        let layout = |invert| {
+            let (d, sid) = doc_around_shape(shape.clone(), false, Top, |w| (w.mode, w.invert) = (mode, invert));
+            line_layout(&compose_story(&d, sid, &ComposeOptions::default()))
+        };
+        assert_eq!(layout(true), layout(false), "{mode:?} on {shape:?}");
+    }
+}
+
+/// #5102: Invert changes nothing for an object without an inside: the text keeps clear of its
+/// stroke and offsets as before, also when its box has an area. An open path has an inside only
+/// once it is filled, or in its box.
+#[test]
+fn an_inverted_wrap_needs_an_object_with_an_inside() {
+    use designcraft_geom::{Anchor, PathData, SubPath};
+    let open = |points: &[(f64, f64)]| {
+        let points: Vec<designcraft_geom::Point> = points.iter().copied().map(Into::into).collect();
+        PathData::single(SubPath::polyline(&points, false))
+    };
+    let vertical = open(&[(120.0, 90.0), (120.0, 210.0)]);
+    let diagonal = open(&[(100.0, 90.0), (200.0, 210.0)]);
+    let corner = open(&[(100.0, 90.0), (200.0, 90.0), (200.0, 210.0)]);
+    // Handles of 160 pt upwards: outside the segment, or on it, which makes it an arch.
+    let with_handles = |outside: bool| {
+        let anchor = |x: f64, handle_out: bool| {
+            let (p, up) = (designcraft_geom::Point::new(x, 210.0), designcraft_geom::Point::new(x, 50.0));
+            Anchor { h_in: if handle_out { p } else { up }, h_out: if handle_out { up } else { p }, ..Anchor::corner(p) }
+        };
+        PathData::single(SubPath::new(vec![anchor(100.0, !outside), anchor(200.0, outside)], false))
+    };
+    let (straight, arch) = (with_handles(true), with_handles(false));
+    let inside_of = |shape: &PathData, mode, offset: f64, fill: bool| {
+        let layout = |invert| {
+            let top = designcraft_doc::VerticalJustification::Top;
+            let (mut d, sid) = doc_around_shape(shape.clone(), false, top, |w| {
+                (w.mode, w.side, w.offsets, w.invert) = (mode, WrapSide::RightSide, [offset; 4], invert);
+            });
+            let id = d.spreads[0].items.last().unwrap().id;
+            let it = d.item_mut(id).unwrap();
+            (it.stroke.weight, it.stroke.swatch) = (10.0, designcraft_color::swatch::BLACK.into());
+            it.fill = if fill { designcraft_doc::Fill::swatch(designcraft_color::swatch::BLACK) } else { designcraft_doc::Fill::none() };
+            line_layout(&compose_story(&d, sid, &ComposeOptions::default()))
+        };
+        layout(true) != layout(false)
+    };
+    for mode in [WrapMode::BoundingBox, WrapMode::Contour] {
+        for offset in [0.0, 6.0] {
+            for fill in [false, true] {
+                let case = format!("{mode:?} {offset} filled: {fill}");
+                assert!(!inside_of(&vertical, mode, offset, fill), "vertical line, {case}");
+                assert!(!inside_of(&diagonal, mode, offset, fill), "diagonal line, {case}");
+                assert!(!inside_of(&straight, mode, offset, fill), "straight segment with outer handles, {case}");
+                for (name, shape) in [("corner", &corner), ("arch", &arch)] {
+                    assert_eq!(inside_of(shape, mode, offset, fill), fill || mode == WrapMode::BoundingBox, "{name}, {case}");
+                }
+            }
+        }
+    }
+    // Editing the boundary starts from the line too, not from a box around it.
+    let boundary_to_edit = |invert| {
+        let top = designcraft_doc::VerticalJustification::Top;
+        let (d, _) = doc_around_shape(diagonal.clone(), false, top, |w| (w.mode, w.invert) = (WrapMode::Contour, invert));
+        wrap_edit_path(&d, d.spreads[0].items.last().unwrap(), Affine::IDENTITY, false)
+    };
+    assert_eq!(boundary_to_edit(true), boundary_to_edit(false));
+}
+
+/// #5102: an open line in an inverted compound path, or in a boundary of the object's own, neither
+/// cuts the lines inside the closed part nor keeps text out of a frame that part doesn't reach.
+#[test]
+fn an_open_line_beside_the_inside_of_an_inverted_wrap_changes_nothing() {
+    use designcraft_geom::{PathData, Point, SubPath, shapes::rectangle};
+    let line = SubPath::polyline(&[Point::new(50.0, 50.0), Point::new(250.0, 250.0)], false);
+    for (place, closed) in [("over", Rect::new(100.0, 90.0, 200.0, 210.0)), ("beside", Rect::new(400.0, 100.0, 500.0, 200.0))] {
+        let alone = rectangle(closed);
+        let with_line = PathData::new([&alone.subpaths[..], std::slice::from_ref(&line)].concat());
+        for offset in [0.0, 6.0] {
+            for own_boundary in [false, true] {
+                let layout = |outline: &PathData| {
+                    let shape = if own_boundary { &alone } else { outline };
+                    let (d, sid) = doc_around_shape(shape.clone(), false, designcraft_doc::VerticalJustification::Top, |w| {
+                        (w.mode, w.offsets, w.invert) = (WrapMode::Contour, [offset; 4], true);
+                        w.path = own_boundary.then(|| Box::new(outline.clone()));
+                    });
+                    line_layout(&compose_story(&d, sid, &ComposeOptions::default()))
+                };
+                assert_eq!(layout(&with_line), layout(&alone), "{place} the frame, offset {offset}, a boundary of its own: {own_boundary}");
+            }
+        }
+    }
+}
+
+/// #5102: text goes past the narrow top of an inverted object, however tall, to where it fits.
+#[test]
+fn an_inverted_wrap_is_filled_below_a_tall_part_too_narrow_for_text() {
+    let points = [(50.0, 50.0), (60.0, 50.0), (60.0, 4500.0), (240.0, 4500.0), (240.0, 50.0), (250.0, 50.0), (250.0, 4700.0), (50.0, 4700.0)];
+    let u = designcraft_geom::SubPath::polyline(&points.map(designcraft_geom::Point::from), true);
+    let top = designcraft_doc::VerticalJustification::Top;
+    let (mut d, sid) = doc_around_shape(designcraft_geom::PathData::single(u), false, top, |w| (w.mode, w.invert) = (WrapMode::Contour, true));
+    let frame = d.story(sid).unwrap().frames[0];
+    d.item_mut(frame).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 300.0, 5000.0));
+    let lines = compose_story(&d, sid, &ComposeOptions::default()).frames.remove(0).lines;
+    assert!(lines.first().is_some_and(|line| line.baseline > 4500.0), "{:?}", lines.first().map(|line| line.baseline));
+}
+
+/// #5102: an inverted anchored object keeps another story's text, and the lines after its anchor in
+/// its own story, inside itself.
+#[test]
+fn an_inverted_anchored_object_keeps_the_text_inside() {
+    let long = [LOREM; 3].join(" ");
+    let (mut d, a, fa) = doc_with("Anchor here.", Rect::new(0.0, 0.0, 300.0, 400.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let (_, b) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 620.0, 400.0), lid, &long, ParaFormat::default()).unwrap();
+    let area = d.item(fa).unwrap().text_area();
+    anchor_box(&mut d, a, 0, 360.0 - area.x0, 100.0 - area.y0, false, WrapMode::BoundingBox);
+    std::sync::Arc::make_mut(&mut d.story_mut(a).unwrap().objects[0]).item.wrap.invert = true;
+    let cs = compose_story(&d, b, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!(lines.len() >= 3, "{}", lines.len());
+    assert!(lines.iter().all(|l| l.x1 - l.x0 <= 100.01 && l.baseline - l.ascent >= 99.99 && l.baseline <= 160.01));
+
+    let (mut d, sid, _) = doc_with(&long, Rect::new(0.0, 0.0, 300.0, 600.0), ParaAttrs::default());
+    let at = all_lines(&compose_story(&d, sid, &ComposeOptions::default()))[2].range.start + 3;
+    anchor_box(&mut d, sid, at, 0.0, 0.0, true, WrapMode::BoundingBox);
+    std::sync::Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]).item.wrap.invert = true;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    let li = lines.iter().position(|l| l.range.contains(&at)).unwrap();
+    let (top, after) = (lines[li].baseline, &lines[li + 1..]);
+    assert!(lines[..=li].iter().all(|l| l.x1 - l.x0 > 250.0), "the lines up to the anchor stay whole");
+    assert!(after.len() >= 3 && after.iter().all(|l| l.x1 - l.x0 <= 100.01 && l.baseline <= top + 60.01), "{after:?}");
+}
+
 /// A curve with enormous (finite) coordinates is flattened with a tolerance relative to its size,
 /// not cut into billions of 0.25 pt pieces; an outline with more elements than the contour limit
 /// is given up before flattening.

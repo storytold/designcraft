@@ -356,6 +356,7 @@ pub struct TextWrap {
     pub mode: WrapMode,
     /// Top, left, bottom, right offsets.
     pub offsets: [f64; 4],
+    /// See [`TextWrap::keeps_text_inside`].
     pub invert: bool,
     pub side: WrapSide,
     pub contour: ContourType,
@@ -383,6 +384,13 @@ pub struct TextWrap {
     /// image's clipping path, or its first path when it has none.
     #[serde(skip_serializing_if = "is_empty_name")]
     pub contour_path: Box<str>,
+}
+
+impl TextWrap {
+    /// Whether text goes inside the boundary instead of around it: Invert, for the modes that follow one.
+    pub fn keeps_text_inside(&self) -> bool {
+        self.invert && matches!(self.mode, WrapMode::BoundingBox | WrapMode::Contour)
+    }
 }
 
 /// DesignCraft's default alpha threshold for Alpha Channel contour wraps.
