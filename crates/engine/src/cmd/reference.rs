@@ -33,9 +33,20 @@ How to read an entry:
 /// The whole page: a contents list of the id groups, then one section per group with an entry
 /// for each command, sorted by id so a new command changes only its own lines.
 pub fn markdown() -> String {
+    markdown_from_specs(command_specs().iter())
+}
+
+fn markdown_from_specs<'a>(specs: impl Iterator<Item = &'a CommandSpec>) -> String {
+    // The reference describes the source, not just the commands installed on this host.
+    // Keep the CUPS-only command here even when the runtime registry does not include it.
+    let printer_media = super::print::printer_media_spec();
     let mut groups: BTreeMap<&str, Vec<&CommandSpec>> = BTreeMap::new();
-    for c in command_specs() {
+    for c in specs {
         groups.entry(group(c.id)).or_default().push(c);
+    }
+    let file = groups.entry(group(printer_media.id)).or_default();
+    if !file.iter().any(|c| c.id == printer_media.id) {
+        file.push(&printer_media);
     }
     for list in groups.values_mut() {
         list.sort_by_key(|c| c.id);
@@ -95,4 +106,22 @@ fn inline(text: &str) -> String {
 
 fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_reference_keeps_cups_printer_media_on_every_host() {
+        let md = super::markdown();
+        // Simulate the non-Unix registry even when this test runs on Unix.
+        let without_media = super::command_specs().iter().filter(|c| c.id != "file.printerMedia");
+        assert_eq!(super::markdown_from_specs(without_media), md);
+        assert_eq!(md.matches("### `file.printerMedia`").count(), 1);
+        let start = md.find("### `file.printerMedia`").unwrap();
+        let end = md.find("### `file.printerOptions`").unwrap();
+        let entry = &md[start..end];
+        assert!(entry.contains("**Printer Paper Sizes**") && entry.contains("{printer}"));
+        // The docs-only entry must not advertise an unavailable command in the live registry.
+        assert_eq!(super::command_specs().iter().any(|c| c.id == "file.printerMedia"), cfg!(unix));
+    }
 }
