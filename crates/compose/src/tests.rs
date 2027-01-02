@@ -19278,6 +19278,47 @@ fn a_spanning_table_right_below_another_keeps_its_space_before() {
 }
 
 #[test]
+fn tables_at_the_top_of_each_column_below_a_spanning_table_start_level() {
+    // A paragraph across two columns, a table or a line of text, then a table at the top of each
+    // column below it. Returns the bottom of a spanning table and the tops of the two tables.
+    let tops = |span_table: bool, span_space_after: Option<f64>| {
+        let (mut d, sid, fid) = doc_with(if span_table { "" } else { "Heading\n" }, Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        let st = d.story_mut(sid).unwrap();
+        let widths: &[f64] = if span_table { &[380.0, 150.0, 150.0] } else { &[150.0, 150.0] };
+        for (id, &width) in (77..).zip(widths) {
+            // The default space before and after (4 and -4 pt).
+            let mut t = filled(1, 1, 0, width);
+            t.id = id;
+            st.insert_table(st.len(), t);
+        }
+        let tables: Vec<usize> = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).collect();
+        let last = *tables.last().unwrap();
+        st.paras[0].para.span_columns = Some(SpanColumns::Span(0));
+        st.paras[0].para.span_space_after = span_space_after;
+        st.paras[last].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let (above, below) = ft.tables.split_at(ft.tables.len() - 2);
+        assert_eq!((below[0].column, below[1].column), (0, 1));
+        (above.first().map(|t| t.rect.y1), [below[0].rect.y0, below[1].rect.y0])
+    };
+    for space in [None, Some(10.0)] {
+        // Below a table only the next table's own space before counts, in every column.
+        let (bottom, [a, b]) = tops(true, space);
+        assert!((a - bottom.unwrap() - 4.0).abs() < 1e-6, "{space:?}: {a} below {bottom:?}");
+        assert!((a - b).abs() < 1e-6, "below a spanning table, {space:?}: {a} and {b}");
+        let (_, [a, b]) = tops(false, space);
+        assert!((a - b).abs() < 1e-6, "below spanning text, {space:?}: {a} and {b}");
+    }
+    // Spanning text keeps its space after above a table, in every column.
+    let y = |space| tops(false, Some(space)).1;
+    assert!((0..2).all(|c| (y(10.0)[c] - y(0.0)[c] - 10.0).abs() < 1e-6), "{:?} and {:?}", y(10.0), y(0.0));
+}
+
+#[test]
 fn a_spanning_table_clears_a_table_in_a_column_above() {
     // A line in the first column, and in the second a table ending between that line's baseline
     // and the bottom of its descenders. The spanning table below them must not overlap it.

@@ -4311,6 +4311,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
             ruby_below: cur.ruby_below.filter(|(fi, column, _)| *fi == cur.fi && *column == cur.col).map(|(_, _, room)| room),
             pending: if spans_in(cur.fi) { pp.space_after.max(pp.span_space_after) } else { pp.space_after },
             grid_next: cur.grid_next.filter(|(b, _)| *b == l.baseline),
+            table: false,
         };
         cur.band = Band { para: pi + 1, line0: ft.lines.len(), above: Some(top_band), tail: None };
     }
@@ -5925,6 +5926,9 @@ struct Above {
     /// The grid end of the spanning paragraph's last line, with its baseline: every column under
     /// it starts on the first row after the rows it took.
     grid_next: Option<(f64, f64)>,
+    /// The spanning paragraph is a table, whose space after does not carry into a table at the top
+    /// of a column below it.
+    table: bool,
 }
 
 /// Balancing the columns above a spanning paragraph: a search for the lowest column bottom at
@@ -6112,9 +6116,9 @@ impl Cursor {
     }
     /// Start the current column at the top of the band.
     fn resume(&mut self) {
-        // The band's line above is text (or nothing), never a table, so the space after it
-        // is waiting even when a table ended the column before.
-        self.after_table = false;
+        // What is above is what the band starts below (or nothing), even when a table ended the
+        // column before.
+        self.after_table = self.band.above.is_some_and(|a| a.table);
         // Only a spanning paragraph can carry ruby room into a new column.
         self.ruby_below = None;
         match self.band.above {

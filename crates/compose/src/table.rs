@@ -1219,6 +1219,7 @@ fn start_band_below(cur: &mut Cursor, out: &ComposedStory, pp: &ParaProps, pi: u
         ruby_below: None,
         pending: cur.pending + pp.space_after,
         grid_next: None,
+        table: true,
     };
     cur.band = Band { para: pi + 1, line0: out.frames[cur.fi].lines.len(), above: Some(above), tail: None };
 }
